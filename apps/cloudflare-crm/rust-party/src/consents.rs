@@ -90,6 +90,7 @@ pub(super) struct ConsentDecision {
     pub(super) allowed: bool,
     pub(super) reason: CommunicationAuthorizationReason,
     pub(super) determining_ids: Vec<String>,
+    pub(super) blocking_restriction_id: Option<String>,
 }
 pub(super) use super::d1_write::OwnerFailure as OperationFailure;
 use super::d1_write::Receipt;
@@ -736,6 +737,23 @@ pub(super) async fn evaluate_typed(
         .collect();
     let decision = evaluate_communication_authorization(&scope, applicable.iter().copied())
         .map_err(|e| worker::Error::RustError(e.code))?;
+    // Same frozen consumer decision contract: ActiveDeny also blocks
+    // operational support, unlike NoApplicableGrant. Do not invent a
+    // Consent authorization; return the separate original Privacy reference.
+    let blocking_restriction_id = super::customer_privacy::active_communication_restriction(
+        db,
+        tenant,
+        scope.party_ref.as_str(),
+    )
+    .await?;
+    if blocking_restriction_id.is_some() {
+        return Ok(Ok(ConsentDecision {
+            allowed: false,
+            reason: CommunicationAuthorizationReason::ActiveDeny,
+            determining_ids: Vec::new(),
+            blocking_restriction_id,
+        }));
+    }
     Ok(Ok(ConsentDecision {
         allowed: decision.allowed,
         reason: decision.reason,
@@ -744,6 +762,7 @@ pub(super) async fn evaluate_typed(
             .iter()
             .map(|id| id.as_str().to_owned())
             .collect(),
+        blocking_restriction_id: None,
     }))
 }
 pub(super) async fn list_page_typed(

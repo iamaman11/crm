@@ -249,6 +249,11 @@ const REFERENCE_COUNTS: &[(&str, &str, bool)] = &[
         true,
     ),
     (
+        "communication_restriction",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_privacy_communication_restrictions WHERE tenant=? AND party_id=?",
+        false,
+    ),
+    (
         "legal_hold",
         "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=?",
         false,
@@ -782,6 +787,18 @@ pub(super) async fn create_merge_typed(
         return Ok(Err(MergeFault::domain(
             "IDENTITY_MERGE_STALE_PARTY",
             ErrorCode::Aborted,
+        )));
+    }
+    if super::customer_privacy::active_communication_restriction(db, tenant, &source_party_id)
+        .await?
+        .is_some()
+        || super::customer_privacy::active_communication_restriction(db, tenant, &survivor_party_id)
+            .await?
+            .is_some()
+    {
+        return Ok(Err(MergeFault::domain(
+            "IDENTITY_MERGE_RESTRICTION_ACTIVE",
+            ErrorCode::FailedPrecondition,
         )));
     }
     if super::customer_privacy::has_active_legal_hold(db, tenant, &source_party_id).await?

@@ -68,6 +68,19 @@ export function PrivacyScreen() {
     },{signal})).confirmedMutation,
     refresh:holds.reload
   });
+  const [restrictionParty,setRestrictionParty]=useState("");
+  const [restrictionCursor,setRestrictionCursor]=useState("");
+  const [restrictionId,setRestrictionId]=useState(newId);
+  const restrictions=useQuery(useCallback(async(signal:AbortSignal)=>restrictionParty?
+    api.privacy.listCommunicationRestrictions({partyId:restrictionParty,page:{pageSize:25,pageToken:restrictionCursor}},{signal}):undefined,
+    [restrictionParty,restrictionCursor]));
+  const restrictionMutation=useMutation({
+    storageKey:"crm.privacy.restriction.pending.v1",
+    lookup:async({resourceId,key},signal)=>(await api.privacy.getCommunicationRestriction({
+      restrictionId:resourceId,receiptIdempotencyKey:key
+    },{signal})).confirmedMutation,
+    refresh:restrictions.reload
+  });
   const [selected,setSelected]=useState<PrivacyCase>();
   const [createOpen,setCreateOpen]=useState(false);
   const [draftId,setDraftId]=useState(newId);
@@ -118,6 +131,24 @@ export function PrivacyScreen() {
           },h.holdId),holds.reload);}}>Снять Legal Hold</Button>}
       </article>)}
       <Paging next={holds.data?.pageInfo?.nextPageToken??""} busy={holds.busy} onFirst={()=>setHoldCursor("")} onNext={()=>setHoldCursor(holds.data?.pageInfo?.nextPageToken??"")}/>
+    </Card>
+    <Card title="Ограничение коммуникаций">
+      <p>Немедленный запрет через действующую политику согласий до явного снятия. Не заменяет ограничение всей обработки данных или отмену уже начатых операций.</p>
+      <PartyPicker label="Участник для ограничения" value={restrictionParty} onSelect={id=>{setRestrictionParty(id);setRestrictionCursor("");setRestrictionId(newId());restrictionMutation.changed();}}/>
+      {restrictionParty&&<Button disabled={restrictionMutation.busy||restrictionMutation.pending}
+        onClick={()=>void restrictionMutation.runIntent(()=>prepareMutation(api.privacy.placeCommunicationRestriction,{
+          restrictionId,partyId:restrictionParty,precondition:{idempotencyKey:restrictionMutation.key}
+        },restrictionId),async()=>{setRestrictionId(newId());await restrictions.reload();})}>Ограничить коммуникации</Button>}
+      <MutationNotice state={restrictionMutation}/><QueryNotice query={restrictions}/>
+      {restrictions.data?.restrictions.map(r=><article key={r.restrictionId} aria-label={"Ограничение "+r.restrictionId}>
+        <p>{r.status==="active"?"Действует":"Снято"} · версия {r.version.toString()}</p>
+        <p>ID: {r.restrictionId}</p>
+        {r.status==="active"&&<Button variant="secondary" disabled={restrictionMutation.busy||restrictionMutation.pending}
+          onClick={()=>{restrictionMutation.changed();void restrictionMutation.runIntent(()=>prepareMutation(api.privacy.releaseCommunicationRestriction,{
+            restrictionId:r.restrictionId,precondition:{idempotencyKey:restrictionMutation.key,expectedVersion:r.version}
+          },r.restrictionId),restrictions.reload);}}>Снять ограничение коммуникаций</Button>}
+      </article>)}
+      <Paging next={restrictions.data?.pageInfo?.nextPageToken??""} busy={restrictions.busy} onFirst={()=>setRestrictionCursor("")} onNext={()=>setRestrictionCursor(restrictions.data?.pageInfo?.nextPageToken??"")}/>
     </Card>
     <QueryNotice query={query}/>
     {query.data?.cases.map(c=><Card key={c.caseId} title={kinds[c.kind]??"Запрос"}>

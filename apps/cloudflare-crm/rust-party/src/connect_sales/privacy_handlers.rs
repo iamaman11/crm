@@ -180,6 +180,33 @@ impl PrivacyV2Service {
         }
     }
 
+    fn restriction_wire(
+        restriction: &crm_customer_privacy::ProcessingRestriction,
+    ) -> privacy_wire::CommunicationRestriction {
+        privacy_wire::CommunicationRestriction {
+            restriction_id: restriction.restriction_id().as_str().to_owned(),
+            party_id: restriction.canonical_party_id().as_str().to_owned(),
+            status: restriction.status().label().to_owned(),
+            version: restriction.version() as i64,
+            effective_from_unix_nanos: restriction.effective_from_unix_nanos(),
+            released_at_unix_nanos: restriction.released_at_unix_nanos(),
+            ..Default::default()
+        }
+    }
+
+    fn restriction_receipt(
+        &self,
+        saved: &customer_privacy::RestrictionSaved,
+    ) -> core_v2::MutationReceipt {
+        core_v2::MutationReceipt {
+            request_id: self.request_id.clone(),
+            replayed: saved.replayed,
+            original_request_id: saved.original_request_id.clone(),
+            resource_version: saved.restriction.version() as i64,
+            ..Default::default()
+        }
+    }
+
     async fn transition(
         &self,
         id: &str,
@@ -333,6 +360,140 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         RpcResponse::ok(privacy_wire::ListLegalHoldsResponse {
             holds: holds.iter().map(Self::hold_wire).collect(),
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next.unwrap_or_default(),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn place_communication_restriction(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::PlaceCommunicationRestrictionRequest>,
+    ) -> ServiceResult<privacy_wire::PlaceCommunicationRestrictionResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let saved = customer_privacy::place_restriction(
+            &self.d1()?,
+            &self.actor,
+            customer_privacy::PlaceRestrictionInput {
+                id: Self::id(&input.restriction_id)?,
+                party_id: Self::id(&input.party_id)?,
+            },
+            &key,
+            &self.request_id,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("PRIVACY_RESTRICTION_WRITE_UNAVAILABLE"))?
+        .map_err(|failure| failure.connect("PlaceCommunicationRestriction", &self.request_id))?;
+        RpcResponse::ok(privacy_wire::PlaceCommunicationRestrictionResponse {
+            restriction: Some(Self::restriction_wire(&saved.restriction)).into(),
+            receipt: Some(self.restriction_receipt(&saved)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn release_communication_restriction(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::ReleaseCommunicationRestrictionRequest>,
+    ) -> ServiceResult<privacy_wire::ReleaseCommunicationRestrictionResponse> {
+        let input = req.to_owned_message();
+        let id = Self::id(&input.restriction_id)?;
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let version = u64::try_from(version.unwrap_or_default())
+            .map_err(|_| ConnectError::invalid_argument("invalid expected version"))?;
+        let saved = customer_privacy::release_restriction(
+            &self.d1()?,
+            &self.actor,
+            id.as_str(),
+            version,
+            &key,
+            &self.request_id,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("PRIVACY_RESTRICTION_WRITE_UNAVAILABLE"))?
+        .map_err(|failure| failure.connect("ReleaseCommunicationRestriction", &self.request_id))?;
+        RpcResponse::ok(privacy_wire::ReleaseCommunicationRestrictionResponse {
+            restriction: Some(Self::restriction_wire(&saved.restriction)).into(),
+            receipt: Some(self.restriction_receipt(&saved)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_communication_restriction(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::GetCommunicationRestrictionRequest>,
+    ) -> ServiceResult<privacy_wire::GetCommunicationRestrictionResponse> {
+        let input = req.to_owned_message();
+        let id = Self::id(&input.restriction_id)?;
+        let db = self.d1()?;
+        let restriction = customer_privacy::stored_restriction(&db, &self.actor.tenant, id.as_str())
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(|| ConnectError::not_found("PRIVACY_RESTRICTION_NOT_FOUND"))?;
+        let confirmed_mutation = match receipt_key(input.receipt_idempotency_key.as_deref())? {
+            None => None,
+            Some(key) => {
+                let row = customer_privacy::restriction_receipt(&db, &self.actor.tenant, key)
+                    .await
+                    .map_err(|_| ConnectError::unavailable("PRIVACY_RESTRICTION_RECEIPT_READ_FAILED"))?;
+                let row = row.map(|receipt| CrudReceiptRow {
+                    state: receipt.state,
+                    original_request_id: receipt.original_request_id,
+                });
+                crud_commit_evidence(row, id.as_str(), &self.request_id, |state| {
+                    crm_customer_privacy::decode_processing_restriction_state(state.as_bytes())
+                        .map_err(|error| worker::Error::RustError(error.code))
+                        .map(|restriction| (restriction.restriction_id().as_str().to_owned(), restriction.version() as i64))
+                })
+                .map_err(|_| ConnectError::unavailable("PRIVACY_RESTRICTION_RECEIPT_DECODE_FAILED"))?
+            }
+        };
+        RpcResponse::ok(privacy_wire::GetCommunicationRestrictionResponse {
+            restriction: Some(Self::restriction_wire(&restriction)).into(),
+            confirmed_mutation: confirmed_mutation.into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_communication_restrictions(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::ListCommunicationRestrictionsRequest>,
+    ) -> ServiceResult<privacy_wire::ListCommunicationRestrictionsResponse> {
+        let party = Self::id(req.party_id)?;
+        let size = if req.page.page_size == 0 {
+            25
+        } else {
+            req.page.page_size
+        };
+        if size > 100 {
+            return Err(ConnectError::invalid_argument("page_size exceeds 100"));
+        }
+        let after = req.page.page_token;
+        if !after.is_empty() {
+            Self::id(after)?;
+        }
+        let (restrictions, next) = customer_privacy::list_restrictions(
+            &self.d1()?,
+            &self.actor.tenant,
+            party.as_str(),
+            after,
+            size as usize,
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        RpcResponse::ok(privacy_wire::ListCommunicationRestrictionsResponse {
+            restrictions: restrictions.iter().map(Self::restriction_wire).collect(),
             page_info: Some(core_v2::PageInfo {
                 next_page_token: next.unwrap_or_default(),
                 ..Default::default()

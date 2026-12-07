@@ -204,7 +204,63 @@ message ListLegalHoldsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+// Immediate, indefinite communication restriction. The original owner
+// rejects active canonical lineage until an authoritative transfer exists.
+message CommunicationRestriction {
+  string restriction_id = 1;
+  string party_id = 2;
+  string status = 3;
+  int64 version = 4;
+  int64 effective_from_unix_nanos = 5;
+  optional int64 released_at_unix_nanos = 6;
+}
+message PlaceCommunicationRestrictionRequest {
+  string restriction_id = 1;
+  string party_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message PlaceCommunicationRestrictionResponse {
+  CommunicationRestriction restriction = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ReleaseCommunicationRestrictionRequest {
+  string restriction_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message ReleaseCommunicationRestrictionResponse {
+  CommunicationRestriction restriction = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetCommunicationRestrictionRequest {
+  string restriction_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetCommunicationRestrictionResponse {
+  CommunicationRestriction restriction = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListCommunicationRestrictionsRequest {
+  string party_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListCommunicationRestrictionsResponse {
+  repeated CommunicationRestriction restrictions = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 service PrivacyCaseService {
+  rpc PlaceCommunicationRestriction(PlaceCommunicationRestrictionRequest) returns (PlaceCommunicationRestrictionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ReleaseCommunicationRestriction(ReleaseCommunicationRestrictionRequest) returns (ReleaseCommunicationRestrictionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetCommunicationRestriction(GetCommunicationRestrictionRequest) returns (GetCommunicationRestrictionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListCommunicationRestrictions(ListCommunicationRestrictionsRequest) returns (ListCommunicationRestrictionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc PlaceLegalHold(PlaceLegalHoldRequest) returns (PlaceLegalHoldResponse) {
     option idempotency_level = IDEMPOTENT;
   }

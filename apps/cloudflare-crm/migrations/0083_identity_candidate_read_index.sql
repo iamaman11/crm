@@ -328,6 +328,11 @@ WHEN NEW.status='active' BEGIN
  JOIN crm_privacy_legal_holds a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
  INSERT INTO crm_identity_merge_original_references
    (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'communication_restriction',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_privacy_communication_restrictions a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
  SELECT NEW.tenant,NEW.id,p.party_id,'enrichment_request',a.id,a.version
  FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
  JOIN crm_enrichment_requests a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
@@ -603,3 +608,81 @@ CREATE TRIGGER crm_identity_merge_hold_guard BEFORE INSERT ON crm_identity_merge
 WHEN EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=NEW.tenant AND h.status='active'
  AND (h.party_id=NEW.source_party OR h.party_id=NEW.survivor_party))
 BEGIN SELECT RAISE(ABORT,'IDENTITY_MERGE_LEGAL_HOLD_ACTIVE'); END;
+
+-- Original Privacy restriction aggregate, communication scope only.
+CREATE TABLE crm_privacy_communication_restrictions (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ id TEXT NOT NULL,
+ party_id TEXT NOT NULL,
+ state TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version IN (1,2)),
+ status TEXT NOT NULL CHECK(status IN ('active','released')),
+ idem_key TEXT NOT NULL,
+ idem_digest TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ PRIMARY KEY(tenant,id),
+ FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id)
+);
+CREATE INDEX crm_privacy_restriction_subject ON crm_privacy_communication_restrictions(tenant,party_id,id);
+CREATE INDEX crm_privacy_restriction_active ON crm_privacy_communication_restrictions(tenant,party_id) WHERE status='active';
+CREATE TABLE crm_privacy_restriction_receipts (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ key TEXT NOT NULL,
+ digest TEXT NOT NULL,
+ state TEXT NOT NULL,
+ original_request_id TEXT NOT NULL,
+ PRIMARY KEY(tenant,key)
+);
+CREATE TRIGGER crm_privacy_restriction_create_guard BEFORE INSERT ON crm_privacy_communication_restrictions BEGIN
+ SELECT CASE WHEN NEW.version!=1 OR NEW.status!='active'
+  OR json_extract(NEW.state,'$.restriction_id') IS NOT NEW.id
+  OR json_extract(NEW.state,'$.tenant_id') IS NOT NEW.tenant
+  OR json_extract(NEW.state,'$.canonical_party_id') IS NOT NEW.party_id
+  OR json_extract(NEW.state,'$.version') IS NOT '1'
+  OR json_extract(NEW.state,'$.status') IS NOT 'active'
+  OR json_extract(NEW.state,'$.scope') IS NOT 'communication'
+  OR json_extract(NEW.state,'$.policy_version') IS NOT '1.0.0'
+  OR json_extract(NEW.state,'$.placed_by') IS NOT NEW.actor
+  OR CAST(json_extract(NEW.state,'$.placed_at_unix_nanos') AS INTEGER)<=0
+  OR json_extract(NEW.state,'$.effective_from_unix_nanos') IS NOT json_extract(NEW.state,'$.placed_at_unix_nanos')
+  OR json_extract(NEW.state,'$.expires_at_unix_nanos') IS NOT NULL
+  OR json_extract(NEW.state,'$.released_by') IS NOT NULL
+  OR json_extract(NEW.state,'$.released_at_unix_nanos') IS NOT NULL
+  OR EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=NEW.tenant AND m.status='active'
+    AND (m.source_party=NEW.party_id OR m.survivor_party=NEW.party_id))
+ THEN RAISE(ABORT,'PRIVACY_RESTRICTION_INVALID') END;
+END;
+CREATE TRIGGER crm_privacy_restriction_release_guard BEFORE UPDATE ON crm_privacy_communication_restrictions BEGIN
+ SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id OR NEW.party_id IS NOT OLD.party_id
+  OR OLD.status!='active' OR NEW.status!='released' OR NEW.version!=OLD.version+1
+  OR json_extract(NEW.state,'$.version') IS NOT '2'
+  OR json_extract(NEW.state,'$.status') IS NOT 'released'
+  OR json_extract(NEW.state,'$.released_by') IS NOT NEW.actor
+  OR json_extract(NEW.state,'$.released_at_unix_nanos') IS NULL
+  OR CAST(json_extract(NEW.state,'$.released_at_unix_nanos') AS INTEGER)<CAST(json_extract(OLD.state,'$.effective_from_unix_nanos') AS INTEGER)
+  OR json_remove(NEW.state,'$.version','$.status','$.released_by','$.released_at_unix_nanos')!=json_remove(OLD.state,'$.version','$.status','$.released_by','$.released_at_unix_nanos')
+ THEN RAISE(ABORT,'PRIVACY_RESTRICTION_TRANSITION_INVALID') END;
+END;
+CREATE TRIGGER crm_privacy_restriction_no_delete BEFORE DELETE ON crm_privacy_communication_restrictions
+BEGIN SELECT RAISE(ABORT,'PRIVACY_RESTRICTION_HISTORY_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_restriction_receipt_no_update BEFORE UPDATE ON crm_privacy_restriction_receipts
+BEGIN SELECT RAISE(ABORT,'PRIVACY_RESTRICTION_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_restriction_receipt_no_delete BEFORE DELETE ON crm_privacy_restriction_receipts
+BEGIN SELECT RAISE(ABORT,'PRIVACY_RESTRICTION_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_restriction_placed AFTER INSERT ON crm_privacy_communication_restrictions BEGIN
+ INSERT INTO crm_privacy_restriction_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_privacy.restriction.place',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_privacy_restriction_released AFTER UPDATE ON crm_privacy_communication_restrictions BEGIN
+ INSERT INTO crm_privacy_restriction_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_privacy.restriction.release',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+-- A communication restriction cannot silently change its canonical binding.
+-- Block the unavailable restriction-transfer path, preserving original references.
+CREATE TRIGGER crm_identity_merge_restriction_guard BEFORE INSERT ON crm_identity_merge_records
+WHEN EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions h WHERE h.tenant=NEW.tenant AND h.status='active'
+ AND (h.party_id=NEW.source_party OR h.party_id=NEW.survivor_party))
+BEGIN SELECT RAISE(ABORT,'IDENTITY_MERGE_RESTRICTION_ACTIVE'); END;

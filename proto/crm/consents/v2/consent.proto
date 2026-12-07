@@ -66,6 +66,9 @@ message EvaluateConsentResponse {
   EvaluationReason reason = 2;
   // Tenant-scoped authorizations that determined the original owner's decision.
   repeated string determining_authorization_ids = 3;
+  // ActiveDeny includes original Privacy communication restrictions.
+  // Never identify a restriction as a Consent authorization.
+  optional string blocking_restriction_id = 4;
 }
 
 message SuppressCommunicationRequest {

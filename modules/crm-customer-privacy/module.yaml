@@ -167,6 +167,26 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_privacy.v2.PrivacyCaseService.ListLegalHolds
+    - id: customer_privacy.restriction.place
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.PlaceCommunicationRestriction
+    - id: customer_privacy.restriction.release
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.ReleaseCommunicationRestriction
+    - id: customer_privacy.restriction.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.GetCommunicationRestriction
+    - id: customer_privacy.restriction.list_by_subject
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.ListCommunicationRestrictions
   events:
     - id: customer_privacy.case.created
       version: 1.0.0
