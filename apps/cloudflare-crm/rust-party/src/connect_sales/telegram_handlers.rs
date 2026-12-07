@@ -1793,11 +1793,14 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
         use crm_communications::EmailThreadResolution as R;
         use telegram_wire::EmailThreadState as S;
         let account = email_id(req.account_id)?;
-        let (item, resolution, thread_messages) = crate::email_inbox::get_observation_thread(
+        let limit = inbox_page_size(req.thread_page.page_size)?;
+        let (item, resolution, thread_page) = crate::email_inbox::get_observation_thread(
             &self.env,
             &self.actor,
             &account,
             req.observation_id,
+            req.thread_page.page_token,
+            limit,
         )
         .await
         .map_err(email_error)?;
@@ -1808,7 +1811,8 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
             R::Ambiguous => (S::EMAIL_THREAD_STATE_AMBIGUOUS, None),
         };
         let (attachment_metadata_observed, attachments) = email_attachment_metadata(&item)?;
-        let thread_messages = thread_messages
+        let thread_messages = thread_page
+            .items
             .iter()
             .map(|message| email_thread_message(message, &account))
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
@@ -1822,6 +1826,11 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
             attachment_metadata_observed,
             attachments,
             thread_messages,
+            thread_page_info: Some(core_v2::PageInfo {
+                next_page_token: thread_page.next_page_token.unwrap_or_default(),
+                ..Default::default()
+            })
+            .into(),
             ..Default::default()
         })
     }

@@ -132,8 +132,11 @@ traversal without scanning plaintext or matching subjects. The Inbox pages one s
 cursor; pending/ambiguous messages remain separate. The summary authenticates
 only the page's required roots in a single indexed lookup and returns the same
 RFC root identity as detail. Search reuses already decrypted page rows and
-fetches only additional ancestors. A detail read returns the
-complete chronologically ordered set of messages that resolve to that root.
+fetches only additional ancestors. A detail read returns a chronological keyset page of exact thread members.
+The existing indexed projection selects the page before decrypting message
+bodies, with the selected observation and page ancestors authenticated by
+the domain graph. The cursor is scoped to the resolved root. Full-mailbox
+recursive projection and long ancestor paths still require workload validation.
 Missing ancestors and conflicting roots remain explicit and isolated; identical
 subjects never merge. The common channel Inbox uses the same scoped thread
 projection, one representative per resolved RFC thread; a search for an older

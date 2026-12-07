@@ -854,6 +854,8 @@ message ListEmailObservationsResponse {
 message GetEmailObservationRequest {
   string account_id = 1;
   string observation_id = 2;
+  // Chronological keyset page within the resolved thread, not the mailbox.
+  crm.core.v2.PageRequest thread_page = 3;
 }
 
 // Opaque, message-scoped metadata identity, never a download handle.
@@ -886,6 +888,7 @@ message GetEmailObservationResponse {
   repeated EmailObservationAttachmentMetadata attachments = 8;
   // Exact-reference members only; ambiguous or pending messages stay isolated.
   repeated EmailThreadMessage thread_messages = 9;
+  crm.core.v2.PageInfo thread_page_info = 10;
 }
 
 service EmailInboxService {

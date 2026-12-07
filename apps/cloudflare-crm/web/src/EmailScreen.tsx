@@ -207,9 +207,13 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
       pageInfo:result.pageInfo,
     };
   },[accountId,cursor,exactMessageId,contentQuery]));
+  const [threadPage,setThreadPage]=useState({observationId:"",token:""});
+  const threadCursor=threadPage.observationId===selected?threadPage.token:"";
+  useEffect(()=>{setThreadPage({observationId:selected,token:""});},[selected]);
   const detail=useQuery(useCallback((signal:AbortSignal)=>selected?
-    api.emailInbox.getEmailObservation({accountId,observationId:selected},{signal}):Promise.resolve(undefined),
-  [accountId,selected]));
+    api.emailInbox.getEmailObservation({accountId,observationId:selected,
+      threadPage:{pageSize:25,pageToken:threadCursor}},{signal}):Promise.resolve(undefined),
+  [accountId,selected,threadCursor]));
   const threadLabel=(state:EmailThreadState,count:bigint)=>{
     if(state===EmailThreadState.ROOT||state===EmailThreadState.RESOLVED){
       const lastTwo=count%100n,last=count%10n;
@@ -275,6 +279,9 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
               </li>)}</ul>}
         </li>;
       })}</ol>
+      <Paging next={detail.data.threadPageInfo?.nextPageToken??""} busy={detail.busy}
+        onFirst={()=>setThreadPage({observationId:selected,token:""})}
+        onNext={()=>setThreadPage({observationId:selected,token:detail.data?.threadPageInfo?.nextPageToken??""})}/>
     </>}</>}
   </Card>
     {account.canReply&&!detail.busy&&!detail.error&&detail.data?.observation?.direction===EmailObservationDirection.INBOUND&&

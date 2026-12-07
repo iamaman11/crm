@@ -1554,44 +1554,91 @@ pub async fn get_observation(
     Ok((view, resolution))
 }
 
-/// Read the complete authorized RFC thread. Traverse both directions through
-/// exact indexed Message-ID reference edges, then use the domain graph to
-/// exclude pending or ambiguous candidates. Same-subject messages never join.
+/// Read one authorized page of exact RFC thread members. The selected
+/// observation and candidate ancestors are authenticated by the existing
+/// domain graph. The shared indexed projection selects the page before body
+/// decryption; ambiguous and pending observations remain isolated.
 pub async fn get_observation_thread(
     env: &Env,
     actor: &Actor,
     account: &EmailAccountId,
     message_key: &str,
+    token: &str,
+    limit: u32,
 ) -> Result<(
     ObservationView,
     crm_communications::EmailThreadResolution,
-    Vec<ObservationView>,
+    Page<ObservationView>,
 )> {
-    use crm_communications::{EmailThreadGraph, EmailThreadResolution as R};
-    if !valid_observation_key(message_key) {
+    use crm_communications::EmailThreadResolution as R;
+    if !(1..=100).contains(&limit) || token.len() > 160 {
         return Err(Error::Invalid);
     }
+    let (mut target, resolution) = get_observation(env, actor, account, message_key).await?;
+    set_thread_resolution(&mut target, &resolution);
+    let Some(root_message_id) = target.root_message_id.as_deref() else {
+        if !token.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let items = vec![target.clone()];
+        return Ok((
+            target,
+            resolution,
+            Page {
+                items,
+                next_page_token: None,
+            },
+        ));
+    };
+    let root_key = super::telegram_messages::email_observation_fingerprint(
+        env,
+        &actor.tenant,
+        account.as_str(),
+        "message",
+        root_message_id,
+    )
+    .await
+    .map_err(|_| Error::Storage)?;
+    let (time, key) = if token.is_empty() {
+        (JsValue::NULL, JsValue::NULL)
+    } else {
+        let (root, tail) = token.split_once(':').ok_or(Error::Invalid)?;
+        let (time, key) = tail.split_once(':').ok_or(Error::Invalid)?;
+        if root != root_key
+            || !valid_observation_key(key)
+            || time
+                .parse::<i64>()
+                .ok()
+                .is_none_or(|value| value < 0 || value.to_string() != time)
+        {
+            return Err(Error::Invalid);
+        }
+        (j(time), j(key))
+    };
     let db = human_db(env, actor)?;
     draft_access(&db, actor, account, false).await?;
+    let projection = thread_projection(ThreadProjectionScope::Account);
     let sql = format!(
-        "WITH RECURSIVE connected(key) AS (SELECT ?3 UNION \
-         SELECT CASE WHEN r.message_key=c.key THEN r.referenced_message_key ELSE r.message_key END \
-         FROM connected c JOIN crm_email_observation_references r ON r.tenant=?1 AND r.account_id=?2 \
-           AND (r.message_key=c.key OR r.referenced_message_key=c.key)) \
-         SELECT {OBSERVATION_COLUMNS} FROM connected c \
-         JOIN crm_email_observations o ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=c.key \
-         WHERE EXISTS(SELECT 1 FROM crm_email_account_access x \
-           WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity=?4) \
-         ORDER BY o.occurred_at ASC,o.message_key ASC"
+        r#"WITH RECURSIVE {projection}
+         SELECT {OBSERVATION_COLUMNS}
+         FROM email_thread_members m JOIN crm_email_observations o
+           ON o.tenant=?1 AND o.account_id=m.account_id AND o.message_key=m.message_key
+         WHERE m.thread_key=?4 AND m.thread_state IN ('root','resolved')
+           AND (?5 IS NULL OR o.occurred_at>CAST(?5 AS INTEGER)
+             OR (o.occurred_at=CAST(?5 AS INTEGER) AND o.message_key>?6))
+         ORDER BY o.occurred_at ASC,o.message_key ASC LIMIT ?7"#
     );
-    let rows = bind(
+    let mut rows = bind(
         &db,
         &sql,
         &[
             j(&actor.tenant),
             j(account.as_str()),
-            j(message_key),
             j(&actor.identity),
+            j(&root_key),
+            time,
+            key,
+            JsValue::from_f64(f64::from(limit + 1)),
         ],
     )
     .map_err(|_| Error::Storage)?
@@ -1600,54 +1647,36 @@ pub async fn get_observation_thread(
     .map_err(|_| Error::Storage)?
     .results::<ObservationRow>()
     .map_err(|_| Error::Storage)?;
-    let mut graph = None;
-    let mut observations = Vec::with_capacity(rows.len());
-    let mut target = None;
-    for row in rows {
-        let view = decode_observation(env, actor, account, row).await?;
-        let (key, headers) = observation_headers(actor, account, &view.payload)?;
-        if graph.is_none() {
-            graph = Some(EmailThreadGraph::try_new(key.scope()).map_err(|_| Error::Storage)?);
-        }
-        graph
-            .as_mut()
-            .ok_or(Error::Storage)?
-            .observe(headers)
-            .map_err(|_| Error::Storage)?;
-        if view.message_key == message_key {
-            target = Some((view.clone(), key.clone()));
-        }
-        observations.push((view, key));
-    }
-    let (mut target_view, target_key) = target.ok_or(Error::Forbidden)?;
-    let graph = graph.ok_or(Error::Storage)?;
-    let resolution = graph.resolve(&target_key).map_err(|_| Error::Storage)?;
-    set_thread_resolution(&mut target_view, &resolution);
-    let target_root = match &resolution {
-        R::Root(key) | R::Resolved(key) => Some(key.root_message().as_str().to_owned()),
-        R::PendingReference(_) | R::Ambiguous => None,
-    };
-    let mut thread_messages = Vec::new();
-    if let Some(root) = target_root {
-        for (mut candidate, key) in observations {
-            let candidate_resolution = graph.resolve(&key).map_err(|_| Error::Storage)?;
-            let candidate_root = match &candidate_resolution {
-                R::Root(key) | R::Resolved(key) => Some(key.root_message().as_str()),
-                R::PendingReference(_) | R::Ambiguous => None,
-            };
-            if candidate_root == Some(root.as_str()) {
-                set_thread_resolution(&mut candidate, &candidate_resolution);
-                thread_messages.push(candidate);
-            }
-        }
+    let next_page_token = if rows.len() > limit as usize {
+        rows.truncate(limit as usize);
+        rows.last()
+            .map(|row| format!("{}:{}:{}", root_key, row.occurred_at, row.message_key))
     } else {
-        // An unresolved or conflicting message is deliberately isolated. The
-        // UI can show its state, but it must not merge unrelated conversations.
-        thread_messages.push(target_view.clone());
+        None
+    };
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.message_key == target.message_key {
+            items.push(target.clone());
+        } else {
+            items.push(decode_observation(env, actor, account, row).await?);
+        }
     }
-    if thread_messages.is_empty() {
-        thread_messages.push(target_view.clone());
+    resolve_page_threads(env, actor, account, &db, &mut items).await?;
+    if items
+        .iter()
+        .any(|item| item.root_message_id.as_deref() != Some(root_message_id))
+        || (token.is_empty() && items.is_empty())
+    {
+        return Err(Error::Storage);
     }
     draft_access(&db, actor, account, false).await?;
-    Ok((target_view, resolution, thread_messages))
+    Ok((
+        target,
+        resolution,
+        Page {
+            items,
+            next_page_token,
+        },
+    ))
 }

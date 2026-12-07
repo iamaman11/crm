@@ -912,15 +912,37 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(scaleThreads.size,38,"five existing threads plus 32 roots and one resolved chain");
   const listElapsed=Math.round(performance.now()-started);
   const detailStarted=performance.now();
-  const scaleDetail=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{
-    accountId:emailId,observationId:scaleLatest,
-  });
-  assert.equal(scaleDetail.body.threadMessages.length,32);
-  assert.equal(scaleDetail.body.rootMessageId,scaleIds[0]);
+  const threadIds:string[]=[];
+  let detailToken="",detailPages=0,firstDetailToken="";
+  do{
+    const scaleDetail=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{
+      accountId:emailId,observationId:scaleLatest,threadPage:{pageSize:7,pageToken:detailToken},
+    });
+    assert.equal(scaleDetail.body.rootMessageId,scaleIds[0]);
+    assert.ok(scaleDetail.body.threadMessages.length<=7);
+    for(const entry of scaleDetail.body.threadMessages){
+      assert.ok(entry.observation?.messageId);
+      threadIds.push(entry.observation.messageId);
+    }
+    const next=scaleDetail.body.threadPageInfo?.nextPageToken??"";
+    assert.ok(!next||next!==detailToken);
+    if(!detailToken)firstDetailToken=next;
+    detailToken=next;
+    detailPages++;
+  }while(detailToken);
+  assert.deepEqual(threadIds,scaleIds,"thread detail must preserve exact chronological order across pages");
+  assert.equal(detailPages,5);
+  assert.ok(firstDetailToken);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,owner,{
+    accountId:emailId,observationId:parentObservation,threadPage:{pageSize:7,pageToken:firstDetailToken},
+  })).status,400,"cursor from a different thread must be rejected");
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailObservation,tenantB,{
+    accountId:emailId,observationId:scaleLatest,threadPage:{pageSize:7,pageToken:firstDetailToken},
+  })).status,403);
   assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n),scaleAudit);
   console.log(JSON.stringify({event:"crm.native-communications-email-scale",result:"PASS",
     added_observations:64,chain_messages:32,threads:scaleThreads.size,pages:scalePages,
-    list_elapsed_ms:listElapsed,detail_elapsed_ms:Math.round(performance.now()-detailStarted)}));
+    list_elapsed_ms:listElapsed,detail_pages:detailPages,detail_elapsed_ms:Math.round(performance.now()-detailStarted)}));
 
   // Seed a synthetic provider observation using the same account-scoped
   // authenticated encryption as the owner. The D1 trigger issues the permit.
