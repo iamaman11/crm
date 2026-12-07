@@ -362,15 +362,40 @@ pub fn encode_access_export_reference(
     reference: &PrivacyAccessExportReference,
 ) -> Result<Vec<u8>, SdkError> {
     reference.validate()?;
-    let bytes = access_export_state_json::to_vec(reference).map_err(access_export_invalid)?;
+    // The existing v1 codec permits exact JSON integers only within the
+    // JavaScript safe range. Preserve old encodings in that range and use
+    // exact decimal strings for real epoch nanoseconds, without changing
+    // the typed domain, digest, descriptor or the canonical JSON profile.
+    let mut state = serde_json::to_value(reference).map_err(access_export_invalid)?;
+    for (field, timestamp) in [
+        ("prepared_at_unix_nanos", Some(reference.prepared_at_unix_nanos)),
+        ("completed_at_unix_nanos", reference.completed_at_unix_nanos),
+    ] {
+        if let Some(timestamp) = timestamp.filter(|value| {
+            value.unsigned_abs() > crate::canonical_json::MAX_SAFE_INTEGER
+        }) {
+            state[field] = serde_json::Value::String(timestamp.to_string());
+        }
+    }
+    let bytes = access_export_state_json::to_vec(&state).map_err(access_export_invalid)?;
     validate_size(&bytes)?;
     Ok(bytes)
 }
 
 pub fn decode_access_export_reference(bytes: &[u8]) -> Result<PrivacyAccessExportReference, SdkError> {
     validate_size(bytes)?;
-    let reference: PrivacyAccessExportReference =
+    let mut state: serde_json::Value =
         access_export_state_json::from_slice(bytes).map_err(access_export_invalid)?;
+    for field in ["prepared_at_unix_nanos", "completed_at_unix_nanos"] {
+        if let Some(value) = state.get_mut(field) {
+            if let Some(decimal) = value.as_str() {
+                let timestamp = decimal.parse::<i64>().map_err(access_export_invalid)?;
+                *value = serde_json::Value::from(timestamp);
+            }
+        }
+    }
+    let reference: PrivacyAccessExportReference =
+        serde_json::from_value(state).map_err(access_export_invalid)?;
     reference.validate()?;
     if encode_access_export_reference(&reference)? != bytes {
         return Err(access_export_invalid("access export reference is not strict canonical v1"));
