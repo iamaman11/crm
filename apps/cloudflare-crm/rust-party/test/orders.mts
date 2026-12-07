@@ -246,18 +246,27 @@ export async function verifyOrders(f:Fixture){
     assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,secondLink)).status,503);
     assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,3n);
   }finally{await sql("DROP TRIGGER fixture_fail_linked_refund");}
-  const full=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,secondLink);
+  const fullRace=await Promise.all([
+    fixtureRpcRace(dispatch,rpc.applyOrderSettlement,admin,secondLink),
+    fixtureRpcRace(dispatch,rpc.applyOrderSettlement,admin,{...secondLink,sourceReference:"linked-refund-race/"+randomUUID(),precondition:pre(beforeSettlement.version+1n)})
+  ]);
+  assert.deepEqual(fullRace.map(result=>result.status).sort(),[200,409]);
+  const full=fullRace.find(result=>result.status===200)!;
+  const fullSettlement=full.body?.settlement;
+  assert.ok(fullSettlement);
+  const fullReference=fullSettlement.events.at(-1)?.sourceReference;
+  assert.ok(fullReference);
   assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,8n);
   const additional={...request,intentId:"return-"+randomUUID(),precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderReturnIntent,admin,additional)).status,409,"Settled amounts remain counted against refund capacity");
-  const corrected=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{...secondLink,action:OrderSettlementAction.CORRECT,
+  const corrected=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{...secondLink,sourceReference:fullReference,action:OrderSettlementAction.CORRECT,
     fact:{...secondLink.fact,returnIntentId:undefined,amount:{minorUnits:4n,currencyCode:"USD"}},
-    precondition:pre(full.body.settlement!.version)});
+    precondition:pre(fullSettlement.version)});
   assert.equal(corrected.body.settlement?.events.at(-1)?.fact?.returnIntentId,linkedId);
   assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,7n);
   const voidFirst=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{...linkRequest,action:OrderSettlementAction.VOID,fact:undefined,precondition:pre(corrected.body.settlement!.version)});
   assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,4n);
-  await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{...secondLink,action:OrderSettlementAction.VOID,fact:undefined,precondition:pre(voidFirst.body.settlement!.version)});
+  await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{...secondLink,sourceReference:fullReference,action:OrderSettlementAction.VOID,fact:undefined,precondition:pre(voidFirst.body.settlement!.version)});
   assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,0n);
   await fixtureRpc(dispatch,rpc.cancelOrderReturnIntent,admin,{orderId,intentId:linkedId,reason:"Withdrawn after void",precondition:pre(1n)});
   assert.ok((await linkedRead())?.cancelledAt);
@@ -681,11 +690,58 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.reload();
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
       await intentPanel.getByText(/Возврат средств · 0\.03 USD · Запрошен · Browser refund intent/).waitFor();
+      // Exercise the new owner-linked projection through the actual mobile
+      // write path. Corrections/voids must recompute the existing intent.
+      const linkedReference="browser-linked-refund-"+randomUUID();
+      const linkedSecondReference="browser-linked-refund-"+randomUUID();
+      await intentPanel.getByRole("button",{name:"Связать учётные сведения",exact:true}).click();
+      const linkedField=page.getByLabel("Связанный запрос возврата средств (необязательно)",{exact:true});
+      const selectedIntent=await linkedField.inputValue();
+      assert.ok(selectedIntent);
+      const recordLinked=async(reference:string,amount:string)=>{
+        await intentPanel.getByRole("button",{name:"Связать учётные сведения",exact:true}).click();
+        assert.equal(await linkedField.inputValue(),selectedIntent);
+        await page.getByLabel("Внешний идентификатор расчёта",{exact:true}).fill(reference);
+        await page.getByLabel("Сумма в минимальных единицах валюты",{exact:true}).fill(amount);
+        await page.getByLabel("Валюта расчёта",{exact:true}).fill("USD");
+        await page.getByLabel("Дата внешнего расчёта",{exact:true}).fill(new Date(Date.now()-1000).toISOString());
+        await page.getByLabel("Идентификатор подтверждающего материала",{exact:true}).fill("browser-linked-evidence");
+        await page.getByLabel("Обоснование сверки",{exact:true}).fill("Внутренние сведения о возврате");
+        await save();
+      };
+      await recordLinked(linkedReference,"1");
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Частично сверено · Browser refund intent/).waitFor();
+      await recordLinked(linkedSecondReference,"2");
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Полностью сверено · Browser refund intent/).waitFor();
+      assert.equal(await intentPanel.getByRole("button",{name:"Связать учётные сведения",exact:true}).count(),0);
+      assert.equal(await intentPanel.getByRole("button",{name:/^Отменить намерение /}).count(),0);
+      await page.reload();
+      await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Полностью сверено · Browser refund intent/).waitFor();
+      await page.getByLabel("Действие сверки",{exact:true}).selectOption(String(OrderSettlementAction.CORRECT));
+      await page.getByLabel("Направление внешнего расчёта",{exact:true}).selectOption(String(OrderSettlementDirection.REFUND));
+      await page.getByLabel("Внешний идентификатор расчёта",{exact:true}).fill(linkedSecondReference);
+      await page.getByLabel("Сумма в минимальных единицах валюты",{exact:true}).fill("1");
+      await page.getByLabel("Валюта расчёта",{exact:true}).fill("USD");
+      await page.getByLabel("Дата внешнего расчёта",{exact:true}).fill(new Date(Date.now()-1000).toISOString());
+      await page.getByLabel("Идентификатор подтверждающего материала",{exact:true}).fill("browser-linked-correction");
+      await page.getByLabel("Обоснование сверки",{exact:true}).fill("Коррекция учётного сведения");
+      await save();
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Частично сверено · Browser refund intent/).waitFor();
+      await intentPanel.getByText("Сверено: 0.02 USD · Запрос "+selectedIntent,{exact:true}).waitFor();
+      for(const reference of [linkedReference,linkedSecondReference]){
+        await page.getByLabel("Действие сверки",{exact:true}).selectOption(String(OrderSettlementAction.VOID));
+        await page.getByLabel("Внешний идентификатор расчёта",{exact:true}).fill(reference);
+        await page.getByLabel("Обоснование сверки",{exact:true}).fill("Аннулирование учётного сведения");
+        await save();
+        await page.getByText("Зарегистрировано возвратов: "+(reference===linkedReference?"0.01":"0.00")+" USD",{exact:true}).waitFor();
+      }
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Запрошен · Browser refund intent/).waitFor();
       await intentPanel.getByLabel("Причина отмены намерения",{exact:true}).fill("Withdraw browser intent");
       await intentPanel.getByRole("button",{name:/^Отменить намерение /}).click();
       await intentPanel.getByText(/Возврат средств · 0\.03 USD · Отменён · Browser refund intent/).waitFor();
       await page.getByText("Нет активных подтверждений",{exact:true}).waitFor();
-      console.log(JSON.stringify({event:"crm.browser.order-return-intent",result:"PASS",reload:true,cancel:true,no_settlement_effect:true}));
+      console.log(JSON.stringify({event:"crm.browser.order-return-intent",result:"PASS",mobile:true,reload:true,linked_partial:true,linked_full:true,correction:true,void:true,cancel:true,no_external_effect:true}));
     }finally{await adminContext.close();}
 
     const viewerContext=await browser.newContext({

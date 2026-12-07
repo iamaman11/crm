@@ -551,7 +551,21 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  const exactResolve={priceBookId:targetBook.priceBookId,priceBookVersionId:targetBook.versionId,catalogItemVersionId:serviceV2,quantity:"1",currencyCode:"USD",effectiveAt:current};
  const originalPrice=(await fixtureRpc(dispatch,rpc.resolvePrice,admin,exactResolve)).body.price;
  const foreignPrice=(await fixtureRpc(dispatch,rpc.resolvePrice,tenantB,exactResolve)).body.price;
- assert.deepEqual(foreignPrice,originalPrice);
+ assert.ok(originalPrice);
+ assert.ok(foreignPrice);
+ assert.equal(serviceSource.versionNumber,2n);
+ // A target draft starts an independent revision history. Keep every typed
+ // price field equal and check the owner explanation for the local revision.
+ const sourceRevisionText=`item ${serviceId} version 2;`;
+ const targetRevisionText=`item ${serviceId} version 1;`;
+ assert.ok(originalPrice.matchExplanation.includes(sourceRevisionText));
+ assert.ok(foreignPrice.matchExplanation.includes(targetRevisionText));
+ assert.deepEqual(foreignPrice,{...originalPrice,
+   matchExplanation:originalPrice.matchExplanation.replace(sourceRevisionText,targetRevisionText)});
+ const publishedTarget=(await fixtureRpc(dispatch,rpc.getCatalogItem,tenantB,{itemId:serviceId,versionId:serviceV2})).body.item;
+ assert.ok(publishedTarget?.publishedAt);
+ assert.equal(publishedTarget.versionNumber,1n);
+ assert.equal(publishedTarget.versionId,serviceSource.versionId);
  assert.deepEqual((await fixtureRpc(dispatch,rpc.getCatalogItem,admin,{itemId:serviceId,versionId:serviceV2})).body.item,serviceSource);
  console.log(JSON.stringify({event:"crm.catalog.portability.cross-tenant",result:"PASS",source_sha:sourceSha,exact_item_version:true,exact_price:true,independent_tenant:true,replay:true,explicit_publish:true}));
 }
