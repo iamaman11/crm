@@ -1286,7 +1286,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      accountRows[2]?.includes(accountNote),"Account history must contain deal events and own note");
    const partyTimelineAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
    await navigate("parties?partyId="+encodeURIComponent(partyId),"Люди и организации");
-   const partyAccount=customer360.locator("p").filter({has:customer360.getByRole("link",{name:"Browser Account "+runId,exact:true})});
+   const partyAccount=customer360.locator("p").filter({has:page.getByRole("link",{name:"Browser Account "+runId,exact:true})});
    await expect(partyAccount).toContainText("Основной участник");
    await partyAccount.getByRole("button",{name:"История клиента",exact:true}).click();
    const partyTimeline=customer360.getByRole("region",{name:"История выбранного клиента",exact:true});

@@ -957,6 +957,41 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.deepEqual({...repeated,holdEvaluatedAtUnixNanos:preview.holdEvaluatedAtUnixNanos},preview);
   assert.equal((await fixtureRpcError(dispatch,privacy.previewOwnPrivacyScope,viewer,{caseId})).body.code,"permission_denied");
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),before);
+  // Reuse the durable export owner, but select only the verified Party.
+  const scopeExport={exportJobId:"privacy-data-own-export",kindFilter:PartyExportKind.PERSON,maximumResources:1,
+    privacyCaseId:caseId,expectedPrivacyCaseVersion:3n,precondition:{idempotencyKey:"privacy-data-own-export-create"}};
+  const exportMethods=CustomerDataExportService.method;
+  assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,viewer,scopeExport)).body.code,"permission_denied");
+  assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,admin,{...scopeExport,maximumResources:2})).body.code,"invalid_argument");
+  assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,admin,{...scopeExport,expectedPrivacyCaseVersion:2n})).body.code,"aborted");
+  const ownExportCreated=await fixtureRpc(dispatch,exportMethods.createPartyExportJob,admin,scopeExport);
+  assert.equal(ownExportCreated.body.exportJob?.privacySubjectPartyId,ownParty);
+  assert.equal(ownExportCreated.body.exportJob?.privacyCaseId,caseId);
+  assert.notEqual(ownExportCreated.body.exportJob?.specificationVersionId,createdExport.body.exportJob?.specificationVersionId);
+  const createProof=(await fixtureRpc(dispatch,exportMethods.getPartyExportJob,admin,{
+    exportJobId:scopeExport.exportJobId,receiptIdempotencyKey:scopeExport.precondition.idempotencyKey})).body.confirmedMutation;
+  assert.equal(createProof?.resourceVersion,1n);
+  assert.equal(createProof?.originalRequestId,ownExportCreated.body.receipt?.originalRequestId);
+  const ownExport=(await fixtureRpc(dispatch,exportMethods.startPartyExportExecution,admin,{
+    exportJobId:scopeExport.exportJobId,expectedVersion:ownExportCreated.body.exportJob!.version,
+    precondition:{idempotencyKey:"privacy-data-own-export-execute"}})).body.exportJob!;
+  assert.equal(ownExport.status,PartyExportJobStatus.COMPLETED);
+  assert.equal(ownExport.selectedResources,1);
+  assert.deepEqual(await sql("SELECT party_id FROM crm_customer_data_export_selection WHERE tenant=? AND job_id=?",tenant,ownExport.exportJobId),[{party_id:ownParty}]);
+  const ownChunks:Uint8Array[]=[];
+  for(let index=0;index<ownExport.chunkCount;index++){
+    ownChunks.push((await fixtureRpc(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{
+      exportJobId:ownExport.exportJobId,chunkIndex:index})).body.chunkBytes);
+  }
+  const ownCsv=Buffer.concat(ownChunks.map(bytes=>Buffer.from(bytes))).toString("utf8");
+  assert.ok(ownCsv.includes(ownParty)&&ownCsv.includes("Privacy Person One"));
+  assert.ok(!ownCsv.includes("Privacy Person Two")&&!ownCsv.includes(String(other.party_id)));
+  const filtered=(await fixtureRpc(dispatch,exportMethods.listPartyExportJobs,admin,{
+    privacyCaseId:caseId,page:{pageSize:10}})).body.exportJobs;
+  assert.deepEqual(filtered.map(j=>j.exportJobId),[ownExport.exportJobId]);
+  assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId})).body.privacyCase?.version,3n);
+  console.log(JSON.stringify({event:"crm.native-w8-privacy-party-export",result:"PASS",exact_subject:true,
+    case_version_pinned:true,creation_receipt:true,artifact_bytes:true,full_privacy_completed:false}));
   console.log(JSON.stringify({event:"crm.native-w8-privacy-data-operations",result:"PASS",
     partial_owner:true,subject_bound_import:true,subject_bound_prepared_row:true,unresolved_prepared_excluded:true,
     subject_bound_export_selection:true,subject_bound_sync_ack:true,subject_bound_invalid_diagnostic:true,

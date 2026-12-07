@@ -239,6 +239,9 @@ impl CustomerDataOperationsJobsV2Service {
             export_job_id: job.job_id().as_str().to_owned(),
             kind_filter: kind_filter.into(),
             maximum_resources: job.specification().scope().maximum_resources(),
+            privacy_case_id: job.specification().scope().privacy_subject().map(|s| s.case_id().as_str().to_owned()),
+            privacy_case_version: job.specification().scope().privacy_subject().map(|s| s.case_version()),
+            privacy_subject_party_id: job.specification().scope().privacy_subject().map(|s| s.party_id().as_str().to_owned()),
             specification_version_id: job.specification().version_id().as_str().to_owned(),
             fields: job
                 .specification()
@@ -1295,8 +1298,29 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?
         };
-        let scope = PartyExportScope::try_new(kind, input.maximum_resources)
-            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        let scope = match (
+            input.privacy_case_id.as_deref(),
+            input.expected_privacy_case_version,
+        ) {
+            (None, None) => PartyExportScope::try_new(kind, input.maximum_resources)
+                .map_err(|error| ConnectError::invalid_argument(error.code))?,
+            (Some(case_id), Some(version))
+                if !case_id.is_empty()
+                    && version > 0
+                    && kind == Some(PartyExportKindFilter::Person)
+                    && input.maximum_resources == 1 =>
+            {
+                owner::privacy_export_scope(&self.d1()?, &self.actor.tenant, case_id, version)
+                    .await
+                    .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                    .map_err(|failure| failure.connect("CreatePartyExportJob", &self.request_id))?
+            }
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "PRIVACY_EXPORT_SCOPE_INVALID",
+                ));
+            }
+        };
         let profile = PartyExportProfile::v1(fields, "crm.customer_data.export_job.d1.v2")
             .map_err(|error| ConnectError::invalid_argument(error.code))?;
         let specification = PartyExportSpecification::try_new(scope, profile)
@@ -1435,8 +1459,21 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
         )
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        let confirmed_mutation = match receipt_key(input.receipt_idempotency_key.as_deref())? {
+            None => None,
+            Some(key) => owner::export_creation_proof(&self.d1()?, &self.actor.tenant, &job, key)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                .map(|original_request_id| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    resource_version: 1,
+                    original_request_id,
+                    ..Default::default()
+                }),
+        };
         RpcResponse::ok(csv_wire::GetPartyExportJobResponse {
             export_job: Some(Self::export_job_view(&job, chunks)).into(),
+            confirmed_mutation: confirmed_mutation.into(),
             ..Default::default()
         })
     }
@@ -1458,6 +1495,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
             &self.d1()?,
             &self.actor.tenant,
             status,
+            input.privacy_case_id.as_deref(),
             &input.page.page_token,
             page_size,
         )

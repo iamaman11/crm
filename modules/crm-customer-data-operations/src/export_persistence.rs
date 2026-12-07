@@ -4,7 +4,7 @@ use crate::export::{
     PartyExportReconciliation, PartyExportScope, PartyExportSelectionSummary,
     PartyExportSpecification,
 };
-use crm_module_sdk::{ErrorCategory, SdkError};
+use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -13,7 +13,7 @@ pub const EXPORT_JOB_STATE_SCHEMA_VERSION: &str = "1.0.0";
 pub const EXPORT_JOB_STATE_MAXIMUM_BYTES: u64 = 256 * 1024;
 pub const EXPORT_JOB_STATE_RETENTION_POLICY_ID: &str = "crm.customer_data.export_job";
 
-const EXPORT_JOB_STATE_DESCRIPTOR: &[u8] = b"crm.customer-data-operations.export_job.state/v1:job_id,specification[scope[kind_filter,maximum_resources],profile[fields,retention_policy_id],specification_version_id],status,selection[manifest_sha256,selected_resources],checkpoint_manifest_position,execution_attempts,last_execution_error_code,artifact[file_id,content_sha256,size_bytes,retention_policy_id],reconciliation[selected_resources,emitted_rows,excluded_not_visible,excluded_version_changed,excluded_unavailable,redacted_fields],created_at_unix_nanos,updated_at_unix_nanos,version";
+const EXPORT_JOB_STATE_DESCRIPTOR: &[u8] = b"crm.customer-data-operations.export_job.state/v1:job_id,specification[scope[kind_filter,maximum_resources,privacy_subject?[case_id,case_version,party_id]],profile[fields,retention_policy_id],specification_version_id],status,selection[manifest_sha256,selected_resources],checkpoint_manifest_position,execution_attempts,last_execution_error_code,artifact[file_id,content_sha256,size_bytes,retention_policy_id],reconciliation[selected_resources,emitted_rows,excluded_not_visible,excluded_version_changed,excluded_unavailable,redacted_fields],created_at_unix_nanos,updated_at_unix_nanos,version";
 
 pub fn export_job_state_descriptor_hash() -> [u8; 32] {
     Sha256::digest(EXPORT_JOB_STATE_DESCRIPTOR).into()
@@ -71,6 +71,16 @@ struct PartyExportSpecificationStateV1 {
 struct PartyExportScopeStateV1 {
     kind_filter: Option<PartyExportKindFilterState>,
     maximum_resources: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    privacy_subject: Option<PrivacyExportSubjectState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrivacyExportSubjectState {
+    case_id: String,
+    case_version: i64,
+    party_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +173,13 @@ impl From<&PartyExportSpecification> for PartyExportSpecificationStateV1 {
             scope: PartyExportScopeStateV1 {
                 kind_filter: specification.scope().kind_filter().map(Into::into),
                 maximum_resources: specification.scope().maximum_resources(),
+                privacy_subject: specification.scope().privacy_subject().map(|subject| {
+                    PrivacyExportSubjectState {
+                        case_id: subject.case_id().as_str().to_owned(),
+                        case_version: subject.case_version(),
+                        party_id: subject.party_id().as_str().to_owned(),
+                    }
+                }),
             },
             profile: PartyExportProfileStateV1 {
                 fields: specification
@@ -396,10 +413,26 @@ impl ExportJobStateV1 {
 
 impl PartyExportSpecificationStateV1 {
     fn try_into_domain(&self) -> Result<PartyExportSpecification, SdkError> {
-        let scope = PartyExportScope::try_new(
-            self.scope.kind_filter.map(Into::into),
-            self.scope.maximum_resources,
-        )
+        let scope = match &self.scope.privacy_subject {
+            None => PartyExportScope::try_new(
+                self.scope.kind_filter.map(Into::into),
+                self.scope.maximum_resources,
+            ),
+            Some(subject) => {
+                if self.scope.kind_filter != Some(PartyExportKindFilterState::Person)
+                    || self.scope.maximum_resources != 1
+                {
+                    return Err(persisted_error("invalid privacy export scope".to_owned()));
+                }
+                PartyExportScope::for_privacy_case(
+                    RecordId::try_new(subject.case_id.clone())
+                        .map_err(|error| persisted_domain_error("privacy case", error))?,
+                    subject.case_version,
+                    RecordId::try_new(subject.party_id.clone())
+                        .map_err(|error| persisted_domain_error("privacy subject", error))?,
+                )
+            }
+        }
         .map_err(|error| persisted_domain_error("export scope", error))?;
         let profile = PartyExportProfile::v1(
             self.profile

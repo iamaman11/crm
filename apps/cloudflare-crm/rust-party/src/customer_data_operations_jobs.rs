@@ -1908,26 +1908,43 @@ pub(super) async fn get_export_job(
 ) -> Result<Option<PartyExportJob>> {
     read_export_job(db, tenant, id).await
 }
-pub(super) async fn create_export_job(
+pub(super) async fn privacy_export_scope(
     db: &D1Database,
-    actor: &access::Actor,
-    export_job_id: &str,
-    specification: PartyExportSpecification,
-    key: &str,
-    request_id: &str,
-) -> Result<std::result::Result<(PartyExportJob, bool, String), parties::MutationFailure>> {
-    let kind_filter = specification.scope().kind_filter();
-    let maximum_resources = specification.scope().maximum_resources();
-    if !source_key(key)
-        || export_job_id.is_empty()
-        || maximum_resources == 0
-        || maximum_resources > 100
-    {
-        return Ok(Err(invalid("CUSTOMER_DATA_EXPORT_JOB_DECLARATION_INVALID")));
+    tenant: &str,
+    case_id: &str,
+    case_version: i64,
+) -> Result<std::result::Result<PartyExportScope, parties::MutationFailure>> {
+    let Some(case) = super::customer_privacy::stored(db, tenant, case_id).await? else {
+        return Ok(Err(missing("PRIVACY_CASE_NOT_FOUND")));
+    };
+    let Ok(version) = u64::try_from(case_version) else {
+        return Ok(Err(invalid("PRIVACY_CASE_VERSION_INVALID")));
+    };
+    if case.version() != version {
+        return Ok(Err(conflict("PRIVACY_CASE_VERSION_CONFLICT")));
     }
-    let operation = "export.job.create";
-    // Preserve the frozen digest for the original full-field specification.
-    let operation_digest = if specification.profile().fields().len() == 4 {
+    let party_id = match case.party_export_subject(version) {
+        Ok(id) => id.clone(),
+        Err(error) => return Ok(Err(precondition(error.code()))),
+    };
+    if super::identity_resolution::has_active_lineage(db, tenant, party_id.as_str()).await? {
+        return Ok(Err(precondition(
+            "PRIVACY_SCOPE_CANONICAL_GENERATION_REQUIRED",
+        )));
+    }
+    let scope = PartyExportScope::for_privacy_case(
+        case.case_id().clone(),
+        case_version,
+        party_id,
+    )
+    .map_err(sdk_error)?;
+    Ok(Ok(scope))
+}
+
+fn export_creation_digest(export_job_id: &str, specification: &PartyExportSpecification) -> String {
+    if specification.profile().fields().len() == 4 && specification.scope().privacy_subject().is_none() {
+        let kind_filter = specification.scope().kind_filter();
+        let maximum_resources = specification.scope().maximum_resources();
         digest(&format!(
             "{export_job_id}:{kind_filter:?}:{maximum_resources}"
         ))
@@ -1940,7 +1957,50 @@ pub(super) async fn create_export_job(
             ])
             .to_string(),
         )
+    }
+}
+
+pub(super) async fn export_creation_proof(
+    db: &D1Database,
+    tenant: &str,
+    job: &PartyExportJob,
+    key: &str,
+) -> Result<Option<String>> {
+    let Some(row) = operation_receipt(db, tenant, key).await? else {
+        return Ok(None);
     };
+    let expected = export_creation_digest(job.job_id().as_str(), job.specification());
+    if row.operation != "export.job.create" || row.digest != expected {
+        return Ok(None);
+    }
+    let result: ReceiptResult = serde_json::from_str(&row.result_state)
+        .map_err(|_| worker::Error::RustError("CUSTOMER_DATA_EXPORT_RECEIPT_INVALID".into()))?;
+    if result.job_id.as_deref() != Some(job.job_id().as_str())
+        || row.original_request_id.is_empty()
+    {
+        return Ok(None);
+    }
+    Ok(Some(row.original_request_id))
+}
+
+pub(super) async fn create_export_job(
+    db: &D1Database,
+    actor: &access::Actor,
+    export_job_id: &str,
+    specification: PartyExportSpecification,
+    key: &str,
+    request_id: &str,
+) -> Result<std::result::Result<(PartyExportJob, bool, String), parties::MutationFailure>> {
+    let maximum_resources = specification.scope().maximum_resources();
+    if !source_key(key)
+        || export_job_id.is_empty()
+        || maximum_resources == 0
+        || maximum_resources > 100
+    {
+        return Ok(Err(invalid("CUSTOMER_DATA_EXPORT_JOB_DECLARATION_INVALID")));
+    }
+    let operation = "export.job.create";
+    let operation_digest = export_creation_digest(export_job_id, &specification);
     if let Some(old) = operation_receipt(db, &actor.tenant, key).await? {
         let result = match receipt_replay(&old, operation, &operation_digest) {
             Ok(v) => v,
@@ -2132,6 +2192,20 @@ pub(super) async fn start_export_execution(
     if job.version() != expected_version {
         return Ok(Err(conflict("CUSTOMER_DATA_EXPORT_JOB_VERSION_CONFLICT")));
     }
+    if let Some(subject) = job.specification().scope().privacy_subject() {
+        let current = privacy_export_scope(
+            db,
+            &actor.tenant,
+            subject.case_id().as_str(),
+            subject.case_version(),
+        )
+        .await?;
+        match current {
+            Ok(scope) if &scope == job.specification().scope() => {}
+            Ok(_) => return Ok(Err(conflict("PRIVACY_EXPORT_SUBJECT_CHANGED"))),
+            Err(failure) => return Ok(Err(failure)),
+        }
+    }
     let mut statements = Vec::new();
     let mut expected_db_version = expected_version;
     let mut selection_items = Vec::<PartyExportSelectionItem>::new();
@@ -2170,15 +2244,25 @@ pub(super) async fn start_export_execution(
                 worker::Error::RustError("CUSTOMER_DATA_EXPORT_SELECTION_LIMIT_INVALID".into())
             })?
             .min(MAX_EXPORT_SELECTION);
-        let (rows, _) = parties::list_page_typed(
-            db,
-            &actor.tenant,
-            "",
-            maximum_resources + 1,
-            kind_filter,
-            "",
-        )
-        .await?;
+        let rows = if let Some(subject) = job.specification().scope().privacy_subject() {
+            let Some(party) = parties::stored(db, &actor.tenant, subject.party_id().as_str()).await? else {
+                return Ok(Err(missing("PRIVACY_EXPORT_SUBJECT_NOT_FOUND")));
+            };
+            if party.kind() != DomainPartyKind::Person {
+                return Ok(Err(precondition("PRIVACY_EXPORT_SUBJECT_INVALID")));
+            }
+            vec![party]
+        } else {
+            parties::list_page_typed(
+                db,
+                &actor.tenant,
+                "",
+                maximum_resources + 1,
+                kind_filter,
+                "",
+            )
+            .await?.0
+        };
         if rows.len() > maximum_resources {
             return Ok(Err(precondition(
                 "CUSTOMER_DATA_EXPORT_SCOPE_LIMIT_EXCEEDED",
@@ -2587,12 +2671,14 @@ pub(super) async fn list_export_jobs(
     db: &D1Database,
     tenant: &str,
     status: Option<&str>,
+    privacy_case: Option<&str>,
     cursor: &str,
     page_size: u32,
 ) -> Result<Vec<PartyExportJob>> {
     let rows=bind(db,
-      "SELECT state FROM crm_customer_data_export_jobs WHERE tenant=? AND (?='' OR status=?) AND id>? ORDER BY id LIMIT ?",
+      "SELECT state FROM crm_customer_data_export_jobs WHERE tenant=? AND (?='' OR status=?) AND (?='' OR json_extract(state,'$.specification.scope.privacy_subject.case_id')=?) AND id>? ORDER BY id LIMIT ?",
       &[JsValue::from_str(tenant),JsValue::from_str(status.unwrap_or("")),JsValue::from_str(status.unwrap_or("")),
+        JsValue::from_str(privacy_case.unwrap_or("")),JsValue::from_str(privacy_case.unwrap_or("")),
         JsValue::from_str(cursor),JsValue::from_f64(page_size.clamp(1,100) as f64)])?
       .all().await?.results::<StateOnly>()?;
     rows.into_iter()

@@ -652,9 +652,10 @@ export function DataScreen() {
         <Button disabled={!!durableAction||durableBusy||!Number.isInteger(exportMaximum)||exportMaximum<1||exportMaximum>100} onClick={()=>void runDurableAction("create-export",createExportJob)}>Создать пакетный экспорт участников</Button>
         {exportJobs.length===0?<p>Заданий экспорта пока нет.</p>:exportJobs.map(job=><article key={job.exportJobId}>
           <p><strong>{job.exportJobId}</strong> · {exportStatusLabel(job.status)}</p>
+          {job.privacyCaseId&&<p>Частичный экспорт Privacy: обращение {job.privacyCaseId} · версия {job.privacyCaseVersion?.toString()} · <a href={partyHref(job.privacySubjectPartyId??"")}>Исходный субъект</a></p>}
           <p>Версия спецификации: <code>{job.specificationVersionId}</code></p>
           <p>Поля: {job.fields.map(field=>exportFieldLabels[field]??"Неизвестно").join(", ")}</p>
-          <Button variant="secondary" disabled={!job.specificationVersionId||!job.fields.length||!!durableAction||durableBusy}
+          <Button variant="secondary" disabled={!!job.privacyCaseId||!job.specificationVersionId||!job.fields.length||!!durableAction||durableBusy}
             onClick={()=>{setExportKind(job.kindFilter);
               setExportMaximum(job.maximumResources);setExportFields(job.fields);setExportPin(job.specificationVersionId);}}>Использовать спецификацию экспорта</Button>
           <p>Выбрано: {job.selectedResources}; checkpoint: {job.checkpointManifestPosition}; попыток: {job.executionAttempts}; частей: {job.chunkCount}; размер: {job.sizeBytes.toString()} байт.</p>

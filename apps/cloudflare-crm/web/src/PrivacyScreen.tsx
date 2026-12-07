@@ -4,7 +4,7 @@ import {PartyPicker} from "./Pickers";
 import {partyHref} from "./routes";
 import type {PrivacyCase} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
-import {PrivacyCaseKind,PrivacyCaseStatus} from "@ultimate-crm/client/cloudflare";
+import {PrivacyCaseKind,PrivacyCaseStatus,PartyExportKind,PartyExportJobStatus,MemberRole} from "@ultimate-crm/client/cloudflare";
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,useReadAction,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 const kinds:Partial<Record<PrivacyCaseKind,string>>={
@@ -84,6 +84,21 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     refresh:restrictions.reload
   });
   const [selected,setSelected]=useState<PrivacyCase>();
+  const member=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const [exportId,setExportId]=useState(newId);
+  const [exportCursor,setExportCursor]=useState("");
+  const exportCaseId=member.data?.role===MemberRole.ADMIN&&member.data.active&&selected?.subjectVerified&&
+    (selected.kind===PrivacyCaseKind.ACCESS||selected.kind===PrivacyCaseKind.PORTABILITY_EXPORT)?selected.caseId:"";
+  const caseExports=useQuery(useCallback(async(signal:AbortSignal)=>exportCaseId?
+    api.dataExport.listPartyExportJobs({privacyCaseId:exportCaseId,page:{pageSize:25,pageToken:exportCursor}},{signal}):undefined,
+    [exportCaseId,exportCursor]));
+  const caseExportMutation=useMutation({
+    storageKey:"crm.privacy.case-export.pending.v1",
+    lookup:async({resourceId,key},signal)=>(await api.dataExport.getPartyExportJob({
+      exportJobId:resourceId,receiptIdempotencyKey:key
+    },{signal})).confirmedMutation,
+    refresh:caseExports.reload
+  });
   const [caseRestrictionCursor,setCaseRestrictionCursor]=useState("");
   const [caseRestrictionId,setCaseRestrictionId]=useState(newId);
   const restrictionCaseId=selected?.kind===PrivacyCaseKind.RESTRICT_PROCESSING&&selected.subjectVerified?selected.caseId:"";
@@ -177,7 +192,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     {query.data?.cases.map(c=><Card key={c.caseId} title={kinds[c.kind]??"Запрос"}>
       <p>{statuses[c.status]??"Неизвестный статус"} · версия {c.version.toString()}</p>
       <p><small>ID: {c.caseId}</small></p><Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={async()=>{
-        try {setSelected((await api.privacy.getPrivacyCase({caseId:c.caseId})).privacyCase);setCaseRestrictionCursor("");setCaseRestrictionId(newId());mutation.changed();caseRestrictionMutation.changed();}
+        try {setSelected((await api.privacy.getPrivacyCase({caseId:c.caseId})).privacyCase);setCaseRestrictionCursor("");setCaseRestrictionId(newId());setExportCursor("");setExportId(newId());mutation.changed();caseRestrictionMutation.changed();caseExportMutation.changed();}
         catch(error){await mutation.reportError(error);}
       }}>Открыть запрос</Button>
     </Card>)}
@@ -204,6 +219,24 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         </FormGrid>
         <Button type="submit" disabled={mutation.busy||mutation.pending}>Подтвердить свою личность</Button>
       </form>}
+      {exportCaseId&&<Card title="Экспорт исходной записи по обращению">
+        <p>CSV включает только исходную запись подтверждённого человека. Это часть ответа, а не полный экспорт персональных данных.</p>
+        <QueryNotice query={caseExports}/>
+        {selected.status===PrivacyCaseStatus.SUBJECT_VERIFIED&&<Button
+          disabled={caseExports.busy||!!caseExports.error||caseExportMutation.busy||caseExportMutation.pending}
+          onClick={()=>void caseExportMutation.runIntent(()=>prepareMutation(api.dataExport.createPartyExportJob,{
+            exportJobId:exportId,kindFilter:PartyExportKind.PERSON,maximumResources:1,
+            privacyCaseId:selected.caseId,expectedPrivacyCaseVersion:selected.version,
+            precondition:{idempotencyKey:caseExportMutation.key}
+          },exportId),async()=>{setExportId(newId());await caseExports.reload();})}>Создать экспорт исходной записи</Button>}
+        {caseExports.data?.exportJobs.map(job=><article key={job.exportJobId}>
+          <p>Задание {job.exportJobId} · {job.status===PartyExportJobStatus.COMPLETED?"Файл сформирован":job.status===PartyExportJobStatus.CANCELLED?"Отменено":"Ожидает исполнения"} · версия {job.version.toString()}</p>
+          <a href={"#data"}>Открыть задания импорта и экспорта</a>
+        </article>)}
+        <Paging next={caseExports.data?.pageInfo?.nextPageToken??""} busy={caseExports.busy}
+          onFirst={()=>setExportCursor("")} onNext={()=>setExportCursor(caseExports.data?.pageInfo?.nextPageToken??"")}/>
+        <MutationNotice state={caseExportMutation}/>
+      </Card>}
       {restrictionCaseId&&<Card title="Исполнение обращения: коммуникации">
         <p>Ограничение применяется к подтверждённому субъекту обращения через существующую политику согласий. Это не завершает запрос об ограничении всей обработки.</p>
         <QueryNotice query={caseRestrictions}/>
@@ -279,5 +312,6 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     </SelectField></FormGrid><Button type="submit" disabled={mutation.busy||mutation.pending}>Создать обращение</Button></form><MutationNotice state={mutation}/></RecordPanel>
     {!createOpen&&!selected&&<MutationNotice state={mutation}/>}
     {!restrictionCaseId&&<MutationNotice state={caseRestrictionMutation}/>}
+    {!exportCaseId&&<MutationNotice state={caseExportMutation}/>}
   </>;
 }

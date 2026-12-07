@@ -875,3 +875,54 @@ CREATE TRIGGER crm_party_relationship_hierarchy_update_guard
    SELECT 1 FROM descendants WHERE party_id=NEW.from_party
   ) THEN RAISE(ABORT,'PARTY_RELATIONSHIPS_HIERARCHY_CONFLICT') END;
  END;
+
+-- A bounded Privacy export is one original subject, never a tenant-wide selection.
+CREATE INDEX crm_customer_data_export_privacy_case
+ ON crm_customer_data_export_jobs(tenant,json_extract(state,'$.specification.scope.privacy_subject.case_id'),id)
+ WHERE json_extract(state,'$.specification.scope.privacy_subject.case_id') IS NOT NULL;
+CREATE TRIGGER crm_customer_data_export_privacy_create_guard
+ BEFORE INSERT ON crm_customer_data_export_jobs
+ WHEN json_extract(NEW.state,'$.specification.scope.privacy_subject') IS NOT NULL
+ BEGIN
+  SELECT CASE WHEN NOT EXISTS(
+   SELECT 1 FROM crm_privacy_case_records c
+   WHERE c.tenant=NEW.tenant
+    AND c.id=json_extract(NEW.state,'$.specification.scope.privacy_subject.case_id')
+    AND c.version=json_extract(NEW.state,'$.specification.scope.privacy_subject.case_version')
+    AND json_extract(c.state,'$.status.code')='subject_verified'
+    AND json_extract(c.state,'$.kind') IN ('access','portability_export')
+    AND json_extract(c.state,'$.subject_binding.canonical_party_id')=json_extract(NEW.state,'$.specification.scope.privacy_subject.party_id')
+    AND json_extract(c.state,'$.subject_binding.submitted_party_id')=json_extract(NEW.state,'$.specification.scope.privacy_subject.party_id')
+    AND json_extract(c.state,'$.subject_binding.identity_resolution_generation')='1'
+  ) OR EXISTS(
+   SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=NEW.tenant AND m.status='active'
+    AND (m.source_party=json_extract(NEW.state,'$.specification.scope.privacy_subject.party_id')
+      OR m.survivor_party=json_extract(NEW.state,'$.specification.scope.privacy_subject.party_id'))
+  ) THEN RAISE(ABORT,'PRIVACY_EXPORT_CASE_CHANGED') END;
+ END;
+CREATE TRIGGER crm_customer_data_export_privacy_update_guard
+ BEFORE UPDATE ON crm_customer_data_export_jobs
+ WHEN json_extract(OLD.state,'$.specification.scope.privacy_subject') IS NOT NULL
+   OR json_extract(NEW.state,'$.specification.scope.privacy_subject') IS NOT NULL
+ BEGIN
+  SELECT CASE WHEN json_extract(OLD.state,'$.specification') IS NOT json_extract(NEW.state,'$.specification')
+   THEN RAISE(ABORT,'PRIVACY_EXPORT_SCOPE_IMMUTABLE') END;
+  SELECT CASE WHEN NEW.status!='cancelled' AND (NOT EXISTS(
+   SELECT 1 FROM crm_privacy_case_records c WHERE c.tenant=NEW.tenant
+    AND c.id=json_extract(NEW.state,'$.specification.scope.privacy_subject.case_id')
+    AND c.version=json_extract(NEW.state,'$.specification.scope.privacy_subject.case_version')
+    AND json_extract(c.state,'$.status.code')='subject_verified'
+    AND json_extract(c.state,'$.kind') IN ('access','portability_export')
+    AND json_extract(c.state,'$.subject_binding.canonical_party_id')=json_extract(NEW.state,'$.specification.scope.privacy_subject.party_id')
+   ) OR EXISTS(
+   SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=NEW.tenant AND m.status='active'
+    AND (m.source_party=json_extract(NEW.state,'$.specification.scope.privacy_subject.party_id')
+      OR m.survivor_party=json_extract(NEW.state,'$.specification.scope.privacy_subject.party_id'))
+   )) THEN RAISE(ABORT,'PRIVACY_EXPORT_CASE_CHANGED') END;
+ END;
+CREATE TRIGGER crm_customer_data_export_privacy_selection_guard
+ BEFORE INSERT ON crm_customer_data_export_selection
+ WHEN EXISTS(SELECT 1 FROM crm_customer_data_export_jobs j WHERE j.tenant=NEW.tenant AND j.id=NEW.job_id
+  AND json_extract(j.state,'$.specification.scope.privacy_subject') IS NOT NULL
+  AND (NEW.manifest_position<>1 OR NEW.party_id IS NOT json_extract(j.state,'$.specification.scope.privacy_subject.party_id')))
+ BEGIN SELECT RAISE(ABORT,'PRIVACY_EXPORT_SUBJECT_MISMATCH'); END;

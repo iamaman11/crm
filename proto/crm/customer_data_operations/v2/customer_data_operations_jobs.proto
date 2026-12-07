@@ -160,6 +160,9 @@ message PartyExportJob {
   int64 version = 15;
   string specification_version_id = 16;
   repeated PartyExportField fields = 17;
+  optional string privacy_case_id = 18;
+  optional int64 privacy_case_version = 19;
+  optional string privacy_subject_party_id = 20;
 }
 
 message CreatePartyImportSourceArtifactRequest {
@@ -309,6 +312,9 @@ message CreatePartyExportJobRequest {
   // Empty retains the frozen full-field profile; party_id is always required.
   repeated PartyExportField fields = 5;
   optional string expected_specification_version_id = 6;
+  // Only for a verified access/portability case; server derives the Party.
+  optional string privacy_case_id = 7;
+  optional int64 expected_privacy_case_version = 8;
 }
 message CreatePartyExportJobResponse {
   PartyExportJob export_job = 1;
@@ -334,13 +340,16 @@ message CancelPartyExportJobResponse {
 }
 message GetPartyExportJobRequest {
   string export_job_id = 1;
+  optional string receipt_idempotency_key = 2;
 }
 message GetPartyExportJobResponse {
   PartyExportJob export_job = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
 message ListPartyExportJobsRequest {
   PartyExportJobStatus status = 1;
   crm.core.v2.PageRequest page = 2;
+  optional string privacy_case_id = 3;
 }
 message ListPartyExportJobsResponse {
   repeated PartyExportJob export_jobs = 1;
