@@ -2815,6 +2815,23 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal((await sql("SELECT action FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid",tenantA,browserDraftId)).length,2);
    assert.deepEqual(await sql("SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?",tenantA,otherPartyId),draftPartyBefore);
    checkpoint("W8 Enrichment preflight, local draft, cancel, original Party unchanged, D1 audit and reload");
+   // Read the canonical response fixture committed by verifyEnrichment. This
+   // proves the actual browser comparison, not external provider delivery.
+   const responseFixtureRows=await sql("SELECT id FROM crm_enrichment_requests WHERE tenant=? AND party_id=? AND status='suggestions_materialized'",
+     tenantA,"enrichment-local-draft-party");
+   assert.equal(responseFixtureRows.length,1);
+   const responseFixtureId=string(responseFixtureRows[0]?.id);
+   await page.getByLabel("Статус черновика",{exact:true}).selectOption({label:"Ответ сохранён"});
+   await selectPagedPicker(page,"Участник задания","enrichment-local-draft-party");
+   const responseFixture=page.getByRole("article",{name:"Задание "+responseFixtureId,exact:true});
+   await expect(responseFixture).toContainText("Ответ и предложения сохранены");
+   const beforeResponseView=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await responseFixture.getByRole("button",{name:"Перепроверить исходные данные",exact:true}).click();
+   await expect(responseFixture).toContainText("Текущее имя: Local draft fixture");
+   await expect(responseFixture).toContainText("Предложение: Verified fixture name");
+   await expect(responseFixture).toContainText("Сравнение не изменяет данные участника.");
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),beforeResponseView);
+   checkpoint("W8 Enrichment immutable response fixture, original Party comparison and no browser write");
 
    await navigate("data","Импорт и экспорт");
    const brokenCsv="party_id,kind,display_name,resource_version\r\n"+

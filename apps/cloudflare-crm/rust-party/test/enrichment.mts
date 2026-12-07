@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
-import { EnrichmentConfigurationService, RawPayloadPolicy, EnrichmentDraftStatusFilter, EnrichmentAuthorizationStatus } from "../../../../packages/client/gen/crm/customer_enrichment/v2/config_pb.js";
+import { EnrichmentConfigurationService, RawPayloadPolicy, EnrichmentDraftStatusFilter, EnrichmentAuthorizationStatus, EnrichmentResponseClass } from "../../../../packages/client/gen/crm/customer_enrichment/v2/config_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcError, sendFixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -557,6 +557,126 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal((await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:draftParty})).body.party?.version,1n);
  const closedCheck=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:ownId})).body;
  assert.equal(closedCheck.authorizationCheck?.status,EnrichmentAuthorizationStatus.REQUEST_CLOSED);
+ // Persisted test-only sanitized response. The normal D1 transition guards,
+ // immutable receipt and audit triggers remain enabled; no provider I/O.
+ const responseFixture=(await fixtureRpc(dispatch,methods.createOwnEnrichment,admin,{
+   ...authorizedInput,precondition:{idempotencyKey:"enrichment-response-fixture-request"}
+ })).body.draft;
+ assert.ok(responseFixture);
+ const responseRequestId=responseFixture.requestId;
+ const [responseRequestRow]=await sql("SELECT state FROM crm_enrichment_requests WHERE tenant=? AND id=?","tenant-a",responseRequestId);
+ assert.ok(typeof responseRequestRow?.state==="string");
+ const responseRequest=record(JSON.parse(responseRequestRow.state));
+ const responseTarget=record(responseRequest.target);
+ const responsePolicy=record(responseRequest.policy_evidence);
+ const [responseProfileRow]=await sql("SELECT state FROM crm_enrichment_profiles WHERE tenant=? AND id=?","tenant-a",responseFixture.providerProfileVersionId);
+ assert.ok(typeof responseProfileRow?.state==="string");
+ const responseProfile=record(JSON.parse(responseProfileRow.state));
+ const frameDigest=(domain:string,value:Buffer)=>{
+   const size=Buffer.alloc(8);size.writeBigUInt64BE(BigInt(value.length));
+   return createHash("sha256").update(domain).update(size).update(value).digest();
+ };
+ const fixtureId=(prefix:string,domain:string,identity:unknown)=>
+   prefix+frameDigest(domain,Buffer.from(JSON.stringify(identity))).toString("hex");
+ const retrievedAt=Date.now();
+ const providerReplayKey="fixture-enrichment-response-generation-0";
+ const providerReceiptId=fixtureId("enrichment-response-","crm.customer-enrichment.response-receipt/v1",{
+   semantic_version:"1.0.0",request_id:responseRequestId,replay_key:providerReplayKey
+ });
+ const providerReceiptState={
+   receipt_id:providerReceiptId,request_id:responseRequestId,
+   provider_profile_version_id:responseFixture.providerProfileVersionId,
+   mapping_version_id:responseFixture.mappingVersionId,replay_key:providerReplayKey,
+   provider_correlation_id:null,response_class:"success",
+   canonical_response_digest:Array.from(createHash("sha256").update("test-only-canonical-response").digest()),
+   provider_observed_at_unix_ms:retrievedAt,retrieved_at_unix_ms:retrievedAt,
+   metered_units:1,protected_evidence_reference:null
+ };
+ const proposedName="Verified fixture name";
+ const valueDigest=Array.from(frameDigest("crm.customer-enrichment.proposed-value/v1",Buffer.from(proposedName)));
+ const suggestionId=fixtureId("enrichment-suggestion-","crm.customer-enrichment.suggestion/v1",{
+   semantic_version:"1.0.0",request_id:responseRequestId,response_receipt_id:providerReceiptId,
+   mapping_version_id:responseFixture.mappingVersionId,target:responseTarget,proposed_value_digest:valueDigest
+ });
+ const suggestionState={
+   suggestion_id:suggestionId,request_id:responseRequestId,response_receipt_id:providerReceiptId,
+   provider_profile_version_id:responseFixture.providerProfileVersionId,mapping_version_id:responseFixture.mappingVersionId,
+   target:responseTarget,proposed_value:proposedName,proposed_value_digest:valueDigest,
+   observed_at_unix_ms:retrievedAt,retrieved_at_unix_ms:retrievedAt,effective_at_unix_ms:retrievedAt,
+   fresh_until_unix_ms:retrievedAt+3600000,expires_at_unix_ms:retrievedAt+7200000,
+   confidence_basis_points:9000,purpose_code:responsePolicy.purpose_code,legal_basis_code:responsePolicy.legal_basis_code,
+   license_id:responseProfile.license_id,permitted_use_class:responseProfile.permitted_use_class,
+   residency_region:responseProfile.residency_region,retention_days:responseProfile.retention_days,
+   consent_evidence_reference:responsePolicy.consent_evidence_reference,evidence_references:[]
+ };
+ const materializedState=JSON.stringify({...responseRequest,status:"suggestions_materialized",
+   response_receipt_id:providerReceiptId,updated_at_unix_ms:retrievedAt});
+ const responseKey="enrichment-response-fixture-commit";
+ const responseInsert=(generation:number,suggestions:readonly unknown[])=>{
+   const proposalStates=JSON.stringify(suggestions.map(value=>JSON.stringify(value)));
+   const digest=createHash("sha256").update(materializedState).update(JSON.stringify(providerReceiptState)).update(proposalStates).digest("hex");
+   return sql("INSERT INTO crm_enrichment_request_receipts(tenant,key,digest,state,version,original_request_id,"+
+     "provider_receipt_id,provider_generation,provider_response_state,suggestion_states,provider_actor) "+
+     "VALUES(?,?,?,?,3,?,?,CAST(? AS INTEGER),?,?,?)",
+     "tenant-a",responseKey,digest,materializedState,responseKey,providerReceiptId,String(generation),
+     JSON.stringify(providerReceiptState),proposalStates,"fixture:enrichment-adapter");
+ };
+ const beforeResponseDispatch=await draftCounts();
+ assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:responseRequestId})).body.responseEvidence,undefined);
+ await assert.rejects(responseInsert(0,[suggestionState]));
+ assert.deepEqual(await draftCounts(),beforeResponseDispatch);
+ const dispatchKey="enrichment-response-fixture-dispatch";
+ await sql("UPDATE crm_enrichment_requests SET state=?,version=2,status='dispatched',idem_key=?,idem_digest=?,request_id=?,actor=? "+
+   "WHERE tenant=? AND id=? AND version=1",
+   JSON.stringify({...responseRequest,status:"dispatched",updated_at_unix_ms:retrievedAt}),
+   dispatchKey,createHash("sha256").update(dispatchKey).digest("hex"),dispatchKey,
+   "fixture:enrichment-adapter","tenant-a",responseRequestId);
+ const beforeResponseCommit=await draftCounts();
+ await assert.rejects(responseInsert(1,[suggestionState]));
+ await assert.rejects(responseInsert(0,[]));
+ await assert.rejects(responseInsert(0,[{...suggestionState,target:{...responseTarget,resource_version:2}}]));
+ await assert.rejects(responseInsert(0,[suggestionState,suggestionState]));
+ assert.deepEqual(await draftCounts(),beforeResponseCommit);
+ await sql("CREATE TRIGGER fixture_fail_enrichment_response BEFORE INSERT ON crm_audit "+
+   "WHEN NEW.action='customer_enrichment.response.commit' BEGIN SELECT RAISE(ABORT,'fixture response audit failure'); END");
+ try{
+   await assert.rejects(responseInsert(0,[suggestionState]));
+   assert.deepEqual(await draftCounts(),beforeResponseCommit);
+   assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:responseRequestId})).body.draft?.status,"dispatched");
+ }finally{await sql("DROP TRIGGER fixture_fail_enrichment_response");}
+ await responseInsert(0,[suggestionState]);
+ const afterResponseCommit=await draftCounts();
+ await assert.rejects(responseInsert(0,[suggestionState]));
+ assert.deepEqual(await draftCounts(),afterResponseCommit);
+ const storedEvidence=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+   enrichmentRequestId:responseRequestId,receiptIdempotencyKey:responseKey})).body;
+ assert.equal(storedEvidence.draft?.status,"suggestions_materialized");
+ assert.equal(storedEvidence.draft?.version,3n);
+ assert.equal(storedEvidence.confirmedMutation?.resourceVersion,3n);
+ assert.equal(storedEvidence.responseEvidence?.providerReceiptId,providerReceiptId);
+ assert.equal(storedEvidence.responseEvidence?.responseClass,EnrichmentResponseClass.SUCCESS);
+ assert.equal(storedEvidence.responseEvidence?.currentDisplayName,"Local draft fixture");
+ assert.equal(storedEvidence.responseEvidence?.currentPartyVersion,1n);
+ assert.equal(storedEvidence.responseEvidence?.targetVersionMatches,true);
+ assert.equal(storedEvidence.responseEvidence?.suggestions.length,1);
+ assert.equal(storedEvidence.responseEvidence?.suggestions[0]?.suggestionId,suggestionId);
+ assert.equal(storedEvidence.responseEvidence?.suggestions[0]?.proposedDisplayName,proposedName);
+ assert.equal(storedEvidence.responseEvidence?.suggestions[0]?.confidenceBasisPoints,9000);
+ assert.equal(storedEvidence.responseEvidence?.suggestions[0]?.fresh,true);
+ assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{receiptIdempotencyKey:responseKey})).body.responseEvidence,undefined);
+ await sendFixtureRpc(dispatch,methods.getEnrichmentDraft,tenantB,{enrichmentRequestId:responseRequestId},404);
+ const materializedPage=(await fixtureRpc(dispatch,methods.listEnrichmentDrafts,viewer,{
+   partyId:draftParty,status:EnrichmentDraftStatusFilter.SUGGESTIONS_MATERIALIZED,page:{pageSize:1}})).body;
+ assert.deepEqual(materializedPage.drafts.map(item=>item.requestId),[responseRequestId]);
+ const responseScope=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
+ assert.ok(responseScope.resources.some(resource=>resource.resourceId===providerReceiptId&&resource.resourceType==="customer_enrichment.provider_response_receipt"));
+ assert.ok(responseScope.resources.some(resource=>resource.resourceId===suggestionId&&resource.resourceType==="customer_enrichment.suggestion"));
+ assert.equal(responseScope.complete,false);
+ assert.equal((await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:draftParty})).body.party?.version,1n);
+ assert.deepEqual(await draftCounts(),afterResponseCommit);
+ console.log(JSON.stringify({event:"crm.native-w8-enrichment-response-storage",result:"PASS",fixture_only:true,
+   guarded_dispatch:true,atomic_receipt_and_suggestions:true,audit_rollback:true,stale_generation_denied:true,
+   tenant_isolation:true,typed_comparison:true,privacy_inventory:true,party_unchanged:true,external_dispatch:false}));
  const secondOwn=(await fixtureRpc(dispatch,methods.createOwnEnrichment,admin,{
    ...authorizedInput,precondition:{idempotencyKey:"enrichment-own-authorization-recheck"}
  })).body.draft;

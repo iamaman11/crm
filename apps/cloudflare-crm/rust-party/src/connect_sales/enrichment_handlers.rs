@@ -411,7 +411,8 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                     provider_receipt_id: evidence.receipt.receipt_id().as_str().to_owned(),
                     retry_generation: evidence.generation,
                     response_class: response_class.into(),
-                    retrieved_at: Some(Self::timestamp(evidence.receipt.retrieved_at_unix_ms())?).into(),
+                    retrieved_at: Some(Self::timestamp(evidence.receipt.retrieved_at_unix_ms())?)
+                        .into(),
                     current_display_name: party.display_name().to_owned(),
                     current_party_version: party.version(),
                     target_version_matches: u64::try_from(party.version()).ok()

@@ -1067,7 +1067,9 @@ fn decode_response_evidence(
         serde_json::from_str(&row.suggestion_states).map_err(|_| invalid_response_evidence())?;
     let suggestions = states
         .iter()
-        .map(|state| decode_suggestion_state(state.as_bytes()).map_err(|_| invalid_response_evidence()))
+        .map(|state| {
+            decode_suggestion_state(state.as_bytes()).map_err(|_| invalid_response_evidence())
+        })
         .collect::<Result<Vec<_>>>()?;
     let mut ids = std::collections::BTreeSet::new();
     if suggestions.iter().any(|suggestion| {

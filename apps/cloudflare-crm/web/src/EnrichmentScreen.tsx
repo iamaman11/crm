@@ -21,7 +21,7 @@ function requestStatusText(status:string):string {
   switch(status){
     case "created":return "Ожидает проверки основания";
     case "queued":return "Разрешено субъектом; отправка недоступна";
-    case "dispatched":return "Передача зарегистрирована";
+    case "dispatched":return "Подготовлена попытка отправки";
     case "suggestions_materialized":return "Ответ и предложения сохранены";
     case "failed_retryable":return "Ошибка; возможна повторная попытка";
     case "failed_terminal":return "Окончательная ошибка";
@@ -164,7 +164,7 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
         <option value={EnrichmentDraftStatusFilter.QUEUED}>Разрешено субъектом</option>
         <option value={EnrichmentDraftStatusFilter.CANCELLED}>Отменено</option>
         <option value={EnrichmentDraftStatusFilter.EXPIRED}>Истекло</option>
-        <option value={EnrichmentDraftStatusFilter.DISPATCHED}>Передача зарегистрирована</option>
+        <option value={EnrichmentDraftStatusFilter.DISPATCHED}>Подготовлена попытка отправки</option>
         <option value={EnrichmentDraftStatusFilter.SUGGESTIONS_MATERIALIZED}>Ответ сохранён</option>
         <option value={EnrichmentDraftStatusFilter.FAILED_RETRYABLE}>Временная ошибка</option>
         <option value={EnrichmentDraftStatusFilter.FAILED_TERMINAL}>Окончательная ошибка</option>
