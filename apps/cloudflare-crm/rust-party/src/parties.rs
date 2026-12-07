@@ -986,12 +986,22 @@ fn prepare_update(
         encode_party_state(&party).map_err(|e| worker::Error::RustError(e.code))?,
     )
     .map_err(|e| worker::Error::RustError(e.to_string()))?;
-    let statement = bind(db,
+    let statement = bind(
+        db,
         "UPDATE crm_party_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,search_name=? WHERE tenant=? AND id=? AND version=?",
-        &[JsValue::from_str(&state), JsValue::from_f64(party.version() as f64),
-          JsValue::from_str(key), JsValue::from_str(hash),
-          JsValue::from_str(request_id), JsValue::from_str(&actor.identity), JsValue::from_str(&crm_core_contracts::nfc_text_key(party.display_name())), JsValue::from_str(tenant),
-          JsValue::from_str(id), JsValue::from_f64(expected_version as f64)])?;
+        &[
+            JsValue::from_str(&state),
+            JsValue::from_f64(party.version() as f64),
+            JsValue::from_str(key),
+            JsValue::from_str(hash),
+            JsValue::from_str(request_id),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(&crm_core_contracts::nfc_text_key(party.display_name())),
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_f64(expected_version as f64),
+        ],
+    )?;
     Ok(Ok((party, statement)))
 }
 
@@ -1007,7 +1017,9 @@ pub(super) async fn commit_enrichment_application(
     if command.tenant_id.as_str() != actor.tenant
         || command.actor_id.as_str() != actor.identity
         || actor.role != "admin"
-        || !command.target_idempotency_key.starts_with("customer-enrichment-apply-")
+        || !command
+            .target_idempotency_key
+            .starts_with("customer-enrichment-apply-")
     {
         return Ok(Err(MutationFailure::domain(
             "ENRICHMENT_APPLICATION_OWNER_AUTHORITY_INVALID",

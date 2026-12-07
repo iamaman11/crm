@@ -586,7 +586,9 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                 let applications =
                     owner::applications_for_response(&db, tenant, &value, &evidence, &reviews)
                         .await
-                        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+                        .map_err(|error| {
+                            crate::diagnostics::read_error(&self.request_id, &error)
+                        })?;
                 let mut suggestions = Vec::with_capacity(evidence.suggestions.len());
                 for suggestion in evidence.suggestions {
                     let review = reviews

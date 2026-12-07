@@ -1546,12 +1546,12 @@ fn decode_application(
         .map_err(|error| worker::Error::RustError(error.code))?;
     let owner = crm_parties::decode_party_state(row.owner_state.as_bytes())
         .map_err(|error| worker::Error::RustError(error.code))?;
-    let suggestion = crm_customer_enrichment::decode_suggestion_state(
-        row.suggestion_state.as_bytes(),
-    )
-    .map_err(|_| invalid_response_evidence())?;
-    let decision = crm_customer_enrichment::decode_review_decision_state(row.review_state.as_bytes())
-        .map_err(|_| invalid_response_evidence())?;
+    let suggestion =
+        crm_customer_enrichment::decode_suggestion_state(row.suggestion_state.as_bytes())
+            .map_err(|_| invalid_response_evidence())?;
+    let decision =
+        crm_customer_enrichment::decode_review_decision_state(row.review_state.as_bytes())
+            .map_err(|_| invalid_response_evidence())?;
     let Some(recorded) = attempt.recorded_outcome() else {
         return Err(invalid_response_evidence());
     };
@@ -1785,8 +1785,8 @@ pub(super) async fn apply_suggestion(
         resource_version: party.version(),
         observed_at_unix_ms: now as i64,
     };
-    let actor_id = ActorId::try_new(actor.identity.clone())
-        .map_err(|_| invalid_response_evidence())?;
+    let actor_id =
+        ActorId::try_new(actor.identity.clone()).map_err(|_| invalid_response_evidence())?;
     let policy = EnrichmentPolicyDecision::Allowed {
         decision_id: format!(
             "enrichment-application-policy:{}",
@@ -1869,8 +1869,7 @@ pub(super) async fn apply_suggestion(
         ],
     )?;
     let result =
-        super::parties::commit_enrichment_application(db, actor, &command, trace, completion)
-            .await;
+        super::parties::commit_enrichment_application(db, actor, &command, trace, completion).await;
     // Even a concurrent retry may have committed between preparation and
     // owner CAS. Read the original application receipt before classifying it.
     match stored_application_receipt(db, tenant, key).await {
@@ -1920,8 +1919,8 @@ pub(super) async fn privacy_scope_inventory(
 )> {
     use crm_customer_enrichment::{
         APPLICATION_ATTEMPT_RECORD_TYPE, ENRICHMENT_REQUEST_RECORD_TYPE,
-        LIFECYCLE_STATE_RETENTION_POLICY_ID,
-        PROVIDER_RESPONSE_RECEIPT_RECORD_TYPE, REVIEW_DECISION_RECORD_TYPE, SUGGESTION_RECORD_TYPE,
+        LIFECYCLE_STATE_RETENTION_POLICY_ID, PROVIDER_RESPONSE_RECEIPT_RECORD_TYPE,
+        REVIEW_DECISION_RECORD_TYPE, SUGGESTION_RECORD_TYPE,
     };
     use crm_customer_privacy::{ContributionCompletenessProof, EvidenceClass, ScopeResource};
     use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
