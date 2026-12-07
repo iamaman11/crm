@@ -4,6 +4,7 @@ import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/par
 import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import { ConsentAuthorizationService, CommunicationChannel, EvaluationReason } from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {
   EmailAccountMode,
   EmailGrantPermission,
@@ -220,6 +221,13 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   const markEmailInput={accountId:emailId,observationId:childObservation,
     precondition:{idempotencyKey:randomUUID()}};
   assert.equal((await fixtureRpcError(dispatch,emailRpc.markEmailObservationRead,tenantB,markEmailInput)).status,403);
+  await sql("CREATE TRIGGER fixture_fail_email_read_audit BEFORE INSERT ON crm_audit "+
+    "WHEN NEW.action='communications.email.observation.read' BEGIN SELECT RAISE(ABORT,'read audit unavailable'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,emailRpc.markEmailObservationRead,emailReaderJwt,markEmailInput)).status,503);
+    assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_email_read_marks WHERE tenant='tenant-a' AND message_key=?",childObservation))[0]?.n),0);
+    assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_email_mutation_receipts WHERE tenant='tenant-a' AND idempotency_key=?",markEmailInput.precondition.idempotencyKey))[0]?.n),0);
+  }finally{await sql("DROP TRIGGER fixture_fail_email_read_audit");}
   const markEmail=await fixtureRpc(dispatch,emailRpc.markEmailObservationRead,emailReaderJwt,markEmailInput);
   receipt(markEmail.body.receipt,markEmail,1n);
   const markReplayEmail=await fixtureRpc(dispatch,emailRpc.markEmailObservationRead,emailReaderJwt,markEmailInput);
@@ -1214,6 +1222,30 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     entry.case === "outboxItem" && entry.value.outboxId === outboxId), false);
   assert.equal((await sql("SELECT origin FROM crm_telegram_messages WHERE tenant='tenant-a' AND message_id=?",
     observedId))[0]?.origin, "telegram", "late attribution must not rewrite provider observation");
+
+  // Real signed Consent owner, not a synthetic policy result or provider send.
+  // An existing support permit remains usable without marketing consent, but
+  // an explicit support suppression blocks a new intent before any effect.
+  const consent=ConsentAuthorizationService.method;
+  const supportScope={partyId,contactPointId,purpose:"customer_support",channel:CommunicationChannel.MESSAGING};
+  assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,supportScope)).body.reason,
+    EvaluationReason.NO_APPLICABLE_GRANT);
+  assert.equal((await fixtureRpc(dispatch,inbox.getConversation,viewer,{conversationId})).body.canReply,true);
+  const outboxBeforeDeny=Number((await sql("SELECT count(*) AS n FROM crm_telegram_outbox WHERE tenant='tenant-a' AND conversation_id=?",conversationId))[0]?.n);
+  const deniedKey=randomUUID();
+  const suppression=await fixtureRpc(dispatch,consent.suppressCommunication,admin,{
+    authorizationId:"telegram-support-deny-"+randomUUID(),...supportScope,jurisdiction:"eu",
+    precondition:{idempotencyKey:randomUUID()},
+  });
+  assert.equal(suppression.status,200);
+  assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,supportScope)).body.reason,
+    EvaluationReason.ACTIVE_DENY);
+  assert.equal((await fixtureRpc(dispatch,inbox.getConversation,viewer,{conversationId})).body.canReply,false);
+  assert.equal((await fixtureRpcError(dispatch,inbox.queueReply,viewer,{
+    conversationId,text:"Must not queue after support suppression",precondition:{idempotencyKey:deniedKey},
+  })).status,403);
+  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_telegram_outbox WHERE tenant='tenant-a' AND conversation_id=?",conversationId))[0]?.n),outboxBeforeDeny);
+  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_telegram_mutation_receipts WHERE tenant='tenant-a' AND idempotency_key=?",deniedKey))[0]?.n),0);
 
   const revokeReply = await fixtureRpc(dispatch, rpc.revokeAccountGrant, admin, {
     grantId: replyGrant.grantId,
