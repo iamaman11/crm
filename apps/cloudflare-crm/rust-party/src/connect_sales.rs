@@ -1816,6 +1816,7 @@ data_operations_jobs_service_adapter!(
         get_party_import_job, GetPartyImportJobRequest, GetPartyImportJobResponse;
         list_party_import_jobs, ListPartyImportJobsRequest, ListPartyImportJobsResponse;
         list_party_import_rows, ListPartyImportRowsRequest, ListPartyImportRowsResponse;
+        get_sync_mutation_receipt, GetSyncMutationReceiptRequest, GetSyncMutationReceiptResponse;
         get_inbound_sync_checkpoint, GetInboundSyncCheckpointRequest, GetInboundSyncCheckpointResponse;
         commit_inbound_sync_checkpoint, CommitInboundSyncCheckpointRequest, CommitInboundSyncCheckpointResponse;
         list_outbound_sync_records, ListOutboundSyncRecordsRequest, ListOutboundSyncRecordsResponse;
