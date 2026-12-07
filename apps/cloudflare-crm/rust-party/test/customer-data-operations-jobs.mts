@@ -848,6 +848,19 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(knownScope.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations")?.partial,false,
     "Fully attributed local source rows and receipts prove owner scope");
   assert.equal(knownScope.complete,false,"Owner completeness is not an approved global snapshot");
+  const createdExport=await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
+    exportJobId:"privacy-data-export",kindFilter:PartyExportKind.PERSON,maximumResources:2,
+    precondition:{idempotencyKey:"privacy-data-export-create"},
+  });
+  const exportJob=(await fixtureRpc(dispatch,CustomerDataExportService.method.startPartyExportExecution,admin,{
+    exportJobId:"privacy-data-export",expectedVersion:createdExport.body.exportJob!.version,
+    precondition:{idempotencyKey:"privacy-data-export-execute"},
+  })).body.exportJob!;
+  assert.equal(exportJob.status,PartyExportJobStatus.COMPLETED);
+  const ordinaryExportMethods=CustomerDataExportService.method;
+  const ordinaryDownload={exportJobId:exportJob.exportJobId,chunkIndex:1};
+  const priorExportChunk=(await fixtureRpc(dispatch,ordinaryExportMethods.getPartyExportArtifactChunk,admin,ordinaryDownload)).body.chunkBytes;
+  assert.ok(priorExportChunk.length>0);
   // Approved processing restriction suppresses only the original subject's
   // outbound envelope; the other source-bound person remains available.
   const sync=CustomerDataOperationsService.method;
@@ -911,7 +924,29 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   const importReceiptsBefore=await sql("SELECT COUNT(*) AS n FROM crm_party_import_receipts WHERE tenant=?",tenant);
   const observationsBefore=await sql("SELECT COUNT(*) AS n FROM crm_party_source_field_observations WHERE tenant=?",tenant);
   const partiesBefore=await sql("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant=?",tenant);
+  const blockedExport=(await fixtureRpc(dispatch,ordinaryExportMethods.createPartyExportJob,admin,{
+    exportJobId:"privacy-data-restricted-export",kindFilter:PartyExportKind.PERSON,maximumResources:2,
+    precondition:{idempotencyKey:"privacy-data-restricted-export-create"},
+  })).body.exportJob!;
+  const restrictedExportExecution={exportJobId:blockedExport.exportJobId,expectedVersion:blockedExport.version,
+    precondition:{idempotencyKey:"privacy-data-restricted-export-execute"}};
+  const exportBefore=await sql("SELECT version,status,state FROM crm_customer_data_export_jobs WHERE tenant=? AND id=?",
+    tenant,blockedExport.exportJobId);
   const blockedAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant);
+  assert.equal((await fixtureRpcError(dispatch,ordinaryExportMethods.startPartyExportExecution,admin,
+    restrictedExportExecution)).body.code,"failed_precondition");
+  assert.deepEqual(await sql("SELECT version,status,state FROM crm_customer_data_export_jobs WHERE tenant=? AND id=?",
+    tenant,blockedExport.exportJobId),exportBefore);
+  assert.deepEqual(await sql("SELECT party_id FROM crm_customer_data_export_selection WHERE tenant=? AND job_id=?",
+    tenant,blockedExport.exportJobId),[]);
+  assert.deepEqual(await sql("SELECT chunk_index FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=?",
+    tenant,blockedExport.exportJobId),[]);
+  assert.deepEqual(await sql("SELECT key FROM crm_customer_data_operation_receipts WHERE tenant=? AND key=?",
+    tenant,restrictedExportExecution.precondition.idempotencyKey),[]);
+  for(const chunkIndex of [0,1]){
+    assert.equal((await fixtureRpcError(dispatch,ordinaryExportMethods.getPartyExportArtifactChunk,admin,
+      {...ordinaryDownload,chunkIndex})).body.code,"not_found");
+  }
   assert.equal((await fixtureRpcError(dispatch,sync.startPartyImportExecution,admin,restrictedExecution)).body.code,"failed_precondition");
   assert.deepEqual(await sql("SELECT version,status,state FROM crm_customer_data_import_jobs WHERE tenant=? AND id=?",
     tenant,preparedJob.importJobId),importBefore);
@@ -939,6 +974,8 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,{
     restrictionId,precondition:{expectedVersion:1n,idempotencyKey:"release-"+restrictionId}});
   assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records,beforeRestriction);
+  assert.deepEqual((await fixtureRpc(dispatch,ordinaryExportMethods.getPartyExportArtifactChunk,admin,ordinaryDownload)).body.chunkBytes,
+    priorExportChunk);
   console.log(JSON.stringify({event:"crm.native-w8-processing-restriction-outbound-sync",result:"PASS",subject_only:true,values_withheld:true,ack_denied:true,read_only:true,released:true,external_delivery:false}));
   // Invalid values do not establish identity. Only the original source
   // binding addresses a diagnostic to a known subject; a similar name does not.
@@ -966,15 +1003,6 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(conflictRows.length,3);
   assert.ok(conflictRows.every(row=>row.status==="invalid"));
   const ownConflict=conflictRows[0]!;
-  const createdExport=await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
-    exportJobId:"privacy-data-export",kindFilter:PartyExportKind.PERSON,maximumResources:2,
-    precondition:{idempotencyKey:"privacy-data-export-create"},
-  });
-  const exportJob=(await fixtureRpc(dispatch,CustomerDataExportService.method.startPartyExportExecution,admin,{
-    exportJobId:"privacy-data-export",expectedVersion:createdExport.body.exportJob!.version,
-    precondition:{idempotencyKey:"privacy-data-export-execute"},
-  })).body.exportJob!;
-  assert.equal(exportJob.status,PartyExportJobStatus.COMPLETED);
   const selection=await sql("SELECT party_id,json_extract(state,'$.item_id') AS id "+
     "FROM crm_customer_data_export_selection WHERE tenant=? AND job_id=?",tenant,exportJob.exportJobId);
   assert.equal(selection.length,2);
@@ -1190,6 +1218,12 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
     case_version_pinned:true,creation_receipt:true,artifact_bytes:true,full_privacy_completed:false}));
   // Only after the exact scope assertions: retry the same uncommitted
   // request after release, and prove that the original owner can proceed.
+  const resumedExport=(await fixtureRpc(dispatch,ordinaryExportMethods.startPartyExportExecution,admin,
+    restrictedExportExecution)).body.exportJob!;
+  assert.equal(resumedExport.status,PartyExportJobStatus.COMPLETED);
+  assert.equal(resumedExport.selectedResources,2);
+  console.log(JSON.stringify({event:"crm.native-w8-processing-restriction-export",result:"PASS",
+    new_export_denied:true,prior_artifact_withheld:true,original_bytes_restored:true,released_retry:true}));
   const resumed=(await fixtureRpc(dispatch,sync.startPartyImportExecution,admin,restrictedExecution)).body.importJob!;
   assert.equal(resumed.status,ImportJobStatus.COMPLETED);
   assert.equal(resumed.succeededRows,3);

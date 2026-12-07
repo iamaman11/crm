@@ -2182,6 +2182,18 @@ async fn insert_export_job_state(
         ],
     )
 }
+/// Check the exact original selection without loading any artifact bytes.
+async fn ordinary_export_restricted(db: &D1Database, tenant: &str, job_id: &str) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT 1 AS present FROM crm_customer_data_restricted_export_jobs WHERE tenant=? AND job_id=? LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(job_id)],
+    )?
+    .first::<ExistingRow>(None)
+    .await?
+    .is_some())
+}
+
 pub(super) async fn start_export_execution(
     db: &D1Database,
     actor: &access::Actor,
@@ -2241,6 +2253,9 @@ pub(super) async fn start_export_execution(
             Ok(_) => return Ok(Err(conflict("PRIVACY_EXPORT_SUBJECT_CHANGED"))),
             Err(failure) => return Ok(Err(failure)),
         }
+    }
+    if ordinary_export_restricted(db, &actor.tenant, job_id).await? {
+        return Ok(Err(precondition("PRIVACY_PROCESSING_RESTRICTED")));
     }
     let mut statements = Vec::new();
     let mut expected_db_version = expected_version;
@@ -2306,6 +2321,28 @@ pub(super) async fn start_export_execution(
             return Ok(Err(precondition(
                 "CUSTOMER_DATA_EXPORT_SCOPE_LIMIT_EXCEEDED",
             )));
+        }
+        if job.specification().scope().privacy_subject().is_none() {
+            let party_ids = rows
+                .iter()
+                .map(|party| party.party_id().as_str())
+                .collect::<Vec<_>>();
+            let ids = serde_json::to_string(&party_ids)
+                .map_err(|error| worker::Error::RustError(error.to_string()))?;
+            if bind(
+                db,
+                "SELECT 1 AS present FROM crm_privacy_communication_restrictions
+                 WHERE tenant=? AND status='active'
+                 AND json_extract(state,'$.scope')='processing_and_communication'
+                 AND party_id IN (SELECT value FROM json_each(?)) LIMIT 1",
+                &[JsValue::from_str(&actor.tenant), JsValue::from_str(&ids)],
+            )?
+            .first::<ExistingRow>(None)
+            .await?
+            .is_some()
+            {
+                return Ok(Err(precondition("PRIVACY_PROCESSING_RESTRICTED")));
+            }
         }
         let mut selection = Vec::new();
         let mut projected_export_bytes = export_header(&job)?.len();
@@ -2759,6 +2796,8 @@ pub(super) async fn get_export_artifact_chunk(
        FROM crm_customer_data_export_chunks k
        JOIN crm_customer_data_export_jobs j ON j.tenant=k.tenant AND j.id=k.job_id
        WHERE k.tenant=? AND k.job_id=? AND k.chunk_index=? AND j.status='completed'
+       AND NOT EXISTS(SELECT 1 FROM crm_customer_data_restricted_export_jobs r
+        WHERE r.tenant=j.tenant AND r.job_id=j.id)
        AND (json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL OR EXISTS(
          SELECT 1 FROM crm_privacy_case_records c
          WHERE c.tenant=j.tenant

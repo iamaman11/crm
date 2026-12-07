@@ -1426,6 +1426,31 @@ CREATE TRIGGER crm_customer_data_export_privacy_selection_guard
           AND v.party_id=NEW.party_id AND v.party_resource_version=NEW.party_resource_version)))))
  BEGIN SELECT RAISE(ABORT,'PRIVACY_EXPORT_SUBJECT_MISMATCH'); END;
 
+-- Ordinary exports must not disclose a selected subject under a live
+-- processing restriction. An immutable mixed artifact is withheld as a
+-- whole, rather than silently rewriting it or dropping another Party.
+-- Subject-specific Privacy disclosure keeps its existing case authorization.
+CREATE VIEW crm_customer_data_restricted_export_jobs AS
+ SELECT s.tenant,s.job_id FROM crm_customer_data_export_selection s
+ JOIN crm_customer_data_export_jobs j ON j.tenant=s.tenant AND j.id=s.job_id
+ JOIN crm_privacy_communication_restrictions p ON p.tenant=s.tenant AND p.party_id=s.party_id
+ WHERE json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL
+ AND p.status='active' AND json_extract(p.state,'$.scope')='processing_and_communication';
+CREATE TRIGGER crm_customer_data_export_processing_selection_guard
+ BEFORE INSERT ON crm_customer_data_export_selection
+ WHEN EXISTS(SELECT 1 FROM crm_customer_data_export_jobs j
+  JOIN crm_privacy_communication_restrictions p ON p.tenant=j.tenant AND p.party_id=NEW.party_id
+  WHERE j.tenant=NEW.tenant AND j.id=NEW.job_id
+  AND json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL
+  AND p.status='active' AND json_extract(p.state,'$.scope')='processing_and_communication')
+ BEGIN SELECT RAISE(ABORT,'PRIVACY_PROCESSING_RESTRICTED'); END;
+CREATE TRIGGER crm_customer_data_export_processing_commit_guard
+ BEFORE UPDATE ON crm_customer_data_export_jobs
+ WHEN NEW.status!='cancelled' AND EXISTS(
+  SELECT 1 FROM crm_customer_data_restricted_export_jobs r
+  WHERE r.tenant=NEW.tenant AND r.job_id=NEW.id)
+ BEGIN SELECT RAISE(ABORT,'PRIVACY_PROCESSING_RESTRICTED'); END;
+
 -- Immutable owner observations and explicitly finalized discovery evidence.
 -- Neither authorizes execution or mutates a foreign owner.
 CREATE INDEX crm_privacy_submission_receipt_case
