@@ -971,17 +971,34 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 )
                 .collect::<Vec<_>>()
         };
+        let recovery_key = receipt_key(input.contact_erasure_receipt_idempotency_key.as_deref())?;
+        let mut confirmed_contact_erasure = None;
         let contact_erasure_targets = review
-            .contact_erasure_targets(&self.d1()?)
+            .contact_erasure_targets(&self.d1()?, recovery_key)
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             .into_iter()
             .map(|target| {
+                let evidence = target.evidence.as_ref();
+                if target.recovery_match {
+                    let saved = evidence.ok_or_else(|| {
+                        ConnectError::internal("Privacy contact recovery evidence missing")
+                    })?;
+                    confirmed_contact_erasure = Some(core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        original_request_id: saved.original_request_id.clone(),
+                        resource_version: saved.resource_version,
+                        ..Default::default()
+                    });
+                }
                 Ok(privacy_wire::PrivacyContactErasureTarget {
                     contact_point_id: target.contact_id,
                     source_version: i64::try_from(target.source_version)
                         .map_err(|_| ConnectError::internal("Privacy contact version overflow"))?,
-                    completed: target.completed,
+                    completed: evidence.is_some(),
+                    attempt_id: evidence.map(|saved| saved.attempt.attempt_id().as_str().to_owned()),
+                    outcome_id: evidence.map(|saved| saved.outcome.outcome_id().as_str().to_owned()),
+                    result_version: evidence.map(|saved| saved.resource_version),
                     ..Default::default()
                 })
             })
@@ -989,6 +1006,7 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         RpcResponse::ok(privacy_wire::GetPrivacyPlanResponse {
             privacy_case: Some(Self::convert(&review.case)?).into(),
             contact_erasure_targets,
+            confirmed_contact_erasure: confirmed_contact_erasure.into(),
             plan_digest: review.plan.digest().to_vec(),
             retention_digest: review.retention.digest().to_vec(),
             approval_retention_digest: review

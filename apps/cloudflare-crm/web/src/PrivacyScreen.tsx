@@ -102,10 +102,10 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   const [selected,setSelected]=useState<PrivacyCase>();
   const planReview=useReadAction<Awaited<ReturnType<typeof api.privacy.getPrivacyPlan>>>();
   const contactErasure=useMutation({
-    storageKey:"crm.privacy.contact-erasure.pending.v1",
-    lookup:async({resourceId,key},signal)=>(await api.contactPoints.getContactPoint({
-      contactPointId:resourceId,receiptIdempotencyKey:key
-    },{signal})).confirmedMutation,
+    storageKey:"crm.privacy.contact-erasure.pending.v2",
+    lookup:async({resourceId,key},signal)=>(await api.privacy.getPrivacyPlan({
+      caseId:resourceId,contactErasureReceiptIdempotencyKey:key
+    },{signal})).confirmedContactErasure,
     refresh:async()=>{if(selected)await planReview.run(signal=>api.privacy.getPrivacyPlan({caseId:selected.caseId},{signal}));}
   });
   const member=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
@@ -302,12 +302,13 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                 <p>Удаление значений обычных контактов необратимо. Подтверждающий контакт и остальные владельцы обрабатываются отдельно.</p>
                 {planReview.data.contactErasureTargets.map(target=><article key={target.contactPointId}>
                   <p>Контакт {target.contactPointId} · исходная версия {target.sourceVersion.toString()} · {target.completed?"Значения и исторические ответы минимизированы":"Ожидает исполнения"}</p>
+                  {target.completed&&target.resultVersion!==undefined&&<p>Итоговая версия: {target.resultVersion.toString()} · результат {target.outcomeId}</p>}
                   {!target.completed&&<Button disabled={contactErasure.busy||contactErasure.pending||planReview.busy||!!planReview.error}
                     onClick={()=>{const plan=planReview.data;if(plan){
                       contactErasure.changed();void contactErasure.runIntent(()=>prepareMutation(api.privacy.eraseApprovedContactPoint,{
                         caseId:selected.caseId,contactPointId:target.contactPointId,planDigest:plan.planDigest,
                         precondition:{expectedVersion:selected.version,idempotencyKey:contactErasure.key}
-                      },target.contactPointId),async()=>{await planReview.run(signal=>api.privacy.getPrivacyPlan({caseId:selected.caseId},{signal}));});
+                      },selected.caseId),async()=>{await planReview.run(signal=>api.privacy.getPrivacyPlan({caseId:selected.caseId},{signal}));});
                     }}}>Необратимо удалить значения</Button>}
                 </article>)}
                 <MutationNotice state={contactErasure}/>

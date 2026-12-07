@@ -971,7 +971,22 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpcError(dispatch,contact.updateContactPoint,admin,{
    ...eraseUpdateInput,precondition:{expectedVersion:3n,idempotencyKey:"resurrect-"+eraseContactId}})).body.code,"invalid_argument");
  const afterErasure=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body;
- assert.ok(afterErasure.contactErasureTargets.some(target=>target.contactPointId===eraseContactId&&target.completed));
+ const completedTarget=afterErasure.contactErasureTargets.find(target=>target.contactPointId===eraseContactId);
+ assert.ok(completedTarget?.completed);
+ assert.equal(completedTarget.attemptId,erased.body.attemptId);
+ assert.equal(completedTarget.outcomeId,erased.body.outcomeId);
+ assert.equal(completedTarget.resultVersion,3n);
+ assert.equal(afterErasure.confirmedContactErasure,undefined);
+ const recoveryInput={caseId:planCaseId,contactErasureReceiptIdempotencyKey:eraseInput.precondition.idempotencyKey};
+ const recoveryAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a");
+ const recoveredErasure=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,recoveryInput)).body.confirmedContactErasure;
+ assert.equal(recoveredErasure?.resourceVersion,3n);
+ assert.equal(recoveredErasure?.originalRequestId,erased.body.receipt?.originalRequestId);
+ assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{
+   ...recoveryInput,contactErasureReceiptIdempotencyKey:eraseCreateInput.precondition.idempotencyKey})).body.confirmedContactErasure,undefined);
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,viewer,recoveryInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,tenantB,recoveryInput)).body.code,"not_found");
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),recoveryAudit);
  assert.equal(afterErasure.privacyCase?.status,6);
  // A superficially minimized receipt with an extra historical payload must
  // invalidate the completed readback and replay, not display false success.
@@ -982,6 +997,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    "synthetic-old-payload","tenant-a",minimizedKey);
  try{
    assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.code,"internal");
+   assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,recoveryInput)).body.code,"internal");
    assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedContactPoint,admin,eraseInput)).body.code,"internal");
  }finally{
    await sql("UPDATE crm_contact_point_receipts SET state=? WHERE tenant=? AND key=?",

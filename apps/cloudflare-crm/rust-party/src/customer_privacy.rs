@@ -1941,13 +1941,15 @@ pub(super) struct ReviewedPlan {
 pub(super) struct ContactErasureTarget {
     pub(super) contact_id: String,
     pub(super) source_version: u64,
-    pub(super) completed: bool,
+    pub(super) evidence: Option<ContactErasureEvidence>,
+    pub(super) recovery_match: bool,
 }
 
 impl ReviewedPlan {
     pub(super) async fn contact_erasure_targets(
         &self,
         db: &D1Database,
+        recovery_key: Option<&str>,
     ) -> Result<Vec<ContactErasureTarget>> {
         use crm_customer_privacy::PlannedPrivacyAction;
         let Some(retention) = self.approved_retention.as_ref() else {
@@ -1994,7 +1996,9 @@ impl ReviewedPlan {
                 && item.legal_hold().is_none()
         }) {
             let contact_id = item.resource_id().as_str();
-            let is_completed = if let Some(row) = completed.remove(contact_id) {
+            let mut recovery_match = false;
+            let evidence = if let Some(row) = completed.remove(contact_id) {
+                recovery_match = recovery_key == Some(row.idem_key.as_str());
                 let input = ContactErasureInput {
                     case_id,
                     contact_id,
@@ -2026,16 +2030,17 @@ impl ReviewedPlan {
                     ]),
                 );
                 match contact_erasure_receipt(db, tenant, &input, &hash, &attempt).await? {
-                    Some(Ok(_)) => true,
+                    Some(Ok(evidence)) => Some(evidence),
                     _ => return Err(invalid()),
                 }
             } else {
-                false
+                None
             };
             targets.push(ContactErasureTarget {
                 contact_id: contact_id.to_owned(),
                 source_version: item.resource_version(),
-                completed: is_completed,
+                evidence,
+                recovery_match,
             });
         }
         if !completed.is_empty() {

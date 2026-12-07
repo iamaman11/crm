@@ -217,6 +217,8 @@ message SubmitOwnPrivacyPlanForApprovalResponse {
 }
 message GetPrivacyPlanRequest {
   string case_id = 1;
+  // Read-only recovery of an exact approved contact erasure, never a new write.
+  optional string contact_erasure_receipt_idempotency_key = 2;
 }
 message PrivacyPlanActionCount {
   PrivacyScopeAdvisoryAction action = 1;
@@ -226,6 +228,9 @@ message PrivacyContactErasureTarget {
   string contact_point_id = 1;
   int64 source_version = 2;
   bool completed = 3;
+  optional string attempt_id = 4;
+  optional string outcome_id = 5;
+  optional int64 result_version = 6;
 }
 message GetPrivacyPlanResponse {
   PrivacyCase privacy_case = 1;
@@ -242,6 +247,7 @@ message GetPrivacyPlanResponse {
   bytes approval_retention_digest = 12;
   optional int64 approved_at_unix_nanos = 13;
   repeated PrivacyContactErasureTarget contact_erasure_targets = 14;
+  crm.core.v2.MutationCommitEvidence confirmed_contact_erasure = 15;
 }
 message ApprovePrivacyPlanRequest {
   string case_id = 1;
