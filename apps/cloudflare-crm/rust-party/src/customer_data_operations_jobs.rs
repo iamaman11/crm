@@ -4128,7 +4128,7 @@ pub(super) struct OutboundSyncRecord {
     pub(super) identity: OutboundAcknowledgement,
     pub(super) kind: DomainPartyKind,
     pub(super) display_name: String,
-    pub(super) blocked: bool,
+    pub(super) blocked_reason: Option<&'static str>,
 }
 
 #[derive(Deserialize)]
@@ -4397,8 +4397,19 @@ async fn outbound_envelope(
     {
         return Err(sync_invalid());
     }
-    let blocked =
-        super::identity_resolution::has_active_lineage(db, tenant, &binding.party_id).await?;
+    let blocked_reason =
+        if super::customer_privacy::active_processing_restriction(db, tenant, &binding.party_id)
+            .await?
+        {
+            Some("PRIVACY_PROCESSING_RESTRICTED")
+        } else if super::identity_resolution::has_active_lineage(db, tenant, &binding.party_id)
+            .await?
+        {
+            Some("CUSTOMER_DATA_SYNC_CANONICAL_REDIRECT_REQUIRED")
+        } else {
+            None
+        };
+    let blocked = blocked_reason.is_some();
     let kind = match party.kind() {
         DomainPartyKind::Person => "person",
         DomainPartyKind::Organization => "organization",
@@ -4434,7 +4445,7 @@ async fn outbound_envelope(
         } else {
             party.display_name().to_owned()
         },
-        blocked,
+        blocked_reason,
     })
 }
 
@@ -4509,9 +4520,9 @@ pub(super) async fn acknowledge_outbound_sync(
         )));
     }
     let live = outbound_envelope(db, tenant, source, row).await?;
-    if live.blocked {
+    if let Some(reason) = live.blocked_reason {
         return Ok(Err(OwnerFailure::domain(
-            "CUSTOMER_DATA_SYNC_CANONICAL_REDIRECT_REQUIRED",
+            reason,
             ErrorCode::FailedPrecondition,
         )));
     }
@@ -4528,7 +4539,10 @@ pub(super) async fn acknowledge_outbound_sync(
           SELECT 1 FROM crm_party_source_identities b JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
           WHERE b.tenant=? AND b.source_id=? AND b.external_id_sha256=? AND b.party_id=? AND p.version=?
             AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=b.tenant AND m.status='active'
-             AND (m.source_party=b.party_id OR m.survivor_party=b.party_id)))
+             AND (m.source_party=b.party_id OR m.survivor_party=b.party_id))
+            AND NOT EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions p
+             WHERE p.tenant=b.tenant AND p.party_id=b.party_id AND p.status='active'
+             AND json_extract(p.state,'$.scope')='processing_and_communication'))
          ON CONFLICT DO NOTHING",
         &[
             JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(external),

@@ -842,7 +842,7 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
                 external_id_sha256: item.identity.external_id_sha256,
                 party_id: item.identity.party_id,
                 party_version: item.identity.party_version,
-                kind: if item.blocked {
+                kind: if item.blocked_reason.is_some() {
                     csv_wire::PartyImportKind::PARTY_IMPORT_KIND_UNSPECIFIED.into()
                 } else {
                     match item.kind {
@@ -856,11 +856,7 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
                 },
                 display_name: item.display_name,
                 envelope_sha256: item.identity.envelope_sha256,
-                blocked_reason: if item.blocked {
-                    "CUSTOMER_DATA_SYNC_CANONICAL_REDIRECT_REQUIRED".to_owned()
-                } else {
-                    String::new()
-                },
+                blocked_reason: item.blocked_reason.unwrap_or_default().to_owned(),
                 ..Default::default()
             })
             .collect();

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
-import {PrivacyCaseService} from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
+import {PrivacyCaseKind,PrivacyCaseService,PrivacyRestrictionScope} from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {
   CustomerDataOperationsSourceService,
@@ -848,6 +848,56 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(knownScope.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations")?.partial,false,
     "Fully attributed local source rows and receipts prove owner scope");
   assert.equal(knownScope.complete,false,"Owner completeness is not an approved global snapshot");
+  // Approved processing restriction suppresses only the original subject's
+  // outbound envelope; the other source-bound person remains available.
+  const sync=CustomerDataOperationsService.method;
+  const beforeRestriction=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records;
+  const originalEnvelope=beforeRestriction.find(row=>row.partyId===ownParty);
+  assert.ok(originalEnvelope?.envelopeSha256);
+  const restrictionCase="privacy-data-sync-restriction";
+  const observation=restrictionCase+"-observation",discovery=restrictionCase+"-discovery";
+  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+    caseId:restrictionCase,kind:PrivacyCaseKind.RESTRICT_PROCESSING,precondition:{idempotencyKey:"create-"+restrictionCase}});
+  await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+    caseId:restrictionCase,precondition:{expectedVersion:1n,idempotencyKey:"submit-"+restrictionCase}});
+  await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+    caseId:restrictionCase,partyId:ownParty,contactPointId,
+    precondition:{expectedVersion:2n,idempotencyKey:"verify-"+restrictionCase}});
+  await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+    captureId:observation,caseId:restrictionCase,expectedCaseVersion:3n,precondition:{idempotencyKey:"capture-"+observation}});
+  await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+    captureId:discovery,caseId:restrictionCase,expectedCaseVersion:3n,finalizeFromCaptureId:observation,
+    precondition:{idempotencyKey:"capture-"+discovery}});
+  await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+    caseId:restrictionCase,discoveryCaptureId:discovery,jurisdictionCode:"EU",policyAuthorityReference:"fixture-policy-authority",
+    precondition:{expectedVersion:3n,idempotencyKey:"plan-"+restrictionCase}});
+  const restrictionPlan=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:restrictionCase})).body;
+  await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,{
+    caseId:restrictionCase,planId:restrictionPlan.privacyCase?.actionPlanId??"",planDigest:restrictionPlan.planDigest,
+    precondition:{expectedVersion:6n,idempotencyKey:"approve-"+restrictionCase}});
+  const restrictionId=restrictionCase+"-effect";
+  await fixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,{
+    restrictionId,privacyCaseId:restrictionCase,expectedPrivacyCaseVersion:7n,
+    approvedPlanId:restrictionPlan.privacyCase?.actionPlanId??"",approvedPlanDigest:restrictionPlan.planDigest,
+    scope:PrivacyRestrictionScope.PROCESSING_AND_COMMUNICATION,precondition:{idempotencyKey:"place-"+restrictionId}});
+  const blockedAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant);
+  const blocked=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records;
+  const blockedSubject=blocked.find(row=>row.partyId===ownParty);
+  assert.equal(blockedSubject?.blockedReason,"PRIVACY_PROCESSING_RESTRICTED");
+  assert.equal(blockedSubject?.displayName,"");
+  assert.equal(blockedSubject?.envelopeSha256,"");
+  assert.equal(blockedSubject?.kind,0);
+  assert.deepEqual(blocked.find(row=>row.partyId===other.party_id),beforeRestriction.find(row=>row.partyId===other.party_id));
+  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{
+    sourceId,externalIdSha256:originalEnvelope.externalIdSha256,partyId:ownParty,partyVersion:originalEnvelope.partyVersion,
+    envelopeSha256:originalEnvelope.envelopeSha256,precondition:{idempotencyKey:"privacy-data-sync-restricted-ack"}
+  })).body.code,"failed_precondition");
+  assert.deepEqual(await sql("SELECT party_id FROM crm_customer_data_sync_outbound WHERE tenant=?",tenant),[]);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),blockedAudit);
+  await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,{
+    restrictionId,precondition:{expectedVersion:1n,idempotencyKey:"release-"+restrictionId}});
+  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records,beforeRestriction);
+  console.log(JSON.stringify({event:"crm.native-w8-processing-restriction-outbound-sync",result:"PASS",subject_only:true,values_withheld:true,ack_denied:true,read_only:true,released:true,external_delivery:false}));
   // A second validation-only job has the same authoritative source identity
   // for two existing subjects and a third as-yet-unresolved identifier.
   const secondBytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+
@@ -873,8 +923,18 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
     "privacy-person-two,person,Conflicting name for other\r\n"+
     "privacy-unresolved,unknown,Privacy Person One\r\n");
   const conflictArtifact=await uploadArtifact(dispatch,admin,conflictBytes,"privacy-data-conflicts");
+  // A tenant-wide operation key already belongs to source artifact creation.
+  // Cross-operation reuse must fail without creating a job or another audit.
+  const collisionAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant);
+  assert.equal((await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.createPartyImportJobFromSourceArtifact,admin,{
+    importJobId:"privacy-data-conflicts",artifactId:conflictArtifact,sourceId,sourceName:"Privacy scoped source",sourceSystemId:sourceId,
+    parserProfile,mapping,partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,
+    precondition:{idempotencyKey:"privacy-data-conflicts-create"},
+  })).body.code,"aborted");
+  assert.deepEqual(await sql("SELECT id FROM crm_customer_data_import_jobs WHERE tenant=? AND id=?",tenant,"privacy-data-conflicts"),[]);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),collisionAudit);
   let conflictJob=await createImportJob(dispatch,admin,conflictArtifact,sourceId,"Privacy scoped source",
-    "privacy-data-conflicts","privacy-data-conflicts-create");
+    "privacy-data-conflicts","privacy-data-conflicts-job-create");
   conflictJob=await validateAllRows(dispatch,admin,conflictJob,"privacy-data-conflicts-validate");
   assert.equal(conflictJob.invalidRows,3);
   const conflictRows=await sql("SELECT row_id,version,status FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? ORDER BY row_position",

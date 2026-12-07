@@ -1253,6 +1253,13 @@ CREATE TRIGGER crm_customer_data_sync_outbound_guard BEFORE INSERT ON crm_custom
    AND (m.source_party=NEW.party_id OR m.survivor_party=NEW.party_id))
  THEN RAISE(ABORT,'CUSTOMER_DATA_SYNC_OUTBOUND_CONFLICT') END;
 END;
+-- A new outbound acknowledgement cannot race an original Privacy directive.
+CREATE TRIGGER crm_customer_data_sync_outbound_privacy_guard
+BEFORE INSERT ON crm_customer_data_sync_outbound
+WHEN EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions p
+ WHERE p.tenant=NEW.tenant AND p.party_id=NEW.party_id AND p.status='active'
+ AND json_extract(p.state,'$.scope')='processing_and_communication')
+BEGIN SELECT RAISE(ABORT,'PRIVACY_PROCESSING_RESTRICTED'); END;
 CREATE TRIGGER crm_customer_data_sync_inbound_receipt AFTER INSERT ON crm_customer_data_sync_inbound BEGIN
  INSERT INTO crm_customer_data_sync_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
   json_object('source_id',NEW.source_id,'sequence',NEW.sequence,'cursor_sha256',NEW.cursor_sha256,

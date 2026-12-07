@@ -395,7 +395,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         <MutationNotice state={caseExportMutation}/>
       </Card>}
       {restrictionCaseId&&<Card title="Исполнение обращения: ограничения">
-        <p>До утверждения доступен запрет коммуникаций. Утверждённое ограничение также блокирует новые операции обогащения данных. Остальные владельцы ещё не подключены; обращение не считается исполненным полностью.</p>
+        <p>До утверждения доступен запрет коммуникаций. Утверждённое ограничение также блокирует обогащение и исходящую синхронизацию данных. Остальные операции ещё не полностью подключены; обращение не считается исполненным полностью.</p>
         <QueryNotice query={caseRestrictions}/>
         {(selected.status===PrivacyCaseStatus.SUBJECT_VERIFIED||
           (selected.status===PrivacyCaseStatus.PLANNED&&planReview.data?.privacyCase?.caseId===selected.caseId&&
@@ -406,9 +406,9 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
             ...(selected.status===PrivacyCaseStatus.PLANNED&&selected.actionPlanId&&planReview.data?{approvedPlanId:selected.actionPlanId,approvedPlanDigest:planReview.data.planDigest,
               scope:PrivacyRestrictionScope.PROCESSING_AND_COMMUNICATION}:{}),
             precondition:{idempotencyKey:caseRestrictionMutation.key}
-          },caseRestrictionId),async()=>{setCaseRestrictionId(newId());await Promise.all([caseRestrictions.reload(),restrictions.reload()]);})}>{selected.status===PrivacyCaseStatus.PLANNED?"Ограничить коммуникации и обогащение":"Исполнить ограничение коммуникаций по обращению"}</Button>}
+          },caseRestrictionId),async()=>{setCaseRestrictionId(newId());await Promise.all([caseRestrictions.reload(),restrictions.reload()]);})}>{selected.status===PrivacyCaseStatus.PLANNED?"Ограничить коммуникации и обработку":"Исполнить ограничение коммуникаций по обращению"}</Button>}
         {caseRestrictions.data?.restrictions.map(r=><article key={r.restrictionId} aria-label={"Исполнение "+r.restrictionId}>
-          <p>{r.status==="active"?(r.scope===PrivacyRestrictionScope.PROCESSING_AND_COMMUNICATION?"Коммуникации и обогащение ограничены":"Коммуникации ограничены"):"Ограничение снято"} · версия {r.version.toString()}</p>
+          <p>{r.status==="active"?(r.scope===PrivacyRestrictionScope.PROCESSING_AND_COMMUNICATION?"Коммуникации, обогащение и исходящая синхронизация ограничены":"Коммуникации ограничены"):"Ограничение снято"} · версия {r.version.toString()}</p>
           <p><a href={partyHref(r.partyId)}>Подтверждённый субъект</a></p>
           {r.status==="active"&&<Button variant="secondary" disabled={caseRestrictionMutation.busy||caseRestrictionMutation.pending}
             onClick={()=>{caseRestrictionMutation.changed();void caseRestrictionMutation.runIntent(()=>prepareMutation(api.privacy.releaseCommunicationRestriction,{
