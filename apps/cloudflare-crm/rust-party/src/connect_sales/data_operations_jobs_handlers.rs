@@ -6,8 +6,8 @@ use crm_customer_data_operations::{
     ExternalPartyIdentifierDigest, ImportJob, ImportJobId, ImportJobStatus, ImportParserProfile,
     ImportRowStatus, MappingVersionId, PartialExecutionPolicy, PartyExportField, PartyExportJob,
     PartyExportJobStatus, PartyExportKindFilter, PartyExportProfile, PartyExportScope,
-    PartyExportSpecification, PartyImportKind, PartyImportMapping,
-    RowIdentitySource, SourceSystemId, TargetPartyId,
+    PartyExportSpecification, PartyImportKind, PartyImportMapping, RowIdentitySource,
+    SourceSystemId, TargetPartyId,
 };
 
 pub(super) struct CustomerDataOperationsJobsV2Service {
@@ -1245,19 +1245,21 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
                 .fields
                 .iter()
                 .map(|field| match field {
-                    buffa::EnumValue::Known(csv_wire::PartyExportField::PARTY_EXPORT_FIELD_PARTY_ID) => {
-                        Ok(PartyExportField::PartyId)
-                    }
-                    buffa::EnumValue::Known(csv_wire::PartyExportField::PARTY_EXPORT_FIELD_KIND) => {
-                        Ok(PartyExportField::Kind)
-                    }
-                    buffa::EnumValue::Known(csv_wire::PartyExportField::PARTY_EXPORT_FIELD_DISPLAY_NAME) => {
-                        Ok(PartyExportField::DisplayName)
-                    }
-                    buffa::EnumValue::Known(csv_wire::PartyExportField::PARTY_EXPORT_FIELD_RESOURCE_VERSION) => {
-                        Ok(PartyExportField::ResourceVersion)
-                    }
-                    _ => Err(ConnectError::invalid_argument("CUSTOMER_DATA_EXPORT_FIELD_INVALID")),
+                    buffa::EnumValue::Known(
+                        csv_wire::PartyExportField::PARTY_EXPORT_FIELD_PARTY_ID,
+                    ) => Ok(PartyExportField::PartyId),
+                    buffa::EnumValue::Known(
+                        csv_wire::PartyExportField::PARTY_EXPORT_FIELD_KIND,
+                    ) => Ok(PartyExportField::Kind),
+                    buffa::EnumValue::Known(
+                        csv_wire::PartyExportField::PARTY_EXPORT_FIELD_DISPLAY_NAME,
+                    ) => Ok(PartyExportField::DisplayName),
+                    buffa::EnumValue::Known(
+                        csv_wire::PartyExportField::PARTY_EXPORT_FIELD_RESOURCE_VERSION,
+                    ) => Ok(PartyExportField::ResourceVersion),
+                    _ => Err(ConnectError::invalid_argument(
+                        "CUSTOMER_DATA_EXPORT_FIELD_INVALID",
+                    )),
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?
         };
