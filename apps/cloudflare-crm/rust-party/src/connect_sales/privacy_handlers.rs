@@ -996,8 +996,10 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                     source_version: i64::try_from(target.source_version)
                         .map_err(|_| ConnectError::internal("Privacy contact version overflow"))?,
                     completed: evidence.is_some(),
-                    attempt_id: evidence.map(|saved| saved.attempt.attempt_id().as_str().to_owned()),
-                    outcome_id: evidence.map(|saved| saved.outcome.outcome_id().as_str().to_owned()),
+                    attempt_id: evidence
+                        .map(|saved| saved.attempt.attempt_id().as_str().to_owned()),
+                    outcome_id: evidence
+                        .map(|saved| saved.outcome.outcome_id().as_str().to_owned()),
                     result_version: evidence.map(|saved| saved.resource_version),
                     ..Default::default()
                 })

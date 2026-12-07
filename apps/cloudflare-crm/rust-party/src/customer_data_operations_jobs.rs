@@ -2845,7 +2845,7 @@ pub(super) async fn list_import_job_details(
     }
     sql.push_str(" AND id>? ORDER BY id LIMIT ?");
     values.push(JsValue::from_str(cursor));
-    values.push(JsValue::from_f64(page_size.clamp(1, 100) as f64));
+    values.push(JsValue::from_f64(f64::from(page_size.clamp(1, 100) + 1)));
     let rows = bind(db, &sql, &values)?
         .all()
         .await?

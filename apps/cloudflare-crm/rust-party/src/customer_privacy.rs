@@ -2424,7 +2424,8 @@ impl ReviewedPlan {
                         && decision.resource_type() == item.resource_type()
                         && decision.resource_id() == item.resource_id()
                         && decision.resource_version() == item.resource_version()
-                        && decision.final_action() == crm_customer_privacy::PlannedPrivacyAction::Retain
+                        && decision.final_action()
+                            == crm_customer_privacy::PlannedPrivacyAction::Retain
                 })
             })
     }

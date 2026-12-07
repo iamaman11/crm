@@ -1190,7 +1190,7 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         } else {
             input.page.page_size.min(100)
         };
-        let items = owner::list_import_job_details(
+        let mut items = owner::list_import_job_details(
             &self.d1()?,
             &self.actor.tenant,
             status,
@@ -1201,7 +1201,8 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         )
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
-        let next = if items.len() == page_size as usize {
+        let next = if items.len() > page_size as usize {
+            items.truncate(page_size as usize);
             items
                 .last()
                 .map(|item| item.0.job_id().as_str().to_owned())
