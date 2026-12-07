@@ -1,5 +1,6 @@
 // Real Chromium -> built React -> generated Connect client -> signed native Worker -> D1.
 import {chromium} from "playwright";
+import {fromBinary} from "@bufbuild/protobuf";
 import type {APIResponse, BrowserContext, Dialog, Locator, Page, Request, Response, Route} from "playwright";
 import type {WorkerHandle} from "wrangler";
 import type {BrowserFailurePhase, BrowserSql} from "./browser-boundaries.mts";
@@ -2483,17 +2484,49 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      "AND subject_id=? AND action='customer_privacy.subject.verify_own'",tenantA,r4CaseId))[0]).n,1);
    checkpoint("R4a signed human ContactPoint -> original PrivacyCase subject verification, D1 receipt and audit");
    // Only the verified human can inspect the current owner preview.
-   // Eight covered, two partial and none missing; execution stays forbidden.
-   // and must not create a D1 case receipt or audit write.
+   // The original ten-owner registry is required. Native fixtures have not
+   // started durable imports yet; all ten local contributions must be complete.
+   // The preview itself is not execution authority and must not write audit.
    await r4Card.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    const beforeScopeReads=record((await sql("SELECT COUNT(*) AS n FROM crm_audit "+
      "WHERE tenant_id=? AND subject_id=?",tenantA,r4CaseId))[0]).n;
+   const scopeMethod=PrivacyCaseService.method.previewOwnPrivacyScope;
+   const scopeResponse=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(scopeMethod))&&r.request().method()==="POST");
    await page.getByRole("button",{
      name:"Посмотреть предварительный состав моих данных",exact:true
    }).click();
+   const scopeReply=await scopeResponse;
+   assert.equal(scopeReply.status(),200);
+   const preview=fromBinary(scopeMethod.output,await scopeReply.body());
+   assert.equal(preview.caseId,r4CaseId);
+   assert.equal(preview.caseVersion,3n);
+   assert.equal(preview.canonicalPartyId,privacyPartyId);
+   assert.equal(preview.complete,false,"An owner census is not a finalized execution scope");
+   assert.deepEqual(preview.missingOwnerModuleIds,[]);
+   assert.deepEqual(preview.owners.map(owner=>owner.ownerModuleId).sort(),[
+     "crm.communications","crm.consents","crm.contact-points","crm.customer-accounts",
+     "crm.customer-data-operations","crm.customer-enrichment","crm.data-quality",
+     "crm.identity-resolution","crm.parties","crm.party-relationships"
+   ].sort());
+   const partialOwners=preview.owners.filter(owner=>owner.partial).map(owner=>owner.ownerModuleId);
+   if(features.includes("native-ci")){
+     // Establish the expected completeness independently of the RPC response.
+     assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_customer_data_source_artifacts WHERE tenant=?",tenantA))[0]).n,0);
+     assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_customer_data_import_jobs WHERE tenant=?",tenantA))[0]).n,0);
+     assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_enrichment_requests WHERE tenant=? AND party_id=?",tenantA,privacyPartyId))[0]).n,0);
+     assert.deepEqual(partialOwners,[],"All ten local contributions must be complete before import fixtures");
+   }else{
+     // Existing production data may contain unresolved source identities.
+     assert.ok(partialOwners.every(owner=>owner==="crm.customer-data-operations"),
+       "No unexpected partial owner is permitted for the newly created subject");
+   }
    await page.getByText("Неполный предварительный состав",{exact:true}).waitFor();
-   await page.getByText(/Проверено владельцев: 9 из 10/).waitFor();
-   await expect(page.getByText(/Частично охвачены: crm.customer-data-operations/)).toBeVisible();
+   await expect(page.getByText(new RegExp("Проверено владельцев: "+(10-partialOwners.length)+" из 10"))).toBeVisible();
+   if(partialOwners.length){
+     await expect(page.getByText("Частично охвачены: "+partialOwners.join(", ")+". Общие файлы и неподтверждённые записи не включены.",{exact:true})).toBeVisible();
+   }else{
+     await expect(page.getByText(/Частично охвачены:/)).toHaveCount(0);
+   }
    await expect(page.getByText("Ещё не охвачены: нет.",{exact:true})).toBeVisible();
    const afterScopeReads=record((await sql("SELECT COUNT(*) AS n FROM crm_audit "+
      "WHERE tenant_id=? AND subject_id=?",tenantA,r4CaseId))[0]).n;
@@ -2515,7 +2548,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(caseEffect.getByText("Ограничение снято · версия 2",{exact:true})).toBeVisible();
    assert.equal(record((await sql("SELECT version FROM crm_privacy_case_records WHERE tenant=? AND id=?",tenantA,r4CaseId))[0]).version,3);
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
-   checkpoint("R4a own-scope preview: current 8/10 complete contributions, two partial, none missing, D1 read-only");
+   checkpoint("R4a own-scope preview: "+(10-partialOwners.length)+"/10 complete contributions, "+partialOwners.length+" partial, none missing, D1 read-only");
 
    // Legal Hold must survive document reload and be visible on a verified
    // subject preview; releasing it preserves the original state in receipts.

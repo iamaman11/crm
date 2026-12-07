@@ -2442,10 +2442,7 @@ async fn contact_erasure_receipt(
         db,
         "SELECT digest,state,original_request_id FROM crm_contact_point_receipts
          WHERE tenant=? AND key=?",
-        &[
-            JsValue::from_str(tenant),
-            JsValue::from_str(input.key),
-        ],
+        &[JsValue::from_str(tenant), JsValue::from_str(input.key)],
     )?
     .first::<Receipt>(None)
     .await?
@@ -2578,7 +2575,8 @@ pub(super) async fn erase_approved_contact(
             actor.identity
         ]),
     );
-    if let Some(saved) = contact_erasure_receipt(db, &actor.tenant, &input, &hash, &attempt).await? {
+    if let Some(saved) = contact_erasure_receipt(db, &actor.tenant, &input, &hash, &attempt).await?
+    {
         return Ok(saved);
     }
     let target = retention.canonical_party_id().as_str();
