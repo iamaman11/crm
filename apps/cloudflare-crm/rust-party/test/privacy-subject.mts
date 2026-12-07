@@ -456,7 +456,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    "Retry after atomic rollback must commit exactly once");
  const verifiedCases=await listForSubject(pagingPersonId,viewer);
  assert.ok(verifiedCases.includes(ownCaseId)&&verifiedCases.includes(failProofId));
- assert.deepEqual(verifiedCases,verifiedCases.toSorted());
+ assert.deepEqual(verifiedCases,[...verifiedCases].sort());
  console.log(JSON.stringify({event:"crm.native-w8-privacy-verified-case-filter",result:"PASS",
    exact_subject:true,unverified_excluded:true,cancelled_retained:true,paged:true,tenant_isolation:true,read_only:true}));
  console.log(JSON.stringify({event:"crm.native-r4a-privacy-scope-preview",result:"PASS",

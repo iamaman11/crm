@@ -507,7 +507,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await customer360.getByRole("link",{name:"browser_relation_"+runId,exact:true}).waitFor();
    await expect(customer360.getByRole("heading",{name:"Контакты",exact:true})).toBeVisible();
    await expect(customer360.getByRole("heading",{name:"Согласия и предпочтения",exact:true})).toBeVisible();
-   const customer360Audit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   const partyNavigationAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
    await customer360.getByRole("link",{name:"Проверить фактическое разрешение в Consent",exact:true}).click();
    await expect(page.getByLabel("Фильтр по участнику",{exact:true})).toHaveValue(otherPartyId);
    await reloadDocument();
@@ -526,7 +526,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByLabel("Участник для ограничения",{exact:true})).toHaveValue(otherPartyId);
    await expect(page.getByLabel("Подтверждённый субъект обращения",{exact:true})).toHaveValue(otherPartyId);
    await page.getByRole("link",{name:"К карточке участника",exact:true}).click();
-   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),customer360Audit);
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),partyNavigationAudit);
    checkpoint("W8 Customer 360 original owner Party permalink reload, subject-scoped relationship, consent, enrichment and privacy source navigation");
    await page.getByRole("link",{name:"К списку участников",exact:true}).click();
    await page.getByRole("heading",{name:"Люди и организации",exact:true}).waitFor();

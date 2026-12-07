@@ -408,13 +408,29 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  const scope=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
  const contribution=scope.owners.find(o=>o.ownerModuleId==="crm.customer-enrichment");
  assert.equal(contribution?.partial,true);
- assert.equal(contribution?.resourceCount,2);
+ assert.equal(contribution?.resourceCount,5);
  assert.equal(scope.complete,false);
  const inventory=scope.resources.filter(r=>r.ownerModuleId==="crm.customer-enrichment");
- assert.deepEqual(inventory.map(r=>[r.resourceId,r.resourceVersion]).sort(),
+ const requests=inventory.filter(r=>r.resourceType==="customer_enrichment.request");
+ assert.deepEqual(requests.map(r=>[r.resourceId,r.resourceVersion]).sort(),
    [[id,2n],[activeDraft.requestId,1n]].sort());
- assert.ok(inventory.every(r=>r.resourceType==="customer_enrichment.request"&&
-   r.retentionPolicyId==="crm.customer_enrichment.provenance"&&r.evidenceClass==="retain_minimized_evidence"));
+ assert.ok(requests.every(r=>r.retentionPolicyId==="crm.customer_enrichment.provenance"&&
+   r.evidenceClass==="retain_minimized_evidence"));
+ const receiptRows=await sql("SELECT key,version,json_extract(state,'$.request_id') AS request_id,"+
+   "json_extract(state,'$.target.resource_id') AS party_id FROM crm_enrichment_request_receipts WHERE tenant=?",
+   "tenant-a");
+ const receiptReference=(row:typeof receiptRows[number])=>"enrichment-receipt-"+createHash("sha256").update(JSON.stringify([
+   "crm.customer-enrichment.request-receipt/v1","tenant-a",row.party_id,row.request_id,row.key,Number(row.version)
+ ])).digest("hex");
+ const ownReceiptRows=receiptRows.filter(r=>r.party_id===draftParty);
+ const receipts=inventory.filter(r=>r.resourceType==="customer_enrichment.request-receipt");
+ assert.equal(ownReceiptRows.length,3);
+ assert.deepEqual(receipts.map(r=>[r.resourceId,r.resourceVersion]).sort(),
+   ownReceiptRows.map(r=>[receiptReference(r),BigInt(Number(r.version))]).sort());
+ assert.ok(receipts.every(r=>r.retentionPolicyId==="crm.customer_enrichment.provenance"&&
+   r.evidenceClass==="immutable_required_evidence"));
+ assert.ok(!inventory.some(r=>receiptRows.some(row=>row.key===r.resourceId||
+   (row.party_id!==draftParty&&receiptReference(row)===r.resourceId))));
  assert.ok(!scope.resources.some(r=>r.resourceId===foreignDraft.requestId));
  const repeatedScope=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
  assert.ok(scope.holdEvaluatedAtUnixNanos>0n);

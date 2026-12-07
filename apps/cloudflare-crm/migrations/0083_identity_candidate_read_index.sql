@@ -474,6 +474,8 @@ CREATE TABLE crm_enrichment_request_receipts (
  original_request_id TEXT NOT NULL,
  PRIMARY KEY(tenant,key)
 );
+CREATE INDEX crm_enrichment_request_receipt_subject
+ ON crm_enrichment_request_receipts(tenant,json_extract(state,'$.target.resource_id'),key);
 CREATE TRIGGER crm_enrichment_request_create_guard BEFORE INSERT ON crm_enrichment_requests BEGIN
  SELECT CASE WHEN NEW.version!=1 OR NEW.status!='created'
   OR json_extract(NEW.state,'$.request_id') IS NOT NEW.id

@@ -847,8 +847,8 @@ pub(super) async fn list_request_drafts(
     Ok((rows, next))
 }
 
-// Exact subject-linked reference inventory. Drafts are not exports, and
-// the eventual provider/suggestion/review lifecycle is not yet covered.
+// Exact subject-linked requests and immutable receipt snapshots.
+// The eventual provider/suggestion/review lifecycle is not yet covered.
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
     tenant: &str,
@@ -928,10 +928,93 @@ pub(super) async fn privacy_scope_inventory(
             break;
         }
     }
+    let request_cursor = after;
+    #[derive(Deserialize)]
+    struct InventoryReceipt {
+        key: String,
+        version: String,
+        state: String,
+        live_version: String,
+    }
+    let mut after = String::new();
+    loop {
+        let rows = bind(
+            db,
+            "SELECT r.key,CAST(r.version AS TEXT) AS version,r.state,
+             CAST(q.version AS TEXT) AS live_version
+             FROM crm_enrichment_request_receipts r
+             JOIN crm_enrichment_requests q
+               ON q.tenant=r.tenant AND q.id=json_extract(r.state,'$.request_id')
+             WHERE r.tenant=? AND json_extract(r.state,'$.target.resource_id')=?
+               AND q.party_id=? AND r.key>? ORDER BY r.key LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<InventoryReceipt>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let value = decode_enrichment_request_state(row.state.as_bytes())
+                .map_err(|error| worker::Error::RustError(error.code))?;
+            let version = row.version.parse::<u64>().map_err(|_| invalid())?;
+            let live_version = row.live_version.parse::<u64>().map_err(|_| invalid())?;
+            if row.key <= after
+                || value.tenant_id().as_str() != tenant
+                || value.target().resource_id != party_id
+                || value.policy_evidence().legal_basis_code != "not_assessed"
+                || version > live_version
+                || !matches!(
+                    (value.status(), version),
+                    (EnrichmentRequestStatus::Created, 1)
+                        | (EnrichmentRequestStatus::Cancelled, 2)
+                        | (EnrichmentRequestStatus::Expired, 2)
+                )
+            {
+                return Err(invalid());
+            }
+            // Never disclose the mutation key or its original request ID.
+            let opaque = format!(
+                "enrichment-receipt-{:x}",
+                Sha256::digest(
+                    serde_json::to_vec(&(
+                        "crm.customer-enrichment.request-receipt/v1",
+                        tenant,
+                        party_id,
+                        value.request_id().as_str(),
+                        &row.key,
+                        version,
+                    ))
+                    .map_err(|_| invalid())?
+                )
+            );
+            resources.push(
+                ScopeResource::new(
+                    "customer_enrichment.request-receipt",
+                    RecordId::try_new(opaque).map_err(|_| invalid())?,
+                    version,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after = row.key;
+        }
+        if terminal {
+            break;
+        }
+    }
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
     let digest: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
-            "enrichment-draft-scope-v1",
+            "enrichment-draft-scope-v2",
+            request_cursor,
             tenant,
             party_id,
             after,
