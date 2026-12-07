@@ -708,6 +708,30 @@ impl ScopeSnapshot {
     }
 }
 
+/// Canonical receipt of an individual owner contribution. Partial evidence
+/// remains partial and can never be decoded as a complete ScopeSnapshot.
+pub fn encode_owner_scope_contribution_state(
+    contribution: &OwnerScopeContribution,
+) -> Result<Vec<u8>, SdkError> {
+    let bytes = persisted_state_json::to_vec(&OwnerScopeContributionStateV1::from(contribution))
+        .map_err(|_| persisted_error("owner contribution serialization failed"))?;
+    validate_state_size(&bytes)?;
+    Ok(bytes)
+}
+
+pub fn decode_owner_scope_contribution_state(
+    bytes: &[u8],
+) -> Result<OwnerScopeContribution, SdkError> {
+    validate_state_size(bytes)?;
+    let state: OwnerScopeContributionStateV1 = persisted_state_json::from_slice(bytes)
+        .map_err(|_| persisted_error("owner contribution persisted state is invalid"))?;
+    let contribution = state.into_domain()?;
+    if encode_owner_scope_contribution_state(&contribution)? != bytes {
+        return Err(persisted_error("owner contribution is not canonical"));
+    }
+    Ok(contribution)
+}
+
 pub fn scope_snapshot_state_descriptor_hash() -> [u8; 32] {
     Sha256::digest(SCOPE_SNAPSHOT_STATE_DESCRIPTOR).into()
 }

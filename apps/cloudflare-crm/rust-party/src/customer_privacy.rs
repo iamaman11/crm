@@ -372,13 +372,41 @@ pub(super) struct ScopePreview {
     pub(super) missing_owner_module_ids: Vec<String>,
     pub(super) active_holds: Vec<CustomerDataLegalHold>,
     pub(super) hold_evaluated_at: i64,
+    ownership_contact_id: String,
+    ownership_contact_version: i64,
 }
 
-pub(super) async fn preview_own_scope(
+struct VerifiedScopeSubject {
+    case: PrivacyCase,
+    party: crm_parties::Party,
+    contacts: Vec<crm_contact_points::ContactPoint>,
+    contact_pages: u32,
+    ownership_contact_id: String,
+}
+
+fn scope_owned_contact(
+    point: &crm_contact_points::ContactPoint,
+    id: &str,
+    email: &str,
+    at: i64,
+) -> bool {
+    point.party_ref().as_str() == id
+        && point.kind() == ContactPointKind::Email
+        && point.status() == ContactPointStatus::Active
+        && point.normalized_value() == email
+        && point.is_valid_at(at)
+        && matches!(
+            point.verification(),
+            VerificationState::Verified(evidence)
+                if evidence.evidence_ref().starts_with("access-email:")
+        )
+}
+
+async fn verify_own_scope_subject(
     db: &D1Database,
     actor: &access::Actor,
     case_id: &str,
-) -> Result<std::result::Result<ScopePreview, Failure>> {
+) -> Result<std::result::Result<VerifiedScopeSubject, Failure>> {
     let tenant = actor.tenant.as_str();
     let Some(email) = contact_points::signed_human_email(&actor.identity) else {
         return Ok(Err(Failure::domain(
@@ -487,21 +515,9 @@ pub(super) async fn preview_own_scope(
         after = next;
     }
     let now = now_nanos();
-    let owned_contact = |point: &crm_contact_points::ContactPoint, at: i64| {
-        point.party_ref().as_str() == id
-            && point.kind() == ContactPointKind::Email
-            && point.status() == ContactPointStatus::Active
-            && point.normalized_value() == email
-            && point.is_valid_at(at)
-            && matches!(
-                point.verification(),
-                VerificationState::Verified(evidence)
-                    if evidence.evidence_ref().starts_with("access-email:")
-            )
-    };
     let Some(ownership_contact_id) = contacts
         .iter()
-        .find(|point| owned_contact(point, now))
+        .find(|point| scope_owned_contact(point, id, email, now))
         .map(|point| point.contact_point_id().as_str().to_owned())
     else {
         return Ok(Err(Failure::domain(
@@ -509,6 +525,37 @@ pub(super) async fn preview_own_scope(
             ErrorCode::PermissionDenied,
         )));
     };
+    Ok(Ok(VerifiedScopeSubject {
+        case,
+        party,
+        contacts,
+        contact_pages,
+        ownership_contact_id,
+    }))
+}
+
+pub(super) async fn preview_own_scope(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+) -> Result<std::result::Result<ScopePreview, Failure>> {
+    let tenant = actor.tenant.as_str();
+    let VerifiedScopeSubject {
+        case,
+        party,
+        contacts,
+        contact_pages,
+        ownership_contact_id,
+    } = match verify_own_scope_subject(db, actor, case_id).await? {
+        Ok(subject) => subject,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let subject = case
+        .subject_binding()
+        .ok_or_else(|| worker::Error::RustError("PRIVACY_SUBJECT_UNVERIFIED".into()))?;
+    let id = subject.canonical_party_id.as_str();
+    let email = contact_points::signed_human_email(&actor.identity)
+        .ok_or_else(|| worker::Error::RustError("PRIVACY_SIGNED_HUMAN_EMAIL_REQUIRED".into()))?;
     let as_scope_error = |error: crm_customer_privacy::PrivacyScopeError| {
         worker::Error::RustError(error.code().into())
     };
@@ -815,15 +862,14 @@ pub(super) async fn preview_own_scope(
         )));
     }
     let current_contact = contact_points::load(db, tenant, &ownership_contact_id).await?;
-    if current_contact
-        .as_ref()
-        .is_none_or(|point| !owned_contact(point, now_nanos()))
-    {
+    let Some(current_contact) =
+        current_contact.filter(|point| scope_owned_contact(point, id, email, now_nanos()))
+    else {
         return Ok(Err(Failure::domain(
             "PRIVACY_SUBJECT_OWNERSHIP_REQUIRED",
             ErrorCode::PermissionDenied,
         )));
-    }
+    };
     if stored(db, tenant, case_id)
         .await?
         .is_none_or(|current| current.version() != case.version())
@@ -850,7 +896,357 @@ pub(super) async fn preview_own_scope(
         missing_owner_module_ids,
         active_holds,
         hold_evaluated_at,
+        ownership_contact_id,
+        ownership_contact_version: current_contact.version(),
     }))
+}
+
+// Immutable observation of known owner receipts. This is deliberately not a
+// complete discovery snapshot, an approved action plan or execution authority.
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScopeCaptureState {
+    case_state: String,
+    registry_digest: [u8; 32],
+    contributions: Vec<String>,
+    missing_owner_module_ids: Vec<String>,
+    active_holds: Vec<String>,
+    hold_evaluated_at: i64,
+    ownership_contact_id: String,
+    ownership_contact_version: i64,
+}
+
+impl ScopeCaptureState {
+    fn encode(preview: &ScopePreview) -> Result<String> {
+        let contributions = preview
+            .contributions
+            .iter()
+            .map(|contribution| {
+                crm_customer_privacy::encode_owner_scope_contribution_state(contribution)
+                    .map_err(|error| worker::Error::RustError(error.code))
+                    .and_then(|bytes| {
+                        String::from_utf8(bytes).map_err(|_| {
+                            worker::Error::RustError("PRIVACY_SCOPE_CAPTURE_ENCODING_INVALID".into())
+                        })
+                    })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let state = Self {
+            case_state: encode(&preview.case)?,
+            registry_digest: preview.registry_digest,
+            contributions,
+            missing_owner_module_ids: preview.missing_owner_module_ids.clone(),
+            active_holds: preview
+                .active_holds
+                .iter()
+                .map(encode_hold)
+                .collect::<Result<Vec<_>>>()?,
+            hold_evaluated_at: preview.hold_evaluated_at,
+            ownership_contact_id: preview.ownership_contact_id.clone(),
+            ownership_contact_version: preview.ownership_contact_version,
+        };
+        let encoded = serde_json::to_string(&state)
+            .map_err(|_| worker::Error::RustError("PRIVACY_SCOPE_CAPTURE_ENCODING_INVALID".into()))?;
+        Ok(encoded)
+    }
+
+    fn decode(encoded: &str) -> Result<ScopePreview> {
+        let invalid = || worker::Error::RustError("PRIVACY_SCOPE_CAPTURE_STATE_INVALID".into());
+        let state: Self = serde_json::from_str(encoded).map_err(|_| invalid())?;
+        let case = decode(&state.case_state)?;
+        let subject = case.subject_binding().ok_or_else(invalid)?;
+        let registry = OwnerScopeRegistry::canonical_v2().map_err(|_| invalid())?;
+        if state.registry_digest != *registry.digest()
+            || case.status() != PrivacyCaseStatus::SubjectVerified
+            || state.hold_evaluated_at <= 0
+            || state.ownership_contact_version <= 0
+            || RecordId::try_new(state.ownership_contact_id.clone()).is_err()
+        {
+            return Err(invalid());
+        }
+        let contributions = state
+            .contributions
+            .iter()
+            .map(|encoded| {
+                crm_customer_privacy::decode_owner_scope_contribution_state(encoded.as_bytes())
+                    .map_err(|error| worker::Error::RustError(error.code))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut missing = Vec::new();
+        let mut matched = 0usize;
+        for contract in registry.contracts() {
+            if let Some(contribution) = contributions.get(matched)
+                && contribution.contract() == contract
+            {
+                if contribution.tenant_id() != case.tenant_id()
+                    || contribution.canonical_party_id() != &subject.canonical_party_id
+                    || contribution.identity_resolution_generation()
+                        != subject.identity_resolution_generation
+                {
+                    return Err(invalid());
+                }
+                matched += 1;
+            } else {
+                missing.push(contract.owner_module_id().as_str().to_owned());
+            }
+        }
+        if matched != contributions.len() || missing != state.missing_owner_module_ids {
+            return Err(invalid());
+        }
+        let active_holds = state
+            .active_holds
+            .iter()
+            .map(|encoded| decode_hold(encoded))
+            .collect::<Result<Vec<_>>>()?;
+        if active_holds.iter().any(|hold| {
+            hold.tenant_id() != case.tenant_id()
+                || hold.canonical_party_id() != &subject.canonical_party_id
+                || !hold.is_active_at(state.hold_evaluated_at)
+        }) {
+            return Err(invalid());
+        }
+        let preview = ScopePreview {
+            case,
+            registry_digest: state.registry_digest,
+            contributions,
+            missing_owner_module_ids: missing,
+            active_holds,
+            hold_evaluated_at: state.hold_evaluated_at,
+            ownership_contact_id: state.ownership_contact_id,
+            ownership_contact_version: state.ownership_contact_version,
+        };
+        if Self::encode(&preview)? != encoded {
+            return Err(invalid());
+        }
+        Ok(preview)
+    }
+}
+
+#[derive(Deserialize)]
+struct ScopeCaptureRow {
+    id: String,
+    case_id: String,
+    case_version: u64,
+    state: String,
+    idem_key: String,
+    idem_digest: String,
+    request_id: String,
+    actor: String,
+}
+
+pub(super) struct ScopeCapture {
+    pub(super) id: String,
+    pub(super) preview: ScopePreview,
+    pub(super) original_request_id: String,
+    pub(super) replayed: bool,
+    pub(super) idem_key: String,
+}
+
+impl ScopeCaptureRow {
+    fn decode(self, tenant: &str, replayed: bool) -> Result<ScopeCapture> {
+        let preview = ScopeCaptureState::decode(&self.state)?;
+        if preview.case.tenant_id().as_str() != tenant
+            || preview.case.case_id().as_str() != self.case_id
+            || preview.case.version() != self.case_version
+            || preview.case.subject_binding().is_none_or(|subject| {
+                subject.verified_by.as_str() != self.actor
+            })
+            || self.idem_digest != digest(
+                "capture-scope-v1",
+                &self.id,
+                &json!([self.case_id, self.case_version]),
+            )
+        {
+            return Err(worker::Error::RustError(
+                "PRIVACY_SCOPE_CAPTURE_INDEX_STATE_MISMATCH".into(),
+            ));
+        }
+        Ok(ScopeCapture {
+            id: self.id,
+            preview,
+            original_request_id: self.request_id,
+            replayed,
+            idem_key: self.idem_key,
+        })
+    }
+}
+
+async fn scope_capture_replay(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    hash: &str,
+) -> Result<Option<std::result::Result<ScopeCapture, Failure>>> {
+    let row = bind(
+        db,
+        "SELECT id,case_id,case_version,state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND idem_key=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<ScopeCaptureRow>(None)
+    .await?;
+    row.map(|row| {
+        if row.idem_digest != hash {
+            Ok(Err(Failure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted)))
+        } else {
+            Ok(Ok(row.decode(tenant, true)?))
+        }
+    })
+    .transpose()
+}
+
+pub(super) async fn capture_own_scope(
+    db: &D1Database,
+    actor: &access::Actor,
+    capture_id: &str,
+    case_id: &str,
+    expected_case_version: u64,
+    key: &str,
+    trace: &str,
+) -> Result<std::result::Result<ScopeCapture, Failure>> {
+    let tenant = actor.tenant.as_str();
+    if !(8..=120).contains(&key.len()) {
+        return Ok(Err(Failure::domain(
+            "IDEMPOTENCY_KEY_REQUIRED",
+            ErrorCode::InvalidArgument,
+        )));
+    }
+    let hash = digest(
+        "capture-scope-v1",
+        capture_id,
+        &json!([case_id, expected_case_version]),
+    );
+    // Replays also require current ownership, not a possession-based receipt.
+    if let Some(saved) = scope_capture_replay(db, tenant, key, &hash).await? {
+        if let Err(failure) = verify_own_scope_subject(db, actor, case_id).await? {
+            return Ok(Err(failure));
+        }
+        return Ok(saved);
+    }
+    let preview = match preview_own_scope(db, actor, case_id).await? {
+        Ok(preview) => preview,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    if preview.case.version() != expected_case_version {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CASE_VERSION_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let subject = preview
+        .case
+        .subject_binding()
+        .ok_or_else(|| worker::Error::RustError("PRIVACY_SUBJECT_UNVERIFIED".into()))?;
+    let party_id = subject.canonical_party_id.as_str();
+    let state = ScopeCaptureState::encode(&preview)?;
+    // The existing discovery state bound is used for the immutable observation;
+    // do not silently truncate the owner receipts.
+    if state.len() as u64 > crm_customer_privacy::DISCOVERY_SCOPE_SNAPSHOT_STATE_MAXIMUM_BYTES {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_SCOPE_CAPTURE_STATE_TOO_LARGE",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let result = bind(
+        db,
+        "INSERT INTO crm_privacy_scope_captures(tenant,id,case_id,case_version,party_id,state,idem_key,idem_digest,request_id,actor)
+         SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_privacy_case_records c
+          WHERE c.tenant=? AND c.id=? AND c.version=? AND c.created_by=?)
+         AND EXISTS(SELECT 1 FROM crm_contact_point_records p WHERE p.tenant=? AND p.id=? AND p.party_id=? AND p.version=?)
+         AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=? AND m.status='active' AND (m.source_party=? OR m.survivor_party=?))
+         ON CONFLICT DO NOTHING",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(capture_id),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&expected_case_version.to_string()),
+            JsValue::from_str(party_id),
+            JsValue::from_str(&state),
+            JsValue::from_str(key),
+            JsValue::from_str(&hash),
+            JsValue::from_str(trace),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&expected_case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(tenant),
+            JsValue::from_str(&preview.ownership_contact_id),
+            JsValue::from_str(party_id),
+            JsValue::from_str(&preview.ownership_contact_version.to_string()),
+            JsValue::from_str(tenant),
+            JsValue::from_str(party_id),
+            JsValue::from_str(party_id),
+        ],
+    )?
+    .run()
+    .await;
+    match super::d1_write::confirm(
+        result,
+        scope_capture_replay(db, tenant, key, &hash),
+        "PRIVACY_SCOPE_CAPTURE_CONFLICT",
+        "PRIVACY_SCOPE_CAPTURE_WRITE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(super::d1_write::Confirmation::Applied) => {}
+        Ok(super::d1_write::Confirmation::Replayed(saved)) => return Ok(saved),
+        Err(failure) => return Ok(Err(Failure::Write(failure))),
+    }
+    Ok(Ok(ScopeCapture {
+        id: capture_id.to_owned(),
+        preview,
+        original_request_id: trace.to_owned(),
+        replayed: false,
+        idem_key: key.to_owned(),
+    }))
+}
+
+pub(super) async fn get_own_scope_capture(
+    db: &D1Database,
+    actor: &access::Actor,
+    capture_id: Option<&str>,
+    case_id: Option<&str>,
+) -> Result<std::result::Result<Option<ScopeCapture>, Failure>> {
+    let tenant = actor.tenant.as_str();
+    let (sql, target) = match (capture_id, case_id) {
+        (Some(id), None) => (
+            "SELECT id,case_id,case_version,state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND id=?",
+            id,
+        ),
+        (None, Some(id)) => (
+            "SELECT id,case_id,case_version,state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND case_id=? ORDER BY rowid DESC LIMIT 1",
+            id,
+        ),
+        _ => return Ok(Err(Failure::domain("PRIVACY_SCOPE_CAPTURE_TARGET_INVALID", ErrorCode::InvalidArgument))),
+    };
+    let row = bind(
+        db,
+        sql,
+        &[JsValue::from_str(tenant), JsValue::from_str(target)],
+    )?
+    .first::<ScopeCaptureRow>(None)
+    .await?;
+    let Some(row) = row else {
+        if let Some(case_id) = case_id {
+            if let Err(failure) = verify_own_scope_subject(db, actor, case_id).await? {
+                return Ok(Err(failure));
+            }
+            return Ok(Ok(None));
+        }
+        return Ok(Err(Failure::domain("PRIVACY_SCOPE_CAPTURE_NOT_FOUND", ErrorCode::NotFound)));
+    };
+    let current = match verify_own_scope_subject(db, actor, &row.case_id).await? {
+        Ok(subject) => subject,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let saved = row.decode(tenant, false)?;
+    if current.case.subject_binding() != saved.preview.case.subject_binding() {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_SCOPE_CAPTURE_SUBJECT_CHANGED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    Ok(Ok(Some(saved)))
 }
 
 pub(super) async fn list_page_typed(

@@ -373,6 +373,33 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(heldContact?.retentionAction,1);
  assert.equal(heldContact?.retentionReasonCode,"active_legal_hold");
  assert.equal(erasureWithHold.complete,false);
+ const captureId="privacy-scope-capture-"+randomUUID();
+ const captureInput={captureId,caseId:erasureCaseId,expectedCaseVersion:3n,
+   precondition:{idempotencyKey:"capture-"+captureId}};
+ assert.equal((await fixtureRpcError(dispatch,privacy.captureOwnPrivacyScope,viewer,captureInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.captureOwnPrivacyScope,tenantB,captureInput)).body.code,"not_found");
+ assert.equal((await fixtureRpcError(dispatch,privacy.captureOwnPrivacyScope,admin,{...captureInput,expectedCaseVersion:2n})).body.code,"aborted");
+ await sql("CREATE TRIGGER fixture_scope_capture_fail BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+captureId+"' BEGIN SELECT RAISE(ABORT,'test audit failure'); END");
+ try{
+   assert.equal((await fixtureRpcError(dispatch,privacy.captureOwnPrivacyScope,admin,captureInput)).body.code,"unavailable");
+   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_scope_captures WHERE tenant=? AND id=?","tenant-a",captureId))[0]?.n,0);
+ }finally{await sql("DROP TRIGGER fixture_scope_capture_fail");}
+ const captured=await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,captureInput);
+ assert.equal(captured.body.capture?.captureId,captureId);
+ assert.equal(captured.body.capture?.preview?.complete,false);
+ assert.equal(captured.body.capture?.preview?.resources.find(r=>r.resourceId===r4Contact)?.retentionAction,1);
+ assert.equal((await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,captureInput)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpcError(dispatch,privacy.captureOwnPrivacyScope,admin,{...captureInput,expectedCaseVersion:4n})).body.code,"aborted");
+ const recoveredCapture=(await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{
+   captureId,receiptIdempotencyKey:captureInput.precondition.idempotencyKey})).body;
+ assert.deepEqual(recoveredCapture.capture,captured.body.capture);
+ assert.equal(recoveredCapture.confirmedMutation?.originalRequestId,captured.body.receipt?.originalRequestId);
+ assert.equal(recoveredCapture.confirmedMutation?.resourceVersion,1n);
+ assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,viewer,{captureId})).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,tenantB,{captureId})).body.code,"not_found");
+ assert.equal((await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{
+   caseId:erasureCaseId})).body.capture?.captureId,captureId);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",captureId))[0]?.n,1);
  const classHoldId="privacy-hold-class-"+randomUUID();
  const classScope={scope:{case:"dataClass" as const,value:"personal"}};
  const classHold={...holdInput,holdId:classHoldId,scope:classScope,
@@ -403,6 +430,9 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(unheldContact?.retentionAction,4);
  assert.equal(unheldContact?.retentionReasonCode,"proposed_action_only");
  assert.equal(erasureWithoutHold.complete,false);
+ const historical=(await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{captureId})).body.capture;
+ assert.deepEqual(historical,captured.body.capture,"Historical evidence must not change after hold release");
+ assert.equal(historical?.preview?.resources.find(r=>r.resourceId===r4Contact)?.retentionAction,1);
  assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:erasureCaseId})).body.privacyCase?.version,3n);
  assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:r4Contact})).body.contactPoint?.contactPointId,r4Contact);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",classHoldId))[0]?.n,2);

@@ -926,3 +926,43 @@ CREATE TRIGGER crm_customer_data_export_privacy_selection_guard
   AND json_extract(j.state,'$.specification.scope.privacy_subject') IS NOT NULL
   AND (NEW.manifest_position<>1 OR NEW.party_id IS NOT json_extract(j.state,'$.specification.scope.privacy_subject.party_id')))
  BEGIN SELECT RAISE(ABORT,'PRIVACY_EXPORT_SUBJECT_MISMATCH'); END;
+
+-- Immutable reference-only owner scope observations, not complete plans.
+CREATE TABLE crm_privacy_scope_captures (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ id TEXT NOT NULL,
+ case_id TEXT NOT NULL,
+ case_version INTEGER NOT NULL CHECK(case_version>0),
+ party_id TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(json_valid(state)),
+ idem_key TEXT NOT NULL,
+ idem_digest TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ PRIMARY KEY(tenant,id),
+ UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_records(tenant,id),
+ FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id)
+);
+CREATE INDEX crm_privacy_scope_capture_case ON crm_privacy_scope_captures(tenant,case_id);
+CREATE TRIGGER crm_privacy_scope_capture_guard BEFORE INSERT ON crm_privacy_scope_captures BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_case_records c WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id
+   AND c.version=NEW.case_version AND c.created_by=NEW.actor
+   AND json_extract(c.state,'$.status.code')='subject_verified'
+   AND json_extract(c.state,'$.subject_binding.canonical_party_id')=NEW.party_id
+   AND json_extract(c.state,'$.subject_binding.submitted_party_id')=NEW.party_id
+   AND json_extract(c.state,'$.subject_binding.verified_by')=NEW.actor
+   AND json_extract(c.state,'$.subject_binding.identity_resolution_generation')='1')
+  OR EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=NEW.tenant AND m.status='active'
+   AND (m.source_party=NEW.party_id OR m.survivor_party=NEW.party_id))
+  THEN RAISE(ABORT,'PRIVACY_SCOPE_CAPTURE_INVALID') END;
+END;
+CREATE TRIGGER crm_privacy_scope_capture_no_update BEFORE UPDATE ON crm_privacy_scope_captures
+ BEGIN SELECT RAISE(ABORT,'PRIVACY_SCOPE_CAPTURE_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_scope_capture_no_delete BEFORE DELETE ON crm_privacy_scope_captures
+ BEGIN SELECT RAISE(ABORT,'PRIVACY_SCOPE_CAPTURE_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_scope_capture_audit AFTER INSERT ON crm_privacy_scope_captures BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_privacy.scope.capture_own',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+END;

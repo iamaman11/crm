@@ -145,6 +145,31 @@ message PreviewOwnPrivacyScopeResponse {
   int64 hold_evaluated_at_unix_nanos = 11;
 }
 
+// Immutable reference-only observation, not an authorized complete snapshot.
+message PrivacyScopeCapture {
+  string capture_id = 1;
+  PreviewOwnPrivacyScopeResponse preview = 2;
+}
+message CaptureOwnPrivacyScopeRequest {
+  string capture_id = 1;
+  string case_id = 2;
+  int64 expected_case_version = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message CaptureOwnPrivacyScopeResponse {
+  PrivacyScopeCapture capture = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetOwnPrivacyScopeCaptureRequest {
+  // Select an exact capture, or the latest observation of an exact case.
+  optional string capture_id = 1;
+  optional string case_id = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetOwnPrivacyScopeCaptureResponse {
+  PrivacyScopeCapture capture = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
 message GetPrivacyCaseRequest {
   string case_id = 1;
   // Optional original mutation key for tenant-bound, read-only reconciliation.
@@ -317,6 +342,12 @@ service PrivacyCaseService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc PreviewOwnPrivacyScope(PreviewOwnPrivacyScopeRequest) returns (PreviewOwnPrivacyScopeResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CaptureOwnPrivacyScope(CaptureOwnPrivacyScopeRequest) returns (CaptureOwnPrivacyScopeResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetOwnPrivacyScopeCapture(GetOwnPrivacyScopeCaptureRequest) returns (GetOwnPrivacyScopeCaptureResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc GetPrivacyCase(GetPrivacyCaseRequest) returns (GetPrivacyCaseResponse) {

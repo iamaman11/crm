@@ -107,6 +107,121 @@ impl PrivacyV2Service {
             ..Default::default()
         })
     }
+    fn scope_preview_wire(
+        preview: customer_privacy::ScopePreview,
+    ) -> std::result::Result<privacy_wire::PreviewOwnPrivacyScopeResponse, ConnectError> {
+        let resources = preview
+            .contributions
+            .iter()
+            .flat_map(|owner| {
+                owner
+                    .resources()
+                    .iter()
+                    .map(move |resource| (owner, resource))
+            })
+            .map(|(owner, resource)| {
+                let matching_active_hold_count = u32::try_from(
+                    preview
+                        .active_holds
+                        .iter()
+                        .filter(|hold| {
+                            crm_customer_privacy::legal_hold_scope_matches(
+                                hold.scope(),
+                                owner.contract().owner_module_id(),
+                                resource.data_class(),
+                            )
+                        })
+                        .count(),
+                )
+                .map_err(|_| ConnectError::internal("Privacy hold count overflow"))?;
+                let (proposed, retained, plan_reason, retention_reason) =
+                    match crm_customer_privacy::preview_resource_action(
+                        preview.case.kind(),
+                        owner.contract().owner_module_id(),
+                        resource,
+                    ) {
+                        Ok((action, reason)) => {
+                            let (final_action, final_reason) =
+                                crm_customer_privacy::preview_retention_action(
+                                    action,
+                                    resource.evidence_class(),
+                                    matching_active_hold_count > 0,
+                                );
+                            let retention_reason = match final_reason {
+                                crm_customer_privacy::RetentionDecisionReason::ApprovedPrivacyAction => {
+                                    "proposed_action_only"
+                                }
+                                other => other.label(),
+                            };
+                            (
+                                Self::advisory_action(action),
+                                Self::advisory_action(final_action),
+                                reason.label(),
+                                retention_reason,
+                            )
+                        }
+                        Err(error) => {
+                            let blocked = privacy_wire::PrivacyScopeAdvisoryAction::PRIVACY_SCOPE_ADVISORY_ACTION_BLOCKED;
+                            (blocked, blocked, error.code(), "planning_blocked")
+                        }
+                    };
+                Ok(privacy_wire::PrivacyScopePreviewResource {
+                    owner_module_id: owner.contract().owner_module_id().as_str().to_owned(),
+                    resource_type: resource.resource_type().to_owned(),
+                    resource_id: resource.resource_id().as_str().to_owned(),
+                    resource_version: i64::try_from(resource.resource_version())
+                        .map_err(|_| ConnectError::internal("Privacy scope version overflow"))?,
+                    evidence_class: resource.evidence_class().label().to_owned(),
+                    retention_policy_id: resource.retention_policy_id().as_str().to_owned(),
+                    data_class: customer_privacy::hold_class_code(resource.data_class()).to_owned(),
+                    matching_active_hold_count,
+                    proposed_action: proposed.into(),
+                    retention_action: retained.into(),
+                    planning_reason_code: plan_reason.to_owned(),
+                    retention_reason_code: retention_reason.to_owned(),
+                    ..Default::default()
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        let owners = preview
+            .contributions
+            .iter()
+            .map(|owner| {
+                Ok(privacy_wire::PrivacyScopePreviewOwner {
+                    owner_module_id: owner.contract().owner_module_id().as_str().to_owned(),
+                    resource_count: u32::try_from(owner.resources().len())
+                        .map_err(|_| ConnectError::internal("Privacy scope owner size overflow"))?,
+                    contribution_digest: owner.digest().to_vec(),
+                    page_count: owner.completeness().page_count(),
+                    partial: !owner.completeness().complete(),
+                    ..Default::default()
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        Ok(privacy_wire::PreviewOwnPrivacyScopeResponse {
+            case_id: preview.case.case_id().as_str().to_owned(),
+            case_version: i64::try_from(preview.case.version())
+                .map_err(|_| ConnectError::internal("Privacy scope case version overflow"))?,
+            canonical_party_id: preview
+                .case
+                .subject_binding()
+                .ok_or_else(|| ConnectError::internal("Privacy scope subject missing"))?
+                .canonical_party_id
+                .as_str()
+                .to_owned(),
+            registry_digest: preview.registry_digest.to_vec(),
+            resources,
+            owners,
+            missing_owner_module_ids: preview.missing_owner_module_ids,
+            complete: false,
+            active_legal_hold: !preview.active_holds.is_empty(),
+            active_hold_count: u32::try_from(preview.active_holds.len())
+                .map_err(|_| ConnectError::internal("Privacy hold count overflow"))?,
+            hold_evaluated_at_unix_nanos: preview.hold_evaluated_at,
+            ..Default::default()
+        })
+    }
+
     fn advisory_action(
         action: crm_customer_privacy::PlannedPrivacyAction,
     ) -> privacy_wire::PrivacyScopeAdvisoryAction {
@@ -702,117 +817,97 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             .map_err(|failure| failure.connect("PreviewOwnPrivacyScope", &self.request_id))?;
-        let resources = preview
-            .contributions
-            .iter()
-            .flat_map(|owner| {
-                owner
-                    .resources()
-                    .iter()
-                    .map(move |resource| (owner, resource))
-            })
-            .map(|(owner, resource)| {
-                let matching_active_hold_count = u32::try_from(
-                    preview
-                        .active_holds
-                        .iter()
-                        .filter(|hold| {
-                            crm_customer_privacy::legal_hold_scope_matches(
-                                hold.scope(),
-                                owner.contract().owner_module_id(),
-                                resource.data_class(),
-                            )
-                        })
-                        .count(),
-                )
-                .map_err(|_| ConnectError::internal("Privacy hold count overflow"))?;
-                let (proposed, retained, plan_reason, retention_reason) =
-                    match crm_customer_privacy::preview_resource_action(
-                        preview.case.kind(),
-                        owner.contract().owner_module_id(),
-                        resource,
-                    ) {
-                        Ok((action, reason)) => {
-                            let (final_action, final_reason) =
-                                crm_customer_privacy::preview_retention_action(
-                                    action,
-                                    resource.evidence_class(),
-                                    matching_active_hold_count > 0,
-                                );
-                            let retention_reason = match final_reason {
-                                crm_customer_privacy::RetentionDecisionReason::ApprovedPrivacyAction => {
-                                    "proposed_action_only"
-                                }
-                                other => other.label(),
-                            };
-                            (
-                                Self::advisory_action(action),
-                                Self::advisory_action(final_action),
-                                reason.label(),
-                                retention_reason,
-                            )
-                        }
-                        Err(error) => {
-                            let blocked = privacy_wire::PrivacyScopeAdvisoryAction::PRIVACY_SCOPE_ADVISORY_ACTION_BLOCKED;
-                            (blocked, blocked, error.code(), "planning_blocked")
-                        }
-                    };
-                Ok(privacy_wire::PrivacyScopePreviewResource {
-                    owner_module_id: owner.contract().owner_module_id().as_str().to_owned(),
-                    resource_type: resource.resource_type().to_owned(),
-                    resource_id: resource.resource_id().as_str().to_owned(),
-                    resource_version: i64::try_from(resource.resource_version())
-                        .map_err(|_| ConnectError::internal("Privacy scope version overflow"))?,
-                    evidence_class: resource.evidence_class().label().to_owned(),
-                    retention_policy_id: resource.retention_policy_id().as_str().to_owned(),
-                    data_class: customer_privacy::hold_class_code(resource.data_class()).to_owned(),
-                    matching_active_hold_count,
-                    proposed_action: proposed.into(),
-                    retention_action: retained.into(),
-                    planning_reason_code: plan_reason.to_owned(),
-                    retention_reason_code: retention_reason.to_owned(),
-                    ..Default::default()
-                })
-            })
-            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
-        let owners = preview
-            .contributions
-            .iter()
-            .map(|owner| {
-                Ok(privacy_wire::PrivacyScopePreviewOwner {
-                    owner_module_id: owner.contract().owner_module_id().as_str().to_owned(),
-                    resource_count: u32::try_from(owner.resources().len())
-                        .map_err(|_| ConnectError::internal("Privacy scope owner size overflow"))?,
-                    contribution_digest: owner.digest().to_vec(),
-                    page_count: owner.completeness().page_count(),
-                    partial: !owner.completeness().complete(),
-                    ..Default::default()
-                })
-            })
-            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
-        RpcResponse::ok(privacy_wire::PreviewOwnPrivacyScopeResponse {
-            case_id: preview.case.case_id().as_str().to_owned(),
-            case_version: i64::try_from(preview.case.version())
-                .map_err(|_| ConnectError::internal("Privacy scope case version overflow"))?,
-            canonical_party_id: preview
-                .case
-                .subject_binding()
-                .ok_or_else(|| ConnectError::internal("Privacy scope subject missing"))?
-                .canonical_party_id
-                .as_str()
-                .to_owned(),
-            registry_digest: preview.registry_digest.to_vec(),
-            resources,
-            owners,
-            missing_owner_module_ids: preview.missing_owner_module_ids,
-            complete: false,
-            active_legal_hold: !preview.active_holds.is_empty(),
-            active_hold_count: u32::try_from(preview.active_holds.len())
-                .map_err(|_| ConnectError::internal("Privacy hold count overflow"))?,
-            hold_evaluated_at_unix_nanos: preview.hold_evaluated_at,
+        RpcResponse::ok(Self::scope_preview_wire(preview)?)
+    }
+
+    #[worker::send]
+    async fn capture_own_privacy_scope(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::CaptureOwnPrivacyScopeRequest>,
+    ) -> ServiceResult<privacy_wire::CaptureOwnPrivacyScopeResponse> {
+        let input = req.to_owned_message();
+        let id = Self::id(&input.capture_id)?;
+        let case_id = Self::id(&input.case_id)?;
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let version = u64::try_from(input.expected_case_version)
+            .ok()
+            .filter(|version| *version > 0)
+            .ok_or_else(|| ConnectError::invalid_argument("PRIVACY_CASE_VERSION_INVALID"))?;
+        let saved = customer_privacy::capture_own_scope(
+            &self.d1()?,
+            &self.actor,
+            id.as_str(),
+            case_id.as_str(),
+            version,
+            &key,
+            &self.request_id,
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+        .map_err(|failure| failure.connect("CaptureOwnPrivacyScope", &self.request_id))?;
+        let receipt = core_v2::MutationReceipt {
+            request_id: self.request_id.clone(),
+            resource_version: 1,
+            replayed: saved.replayed,
+            original_request_id: Some(saved.original_request_id),
+            ..Default::default()
+        };
+        RpcResponse::ok(privacy_wire::CaptureOwnPrivacyScopeResponse {
+            capture: Some(privacy_wire::PrivacyScopeCapture {
+                capture_id: saved.id,
+                preview: Some(Self::scope_preview_wire(saved.preview)?).into(),
+                ..Default::default()
+            }).into(),
+            receipt: Some(receipt).into(),
             ..Default::default()
         })
     }
+
+    #[worker::send]
+    async fn get_own_privacy_scope_capture(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::GetOwnPrivacyScopeCaptureRequest>,
+    ) -> ServiceResult<privacy_wire::GetOwnPrivacyScopeCaptureResponse> {
+        let input = req.to_owned_message();
+        let capture_id = input.capture_id.as_deref().map(Self::id).transpose()?;
+        let case_id = input.case_id.as_deref().map(Self::id).transpose()?;
+        let key = receipt_key(input.receipt_idempotency_key.as_deref())?;
+        let saved = customer_privacy::get_own_scope_capture(
+            &self.d1()?,
+            &self.actor,
+            capture_id.as_ref().map(|id| id.as_str()),
+            case_id.as_ref().map(|id| id.as_str()),
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+        .map_err(|failure| failure.connect("GetOwnPrivacyScopeCapture", &self.request_id))?;
+        let (capture, confirmed_mutation) = match saved {
+            None => (None, None),
+            Some(saved) => {
+                let proof = key
+                    .filter(|key| *key == saved.idem_key)
+                    .map(|_| core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        original_request_id: saved.original_request_id,
+                        resource_version: 1,
+                        ..Default::default()
+                    });
+                (Some(privacy_wire::PrivacyScopeCapture {
+                    capture_id: saved.id,
+                    preview: Some(Self::scope_preview_wire(saved.preview)?).into(),
+                    ..Default::default()
+                }), proof)
+            }
+        };
+        RpcResponse::ok(privacy_wire::GetOwnPrivacyScopeCaptureResponse {
+            capture: capture.into(),
+            confirmed_mutation: confirmed_mutation.into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn get_privacy_case(
         &self,

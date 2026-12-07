@@ -155,6 +155,19 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     verifiedPartyId:caseParty,page:{pageSize:25,pageToken:cursor}
   },{signal}),[cursor,caseParty]));
   const scope=useReadAction<Awaited<ReturnType<typeof api.privacy.previewOwnPrivacyScope>>>();
+  const [captureId,setCaptureId]=useState(newId);
+  const scopeCaseId=selected?.status===PrivacyCaseStatus.SUBJECT_VERIFIED?selected.caseId:"";
+  const capturedScope=useQuery(useCallback(async(signal:AbortSignal)=>scopeCaseId?
+    api.privacy.getOwnPrivacyScopeCapture({caseId:scopeCaseId},{signal}):undefined,[scopeCaseId]));
+  const captureMutation=useMutation({
+    storageKey:"crm.privacy.scope-capture.pending.v1",
+    lookup:async({resourceId,key},signal)=>(await api.privacy.getOwnPrivacyScopeCapture({
+      captureId:resourceId,receiptIdempotencyKey:key
+    },{signal})).confirmedMutation,
+    refresh:capturedScope.reload
+  });
+  const [showCaptured,setShowCaptured]=useState(false);
+  const displayedScope=showCaptured?capturedScope.data?.capture?.preview:scope.data;
   const mutation=useMutation({
     storageKey:"crm.privacy.pending.v1",
     lookup:async({resourceId,key},signal)=>(await api.privacy.getPrivacyCase({
@@ -229,7 +242,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     {query.data?.cases.map(c=><Card key={c.caseId} title={kinds[c.kind]??"Запрос"}>
       <p>{statuses[c.status]??"Неизвестный статус"} · версия {c.version.toString()}</p>
       <p><small>ID: {c.caseId}</small></p><Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={async()=>{
-        try {setSelected((await api.privacy.getPrivacyCase({caseId:c.caseId})).privacyCase);setCaseRestrictionCursor("");setCaseRestrictionId(newId());setExportCursor("");setExportId(newId());setExportActionError("");setExportActionRefreshed(false);mutation.changed();caseRestrictionMutation.changed();caseExportMutation.changed();}
+        try {setSelected((await api.privacy.getPrivacyCase({caseId:c.caseId})).privacyCase);setCaseRestrictionCursor("");setCaseRestrictionId(newId());setExportCursor("");setExportId(newId());setExportActionError("");setExportActionRefreshed(false);setCaptureId(newId());setShowCaptured(false);mutation.changed();caseRestrictionMutation.changed();caseExportMutation.changed();captureMutation.changed();}
         catch(error){await mutation.reportError(error);}
       }}>Открыть запрос</Button>
     </Card>)}
@@ -305,21 +318,30 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         <MutationNotice state={caseRestrictionMutation}/>
       </Card>}
       {selected.status===PrivacyCaseStatus.SUBJECT_VERIFIED&&<>
-        <Button variant="secondary" disabled={scope.busy} onClick={()=>void scope.run(
+        <Button variant="secondary" disabled={scope.busy} onClick={()=>{setShowCaptured(false);void scope.run(
           signal=>api.privacy.previewOwnPrivacyScope({caseId:selected.caseId},{signal})
-        )}>Посмотреть предварительный состав моих данных</Button>
+        );}}>Посмотреть предварительный состав моих данных</Button>
+        <Button variant="secondary" disabled={captureMutation.busy||captureMutation.pending}
+          onClick={()=>void captureMutation.runIntent(()=>prepareMutation(api.privacy.captureOwnPrivacyScope,{
+            captureId,caseId:selected.caseId,expectedCaseVersion:selected.version,
+            precondition:{idempotencyKey:captureMutation.key}
+          },captureId),async()=>{setCaptureId(newId());await capturedScope.reload();setShowCaptured(true);})}>Сохранить состав и предварительный план</Button>
+        <QueryNotice query={capturedScope}/>
+        {capturedScope.data?.capture?.preview&&<p>Сохранённое наблюдение: {capturedScope.data.capture.captureId} · версия обращения {capturedScope.data.capture.preview.caseVersion.toString()}.
+          {" "}<Button variant="secondary" onClick={()=>setShowCaptured(true)}>Открыть сохранённое наблюдение</Button></p>}
+        <MutationNotice state={captureMutation}/>
         {scope.error&&<p role="alert">{scope.error}</p>}
-        {scope.data?.caseId===selected.caseId&&scope.data.caseVersion===selected.version&&
-          <Card title="Неполный предварительный состав">
-            <p>Данные читаются из действующей CRM, но не сохраняются как окончательный Privacy scope.
+        {displayedScope?.caseId===selected.caseId&&displayedScope.caseVersion===selected.version&&
+          <Card title={showCaptured?"Сохранённый неполный состав":"Неполный предварительный состав"}>
+            <p>{showCaptured?"Показано неизменяемое наблюдение, а не актуальное состояние.":"Данные читаются из действующей CRM."} Окончательный Privacy scope ещё не сформирован.
               До охвата всех владельцев полный экспорт и удаление запрещены. Поддерживаемые ограничения имеют отдельное доказательство исполнения.</p>
-            <p>Проверено владельцев: {scope.data.owners.filter(owner=>!owner.partial).length} из {scope.data.owners.length+scope.data.missingOwnerModuleIds.length}.
-              Данных: {scope.data.resources.length}.</p>
-            <ul>{scope.data.owners.map(owner=><li key={owner.ownerModuleId}>
+            <p>Проверено владельцев: {displayedScope.owners.filter(owner=>!owner.partial).length} из {displayedScope.owners.length+displayedScope.missingOwnerModuleIds.length}.
+              Данных: {displayedScope.resources.length}.</p>
+            <ul>{displayedScope.owners.map(owner=><li key={owner.ownerModuleId}>
               {owner.ownerModuleId}: {owner.resourceCount} · страниц {owner.pageCount}
               {owner.partial&&" · Частичный состав"}
             </li>)}</ul>
-            <ul>{scope.data.resources.map(r=>
+            <ul>{displayedScope.resources.map(r=>
               <li key={r.ownerModuleId+":"+r.resourceType+":"+r.resourceId}>
                 {r.resourceType}: {r.resourceId} · версия {r.resourceVersion.toString()}
                 <p>{evidenceLabels[r.evidenceClass]??"Класс доказательства неизвестен"}
@@ -331,11 +353,11 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                 <details><summary>Основание классификации</summary><code>{r.planningReasonCode}</code></details>
                 {r.matchingActiveHoldCount>0&&<p>Действующих Legal Hold для записи: {r.matchingActiveHoldCount}</p>}
               </li>)}</ul>
-            {scope.data.activeLegalHold&&<p role="status">Действует Legal Hold: уничтожение охваченных данных запрещено.</p>}
-            {scope.data.activeLegalHold&&<p>Активных ограничений: {scope.data.activeHoldCount}. Неохваченная запись не означает разрешение на удаление.</p>}
+            {displayedScope.activeLegalHold&&<p role="status">Действует Legal Hold: уничтожение охваченных данных запрещено.</p>}
+            {displayedScope.activeLegalHold&&<p>Активных ограничений: {displayedScope.activeHoldCount}. Неохваченная запись не означает разрешение на удаление.</p>}
             <p>Класс доказательства не означает разрешение на удаление. Требуются отдельные проверки хранения и прав.</p>
-            {scope.data.owners.some(owner=>owner.partial)&&<p>Частично охвачены: {scope.data.owners.filter(owner=>owner.partial).map(owner=>owner.ownerModuleId).join(", ")}. Общие файлы и неподтверждённые записи не включены.</p>}
-            <p>Ещё не охвачены: {scope.data.missingOwnerModuleIds.length?scope.data.missingOwnerModuleIds.join(", "):"нет"}.</p>
+            {displayedScope.owners.some(owner=>owner.partial)&&<p>Частично охвачены: {displayedScope.owners.filter(owner=>owner.partial).map(owner=>owner.ownerModuleId).join(", ")}. Общие файлы и неподтверждённые записи не включены.</p>}
+            <p>Ещё не охвачены: {displayedScope.missingOwnerModuleIds.length?displayedScope.missingOwnerModuleIds.join(", "):"нет"}.</p>
           </Card>}
       </>}
       {selected.status===PrivacyCaseStatus.DRAFT&&<Button disabled={mutation.busy||mutation.pending} onClick={()=>void mutation.runIntent(
@@ -363,5 +385,6 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     {!createOpen&&!selected&&<MutationNotice state={mutation}/>}
     {!restrictionCaseId&&<MutationNotice state={caseRestrictionMutation}/>}
     {!exportCaseId&&<MutationNotice state={caseExportMutation}/>}
+    {!scopeCaseId&&<MutationNotice state={captureMutation}/>}
   </>;
 }
