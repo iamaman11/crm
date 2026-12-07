@@ -1351,7 +1351,9 @@ function QuotePanel({dealId,initialQuoteId,choices}:{dealId:string;initialQuoteI
     if(value.quote?.dealId!==dealId)throw Error("Предложение не относится к этой сделке");
     return value;
   },[selectedId,dealId]));
-  const currentQuote=detail.data?.quote?.quoteId===selectedId&&detail.data.quote.dealId===dealId;
+  const selectedQuote=detail.data?.quote;
+  const q=selectedQuote&&selectedQuote.quoteId===selectedId&&selectedQuote.dealId===dealId?selectedQuote:undefined;
+  const currentQuote=!!q;
   const history=useQuery(useCallback(async signal=>currentQuote?api.quotes.listQuoteHistory({quoteId:selectedId,page:{pageSize:50,pageToken:historyCursor}},{signal}):undefined,[currentQuote,selectedId,historyCursor]));
   const itemPage=useQuery(useCallback(signal=>api.catalog.listCatalogItems({
     page:{pageSize:100,pageToken:itemCursor},lifecycle:CatalogLifecycle.ACTIVE,search:itemSearch
@@ -1360,7 +1362,6 @@ function QuotePanel({dealId,initialQuoteId,choices}:{dealId:string;initialQuoteI
     page:{pageSize:100,pageToken:bookCursor},search:bookSearch
   },{signal}),[bookCursor,bookSearch]));
   const comparison=useReadAction<Awaited<ReturnType<typeof api.quotes.compareQuoteRevisions>>>();
-  const q=currentQuote?detail.data?.quote:undefined;
   const revisionCalculation=mode==="revise"?q?.calculation:undefined;
   const revisionCatalog=useQuery(useCallback(async signal=>{
     if(!revisionCalculation)return undefined;

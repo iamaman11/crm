@@ -164,8 +164,9 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       let invalid=false;
       params.forEach((_,key)=>{if(key!=="quoteId")invalid=true;});
       const quoteId=quotes[0];
-      if(validTeamId(id)&&!invalid&&quotes.length<=1&&
-        (question<0||quoteId!==undefined&&validTeamId(quoteId)))
+      const validCommercialId=(value:string)=>!!value&&value.length<=128&&!value.includes("/")&&!value.includes("\\")&&value!=="."&&value!=="..";
+      if(validCommercialId(id)&&!invalid&&quotes.length<=1&&
+        (question<0||quoteId!==undefined&&validCommercialId(quoteId)))
         return {kind:"deal",dealId:id,...(quoteId?{quoteId}:{})};
     }catch {/* Malformed URLs do not reach API. */}
   }

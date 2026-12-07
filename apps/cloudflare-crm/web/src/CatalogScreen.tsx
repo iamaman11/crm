@@ -115,7 +115,7 @@ export function CatalogScreen() {
   const [bookProfile,setBookProfile]=useState("");
   const [configurationProfile,setConfigurationProfile]=useState("");
   const [migrationBusy,setMigrationBusy]=useState(false);
-  const [migrationResults,setMigrationResults]=useState<string[]>([]);
+  const [migrationResults,setMigrationResults]=useState<{message:string;outcome:"created"|"replayed"|"failed"}[]>([]);
 
   const [kind,setKind]=useState(CatalogItemKind.PRODUCT);
   const [createService,setCreateService]=useState(()=>serviceDraft());
@@ -308,9 +308,10 @@ export function CatalogScreen() {
           if(!result.item||!result.receipt)throw Error("Нет подтверждения записи. Повторите тот же профиль.");
           const message=request.sku+" · "+(result.receipt.replayed?"повтор квитанции":"создан черновик")
             +" · "+(result.receipt.originalRequestId??result.receipt.requestId);
-          setMigrationResults(previous=>[...previous,message]);
+          const outcome=result.receipt.replayed?"replayed":"created";
+          setMigrationResults(previous=>[...previous,{message,outcome}]);
         } catch(cause) {
-          setMigrationResults(previous=>[...previous,request.sku+" · "+errorText(cause)]);
+          setMigrationResults(previous=>[...previous,{message:request.sku+" · "+errorText(cause),outcome:"failed"}]);
         }
       }
       await refresh();
@@ -349,14 +350,14 @@ export function CatalogScreen() {
       const requests=await priceBookImportRequests(parsePriceBookProfile(bookProfile));
       const saved=await api.catalog.createPriceBook(requests.book);
       if(!saved.priceBook||!saved.receipt)throw Error("Нет подтверждения записи прайс-листа.");
-      setMigrationResults([saved.priceBook.name+" · "+(saved.receipt.replayed?"повтор квитанции":"создан черновик")]);
+      setMigrationResults([{message:saved.priceBook.name+" · "+(saved.receipt.replayed?"повтор квитанции":"создан черновик")+" · "+(saved.receipt.originalRequestId??saved.receipt.requestId),outcome:saved.receipt.replayed?"replayed":"created"}]);
       for(const request of requests.entries){
         try{
           const result=await api.catalog.addPriceEntry(request);
           if(!result.priceEntry||!result.receipt)throw Error("Нет подтверждения записи цены.");
           const receipt=result.receipt;
-          setMigrationResults(previous=>[...previous,request.priceEntryId+" · "+(receipt.replayed?"повтор квитанции":"цена добавлена")+" · "+(receipt.originalRequestId??receipt.requestId)]);
-        }catch(cause){setMigrationResults(previous=>[...previous,request.priceEntryId+" · "+errorText(cause)]);}
+          setMigrationResults(previous=>[...previous,{message:request.priceEntryId+" · "+(receipt.replayed?"повтор квитанции":"цена добавлена")+" · "+(receipt.originalRequestId??receipt.requestId),outcome:receipt.replayed?"replayed":"created"}]);
+        }catch(cause){setMigrationResults(previous=>[...previous,{message:request.priceEntryId+" · "+errorText(cause),outcome:"failed"}]);}
       }
       await refresh();
     }catch(cause){setError(errorText(cause));}
@@ -391,8 +392,8 @@ export function CatalogScreen() {
           const result=await api.catalog.createCatalogConfiguration(request);
           if(!result.configuration||!result.receipt)throw Error("Нет подтверждения записи конфигурации.");
           const receipt=result.receipt;
-          setMigrationResults(previous=>[...previous,request.configurationId+" · "+(receipt.replayed?"повтор квитанции":"создан черновик")+" · "+(receipt.originalRequestId??receipt.requestId)]);
-        }catch(cause){setMigrationResults(previous=>[...previous,request.configurationId+" · "+errorText(cause)]);}
+          setMigrationResults(previous=>[...previous,{message:request.configurationId+" · "+(receipt.replayed?"повтор квитанции":"создан черновик")+" · "+(receipt.originalRequestId??receipt.requestId),outcome:receipt.replayed?"replayed":"created"}]);
+        }catch(cause){setMigrationResults(previous=>[...previous,{message:request.configurationId+" · "+errorText(cause),outcome:"failed"}]);}
       }
       if(selectedItem){
         const result=await api.catalog.listCatalogConfigurations({itemId:selectedItem.itemId,page:{pageSize:100,pageToken:""}});
@@ -654,6 +655,7 @@ export function CatalogScreen() {
 
     {canWrite&&<section className={styles.section}>
       <h2>Перенос позиций каталога</h2>
+      <p>Порядок переноса: импортируйте и опубликуйте точные версии товаров и услуг; затем перенесите конфигурации и прайс-листы. Клиентские ссылки должны уже существовать в целевом рабочем пространстве. После проверки квитанций и правил опубликуйте нужные черновики вручную.</p>
       <p>Профиль версии 1: экспорт выбранной точной версии, импорт позиций как новых черновиков в текущем рабочем пространстве. История и внешние доказательства не переносятся. Прайс-листы и конфигурации переносятся отдельно. Повтор того же профиля возвращает исходные квитанции; существующие позиции не перезаписываются. Каждая позиция подтверждается отдельно.</p>
       <div className={styles.profileField}>
         <label htmlFor="catalog-item-profile">Профиль переноса каталога</label>
@@ -688,7 +690,11 @@ export function CatalogScreen() {
         <Button type="button" variant="secondary" disabled={busy||migrationBusy||!selectedConfiguration?.publishedAt} onClick={()=>void exportSelectedConfiguration()}>Экспорт конфигурации</Button>
         <Button type="button" disabled={busy||migrationBusy||!configurationProfile.trim()} onClick={()=>void importConfigurations()}>Импорт конфигураций в черновики</Button>
       </div>
-      {migrationResults.length>0&&<div role="status">{migrationResults.map((result,index)=><p key={index}>{result}</p>)}</div>}
+      {migrationResults.length>0&&<div role="status">
+        <p>{migrationBusy?"Обработка профиля":"Результат переноса"}: создано {migrationResults.filter(result=>result.outcome==="created").length}, повторено {migrationResults.filter(result=>result.outcome==="replayed").length}, ошибок {migrationResults.filter(result=>result.outcome==="failed").length}.</p>
+        {migrationResults.map((result,index)=><p key={index}>{result.message}</p>)}
+        {!migrationBusy&&migrationResults.some(result=>result.outcome==="failed")&&<p>Проверьте указанные ошибки. Уже подтверждённые записи сохранены; повторите тот же профиль после устранения причины.</p>}
+      </div>}
     </section>}
     <section className={styles.section}>
       <h2>Товары и услуги</h2>

@@ -500,7 +500,7 @@ fn quote_wire_at(
         event.status
     };
     let live = current && writable && active;
-    let review = current && owner::can_review(actor, event);
+    let review = current && owner::can_review_at(actor, event, now);
     Ok(wire::Quote {
         quote_id: event.quote_id.clone(),
         deal_id: event.deal_id.clone(),
@@ -1156,12 +1156,16 @@ impl wire::QuoteService for SalesQuoteV2Service {
         let (events, next) = owner::list(
             &self.d1()?,
             &self.actor.tenant,
-            deal_id,
-            status,
-            input.reviewable_only.then_some(self.actor.identity.as_str()),
-            now,
-            cursor,
-            size,
+            owner::QuoteListQuery {
+                deal_id,
+                status,
+                reviewer: input
+                    .reviewable_only
+                    .then_some(self.actor.identity.as_str()),
+                now,
+                cursor,
+                size,
+            },
         )
         .await
         .map_err(|error| self.read_error(error))?;

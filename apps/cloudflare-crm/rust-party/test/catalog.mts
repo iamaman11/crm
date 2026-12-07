@@ -522,5 +522,37 @@ export async function verifyCatalogPricebook({dispatch,sql,admin,viewer,tenantB,
  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_catalog_price_entries WHERE tenant=? AND price_book_id=?","tenant-a",scaleBook.priceBookId))[0]?.n),101);
  console.log(JSON.stringify({event:"crm.catalog.portability.scale",result:"PASS",source_sha:sourceSha,entries:101,page_size:100,
    pages:2,write_ms:writeMs,replay_ms:replayMs,export_ms:Math.round(performance.now()-exportStart),exact_roundtrip:true,no_duplicates:true}));
+
+ // Actual transfer between separate signed tenants, retaining exact resource
+ // references while deliberately starting a new target draft history.
+ const serviceSource=(await fixtureRpc(dispatch,rpc.getCatalogItem,admin,{itemId:serviceId,versionId:serviceV2})).body.item;
+ assert.ok(serviceSource?.publishedAt);
+ const serviceCommand=await catalogItemImportRequest(parseCatalogItemProfile(exportCatalogItemProfile([serviceSource]))[0]!);
+ assert.equal((await fixtureRpcError(dispatch,rpc.getCatalogItem,tenantB,{itemId:serviceId})).status,404);
+ const foreignService=await fixtureRpc(dispatch,rpc.createCatalogItem,tenantB,serviceCommand);
+ assert.equal(foreignService.body.item?.versionNumber,1n);
+ assert.equal(foreignService.body.item?.publishedAt,undefined);
+ assert.equal(foreignService.body.item?.versionId,serviceV2);
+ assert.equal((await fixtureRpc(dispatch,rpc.createCatalogItem,tenantB,serviceCommand)).body.receipt?.replayed,true);
+ await fixtureRpc(dispatch,rpc.publishCatalogItem,tenantB,{itemId:serviceId,versionId:serviceV2,precondition:{idempotencyKey:key("foreign-service-publish"),expectedVersion:1n}});
+ await fixtureRpc(dispatch,rpc.publishPriceBook,admin,{priceBookId:targetBook.priceBookId,versionId:targetBook.versionId,precondition:{idempotencyKey:key("transfer-source-publish"),expectedVersion:1n}});
+ const exactBook=(await fixtureRpc(dispatch,rpc.getPriceBook,admin,{priceBookId:targetBook.priceBookId,versionId:targetBook.versionId,page:{pageSize:100}})).body;
+ assert.ok(exactBook.priceBook?.publishedAt);
+ assert.equal(exactBook.priceEntries.length,1);
+ const foreignCommands=await priceBookImportRequests(parsePriceBookProfile(exportPriceBookProfile(exactBook.priceBook,exactBook.priceEntries)));
+ assert.equal((await fixtureRpcError(dispatch,rpc.getPriceBook,tenantB,{priceBookId:targetBook.priceBookId})).status,404);
+ await fixtureRpc(dispatch,rpc.createPriceBook,tenantB,foreignCommands.book);
+ for(const command of foreignCommands.entries)await fixtureRpc(dispatch,rpc.addPriceEntry,tenantB,command);
+ assert.equal((await fixtureRpc(dispatch,rpc.createPriceBook,tenantB,foreignCommands.book)).body.receipt?.replayed,true);
+ for(const command of foreignCommands.entries)assert.equal((await fixtureRpc(dispatch,rpc.addPriceEntry,tenantB,command)).body.receipt?.replayed,true);
+ await fixtureRpc(dispatch,rpc.publishPriceBook,tenantB,{priceBookId:targetBook.priceBookId,versionId:targetBook.versionId,precondition:{idempotencyKey:key("foreign-book-publish"),expectedVersion:1n}});
+ const foreignBook=(await fixtureRpc(dispatch,rpc.getPriceBook,tenantB,{priceBookId:targetBook.priceBookId,versionId:targetBook.versionId,page:{pageSize:100}})).body;
+ assert.deepEqual(foreignBook.priceEntries,exactBook.priceEntries);
+ const exactResolve={priceBookId:targetBook.priceBookId,priceBookVersionId:targetBook.versionId,catalogItemVersionId:serviceV2,quantity:"1",currencyCode:"USD",effectiveAt:current};
+ const originalPrice=(await fixtureRpc(dispatch,rpc.resolvePrice,admin,exactResolve)).body.price;
+ const foreignPrice=(await fixtureRpc(dispatch,rpc.resolvePrice,tenantB,exactResolve)).body.price;
+ assert.deepEqual(foreignPrice,originalPrice);
+ assert.deepEqual((await fixtureRpc(dispatch,rpc.getCatalogItem,admin,{itemId:serviceId,versionId:serviceV2})).body.item,serviceSource);
+ console.log(JSON.stringify({event:"crm.catalog.portability.cross-tenant",result:"PASS",source_sha:sourceSha,exact_item_version:true,exact_price:true,independent_tenant:true,replay:true,explicit_publish:true}));
 }
 

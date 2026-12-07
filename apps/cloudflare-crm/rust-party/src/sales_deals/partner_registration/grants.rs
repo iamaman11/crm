@@ -107,7 +107,9 @@ pub(crate) async fn list(
     cursor: &str,
     size: usize,
 ) -> Result<(Vec<(PartnerGrant, bool)>, Option<String>)> {
-    let sql = format!("{CURRENT_GRANT} AND g.deal_id=? AND g.grant_id>? AND (?='admin' OR json_extract(g.state,'$.scope.subject')=?) ORDER BY g.grant_id LIMIT ?");
+    let sql = format!(
+        "{CURRENT_GRANT} AND g.deal_id=? AND g.grant_id>? AND (?='admin' OR json_extract(g.state,'$.scope.subject')=?) ORDER BY g.grant_id LIMIT ?"
+    );
     let rows = bind(
         ctx.db,
         &sql,
@@ -174,17 +176,19 @@ pub(crate) async fn permits(
     input: &RegistrationInput,
     reference: &GrantReference,
 ) -> Result<bool> {
-    Ok(current(ctx.db, ctx.tenant, &reference.grant_id, crate::now_nanos())
-        .await?
-        .is_some_and(|(grant, effective)| {
-            effective
-                && grant.version == reference.version
-                && grant.scope.deal_id == deal_id
-                && grant.scope.deal_version == deal_version
-                && grant.scope.partner_account_id == input.partner_account_id
-                && grant.scope.contribution == input.contribution
-                && grant.scope.subject == ctx.actor
-        }))
+    Ok(
+        current(ctx.db, ctx.tenant, &reference.grant_id, crate::now_nanos())
+            .await?
+            .is_some_and(|(grant, effective)| {
+                effective
+                    && grant.version == reference.version
+                    && grant.scope.deal_id == deal_id
+                    && grant.scope.deal_version == deal_version
+                    && grant.scope.partner_account_id == input.partner_account_id
+                    && grant.scope.contribution == input.contribution
+                    && grant.scope.subject == ctx.actor
+            }),
+    )
 }
 
 pub(crate) async fn mutate(

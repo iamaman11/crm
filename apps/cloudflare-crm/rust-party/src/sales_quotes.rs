@@ -201,6 +201,10 @@ pub(super) fn can_mutate(actor: &Actor) -> bool {
 }
 
 pub(super) fn can_review(actor: &Actor, event: &Event) -> bool {
+    can_review_at(actor, event, now_nanos())
+}
+
+pub(super) fn can_review_at(actor: &Actor, event: &Event, now: i64) -> bool {
     can_mutate(actor)
         && !actor.identity.starts_with("service:")
         && actor.identity != event.author
@@ -208,7 +212,7 @@ pub(super) fn can_review(actor: &Actor, event: &Event) -> bool {
         && event
             .expires_at
             .parse::<i64>()
-            .is_ok_and(|expiry| now_nanos() < expiry)
+            .is_ok_and(|expiry| now < expiry)
 }
 
 async fn prior(ctx: &Context<'_>) -> Result<Option<Event>> {
@@ -273,16 +277,28 @@ pub(super) async fn evidence(
     Ok(row.map(|event| (event.version, event.request_id)))
 }
 
+pub(super) struct QuoteListQuery<'a> {
+    pub deal_id: Option<&'a str>,
+    pub status: Option<QuoteStatus>,
+    pub reviewer: Option<&'a str>,
+    pub now: i64,
+    pub cursor: &'a str,
+    pub size: usize,
+}
+
 pub(super) async fn list(
     db: &D1Database,
     tenant: &str,
-    deal_id: Option<&str>,
-    status: Option<QuoteStatus>,
-    reviewer: Option<&str>,
-    now: i64,
-    cursor: &str,
-    size: usize,
+    query: QuoteListQuery<'_>,
 ) -> Result<(Vec<Event>, Option<String>)> {
+    let QuoteListQuery {
+        deal_id,
+        status,
+        reviewer,
+        now,
+        cursor,
+        size,
+    } = query;
     let mut sql =
         format!("SELECT {FIELDS} FROM crm_sales_quote_heads WHERE tenant=? AND quote_id>?");
     let mut values = vec![text(tenant), text(cursor)];
@@ -307,7 +323,9 @@ pub(super) async fn list(
         }
     }
     if let Some(reviewer) = reviewer {
-        sql.push_str(" AND status='submitted' AND author<>? AND expires_at_unix_nanos>CAST(? AS INTEGER)");
+        sql.push_str(
+            " AND status='submitted' AND author<>? AND expires_at_unix_nanos>CAST(? AS INTEGER)",
+        );
         values.push(text(reviewer));
         values.push(number(now));
     }

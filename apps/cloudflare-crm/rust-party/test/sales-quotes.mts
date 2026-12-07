@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {exportConfigurationProfile,parseConfigurationProfile,configurationImportRequest} from "../../../../packages/client/src/cloudflare.ts";
+import {exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest,exportConfigurationProfile,parseConfigurationProfile,configurationImportRequest} from "../../../../packages/client/src/cloudflare.ts";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {CatalogService,CatalogItemKind,CatalogLifecycle,ConfigurationRuleKind} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
@@ -376,6 +376,21 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(transferReplay.receipt?.replayed,true);
   assert.equal(transferReplay.receipt?.originalRequestId,transfer.receipt?.originalRequestId);
   assert.equal((await fixtureRpcError(dispatch,catalog.getCatalogConfiguration,tenantB,{configurationId:transferred.configurationId,versionId:transferred.versionId})).status,404);
+  const configurationItem=(await fixtureRpc(dispatch,catalog.getCatalogItem,admin,{itemId:exportedConfiguration.itemId,versionId:exportedConfiguration.itemVersionId})).body.item;
+  assert.ok(configurationItem?.publishedAt);
+  const foreignItemCommand=await catalogItemImportRequest(parseCatalogItemProfile(exportCatalogItemProfile([configurationItem]))[0]!);
+  await fixtureRpc(dispatch,catalog.createCatalogItem,tenantB,foreignItemCommand);
+  await fixtureRpc(dispatch,catalog.publishCatalogItem,tenantB,{itemId:configurationItem.itemId,versionId:configurationItem.versionId,precondition:pre(1n)});
+  const foreignConfig=(await fixtureRpc(dispatch,catalog.createCatalogConfiguration,tenantB,sameConfiguration)).body.configuration;
+  assert.ok(foreignConfig);
+  assert.equal(foreignConfig.versionId,exportedConfiguration.versionId);
+  assert.equal(foreignConfig.publishedAt,undefined);
+  assert.deepEqual(foreignConfig.optionGroups,exportedConfiguration.optionGroups);
+  assert.deepEqual(foreignConfig.bundles,exportedConfiguration.bundles);
+  assert.deepEqual(foreignConfig.rules,exportedConfiguration.rules);
+  assert.equal((await fixtureRpc(dispatch,catalog.createCatalogConfiguration,tenantB,sameConfiguration)).body.receipt?.replayed,true);
+  assert.deepEqual((await fixtureRpc(dispatch,catalog.getCatalogConfiguration,admin,{configurationId,versionId:configurationVersion1})).body.configuration,exportedConfiguration);
+  console.log(JSON.stringify({event:"crm.catalog.configuration.cross-tenant",result:"PASS",source_sha:f.sourceSha,exact_rules:true,replay:true,source_unchanged:true}));
 
   // A newer catalog item version must invalidate approval of a submitted old revision.
   const staleId="quote-stale-"+randomUUID();
@@ -711,7 +726,14 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
       const reviewer=await open(f.reviewer);
       let approveRequest:string;
       try {
-        await reviewer.section.getByRole("button",{name:new RegExp(quoteId)}).click();
+        await reviewer.page.goto(f.base+"/#sales");
+        const queue=reviewer.page.getByRole("region",{name:"Рабочая очередь предложений"});
+        await queue.getByRole("button",{name:"Открыть очередь",exact:true}).click();
+        await queue.getByLabel("Только доступные мне на согласование",{exact:true}).check();
+        await queue.getByRole("link",{name:quoteId,exact:true}).click();
+        await reviewer.section.getByRole("heading",{name:"Предложение "+quoteId,exact:true}).waitFor();
+        await reviewer.page.reload();
+        await reviewer.section.getByRole("heading",{name:"Предложение "+quoteId,exact:true}).waitFor();
         approveRequest=await clickRpc(reviewer.page,reviewer.section.getByRole("button",{name:"Согласовать",exact:true}),"ApproveQuote");
         await reviewer.section.getByRole("button",{name:new RegExp(quoteId+" · Внутренне согласовано")}).waitFor();
         assert.equal((await f.sql("SELECT status,actor,acceptance_evidence FROM crm_sales_quote_events WHERE tenant=? AND request_id=?","tenant-a",approveRequest))[0]?.acceptance_evidence,null);
