@@ -172,3 +172,9 @@ the provider response boundary, not a physical Telegram effect.
 Email read status is a monotonic explicit local mark per authenticated human and
 observation, with atomic original receipt and audit. Ordinary reads never mark
 messages, and a local mark is not a remote mailbox flag or delivery receipt.
+
+Revoking the exact reply grant atomically cancels its unsent queued, claimed
+and retry-scheduled intents, so revoked work cannot block the next dispatch.
+An already-started SENDING or UNKNOWN intent is preserved for reconciliation.
+The D1 SENDING transition is the irreversible authorization boundary; a
+later revoke cannot retract a provider effect that may already have occurred.

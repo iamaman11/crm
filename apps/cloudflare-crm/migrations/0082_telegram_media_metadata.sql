@@ -465,3 +465,18 @@ CREATE TRIGGER crm_telegram_recheck_request_no_update BEFORE UPDATE ON crm_teleg
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_RECHECK_REQUEST_IMMUTABLE'); END;
 CREATE TRIGGER crm_telegram_recheck_request_no_delete BEFORE DELETE ON crm_telegram_recheck_requests
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_RECHECK_REQUEST_IMMUTABLE'); END;
+
+-- A revoked reply grant cannot leave permanently unclaimable queued work.
+-- Serialize the cancellation with the grant mutation. An already crossed
+-- SENDING boundary is uncertain and must still be reconciled, never cancelled.
+CREATE TRIGGER crm_telegram_grant_revoke_cancel_unsent
+AFTER UPDATE OF status ON crm_telegram_account_grants
+WHEN OLD.status='active' AND NEW.status='revoked' AND NEW.permission='reply'
+BEGIN
+  UPDATE crm_telegram_outbox SET state='cancelled',lease_expires_at=NULL,
+    retry_after=NULL,error_code='reply_not_authorized',version=version+1,
+    updated_at=MAX(updated_at+1,NEW.updated_at)
+  WHERE tenant=NEW.tenant AND account_id=NEW.account_id
+    AND reply_grant_id=NEW.grant_id AND reply_grant_version=OLD.version
+    AND state IN ('queued','claimed','retry_scheduled');
+END;

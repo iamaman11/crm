@@ -488,8 +488,10 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.deepEqual(emailAudit.map(row => row.action), [
     "communications.email.account.create", "communications.email.grant.create", "communications.email.grant.revoke",
   ]);
-  const emailReceipts = await sql("SELECT count(*) AS n FROM crm_email_mutation_receipts WHERE tenant='tenant-a' AND account_id=?", emailId);
-  assert.equal(Number(emailReceipts[0]?.n), 7);
+  const emailReceipts = await sql("SELECT operation,count(*) AS n FROM crm_email_mutation_receipts WHERE tenant='tenant-a' AND account_id=? GROUP BY operation ORDER BY operation", emailId);
+  assert.deepEqual(emailReceipts.map(row=>[row.operation,Number(row.n)]),[
+    ["account.create",1],["draft.create",4],["grant.create",1],["grant.revoke",1],["observation.read",1],
+  ],"each original mutation, including the read mark, commits exactly one receipt");
   // A local draft can be associated only through explicit manual review and
   // a current exact ContactPoint and optional primary Account.
   const linkedPartyId = "party-email-" + randomUUID();
@@ -1207,6 +1209,26 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     ...checkInput,precondition:{...checkInput.precondition,expectedVersion:1n},
   })).status,400);
   assert.equal((await fixtureRpcError(dispatch,inbox.recheckReplyOutcome,tenantB,checkInput)).status,403);
+  // Queue through signed RPC before revocation, then stop at two distinct
+  // durable boundaries. No provider effect is fabricated by these fixtures.
+  const revokeRaceIds:string[]=[];
+  for(const label of ["queued","claimed","sending"]){
+    const raced=await fixtureRpc(dispatch,inbox.queueReply,viewer,{
+      conversationId,text:"Grant race "+label,precondition:{idempotencyKey:randomUUID()},
+    });
+    assert.ok(raced.body.outboxItem?.outboxId);
+    const id=raced.body.outboxItem.outboxId;
+    revokeRaceIds.push(id);
+    if(label!=="queued"){
+      await sql("UPDATE crm_telegram_outbox SET state='claimed',lease_generation=lease_generation+1,"+
+        "lease_expires_at=CAST(? AS INTEGER),session_lease_owner=?,session_lease_generation=1,"+
+        "version=version+1,updated_at=updated_at+1 WHERE tenant='tenant-a' AND outbox_id=?",
+        leaseExpiry,lease,id);
+    }
+    if(label==="sending"){
+      await sql("UPDATE crm_telegram_outbox SET state='sending',version=version+1,updated_at=updated_at+1 WHERE tenant='tenant-a' AND outbox_id=?",id);
+    }
+  }
   await sql("UPDATE crm_telegram_accounts SET lease_owner=NULL,lease_expires_at=NULL," +
     "version=version+1,updated_at=updated_at+1,updated_by=?,request_id=? " +
     "WHERE tenant='tenant-a' AND account_id=?", runtime, randomUUID(), activeAccountId);
@@ -1247,12 +1269,32 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_telegram_outbox WHERE tenant='tenant-a' AND conversation_id=?",conversationId))[0]?.n),outboxBeforeDeny);
   assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_telegram_mutation_receipts WHERE tenant='tenant-a' AND idempotency_key=?",deniedKey))[0]?.n),0);
 
+  const revokeReplyKey="telegram-revoke-reply-"+randomUUID();
   const revokeReply = await fixtureRpc(dispatch, rpc.revokeAccountGrant, admin, {
     grantId: replyGrant.grantId,
-    precondition: { expectedVersion: 1n, idempotencyKey: "telegram-revoke-reply-" + randomUUID() },
+    precondition: { expectedVersion: 1n, idempotencyKey: revokeReplyKey },
   });
   assert.equal(revokeReply.status, 200);
   assert.equal(revokeReply.body.grant?.status, 2);
+  for(const [index,id] of revokeRaceIds.entries()){
+    const state=(await sql("SELECT state,error_code FROM crm_telegram_outbox WHERE tenant='tenant-a' AND outbox_id=?",id))[0];
+    const attempts=Number((await sql("SELECT count(*) AS n FROM crm_telegram_dispatch_attempts WHERE tenant='tenant-a' AND outbox_id=?",id))[0]?.n);
+    if(index<2){
+      assert.equal(state?.state,"cancelled");
+      assert.equal(state?.error_code,"reply_not_authorized");
+      assert.equal(attempts,0,"revocation before SENDING must not create an attempt");
+      await assert.rejects(()=>sql("UPDATE crm_telegram_outbox SET state='sending',version=version+1,updated_at=updated_at+1 WHERE tenant='tenant-a' AND outbox_id=?",id));
+    }else{
+      assert.equal(state?.state,"sending","revocation cannot declare an already-started write cancelled");
+      assert.equal(attempts,1);
+      await sql("UPDATE crm_telegram_outbox SET state='unknown',lease_expires_at=NULL,error_code='provider_outcome_unknown',version=version+1,updated_at=updated_at+1 WHERE tenant='tenant-a' AND outbox_id=?",id);
+    }
+  }
+  const revokeRaceReplay=await fixtureRpc(dispatch,rpc.revokeAccountGrant,admin,{
+    grantId:replyGrant.grantId,
+    precondition:{expectedVersion:1n,idempotencyKey:revokeReplyKey},
+  });
+  assert.equal(revokeRaceReplay.body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,inbox.recheckReplyOutcome,viewer,checkInput)).status,403);
   assert.equal((await fixtureRpcError(dispatch,inbox.queueReply,viewer,{
     conversationId,text:"Must not queue after revoke",precondition:{idempotencyKey:randomUUID()},
