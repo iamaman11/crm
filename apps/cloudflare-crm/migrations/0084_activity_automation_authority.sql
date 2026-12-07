@@ -43,6 +43,24 @@ ALTER TABLE crm_activity_automation_rules
  ((schedule_start_millis=0 AND schedule_account_id='' AND schedule_interval_seconds=0) OR
  (schedule_start_millis>0 AND schedule_account_id<>'' AND trigger_kind='deal_created'
  AND is_deal_changed=0 AND is_case_assignment_changed=0 AND is_health_threshold_crossed=0 AND is_task_assignment_changed=0)));
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN schedule_calendar_frequency INTEGER NOT NULL DEFAULT 0
+ CHECK(schedule_calendar_frequency BETWEEN 0 AND 3);
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN schedule_calendar_interval INTEGER NOT NULL DEFAULT 0
+ CHECK(schedule_calendar_interval BETWEEN 0 AND 120);
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN schedule_calendar_count INTEGER NOT NULL DEFAULT 0
+ CHECK(schedule_calendar_count BETWEEN 0 AND 256);
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN schedule_occurrences_json TEXT NOT NULL DEFAULT '[]'
+ CHECK(json_valid(schedule_occurrences_json) AND json_type(schedule_occurrences_json)='array'
+ AND ((schedule_calendar_frequency=0 AND schedule_calendar_interval=0 AND schedule_calendar_count=0
+ AND json_array_length(schedule_occurrences_json)=0) OR
+ (schedule_calendar_frequency BETWEEN 1 AND 3 AND schedule_start_millis>0 AND schedule_interval_seconds=0
+ AND schedule_calendar_interval BETWEEN 1 AND 120 AND schedule_calendar_count BETWEEN 1 AND 256
+ AND json_array_length(schedule_occurrences_json)=schedule_calendar_count
+ AND json_extract(schedule_occurrences_json,'$[0]')=schedule_start_millis)));
 ALTER TABLE crm_activity_automation_runs
  ADD COLUMN source_schedule_millis INTEGER NOT NULL DEFAULT 0
  CHECK(source_schedule_millis>=0 AND (source_schedule_millis=0 OR
@@ -367,6 +385,8 @@ BEGIN
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
+   'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
+   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_occurrences_json',NEW.schedule_occurrences_json,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
@@ -383,6 +403,8 @@ BEGIN
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
+   'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
+   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_occurrences_json',NEW.schedule_occurrences_json,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
@@ -407,6 +429,8 @@ BEGIN
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
+   'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
+   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_occurrences_json',NEW.schedule_occurrences_json,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
@@ -423,6 +447,8 @@ BEGIN
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
+   'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
+   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_occurrences_json',NEW.schedule_occurrences_json,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
@@ -856,10 +882,14 @@ CREATE VIEW crm_activity_automation_schedule_authority AS
  AND a.source_schedule_millis>=json_extract(v.state,'$.schedule_start_millis')
  AND a.source_schedule_millis*1000000>=json_extract(v.state,'$.published_at_unix_nanos')
  AND a.source_schedule_millis*1000000<=a.source_checked_at_unix_nanos
- AND (a.source_schedule_millis=json_extract(v.state,'$.schedule_start_millis') OR
+ AND ((COALESCE(json_extract(v.state,'$.schedule_calendar_frequency'),0)>0 AND EXISTS(
+ SELECT 1 FROM json_each(json_extract(v.state,'$.schedule_occurrences_json'))
+ WHERE type='integer' AND value=a.source_schedule_millis))
+ OR (COALESCE(json_extract(v.state,'$.schedule_calendar_frequency'),0)=0 AND
+ (a.source_schedule_millis=json_extract(v.state,'$.schedule_start_millis') OR
  (json_extract(v.state,'$.schedule_interval_seconds')>0 AND
  (a.source_schedule_millis-json_extract(v.state,'$.schedule_start_millis'))%
- (json_extract(v.state,'$.schedule_interval_seconds')*1000)=0));
+ (json_extract(v.state,'$.schedule_interval_seconds')*1000)=0))));
 
 CREATE TRIGGER crm_activity_automation_schedule_task_guard
 BEFORE INSERT ON crm_activity_task_records

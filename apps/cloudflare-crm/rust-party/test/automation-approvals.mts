@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {AutomationService,AutomationApprovalMode as Mode,AutomationApprovalDecision as Decision,
-  AutomationApprovalGateStatus as Gate,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+  AutomationApprovalGateStatus as Gate,AutomationTrigger,AutomationCalendarFrequency} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {InteractionService} from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import {MemberService,MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
@@ -403,6 +403,49 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
       no_prepublication_backfill:true,pinned_wait_revision:true,new_revision_distinct:true,
       native_reload:true,one_receipt_per_occurrence:true,revoked_publisher_zero_effect:true,
       restoration_fenced:true}));
+  }
+  // Finite UTC civil dates use the original Activities recurrence policy.
+  {
+    const ruleId="w8-civil-months-"+suffix;
+    const year=new Date().getUTCFullYear()+1;
+    const start=Date.UTC(year,0,31,9,15,0,123);
+    const feb=Date.UTC(year,2,0,9,15,0,123);
+    const march=Date.UTC(year,2,31,9,15,0,123);
+    const put={ruleId,trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,
+      taskSubject:"W8 civil date series",assigneeEmail:first,dueAfterSeconds:0n,
+      scheduleAccountId:accountId,scheduleStartMillis:BigInt(start),
+      scheduleCalendarFrequency:AutomationCalendarFrequency.MONTHLY,
+      scheduleCalendarInterval:1n,scheduleCalendarCount:3n};
+    for(const [label,patch] of [
+      ["elapsed",{scheduleIntervalSeconds:60n}],["count",{scheduleCalendarCount:257n}],
+      ["interval",{scheduleCalendarInterval:0n}],["trigger",{trigger:AutomationTrigger.DEAL_CREATED}]
+    ] as const){
+      assert.equal((await fixtureRpcError(dispatch,methods.putAutomationRule,admin,{
+        ...put,...patch,precondition:key("civil-"+label)
+      })).status,400);
+    }
+    const saved=await fixtureRpc(dispatch,methods.putAutomationRule,admin,{
+      ...put,precondition:key("civil-publish")
+    });
+    assert.equal(saved.status,200);assert.equal(saved.body.rule?.scheduleCalendarCount,3n);
+    assert.deepEqual((await fixtureRpc(dispatch,methods.getAutomationRule,viewer,{ruleId,version:1n})).body.rule,saved.body.rule);
+    const rows=()=>sql("SELECT source_schedule_millis,task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_schedule_millis","tenant-a",ruleId);
+    await tickAt(start-1);assert.deepEqual(await rows(),[]);
+    await tickAt(start);await tickAt(start);
+    await reloadAutomationWorker();
+    await tickAt(feb-1);assert.deepEqual((await rows()).map(row=>row.source_schedule_millis),[start]);
+    await tickAt(feb);await tickAt(march);await tickAt(march+40*86_400_000);
+    const runs=await rows();
+    assert.deepEqual(runs.map(row=>row.source_schedule_millis),[start,feb,march]);
+    for(const row of runs){
+      assert.equal(row.status,"committed");assert.equal(await count(String(row.task_id)),1);
+    }
+    assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{
+      ...put,enabled:false,precondition:key("civil-disable",1n)
+    })).status,200);
+    console.log(JSON.stringify({event:"crm.native-w8-civil-schedule",result:"PASS",monthly_anchor:true,
+      clamped_february:true,original_time_of_day:true,finite_count:true,invalid_series_denied:true,
+      native_reload:true,one_receipt_per_date:true}));
   }
   console.log(JSON.stringify({event:"crm.native-f2-durable-approvals",result:"PASS",serial:true,parallel:true,
     native_worker_reload_join:true,partial_decision_persisted:true,approval_receipt_replayed:true,

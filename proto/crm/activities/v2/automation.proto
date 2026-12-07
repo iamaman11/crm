@@ -126,6 +126,13 @@ message AutomationConditionGroup {
 message AutomationConditions {
   repeated AutomationConditionGroup any_of = 1;
 }
+// Finite civil-date recurrence using the original Activities date policy.
+enum AutomationCalendarFrequency {
+  AUTOMATION_CALENDAR_FREQUENCY_UNSPECIFIED = 0;
+  AUTOMATION_CALENDAR_FREQUENCY_DAILY = 1;
+  AUTOMATION_CALENDAR_FREQUENCY_WEEKLY = 2;
+  AUTOMATION_CALENDAR_FREQUENCY_MONTHLY = 3;
+}
 message AutomationRule {
   string rule_id = 1;
   int64 version = 2;
@@ -150,6 +157,11 @@ message AutomationRule {
   int64 schedule_start_millis = 16;
   // Zero: once; positive: elapsed UTC seconds, anchored to start.
   int64 schedule_interval_seconds = 17;
+  // Calendar series: preserve the UTC time of day, anchor all dates to start.
+  // Mutually exclusive with elapsed interval; explicit finite count.
+  AutomationCalendarFrequency schedule_calendar_frequency = 18;
+  int64 schedule_calendar_interval = 19;
+  int64 schedule_calendar_count = 20;
 }
 
 message PutAutomationRuleRequest {
@@ -176,6 +188,11 @@ message PutAutomationRuleRequest {
   int64 schedule_start_millis = 16;
   // Zero: once; positive: elapsed UTC seconds, anchored to start.
   int64 schedule_interval_seconds = 17;
+  // Calendar series: preserve the UTC time of day, anchor all dates to start.
+  // Mutually exclusive with elapsed interval; explicit finite count.
+  AutomationCalendarFrequency schedule_calendar_frequency = 18;
+  int64 schedule_calendar_interval = 19;
+  int64 schedule_calendar_count = 20;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;

@@ -1,5 +1,5 @@
 import {useCallback,useState} from "react";
-import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,MemberRole,
+import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
   AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun} from "@ultimate-crm/client/cloudflare";
@@ -153,6 +153,15 @@ function conditionOperators(field:Field) {
   ];
 }
 
+function scheduleDescription(rule:AutomationRule) {
+  const frequency=rule.scheduleCalendarFrequency;
+  const repeat=frequency!==AutomationCalendarFrequency.UNSPECIFIED?
+    "Календарь UTC: "+({1:"дни",2:"недели",3:"месяцы"}[frequency as 1|2|3]??"неизвестно")+
+      " · Интервал "+rule.scheduleCalendarInterval.toString()+" · Количество "+rule.scheduleCalendarCount.toString():
+    rule.scheduleIntervalSeconds===0n?"Однократно":"Интервал "+rule.scheduleIntervalSeconds.toString()+" сек.";
+  return "Клиент: "+rule.scheduleAccountId+" · Первый срок UTC: "+new Date(Number(rule.scheduleStartMillis)).toISOString()+" · "+repeat;
+}
+
 // Explicit read-only inspection; mount the query only on operator request.
 function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
   const definition=useQuery(useCallback(async(signal:AbortSignal)=>
@@ -166,6 +175,7 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
       <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
         {rule.enabled?" Активно при публикации":" Отключено при публикации"}</p>
       <p>Срок задачи: {rule.dueAfterSeconds.toString()} сек. · Ожидание: {rule.waitAfterSeconds.toString()} сек.</p>
+      {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
       {rule.waitCalendarId&&<p>Календарь: {rule.waitCalendarId} · v{rule.waitCalendarVersion.toString()}</p>}
       <p>Повторы: {rule.retryAttemptLimit===0n?"5":rule.retryAttemptLimit.toString()} · Базовая задержка:
         {" "}{rule.retryDelaySeconds===0n?"5":rule.retryDelaySeconds.toString()} сек.</p>
@@ -220,6 +230,9 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const [scheduleAccount,setScheduleAccount]=useState("");
   const [scheduleStart,setScheduleStart]=useState("");
   const [scheduleInterval,setScheduleInterval]=useState("0");
+  const [calendarFrequency,setCalendarFrequency]=useState(AutomationCalendarFrequency.UNSPECIFIED);
+  const [calendarInterval,setCalendarInterval]=useState("1");
+  const [calendarCount,setCalendarCount]=useState("12");
   const [runFilter,setRunFilter]=useState("");
   const me=useQuery(useCallback(async(signal:AbortSignal)=>
     (await api.members.getMyMembership({}, {signal})).member,[]));
@@ -292,7 +305,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const reset=()=>{
     setEditing(undefined);setDraftId(newId());setSubject("");setAssignee("");
     setDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);
-    setScheduleAccount("");setScheduleStart("");setScheduleInterval("0");
+    setScheduleAccount("");setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");
     setConditions([]);resetApproval();ruleMutation.changed();
   };
   const beginEdit=(rule:AutomationRule)=>{
@@ -304,6 +317,9 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
     setEnabled(rule.enabled);setTrigger(rule.trigger);
     setScheduleAccount(rule.scheduleAccountId);setScheduleStart(rule.scheduleStartMillis>0n?new Date(Number(rule.scheduleStartMillis)).toISOString():"");
     setScheduleInterval(String(rule.scheduleIntervalSeconds));
+    setCalendarFrequency(rule.scheduleCalendarFrequency);
+    setCalendarInterval(String(rule.scheduleCalendarInterval||1n));
+    setCalendarCount(String(rule.scheduleCalendarCount||12n));
     setConditions(rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>({
       field:predicate.field,operator:predicate.operator,value:predicate.textOperand??predicate.integerOperand?.toString()??"",negate:predicate.negate
     })))??[]);
@@ -344,7 +360,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           {rule.enabled?" Активно":" Отключено"}</p>
         <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
           Срок после запуска: {rule.dueAfterSeconds.toString()} сек.</p>
-        {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>Клиент: {rule.scheduleAccountId} · Первый срок UTC: {new Date(Number(rule.scheduleStartMillis)).toISOString()} · {rule.scheduleIntervalSeconds===0n?"Однократно":"Интервал "+rule.scheduleIntervalSeconds.toString()+" сек."}</p>}
+        {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
         {rule.waitAfterSeconds>0n&&<p>Ожидание до выполнения: {rule.waitAfterSeconds.toString()} сек.
           {rule.waitCalendarId?" · Рабочий календарь "+rule.waitCalendarId+" · Версия "+rule.waitCalendarVersion.toString():" · UTC"}</p>}
         {rule.conditions&&<p>Условия: {rule.conditions.anyOf.length} групп (ИЛИ), внутри каждой — И.</p>}
@@ -405,18 +421,26 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             return;
           }
           const scheduled=trigger===AutomationTrigger.SCHEDULE_DUE;
-          const scheduleMillis=Date.parse(scheduleStart),interval=Number(scheduleInterval);
+          const calendarSeries=calendarFrequency!==AutomationCalendarFrequency.UNSPECIFIED;
+          const scheduleMillis=Date.parse(scheduleStart),interval=calendarSeries?0:Number(scheduleInterval);
+          const civilInterval=Number(calendarInterval),civilCount=Number(calendarCount);
           if(scheduled&&(!scheduleAccount.trim()||!scheduleStart.endsWith("Z")||
             !Number.isSafeInteger(scheduleMillis)||scheduleMillis<=0||scheduleMillis>8_000_000_000_000||
             !Number.isSafeInteger(interval)||interval<0||interval>31_536_000)){
             void ruleMutation.reportError(new Error("Укажите ID клиента, дату UTC с Z и интервал от 0 до 31536000 секунд."));
             return;
           }
+          if(scheduled&&calendarSeries&&(!Number.isSafeInteger(civilInterval)||civilInterval<1||civilInterval>120||
+            !Number.isSafeInteger(civilCount)||civilCount<1||civilCount>256)){
+            void ruleMutation.reportError(new Error("Календарный интервал: 1–120, количество дат: 1–256."));
+            return;
+          }
           const id=editing?.ruleId??draftId;
           void ruleMutation.runIntent(()=>prepareMutation(api.automations.putAutomationRule,{
             ruleId:id,trigger,enabled,
             taskSubject:subject.trim(),assigneeEmail:assignee,
-            ...(scheduled?{scheduleAccountId:scheduleAccount.trim(),scheduleStartMillis:BigInt(scheduleMillis),scheduleIntervalSeconds:BigInt(interval)}:{}),
+            ...(scheduled?{scheduleAccountId:scheduleAccount.trim(),scheduleStartMillis:BigInt(scheduleMillis),scheduleIntervalSeconds:BigInt(interval),
+              ...(calendarSeries?{scheduleCalendarFrequency:calendarFrequency,scheduleCalendarInterval:BigInt(civilInterval),scheduleCalendarCount:BigInt(civilCount)}:{})}:{}),
             dueAfterSeconds:BigInt(seconds),waitAfterSeconds:BigInt(executionSeconds),
             retryAttemptLimit:BigInt(attempts),retryDelaySeconds:BigInt(backoff),
             ...(executionSeconds>0&&waitCalendar?{waitCalendarId:waitCalendar.id,waitCalendarVersion:waitCalendar.version}:{}),
@@ -463,13 +487,26 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
           {trigger===AutomationTrigger.SCHEDULE_DUE&&<>
-            <p>Повторение — точный интервал UTC. Такты до публикации версии не запускаются; пропущенные после публикации догоняются по очереди.</p>
+            <p>Такты до публикации версии не запускаются; пропущенные после публикации догоняются по очереди. Календарная серия сохраняет время суток UTC и исходный день месяца.</p>
             <TextField label="ID клиента для расписания" value={scheduleAccount} required
               onChange={event=>{setScheduleAccount(event.target.value);ruleMutation.changed();}}/>
             <TextField label="Первый срок UTC (ISO, с Z)" value={scheduleStart} required
               onChange={event=>{setScheduleStart(event.target.value);ruleMutation.changed();}}/>
-            <TextField label="Интервал повторения (секунды, 0 — однократно)" type="number" value={scheduleInterval} required
-              onChange={event=>{setScheduleInterval(event.target.value);ruleMutation.changed();}}/>
+            <SelectField label="Тип повторения" value={String(calendarFrequency)}
+              onChange={event=>{setCalendarFrequency(Number(event.target.value) as AutomationCalendarFrequency);ruleMutation.changed();}}>
+              <option value="0">Однократно или интервал секунд</option>
+              <option value="1">Календарные дни UTC</option>
+              <option value="2">Календарные недели UTC</option>
+              <option value="3">Календарные месяцы UTC</option>
+            </SelectField>
+            {calendarFrequency===AutomationCalendarFrequency.UNSPECIFIED?
+              <TextField label="Интервал повторения (секунды, 0 — однократно)" type="number" value={scheduleInterval} required
+                onChange={event=>{setScheduleInterval(event.target.value);ruleMutation.changed();}}/>:<>
+              <TextField label="Календарный интервал" type="number" value={calendarInterval} required
+                onChange={event=>{setCalendarInterval(event.target.value);ruleMutation.changed();}}/>
+              <TextField label="Количество дат" type="number" value={calendarCount} required
+                onChange={event=>{setCalendarCount(event.target.value);ruleMutation.changed();}}/>
+            </>}
           </>}
           <TextField label="Ожидание до выполнения (секунды, 0 — сразу)"
             type="number" value={executionWait} required

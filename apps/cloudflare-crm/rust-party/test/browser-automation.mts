@@ -369,5 +369,37 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      checkpoint("W8C immutable predicate evidence after reload");
      checkpoint("W8C immutable published rule inspection after reload");
      checkpoint("W8C typed condition, signed approval, pinned Support calendar, durable independent wait, reload, closed browser Cron and exactly one original Task receipt");
+     await navigate("automation","Автоматизация");
+     const timerTitle="Browser W8 calendar timer "+runId;
+     const start=Date.now()+180_000;
+     const stamp=new Date(start).toISOString();
+     await page.getByLabel("Событие запуска",{exact:true}).selectOption("8");
+     await page.getByLabel("Название новой задачи",{exact:true}).fill(timerTitle);
+     await page.getByLabel("Назначить активному сотруднику",{exact:true}).selectOption("native-viewer@example.test");
+     await page.getByLabel("ID клиента для расписания",{exact:true}).fill(accountId);
+     await page.getByLabel("Первый срок UTC (ISO, с Z)",{exact:true}).fill(stamp);
+     await page.getByLabel("Тип повторения",{exact:true}).selectOption("1");
+     await page.getByLabel("Календарный интервал",{exact:true}).fill("1");
+     await page.getByLabel("Количество дат",{exact:true}).fill("2");
+     await page.getByLabel("Активировать правило",{exact:true}).check();
+     await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
+     const timerRuleId=string((await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,timerTitle))[0]?.id);
+     const description="Клиент: "+accountId+" · Первый срок UTC: "+stamp+" · Календарь UTC: дни · Интервал 1 · Количество 2";
+     await page.getByRole("region",{name:"Правила автоматизации"}).getByText(description,{exact:true}).waitFor();
+     await page.goto("about:blank");
+     await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(start-1)});
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?",tenantA,timerRuleId))[0]?.n,0);
+     await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(start)});
+     await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(start)});
+     const timerRun=(await sql("SELECT task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?",tenantA,timerRuleId))[0];
+     assert.ok(timerRun);assert.equal(timerRun.status,"committed");
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,string(timerRun.task_id)))[0]?.n,1);
+     await page.goto(dealReturnUrl.toString());
+     await page.getByText("Такт UTC: "+stamp,{exact:true}).waitFor();
+     await reloadDocument();
+     const timerDefinition=page.getByText("Правило: "+timerRuleId+" · Версия: 1",{exact:true}).locator("..");
+     await timerDefinition.getByRole("button",{name:"Показать версию правила",exact:true}).click();
+     await timerDefinition.getByRole("region",{name:"Закреплённая версия правила"}).getByText(description,{exact:true}).waitFor();
+     checkpoint("W8C browser calendar schedule publish, closed UI timer, original receipt and pinned schedule after reload");
    }
 }

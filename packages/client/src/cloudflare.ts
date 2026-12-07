@@ -41,7 +41,7 @@ export type { Task } from "../gen/crm/activities/v2/task_pb";
 export type { Member, Team } from "../gen/crm/access/v2/member_pb";
 export type { Interaction } from "../gen/crm/activities/v2/interaction_pb";
 export type { AutomationRule, AutomationRun, AutomationApprovalGate } from "../gen/crm/activities/v2/automation_pb";
-export { AutomationTrigger, AutomationRunStatus, AutomationRunDisposition, AutomationApprovalMode,
+export { AutomationTrigger, AutomationCalendarFrequency, AutomationRunStatus, AutomationRunDisposition, AutomationApprovalMode,
   AutomationApprovalDecision, AutomationApprovalGateStatus, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome } from "../gen/crm/activities/v2/automation_pb";
 export type { Lead } from "../gen/crm/sales/v2/lead_pb";
 export { LeadStatus } from "../gen/crm/sales/v2/lead_pb";

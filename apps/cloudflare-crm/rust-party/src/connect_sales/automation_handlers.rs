@@ -99,6 +99,15 @@ impl auto_wire::AutomationService for AutomationV2Service {
             schedule_account_id: input.schedule_account_id,
             schedule_start_millis: input.schedule_start_millis,
             schedule_interval_seconds: input.schedule_interval_seconds,
+            schedule_calendar_frequency: match input.schedule_calendar_frequency {
+                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_UNSPECIFIED) => 0,
+                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_DAILY) => 1,
+                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_WEEKLY) => 2,
+                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_MONTHLY) => 3,
+                _ => return Err(ConnectError::invalid_argument("AUTOMATION_SCHEDULE_CALENDAR_INVALID")),
+            },
+            schedule_calendar_interval: input.schedule_calendar_interval,
+            schedule_calendar_count: input.schedule_calendar_count,
         };
         let saved = automation::put(
             &self.d1()?,
@@ -855,6 +864,16 @@ impl AutomationV2Service {
             schedule_account_id: row.schedule_account_id.clone(),
             schedule_start_millis: row.schedule_start_millis,
             schedule_interval_seconds: row.schedule_interval_seconds,
+            schedule_calendar_frequency: match row.schedule_calendar_frequency {
+                0 => auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_UNSPECIFIED,
+                1 => auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_DAILY,
+                2 => auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_WEEKLY,
+                3 => auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_MONTHLY,
+                _ => return Err(ConnectError::internal("AUTOMATION_SCHEDULE_CALENDAR_INVALID")),
+            }
+            .into(),
+            schedule_calendar_interval: row.schedule_calendar_interval,
+            schedule_calendar_count: row.schedule_calendar_count,
             approval_policy: if row.approval_mode == "none" {
                 None
             } else {
