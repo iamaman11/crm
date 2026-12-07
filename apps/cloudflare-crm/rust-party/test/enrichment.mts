@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
-import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
+import { PrivacyCaseKind, PrivacyCaseService, PrivacyRestrictionScope } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import { EnrichmentConfigurationService, RawPayloadPolicy, EnrichmentDraftStatusFilter, EnrichmentAuthorizationStatus, EnrichmentResponseClass, EnrichmentReviewKind } from "../../../../packages/client/gen/crm/customer_enrichment/v2/config_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcError, sendFixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -912,6 +912,47 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  const runtimeCounts=async()=>await sql("SELECT (SELECT COUNT(*) FROM crm_enrichment_request_receipts WHERE tenant='tenant-a' AND json_extract(state,'$.request_id')=?) AS receipts,"+
    "(SELECT COUNT(*) FROM crm_audit) AS audits,(SELECT version FROM crm_enrichment_requests WHERE tenant='tenant-a' AND id=?) AS version",
    runtimeId,runtimeId);
+ // The original approved RestrictProcessing plan controls the same
+ // existing Enrichment request, without a second restriction owner.
+ const restrictCase="enrichment-runtime-restrict-case";
+ const observation="enrichment-runtime-restrict-observation";
+ const discovery="enrichment-runtime-restrict-discovery";
+ await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+   caseId:restrictCase,kind:PrivacyCaseKind.RESTRICT_PROCESSING,precondition:{idempotencyKey:"create-"+restrictCase}});
+ await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+   caseId:restrictCase,precondition:{expectedVersion:1n,idempotencyKey:"submit-"+restrictCase}});
+ await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+   caseId:restrictCase,partyId:runtimeParty,contactPointId:runtimeContact,
+   precondition:{expectedVersion:2n,idempotencyKey:"verify-"+restrictCase}});
+ await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   captureId:observation,caseId:restrictCase,expectedCaseVersion:3n,precondition:{idempotencyKey:"capture-"+observation}});
+ await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   captureId:discovery,caseId:restrictCase,expectedCaseVersion:3n,finalizeFromCaptureId:observation,
+   precondition:{idempotencyKey:"capture-"+discovery}});
+ await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+   caseId:restrictCase,discoveryCaptureId:discovery,jurisdictionCode:"EU",policyAuthorityReference:"fixture-policy-authority",
+   precondition:{expectedVersion:3n,idempotencyKey:"plan-"+restrictCase}});
+ const restrictPlan=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:restrictCase})).body;
+ await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,{
+   caseId:restrictCase,planId:restrictPlan.privacyCase?.actionPlanId??"",planDigest:restrictPlan.planDigest,
+   precondition:{expectedVersion:6n,idempotencyKey:"approve-"+restrictCase}});
+ const restrictionId="enrichment-runtime-restrict-effect";
+ const restrictInput={restrictionId,privacyCaseId:restrictCase,expectedPrivacyCaseVersion:7n,
+   approvedPlanId:restrictPlan.privacyCase?.actionPlanId??"",approvedPlanDigest:restrictPlan.planDigest,
+   scope:PrivacyRestrictionScope.PROCESSING_AND_COMMUNICATION,precondition:{idempotencyKey:"place-"+restrictionId}};
+ const restriction=(await fixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,restrictInput)).body.restriction;
+ assert.equal(restriction?.scope,PrivacyRestrictionScope.PROCESSING_AND_COMMUNICATION);
+ const blockedCounts=await runtimeCounts();
+ assert.equal((await fixtureRpcError(dispatch,methods.executeEnrichment,admin,runtimeInput)).body.code,"failed_precondition");
+ const blockedPreview=(await fixtureRpc(dispatch,methods.previewEnrichment,viewer,{
+   ...authorizedInput.target,partyId:runtimeParty,providerProfileVersionId:runtimeProfile.profileVersionId,
+   mappingVersionId:runtimeMapping.mappingVersionId})).body;
+ assert.ok(blockedPreview.configurationBlockers.includes("privacy_processing_restricted"));
+ assert.deepEqual(await runtimeCounts(),blockedCounts);
+ await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,{
+   restrictionId,precondition:{expectedVersion:1n,idempotencyKey:"release-"+restrictionId}});
+ console.log(JSON.stringify({event:"crm.native-w8-processing-restriction-enrichment",result:"PASS",
+   original_restriction_owner:true,approved_plan:true,dispatch_denied:true,no_effect:true,released:true,whole_case_completed:false}));
  const beforeRuntime=await runtimeCounts();
  await sendFixtureRpc(dispatch,methods.executeEnrichment,viewer,runtimeInput,403);
  await sendFixtureRpc(dispatch,methods.executeEnrichment,tenantB,runtimeInput,404);

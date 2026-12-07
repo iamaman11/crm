@@ -379,6 +379,9 @@ pub(super) async fn request_preflight(
     if super::identity_resolution::has_active_lineage(db, tenant, input.party_id).await? {
         blockers.push("governed_identity_review_required");
     }
+    if super::customer_privacy::active_processing_restriction(db, tenant, input.party_id).await? {
+        blockers.push("privacy_processing_restricted");
+    }
     if super::parties::stored(db, tenant, input.party_id)
         .await?
         .is_none_or(|current| current.version() != party.version())

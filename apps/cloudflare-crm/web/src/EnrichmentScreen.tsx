@@ -150,7 +150,7 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
         <ul>{requestPreview.data.configurationBlockers.map(code=><li key={code}>{({
           party_version_changed:"Изменилась версия участника",mapping_profile_mismatch:"Сопоставление принадлежит другому профилю",
           target_field_not_supported:"Поле не поддерживается профилем",provider_profile_not_effective:"Профиль не действует",
-          purpose_not_permitted_by_profile:"Цель не разрешена профилем",governed_identity_review_required:"Требуется проверка канонической записи"
+          purpose_not_permitted_by_profile:"Цель не разрешена профилем",governed_identity_review_required:"Требуется проверка канонической записи",privacy_processing_restricted:"Действует ограничение обработки персональных данных"
         } as Record<string,string>)[code]??code}</li>)}</ul>
         <p>Без разрешения субъекта можно сохранить локальный черновик. Отправка провайдеру недоступна.</p>
         <Button disabled={!requestPreview.data.configurationReady||requestPreview.busy||draftMutation.busy||draftMutation.pending}
@@ -218,7 +218,7 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
             <p>{draftReview.data.result.authorizationCheck.configurationBlockers.length===0?"Исходные версии актуальны.":"Исходные версии или настройки изменились."}</p>
             <p>{authorizationStatusText(draftReview.data.result.authorizationCheck.status)}</p>
             <p>Проверено: {dateText(draftReview.data.result.authorizationCheck.evaluatedAt)}. Это не разрешение на отправку провайдеру.</p>
-            <ul>{draftReview.data.result.authorizationCheck.configurationBlockers.map(code=><li key={code}>{code==="party_version_changed"?"Изменилась версия участника":code==="provider_profile_not_effective"?"Профиль не действует":code}</li>)}</ul>
+            <ul>{draftReview.data.result.authorizationCheck.configurationBlockers.map(code=><li key={code}>{code==="party_version_changed"?"Изменилась версия участника":code==="provider_profile_not_effective"?"Профиль не действует":code==="privacy_processing_restricted"?"Действует ограничение обработки персональных данных":code}</li>)}</ul>
           </div>}
         {draftReview.data?.requestId===d.requestId&&["queued","dispatched","failed_retryable"].includes(d.status)&&(()=>{
           const current=draftReview.data.result.draft;

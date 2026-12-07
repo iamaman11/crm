@@ -382,8 +382,13 @@ message ListLegalHoldsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
-// Immediate, indefinite communication restriction. The original owner
-// rejects active canonical lineage until an authoritative transfer exists.
+// Existing immediate restriction aggregate. Processing coverage is explicit;
+// a combined directive does not certify that every owner has enforced it.
+enum PrivacyRestrictionScope {
+  PRIVACY_RESTRICTION_SCOPE_UNSPECIFIED = 0;
+  PRIVACY_RESTRICTION_SCOPE_COMMUNICATION = 1;
+  PRIVACY_RESTRICTION_SCOPE_PROCESSING_AND_COMMUNICATION = 2;
+}
 message CommunicationRestriction {
   string restriction_id = 1;
   string party_id = 2;
@@ -391,6 +396,7 @@ message CommunicationRestriction {
   int64 version = 4;
   int64 effective_from_unix_nanos = 5;
   optional int64 released_at_unix_nanos = 6;
+  PrivacyRestrictionScope scope = 7;
 }
 message PlaceCommunicationRestrictionRequest {
   string restriction_id = 1;
@@ -401,10 +407,12 @@ message PlaceCommunicationRestrictionRequest {
   // resolves the subject and checks the exact case version at commit.
   optional string privacy_case_id = 4;
   optional int64 expected_privacy_case_version = 5;
-  // Required together for an approved-plan effect; no general processing
-  // restriction or full case completion is implied.
+  // Required together for an approved-plan effect.
   optional string approved_plan_id = 6;
   bytes approved_plan_digest = 7;
+  // Unspecified preserves the existing communication-only operation.
+  // Combined requires an approved plan; only connected owners enforce it.
+  PrivacyRestrictionScope scope = 8;
 }
 message PlaceCommunicationRestrictionResponse {
   CommunicationRestriction restriction = 1;

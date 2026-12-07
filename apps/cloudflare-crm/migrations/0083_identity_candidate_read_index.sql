@@ -1094,7 +1094,8 @@ CREATE TRIGGER crm_privacy_restriction_create_guard BEFORE INSERT ON crm_privacy
   OR json_extract(NEW.state,'$.canonical_party_id') IS NOT NEW.party_id
   OR json_extract(NEW.state,'$.version') IS NOT '1'
   OR json_extract(NEW.state,'$.status') IS NOT 'active'
-  OR json_extract(NEW.state,'$.scope') IS NOT 'communication'
+  OR (json_extract(NEW.state,'$.scope') IS NOT 'communication'
+   AND (json_extract(NEW.state,'$.scope') IS NOT 'processing_and_communication' OR NEW.approved_plan_id IS NULL))
   OR json_extract(NEW.state,'$.policy_version') IS NOT '1.0.0'
   OR json_extract(NEW.state,'$.placed_by') IS NOT NEW.actor
   OR CAST(json_extract(NEW.state,'$.placed_at_unix_nanos') AS INTEGER)<=0
@@ -1151,6 +1152,32 @@ CREATE TRIGGER crm_identity_merge_restriction_guard BEFORE INSERT ON crm_identit
 WHEN EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions h WHERE h.tenant=NEW.tenant AND h.status='active'
  AND (h.party_id=NEW.source_party OR h.party_id=NEW.survivor_party))
 BEGIN SELECT RAISE(ABORT,'IDENTITY_MERGE_RESTRICTION_ACTIVE'); END;
+
+-- Privacy is authoritative at the existing Enrichment commit boundaries.
+-- Keep these independent of the large structural guards (D1 expression depth).
+CREATE TRIGGER crm_enrichment_privacy_create_guard BEFORE INSERT ON crm_enrichment_requests
+WHEN EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions p
+ WHERE p.tenant=NEW.tenant AND p.party_id=NEW.party_id AND p.status='active'
+ AND json_extract(p.state,'$.scope')='processing_and_communication')
+BEGIN SELECT RAISE(ABORT,'PRIVACY_PROCESSING_RESTRICTED'); END;
+CREATE TRIGGER crm_enrichment_privacy_dispatch_guard BEFORE UPDATE ON crm_enrichment_requests
+WHEN NEW.status='dispatched' AND EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions p
+ WHERE p.tenant=NEW.tenant AND p.party_id=NEW.party_id AND p.status='active'
+ AND json_extract(p.state,'$.scope')='processing_and_communication')
+BEGIN SELECT RAISE(ABORT,'PRIVACY_PROCESSING_RESTRICTED'); END;
+CREATE TRIGGER crm_enrichment_privacy_response_guard BEFORE INSERT ON crm_enrichment_request_receipts
+WHEN NEW.provider_receipt_id IS NOT NULL AND EXISTS(
+ SELECT 1 FROM crm_enrichment_requests q JOIN crm_privacy_communication_restrictions p
+ ON p.tenant=q.tenant AND p.party_id=q.party_id
+ WHERE q.tenant=NEW.tenant AND q.id=json_extract(NEW.state,'$.request_id')
+ AND p.status='active' AND json_extract(p.state,'$.scope')='processing_and_communication')
+BEGIN SELECT RAISE(ABORT,'PRIVACY_PROCESSING_RESTRICTED'); END;
+CREATE TRIGGER crm_enrichment_privacy_application_guard BEFORE INSERT ON crm_enrichment_applications
+WHEN EXISTS(SELECT 1 FROM crm_enrichment_requests q JOIN crm_privacy_communication_restrictions p
+ ON p.tenant=q.tenant AND p.party_id=q.party_id
+ WHERE q.tenant=NEW.tenant AND q.id=NEW.request_id AND p.status='active'
+ AND json_extract(p.state,'$.scope')='processing_and_communication')
+BEGIN SELECT RAISE(ABORT,'PRIVACY_PROCESSING_RESTRICTED'); END;
 
 -- Search immutable import mapping versions within original source/tenant.
 CREATE INDEX crm_customer_data_import_job_source_mapping

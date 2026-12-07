@@ -334,6 +334,18 @@ impl PrivacyV2Service {
             version: restriction.version() as i64,
             effective_from_unix_nanos: restriction.effective_from_unix_nanos(),
             released_at_unix_nanos: restriction.released_at_unix_nanos(),
+            scope: match restriction.scope() {
+                crm_customer_privacy::RestrictionScope::Communication => {
+                    privacy_wire::PrivacyRestrictionScope::PRIVACY_RESTRICTION_SCOPE_COMMUNICATION
+                }
+                crm_customer_privacy::RestrictionScope::ProcessingAndCommunication => {
+                    privacy_wire::PrivacyRestrictionScope::PRIVACY_RESTRICTION_SCOPE_PROCESSING_AND_COMMUNICATION
+                }
+                crm_customer_privacy::RestrictionScope::Processing => {
+                    privacy_wire::PrivacyRestrictionScope::PRIVACY_RESTRICTION_SCOPE_UNSPECIFIED
+                }
+            }
+            .into(),
             ..Default::default()
         }
     }
@@ -556,12 +568,25 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 ));
             }
         };
+        let scope = match input.scope {
+            x if x == privacy_wire::PrivacyRestrictionScope::PRIVACY_RESTRICTION_SCOPE_UNSPECIFIED
+                || x == privacy_wire::PrivacyRestrictionScope::PRIVACY_RESTRICTION_SCOPE_COMMUNICATION =>
+            {
+                crm_customer_privacy::RestrictionScope::Communication
+            }
+            x if x == privacy_wire::PrivacyRestrictionScope::PRIVACY_RESTRICTION_SCOPE_PROCESSING_AND_COMMUNICATION =>
+            {
+                crm_customer_privacy::RestrictionScope::ProcessingAndCommunication
+            }
+            _ => return Err(ConnectError::invalid_argument("PRIVACY_RESTRICTION_SCOPE_INVALID")),
+        };
         let saved = customer_privacy::place_restriction(
             &self.d1()?,
             &self.actor,
             customer_privacy::PlaceRestrictionInput {
                 id: Self::id(&input.restriction_id)?,
                 target,
+                scope,
             },
             &key,
             &self.request_id,

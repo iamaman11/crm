@@ -3556,7 +3556,10 @@ impl RestrictionRow {
             || restriction.canonical_party_id().as_str() != self.party_id
             || restriction.version() != self.version
             || restriction.status().label() != self.status
-            || restriction.scope() != RestrictionScope::Communication
+            || !matches!(
+                restriction.scope(),
+                RestrictionScope::Communication | RestrictionScope::ProcessingAndCommunication
+            )
             || restriction.expires_at_unix_nanos().is_some()
         {
             return Err(worker::Error::RustError(
@@ -3606,6 +3609,35 @@ pub(super) async fn active_communication_restriction(
     .transpose()
 }
 
+/// The same original directive is checked by processing owners. Do not
+/// treat a communication-only preference as a processing prohibition.
+pub(super) async fn active_processing_restriction(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<bool> {
+    let rows = bind(
+        db,
+        "SELECT id,party_id,version,status,state FROM crm_privacy_communication_restrictions
+         WHERE tenant=? AND party_id=? AND status='active' ORDER BY id",
+        &[JsValue::from_str(tenant), JsValue::from_str(party_id)],
+    )?
+    .all()
+    .await?
+    .results::<RestrictionRow>()?;
+    let mut blocked = false;
+    for row in rows {
+        let restriction = row.decode(tenant)?;
+        if !restriction.is_active_at(now_nanos()) {
+            return Err(worker::Error::RustError(
+                "PRIVACY_RESTRICTION_ACTIVE_STATE_INVALID".into(),
+            ));
+        }
+        blocked |= restriction.scope() == RestrictionScope::ProcessingAndCommunication;
+    }
+    Ok(blocked)
+}
+
 pub(super) enum RestrictionTarget {
     Party(RecordId),
     VerifiedCase {
@@ -3623,6 +3655,7 @@ pub(super) enum RestrictionTarget {
 pub(super) struct PlaceRestrictionInput {
     pub(super) id: RecordId,
     pub(super) target: RestrictionTarget,
+    pub(super) scope: RestrictionScope,
 }
 
 pub(super) async fn place_restriction(
@@ -3633,6 +3666,15 @@ pub(super) async fn place_restriction(
     trace: &str,
 ) -> Result<std::result::Result<RestrictionSaved, Failure>> {
     let tenant = actor.tenant.as_str();
+    let combined = input.scope == RestrictionScope::ProcessingAndCommunication;
+    if input.scope == RestrictionScope::Processing
+        || (combined && !matches!(&input.target, RestrictionTarget::ApprovedPlan { .. }))
+    {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_PROCESSING_RESTRICTION_APPROVED_PLAN_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
     let hash = match &input.target {
         RestrictionTarget::Party(party_id) => digest(
             "place-restriction-v1",
@@ -3653,7 +3695,11 @@ pub(super) async fn place_restriction(
             plan_id,
             plan_digest,
         } => digest(
-            "place-restriction-for-approved-plan-v1",
+            if combined {
+                "place-combined-restriction-for-approved-plan-v1"
+            } else {
+                "place-restriction-for-approved-plan-v1"
+            },
             input.id.as_str(),
             &json!([
                 case_id.as_str(),
@@ -3829,7 +3875,7 @@ pub(super) async fn place_restriction(
         input.id,
         tenant_id,
         party_id,
-        RestrictionScope::Communication,
+        input.scope,
         policy,
         placed_by,
         now,
