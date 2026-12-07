@@ -387,11 +387,11 @@ pub fn decode_access_export_reference(bytes: &[u8]) -> Result<PrivacyAccessExpor
     let mut state: serde_json::Value =
         access_export_state_json::from_slice(bytes).map_err(access_export_invalid)?;
     for field in ["prepared_at_unix_nanos", "completed_at_unix_nanos"] {
-        if let Some(value) = state.get_mut(field) {
-            if let Some(decimal) = value.as_str() {
-                let timestamp = decimal.parse::<i64>().map_err(access_export_invalid)?;
-                *value = serde_json::Value::from(timestamp);
-            }
+        if let Some(value) = state.get_mut(field)
+            && let Some(decimal) = value.as_str()
+        {
+            let timestamp = decimal.parse::<i64>().map_err(access_export_invalid)?;
+            *value = serde_json::Value::from(timestamp);
         }
     }
     let reference: PrivacyAccessExportReference =
