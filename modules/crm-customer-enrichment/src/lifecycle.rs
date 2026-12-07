@@ -517,6 +517,10 @@ impl EnrichmentRequest {
         self.deadline_at_unix_ms
     }
 
+    pub const fn updated_at_unix_ms(&self) -> u64 {
+        self.updated_at_unix_ms
+    }
+
     pub fn policy_evidence(&self) -> &RequestPolicyEvidence {
         &self.policy_evidence
     }
@@ -736,6 +740,22 @@ impl ProviderResponseReceipt {
 
     pub fn canonical_response_digest(&self) -> &[u8; 32] {
         &self.canonical_response_digest
+    }
+
+    pub fn provider_profile_version_id(&self) -> &ProviderProfileVersionId {
+        &self.provider_profile_version_id
+    }
+
+    pub fn mapping_version_id(&self) -> &MappingVersionId {
+        &self.mapping_version_id
+    }
+
+    pub const fn retrieved_at_unix_ms(&self) -> u64 {
+        self.retrieved_at_unix_ms
+    }
+
+    pub fn protected_evidence_reference(&self) -> Option<&str> {
+        self.protected_evidence_reference.as_deref()
     }
 
     pub const fn response_class(&self) -> ProviderResponseClass {

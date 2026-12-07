@@ -1,9 +1,9 @@
 use crate::{
-    EnrichmentRequest, EnrichmentRequestStatus, MappingVersion, ProviderProfileVersion,
-    ProviderResponseClass, ProviderResponseReceipt, Suggestion, SuggestionDraft, TargetSnapshot,
+    EnrichmentRequest, EnrichmentRequestStatus, MappingVersion, ProviderDispatchRequest,
+    ProviderProfileVersion, ProviderResponseClass, ProviderResponseReceipt, SanitizedProviderResponse,
+    Suggestion, SuggestionDraft, TargetSnapshot, record_dispatched_provider_response,
 };
 use crm_module_sdk::{ErrorCategory, SdkError};
-use serde::Deserialize;
 
 /// One provider-neutral candidate after infrastructure has parsed and sanitized the raw response.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +23,51 @@ pub struct SuggestionCandidateDraft {
     pub evidence_references: Vec<String>,
 }
 
+/// Prepare the exact receipt and proposals as one all-or-nothing domain change.
+/// No transport or storage effect occurs here. The original owner must commit
+/// the next request, receipt and suggestions together, then reconcile readback.
+#[allow(clippy::too_many_arguments)]
+pub fn record_and_materialize_provider_response(
+    request: &mut EnrichmentRequest,
+    dispatch: &ProviderDispatchRequest,
+    profile: &ProviderProfileVersion,
+    mapping: &MappingVersion,
+    response: SanitizedProviderResponse,
+    candidates: Vec<SuggestionCandidateDraft>,
+    recorded_at_unix_ms: u64,
+) -> Result<(ProviderResponseReceipt, Vec<Suggestion>), SdkError> {
+    if mapping.version_id() != request.mapping_version_id()
+        || mapping.provider_profile_version_id() != profile.version_id()
+    {
+        return Err(materialization_conflict(
+            "CUSTOMER_ENRICHMENT_MATERIALIZATION_LINEAGE_CONFLICT",
+            "the exact request mapping and provider profile are required",
+        ));
+    }
+    let mut next = request.clone();
+    let receipt = record_dispatched_provider_response(
+        &mut next, dispatch, profile, response, recorded_at_unix_ms,
+    )?;
+    let suggestions = match receipt.response_class() {
+        ProviderResponseClass::Success | ProviderResponseClass::NoMatch => {
+            materialize_suggestions(
+                &mut next, &receipt, profile, mapping, candidates, recorded_at_unix_ms,
+            )?
+        }
+        ProviderResponseClass::RetryableFailure | ProviderResponseClass::TerminalFailure => {
+            if !candidates.is_empty() {
+                return Err(materialization_conflict(
+                    "CUSTOMER_ENRICHMENT_FAILED_RESPONSE_NOT_MATERIALIZABLE",
+                    "a failed response cannot contain suggestions",
+                ));
+            }
+            Vec::new()
+        }
+    };
+    *request = next;
+    Ok((receipt, suggestions))
+}
+
 /// Validates exact immutable lineage and atomically advances a response-recorded request.
 ///
 /// The response receipt, mapping and provider profile are immutable snapshots loaded by the worker.
@@ -36,26 +81,14 @@ pub fn materialize_suggestions(
     candidates: Vec<SuggestionCandidateDraft>,
     materialized_at_unix_ms: u64,
 ) -> Result<Vec<Suggestion>, SdkError> {
-    let request_state = request_state(request)?;
-    let receipt_state = receipt_state(receipt)?;
-
-    validate_lineage(
-        request,
-        &request_state,
-        receipt,
-        &receipt_state,
-        profile,
-        mapping,
-        materialized_at_unix_ms,
-    )?;
+    validate_lineage(request, receipt, profile, mapping, materialized_at_unix_ms)?;
     validate_candidate_count(receipt.response_class(), mapping, candidates.len())?;
 
-    let protected_reference = receipt_state.protected_evidence_reference.as_deref();
+    let protected_reference = receipt.protected_evidence_reference();
     let mut suggestions = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         validate_candidate(
             request,
-            &request_state,
             profile,
             mapping,
             &candidate,
@@ -69,13 +102,13 @@ pub fn materialize_suggestions(
             target: candidate.target,
             proposed_value: candidate.proposed_value,
             observed_at_unix_ms: candidate.observed_at_unix_ms,
-            retrieved_at_unix_ms: receipt_state.retrieved_at_unix_ms,
+            retrieved_at_unix_ms: receipt.retrieved_at_unix_ms(),
             effective_at_unix_ms: candidate.effective_at_unix_ms,
             fresh_until_unix_ms: candidate.fresh_until_unix_ms,
             expires_at_unix_ms: candidate.expires_at_unix_ms,
             confidence_basis_points: candidate.confidence_basis_points,
-            purpose_code: request_state.policy_evidence.purpose_code.clone(),
-            legal_basis_code: request_state.policy_evidence.legal_basis_code.clone(),
+            purpose_code: request.policy_evidence().purpose_code.clone(),
+            legal_basis_code: request.policy_evidence().legal_basis_code.clone(),
             license_id: candidate.license_id,
             permitted_use_class: candidate.permitted_use_class,
             residency_region: candidate.residency_region,
@@ -102,9 +135,7 @@ pub fn materialize_suggestions(
 
 fn validate_lineage(
     request: &EnrichmentRequest,
-    request_state: &RequestStateView,
     receipt: &ProviderResponseReceipt,
-    receipt_state: &ReceiptStateView,
     profile: &ProviderProfileVersion,
     mapping: &MappingVersion,
     materialized_at_unix_ms: u64,
@@ -117,9 +148,8 @@ fn validate_lineage(
     }
     if request.response_receipt_id() != Some(receipt.receipt_id())
         || receipt.request_id() != request.request_id()
-        || receipt_state.provider_profile_version_id
-            != request.provider_profile_version_id().as_str()
-        || receipt_state.mapping_version_id != request.mapping_version_id().as_str()
+        || receipt.provider_profile_version_id() != request.provider_profile_version_id()
+        || receipt.mapping_version_id() != request.mapping_version_id()
         || profile.version_id() != request.provider_profile_version_id()
         || mapping.version_id() != request.mapping_version_id()
         || mapping.provider_profile_version_id() != profile.version_id()
@@ -142,21 +172,21 @@ fn validate_lineage(
     if !profile
         .purpose_codes()
         .iter()
-        .any(|purpose| purpose == &request_state.policy_evidence.purpose_code)
+        .any(|purpose| purpose == &request.policy_evidence().purpose_code)
     {
         return Err(materialization_conflict(
             "CUSTOMER_ENRICHMENT_MATERIALIZATION_PURPOSE_CONFLICT",
             "request purpose is not allowed by the exact provider profile",
         ));
     }
-    if !profile.is_effective_at(receipt_state.retrieved_at_unix_ms) {
+    if !profile.is_effective_at(receipt.retrieved_at_unix_ms()) {
         return Err(materialization_conflict(
             "CUSTOMER_ENRICHMENT_MATERIALIZATION_PROFILE_WINDOW_CONFLICT",
             "provider profile was not effective at the exact response retrieval time",
         ));
     }
-    if materialized_at_unix_ms < receipt_state.retrieved_at_unix_ms
-        || materialized_at_unix_ms < request_state.updated_at_unix_ms
+    if materialized_at_unix_ms < receipt.retrieved_at_unix_ms()
+        || materialized_at_unix_ms < request.updated_at_unix_ms()
     {
         return Err(SdkError::invalid_argument(
             "customer_enrichment.materialized_at_unix_ms",
@@ -223,7 +253,7 @@ fn validate_candidate(
         || candidate.residency_region != profile.residency_region()
         || candidate.retention_days != profile.retention_days()
         || candidate.consent_evidence_reference
-            != request_state.policy_evidence.consent_evidence_reference
+            != request.policy_evidence().consent_evidence_reference
     {
         return Err(materialization_conflict(
             "CUSTOMER_ENRICHMENT_CANDIDATE_POLICY_CONFLICT",
@@ -242,47 +272,6 @@ fn validate_candidate(
         ));
     }
     Ok(())
-}
-
-#[derive(Debug, Deserialize)]
-struct RequestStateView {
-    policy_evidence: RequestPolicyEvidenceView,
-    updated_at_unix_ms: u64,
-}
-
-#[derive(Debug, Deserialize)]
-struct RequestPolicyEvidenceView {
-    purpose_code: String,
-    legal_basis_code: String,
-    consent_evidence_reference: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ReceiptStateView {
-    provider_profile_version_id: String,
-    mapping_version_id: String,
-    retrieved_at_unix_ms: u64,
-    protected_evidence_reference: Option<String>,
-}
-
-fn request_state(request: &EnrichmentRequest) -> Result<RequestStateView, SdkError> {
-    serde_json::from_value(serde_json::to_value(request).map_err(materialization_internal)?)
-        .map_err(materialization_internal)
-}
-
-fn receipt_state(receipt: &ProviderResponseReceipt) -> Result<ReceiptStateView, SdkError> {
-    serde_json::from_value(serde_json::to_value(receipt).map_err(materialization_internal)?)
-        .map_err(materialization_internal)
-}
-
-fn materialization_internal(error: impl std::fmt::Display) -> SdkError {
-    SdkError::new(
-        "CUSTOMER_ENRICHMENT_MATERIALIZATION_STATE_INVALID",
-        ErrorCategory::Internal,
-        false,
-        "Customer Enrichment materialization state is invalid.",
-    )
-    .with_internal_reference(error.to_string())
 }
 
 fn materialization_conflict(code: &'static str, message: &'static str) -> SdkError {
@@ -381,12 +370,11 @@ mod tests {
         assert_eq!(request, before);
     }
 
-    fn fixture(
-        response_class: ProviderResponseClass,
+    fn dispatched_fixture(
         confidence_required: bool,
     ) -> (
         EnrichmentRequest,
-        ProviderResponseReceipt,
+        ProviderDispatchRequest,
         ProviderProfileVersion,
         MappingVersion,
     ) {
@@ -437,7 +425,36 @@ mod tests {
         })
         .unwrap();
         request.queue(10).unwrap();
-        request.mark_dispatched(10).unwrap();
+        let dispatch = crate::prepare_provider_dispatch_attempt(
+            &mut request,
+            crate::ProviderDispatchExpectation {
+                status: EnrichmentRequestStatus::Queued,
+                retry_generation: 0,
+            },
+            &profile,
+            &crate::PartySnapshot {
+                party_id: crm_module_sdk::RecordId::try_new("party-a").unwrap(),
+                display_name: "Original Name".to_owned(),
+                resource_version: 7,
+                observed_at_unix_ms: 10,
+            },
+            ActorId::try_new("worker-a").unwrap(),
+            10,
+        )
+        .unwrap();
+        (request, dispatch, profile, mapping)
+    }
+
+    fn fixture(
+        response_class: ProviderResponseClass,
+        confidence_required: bool,
+    ) -> (
+        EnrichmentRequest,
+        ProviderResponseReceipt,
+        ProviderProfileVersion,
+        MappingVersion,
+    ) {
+        let (mut request, _, profile, mapping) = dispatched_fixture(confidence_required);
         let receipt = ProviderResponseReceipt::record(ProviderResponseReceiptDraft {
             request_id: request.request_id().clone(),
             provider_profile_version_id: profile.version_id().clone(),
@@ -456,6 +473,107 @@ mod tests {
             .record_response(receipt.receipt_id().clone(), 30)
             .unwrap();
         (request, receipt, profile, mapping)
+    }
+
+    fn response(response_class: ProviderResponseClass) -> SanitizedProviderResponse {
+        SanitizedProviderResponse {
+            replay_key: "provider-replay-a".to_owned(),
+            provider_correlation_id: None,
+            response_class,
+            canonical_response_digest: [7; 32],
+            provider_observed_at_unix_ms: Some(20),
+            retrieved_at_unix_ms: 30,
+            metered_units: 1,
+            protected_evidence_reference: None,
+            safe_provider_code: None,
+        }
+    }
+
+    #[test]
+    fn exact_adapter_response_materializes_with_canonical_receipt_and_proposals() {
+        let (mut request, dispatch, profile, mapping) = dispatched_fixture(true);
+        let proposal = candidate(&request, "Verified Company", Some(9_000));
+        let (receipt, suggestions) = record_and_materialize_provider_response(
+            &mut request,
+            &dispatch,
+            &profile,
+            &mapping,
+            response(ProviderResponseClass::Success),
+            vec![proposal],
+            40,
+        )
+        .unwrap();
+        assert_eq!(request.status(), EnrichmentRequestStatus::SuggestionsMaterialized);
+        assert_eq!(request.response_receipt_id(), Some(receipt.receipt_id()));
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0].response_receipt_id(), receipt.receipt_id());
+        assert_eq!(suggestions[0].proposed_value(), "Verified Company");
+        let bytes = crate::encode_enrichment_request_state(&request).unwrap();
+        assert_eq!(crate::decode_enrichment_request_state(&bytes).unwrap(), request);
+    }
+
+    #[test]
+    fn invalid_response_or_candidate_never_partially_advances_request() {
+        let (mut request, dispatch, profile, mapping) = dispatched_fixture(true);
+        let before = request.clone();
+        let proposal = candidate(&request, "Verified Company", None);
+        assert!(record_and_materialize_provider_response(
+            &mut request, &dispatch, &profile, &mapping,
+            response(ProviderResponseClass::Success), vec![proposal], 40,
+        ).is_err());
+        assert_eq!(request, before);
+        let mut obsolete_dispatch = dispatch.clone();
+        obsolete_dispatch.retry_generation += 1;
+        assert!(record_and_materialize_provider_response(
+            &mut request, &obsolete_dispatch, &profile, &mapping,
+            response(ProviderResponseClass::NoMatch), vec![], 40,
+        ).is_err());
+        assert_eq!(request, before);
+        let mut late = response(ProviderResponseClass::NoMatch);
+        late.retrieved_at_unix_ms = 100;
+        assert!(record_and_materialize_provider_response(
+            &mut request, &dispatch, &profile, &mapping, late, vec![], 100,
+        ).is_err());
+        assert_eq!(request, before);
+        let mut forbidden = response(ProviderResponseClass::NoMatch);
+        forbidden.protected_evidence_reference = Some("protected-a".to_owned());
+        assert!(record_and_materialize_provider_response(
+            &mut request, &dispatch, &profile, &mapping, forbidden, vec![], 40,
+        ).is_err());
+        assert_eq!(request, before);
+    }
+
+    #[test]
+    fn no_match_and_failure_are_distinct_and_retry_preserves_request_codec() {
+        let (mut request, dispatch, profile, mapping) = dispatched_fixture(false);
+        let (receipt, suggestions) = record_and_materialize_provider_response(
+            &mut request, &dispatch, &profile, &mapping,
+            response(ProviderResponseClass::NoMatch), vec![], 40,
+        ).unwrap();
+        assert_eq!(receipt.response_class(), ProviderResponseClass::NoMatch);
+        assert!(suggestions.is_empty());
+        assert_eq!(request.status(), EnrichmentRequestStatus::SuggestionsMaterialized);
+
+        let (mut request, dispatch, profile, mapping) = dispatched_fixture(false);
+        let before = request.clone();
+        let proposal = candidate(&request, "Not a valid failure proposal", None);
+        assert!(record_and_materialize_provider_response(
+            &mut request, &dispatch, &profile, &mapping,
+            response(ProviderResponseClass::RetryableFailure), vec![proposal], 40,
+        ).is_err());
+        assert_eq!(request, before);
+        let (receipt, suggestions) = record_and_materialize_provider_response(
+            &mut request, &dispatch, &profile, &mapping,
+            response(ProviderResponseClass::RetryableFailure), vec![], 40,
+        ).unwrap();
+        assert_eq!(receipt.response_class(), ProviderResponseClass::RetryableFailure);
+        assert!(suggestions.is_empty());
+        assert_eq!(request.status(), EnrichmentRequestStatus::FailedRetryable);
+        assert!(request.response_receipt_id().is_none());
+        request.queue(50).unwrap();
+        assert_eq!(request.retry_generation(), 1);
+        let bytes = crate::encode_enrichment_request_state(&request).unwrap();
+        assert_eq!(crate::decode_enrichment_request_state(&bytes).unwrap(), request);
     }
 
     fn candidate(
