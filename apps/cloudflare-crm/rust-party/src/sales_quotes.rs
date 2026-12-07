@@ -278,6 +278,8 @@ pub(super) async fn list(
     tenant: &str,
     deal_id: Option<&str>,
     status: Option<QuoteStatus>,
+    reviewer: Option<&str>,
+    now: i64,
     cursor: &str,
     size: usize,
 ) -> Result<(Vec<Event>, Option<String>)> {
@@ -289,8 +291,25 @@ pub(super) async fn list(
         values.push(text(deal_id));
     }
     if let Some(status) = status {
-        sql.push_str(" AND status=?");
-        values.push(text(status_name(status)));
+        if status == QuoteStatus::Expired {
+            sql.push_str(" AND (status='expired' OR (status IN ('draft','submitted','approved') AND expires_at_unix_nanos<=CAST(? AS INTEGER)))");
+            values.push(number(now));
+        } else {
+            sql.push_str(" AND status=?");
+            values.push(text(status_name(status)));
+            if matches!(
+                status,
+                QuoteStatus::Draft | QuoteStatus::Submitted | QuoteStatus::Approved
+            ) {
+                sql.push_str(" AND expires_at_unix_nanos>CAST(? AS INTEGER)");
+                values.push(number(now));
+            }
+        }
+    }
+    if let Some(reviewer) = reviewer {
+        sql.push_str(" AND status='submitted' AND author<>? AND expires_at_unix_nanos>CAST(? AS INTEGER)");
+        values.push(text(reviewer));
+        values.push(number(now));
     }
     sql.push_str(" ORDER BY quote_id LIMIT ?");
     values.push(number((size + 1) as i64));

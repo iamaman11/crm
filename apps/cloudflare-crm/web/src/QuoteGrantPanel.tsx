@@ -33,7 +33,7 @@ export function QuoteGrantPanel({quote,choices}:{quote:Quote;choices:ReturnType<
     </div>)}
     {grants.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setCursor(grants.data?.pageInfo?.nextPageToken??"")}>Следующая страница прав</Button>}
     {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>Первая страница прав</Button>}
-    {quote.status===QuoteStatus.APPROVED&&<form onSubmit={event=>{
+    {quote.effectiveStatus===QuoteStatus.APPROVED&&<form onSubmit={event=>{
       event.preventDefault();
       void mutation.runIntent(()=>{
         const expiresAt=timestamp(expiry);

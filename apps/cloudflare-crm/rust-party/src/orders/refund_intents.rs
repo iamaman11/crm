@@ -34,7 +34,9 @@ fn decode(row: Row) -> Result<RefundIntent> {
         .parse()
         .map_err(|_| worker::Error::RustError("ORDERS_RETURN_INTENT_CORRUPT".into()))?;
     if intent.reconciled_minor < 0 || intent.reconciled_minor > intent.request.amount_minor {
-        return Err(worker::Error::RustError("ORDERS_RETURN_INTENT_CORRUPT".into()));
+        return Err(worker::Error::RustError(
+            "ORDERS_RETURN_INTENT_CORRUPT".into(),
+        ));
     }
     Ok(intent)
 }

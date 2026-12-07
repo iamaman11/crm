@@ -91,9 +91,9 @@ async function allSalesViews(signal:AbortSignal):Promise<SalesDealView[]> {
   } while(cursor);
   return all;
 }
-export function SalesScreen({initialAccountId="",initialSearch="",initialViewId="",initialPipelineId="",focusedDealId="",initialOwner=""}:{
+export function SalesScreen({initialAccountId="",initialSearch="",initialViewId="",initialPipelineId="",focusedDealId="",focusedQuoteId="",initialOwner=""}:{
   initialAccountId?:string;initialSearch?:string;initialViewId?:string;
-  initialPipelineId?:string;focusedDealId?:string;initialOwner?:string;
+  initialPipelineId?:string;focusedDealId?:string;focusedQuoteId?:string;initialOwner?:string;
 }) {
   const [stageCursors,setStageCursors]=useState<Readonly<Record<string,string>>>(EMPTY_STAGE_CURSORS);
   // Native DnD is presentation only: the existing confirmed advance form
@@ -436,7 +436,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         onAdvance={()=>void open(focusedDealId,"advance")}
         onClose={()=>void open(focusedDealId,"close")}
         onReopen={()=>void open(focusedDealId,"reopen")}/>
-      <QuotePanel key={focusedDealId} dealId={focusedDealId} choices={ownerChoices}/>
+      <QuotePanel key={focusedDealId+":"+focusedQuoteId} dealId={focusedDealId} initialQuoteId={focusedQuoteId} choices={ownerChoices}/>
     </section>:<>
     <PageHeader title="Сделки" description="Сначала все сделки из всех воронок. Выберите воронку для Kanban: количество по этапам вычисляется на сервере, колонки имеют независимую пагинацию." actions={<>
       <Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
@@ -1224,7 +1224,7 @@ function QuoteQueueRows({quotes,board,render}:{quotes:Quote[];board:boolean;rend
   return <div className={styles.board} role="region" aria-label="Доска предложений" tabIndex={0}>
     {quoteStatuses.map(status=><section key={status} className={styles.boardColumn} aria-label={quoteStatusLabel(status)}>
       <h4>{quoteStatusLabel(status)}</h4>
-      {quotes.filter(quote=>quote.status===status).map(quote=><p key={quote.quoteId}>{render(quote)}</p>)}
+      {quotes.filter(quote=>quote.effectiveStatus===status).map(quote=><p key={quote.quoteId}>{render(quote)}</p>)}
     </section>)}
   </div>;
 }
@@ -1236,26 +1236,28 @@ function QuoteWorkQueue(){
   const [status,setStatus]=useState<QuoteStatus|undefined>(QuoteStatus.SUBMITTED);
   const [cursor,setCursor]=useState("");
   const [board,setBoard]=useState(false);
+  const [reviewableOnly,setReviewableOnly]=useState(false);
   const query=useQuery(useCallback(signal=>admin&&open?api.quotes.listQuotes({
-    allDeals:true,...(status===undefined?{}:{status}),page:{pageSize:25,pageToken:cursor}
-  },{signal}):Promise.resolve(undefined),[admin,open,status,cursor]));
+    allDeals:true,reviewableOnly,...(status===undefined?{}:{status}),page:{pageSize:25,pageToken:cursor}
+  },{signal}):Promise.resolve(undefined),[admin,open,status,cursor,reviewableOnly]));
   if(!admin)return null;
   return <section aria-label="Рабочая очередь предложений">
     <h2>Рабочая очередь предложений</h2>
     <Button variant="secondary" onClick={()=>setOpen(value=>!value)}>{open?"Скрыть очередь":"Открыть очередь"}</Button>
     {open&&<>
       <SelectField label="Состояние предложений в очереди" value={status??""} onChange={event=>{
-        setStatus(quoteStatuses.find(value=>String(value)===event.target.value));setCursor("");
+        setStatus(quoteStatuses.find(value=>String(value)===event.target.value));setReviewableOnly(false);setCursor("");
       }}>
         <option value="">Все состояния</option>
         {quoteStatuses.map(value=><option key={value} value={value}>{quoteStatusLabel(value)}</option>)}
       </SelectField>
+      <label><input type="checkbox" checked={reviewableOnly} onChange={event=>{setReviewableOnly(event.target.checked);if(event.target.checked)setStatus(QuoteStatus.SUBMITTED);setCursor("");}}/> Только доступные мне на согласование</label>
       <Button variant="secondary" onClick={()=>setBoard(value=>!value)}>{board?"Список очереди":"Доска очереди"}</Button>
       <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload().catch(()=>{})}>Обновить очередь</Button>
       <QueryNotice query={query}/>
-      <p>Оба представления используют одну страницу выбранных предложений. Полные карточки и действия — в исходной сделке.</p>
+      <p>Оба представления используют одну страницу и фактический статус предложений. Истечение срока не изменяет историю записи.</p>
       <QuoteQueueRows quotes={query.data?.quotes??[]} board={board} render={quote=><>
-        <a href={dealHref(quote.dealId)}>{quote.quoteId}</a> · {quoteStatusLabel(quote.status)} · редакция {quote.revision.toString()} · {dateText(quote.expiresAt)}
+        <a href={dealHref(quote.dealId,quote.quoteId)}>{quote.quoteId}</a> · {quoteStatusLabel(quote.effectiveStatus)} · редакция {quote.revision.toString()} · {dateText(quote.expiresAt)}
       </>}/>
       {query.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}>Следующая страница очереди</Button>}
       {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>Первая страница очереди</Button>}
@@ -1278,7 +1280,8 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
   // Formatting only. Exact totals, rounding and discount amounts are supplied by Rust.
   const currencies=new Map([[c.currencyCode,c.currencyPrecision]]);
   return <div>
-    <p>Редакция {quote.revision.toString()}, версия {quote.version.toString()} · {quoteStatusLabel(quote.status)}</p>
+    <p>Редакция {quote.revision.toString()}, версия {quote.version.toString()} · {quoteStatusLabel(quote.status)}
+      {quote.effectiveStatus!==quote.status&&" · Фактически: "+quoteStatusLabel(quote.effectiveStatus)}</p>
     <p><a href={documentsHref(c.lines[0]?.customerAccountId??"",{kind:"quote",id:quote.quoteId})}>Документы предложения</a></p>
     <p>Автор: {quote.author} · Действует до: {dateText(quote.expiresAt)}</p>
     <p>До скидки: {moneyText(c.grossAmount,currencies)} · Скидка: {moneyText(c.discountAmount,currencies)} · Начисления: {moneyText(c.chargesAmount,currencies)} · Итого: <strong>{moneyText(c.netAmount,currencies)}</strong></p>
@@ -1312,11 +1315,11 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
   </div>;
 }
 
-function QuotePanel({dealId,choices}:{dealId:string;choices:ReturnType<typeof ownerChoices>}) {
+function QuotePanel({dealId,initialQuoteId,choices}:{dealId:string;initialQuoteId:string;choices:ReturnType<typeof ownerChoices>}) {
   const [quoteBoard,setQuoteBoard]=useState(false);
   const [cursor,setCursor]=useState("");
   const [historyCursor,setHistoryCursor]=useState("");
-  const [selectedId,setSelectedId]=useState("");
+  const [selectedId,setSelectedId]=useState(initialQuoteId);
   const [mode,setMode]=useState<"create"|"revise"|null>(null);
   const [bookVersion,setBookVersion]=useState("");
   const [itemSearch,setItemSearch]=useState("");
@@ -1342,8 +1345,14 @@ function QuotePanel({dealId,choices}:{dealId:string;choices:ReturnType<typeof ow
   const [before,setBefore]=useState("");
   const [after,setAfter]=useState("");
   const quotes=useQuery(useCallback(signal=>api.quotes.listQuotes({dealId,page:{pageSize:25,pageToken:cursor}},{signal}),[dealId,cursor]));
-  const detail=useQuery(useCallback(async signal=>selectedId?api.quotes.getQuote({quoteId:selectedId},{signal}):undefined,[selectedId]));
-  const history=useQuery(useCallback(async signal=>selectedId?api.quotes.listQuoteHistory({quoteId:selectedId,page:{pageSize:50,pageToken:historyCursor}},{signal}):undefined,[selectedId,historyCursor]));
+  const detail=useQuery(useCallback(async signal=>{
+    if(!selectedId)return undefined;
+    const value=await api.quotes.getQuote({quoteId:selectedId},{signal});
+    if(value.quote?.dealId!==dealId)throw Error("Предложение не относится к этой сделке");
+    return value;
+  },[selectedId,dealId]));
+  const currentQuote=detail.data?.quote?.quoteId===selectedId&&detail.data.quote.dealId===dealId;
+  const history=useQuery(useCallback(async signal=>currentQuote?api.quotes.listQuoteHistory({quoteId:selectedId,page:{pageSize:50,pageToken:historyCursor}},{signal}):undefined,[currentQuote,selectedId,historyCursor]));
   const itemPage=useQuery(useCallback(signal=>api.catalog.listCatalogItems({
     page:{pageSize:100,pageToken:itemCursor},lifecycle:CatalogLifecycle.ACTIVE,search:itemSearch
   },{signal}),[itemCursor,itemSearch]));
@@ -1351,7 +1360,7 @@ function QuotePanel({dealId,choices}:{dealId:string;choices:ReturnType<typeof ow
     page:{pageSize:100,pageToken:bookCursor},search:bookSearch
   },{signal}),[bookCursor,bookSearch]));
   const comparison=useReadAction<Awaited<ReturnType<typeof api.quotes.compareQuoteRevisions>>>();
-  const q=detail.data?.quote;
+  const q=currentQuote?detail.data?.quote:undefined;
   const revisionCalculation=mode==="revise"?q?.calculation:undefined;
   const revisionCatalog=useQuery(useCallback(async signal=>{
     if(!revisionCalculation)return undefined;
@@ -1573,7 +1582,7 @@ function QuotePanel({dealId,choices}:{dealId:string;choices:ReturnType<typeof ow
     <Button variant="secondary" disabled={blocked} onClick={()=>setQuoteBoard(value=>!value)}>{quoteBoard?"Список предложений":"Доска предложений"}</Button>
     <QuoteQueueRows quotes={quotes.data?.quotes??[]} board={quoteBoard} render={quote=>
       <Button variant="secondary" disabled={blocked} onClick={()=>selectQuote(quote.quoteId)}>
-        {quote.quoteId} · {quoteStatusLabel(quote.status)} · редакция {quote.revision.toString()}
+        {quote.quoteId} · {quoteStatusLabel(quote.effectiveStatus)} · редакция {quote.revision.toString()}
       </Button>}/>
     {quotes.data?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={blocked} onClick={()=>setCursor(quotes.data?.pageInfo?.nextPageToken??"")}>Следующие предложения</Button>}
     {cursor&&<Button variant="secondary" disabled={blocked} onClick={()=>setCursor("")}>Первая страница</Button>}

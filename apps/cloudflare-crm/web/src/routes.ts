@@ -46,7 +46,7 @@ export type Route =
   | ({kind:"accounts"} & AccountFilters)
   | {kind:"account";accountId:string}
   | {kind:"account-create";partyId:string}
-  | {kind:"deal";dealId:string}
+  | {kind:"deal";dealId:string;quoteId?:string}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
   | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
   | {kind:"not-found";path:string};
@@ -157,11 +157,16 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       if(id&&!id.includes("/")&&!id.includes("\\")&&id!=="."&&id!=="..")return {kind:"account",accountId:id};
     }catch {/* Invalid percent-encoding must never crash React. */}
   }
-  if(path.startsWith("sales/")&&question<0){
+  if(path.startsWith("sales/")){
     try {
       const id=decodeURIComponent(path.slice("sales/".length));
-      if(id&&id.length<=128&&!id.includes("/")&&!id.includes("\\")&&id!=="."&&id!=="..")
-        return {kind:"deal",dealId:id};
+      const quotes=params.getAll("quoteId");
+      let invalid=false;
+      params.forEach((_,key)=>{if(key!=="quoteId")invalid=true;});
+      const quoteId=quotes[0];
+      if(validTeamId(id)&&!invalid&&quotes.length<=1&&
+        (question<0||quoteId!==undefined&&validTeamId(quoteId)))
+        return {kind:"deal",dealId:id,...(quoteId?{quoteId}:{})};
     }catch {/* Malformed URLs do not reach API. */}
   }
   if(path==="team"&&question>=0){
@@ -443,8 +448,8 @@ export function salesPerformanceReportHref(reportId:string):string {
   return "#team?"+new URLSearchParams({reportId}).toString();
 }
 
-export function dealHref(dealId:string):string {
-  return "#sales/"+encodeURIComponent(dealId);
+export function dealHref(dealId:string,quoteId?:string):string {
+  return "#sales/"+encodeURIComponent(dealId)+(quoteId?"?"+new URLSearchParams({quoteId}):"");
 }
 
 /** The one URL-owned query survives Back and reload; no browser-side result cache. */

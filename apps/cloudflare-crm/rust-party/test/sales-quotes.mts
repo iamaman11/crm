@@ -158,6 +158,10 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(read.body.quote?.actions?.revise,false);
   const submit=await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId,precondition:pre(1n)});
   assert.equal(submit.body.quote?.status,QuoteStatus.SUBMITTED);
+  const reviewQueue={allDeals:true,reviewableOnly:true,status:QuoteStatus.SUBMITTED,page:{pageSize:100}};
+  assert.ok((await fixtureRpc(dispatch,rpc.listQuotes,reviewer,reviewQueue)).body.quotes.some(q=>q.quoteId===quoteId));
+  assert.ok(!(await fixtureRpc(dispatch,rpc.listQuotes,admin,reviewQueue)).body.quotes.some(q=>q.quoteId===quoteId));
+  assert.equal((await fixtureRpcError(dispatch,rpc.listQuotes,viewer,reviewQueue)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,admin,{quoteId,precondition:pre(2n)})).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,viewer,{quoteId,precondition:pre(2n)})).status,403);
   const approved=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId,precondition:pre(2n)});
@@ -341,6 +345,11 @@ export async function verifySalesQuotes(f:Fixture) {
   const expires=Date.now()+3000;
   await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:expiringId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:ts(expires),precondition:key()});
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+100)));
+  const elapsed=(await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:expiringId})).body.quote;
+  assert.equal(elapsed?.status,QuoteStatus.DRAFT);
+  assert.equal(elapsed?.effectiveStatus,QuoteStatus.EXPIRED);
+  assert.ok((await fixtureRpc(dispatch,rpc.listQuotes,admin,{allDeals:true,status:QuoteStatus.EXPIRED,page:{pageSize:100}})).body.quotes.some(q=>q.quoteId===expiringId));
+  assert.ok(!(await fixtureRpc(dispatch,rpc.listQuotes,admin,{allDeals:true,status:QuoteStatus.DRAFT,page:{pageSize:100}})).body.quotes.some(q=>q.quoteId===expiringId));
   assert.equal((await fixtureRpc(dispatch,rpc.expireQuote,admin,{quoteId:expiringId,precondition:pre(1n)})).body.quote?.status,QuoteStatus.EXPIRED);
   await verifyBrowserWrites(f,{bookVersion,itemId,itemVersion,itemSku:item.sku,configurationId,configurationVersionId:configurationVersion2});
   const exportedConfiguration=(await fixtureRpc(dispatch,catalog.getCatalogConfiguration,admin,{

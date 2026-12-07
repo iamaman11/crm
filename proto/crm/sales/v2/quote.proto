@@ -208,6 +208,8 @@ message Quote {
   optional string source_quote_id = 11;
   optional int64 source_revision = 12;
   QuoteActions actions = 13;
+  // Current effective status; historical events retain their recorded status.
+  QuoteStatus effective_status = 14;
 }
 
 message QuoteEvent {
@@ -262,9 +264,12 @@ message GetQuoteResponse {
 message ListQuotesRequest {
   string deal_id = 1;
   crm.core.v2.PageRequest page = 2;
+  // Filter on effective status, including elapsed expiry without a write.
   optional QuoteStatus status = 3;
   // Explicit administrative queue scope; mutually exclusive with deal_id.
   bool all_deals = 4;
+  // Restrict the administrative queue to submissions reviewable by the caller.
+  bool reviewable_only = 5;
 }
 message ListQuotesResponse {
   repeated Quote quotes = 1;

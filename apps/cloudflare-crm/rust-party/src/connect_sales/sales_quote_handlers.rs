@@ -462,6 +462,15 @@ fn quote_wire(
     actor: &access::Actor,
     current: bool,
 ) -> std::result::Result<wire::Quote, ConnectError> {
+    quote_wire_at(event, actor, current, crate::now_nanos())
+}
+
+fn quote_wire_at(
+    event: &owner::Event,
+    actor: &access::Actor,
+    current: bool,
+    now: i64,
+) -> std::result::Result<wire::Quote, ConnectError> {
     let snapshot = event
         .revision_snapshot()
         .map_err(|_| ConnectError::internal("SALES_QUOTE_SNAPSHOT_CORRUPT"))?;
@@ -479,7 +488,17 @@ fn quote_wire(
             ..Default::default()
         });
     let writable = owner::can_mutate(actor);
-    let active = snapshot.expires_at_unix_nanos > crate::now_nanos();
+    let active = snapshot.expires_at_unix_nanos > now;
+    let effective_status = if current
+        && !active
+        && matches!(
+            event.status,
+            QuoteStatus::Draft | QuoteStatus::Submitted | QuoteStatus::Approved
+        ) {
+        QuoteStatus::Expired
+    } else {
+        event.status
+    };
     let live = current && writable && active;
     let review = current && owner::can_review(actor, event);
     Ok(wire::Quote {
@@ -488,6 +507,7 @@ fn quote_wire(
         version: event.version,
         revision: event.revision,
         status: status(event.status).into(),
+        effective_status: status(effective_status).into(),
         author: event.author.clone(),
         expires_at: Some(timestamp(snapshot.expires_at_unix_nanos)).into(),
         calculation: Some(calculation(snapshot.calculation)?).into(),
@@ -1110,11 +1130,21 @@ impl wire::QuoteService for SalesQuoteV2Service {
         if !cursor.is_empty() {
             id(cursor)?;
         }
+        if input.reviewable_only
+            && (!input.all_deals || self.actor.identity.starts_with("service:"))
+        {
+            return Err(ConnectError::invalid_argument(
+                "SALES_QUOTE_REVIEW_QUEUE_SCOPE_INVALID",
+            ));
+        }
+        let now = crate::now_nanos();
         let (events, next) = owner::list(
             &self.d1()?,
             &self.actor.tenant,
             deal_id,
             status,
+            input.reviewable_only.then_some(self.actor.identity.as_str()),
+            now,
             cursor,
             size,
         )
@@ -1122,7 +1152,7 @@ impl wire::QuoteService for SalesQuoteV2Service {
         .map_err(|error| self.read_error(error))?;
         let quotes = events
             .iter()
-            .map(|event| quote_wire(event, &self.actor, true))
+            .map(|event| quote_wire_at(event, &self.actor, true, now))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         RpcResponse::ok(wire::ListQuotesResponse {
             quotes,
