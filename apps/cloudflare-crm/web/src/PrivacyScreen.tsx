@@ -333,12 +333,15 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
       {restrictionCaseId&&<Card title="Исполнение обращения: коммуникации">
         <p>Ограничение применяется к подтверждённому субъекту обращения через существующую политику согласий. Это не завершает запрос об ограничении всей обработки.</p>
         <QueryNotice query={caseRestrictions}/>
-        {selected.status===PrivacyCaseStatus.SUBJECT_VERIFIED&&<Button
+        {(selected.status===PrivacyCaseStatus.SUBJECT_VERIFIED||
+          (selected.status===PrivacyCaseStatus.PLANNED&&planReview.data?.privacyCase?.caseId===selected.caseId&&
+            planReview.data.privacyCase.version===selected.version&&planReview.data.approvalRetentionDigest.length===32))&&<Button
           disabled={caseRestrictions.busy||!!caseRestrictions.error||caseRestrictionMutation.busy||caseRestrictionMutation.pending||!!caseRestrictions.data?.restrictions.some(r=>r.status==="active")}
           onClick={()=>void caseRestrictionMutation.runIntent(()=>prepareMutation(api.privacy.placeCommunicationRestriction,{
             restrictionId:caseRestrictionId,privacyCaseId:selected.caseId,expectedPrivacyCaseVersion:selected.version,
+            ...(selected.status===PrivacyCaseStatus.PLANNED?{approvedPlanId:selected.actionPlanId,approvedPlanDigest:planReview.data?.planDigest}:{}),
             precondition:{idempotencyKey:caseRestrictionMutation.key}
-          },caseRestrictionId),async()=>{setCaseRestrictionId(newId());await Promise.all([caseRestrictions.reload(),restrictions.reload()]);})}>Исполнить ограничение коммуникаций по обращению</Button>}
+          },caseRestrictionId),async()=>{setCaseRestrictionId(newId());await Promise.all([caseRestrictions.reload(),restrictions.reload()]);})}>{selected.status===PrivacyCaseStatus.PLANNED?"Исполнить утверждённое ограничение коммуникаций":"Исполнить ограничение коммуникаций по обращению"}</Button>}
         {caseRestrictions.data?.restrictions.map(r=><article key={r.restrictionId} aria-label={"Исполнение "+r.restrictionId}>
           <p>{r.status==="active"?"Коммуникации ограничены":"Ограничение снято"} · версия {r.version.toString()}</p>
           <p><a href={partyHref(r.partyId)}>Подтверждённый субъект</a></p>

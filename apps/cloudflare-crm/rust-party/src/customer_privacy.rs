@@ -2952,6 +2952,12 @@ pub(super) enum RestrictionTarget {
         case_id: RecordId,
         expected_version: u64,
     },
+    ApprovedPlan {
+        case_id: RecordId,
+        expected_version: u64,
+        plan_id: RecordId,
+        plan_digest: [u8; 32],
+    },
 }
 
 pub(super) struct PlaceRestrictionInput {
@@ -2981,12 +2987,71 @@ pub(super) async fn place_restriction(
             input.id.as_str(),
             &json!([case_id.as_str(), expected_version, "communication"]),
         ),
+        RestrictionTarget::ApprovedPlan {
+            case_id,
+            expected_version,
+            plan_id,
+            plan_digest,
+        } => digest(
+            "place-restriction-for-approved-plan-v1",
+            input.id.as_str(),
+            &json!([
+                case_id.as_str(),
+                expected_version,
+                plan_id.as_str(),
+                plan_digest,
+                actor.identity
+            ]),
+        ),
+    };
+    // An approved-plan effect has its own live authorization and cannot
+    // be recovered by possessing the idempotency key alone.
+    let approved_review = if let RestrictionTarget::ApprovedPlan {
+        case_id,
+        expected_version,
+        plan_id,
+        plan_digest,
+    } = &input.target
+    {
+        let review = match reviewed_plan(db, actor, case_id.as_str()).await? {
+            Ok(review) => review,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        if review.case.version() != *expected_version
+            || review.plan.plan_id() != plan_id
+            || review.plan.digest() != plan_digest
+        {
+            return Ok(Err(Failure::domain(
+                "PRIVACY_APPROVED_RESTRICTION_CONFLICT",
+                ErrorCode::Aborted,
+            )));
+        }
+        let Some(retention) = review.approved_retention.as_ref() else {
+            return Ok(Err(Failure::domain(
+                "PRIVACY_APPROVED_RESTRICTION_REQUIRED",
+                ErrorCode::FailedPrecondition,
+            )));
+        };
+        if review.case.kind() != PrivacyCaseKind::RestrictProcessing
+            || !retention.items().iter().any(|item| {
+                item.owner_module_id().as_str() == crm_communications::MODULE_ID
+                    && item.final_action() == crm_customer_privacy::PlannedPrivacyAction::RestrictOnly
+            })
+        {
+            return Ok(Err(Failure::domain(
+                "PRIVACY_APPROVED_RESTRICTION_NOT_APPLICABLE",
+                ErrorCode::FailedPrecondition,
+            )));
+        }
+        Some(review)
+    } else {
+        None
     };
     if let Some(saved) = replay_restriction(db, tenant, key, &hash).await? {
         return Ok(saved);
     }
-    let (party_id, case_id, case_version) = match input.target {
-        RestrictionTarget::Party(party_id) => (party_id, None, None),
+    let (party_id, case_id, case_version, plan_id) = match input.target {
+        RestrictionTarget::Party(party_id) => (party_id, None, None, None),
         RestrictionTarget::VerifiedCase {
             case_id,
             expected_version,
@@ -3007,7 +3072,65 @@ pub(super) async fn place_restriction(
                     return Ok(Err(Failure::domain(error.code(), code)));
                 }
             };
-            (party_id, Some(case_id), Some(expected_version))
+            (party_id, Some(case_id), Some(expected_version), None)
+        }
+        RestrictionTarget::ApprovedPlan {
+            case_id,
+            expected_version,
+            plan_id,
+            ..
+        } => {
+            let review = approved_review.ok_or_else(|| {
+                worker::Error::RustError("PRIVACY_APPROVED_RESTRICTION_REQUIRED".into())
+            })?;
+            let subject = review
+                .case
+                .subject_binding()
+                .ok_or_else(|| worker::Error::RustError("PRIVACY_SUBJECT_UNVERIFIED".into()))?;
+            let current = match preview_scope_at_stage(
+                db,
+                tenant,
+                subject.verified_by.as_str(),
+                case_id.as_str(),
+                true,
+            )
+            .await?
+            {
+                Ok(current) => current,
+                Err(failure) => return Ok(Err(failure)),
+            };
+            let comparison =
+                compare_scope_previews(&review.capture.preview, &current, &review.case)?;
+            if comparison.snapshot.as_ref()
+                != review.capture.discovery.as_ref().map(|snapshot| snapshot.aggregation())
+            {
+                return Ok(Err(Failure::domain(
+                    "PRIVACY_DISCOVERY_SCOPE_INCOMPLETE_OR_CHANGED",
+                    ErrorCode::FailedPrecondition,
+                )));
+            }
+            let retention = crm_customer_privacy::PrivacyRetentionDecisionSet::build(
+                &review.plan,
+                &current.active_holds,
+                now_nanos(),
+            )
+            .map_err(|error| worker::Error::RustError(error.code().into()))?;
+            if review
+                .approved_retention
+                .as_ref()
+                .is_none_or(|approved| approved.items() != retention.items())
+            {
+                return Ok(Err(Failure::domain(
+                    "PRIVACY_RETENTION_DECISION_CHANGED",
+                    ErrorCode::FailedPrecondition,
+                )));
+            }
+            (
+                subject.canonical_party_id.clone(),
+                Some(case_id),
+                Some(expected_version),
+                Some(plan_id),
+            )
         }
     };
     if parties::stored(db, tenant, party_id.as_str())
@@ -3058,10 +3181,13 @@ pub(super) async fn place_restriction(
     let version_value = case_version.map_or(JsValue::NULL, |version| {
         JsValue::from_str(&version.to_string())
     });
+    let plan_value = plan_id
+        .as_ref()
+        .map_or(JsValue::NULL, |id| JsValue::from_str(id.as_str()));
     let result = bind(
         db,
-        "INSERT INTO crm_privacy_communication_restrictions(tenant,id,party_id,state,version,status,idem_key,idem_digest,request_id,actor,privacy_case_id,privacy_case_version)
-         SELECT ?,?,?,?,1,'active',?,?,?,?,?,? WHERE NOT EXISTS(
+        "INSERT INTO crm_privacy_communication_restrictions(tenant,id,party_id,state,version,status,idem_key,idem_digest,request_id,actor,privacy_case_id,privacy_case_version,approved_plan_id)
+         SELECT ?,?,?,?,1,'active',?,?,?,?,?,?,? WHERE NOT EXISTS(
           SELECT 1 FROM crm_identity_merge_records WHERE tenant=? AND status='active' AND (source_party=? OR survivor_party=?))
          AND (? IS NULL OR (EXISTS(SELECT 1 FROM crm_privacy_case_records WHERE tenant=? AND id=? AND version=?)
           AND NOT EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions WHERE tenant=? AND privacy_case_id=? AND status='active')))
@@ -3077,6 +3203,7 @@ pub(super) async fn place_restriction(
             JsValue::from_str(&actor.identity),
             case_value.clone(),
             version_value.clone(),
+            plan_value,
             JsValue::from_str(tenant),
             JsValue::from_str(restriction.canonical_party_id().as_str()),
             JsValue::from_str(restriction.canonical_party_id().as_str()),

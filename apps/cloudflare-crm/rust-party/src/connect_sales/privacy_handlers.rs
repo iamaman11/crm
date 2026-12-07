@@ -524,12 +524,30 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         let target = match (
             input.privacy_case_id.as_deref(),
             input.expected_privacy_case_version,
+            input.approved_plan_id.as_deref(),
+            input.approved_plan_digest.as_slice(),
         ) {
-            (None, None) => customer_privacy::RestrictionTarget::Party(Self::id(&input.party_id)?),
-            (Some(case_id), Some(version)) if input.party_id.is_empty() && version > 0 => {
+            (None, None, None, []) => {
+                customer_privacy::RestrictionTarget::Party(Self::id(&input.party_id)?)
+            }
+            (Some(case_id), Some(version), None, [])
+                if input.party_id.is_empty() && version > 0 =>
+            {
                 customer_privacy::RestrictionTarget::VerifiedCase {
                     case_id: Self::id(case_id)?,
                     expected_version: version as u64,
+                }
+            }
+            (Some(case_id), Some(version), Some(plan_id), digest)
+                if input.party_id.is_empty() && version > 0 && digest.len() == 32 =>
+            {
+                customer_privacy::RestrictionTarget::ApprovedPlan {
+                    case_id: Self::id(case_id)?,
+                    expected_version: version as u64,
+                    plan_id: Self::id(plan_id)?,
+                    plan_digest: digest.try_into().map_err(|_| {
+                        ConnectError::invalid_argument("PRIVACY_RESTRICTION_TARGET_INVALID")
+                    })?,
                 }
             }
             _ => {

@@ -986,6 +986,8 @@ CREATE TABLE crm_privacy_communication_restrictions (
  actor TEXT NOT NULL,
  privacy_case_id TEXT,
  privacy_case_version INTEGER,
+ approved_plan_id TEXT,
+ CHECK(approved_plan_id IS NULL OR privacy_case_id IS NOT NULL),
  CHECK((privacy_case_id IS NULL AND privacy_case_version IS NULL)
     OR (privacy_case_id IS NOT NULL AND privacy_case_version IS NOT NULL AND privacy_case_version>0)),
  PRIMARY KEY(tenant,id),
@@ -1021,7 +1023,10 @@ CREATE TRIGGER crm_privacy_restriction_create_guard BEFORE INSERT ON crm_privacy
   OR json_extract(NEW.state,'$.released_at_unix_nanos') IS NOT NULL
   OR (NEW.privacy_case_id IS NOT NULL AND NOT EXISTS(
     SELECT 1 FROM crm_privacy_case_records c WHERE c.tenant=NEW.tenant AND c.id=NEW.privacy_case_id
-      AND c.version=NEW.privacy_case_version AND json_extract(c.state,'$.status.code')='subject_verified'
+      AND c.version=NEW.privacy_case_version
+      AND ((NEW.approved_plan_id IS NULL AND json_extract(c.state,'$.status.code')='subject_verified')
+       OR (NEW.approved_plan_id IS NOT NULL AND json_extract(c.state,'$.status.code')='planned'
+           AND json_extract(c.state,'$.action_plan_id')=NEW.approved_plan_id))
       AND json_extract(c.state,'$.kind')='restrict_processing'
       AND json_extract(c.state,'$.subject_binding.canonical_party_id')=NEW.party_id
       AND json_extract(c.state,'$.subject_binding.submitted_party_id')=NEW.party_id
@@ -1033,6 +1038,7 @@ END;
 CREATE TRIGGER crm_privacy_restriction_release_guard BEFORE UPDATE ON crm_privacy_communication_restrictions BEGIN
  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id OR NEW.party_id IS NOT OLD.party_id
   OR NEW.privacy_case_id IS NOT OLD.privacy_case_id OR NEW.privacy_case_version IS NOT OLD.privacy_case_version
+  OR NEW.approved_plan_id IS NOT OLD.approved_plan_id
   OR OLD.status!='active' OR NEW.status!='released' OR NEW.version!=OLD.version+1
   OR json_extract(NEW.state,'$.version') IS NOT '2'
   OR json_extract(NEW.state,'$.status') IS NOT 'released'
@@ -1555,4 +1561,35 @@ CREATE TRIGGER crm_privacy_approval_transition AFTER INSERT ON crm_privacy_plan_
   idem_key=NEW.idem_key,idem_digest=NEW.idem_digest,request_id=NEW.request_id,actor=NEW.actor
  WHERE tenant=NEW.tenant AND id=NEW.case_id AND version=NEW.source_version AND state=NEW.prior_state;
  SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'PRIVACY_APPROVAL_CASE_CONFLICT') END;
+END;
+
+-- A plan-linked communication restriction is an original-owner deny effect.
+-- It is not a full-case execution outcome or a general processing restriction.
+CREATE TRIGGER crm_privacy_approved_restriction_guard
+BEFORE INSERT ON crm_privacy_communication_restrictions
+WHEN NEW.approved_plan_id IS NOT NULL BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_case_records c
+  JOIN crm_privacy_action_plans a ON a.tenant=c.tenant AND a.case_id=c.id AND a.id=NEW.approved_plan_id
+  JOIN crm_privacy_plan_approvals v ON v.tenant=a.tenant AND v.case_id=a.case_id AND v.plan_id=a.id
+  JOIN crm_privacy_scope_captures s ON s.tenant=a.tenant AND s.id=a.capture_id
+  JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id
+   AND p.id=json_extract(s.state,'$.ownership_contact_id') AND p.version=json_extract(s.state,'$.ownership_contact_version')
+  WHERE c.tenant=NEW.tenant AND c.id=NEW.privacy_case_id AND c.version=NEW.privacy_case_version
+   AND c.state=v.case_state AND c.version=v.source_version+1
+   AND json_extract(c.state,'$.status.code')='planned'
+   AND json_extract(c.state,'$.kind')='restrict_processing'
+   AND json_extract(c.state,'$.action_plan_id')=a.id
+   AND json_extract(c.state,'$.subject_binding.canonical_party_id')=NEW.party_id
+   AND s.party_id=NEW.party_id
+   AND EXISTS(SELECT 1 FROM json_each(v.retention_state,'$.items') i
+    WHERE json_extract(i.value,'$.owner_module_id')='crm.communications'
+     AND json_extract(i.value,'$.final_action')='restrict_only')
+   AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+     AND h.party_id=s.party_id AND h.status='active')=json_array_length(s.state,'$.active_holds')
+   AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+     AND h.party_id=s.party_id AND h.status='active'
+     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state)))
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
+ THEN RAISE(ABORT,'PRIVACY_APPROVED_RESTRICTION_SOURCE_INVALID') END;
 END;

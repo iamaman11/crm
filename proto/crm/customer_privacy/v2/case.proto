@@ -354,6 +354,10 @@ message PlaceCommunicationRestrictionRequest {
   // resolves the subject and checks the exact case version at commit.
   optional string privacy_case_id = 4;
   optional int64 expected_privacy_case_version = 5;
+  // Required together for an approved-plan effect; no general processing
+  // restriction or full case completion is implied.
+  optional string approved_plan_id = 6;
+  bytes approved_plan_digest = 7;
 }
 message PlaceCommunicationRestrictionResponse {
   CommunicationRestriction restriction = 1;

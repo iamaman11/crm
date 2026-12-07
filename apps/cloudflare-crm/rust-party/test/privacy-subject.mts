@@ -726,6 +726,12 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.deepEqual(approvedRead.planDigest,planRead.planDigest);
  assert.deepEqual(approvedRead.retentionActions,planRead.retentionActions);
  assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:r4Contact})).body.contactPoint?.contactPointId,r4Contact);
+ // An approved erasure plan cannot authorize a communication restriction.
+ const wrongKindRestriction={restrictionId:"restriction-wrong-kind-"+randomUUID(),
+   privacyCaseId:planCaseId,expectedPrivacyCaseVersion:7n,
+   approvedPlanId:approveInput.planId,approvedPlanDigest:planRead.planDigest,
+   precondition:{idempotencyKey:"restriction-wrong-kind-"+randomUUID()}};
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,wrongKindRestriction)).body.code,"failed_precondition");
  console.log(JSON.stringify({event:"crm.native-w8-privacy-plan-approval",result:"PASS",immutable_plan:true,live_hold:true,atomic_audit:true,replay:true,owner_mutation:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-immutable-plan",result:"PASS",approval_required:true,atomic_audit:true,replay:true,owner_mutation:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-verified-case-filter",result:"PASS",
