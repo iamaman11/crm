@@ -1038,7 +1038,12 @@ async fn read_marks(
          ON m.tenant=?1 AND m.account_id=?2 AND m.actor_identity=?3 AND m.message_key=k.value \
          WHERE EXISTS(SELECT 1 FROM crm_email_account_access x \
            WHERE x.tenant=m.tenant AND x.account_id=m.account_id AND x.identity=?3)",
-        &[j(&actor.tenant), j(account.as_str()), j(&actor.identity), j(&keys)],
+        &[
+            j(&actor.tenant),
+            j(account.as_str()),
+            j(&actor.identity),
+            j(&keys),
+        ],
     )
     .map_err(|_| Error::Storage)?
     .all()

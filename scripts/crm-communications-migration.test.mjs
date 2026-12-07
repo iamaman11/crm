@@ -21,6 +21,7 @@ const emailTables = [
   "crm_email_mutation_receipts",
   "crm_email_observation_references",
   "crm_email_observations",
+  "crm_email_read_marks",
 ];
 
 const seedPriorState = database => {
@@ -137,6 +138,26 @@ test("0082 clean install and populated upgrade preserve prior CRM state and buil
     ).run("tenant-upgrade", "email-account", childKey),
     /COMMUNICATIONS_EMAIL_REFERENCE_PROJECTION_IMMUTABLE/);
 
+    const mark = upgrade.prepare(
+      "INSERT INTO crm_email_read_marks(tenant,account_id,message_key,actor_identity,idempotency_key,payload_digest,request_id) VALUES(?,?,?,?,?,?,?)",
+    );
+    assert.throws(() => mark.run("tenant-upgrade", "email-account", childKey,
+      "other@example.test", "foreign-read", "f".repeat(64), "foreign-read-request"),
+    /COMMUNICATIONS_EMAIL_READ_SCOPE_INVALID/);
+    mark.run("tenant-upgrade", "email-account", childKey,
+      "migration-owner@example.test", "local-read", "f".repeat(64), "local-read-request");
+    const saved = upgrade.prepare(
+      "SELECT resource_id,resource_version,original_request_id FROM crm_email_mutation_receipts WHERE tenant=? AND idempotency_key=?",
+    ).get("tenant-upgrade", "local-read");
+    assert.equal(saved.resource_id, childKey);
+    assert.equal(saved.resource_version, 1);
+    assert.equal(saved.original_request_id, "local-read-request");
+    assert.equal(upgrade.prepare("SELECT count(*) AS n FROM crm_audit WHERE action='communications.email.observation.read' AND request_id=?")
+      .get("local-read-request").n, 1);
+    assert.throws(() => upgrade.prepare("UPDATE crm_email_read_marks SET request_id=?").run("forged"),
+      /COMMUNICATIONS_EMAIL_READ_MARK_IMMUTABLE/);
+    assert.throws(() => upgrade.prepare("DELETE FROM crm_email_read_marks").run(),
+      /COMMUNICATIONS_EMAIL_READ_MARK_IMMUTABLE/);
     assert.deepEqual(fresh.prepare("PRAGMA foreign_key_check").all(), []);
     assert.deepEqual(upgrade.prepare("PRAGMA foreign_key_check").all(), []);
   } finally {

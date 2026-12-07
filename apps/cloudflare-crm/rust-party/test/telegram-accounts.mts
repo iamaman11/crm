@@ -225,6 +225,12 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   const markReplayEmail=await fixtureRpc(dispatch,emailRpc.markEmailObservationRead,emailReaderJwt,markEmailInput);
   assert.equal(markReplayEmail.body.receipt?.replayed,true);
   assert.equal(markReplayEmail.body.receipt?.originalRequestId,markEmail.body.receipt?.requestId);
+  const markEmailProof=await fixtureRpc(dispatch,emailRpc.getEmailMutationReceipt,emailReaderJwt,
+    {receiptIdempotencyKey:markEmailInput.precondition.idempotencyKey});
+  assert.equal(markEmailProof.body.resourceId,childObservation);
+  assert.equal(markEmailProof.body.confirmedMutation?.originalRequestId,markEmail.body.receipt?.requestId);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.markEmailObservationRead,emailReaderJwt,
+    {...markEmailInput,precondition:{idempotencyKey:randomUUID()}})).status,400);
   assert.equal((await fixtureRpcError(dispatch,emailRpc.markEmailObservationRead,emailReaderJwt,
     {...markEmailInput,observationId:parentObservation})).status,400);
   const readerMarked=await fixtureRpc(dispatch,emailRpc.getEmailObservation,emailReaderJwt,
