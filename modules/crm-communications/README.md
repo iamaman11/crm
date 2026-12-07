@@ -129,7 +129,10 @@ Stored Email observations are distinct from local drafts. Their encrypted
 headers resolve RFC Message-ID/References within the exact mailbox; an
 immutable, indexed reference projection supports ancestor and descendant
 traversal without scanning plaintext or matching subjects. The Inbox pages one summary per resolved RFC thread with a stable keyset
-cursor; pending/ambiguous messages remain separate. A detail read returns the
+cursor; pending/ambiguous messages remain separate. The summary authenticates
+only the page's required roots in a single indexed lookup and returns the same
+RFC root identity as detail. Search reuses already decrypted page rows and
+fetches only additional ancestors. A detail read returns the
 complete chronologically ordered set of messages that resolve to that root.
 Missing ancestors and conflicting roots remain explicit and isolated; identical
 subjects never merge. The common channel Inbox uses the same scoped thread

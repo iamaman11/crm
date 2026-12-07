@@ -198,6 +198,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   });
   assert.equal(pendingThreads.body.threads.length,1);
   assert.equal(pendingThreads.body.threads[0]?.state,3);
+  assert.equal(pendingThreads.body.threads[0]?.latestObservation?.rootMessageId,undefined);
   assert.equal(String(pendingThreads.body.threads[0]?.messageCount),"1",
     "a pending reference is a separate one-message thread");
   assert.equal(pendingObservation.body.attachmentMetadataObserved,true);
@@ -230,6 +231,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(resolvedThreads.body.threads[0]?.state,2);
   assert.equal(String(resolvedThreads.body.threads[0]?.messageCount),"2");
   assert.equal(resolvedThreads.body.threads[0]?.latestObservation?.observationId,childObservation);
+  assert.equal(resolvedThreads.body.threads[0]?.latestObservation?.rootMessageId,parentMessageId);
   const viewerThreads=await fixtureRpc(dispatch,emailRpc.listEmailThreads,emailReaderJwt,{
     accountId:emailId,page:{pageSize:10},
   });
@@ -327,6 +329,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(firstThreadPage.body.threads.length,1);
   assert.equal(firstThreadPage.body.threads[0]?.threadId,observationHash("message",sameSubjectMessageId));
   assert.equal(String(firstThreadPage.body.threads[0]?.messageCount),"1");
+  assert.equal(firstThreadPage.body.threads[0]?.latestObservation?.rootMessageId,sameSubjectMessageId);
   const threadPageToken=firstThreadPage.body.pageInfo?.nextPageToken;
   assert.ok(threadPageToken,"thread pagination returns a stable keyset cursor");
   const secondThreadPage=await fixtureRpc(dispatch,emailRpc.listEmailThreads,owner,{
@@ -375,6 +378,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     const summary=cyclicThreads.body.threads.find(thread=>thread.threadId===observationId);
     assert.equal(summary?.state,4);
     assert.equal(summary?.messageCount,1n);
+    assert.equal(summary?.latestObservation?.rootMessageId,undefined);
     const detail=await fixtureRpc(dispatch,emailRpc.getEmailObservation,owner,{accountId:emailId,observationId});
     assert.equal(detail.body.threadState,4);
     assert.deepEqual(detail.body.threadMessages.map(item=>item.observation?.observationId),[observationId]);
@@ -895,7 +899,10 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     for(const thread of page.body.threads){
       assert.ok(!scaleThreads.has(thread.threadId),"thread pagination must not repeat a root");
       scaleThreads.add(thread.threadId);
-      if(thread.latestObservation?.observationId===scaleLatest)assert.equal(thread.messageCount,32n);
+      if(thread.latestObservation?.observationId===scaleLatest){
+        assert.equal(thread.messageCount,32n);
+        assert.equal(thread.latestObservation?.rootMessageId,scaleIds[0]);
+      }
     }
     const next=page.body.pageInfo?.nextPageToken??"";
     assert.ok(!next||next!==scaleToken,"thread cursor must advance");

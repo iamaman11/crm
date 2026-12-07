@@ -1071,7 +1071,8 @@ async fn resolve_page_threads(
          SELECT {OBSERVATION_COLUMNS} FROM ancestors a \
          JOIN crm_email_observations o ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=a.key \
          WHERE EXISTS(SELECT 1 FROM crm_email_account_access x \
-           WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity=?4)"
+           WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity=?4) \
+         AND NOT EXISTS(SELECT 1 FROM json_each(?3) seed WHERE seed.value=o.message_key)"
     );
     let rows = bind(
         db,
@@ -1089,20 +1090,19 @@ async fn resolve_page_threads(
     .map_err(|_| Error::Storage)?
     .results::<ObservationRow>()
     .map_err(|_| Error::Storage)?;
-    let mut graph = None;
+    // Page rows were already authenticated and decrypted by the caller.
+    // Reuse them and fetch only additional ancestors.
+    let (first, _) = observation_headers(actor, account, &items[0].payload)?;
+    let mut graph = EmailThreadGraph::try_new(first.scope()).map_err(|_| Error::Storage)?;
+    for item in items.iter() {
+        let (_, headers) = observation_headers(actor, account, &item.payload)?;
+        graph.observe(headers).map_err(|_| Error::Storage)?;
+    }
     for row in rows {
         let view = decode_observation(env, actor, account, row).await?;
-        let (key, headers) = observation_headers(actor, account, &view.payload)?;
-        if graph.is_none() {
-            graph = Some(EmailThreadGraph::try_new(key.scope()).map_err(|_| Error::Storage)?);
-        }
-        graph
-            .as_mut()
-            .ok_or(Error::Storage)?
-            .observe(headers)
-            .map_err(|_| Error::Storage)?;
+        let (_, headers) = observation_headers(actor, account, &view.payload)?;
+        graph.observe(headers).map_err(|_| Error::Storage)?;
     }
-    let graph = graph.ok_or(Error::Storage)?;
     for item in items {
         let (key, _) = observation_headers(actor, account, &item.payload)?;
         let resolution = graph.resolve(&key).map_err(|_| Error::Storage)?;
@@ -1290,7 +1290,57 @@ pub async fn list_threads(
             latest,
         });
     }
+    // Root identity is part of the same wire contract as observation reads.
+    // Authenticate only the roots needed for this page in one indexed read,
+    // not every ancestor and not one D1 request per thread.
+    let root_keys: Vec<&str> = items
+        .iter()
+        .filter(|item| item.state == ObservationThreadState::Resolved)
+        .map(|item| item.thread_id.as_str())
+        .collect();
+    let mut roots = std::collections::BTreeMap::new();
+    if !root_keys.is_empty() {
+        let keys = serde_json::to_string(&root_keys).map_err(|_| Error::Storage)?;
+        let sql = format!(
+            "SELECT {OBSERVATION_COLUMNS} FROM json_each(?3) seed \
+             JOIN crm_email_observations o ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=seed.value \
+             WHERE EXISTS(SELECT 1 FROM crm_email_account_access x \
+               WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity=?4)"
+        );
+        let rows = bind(
+            &db,
+            &sql,
+            &[
+                j(&actor.tenant),
+                j(account.as_str()),
+                j(&keys),
+                j(&actor.identity),
+            ],
+        )
+        .map_err(|_| Error::Storage)?
+        .all()
+        .await
+        .map_err(|_| Error::Storage)?
+        .results::<ObservationRow>()
+        .map_err(|_| Error::Storage)?;
+        for row in rows {
+            let root = decode_observation(env, actor, account, row).await?;
+            if !root.payload.references.is_empty() || !root.payload.in_reply_to.is_empty() {
+                return Err(Error::Storage);
+            }
+            roots.insert(root.message_key, root.payload.message_id);
+        }
+    }
     draft_access(&db, actor, account, false).await?;
+    for item in &mut items {
+        item.latest.root_message_id = match item.state {
+            ObservationThreadState::Root => Some(item.latest.payload.message_id.clone()),
+            ObservationThreadState::Resolved => {
+                Some(roots.remove(&item.thread_id).ok_or(Error::Storage)?)
+            }
+            ObservationThreadState::PendingReference | ObservationThreadState::Ambiguous => None,
+        };
+    }
     Ok(Page {
         items,
         next_page_token,
