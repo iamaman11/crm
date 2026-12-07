@@ -891,6 +891,21 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  })).body.draft;
  assert.ok(runtimeDraft);
  const runtimeId=runtimeDraft.requestId;
+ const runtimeCase="enrichment-runtime-privacy-case";
+ await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+   caseId:runtimeCase,kind:2,precondition:{idempotencyKey:"enrichment-runtime-privacy-create"}
+ });
+ await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+   caseId:runtimeCase,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-runtime-privacy-submit"}
+ });
+ await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+   caseId:runtimeCase,partyId:runtimeParty,contactPointId:runtimeContact,
+   precondition:{expectedVersion:2n,idempotencyKey:"enrichment-runtime-privacy-verify"}
+ });
+ const runtimeInventory=async()=>(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{
+   caseId:runtimeCase})).body;
+ const initialRuntimeScope=await runtimeInventory();
+ assert.equal(initialRuntimeScope.owners.find(o=>o.ownerModuleId==="crm.customer-enrichment")?.partial,false);
  const runtimeInput={enrichmentRequestId:runtimeId,expectedRequestVersion:1n,expectedRetryGeneration:0,
    precondition:{idempotencyKey:"enrichment-runtime-first-attempt"}};
  assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:runtimeId})).body.draft?.providerExecutionAvailable,true);
@@ -918,6 +933,10 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
    assert.equal(reserved.responseEvidence,undefined);
    const [reservation]=await sql("SELECT COUNT(*) AS n FROM crm_enrichment_request_receipts WHERE tenant=? AND json_extract(state,'$.request_id')=? AND json_extract(state,'$.status')='dispatched'","tenant-a",runtimeId);
    assert.equal(reservation?.n,1);
+   const pendingScope=await runtimeInventory();
+   assert.equal(pendingScope.owners.find(o=>o.ownerModuleId==="crm.customer-enrichment")?.partial,true,
+     "Unknown delivery cannot prove complete owner scope");
+   assert.equal(pendingScope.complete,false);
  }finally{await sql("DROP TRIGGER fixture_fail_runtime_response");}
  const failedRuntime=(await fixtureRpc(dispatch,methods.executeEnrichment,admin,runtimeInput)).body;
  assert.equal(failedRuntime.draft?.status,"failed_retryable");
@@ -960,6 +979,18 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal(runtimeOwner?.version,2n);
  const [runtimeHistory]=await sql("SELECT COUNT(*) AS n FROM crm_enrichment_request_receipts WHERE tenant=? AND json_extract(state,'$.request_id')=? AND provider_receipt_id IS NOT NULL","tenant-a",runtimeId);
  assert.equal(runtimeHistory?.n,2);
+ const finalRuntimeScope=await runtimeInventory();
+ const finalRuntimeResources=finalRuntimeScope.resources.filter(r=>r.ownerModuleId==="crm.customer-enrichment");
+ const finalRuntimeOwner=finalRuntimeScope.owners.find(o=>o.ownerModuleId==="crm.customer-enrichment");
+ assert.equal(finalRuntimeOwner?.partial,false);
+ assert.equal(finalRuntimeOwner?.resourceCount,11);
+ assert.equal(finalRuntimeResources.filter(r=>r.resourceType==="customer_enrichment.request-receipt").length,5);
+ assert.equal(finalRuntimeResources.filter(r=>r.resourceType==="customer_enrichment.provider_response_receipt").length,2);
+ assert.ok(finalRuntimeResources.some(r=>r.resourceId===runtimeApplied.application?.attemptId));
+ assert.ok(finalRuntimeResources.some(r=>r.resourceId===runtimeReview.decisionId));
+ assert.equal(finalRuntimeScope.complete,false);
+ console.log(JSON.stringify({event:"crm.native-w8-enrichment-privacy-census",result:"PASS",unknown_partial:true,
+   request_versions:5,responses:2,suggestions:1,review:1,application:1,owner_complete:true,overall_complete:false}));
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-runtime",result:"PASS",fixture_adapter_only:true,
    unconnected_fail_closed:true,dispatch_reservation:true,response_rollback:true,exact_resume:true,
    retry_generation:true,receipt_recovery:true,actual_party_application:true,external_provider:false}));

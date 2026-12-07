@@ -3471,10 +3471,9 @@ pub(super) async fn privacy_scope_inventory(
                 row.receipt_state.as_deref().ok_or_else(invalid)?,
             )
             .map_err(|_| invalid())?;
-            let source = SourceSystemId::try_new(row.source_id.clone())
-                .map_err(|_| invalid())?;
-            let mapping = MappingVersionId::try_new(row.mapping_version_id.clone())
-                .map_err(|_| invalid())?;
+            let source = SourceSystemId::try_new(row.source_id.clone()).map_err(|_| invalid())?;
+            let mapping =
+                MappingVersionId::try_new(row.mapping_version_id.clone()).map_err(|_| invalid())?;
             let job = read_import_job(db, tenant, &row.import_job_id)
                 .await?
                 .ok_or_else(invalid)?;
