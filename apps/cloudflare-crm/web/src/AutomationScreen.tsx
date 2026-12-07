@@ -180,7 +180,7 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
       <p>Название задачи: {rule.taskSubject}</p>
       <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
         {rule.enabled?" Активно при публикации":" Отключено при публикации"}</p>
-      <p>Срок задачи: {rule.dueAfterSeconds.toString()} сек. · Ожидание: {rule.waitAfterSeconds.toString()} сек.</p>
+      <p>Срок задачи после начала создания: {rule.dueAfterSeconds.toString()} сек. · Ожидание: {rule.waitAfterSeconds.toString()} сек.</p>
       {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
       {rule.waitCalendarId&&<p>Календарь: {rule.waitCalendarId} · v{rule.waitCalendarVersion.toString()}</p>}
       <p>Повторы: {rule.retryAttemptLimit===0n?"5":rule.retryAttemptLimit.toString()} · Базовая задержка:
@@ -741,7 +741,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         {run.sourceType===AutomationTrigger.DEAL_CHANGED&&<p>Сделка: {run.sourceRecordId} · Событие: {run.sourceDealAction}</p>}
         {run.sourceType===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<p>Обращение: {run.sourceRecordId}</p>}
         {run.sourceType===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>Снимки здоровья: {run.sourcePreviousRecordId} → {run.sourceRecordId}</p>}
-        {run.sourceType===AutomationTrigger.TASK_ASSIGNMENT_CHANGED&&<p>Исходная задача: {run.sourceRecordId}</p>}
+        {(run.sourceType===AutomationTrigger.TASK_ASSIGNMENT_CHANGED||run.sourceType===AutomationTrigger.TASK_OVERDUE)&&run.sourceRecordId&&<p>Исходная задача: {run.sourceRecordId}</p>}
         {run.sourceType===AutomationTrigger.SCHEDULE_DUE&&<p>Такт UTC: {new Date(Number(run.sourceVersion)).toISOString()}</p>}
         <p>Оригинальный запрос: {run.originalRequestId}</p>
         {gate&&<section aria-label="Согласование запуска">

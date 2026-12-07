@@ -648,4 +648,36 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
     native_worker_reload_join:true,partial_decision_persisted:true,approval_receipt_replayed:true,
     signed_authority:true,receipt_recovery:true,expiry:true,cancellation:true,revocation_fenced:true,
     original_task_owner:true,cron_independent:true}));
+  {
+    const ruleId="w8-old-approval-"+suffix,sourceId="w8-old-approval-deal-"+suffix;
+    const put={ruleId,trigger:AutomationTrigger.DEAL_CREATED,enabled:true,taskSubject:"Original approval before edit",assigneeEmail:first,dueAfterSeconds:60n,
+      approvalPolicy:{mode:Mode.SINGLE,firstApprover:first,delaySeconds:0n,expirySeconds:3600n}};
+    assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{...put,precondition:key("old-approval-v1")})).status,200);
+    assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{...dealCreationInput(sourceId,accountId,contactId),name:"Approval event before edit",precondition:key("old-approval-deal")})).status,200);
+    const next={ruleId,trigger:AutomationTrigger.DEAL_CREATED,enabled:true,taskSubject:"No approval in new version",assigneeEmail:first,dueAfterSeconds:0n};
+    assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{...next,precondition:key("old-approval-v2",1n)})).status,200);
+    await reloadAutomationWorker();await tick();
+    const read={ruleId,sourceId,sourceType:AutomationTrigger.DEAL_CREATED,expectedRuleVersion:1n};
+    const get=async()=>(await fixtureRpc(dispatch,methods.getAutomationRun,viewer,read)).body.run;
+    const old=await get();assert.ok(old?.approvalGate);
+    assert.equal(old.approvalGate.pinnedSubject,put.taskSubject);
+    assert.equal(old.approvalGate.pinnedDueAfterSeconds,60n);
+    assert.equal(old.approvalGate.pinnedDueAtUnixNanos,undefined);
+    assert.equal(old.approvalGate.status,Gate.WAITING_APPROVAL);
+    assert.equal(await count(old.taskId),0);
+    assert.equal((await sql("SELECT task_due_anchor_millis FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",old.taskId))[0]?.task_due_anchor_millis,0);
+    assert.equal((await fixtureRpcError(dispatch,methods.getAutomationRun,viewer,{...read,expectedRuleVersion:2n})).status,404);
+    assert.equal((await fixtureRpc(dispatch,methods.decideAutomationApproval,admin,{ruleId,ruleVersion:1n,sourceId,expectedTaskId:old.taskId,
+      decision:Decision.APPROVE,precondition:key("old-approval-vote")})).status,200);
+    await tick();await tick();
+    assert.equal((await get())?.approvalGate?.status,Gate.COMMITTED);
+    assert.equal(await count(old.taskId),1);
+    const deadline=(await sql("SELECT a.task_due_anchor_millis,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) AS due_nanos FROM crm_activity_automation_runs a JOIN crm_activity_task_records t ON t.tenant=a.tenant AND t.id=a.task_id WHERE a.tenant=? AND a.task_id=?","tenant-a",old.taskId))[0];
+    assert.ok(Number(deadline?.task_due_anchor_millis)>0);
+    assert.equal(BigInt(String(deadline?.due_nanos)),BigInt(String(deadline?.task_due_anchor_millis))*1_000_000n+60_000_000_000n);
+    await reloadAutomationWorker();await tick();assert.equal(await count(old.taskId),1);
+    assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{...next,enabled:false,precondition:key("old-approval-disable",2n)})).status,200);
+    console.log(JSON.stringify({event:"crm.native-w8-unclaimed-approval-revision",result:"PASS",old_policy_preserved:true,new_policy_not_used:true,relative_deadline_pinned:true,signed_vote:true,one_receipt:true,reload:true}));
+  }
+
 }

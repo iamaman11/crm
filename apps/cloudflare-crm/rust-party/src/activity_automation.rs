@@ -1582,10 +1582,11 @@ async fn execute_claimed(
             return Err(storage());
         }
         input.due_at_unix_nanos = Some(
-            due_anchor
-                .checked_mul(1_000_000)
-                .and_then(|anchor| anchor.checked_add(row.task_due_delay_seconds * 1_000_000_000))
-                .ok_or_else(storage)?,
+            crm_activities::automation::deadline_from_attempt(
+                due_anchor,
+                row.task_due_delay_seconds,
+            )
+            .map_err(|error| invalid_code(error.code))?,
         );
     }
     let result = if context.system_actor {

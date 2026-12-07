@@ -463,9 +463,20 @@ pub struct PlannedAutomationTask {
     pub subject: String,
     pub target: TaskOwner,
     pub priority: TaskPriority,
-    pub due_at_unix_nanos: Option<i64>,
+    pub due_after_seconds: Option<i64>,
     pub condition_outcome: ConditionOutcome,
     pub condition_evidence: Vec<Vec<ConditionOutcome>>,
+}
+
+/// An approved duration is resolved only at the first durable effect attempt.
+pub fn deadline_from_attempt(anchor_millis: i64, seconds: i64) -> Result<i64, SdkError> {
+    if anchor_millis <= 0 || !(1..=31_536_000).contains(&seconds) {
+        return Err(invalid("ACTIVITIES_AUTOMATION_TIME_INVALID"));
+    }
+    anchor_millis
+        .checked_mul(1_000_000)
+        .and_then(|anchor| anchor.checked_add(seconds * 1_000_000_000))
+        .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TIME_OVERFLOW"))
 }
 
 fn invalid(code: &'static str) -> SdkError {
@@ -769,15 +780,6 @@ impl AutomationRule {
             _ => source_id.to_owned(),
         };
         let task_id = self.task_id_for_source(kind, &source_id)?;
-        let due_at_unix_nanos = self
-            .due_after_seconds
-            .map(|seconds| {
-                seconds
-                    .checked_mul(1_000_000_000)
-                    .and_then(|delta| now_nanos.checked_add(delta))
-                    .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TIME_OVERFLOW"))
-            })
-            .transpose()?;
         let (condition_outcome, condition_evidence) = self.conditions.as_ref().map_or(
             (ConditionOutcome::Matched, Vec::new()),
             |conditions| {
@@ -794,7 +796,7 @@ impl AutomationRule {
             subject: self.task_subject.clone(),
             target: self.target.clone(),
             priority: self.priority,
-            due_at_unix_nanos,
+            due_after_seconds: self.due_after_seconds,
             condition_outcome,
             condition_evidence,
         }))
@@ -868,7 +870,8 @@ mod tests {
         assert_eq!(plan.account_id, "account-1");
         assert_eq!(plan.deal_id.as_deref(), Some("deal-1"));
         assert_eq!(plan.source_version, 1);
-        assert_eq!(plan.due_at_unix_nanos, Some(3_600_000_000_020));
+        assert_eq!(plan.due_after_seconds, Some(3_600));
+        assert_eq!(deadline_from_attempt(20, 3_600).unwrap(), 3_600_020_000_000);
         assert!(plan.idempotency_key.len() <= 120);
         let mut revised = rule.clone();
         revised.version = 2;

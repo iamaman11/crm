@@ -352,8 +352,8 @@ message AutomationRun {
   repeated AutomationStepEvent step_history = 28;
   string wait_calendar_id = 29;
   int64 wait_calendar_version = 30;
-  // For a changed Deal, source_id identifies the exact owner event while
-  // source_record_id is the original Deal. source_version is its event revision.
+  // For changed records or repeated overdue episodes, source_id identifies
+  // the exact event, source_record_id the original record and source_version its revision.
   string source_record_id = 31;
   string source_deal_action = 32;
   // The exact preceding owner snapshot for a health threshold event.

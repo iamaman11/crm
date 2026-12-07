@@ -1155,7 +1155,8 @@ CREATE TRIGGER crm_activity_automation_due_anchor_guard
 CREATE TRIGGER crm_activity_automation_due_effect_guard
  BEFORE INSERT ON crm_activity_task_records
  WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id
- AND a.task_due_delay_seconds>0 AND (a.task_due_anchor_millis<=0
+ AND a.task_due_delay_seconds>0 AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
+ AND (a.task_due_anchor_millis<=0
  OR json_extract(NEW.state,'$.due_at_unix_nanos') IS NOT
  (a.task_due_anchor_millis*1000000+a.task_due_delay_seconds*1000000000)))
  BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_DUE_ANCHOR_MISMATCH'); END;

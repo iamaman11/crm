@@ -652,6 +652,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(unreconciled.body.confirmedMutation,undefined);
    assert.ok(unreconciled.body.run);
    const reconcileTask=unreconciled.body.run.taskId;
+   const reconcileDeadline=()=>sql("SELECT a.task_due_anchor_millis,a.task_due_delay_seconds,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) AS due_nanos FROM crm_activity_automation_runs a JOIN crm_activity_task_records t ON t.tenant=a.tenant AND t.id=a.task_id WHERE a.tenant=? AND a.task_id=?","tenant-a",reconcileTask);
+   const originalDeadline=await reconcileDeadline();
+   assert.ok(Number(originalDeadline[0]?.task_due_anchor_millis)>0);
+   assert.equal(BigInt(String(originalDeadline[0]?.due_nanos)),BigInt(String(originalDeadline[0]?.task_due_anchor_millis))*1_000_000n+BigInt(String(originalDeadline[0]?.task_due_delay_seconds))*1_000_000_000n);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",
      "tenant-a",reconcileTask))[0]?.n,1);
    const disabled=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
@@ -670,6 +674,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(reconciled.status,200,formatRpcFailure(reconciled));
    assert.equal(reconciled.body.run?.disposition,1);
    assert.equal(reconciled.body.receipt?.replayed,true);
+   assert.deepEqual(await reconcileDeadline(),originalDeadline,"receipt-only recovery preserves the exact first-attempt deadline");
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
      ruleId,interactionId:reconcileSource,receiptIdempotencyKey:reconcileInput.precondition.idempotencyKey
    })).body.confirmedMutation?.resourceVersion,1n);
@@ -1072,6 +1077,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(thirdEpisodes.map(row=>row.source_overdue_episode),[1,2,3]);
    assert.equal(thirdEpisodes[2]?.status,"committed");
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(thirdEpisodes[2]?.task_id)))[0]?.n,1);
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,knownService,{
+     taskId:overdueSourceId,subject:{operation:{case:"set",value:"Unrelated subject edit"}},
+     precondition:{expectedVersion:3n,idempotencyKey:"automation-overdue-subject-"+suffix}
+   })).status,200);
+   await thirdTick();assert.deepEqual(await versionedRuns(),thirdEpisodes,"unrelated edit does not re-arm");
    console.log(JSON.stringify({event:"crm.native-w8-overdue-episodes",result:"PASS",rule_edit_no_duplicate:true,same_revision_rearms:true,
      actual_reschedule_rearms:true,before_due_no_effect:true,replay_once:true,signed_source_readback:true,reload:true}));
 
