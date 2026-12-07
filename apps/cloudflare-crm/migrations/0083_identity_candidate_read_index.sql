@@ -1308,6 +1308,8 @@ CREATE TABLE crm_privacy_scope_captures (
  FOREIGN KEY(tenant,source_capture_id) REFERENCES crm_privacy_scope_captures(tenant,id)
 );
 CREATE INDEX crm_privacy_scope_capture_case ON crm_privacy_scope_captures(tenant,case_id);
+CREATE UNIQUE INDEX crm_privacy_scope_finalized_source
+ ON crm_privacy_scope_captures(tenant,source_capture_id) WHERE source_capture_id IS NOT NULL;
 CREATE TRIGGER crm_privacy_scope_capture_guard BEFORE INSERT ON crm_privacy_scope_captures BEGIN
  SELECT CASE WHEN NOT EXISTS(
   SELECT 1 FROM crm_privacy_case_records c WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id
@@ -1331,7 +1333,15 @@ CREATE TRIGGER crm_privacy_scope_capture_guard BEFORE INSERT ON crm_privacy_scop
   OR json_extract(NEW.discovery_state,'$.tenant_id') IS NOT NEW.tenant
   OR json_extract(NEW.discovery_state,'$.privacy_case_id') IS NOT NEW.case_id
   OR json_extract(NEW.discovery_state,'$.canonical_party_id') IS NOT NEW.party_id
-  OR json_extract(NEW.discovery_state,'$.identity_resolution_generation') IS NOT '1')
+  OR json_extract(NEW.discovery_state,'$.identity_resolution_generation') IS NOT '1'
+  OR NOT EXISTS(SELECT 1 FROM crm_privacy_case_receipts r WHERE r.tenant=NEW.tenant
+   AND json_extract(r.state,'$.case_id')=NEW.case_id
+   AND json_extract(r.state,'$.status.code')='submitted'
+   AND json_extract(r.state,'$.version')='2'
+   AND length(r.original_request_id)>0
+   AND upper(json_extract(r.state,'$.kind'))=json_extract(NEW.discovery_state,'$.purpose_code')
+   AND CAST(json_extract(r.state,'$.last_transition_at_unix_nanos') AS INTEGER)/1000000
+       =CAST(json_extract(NEW.discovery_state,'$.effective_request_at_unix_ms') AS INTEGER)))
   THEN RAISE(ABORT,'PRIVACY_DISCOVERY_CAPTURE_INVALID') END;
 END;
 CREATE TRIGGER crm_privacy_scope_capture_no_update BEFORE UPDATE ON crm_privacy_scope_captures

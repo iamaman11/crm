@@ -419,7 +419,9 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.match(finalized.body.capture?.discoverySnapshotId??"",/^privacy-discovery-scope-/);
  assert.equal(finalized.body.capture?.discoveryBindingDigest.length,32);
  assert.equal(finalized.body.capture?.sourceCaptureId,captureId);
- assert.ok((finalized.body.capture?.effectiveRequestAtUnixMs??0n)>0n);
+ const submittedState=await sql("SELECT json_extract(state,'$.last_transition_at_unix_nanos') AS submitted_at FROM crm_privacy_case_receipts WHERE tenant=? AND json_extract(state,'$.case_id')=? AND json_extract(state,'$.status.code')='submitted'","tenant-a",erasureCaseId);
+ assert.equal(submittedState.length,1);
+ assert.equal(finalized.body.capture?.effectiveRequestAtUnixMs,BigInt(String(submittedState[0]?.submitted_at))/1000000n);
  assert.equal((await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,finalInput)).body.receipt?.replayed,true);
  assert.deepEqual((await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{
    captureId:finalId,receiptIdempotencyKey:finalInput.precondition.idempotencyKey,

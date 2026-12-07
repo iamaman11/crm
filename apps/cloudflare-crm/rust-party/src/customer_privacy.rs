@@ -1023,12 +1023,7 @@ pub(super) struct ScopeCapture {
     pub(super) discovery: Option<crm_customer_privacy::DiscoveryScopeSnapshot>,
 }
 
-fn capture_scope_digest(
-    id: &str,
-    case_id: &str,
-    version: u64,
-    source: Option<&str>,
-) -> String {
+fn capture_scope_digest(id: &str, case_id: &str, version: u64, source: Option<&str>) -> String {
     match source {
         Some(source) => digest("finalize-scope-v1", id, &json!([case_id, version, source])),
         None => digest("capture-scope-v1", id, &json!([case_id, version])),
@@ -1082,6 +1077,8 @@ impl ScopeCaptureRow {
                 || snapshot.lineage().purpose_code() != discovery_purpose(preview.case.kind())
                 || snapshot.lineage().effective_request_at_unix_ms()
                     > preview.case.last_transition_at_unix_nanos() / 1_000_000
+                || snapshot.lineage().effective_request_at_unix_ms()
+                    < preview.case.created_at_unix_nanos() / 1_000_000
             {
                 return Err(invalid());
             }
@@ -1130,7 +1127,9 @@ async fn finalize_discovery(
     db: &D1Database,
     preview: &ScopePreview,
 ) -> Result<Option<crm_customer_privacy::DiscoveryScopeSnapshot>> {
-    use crm_customer_privacy::{DiscoveryOwnerScopeContribution, DiscoveryScopeSnapshot, ScopeDiscoveryLineage};
+    use crm_customer_privacy::{
+        DiscoveryOwnerScopeContribution, DiscoveryScopeSnapshot, ScopeDiscoveryLineage,
+    };
     let case = &preview.case;
     let rows = bind(
         db,
@@ -1304,8 +1303,13 @@ pub(super) async fn capture_own_scope(
             JsValue::from_str(&expected_case_version.to_string()),
             JsValue::from_str(party_id),
             JsValue::from_str(&state),
-            source_capture_id.map(JsValue::from_str).unwrap_or(JsValue::NULL),
-            discovery_state.as_deref().map(JsValue::from_str).unwrap_or(JsValue::NULL),
+            source_capture_id
+                .map(JsValue::from_str)
+                .unwrap_or(JsValue::NULL),
+            discovery_state
+                .as_deref()
+                .map(JsValue::from_str)
+                .unwrap_or(JsValue::NULL),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
             JsValue::from_str(trace),
