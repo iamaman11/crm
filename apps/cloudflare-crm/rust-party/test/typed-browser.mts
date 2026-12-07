@@ -2794,8 +2794,11 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(browserDraft).toContainText("Ожидает проверки основания");
    await expect(browserDraft).toContainText("Срок действия:");
    const beforeDraftRecheckAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   const authorizationRead=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(EnrichmentConfigurationService.method.getEnrichmentDraft)));
    await browserDraft.getByRole("button",{name:"Перепроверить исходные данные",exact:true}).click();
+   assert.equal((await authorizationRead).status(),200);
    await expect(browserDraft).toContainText("Исходные версии актуальны.");
+   await expect(browserDraft).toContainText("Разрешение субъекта не зафиксировано.");
    await expect(browserDraft).toContainText("Это не разрешение на отправку провайдеру.");
    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),beforeDraftRecheckAudit);
    await mutation(browserDraft.getByRole("button",{name:"Отменить черновик",exact:true}),EnrichmentConfigurationService.method.cancelEnrichmentDraft);

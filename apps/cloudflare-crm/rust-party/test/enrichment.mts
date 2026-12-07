@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
-import { EnrichmentConfigurationService, RawPayloadPolicy, EnrichmentDraftStatusFilter } from "../../../../packages/client/gen/crm/customer_enrichment/v2/config_pb.js";
+import { EnrichmentConfigurationService, RawPayloadPolicy, EnrichmentDraftStatusFilter, EnrichmentAuthorizationStatus } from "../../../../packages/client/gen/crm/customer_enrichment/v2/config_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcError, sendFixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -533,11 +533,11 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
    enrichmentRequestId:ownId,receiptIdempotencyKey:authorizedInput.precondition.idempotencyKey})).body;
  assert.equal(ownRecovery.confirmedMutation?.originalRequestId,ownRequest.receipt?.originalRequestId);
  assert.equal(ownRecovery.confirmedMutation?.resourceVersion,1n);
- assert.equal(ownRecovery.authorizationCheck?.status,2);
+ assert.equal(ownRecovery.authorizationCheck?.status,EnrichmentAuthorizationStatus.CURRENT);
  assert.deepEqual(ownRecovery.authorizationCheck?.configurationBlockers,[]);
  const beforeAuthorizationRead=await draftCounts();
  const viewerCheck=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:ownId})).body;
- assert.equal(viewerCheck.authorizationCheck?.status,2);
+ assert.equal(viewerCheck.authorizationCheck?.status,EnrichmentAuthorizationStatus.CURRENT);
  assert.deepEqual(viewerCheck.authorizationCheck?.configurationBlockers,[]);
  await sendFixtureRpc(dispatch,methods.getEnrichmentDraft,tenantB,{enrichmentRequestId:ownId},404);
  const historyOnly=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,admin,{
@@ -556,7 +556,7 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal(cancelledOwn.draft?.providerExecutionAvailable,false);
  assert.equal((await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:draftParty})).body.party?.version,1n);
  const closedCheck=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:ownId})).body;
- assert.equal(closedCheck.authorizationCheck?.status,3);
+ assert.equal(closedCheck.authorizationCheck?.status,EnrichmentAuthorizationStatus.REQUEST_CLOSED);
  const secondOwn=(await fixtureRpc(dispatch,methods.createOwnEnrichmentRequest,admin,{
    ...authorizedInput,precondition:{idempotencyKey:"enrichment-own-authorization-recheck"}
  })).body.draft;
@@ -568,7 +568,7 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  const beforeChangedCheck=await draftCounts();
  const changedCheck=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
    enrichmentRequestId:secondOwn.requestId})).body;
- assert.equal(changedCheck.authorizationCheck?.status,5);
+ assert.equal(changedCheck.authorizationCheck?.status,EnrichmentAuthorizationStatus.CONTACT_CHANGED);
  assert.equal(changedCheck.draft?.providerExecutionAvailable,false);
  assert.deepEqual(await draftCounts(),beforeChangedCheck);
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-own-authorization",result:"PASS",
