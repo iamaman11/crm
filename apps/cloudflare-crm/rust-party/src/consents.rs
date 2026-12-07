@@ -142,6 +142,40 @@ pub(super) async fn stored(
     row.map(|found| decode(&found.state)).transpose()
 }
 
+/// Read the exact current original authorization under the approved case
+/// and live membership in the same statement as the payload selection.
+pub(super) async fn load_for_approved_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+    authorization_id: &str,
+    source_version: u64,
+) -> Result<Option<ConsentAuthorization>> {
+    bind(
+        db,
+        "SELECT a.state FROM crm_consent_records a
+         JOIN crm_privacy_approved_party_export_target v
+           ON v.tenant=a.tenant AND v.party_id=a.party_id
+         WHERE a.tenant=? AND v.case_id=? AND v.case_version=?
+           AND a.id=? AND a.version=?
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=a.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(authorization_id),
+            JsValue::from_str(&source_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )?
+    .first::<Row>(None)
+    .await?
+    .map(|row| decode(&row.state))
+    .transpose()
+}
+
 async fn party_exists(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
     Ok(bind(
         db,

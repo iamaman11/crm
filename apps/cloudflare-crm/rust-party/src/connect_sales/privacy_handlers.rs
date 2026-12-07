@@ -1046,8 +1046,21 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 })
             })
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        let consent_disclosure_targets = manifest
+            .iter()
+            .flat_map(|manifest| manifest.items())
+            .filter(|item| review.consent_disclosure_item(item))
+            .map(|item| {
+                Ok(privacy_wire::PrivacyConsentDisclosureTarget {
+                    authorization_id: item.resource_id().as_str().to_owned(),
+                    source_version: i64::try_from(item.resource_version())
+                        .map_err(|_| ConnectError::internal("Privacy consent version overflow"))?,
+                    ..Default::default()
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
         let contact_disclosure = if let Some(selection) = input.contact_disclosure.as_option() {
-            if recovery_key.is_some() {
+            if recovery_key.is_some() || input.consent_disclosure.as_option().is_some() {
                 return Err(ConnectError::invalid_argument(
                     "PRIVACY_CONTACT_DISCLOSURE_RECOVERY_CONFLICT",
                 ));
@@ -1078,7 +1091,41 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         } else {
             None
         };
+        let consent_disclosure = if let Some(selection) = input.consent_disclosure.as_option() {
+            if recovery_key.is_some() {
+                return Err(ConnectError::invalid_argument(
+                    "PRIVACY_CONSENT_DISCLOSURE_RECOVERY_CONFLICT",
+                ));
+            }
+            let authorization_id = Self::id(&selection.authorization_id)?;
+            let version = u64::try_from(selection.expected_case_version)
+                .map_err(|_| ConnectError::invalid_argument("PRIVACY_CASE_VERSION_INVALID"))?;
+            let saved = customer_privacy::approved_consent_disclosure(
+                &self.d1()?,
+                &self.actor,
+                &review,
+                authorization_id.as_str(),
+                version,
+                &selection.plan_digest,
+            )
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("GetPrivacyPlan", &self.request_id))?;
+            Some(privacy_wire::PrivacyConsentDisclosure {
+                case_id: id.as_str().to_owned(),
+                case_version: selection.expected_case_version,
+                manifest_id: saved.manifest_id,
+                manifest_digest: saved.manifest_digest.to_vec(),
+                plan_item_digest: saved.plan_item_digest.to_vec(),
+                authorization: Some(ConsentV2Service::convert(&saved.authorization)).into(),
+                ..Default::default()
+            })
+        } else {
+            None
+        };
         RpcResponse::ok(privacy_wire::GetPrivacyPlanResponse {
+            consent_disclosure_targets,
+            consent_disclosure: consent_disclosure.into(),
             privacy_case: Some(Self::convert(&review.case)?).into(),
             contact_disclosure_targets,
             contact_disclosure: contact_disclosure.into(),

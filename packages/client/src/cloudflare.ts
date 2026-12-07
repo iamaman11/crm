@@ -19,8 +19,8 @@ import { TelegramAccountService, TelegramInboxService } from "../gen/crm/communi
 import { LeadService } from "../gen/crm/sales/v2/lead_pb";
 import { DealService as DealServiceV2 } from "../gen/crm/sales/v2/deal_pb";
 
-import { PrivacyCaseService, PrivacyContactDisclosureSchema } from "../gen/crm/customer_privacy/v2/case_pb";
-import type { PrivacyContactDisclosure } from "../gen/crm/customer_privacy/v2/case_pb";
+import { PrivacyCaseService, PrivacyContactDisclosureSchema, PrivacyConsentDisclosureSchema } from "../gen/crm/customer_privacy/v2/case_pb";
+import type { PrivacyContactDisclosure, PrivacyConsentDisclosure } from "../gen/crm/customer_privacy/v2/case_pb";
 import { toJsonString } from "@bufbuild/protobuf";
 import { EnrichmentConfigurationService } from "../gen/crm/customer_enrichment/v2/config_pb";
 import { PartyCsvService } from "../gen/crm/customer_data_operations/v2/party_csv_pb";
@@ -120,6 +120,10 @@ export {
 // Export the exact generated schema, including int64 and bytes JSON encodings.
 export function serializePrivacyContactDisclosure(disclosure: PrivacyContactDisclosure): string {
   return toJsonString(PrivacyContactDisclosureSchema, disclosure);
+}
+
+export function serializePrivacyConsentDisclosure(disclosure: PrivacyConsentDisclosure): string {
+  return toJsonString(PrivacyConsentDisclosureSchema, disclosure);
 }
 
 // One generated binary Connect client for the single Rust Worker.

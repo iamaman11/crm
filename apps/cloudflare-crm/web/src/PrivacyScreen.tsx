@@ -5,7 +5,7 @@ import {partyHref} from "./routes";
 import {downloadCsv,downloadExportJob} from "./downloadCsv";
 import type {PrivacyCase} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
-import {PrivacyCaseKind,PrivacyCaseStatus,PartyExportKind,PartyExportJobStatus,MemberRole,PrivacyScopeAdvisoryAction,PrivacyRestrictionScope,serializePrivacyContactDisclosure} from "@ultimate-crm/client/cloudflare";
+import {PrivacyCaseKind,PrivacyCaseStatus,PartyExportKind,PartyExportJobStatus,MemberRole,PrivacyScopeAdvisoryAction,PrivacyRestrictionScope,serializePrivacyContactDisclosure,serializePrivacyConsentDisclosure} from "@ultimate-crm/client/cloudflare";
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,useReadAction,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 const kinds:Partial<Record<PrivacyCaseKind,string>>={
@@ -116,6 +116,22 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         throw Error("Полученная запись не соответствует утверждённому составу.");
       downloadCsv(new TextEncoder().encode(serializePrivacyContactDisclosure(disclosure)),
         "crm-privacy-contact-"+contactPointId+".json","application/json;charset=utf-8");
+    }catch(error){setDisclosureError(api.describeError(error));}
+    finally{setDisclosureBusy(false);}
+  };
+  const downloadConsentDisclosure=async(caseId:string,caseVersion:bigint,planDigest:Uint8Array,authorizationId:string,sourceVersion:bigint)=>{
+    setDisclosureBusy(true);setDisclosureError("");
+    try{
+      const response=await api.privacy.getPrivacyPlan({caseId,consentDisclosure:{
+        authorizationId,expectedCaseVersion:caseVersion,planDigest
+      }});
+      const disclosure=response.consentDisclosure;
+      if(!disclosure||disclosure.caseId!==caseId||disclosure.caseVersion!==caseVersion||
+        disclosure.authorization?.authorizationId!==authorizationId||disclosure.authorization.version!==sourceVersion||
+        disclosure.manifestDigest.length!==32||disclosure.planItemDigest.length!==32)
+        throw Error("Полученное согласие не соответствует утверждённому составу.");
+      downloadCsv(new TextEncoder().encode(serializePrivacyConsentDisclosure(disclosure)),
+        "crm-privacy-consent-"+authorizationId+".json","application/json;charset=utf-8");
     }catch(error){setDisclosureError(api.describeError(error));}
     finally{setDisclosureBusy(false);}
   };
@@ -325,8 +341,18 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                       onClick={()=>{const plan=planReview.data;if(plan)void downloadContactDisclosure(selected.caseId,selected.version,
                         plan.planDigest,target.contactPointId,target.sourceVersion);}}>Скачать контакт (JSON)</Button>
                   </article>)}
-                  {disclosureError&&<p role="alert">{disclosureError}</p>}
                 </>}
+              {(selected.kind===PrivacyCaseKind.ACCESS||selected.kind===PrivacyCaseKind.PORTABILITY_EXPORT)&&selected.status===PrivacyCaseStatus.PLANNED&&
+                planReview.data.consentDisclosureTargets.length>0&&<>
+                  <p>Согласия из утверждённого состава: источник, цель, канал, основание, статус и версия. Сырые доказательства не выдаются.</p>
+                  {planReview.data.consentDisclosureTargets.map(target=><article key={target.authorizationId}>
+                    <p>Согласие {target.authorizationId} · версия {target.sourceVersion.toString()}</p>
+                    <Button disabled={disclosureBusy||planReview.busy||!!planReview.error}
+                      onClick={()=>{const plan=planReview.data;if(plan)void downloadConsentDisclosure(selected.caseId,selected.version,
+                        plan.planDigest,target.authorizationId,target.sourceVersion);}}>Скачать согласие (JSON)</Button>
+                  </article>)}
+                </>}
+              {disclosureError&&<p role="alert">{disclosureError}</p>}
               {selected.kind===PrivacyCaseKind.ERASURE&&selected.status===PrivacyCaseStatus.PLANNED&&<>
                 <p>Удаление значений обычных контактов необратимо. Подтверждающий контакт и остальные владельцы обрабатываются отдельно.</p>
                 {planReview.data.contactErasureTargets.map(target=><article key={target.contactPointId}>
