@@ -51,6 +51,8 @@ impl quality_wire::DataQualityService for DataQualityV2Service {
                     .collect(),
                 name_provenance: evaluation.coverage.name_provenance.to_owned(),
                 name_source_ids: evaluation.coverage.name_source_ids,
+                kind_provenance: evaluation.coverage.kind_provenance.to_owned(),
+                kind_source_ids: evaluation.coverage.kind_source_ids,
                 evaluated_at_unix_nanos: evaluation.coverage.evaluated_at_unix_nanos,
                 ..Default::default()
             })

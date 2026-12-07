@@ -34,6 +34,9 @@ message CustomerDataCoverage {
   string name_provenance = 2;
   repeated string name_source_ids = 3;
   int64 evaluated_at_unix_nanos = 4;
+  // Same evidence categories, independently evaluated for the Party kind.
+  string kind_provenance = 5;
+  repeated string kind_source_ids = 6;
 }
 
 message EvaluatePartyNameResponse {

@@ -1259,7 +1259,31 @@ pub(super) struct CustomerCoverage {
     pub(super) contacts: Vec<ContactCoverage>,
     pub(super) name_provenance: &'static str,
     pub(super) name_source_ids: Vec<String>,
+    pub(super) kind_provenance: &'static str,
+    pub(super) kind_source_ids: Vec<String>,
     pub(super) evaluated_at_unix_nanos: i64,
+}
+
+/// Keep current evidence isolated by field; observing one field cannot
+/// establish authorship of another, even for the same source and version.
+fn field_coverage(
+    observations: &[parties::SourceFieldObservationSummary],
+    field_path: &str,
+) -> (&'static str, Vec<String>) {
+    use crm_identity_resolution::NameProvenance;
+
+    let mut provenance = NameProvenance::Unknown;
+    let mut source_ids = std::collections::BTreeSet::new();
+    for row in observations.iter().filter(|row| row.field_path == field_path) {
+        provenance = provenance.max(NameProvenance::from_observation(
+            row.current_value_observed == 1,
+            row.current_value_created_from_source == 1,
+        ));
+        if row.current_value_observed == 1 {
+            source_ids.insert(row.source_id.clone());
+        }
+    }
+    (provenance.as_str(), source_ids.into_iter().collect())
 }
 
 /// Advisory source coverage, not the persisted completeness score. The
@@ -1320,24 +1344,8 @@ async fn customer_coverage(
         cursor = next;
     }
     let observations = parties::source_field_observations(db, tenant, party).await?;
-    let name_provenance = if observations
-        .iter()
-        .any(|row| row.current_value_created_from_source == 1)
-    {
-        "authored"
-    } else if observations
-        .iter()
-        .any(|row| row.current_value_observed == 1)
-    {
-        "observed"
-    } else {
-        "unknown"
-    };
-    let name_source_ids = observations
-        .into_iter()
-        .filter(|row| row.current_value_observed == 1)
-        .map(|row| row.source_id)
-        .collect();
+    let (name_provenance, name_source_ids) = field_coverage(&observations, "display_name");
+    let (kind_provenance, kind_source_ids) = field_coverage(&observations, "kind");
     // Reject a Party mutation during a multi-owner read rather than present
     // old evidence as current. Contact coverage remains a read-time advisory.
     if parties::stored(db, tenant, party.party_id().as_str())
@@ -1352,6 +1360,8 @@ async fn customer_coverage(
         contacts,
         name_provenance,
         name_source_ids,
+        kind_provenance,
+        kind_source_ids,
         evaluated_at_unix_nanos: now,
     })
 }

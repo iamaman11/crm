@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { PartyCsvService } from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { IdentityResolutionService } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
+import { DataQualityService } from "../../../../packages/client/gen/crm/data_quality/v2/quality_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { decodeFixtureDetail, fixtureRpc, fixtureRpcError, fixtureRpcRace, sendFixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -523,7 +524,22 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  assert.equal(conflictingNames.displayNameReview?.secondProvenance,"authored");
  assert.equal(conflictingNames.displayNameReview?.outcome,"conflict");
  assert.equal(conflictingNames.displayNameReview?.preferredPartyId,undefined);
+ const readCoverage=async(provenance:string,sourceIds:string[])=>{
+   const before=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+   const request={partyId:versionGuardPartyId};
+   const coverage=(await fixtureRpc(dispatch,DataQualityService.method.evaluatePartyName,viewer,request)).body.coverage;
+   assert.ok(coverage);
+   assert.equal(coverage.nameProvenance,provenance);
+   assert.equal(coverage.kindProvenance,provenance);
+   assert.deepEqual(coverage.nameSourceIds,sourceIds);
+   assert.deepEqual(coverage.kindSourceIds,sourceIds);
+   const adminCoverage=(await fixtureRpc(dispatch,DataQualityService.method.evaluatePartyName,admin,request)).body.coverage;
+   assert.ok(adminCoverage);
+   assert.deepEqual({...adminCoverage,evaluatedAtUnixNanos:coverage.evaluatedAtUnixNanos},coverage);
+   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),before);
+ };
  const originalFieldEvidence=await readFieldEvidence();
+ await readCoverage("authored",[sourceId]);
  const originalKindEvidence=await readFieldEvidence("kind");
  assert.equal(originalKindEvidence.currentValueObserved,true);
  assert.equal(originalKindEvidence.currentValueCreatedFromSource,true);
@@ -551,6 +567,7 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  );
  assert.equal(restoredVersionRow?.version,initialVersionRow.version+2);
  const historicalFieldEvidence=await readFieldEvidence();
+ await readCoverage("unknown",[]);
  const historicalKindEvidence=await readFieldEvidence("kind");
  assert.equal(historicalKindEvidence.currentValueObserved,false,"No observation of the exact current version");
  assert.equal(historicalKindEvidence.observationCount,originalKindEvidence.observationCount);
@@ -586,6 +603,7 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  assert.equal(refreshedVersionApply.body.createdCount,0);
  assert.equal(refreshedVersionApply.body.replayedCount,3);
  const refreshedFieldEvidence=await readFieldEvidence();
+ await readCoverage("observed",[sourceId]);
  const refreshedKindEvidence=await readFieldEvidence("kind");
  assert.equal(refreshedKindEvidence.currentValueObserved,true);
  assert.equal(refreshedKindEvidence.currentValueCreatedFromSource,false);

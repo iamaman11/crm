@@ -38,6 +38,9 @@ export async function verifyPartyNameQuality(
   assert.equal(poorQuality.failedCount, 1);
   assert.equal(poorQuality.checks.filter(check => !check.passed).length, 1);
   assert.equal(poorQuality.coverage?.nameProvenance,"unknown");
+  assert.equal(poorQuality.coverage?.kindProvenance,"unknown");
+  assert.deepEqual(poorQuality.coverage?.nameSourceIds,[]);
+  assert.deepEqual(poorQuality.coverage?.kindSourceIds,[]);
   assert.deepEqual(poorQuality.coverage?.contacts.map(c=>c.kind),["email","phone","postal","web","messaging","social"]);
   assert.ok(poorQuality.coverage?.contacts.every(c=>c.status==="missing"&&c.recordedCount===0n));
   const contact=ContactPointService.method;
