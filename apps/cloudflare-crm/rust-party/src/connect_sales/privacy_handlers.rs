@@ -236,6 +236,10 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 let row = customer_privacy::hold_receipt(&db, &self.actor.tenant, key)
                     .await
                     .map_err(|_| ConnectError::unavailable("PRIVACY_HOLD_RECEIPT_READ_FAILED"))?;
+                let row = row.map(|receipt| CrudReceiptRow {
+                    state: receipt.state,
+                    original_request_id: receipt.original_request_id,
+                });
                 crud_commit_evidence(row, id.as_str(), &self.request_id, |state| {
                     crm_customer_privacy::decode_legal_hold_state(state.as_bytes())
                         .map_err(|error| worker::Error::RustError(error.code))
