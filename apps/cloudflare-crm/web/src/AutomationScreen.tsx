@@ -516,7 +516,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           <TextField label="Срок после начала создания задачи (секунды; 0 — без срока)"
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
-          {trigger===AutomationTrigger.TASK_OVERDUE&&<p>Одна задача на каждый эпизод просрочки. Перенос срока или повторное открытие создаёт новый эпизод; редактирование правила само по себе не повторяет запуск.</p>}
+          {trigger===AutomationTrigger.TASK_OVERDUE&&<p>Одна задача на каждый эпизод просрочки. Перенос срока создаёт новый эпизод; редактирование правила само по себе не повторяет запуск. Завершённые задачи не запускают правило.</p>}
           {trigger===AutomationTrigger.SCHEDULE_DUE&&<>
             <p>Такты до первой публикации версии не запускаются; пропущенные в период действия версии догоняются по очереди даже после редактирования. Календарная серия сохраняет время суток выбранного часового пояса и исходный день месяца.</p>
             <AccountPicker label="Клиент для расписания" value={scheduleAccount}

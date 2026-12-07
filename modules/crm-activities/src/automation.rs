@@ -1335,16 +1335,34 @@ mod tests {
     }
 
     #[test]
-    fn deadline_overflow_is_rejected_without_partial_intent() {
+    fn deadline_overflow_is_rejected_at_first_effect_attempt() {
         let rule = rule(AutomationTrigger::InteractionCreated);
-        assert_eq!(
-            rule.plan(
+        let plan = rule
+            .plan(
                 AutomationSource::InteractionCreated(&interaction()),
-                i64::MAX
+                i64::MAX,
             )
-            .unwrap_err()
-            .code,
+            .unwrap()
+            .unwrap();
+        let seconds = plan.due_after_seconds.unwrap();
+        assert_eq!(seconds, 3_600);
+        assert_eq!(
+            deadline_from_attempt(i64::MAX, seconds).unwrap_err().code,
             "ACTIVITIES_AUTOMATION_TIME_OVERFLOW"
+        );
+        assert_eq!(
+            deadline_from_attempt(i64::MAX / 1_000_000, seconds)
+                .unwrap_err()
+                .code,
+            "ACTIVITIES_AUTOMATION_TIME_OVERFLOW"
+        );
+        assert_eq!(
+            deadline_from_attempt(0, seconds).unwrap_err().code,
+            "ACTIVITIES_AUTOMATION_TIME_INVALID"
+        );
+        assert_eq!(
+            deadline_from_attempt(1_000, seconds).unwrap(),
+            3_601_000_000_000
         );
     }
 }

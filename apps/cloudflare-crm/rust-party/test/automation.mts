@@ -1082,8 +1082,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      precondition:{expectedVersion:3n,idempotencyKey:"automation-overdue-subject-"+suffix}
    })).status,200);
    await thirdTick();assert.deepEqual(await versionedRuns(),thirdEpisodes,"unrelated edit does not re-arm");
+   assert.equal((await fixtureRpc(dispatch,tasks.completeTask,knownService,{
+     taskId:overdueSourceId,precondition:{expectedVersion:4n,idempotencyKey:"automation-overdue-complete-"+suffix}
+   })).status,200);
+   await thirdTick();assert.deepEqual(await versionedRuns(),thirdEpisodes,"completed Task is no longer an overdue source");
    console.log(JSON.stringify({event:"crm.native-w8-overdue-episodes",result:"PASS",rule_edit_no_duplicate:true,same_revision_rearms:true,
-     actual_reschedule_rearms:true,before_due_no_effect:true,replay_once:true,signed_source_readback:true,reload:true}));
+     actual_reschedule_rearms:true,before_due_no_effect:true,unrelated_edit_no_rearm:true,completed_source_fenced:true,
+     replay_once:true,signed_source_readback:true,reload:true}));
 
    console.log(JSON.stringify({event:"crm.native-sk08a-autonomous-dispatch",result:"PASS",
      real_worker_scheduled:true,deal_created:true,task_overdue:true,closed_browser_independent:true,
