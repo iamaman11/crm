@@ -1,7 +1,8 @@
 use crate::{
     EnrichmentRequest, EnrichmentRequestStatus, PartySnapshot, ProviderAdapterCoordinate,
-    ProviderDispatchRequest, ProviderProfileVersion, ProviderResponseClass, ProviderResponseReceipt,
-    ProviderResponseReceiptDraft, RawPayloadPolicy, SanitizedProviderResponse,
+    ProviderDispatchRequest, ProviderProfileVersion, ProviderResponseClass,
+    ProviderResponseReceipt, ProviderResponseReceiptDraft, RawPayloadPolicy,
+    SanitizedProviderResponse,
 };
 use crm_module_sdk::{ActorId, ErrorCategory, RecordId, SdkError};
 use sha2::{Digest, Sha256};
@@ -130,13 +131,13 @@ pub fn record_dispatched_provider_response(
         || dispatch.party_id.as_str() != request.target().resource_id
         || u64::try_from(dispatch.party_resource_version).ok()
             != Some(request.target().resource_version)
-        || u64::try_from(dispatch.deadline_at_unix_ms).ok()
-            != Some(request.deadline_at_unix_ms())
+        || u64::try_from(dispatch.deadline_at_unix_ms).ok() != Some(request.deadline_at_unix_ms())
     {
         return Err(dispatch_expectation_conflict());
     }
-    let retrieved_at = u64::try_from(response.retrieved_at_unix_ms)
-        .map_err(|_| SdkError::invalid_argument("response.retrieved_at_unix_ms", "negative time"))?;
+    let retrieved_at = u64::try_from(response.retrieved_at_unix_ms).map_err(|_| {
+        SdkError::invalid_argument("response.retrieved_at_unix_ms", "negative time")
+    })?;
     let observed_at = response
         .provider_observed_at_unix_ms
         .map(u64::try_from)
@@ -297,10 +298,7 @@ fn validate_dispatch_inputs(
     Ok(())
 }
 
-fn ensure_dispatch_window(
-    request: &EnrichmentRequest,
-    at_unix_ms: u64,
-) -> Result<(), SdkError> {
+fn ensure_dispatch_window(request: &EnrichmentRequest, at_unix_ms: u64) -> Result<(), SdkError> {
     if at_unix_ms >= request.deadline_at_unix_ms() || at_unix_ms >= request.expires_at_unix_ms() {
         return Err(SdkError::new(
             "CUSTOMER_ENRICHMENT_DISPATCH_WINDOW_CLOSED",

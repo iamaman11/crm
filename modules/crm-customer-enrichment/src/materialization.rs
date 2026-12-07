@@ -1,7 +1,8 @@
 use crate::{
     EnrichmentRequest, EnrichmentRequestStatus, MappingVersion, ProviderDispatchRequest,
-    ProviderProfileVersion, ProviderResponseClass, ProviderResponseReceipt, SanitizedProviderResponse,
-    Suggestion, SuggestionDraft, TargetSnapshot, record_dispatched_provider_response,
+    ProviderProfileVersion, ProviderResponseClass, ProviderResponseReceipt,
+    SanitizedProviderResponse, Suggestion, SuggestionDraft, TargetSnapshot,
+    record_dispatched_provider_response,
 };
 use crm_module_sdk::{ErrorCategory, SdkError};
 
@@ -53,16 +54,14 @@ pub fn record_and_materialize_provider_response(
         recorded_at_unix_ms,
     )?;
     let suggestions = match receipt.response_class() {
-        ProviderResponseClass::Success | ProviderResponseClass::NoMatch => {
-            materialize_suggestions(
-                &mut next,
-                &receipt,
-                profile,
-                mapping,
-                candidates,
-                recorded_at_unix_ms,
-            )?
-        }
+        ProviderResponseClass::Success | ProviderResponseClass::NoMatch => materialize_suggestions(
+            &mut next,
+            &receipt,
+            profile,
+            mapping,
+            candidates,
+            recorded_at_unix_ms,
+        )?,
         ProviderResponseClass::RetryableFailure | ProviderResponseClass::TerminalFailure => {
             if !candidates.is_empty() {
                 return Err(materialization_conflict(
@@ -761,13 +760,7 @@ mod tests {
         assert_eq!(
             attempt
                 .party_display_name_command(
-                    &request,
-                    suggestion,
-                    &decision,
-                    &party,
-                    actor,
-                    &allowed,
-                    51,
+                    &request, suggestion, &decision, &party, actor, &allowed, 51,
                 )
                 .unwrap(),
             command,
@@ -795,7 +788,9 @@ mod tests {
             crate::ReplayDisposition::New,
         );
         assert_eq!(
-            attempt.record_party_display_name_result(outcome, 55).unwrap(),
+            attempt
+                .record_party_display_name_result(outcome, 55)
+                .unwrap(),
             crate::ReplayDisposition::Duplicate,
         );
         assert_eq!(

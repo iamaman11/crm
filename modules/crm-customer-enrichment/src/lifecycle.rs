@@ -1516,13 +1516,15 @@ impl ApplicationAttempt {
                     ));
                 }
                 ApplicationOutcome::Succeeded {
-                    business_transaction_id: BusinessTransactionId::try_new(business_transaction_id)
-                        .map_err(|_| {
-                            conflict(
-                                "CUSTOMER_ENRICHMENT_APPLICATION_TRANSACTION_INVALID",
-                                "the original owner must confirm a valid transaction identity",
-                            )
-                        })?,
+                    business_transaction_id: BusinessTransactionId::try_new(
+                        business_transaction_id,
+                    )
+                    .map_err(|_| {
+                        conflict(
+                            "CUSTOMER_ENRICHMENT_APPLICATION_TRANSACTION_INVALID",
+                            "the original owner must confirm a valid transaction identity",
+                        )
+                    })?,
                     resulting_target_version: resulting,
                 }
             }
