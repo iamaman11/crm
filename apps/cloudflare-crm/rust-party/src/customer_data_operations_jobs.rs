@@ -2704,6 +2704,9 @@ struct PrivacyImportRow {
     row_id: String,
     version: i64,
     state: String,
+    status: String,
+    source_id: String,
+    source_external_id_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2714,10 +2717,10 @@ struct PrivacySelectionRow {
     state: String,
 }
 
-/// A deliberately partial, reference-only inventory. Completed import rows
-/// and export selection items have authoritative subject bindings. Unparsed
-/// source bytes, unresolved rows and mixed-subject artifacts do not. Never
-/// return a job ID or artifact ID as if it were the subject's own record.
+/// A deliberately partial, reference-only inventory. Completed import rows,
+/// prepared rows with existing exact source identity, and export selection
+/// items have subject bindings. Unparsed bytes, unresolved rows and mixed
+/// artifacts do not. Never return a shared job or artifact ID as subject data.
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
     tenant: &str,
@@ -2742,14 +2745,22 @@ pub(super) async fn privacy_scope_inventory(
     loop {
         let rows = bind(
             db,
-            "SELECT job_id,row_position,row_id,version,state
-             FROM crm_customer_data_import_rows
-             WHERE tenant=? AND status='succeeded'
-               AND json_extract(state,'$.target_party_id')=?
-               AND (job_id>? OR (job_id=? AND row_position>?))
-             ORDER BY job_id,row_position LIMIT ?",
+            "SELECT r.job_id,r.row_position,r.row_id,r.version,r.state,r.status,j.source_id,r.source_external_id_sha256
+             FROM crm_customer_data_import_rows r
+             JOIN crm_customer_data_import_jobs j ON j.tenant=r.tenant AND j.id=r.job_id
+             WHERE r.tenant=? AND (
+               (r.status='succeeded' AND json_extract(r.state,'$.target_party_id')=?)
+               OR (r.status IN ('valid','failed_retryable')
+                 AND json_extract(r.state,'$.prepared_party.party_id')=?
+                 AND EXISTS(SELECT 1 FROM crm_party_source_identities b
+                   WHERE b.tenant=r.tenant AND b.source_id=j.source_id
+                     AND b.external_id_sha256=r.source_external_id_sha256
+                     AND b.party_id=json_extract(r.state,'$.prepared_party.party_id'))))
+               AND (r.job_id>? OR (r.job_id=? AND r.row_position>?))
+             ORDER BY r.job_id,r.row_position LIMIT ?",
             &[
                 JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
                 JsValue::from_str(party_id),
                 JsValue::from_str(&after_job),
                 JsValue::from_str(&after_job),
@@ -2765,21 +2776,47 @@ pub(super) async fn privacy_scope_inventory(
         for row in rows {
             let value = decode_import_row_state(row.state.as_bytes()).map_err(sdk_error)?;
             let snapshot = value.snapshot();
-            if value.status() != ImportRowStatus::Succeeded
-                || value.job_id().as_str() != row.job_id
+            if value.job_id().as_str() != row.job_id
                 || value.row_id().as_str() != row.row_id
                 || value.row_position() != row.row_position
                 || value.version() != row.version
-                || snapshot
-                    .target_party_id
-                    .as_ref()
-                    .is_none_or(|id| id.as_str() != party_id)
+                || import_row_status_text(value.status()) != row.status
+                || value.source_external_id_sha256().map(|id| id.as_str())
+                    != row.source_external_id_sha256.as_deref()
                 || value
                     .prepared_party()
                     .is_none_or(|party| party.party_id().as_str() != party_id)
                 || (row.job_id.as_str(), row.row_position) <= (after_job.as_str(), after_position)
             {
                 return Err(invalid());
+            }
+            match value.status() {
+                ImportRowStatus::Succeeded => {
+                    if snapshot
+                        .target_party_id
+                        .as_ref()
+                        .is_none_or(|id| id.as_str() != party_id)
+                    {
+                        return Err(invalid());
+                    }
+                }
+                ImportRowStatus::Valid | ImportRowStatus::FailedRetryable => {
+                    // Prepared target IDs alone are not verified identity.
+                    // Re-enter the original source owner for exact evidence.
+                    let source_hash = row.source_external_id_sha256.as_deref().ok_or_else(invalid)?;
+                    let job = read_import_job(db, tenant, &row.job_id)
+                        .await?
+                        .ok_or_else(invalid)?;
+                    if job.source().source_system_id().as_str() != row.source_id
+                        || parties::source_identity(db, tenant, &row.source_id, source_hash)
+                            .await?
+                            .as_deref()
+                            != Some(party_id)
+                    {
+                        return Err(invalid());
+                    }
+                }
+                _ => return Err(invalid()),
             }
             resources.push(
                 ScopeResource::new(

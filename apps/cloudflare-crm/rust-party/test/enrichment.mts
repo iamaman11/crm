@@ -409,7 +409,10 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.ok(inventory.every(r=>r.resourceType==="customer_enrichment.request"&&
    r.retentionPolicyId==="crm.customer_enrichment.provenance"&&r.evidenceClass==="retain_minimized_evidence"));
  assert.ok(!scope.resources.some(r=>r.resourceId===foreignDraft.requestId));
- assert.deepEqual((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body,scope);
+ const repeatedScope=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
+ assert.ok(scope.holdEvaluatedAtUnixNanos>0n);
+ assert.ok(repeatedScope.holdEvaluatedAtUnixNanos>=scope.holdEvaluatedAtUnixNanos);
+ assert.deepEqual({...repeatedScope,holdEvaluatedAtUnixNanos:scope.holdEvaluatedAtUnixNanos},scope);
  await sendFixtureRpc(dispatch,privacy.previewOwnPrivacyScope,tenantB,{caseId},404);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit"),beforeScopeAudit);
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-privacy-scope",result:"PASS",

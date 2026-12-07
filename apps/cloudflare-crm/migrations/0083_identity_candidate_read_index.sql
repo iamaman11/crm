@@ -32,6 +32,9 @@ END;
 CREATE INDEX crm_customer_data_import_rows_subject
  ON crm_customer_data_import_rows(tenant,json_extract(state,'$.target_party_id'),job_id,row_position)
  WHERE status='succeeded';
+CREATE INDEX crm_customer_data_import_prepared_subject
+ ON crm_customer_data_import_rows(tenant,json_extract(state,'$.prepared_party.party_id'),job_id,row_position)
+ WHERE status IN ('valid','failed_retryable');
 CREATE INDEX crm_customer_data_export_selection_subject
  ON crm_customer_data_export_selection(tenant,party_id,job_id);
 
