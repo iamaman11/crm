@@ -188,6 +188,7 @@ message GetEnrichmentDraftRequest {
   string enrichment_request_id = 1;
   optional string receipt_idempotency_key = 2;
   optional string review_receipt_idempotency_key = 3;
+  optional string application_receipt_idempotency_key = 4;
 }
 enum EnrichmentAuthorizationStatus {
   ENRICHMENT_AUTHORIZATION_STATUS_UNSPECIFIED = 0;
@@ -244,6 +245,28 @@ message ReviewEnrichmentSuggestionResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+message EnrichmentApplicationEvidence {
+  string attempt_id = 1;
+  string suggestion_id = 2;
+  string decision_id = 3;
+  int64 resulting_party_version = 4;
+  google.protobuf.Timestamp applied_at = 5;
+}
+
+message ApplyEnrichmentSuggestionRequest {
+  string enrichment_request_id = 1;
+  string suggestion_id = 2;
+  string decision_id = 3;
+  int64 expected_request_version = 4;
+  int64 expected_review_version = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+
+message ApplyEnrichmentSuggestionResponse {
+  EnrichmentApplicationEvidence application = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
 message EnrichmentSuggestionComparison {
   string suggestion_id = 1;
   string proposed_display_name = 2;
@@ -253,6 +276,7 @@ message EnrichmentSuggestionComparison {
   google.protobuf.Timestamp expires_at = 6;
   bool fresh = 7;
   EnrichmentReviewEvidence review = 8;
+  EnrichmentApplicationEvidence application = 9;
 }
 
 message EnrichmentResponseEvidence {
@@ -275,6 +299,8 @@ message GetEnrichmentDraftResponse {
   EnrichmentResponseEvidence response_evidence = 4;
   crm.core.v2.MutationCommitEvidence confirmed_review_mutation = 5;
   EnrichmentReviewEvidence confirmed_review = 6;
+  crm.core.v2.MutationCommitEvidence confirmed_application_mutation = 7;
+  EnrichmentApplicationEvidence confirmed_application = 8;
 }
 enum EnrichmentDraftStatusFilter {
   ENRICHMENT_DRAFT_STATUS_FILTER_UNSPECIFIED = 0;
@@ -298,6 +324,9 @@ message ListEnrichmentDraftsResponse {
 }
 
 service EnrichmentConfigurationService {
+  rpc ApplyEnrichmentSuggestion(ApplyEnrichmentSuggestionRequest) returns (ApplyEnrichmentSuggestionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc ReviewEnrichmentSuggestion(ReviewEnrichmentSuggestionRequest) returns (ReviewEnrichmentSuggestionResponse) {
     option idempotency_level = IDEMPOTENT;
   }

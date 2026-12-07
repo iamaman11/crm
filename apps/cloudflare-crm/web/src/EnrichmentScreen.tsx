@@ -69,6 +69,16 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
     },
     refresh:drafts.reload
   });
+  const applicationMutation=useMutation({
+    storageKey:"crm.enrichment.application.pending.v1",
+    lookup:async(marker,signal)=>{
+      const result=await api.enrichment.getEnrichmentDraft({
+        enrichmentRequestId:marker.resourceId,applicationReceiptIdempotencyKey:marker.key
+      },{signal});
+      return result.draft?.requestId===marker.resourceId&&result.confirmedApplication?result.confirmedApplicationMutation:undefined;
+    },
+    refresh:drafts.reload
+  });
   const requestPreview=useReadAction<Awaited<ReturnType<typeof api.enrichment.previewEnrichment>>>();
   const profileDetail=useReadAction<Awaited<ReturnType<typeof api.enrichment.getProviderProfile>>>();
   const mappingDetail=useReadAction<Awaited<ReturnType<typeof api.enrichment.getMapping>>>();
@@ -181,6 +191,7 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
       </SelectField>
       <MutationNotice state={draftMutation}/>
       <MutationNotice state={suggestionMutation}/>
+      <MutationNotice state={applicationMutation}/>
       {draftReview.error&&<FeedbackPanel tone="danger" title={draftReview.error}/>}
       {drafts.data?.drafts.map(d=><article key={d.requestId} aria-label={"Задание "+d.requestId}>
         <p><a href={partyHref(d.partyId)}>Участник</a> · {d.purposeCode} · {requestStatusText(d.status)} · версия {d.version.toString()}</p>
@@ -210,19 +221,31 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
               <p>Лицензия: {s.licenseId}{s.confidenceBasisPoints!==undefined&&` · уверенность ${s.confidenceBasisPoints/100}%`}</p>
               <p>{s.fresh?"Актуально":"Не актуально"} · срок актуальности: {dateText(s.freshUntil)}</p>
               {s.review&&<p>{s.review.kind===EnrichmentReviewKind.ACCEPTED?"Принято сотрудником":"Отклонено"} · версия решения {s.review.version.toString()} · {dateText(s.review.decidedAt)}{!s.review.effective?" · срок решения истёк":""}</p>}
-              {d.status==="suggestions_materialized"&&<RecordActions>
-                <Button variant="secondary" disabled={suggestionMutation.busy||suggestionMutation.pending||!s.fresh||!evidence.targetVersionMatches||
+              {s.application&&<p>Применено к участнику · версия {s.application.resultingPartyVersion.toString()} · {dateText(s.application.appliedAt)}</p>}
+              {d.status==="suggestions_materialized"&&!s.application&&<RecordActions>
+                <Button variant="secondary" disabled={applicationMutation.busy||applicationMutation.pending||suggestionMutation.busy||suggestionMutation.pending||!s.fresh||!evidence.targetVersionMatches||
                   draftReview.data?.result.authorizationCheck?.status!==EnrichmentAuthorizationStatus.CURRENT||
                   (draftReview.data?.result.authorizationCheck?.configurationBlockers.length??1)!==0}
                   onClick={()=>{suggestionMutation.changed();void suggestionMutation.runIntent(()=>prepareMutation(api.enrichment.reviewEnrichmentSuggestion,{
                     enrichmentRequestId:d.requestId,suggestionId:s.suggestionId,kind:EnrichmentReviewKind.ACCEPTED,
                     expectedRequestVersion:d.version,precondition:{expectedVersion:s.review?.version,idempotencyKey:suggestionMutation.key}
                   },d.requestId),()=>void draftReview.run(async signal=>({requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({enrichmentRequestId:d.requestId},{signal})})));}}>Принять предложение</Button>
-                <Button variant="secondary" disabled={suggestionMutation.busy||suggestionMutation.pending||!s.expiresAt||Number(s.expiresAt.seconds)*1000+s.expiresAt.nanos/1000000<=Date.now()}
+                <Button variant="secondary" disabled={applicationMutation.busy||applicationMutation.pending||suggestionMutation.busy||suggestionMutation.pending||!s.expiresAt||Number(s.expiresAt.seconds)*1000+s.expiresAt.nanos/1000000<=Date.now()}
                   onClick={()=>{suggestionMutation.changed();void suggestionMutation.runIntent(()=>prepareMutation(api.enrichment.reviewEnrichmentSuggestion,{
                     enrichmentRequestId:d.requestId,suggestionId:s.suggestionId,kind:EnrichmentReviewKind.REJECTED,
                     expectedRequestVersion:d.version,precondition:{expectedVersion:s.review?.version,idempotencyKey:suggestionMutation.key}
                   },d.requestId),()=>void draftReview.run(async signal=>({requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({enrichmentRequestId:d.requestId},{signal})})));}}>Отклонить предложение</Button>
+                {s.review?.kind===EnrichmentReviewKind.ACCEPTED&&<Button disabled={applicationMutation.busy||applicationMutation.pending||suggestionMutation.busy||suggestionMutation.pending||
+                  !s.review.effective||!s.fresh||!evidence.targetVersionMatches||
+                  draftReview.data?.result.authorizationCheck?.status!==EnrichmentAuthorizationStatus.CURRENT||
+                  (draftReview.data?.result.authorizationCheck?.configurationBlockers.length??1)!==0}
+                  onClick={()=>{
+                    const review=s.review;if(!review)return;
+                    applicationMutation.changed();void applicationMutation.runIntent(()=>prepareMutation(api.enrichment.applyEnrichmentSuggestion,{
+                      enrichmentRequestId:d.requestId,suggestionId:s.suggestionId,decisionId:review.decisionId,
+                      expectedRequestVersion:d.version,expectedReviewVersion:review.version,precondition:{idempotencyKey:applicationMutation.key}
+                    },d.requestId),()=>void draftReview.run(async signal=>({requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({enrichmentRequestId:d.requestId},{signal})})));
+                  }}>Применить к участнику</Button>}
               </RecordActions>}
             </div>)}
             <p>Сравнение не изменяет данные участника.</p>

@@ -151,6 +151,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_enrichment.v2.EnrichmentConfigurationService.CreateEnrichmentDraft
+    - id: customer_enrichment.suggestion.apply
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_enrichment.v2.EnrichmentConfigurationService.ApplyEnrichmentSuggestion
     - id: customer_enrichment.suggestion.review
       version: 2.0.0
       binding:

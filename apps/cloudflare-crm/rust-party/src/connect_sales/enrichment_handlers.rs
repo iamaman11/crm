@@ -125,6 +125,23 @@ impl EnrichmentV2Service {
             ..Default::default()
         })
     }
+    fn application_wire(
+        saved: &owner::ApplicationSaved,
+    ) -> std::result::Result<enrichment_wire::EnrichmentApplicationEvidence, ConnectError> {
+        let recorded = saved
+            .attempt
+            .recorded_outcome()
+            .ok_or_else(|| ConnectError::internal("ENRICHMENT_APPLICATION_OUTCOME_MISSING"))?;
+        Ok(enrichment_wire::EnrichmentApplicationEvidence {
+            attempt_id: saved.attempt.attempt_id().as_str().to_owned(),
+            suggestion_id: saved.attempt.suggestion_id().as_str().to_owned(),
+            decision_id: saved.attempt.review_decision_id().as_str().to_owned(),
+            resulting_party_version: saved.resulting_party_version,
+            applied_at: Some(Self::timestamp(recorded.recorded_at_unix_ms)?).into(),
+            ..Default::default()
+        })
+    }
+
     fn review_wire(
         saved: &owner::ReviewSaved,
         now: u64,
@@ -168,6 +185,52 @@ impl EnrichmentV2Service {
     }
 }
 impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
+    #[worker::send]
+    async fn apply_enrichment_suggestion(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, enrichment_wire::ApplyEnrichmentSuggestionRequest>,
+    ) -> ServiceResult<enrichment_wire::ApplyEnrichmentSuggestionResponse> {
+        let input = req.to_owned_message();
+        Self::id(&input.enrichment_request_id)?;
+        Self::id(&input.suggestion_id)?;
+        Self::id(&input.decision_id)?;
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        if input.expected_request_version <= 0 || input.expected_review_version <= 0 {
+            return Err(ConnectError::invalid_argument(
+                "ENRICHMENT_APPLICATION_VERSION_INVALID",
+            ));
+        }
+        let saved = owner::apply_suggestion(
+            &self.d1()?,
+            &self.actor,
+            owner::ApplicationInput {
+                request_id: &input.enrichment_request_id,
+                suggestion_id: &input.suggestion_id,
+                decision_id: &input.decision_id,
+                request_version: input.expected_request_version,
+                review_version: input.expected_review_version,
+            },
+            &key,
+            &self.request_id,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("ENRICHMENT_APPLICATION_WRITE_UNAVAILABLE"))?
+        .map_err(|failure| failure.connect("ApplyEnrichmentSuggestion", &self.request_id))?;
+        RpcResponse::ok(enrichment_wire::ApplyEnrichmentSuggestionResponse {
+            application: Some(Self::application_wire(&saved)?).into(),
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: 1,
+                replayed: saved.replayed,
+                original_request_id: Some(saved.original_request_id),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn review_enrichment_suggestion(
         &self,
@@ -427,6 +490,24 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             .as_ref()
             .map(|saved| Self::review_wire(saved, now))
             .transpose()?;
+        let application_key = receipt_key(input.application_receipt_idempotency_key.as_deref())?;
+        let confirmed_application = if let Some(key) = application_key {
+            if input.enrichment_request_id.is_empty() {
+                return Err(ConnectError::invalid_argument(
+                    "ENRICHMENT_APPLICATION_REQUEST_REQUIRED",
+                ));
+            }
+            owner::application_by_receipt(&db, tenant, key)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                .filter(|saved| saved.request_id == input.enrichment_request_id)
+        } else {
+            None
+        };
+        let confirmed_application_wire = confirmed_application
+            .as_ref()
+            .map(Self::application_wire)
+            .transpose()?;
         let mut authorization_check = None;
         let mut response_evidence = None;
         let draft = if input.enrichment_request_id.is_empty() {
@@ -502,13 +583,22 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                 let reviews = owner::reviews_for_response(&db, tenant, &value, &evidence)
                     .await
                     .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+                let applications =
+                    owner::applications_for_response(&db, tenant, &value, &evidence, &reviews)
+                        .await
+                        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
                 let mut suggestions = Vec::with_capacity(evidence.suggestions.len());
                 for suggestion in evidence.suggestions {
                     let review = reviews
                         .get(suggestion.suggestion_id().as_str())
                         .map(|saved| Self::review_wire(saved, now))
                         .transpose()?;
+                    let application = applications
+                        .get(suggestion.suggestion_id().as_str())
+                        .map(Self::application_wire)
+                        .transpose()?;
                     suggestions.push(enrichment_wire::EnrichmentSuggestionComparison {
+                        application: application.into(),
                         review: review.into(),
                         suggestion_id: suggestion.suggestion_id().as_str().to_owned(),
                         proposed_display_name: suggestion.proposed_value().to_owned(),
@@ -543,6 +633,15 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             draft: Some(draft).into(),
             authorization_check: authorization_check.into(),
             response_evidence: response_evidence.into(),
+            confirmed_application: confirmed_application_wire.into(),
+            confirmed_application_mutation: confirmed_application
+                .map(|saved| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    original_request_id: saved.original_request_id,
+                    resource_version: 1,
+                    ..Default::default()
+                })
+                .into(),
             confirmed_review: confirmed_review_wire.into(),
             confirmed_review_mutation: confirmed_review
                 .map(|saved| core_v2::MutationCommitEvidence {
