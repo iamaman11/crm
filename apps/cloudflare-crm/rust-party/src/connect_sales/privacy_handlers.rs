@@ -388,7 +388,11 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                     expected_version: version as u64,
                 }
             }
-            _ => return Err(ConnectError::invalid_argument("PRIVACY_RESTRICTION_TARGET_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "PRIVACY_RESTRICTION_TARGET_INVALID",
+                ));
+            }
         };
         let saved = customer_privacy::place_restriction(
             &self.d1()?,
@@ -496,7 +500,11 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         let (target, by_case) = match req.privacy_case_id {
             Some(case_id) if req.party_id.is_empty() => (Self::id(case_id)?, true),
             None => (Self::id(req.party_id)?, false),
-            _ => return Err(ConnectError::invalid_argument("PRIVACY_RESTRICTION_TARGET_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "PRIVACY_RESTRICTION_TARGET_INVALID",
+                ));
+            }
         };
         let size = if req.page.page_size == 0 {
             25
