@@ -216,12 +216,12 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
                   (draftReview.data?.result.authorizationCheck?.configurationBlockers.length??1)!==0}
                   onClick={()=>{suggestionMutation.changed();void suggestionMutation.runIntent(()=>prepareMutation(api.enrichment.reviewEnrichmentSuggestion,{
                     enrichmentRequestId:d.requestId,suggestionId:s.suggestionId,kind:EnrichmentReviewKind.ACCEPTED,
-                    expectedReviewVersion:s.review?.version??0n,precondition:{expectedVersion:d.version,idempotencyKey:suggestionMutation.key}
+                    expectedRequestVersion:d.version,precondition:{expectedVersion:s.review?.version,idempotencyKey:suggestionMutation.key}
                   },d.requestId),()=>void draftReview.run(async signal=>({requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({enrichmentRequestId:d.requestId},{signal})})));}}>Принять предложение</Button>
                 <Button variant="secondary" disabled={suggestionMutation.busy||suggestionMutation.pending||!s.expiresAt||Number(s.expiresAt.seconds)*1000+s.expiresAt.nanos/1000000<=Date.now()}
                   onClick={()=>{suggestionMutation.changed();void suggestionMutation.runIntent(()=>prepareMutation(api.enrichment.reviewEnrichmentSuggestion,{
                     enrichmentRequestId:d.requestId,suggestionId:s.suggestionId,kind:EnrichmentReviewKind.REJECTED,
-                    expectedReviewVersion:s.review?.version??0n,precondition:{expectedVersion:d.version,idempotencyKey:suggestionMutation.key}
+                    expectedRequestVersion:d.version,precondition:{expectedVersion:s.review?.version,idempotencyKey:suggestionMutation.key}
                   },d.requestId),()=>void draftReview.run(async signal=>({requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({enrichmentRequestId:d.requestId},{signal})})));}}>Отклонить предложение</Button>
               </RecordActions>}
             </div>)}

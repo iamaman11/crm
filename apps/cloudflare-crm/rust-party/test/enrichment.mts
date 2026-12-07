@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
-import { EnrichmentConfigurationService, RawPayloadPolicy, EnrichmentDraftStatusFilter, EnrichmentAuthorizationStatus, EnrichmentResponseClass } from "../../../../packages/client/gen/crm/customer_enrichment/v2/config_pb.js";
+import { EnrichmentConfigurationService, RawPayloadPolicy, EnrichmentDraftStatusFilter, EnrichmentAuthorizationStatus, EnrichmentResponseClass, EnrichmentReviewKind } from "../../../../packages/client/gen/crm/customer_enrichment/v2/config_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcError, sendFixtureRpc } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -677,6 +677,51 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-response-storage",result:"PASS",fixture_only:true,
    guarded_dispatch:true,atomic_receipt_and_suggestions:true,audit_rollback:true,stale_generation_denied:true,
    tenant_isolation:true,typed_comparison:true,privacy_inventory:true,party_unchanged:true,external_dispatch:false}));
+ const reviewInput={
+   enrichmentRequestId:responseRequestId,suggestionId,kind:EnrichmentReviewKind.ACCEPTED,
+   expectedRequestVersion:3n,precondition:{idempotencyKey:"enrichment-review-accept"}
+ };
+ const reviewCounts=async()=>await sql("SELECT (SELECT COUNT(*) FROM crm_enrichment_review_decisions) AS reviews,"+
+   "(SELECT COUNT(*) FROM crm_audit) AS audits");
+ const beforeReview=await reviewCounts();
+ await sendFixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,viewer,reviewInput,403);
+ await sendFixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,tenantB,reviewInput,404);
+ await sendFixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,knownService,reviewInput,403);
+ await sendFixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,{
+   ...reviewInput,suggestionId:"nonexistent-suggestion"},404);
+ await sendFixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,{
+   ...reviewInput,expectedRequestVersion:2n},409);
+ assert.deepEqual(await reviewCounts(),beforeReview);
+ await sql("CREATE TRIGGER fixture_fail_enrichment_review BEFORE INSERT ON crm_audit "+
+   "WHEN NEW.action='customer_enrichment.review.accept' BEGIN SELECT RAISE(ABORT,'fixture review audit failure'); END");
+ try{
+   await assertUnconfirmed(await sendFixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,reviewInput,503),
+     "ENRICHMENT_REVIEW_WRITE_UNCONFIRMED");
+   assert.deepEqual(await reviewCounts(),beforeReview);
+ }finally{await sql("DROP TRIGGER fixture_fail_enrichment_review");}
+ const accepted=(await fixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,reviewInput)).body;
+ assert.equal(accepted.review?.kind,EnrichmentReviewKind.ACCEPTED);
+ assert.equal(accepted.review?.version,1n);
+ assert.equal(accepted.receipt?.resourceVersion,1n);
+ assert.ok(accepted.review?.decisionId);
+ assert.equal((await fixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,reviewInput)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpcError(dispatch,methods.reviewEnrichmentSuggestion,admin,{
+   ...reviewInput,kind:EnrichmentReviewKind.REJECTED})).body.code,"aborted");
+ assert.equal((await fixtureRpcError(dispatch,methods.reviewEnrichmentSuggestion,admin,{
+   ...reviewInput,precondition:{idempotencyKey:"enrichment-review-stale-version"}})).body.code,"aborted");
+ const reviewRecovery=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+   enrichmentRequestId:responseRequestId,reviewReceiptIdempotencyKey:reviewInput.precondition.idempotencyKey})).body;
+ assert.equal(reviewRecovery.confirmedReview?.decisionId,accepted.review?.decisionId);
+ assert.equal(reviewRecovery.confirmedReviewMutation?.resourceVersion,1n);
+ assert.equal(reviewRecovery.confirmedReviewMutation?.originalRequestId,accepted.receipt?.originalRequestId);
+ assert.equal(reviewRecovery.responseEvidence?.suggestions[0]?.review?.kind,EnrichmentReviewKind.ACCEPTED);
+ await sendFixtureRpc(dispatch,methods.getEnrichmentDraft,tenantB,{
+   enrichmentRequestId:responseRequestId,reviewReceiptIdempotencyKey:reviewInput.precondition.idempotencyKey},404);
+ assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+   enrichmentRequestId:ownId,reviewReceiptIdempotencyKey:reviewInput.precondition.idempotencyKey})).body.confirmedReviewMutation,undefined);
+ const reviewScope=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
+ assert.ok(reviewScope.resources.some(resource=>resource.resourceId===accepted.review?.decisionId&&resource.resourceType==="customer_enrichment.review_decision"));
+ assert.equal((await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:draftParty})).body.party?.version,1n);
  const secondOwn=(await fixtureRpc(dispatch,methods.createOwnEnrichment,admin,{
    ...authorizedInput,precondition:{idempotencyKey:"enrichment-own-authorization-recheck"}
  })).body.draft;
@@ -711,6 +756,27 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal(staleComparison?.targetVersionMatches,false);
  assert.equal(staleComparison?.suggestions[0]?.proposedDisplayName,proposedName);
  assert.deepEqual(await draftCounts(),afterPartyUpdate);
+ const afterRevocationReview=await reviewCounts();
+ const revision={...reviewInput,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-review-revision"}};
+ await sendFixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,revision,400);
+ assert.deepEqual(await reviewCounts(),afterRevocationReview);
+ const rejected=(await fixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,{
+   ...revision,kind:EnrichmentReviewKind.REJECTED})).body;
+ assert.equal(rejected.review?.kind,EnrichmentReviewKind.REJECTED);
+ assert.equal(rejected.review?.version,2n);
+ assert.equal(rejected.receipt?.resourceVersion,2n);
+ assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+   enrichmentRequestId:responseRequestId})).body.responseEvidence?.suggestions[0]?.review?.decisionId,rejected.review?.decisionId);
+ const oldReview=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+   enrichmentRequestId:responseRequestId,reviewReceiptIdempotencyKey:reviewInput.precondition.idempotencyKey})).body;
+ assert.equal(oldReview.confirmedReview?.decisionId,accepted.review?.decisionId);
+ assert.equal(oldReview.responseEvidence?.suggestions[0]?.review?.version,2n);
+ const [reviewHistory]=await sql("SELECT COUNT(*) AS n FROM crm_enrichment_review_decisions WHERE tenant=? AND suggestion_id=?","tenant-a",suggestionId);
+ assert.equal(reviewHistory?.n,2);
+ assert.equal((await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:draftParty})).body.party?.version,2n);
+ console.log(JSON.stringify({event:"crm.native-w8-enrichment-review",result:"PASS",fixture_only:true,
+   signed_human:true,accept_reject:true,cas:true,replay:true,receipt_recovery:true,audit_rollback:true,
+   revoked_acceptance_denied:true,immutable_history:true,privacy_inventory:true,application_effect:false}));
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-own-authorization",result:"PASS",
    signed_subject:true,exact_target:true,local_queue:true,receipt_recovery:true,withdrawal:true,
    external_dispatch:false,party_unchanged:true}));

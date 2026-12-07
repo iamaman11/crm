@@ -234,8 +234,8 @@ message ReviewEnrichmentSuggestionRequest {
   string enrichment_request_id = 1;
   string suggestion_id = 2;
   EnrichmentReviewKind kind = 3;
-  // Zero means no previous decision; subsequent decisions append history.
-  int64 expected_review_version = 4;
+  int64 expected_request_version = 4;
+  // No expected version creates the first decision; otherwise CAS the review sequence.
   crm.core.v2.MutationPrecondition precondition = 5;
 }
 

@@ -177,8 +177,11 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         let input = req.to_owned_message();
         Self::id(&input.enrichment_request_id)?;
         Self::id(&input.suggestion_id)?;
-        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
-        if input.expected_review_version < 0 || input.expected_review_version >= i64::MAX - 1 {
+        let precondition = input.precondition.as_option();
+        let create = precondition.is_some_and(|pre| pre.expected_version.is_none());
+        let (key, expected) = wire_precondition(precondition, create)?;
+        if input.expected_request_version <= 0 || expected.is_some_and(|v| v >= i64::MAX - 1)
+        {
             return Err(ConnectError::invalid_argument("ENRICHMENT_REVIEW_VERSION_INVALID"));
         }
         use crm_customer_enrichment::ReviewDecisionKind;
@@ -198,8 +201,8 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             owner::ReviewInput {
                 request_id: &input.enrichment_request_id,
                 suggestion_id: &input.suggestion_id,
-                request_version: expected.expect("validated version"),
-                expected_review_version: input.expected_review_version,
+                request_version: input.expected_request_version,
+                expected_review_version: expected.unwrap_or(0),
                 kind,
             },
             &key,

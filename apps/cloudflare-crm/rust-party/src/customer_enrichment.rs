@@ -1445,7 +1445,7 @@ pub(super) async fn privacy_scope_inventory(
 )> {
     use crm_customer_enrichment::{
         ENRICHMENT_REQUEST_RECORD_TYPE, LIFECYCLE_STATE_RETENTION_POLICY_ID,
-        PROVIDER_RESPONSE_RECEIPT_RECORD_TYPE, SUGGESTION_RECORD_TYPE,
+        PROVIDER_RESPONSE_RECEIPT_RECORD_TYPE, REVIEW_DECISION_RECORD_TYPE, SUGGESTION_RECORD_TYPE,
     };
     use crm_customer_privacy::{ContributionCompletenessProof, EvidenceClass, ScopeResource};
     use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
@@ -1640,11 +1640,81 @@ pub(super) async fn privacy_scope_inventory(
             break;
         }
     }
+    let receipt_cursor = after;
+    #[derive(Deserialize)]
+    struct InventoryReview {
+        request_id: String,
+        response_receipt_id: String,
+        suggestion_id: String,
+        version: String,
+        decision_id: String,
+        state: String,
+        suggestion_state: String,
+    }
+    let mut after = String::new();
+    loop {
+        let rows = bind(
+            db,
+            "SELECT d.request_id,d.response_receipt_id,d.suggestion_id,CAST(d.version AS TEXT) AS version,
+             d.decision_id,d.state,s.value AS suggestion_state
+             FROM crm_enrichment_review_decisions d
+             JOIN crm_enrichment_requests q ON q.tenant=d.tenant AND q.id=d.request_id
+             JOIN crm_enrichment_request_receipts r ON r.tenant=d.tenant AND r.provider_receipt_id=d.response_receipt_id
+             JOIN json_each(r.suggestion_states) s ON json_extract(s.value,'$.suggestion_id')=d.suggestion_id
+             WHERE d.tenant=? AND q.party_id=? AND d.decision_id>? ORDER BY d.decision_id LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<InventoryReview>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let decision = crm_customer_enrichment::decode_review_decision_state(row.state.as_bytes())
+                .map_err(|_| invalid())?;
+            let suggestion = crm_customer_enrichment::decode_suggestion_state(
+                row.suggestion_state.as_bytes(),
+            )
+            .map_err(|_| invalid())?;
+            let version = row.version.parse::<u64>().map_err(|_| invalid())?;
+            if row.decision_id <= after
+                || decision.decision_id().as_str() != row.decision_id
+                || suggestion.suggestion_id().as_str() != row.suggestion_id
+                || suggestion.request_id().as_str() != row.request_id
+                || suggestion.response_receipt_id().as_str() != row.response_receipt_id
+                || suggestion.target().resource_id != party_id
+                || !decision.matches_suggestion(&suggestion)
+                || version == 0
+            {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    REVIEW_DECISION_RECORD_TYPE,
+                    RecordId::try_new(row.decision_id.clone()).map_err(|_| invalid())?,
+                    1,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after = row.decision_id;
+        }
+        if terminal {
+            break;
+        }
+    }
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
     let digest: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
-            "enrichment-local-response-scope-v4",
+            "enrichment-local-review-scope-v5",
             request_cursor,
+            receipt_cursor,
             tenant,
             party_id,
             after,

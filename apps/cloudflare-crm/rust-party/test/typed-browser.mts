@@ -2833,6 +2833,16 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(responseFixture).toContainText("Сравнение не изменяет данные участника.");
    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),beforeResponseView);
    checkpoint("W8 Enrichment immutable response fixture, original Party comparison and no browser write");
+   await expect(responseFixture.getByRole("button",{name:"Принять предложение",exact:true})).toBeDisabled();
+   await expect(responseFixture).toContainText("Отклонено · версия решения 2");
+   await mutation(responseFixture.getByRole("button",{name:"Отклонить предложение",exact:true}),EnrichmentConfigurationService.method.reviewEnrichmentSuggestion);
+   await expect(responseFixture).toContainText("Отклонено · версия решения 3");
+   await reloadDocument();
+   await page.getByLabel("Статус черновика",{exact:true}).selectOption({label:"Ответ сохранён"});
+   await selectPagedPicker(page,"Участник задания","enrichment-local-draft-party");
+   await responseFixture.getByRole("button",{name:"Перепроверить исходные данные",exact:true}).click();
+   await expect(responseFixture).toContainText("Отклонено · версия решения 3");
+   checkpoint("W8 Enrichment immutable review revision and reload");
 
    await navigate("data","Импорт и экспорт");
    const brokenCsv="party_id,kind,display_name,resource_version\r\n"+
