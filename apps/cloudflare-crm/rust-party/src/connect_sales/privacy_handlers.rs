@@ -435,16 +435,19 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         let input = req.to_owned_message();
         let id = Self::id(&input.restriction_id)?;
         let db = self.d1()?;
-        let restriction = customer_privacy::stored_restriction(&db, &self.actor.tenant, id.as_str())
-            .await
-            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
-            .ok_or_else(|| ConnectError::not_found("PRIVACY_RESTRICTION_NOT_FOUND"))?;
+        let restriction =
+            customer_privacy::stored_restriction(&db, &self.actor.tenant, id.as_str())
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                .ok_or_else(|| ConnectError::not_found("PRIVACY_RESTRICTION_NOT_FOUND"))?;
         let confirmed_mutation = match receipt_key(input.receipt_idempotency_key.as_deref())? {
             None => None,
             Some(key) => {
                 let row = customer_privacy::restriction_receipt(&db, &self.actor.tenant, key)
                     .await
-                    .map_err(|_| ConnectError::unavailable("PRIVACY_RESTRICTION_RECEIPT_READ_FAILED"))?;
+                    .map_err(|_| {
+                        ConnectError::unavailable("PRIVACY_RESTRICTION_RECEIPT_READ_FAILED")
+                    })?;
                 let row = row.map(|receipt| CrudReceiptRow {
                     state: receipt.state,
                     original_request_id: receipt.original_request_id,
@@ -452,9 +455,16 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 crud_commit_evidence(row, id.as_str(), &self.request_id, |state| {
                     crm_customer_privacy::decode_processing_restriction_state(state.as_bytes())
                         .map_err(|error| worker::Error::RustError(error.code))
-                        .map(|restriction| (restriction.restriction_id().as_str().to_owned(), restriction.version() as i64))
+                        .map(|restriction| {
+                            (
+                                restriction.restriction_id().as_str().to_owned(),
+                                restriction.version() as i64,
+                            )
+                        })
                 })
-                .map_err(|_| ConnectError::unavailable("PRIVACY_RESTRICTION_RECEIPT_DECODE_FAILED"))?
+                .map_err(|_| {
+                    ConnectError::unavailable("PRIVACY_RESTRICTION_RECEIPT_DECODE_FAILED")
+                })?
             }
         };
         RpcResponse::ok(privacy_wire::GetCommunicationRestrictionResponse {

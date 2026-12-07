@@ -2223,6 +2223,41 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const grantCard=page.locator("section").filter({hasText:n06GrantPurpose});
    await grantCard.getByRole("button",{name:"Проверить разрешение",exact:true}).click();
    await grantCard.getByRole("heading",{name:"Контакт разрешён",exact:true}).waitFor();
+   // W8 restriction uses the actual original Consent evaluator, not a
+   // synthetic denial record. Preserve the existing grant across both writes.
+   const beforeRestriction=new Set((await sql("SELECT id FROM crm_privacy_communication_restrictions WHERE tenant=?",tenantA)).map(row=>row.id));
+   await navigate("privacy","Запросы о данных");
+   await selectPagedPicker(page,"Участник для ограничения",partyId);
+   await mutation(page.getByRole("button",{name:"Ограничить коммуникации",exact:true}),PrivacyCaseService.method.placeCommunicationRestriction);
+   const restrictionRows=(await sql("SELECT id,version,status FROM crm_privacy_communication_restrictions WHERE tenant=? AND party_id=?",tenantA,partyId)).filter(row=>!beforeRestriction.has(row.id));
+   assert.equal(restrictionRows.length,1);
+   const browserRestrictionId=string(restrictionRows[0]?.id);
+   assert.equal(restrictionRows[0]?.version,1);assert.equal(restrictionRows[0]?.status,"active");
+   await reloadDocument();
+   await selectPagedPicker(page,"Участник для ограничения",partyId);
+   const restrictionCard=page.getByRole("article",{name:"Ограничение "+browserRestrictionId,exact:true});
+   await expect(restrictionCard).toContainText("Действует");
+   await navigate("consents","Коммуникации");
+   await selectPagedPicker(page,"Фильтр по участнику",partyId);
+   await grantCard.getByRole("button",{name:"Проверить разрешение",exact:true}).click();
+   await grantCard.getByRole("heading",{name:"Контакт не разрешён",exact:true}).waitFor();
+   await grantCard.getByText("Действующее ограничение коммуникаций (Privacy)",{exact:true}).waitFor();
+   await expect(grantCard.getByText("ID ограничения: "+browserRestrictionId,{exact:true})).toBeVisible();
+   await navigate("privacy","Запросы о данных");
+   await selectPagedPicker(page,"Участник для ограничения",partyId);
+   await mutation(restrictionCard.getByRole("button",{name:"Снять ограничение коммуникаций",exact:true}),PrivacyCaseService.method.releaseCommunicationRestriction);
+   await reloadDocument();
+   await selectPagedPicker(page,"Участник для ограничения",partyId);
+   await expect(restrictionCard).toContainText("Снято");
+   const restrictionAfter=record((await sql("SELECT version,status FROM crm_privacy_communication_restrictions WHERE tenant=? AND id=?",tenantA,browserRestrictionId))[0]);
+   assert.equal(restrictionAfter.version,2);assert.equal(restrictionAfter.status,"released");
+   assert.deepEqual((await sql("SELECT action FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid",tenantA,browserRestrictionId)).map(row=>row.action),
+     ["customer_privacy.restriction.place","customer_privacy.restriction.release"]);
+   await navigate("consents","Коммуникации");
+   await selectPagedPicker(page,"Фильтр по участнику",partyId);
+   await grantCard.getByRole("button",{name:"Проверить разрешение",exact:true}).click();
+   await grantCard.getByRole("heading",{name:"Контакт разрешён",exact:true}).waitFor();
+   checkpoint("W8 Privacy communication restriction overrides existing Consent, release restores grant, Chromium reload and physical D1 audit");
    await mutation(grantCard.getByRole("button",{name:"Отозвать согласие",exact:true}),ConsentAuthorizationService.method.withdrawConsentAuthorization);
    await grantCard.getByRole("button",{name:"Проверить разрешение",exact:true}).click();
    await grantCard.getByRole("heading",{name:"Контакт не разрешён",exact:true}).waitFor();

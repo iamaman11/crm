@@ -1251,13 +1251,15 @@ pub(super) struct RestrictionSaved {
 
 fn encode_restriction(restriction: &ProcessingRestriction) -> Result<String> {
     String::from_utf8(
-        encode_processing_restriction_state(restriction).map_err(|error| worker::Error::RustError(error.code))?,
+        encode_processing_restriction_state(restriction)
+            .map_err(|error| worker::Error::RustError(error.code))?,
     )
     .map_err(|_| worker::Error::RustError("PRIVACY_RESTRICTION_ENCODING_INVALID".into()))
 }
 
 fn decode_restriction(state: &str) -> Result<ProcessingRestriction> {
-    decode_processing_restriction_state(state.as_bytes()).map_err(|error| worker::Error::RustError(error.code))
+    decode_processing_restriction_state(state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))
 }
 
 pub(super) async fn restriction_receipt(
