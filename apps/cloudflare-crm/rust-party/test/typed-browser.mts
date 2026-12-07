@@ -507,7 +507,26 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await customer360.getByRole("link",{name:"browser_relation_"+runId,exact:true}).waitFor();
    await expect(customer360.getByRole("heading",{name:"Контакты",exact:true})).toBeVisible();
    await expect(customer360.getByRole("heading",{name:"Согласия и предпочтения",exact:true})).toBeVisible();
-   checkpoint("W8 Customer 360 original owner Party permalink reload, subject-scoped relationship and separate owner sections");
+   const customer360Audit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await customer360.getByRole("link",{name:"Проверить фактическое разрешение в Consent",exact:true}).click();
+   await expect(page.getByLabel("Фильтр по участнику",{exact:true})).toHaveValue(otherPartyId);
+   await reloadDocument();
+   await expect(page.getByLabel("Фильтр по участнику",{exact:true})).toHaveValue(otherPartyId);
+   await page.getByRole("link",{name:"К карточке участника",exact:true}).click();
+   await customer360.getByRole("link",{name:"Задания обогащения участника",exact:true}).click();
+   await expect(page.getByLabel("Участник задания",{exact:true})).toHaveValue(otherPartyId);
+   await reloadDocument();
+   await expect(page.getByLabel("Участник задания",{exact:true})).toHaveValue(otherPartyId);
+   await page.getByRole("link",{name:"К карточке участника",exact:true}).click();
+   await customer360.getByRole("link",{name:"Сохранение данных и ограничения коммуникаций",exact:true}).click();
+   await expect(page.getByLabel("Участник для сохранения",{exact:true})).toHaveValue(otherPartyId);
+   await expect(page.getByLabel("Участник для ограничения",{exact:true})).toHaveValue(otherPartyId);
+   await reloadDocument();
+   await expect(page.getByLabel("Участник для сохранения",{exact:true})).toHaveValue(otherPartyId);
+   await expect(page.getByLabel("Участник для ограничения",{exact:true})).toHaveValue(otherPartyId);
+   await page.getByRole("link",{name:"К карточке участника",exact:true}).click();
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),customer360Audit);
+   checkpoint("W8 Customer 360 original owner Party permalink reload, subject-scoped relationship, consent, enrichment and privacy source navigation");
    await page.getByRole("link",{name:"К списку участников",exact:true}).click();
    await page.getByRole("heading",{name:"Люди и организации",exact:true}).waitFor();
    checkpoint("S-M1-A relationship names and direct Party Get permalink/reload");
@@ -1263,6 +1282,20 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const accountRows=await accountReload.locator("ol li").allTextContents();
    assert.ok(accountRows[0]?.includes(laterCall)&&accountRows[1]?.includes(earlierMeeting)&&
      accountRows[2]?.includes(accountNote),"Account history must contain deal events and own note");
+   const partyTimelineAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await navigate("parties?partyId="+encodeURIComponent(partyId),"Люди и организации");
+   const partyAccount=customer360.locator("p").filter({has:customer360.getByRole("link",{name:"Browser Account "+runId,exact:true})});
+   await expect(partyAccount).toContainText("Основной участник");
+   await partyAccount.getByRole("button",{name:"История клиента",exact:true}).click();
+   const partyTimeline=customer360.getByRole("region",{name:"История выбранного клиента",exact:true});
+   await partyTimeline.getByText(laterCall,{exact:true}).waitFor();
+   await partyTimeline.getByText(earlierMeeting,{exact:true}).waitFor();
+   await partyTimeline.getByText(accountNote,{exact:true}).waitFor();
+   const partyTimelineRows=await partyTimeline.locator("ol li").allTextContents();
+   assert.ok(partyTimelineRows[0]?.includes(laterCall)&&partyTimelineRows[1]?.includes(earlierMeeting)&&partyTimelineRows[2]?.includes(accountNote));
+   await expect(partyTimeline.getByRole("link",{name:"Связанная сделка",exact:true}).first()).toHaveAttribute("href","#sales/"+dealId);
+   assert.ok(partyTimelineRows.every(row=>row.includes("Автор:")&&row.includes("записано:")));
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),partyTimelineAudit);
    const receipts=await sql("SELECT count(*) AS n FROM crm_activity_interaction_receipts WHERE tenant=?",
      tenantA);
    assert.ok(number(receipts[0]?.n)>=3,"each UI write has an original immutable owner receipt");

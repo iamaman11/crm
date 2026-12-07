@@ -6,16 +6,17 @@ import {enumValue,boundedInt} from "./enumFields";
 import {PartyPicker} from "./Pickers";
 import {partyHref} from "./routes";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
-export function EnrichmentScreen() {
+export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   const [profileCursor,setProfileCursor]=useState("");
   const [mappingCursor,setMappingCursor]=useState("");
   const profiles=useQuery(useCallback((signal:AbortSignal)=>api.enrichment.listProviderProfiles({page:{pageSize:25,pageToken:profileCursor}},{signal}),[profileCursor]));
   const mappings=useQuery(useCallback((signal:AbortSignal)=>api.enrichment.listMappings({page:{pageSize:25,pageToken:mappingCursor}},{signal}),[mappingCursor]));
   const [draftCursor,setDraftCursor]=useState("");
+  const [draftParty,setDraftParty]=useState(initialPartyId);
   const [draftStatus,setDraftStatus]=useState<EnrichmentDraftStatusFilter>(EnrichmentDraftStatusFilter.UNSPECIFIED);
   const drafts=useQuery(useCallback((signal:AbortSignal)=>api.enrichment.listEnrichmentDrafts({
-    partyId:"",status:draftStatus,page:{pageSize:25,pageToken:draftCursor}
-  },{signal}),[draftCursor,draftStatus]));
+    partyId:draftParty,status:draftStatus,page:{pageSize:25,pageToken:draftCursor}
+  },{signal}),[draftCursor,draftStatus,draftParty]));
   const draftReview=useReadAction<{requestId:string;result:Awaited<ReturnType<typeof api.enrichment.previewEnrichment>>}>();
   const draftMutation=useMutation({
     storageKey:"crm.enrichment.draft.pending.v1",
@@ -52,6 +53,7 @@ export function EnrichmentScreen() {
   const [detailMode,setDetailMode]=useState<"profile"|"mapping"|null>(null);
   return <>
     <PageHeader title="Обогащение данных" description="Неизменяемые версии настроек провайдеров и сопоставлений. Запросы к провайдерам и изменение данных участников пока недоступны." actions={<RecordActions><Button disabled={profileMutation.busy||profileMutation.pending} onClick={()=>{setPublishMode("profile");profileMutation.changed();}}>Новый профиль</Button><Button variant="secondary" disabled={mappingMutation.busy||mappingMutation.pending} onClick={()=>{setPublishMode("mapping");mappingMutation.changed();}}>Новое сопоставление</Button></RecordActions>}/>
+    {initialPartyId&&<p><a href={partyHref(initialPartyId)}>К карточке участника</a></p>}
     <Card title="Предварительная проверка задания">
       <form onSubmit={e=>{
         e.preventDefault();const data=new FormData(e.currentTarget);
@@ -67,7 +69,7 @@ export function EnrichmentScreen() {
           },{signal});
         });
       }}><FormGrid>
-        <PartyPicker initialPartyId=""/>
+        <PartyPicker initialPartyId={initialPartyId}/>
         <SelectField label="Версия профиля" name="profile" required defaultValue="">
           <option value="">Выберите профиль из текущей страницы</option>
           {profiles.data?.profiles.map(p=><option key={p.profileVersionId} value={p.profileVersionId}>{p.providerKey} · {p.profileVersionId}</option>)}
@@ -100,6 +102,7 @@ export function EnrichmentScreen() {
       </div>}
     </Card>
     <Card title="Черновики заданий"><QueryNotice query={drafts}/>
+      <PartyPicker label="Участник задания" required={false} value={draftParty} onSelect={id=>{setDraftParty(id);setDraftCursor("");}}/>
       <SelectField label="Статус черновика" value={draftStatus} onChange={e=>{
         setDraftStatus(enumValue(e.target.value,[EnrichmentDraftStatusFilter.UNSPECIFIED,EnrichmentDraftStatusFilter.CREATED,
           EnrichmentDraftStatusFilter.CANCELLED,EnrichmentDraftStatusFilter.EXPIRED],"Статус черновика"));setDraftCursor("");

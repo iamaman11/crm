@@ -5,6 +5,7 @@ import {CommunicationChannel,ConsentEffect,ConsentStatus,EvaluationReason} from 
 import {enumValue} from "./enumFields";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {PartyPicker,PartyName,ContactPointPicker} from "./Pickers";
+import {partyHref} from "./routes";
 const reasonLabels:Partial<Record<EvaluationReason,string>>={
   [EvaluationReason.UNSPECIFIED]:"Не указано",
   [EvaluationReason.ACTIVE_GRANT]:"Действующее согласие",
@@ -25,9 +26,9 @@ const sourceLabels:Record<string,string>={
 function dateOf(nanos:bigint) {
   return nanos>0n?new Date(Number(nanos/1000000n)).toLocaleString("ru-RU"):"Не указано";
 }
-function ScopeFields() {
-  const [selectedPartyId,setSelectedPartyId]=useState("");
-  return <><PartyPicker onSelect={setSelectedPartyId}/><ContactPointPicker key={selectedPartyId} partyId={selectedPartyId} label="Контакт (необязательно)"/>
+function ScopeFields({initialPartyId=""}:{initialPartyId?:string}) {
+  const [selectedPartyId,setSelectedPartyId]=useState(initialPartyId);
+  return <><PartyPicker initialPartyId={initialPartyId} onSelect={setSelectedPartyId}/><ContactPointPicker key={selectedPartyId} partyId={selectedPartyId} label="Контакт (необязательно)"/>
     <TextField label="Цель" name="purpose" defaultValue="marketing" required/>
     <SelectField label="Канал" name="channel" defaultValue="1">
       <option value={CommunicationChannel.EMAIL}>Email</option><option value={CommunicationChannel.PHONE}>Телефон</option><option value={CommunicationChannel.SMS}>SMS</option>
@@ -47,10 +48,10 @@ function ConsentDecision({data}:{data:Awaited<ReturnType<typeof api.consents.eva
     {data.determiningAuthorizationIds.length>0&&<p>Записи, определившие решение: {data.determiningAuthorizationIds.join(", ")}</p>}
   </FeedbackPanel>;
 }
-export function ConsentScreen() {
+export function ConsentScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   const [cursor,setCursor]=useState("");
-  const [partyId,setPartyId]=useState("");
-  const [grantPartyId,setGrantPartyId]=useState("");
+  const [partyId,setPartyId]=useState(initialPartyId);
+  const [grantPartyId,setGrantPartyId]=useState(initialPartyId);
   const [grantContactId,setGrantContactId]=useState("");
   const [evaluatedAuthorizationId,setEvaluatedAuthorizationId]=useState("");
   const [evaluationVisible,setEvaluationVisible]=useState(false);
@@ -68,12 +69,13 @@ export function ConsentScreen() {
     refresh
   });
   return <>
-    <PageHeader title="Коммуникации" description="Проверка разрешений, отзыв и запрет. Подписанный Access-владелец выдаёт личное согласие; сервисный администратор dev может проводить отдельный тестовый сценарий." actions={<RecordActions><Button disabled={mutation.busy||mutation.pending} onClick={()=>{setComposer("grant");mutation.changed();}}>Выдать согласие</Button><Button disabled={mutation.busy||mutation.pending} variant="secondary" onClick={()=>{setComposer("suppress");mutation.changed();}}>Запретить коммуникацию</Button></RecordActions>}/>
+    <PageHeader title="Коммуникации" description="Проверка разрешений, отзыв и запрет. Подписанный Access-владелец выдаёт личное согласие; сервисный администратор dev может проводить отдельный тестовый сценарий." actions={<RecordActions><Button disabled={mutation.busy||mutation.pending} onClick={()=>{setGrantPartyId(initialPartyId);setGrantContactId("");setComposer("grant");mutation.changed();}}>Выдать согласие</Button><Button disabled={mutation.busy||mutation.pending} variant="secondary" onClick={()=>{setComposer("suppress");mutation.changed();}}>Запретить коммуникацию</Button></RecordActions>}/>
+    {initialPartyId&&<p><a href={partyHref(initialPartyId)}>К карточке участника</a></p>}
     <Card title="Проверить возможность контакта"><form onSubmit={e=>{
       e.preventDefault();const data=new FormData(e.currentTarget);
       setEvaluatedAuthorizationId("");setEvaluationVisible(true);
       void evaluation.run(signal=>api.consents.evaluateConsent(scope(data),{signal}));
-    }}><FormGrid><ScopeFields/></FormGrid><Button type="submit" disabled={evaluation.busy}>Проверить разрешение</Button></form>
+    }}><FormGrid><ScopeFields initialPartyId={initialPartyId}/></FormGrid><Button type="submit" disabled={evaluation.busy}>Проверить разрешение</Button></form>
       {!evaluatedAuthorizationId&&evaluationVisible&&!evaluation.busy&&evaluation.error&&<FeedbackPanel tone="danger" title={evaluation.error}/>}
       {!evaluatedAuthorizationId&&evaluationVisible&&!evaluation.busy&&evaluation.data&&<ConsentDecision data={evaluation.data}/>}
     </Card>
@@ -115,7 +117,7 @@ export function ConsentScreen() {
         },draftId),async()=>{setComposer(null);setGrantPartyId("");setGrantContactId("");setDraftId(newId());await refresh();});
       }}>
         <FormGrid>
-          <PartyPicker onSelect={id=>{setGrantPartyId(id);setGrantContactId("");}}/>
+          <PartyPicker initialPartyId={initialPartyId} onSelect={id=>{setGrantPartyId(id);setGrantContactId("");}}/>
           <ContactPointPicker key={grantPartyId} partyId={grantPartyId} name="verifiedContactId"
             label="Подтверждённый email" onSelect={setGrantContactId} emailOnly verifiedOnly required/>
           <TextField label="Цель согласия" name="grantPurpose" defaultValue="marketing" required/>
@@ -131,7 +133,7 @@ export function ConsentScreen() {
         authorizationId:draftId,...scope(data),
         jurisdiction:field(data,"jurisdiction"),precondition:{idempotencyKey:mutation.key}
       },draftId),async()=>{setComposer(null);setDraftId(newId());await refresh();});
-    }}><FormGrid><ScopeFields/><TextField label="Юрисдикция" name="jurisdiction" defaultValue="EU" required/></FormGrid>
+    }}><FormGrid><ScopeFields initialPartyId={initialPartyId}/><TextField label="Юрисдикция" name="jurisdiction" defaultValue="EU" required/></FormGrid>
       <Button type="submit" disabled={mutation.busy||mutation.pending} variant="danger">Запретить контакт</Button>
     </form><MutationNotice state={mutation}/></RecordPanel>
     {composer===null&&<MutationNotice state={mutation}/>}

@@ -77,10 +77,10 @@ function App() {
       initialAccountId={route.accountId} initialSearch={route.search??""}
       initialViewId={route.viewId??""} initialPipelineId={route.pipelineId??""} initialOwner={route.owner??""}/>:
     route.screen==="telegram"?<TelegramScreen key={route.partyId} initialConversationId={route.conversationId??""} partyId={route.partyId}/>:
-    route.screen==="consents"?<ConsentScreen/>:
+    route.screen==="consents"?<ConsentScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="review"?<ReviewScreen key={route.partyId} initialPartyId={route.partyId}/>:
-    route.screen==="privacy"?<PrivacyScreen/>:
-    route.screen==="enrichment"?<EnrichmentScreen/>:route.screen==="data"?<DataScreen/>:
+    route.screen==="privacy"?<PrivacyScreen key={route.partyId} initialPartyId={route.partyId}/>:
+    route.screen==="enrichment"?<EnrichmentScreen key={route.partyId} initialPartyId={route.partyId}/>:route.screen==="data"?<DataScreen/>:
     route.screen==="service"?<ServiceScreen key={route.caseId??route.partyId+"/"+route.accountId}
       initialPartyId={route.partyId} initialAccountId={route.accountId} focusedCaseId={route.caseId??""}/>:
     route.screen==="knowledge"?<KnowledgeScreen key={route.knowledgeSelection?JSON.stringify(route.knowledgeSelection):""} initialRevision={route.knowledgeSelection}/>:

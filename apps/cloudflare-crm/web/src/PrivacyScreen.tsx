@@ -1,6 +1,7 @@
 import {useCallback,useState} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {PartyPicker} from "./Pickers";
+import {partyHref} from "./routes";
 import type {PrivacyCase} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import {PrivacyCaseKind,PrivacyCaseStatus} from "@ultimate-crm/client/cloudflare";
@@ -53,9 +54,9 @@ const evidenceLabels:Record<string,string>={
   derived_rebuildable_state:"Восстанавливаемая проекция",
   crypto_shreddable_data:"Данные с уничтожаемым ключом"
 };
-export function PrivacyScreen() {
+export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   const [cursor,setCursor]=useState("");
-  const [holdParty,setHoldParty]=useState("");
+  const [holdParty,setHoldParty]=useState(initialPartyId);
   const [holdCursor,setHoldCursor]=useState("");
   const [holdId,setHoldId]=useState(newId);
   const holds=useQuery(useCallback(async(signal:AbortSignal)=>holdParty?
@@ -68,7 +69,7 @@ export function PrivacyScreen() {
     },{signal})).confirmedMutation,
     refresh:holds.reload
   });
-  const [restrictionParty,setRestrictionParty]=useState("");
+  const [restrictionParty,setRestrictionParty]=useState(initialPartyId);
   const [restrictionCursor,setRestrictionCursor]=useState("");
   const [restrictionId,setRestrictionId]=useState(newId);
   const restrictions=useQuery(useCallback(async(signal:AbortSignal)=>restrictionParty?
@@ -95,6 +96,7 @@ export function PrivacyScreen() {
   });
   return <>
     <PageHeader title="Запросы о данных" description="Создание и подтверждение собственного обращения. Доступен неполный предварительный состав данных; экспорт и исполнение пока недоступны." actions={<Button disabled={mutation.busy||mutation.pending} onClick={()=>{setSelected(undefined);setCreateOpen(true);mutation.changed();}}>Новое обращение</Button>}/>
+    {initialPartyId&&<p><a href={partyHref(initialPartyId)}>К карточке участника</a>. Ниже сохранение и ограничения исходной записи. Общий реестр обращений не фильтруется по неподтверждённой личности.</p>}
     <Card title="Обязательное сохранение данных (Legal Hold)">
       <p>Сохранение всего состава, класса или данных одного владельца до явного снятия. Ссылка на основание фиксирует заявление сотрудника, а не проверку внешнего документа.</p>
       <PartyPicker label="Участник для сохранения" value={holdParty} onSelect={id=>{setHoldParty(id);setHoldCursor("");setHoldId(newId());holdMutation.changed();}}/>

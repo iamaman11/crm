@@ -2,13 +2,13 @@ import {useCallback,useEffect,useState} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {Party} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,field,newId} from "./api";
-import {PartyKind,AccountStatus,ContactPointStatus,RelationshipStatus,ConsentStatus,ConsentEffect} from "@ultimate-crm/client/cloudflare";
+import {PartyKind,AccountStatus,AccountPartyRole,ContactPointStatus,RelationshipStatus,ConsentStatus,ConsentEffect,InteractionKind} from "@ultimate-crm/client/cloudflare";
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {SearchField} from "./SearchField";
 import {contactKindLabel} from "./contactLabels";
 import {openAccountFromParty,openQualityFromParty,savedPartyListScroll} from "./navigation";
-import {accountHref,contactHref,partyHref,relationshipHref,reviewHref,scopeHref,serviceHref,telegramHref} from "./routes";
+import {accountHref,contactHref,dealHref,partyHref,relationshipHref,reviewHref,scopeHref,serviceHref,telegramHref} from "./routes";
 
 function PartyCustomer360({partyId}:{partyId:string}) {
   const [accountsCursor,setAccountsCursor]=useState("");
@@ -41,6 +41,7 @@ function PartyCustomer360({partyId}:{partyId:string}) {
     {accounts.data?.accounts.length===0&&<p>Связанных клиентов нет.</p>}
     {accounts.data?.accounts.map(account=><p key={account.accountId}>
       <a href={accountHref(account.accountId)}>{account.name}</a> · {account.status===AccountStatus.ACTIVE?"Активен":"Неактивен"}
+      {" · "}{account.parties.find(p=>p.partyId===partyId)?.role===AccountPartyRole.PRIMARY?"Основной участник":"Связанный участник"}
       {" · версия "}{account.version.toString()}{" "}
       <Button variant="secondary" onClick={()=>{setTimelineAccount(account.accountId);setTimelineCursor("");}}>История клиента</Button>
     </p>)}
@@ -50,10 +51,16 @@ function PartyCustomer360({partyId}:{partyId:string}) {
       <h4>История выбранного клиента</h4>
       <QueryNotice query={timeline}/>
       {timeline.data?.interactions.length===0&&<p>Взаимодействий нет.</p>}
-      {timeline.data?.interactions.map(item=><p key={item.interactionId}>
-        {dateText(item.occurredAt)} · {item.telegramSource?<a href={telegramHref({conversationId:item.telegramSource.conversationId})}>Telegram</a>:item.text}
-        {" · версия "}{item.version.toString()}
-      </p>)}
+      <p>История относится ко всему выбранному клиенту, а не только к этому участнику.</p>
+      <ol>{timeline.data?.interactions.map(item=><li key={item.interactionId}>
+        <strong>{item.kind===InteractionKind.CALL?"Звонок":item.kind===InteractionKind.MEETING?"Встреча":item.kind===InteractionKind.NOTE?"Заметка":item.kind===InteractionKind.TELEGRAM?"Telegram":"Неизвестный вид"}</strong>
+        {" · "}{dateText(item.occurredAt)}
+        {item.telegramSource?<p>{item.telegramSource.inbound?"Входящее сообщение":"Ответ принят Telegram"} · <a href={telegramHref({conversationId:item.telegramSource.conversationId})}>Открыть переписку</a></p>:<p>{item.text}</p>}
+        <p>Автор: {item.author} · записано: {dateText(item.recordedAt)}
+          {item.dealId&&<> · <a href={dealHref(item.dealId)}>Связанная сделка</a></>}
+          {" · версия "}{item.version.toString()}
+        </p>
+      </li>)}</ol>
       <a href={accountHref(timelineAccount)}>Полная карточка клиента</a>
       <Paging next={timeline.data?.pageInfo?.nextPageToken??""} busy={timeline.busy}
         onFirst={()=>setTimelineCursor("")} onNext={()=>setTimelineCursor(timeline.data?.pageInfo?.nextPageToken??"")}/>
@@ -82,13 +89,16 @@ function PartyCustomer360({partyId}:{partyId:string}) {
       {consent.purpose} · {consent.effect===ConsentEffect.GRANT?"Согласие":"Запрет"} · {consent.status===ConsentStatus.ACTIVE?"Действует":"Отозвано"}
       {" · источник "}{consent.sourceCode}{" · версия "}{consent.version.toString()}
     </p>)}
-    <p><a href="#consents">Проверить фактическое разрешение в Consent</a></p>
+    <p><a href={scopeHref("consents",partyId)}>Проверить фактическое разрешение в Consent</a></p>
     <Paging next={consents.data?.pageInfo?.nextPageToken??""} busy={consents.busy}
       onFirst={()=>setConsentsCursor("")} onNext={()=>setConsentsCursor(consents.data?.pageInfo?.nextPageToken??"")}/>
     <h3>Качество данных</h3><QueryNotice query={quality}/>
     {quality.data&&<p>Проверка имени: ошибок {quality.data.failedCount}</p>}
     <p><a href={reviewHref(partyId)}>Проверка происхождения и совпадений</a>{" · "}
       <Button variant="secondary" onClick={()=>openQualityFromParty(partyId)}>Оценки и замечания</Button></p>
+    <h3>Управление данными</h3>
+    <p><a href={scopeHref("enrichment",partyId)}>Задания обогащения участника</a>{" · "}
+      <a href={scopeHref("privacy",partyId)}>Сохранение данных и ограничения коммуникаций</a></p>
   </Card>;
 }
 
