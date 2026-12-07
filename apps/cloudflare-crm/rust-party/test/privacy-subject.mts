@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
+import { PrivacyCaseKind, PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import { CustomerDataExportService, PartyExportKind, PartyExportJobStatus } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { DataQualityDefinitionService, DataQualityEvaluationService } from "../../../../packages/client/gen/crm/data_quality/v3/quality_pb.js";
@@ -812,11 +812,12 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,{restrictionId:approvedEffectId,
    precondition:{expectedVersion:1n,idempotencyKey:"release-"+approvedEffectId}});
  assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,admin,consentInput)).body.allowed,true);
- // Approved Access disclosure reuses the actual CSV owner. This is a
- // single Party item, never completion of the full manifest.
- const accessCaseId="privacy-approved-access-"+randomUUID();
+ // Approved Access and Portability each reuse the actual CSV owner.
+ // These are single Party items, never completion of the full manifest.
+ for(const disclosureKind of [PrivacyCaseKind.ACCESS,PrivacyCaseKind.PORTABILITY_EXPORT]){
+ const accessCaseId="privacy-approved-disclosure-"+randomUUID();
  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
-   caseId:accessCaseId,kind:1,precondition:{idempotencyKey:"create-"+accessCaseId}});
+   caseId:accessCaseId,kind:disclosureKind,precondition:{idempotencyKey:"create-"+accessCaseId}});
  await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
    caseId:accessCaseId,precondition:{expectedVersion:1n,idempotencyKey:"submit-"+accessCaseId}});
  await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
@@ -903,6 +904,9 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    caseId:accessCaseId,precondition:{expectedVersion:7n,idempotencyKey:"cancel-"+accessCaseId}});
  assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{exportJobId:approvedExportId,chunkIndex:0})).body.code,"not_found");
  assert.equal((await fixtureRpcError(dispatch,exportMethods.startPartyExportExecution,admin,exportExecuteInput)).body.code,"aborted");
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-approved-disclosure-kind",result:"PASS",
+   case_kind:disclosureKind,original_csv_owner:true,exact_party_version:true,download_revocation:true,whole_case_completed:false}));
+ }
  // The approved erasure contains a normal endpoint and the separate ownership proof.
  const eraseTargets=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.contactErasureTargets;
  assert.ok(eraseTargets.some(target=>target.contactPointId===eraseContactId&&target.sourceVersion===2n&&!target.completed));
@@ -988,6 +992,16 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,tenantB,recoveryInput)).body.code,"not_found");
  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),recoveryAudit);
  assert.equal(afterErasure.privacyCase?.status,6);
+ // A committed irreversible effect cannot be hidden behind cancellation.
+ const cancelErasureKey="cancel-after-effect-"+planCaseId;
+ const beforeCancelErasure=await sql("SELECT state,version FROM crm_privacy_case_records WHERE tenant=? AND id=?","tenant-a",planCaseId);
+ const cancelErasureInput={caseId:planCaseId,precondition:{expectedVersion:7n,idempotencyKey:cancelErasureKey}};
+ assert.equal((await fixtureRpcError(dispatch,privacy.cancelPrivacyCase,viewer,cancelErasureInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.cancelPrivacyCase,tenantB,cancelErasureInput)).body.code,"not_found");
+ assert.equal((await fixtureRpcError(dispatch,privacy.cancelPrivacyCase,admin,cancelErasureInput)).body.code,"failed_precondition");
+ assert.deepEqual(await sql("SELECT state,version FROM crm_privacy_case_records WHERE tenant=? AND id=?","tenant-a",planCaseId),beforeCancelErasure);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_case_receipts WHERE tenant=? AND key=?","tenant-a",cancelErasureKey))[0]?.n,0);
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),recoveryAudit);
  // A superficially minimized receipt with an extra historical payload must
  // invalidate the completed readback and replay, not display false success.
  const minimizedFixture=minimizedReceipts.find(row=>row.key===oldReceipts[0]?.key);

@@ -311,6 +311,12 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                       },selected.caseId),async()=>{await planReview.run(signal=>api.privacy.getPrivacyPlan({caseId:selected.caseId},{signal}));});
                     }}}>Необратимо удалить значения</Button>}
                 </article>)}
+                {planReview.data.contactErasureTargets.some(target=>target.completed)?
+                  <p role="status">Часть плана исполнена необратимо. Отмена обращения недоступна; остальные действия требуют завершения.</p>:
+                  <Button variant="danger" disabled={mutation.busy||mutation.pending||contactErasure.busy||contactErasure.pending||planReview.busy||!!planReview.error}
+                    onClick={()=>{mutation.changed();void mutation.runIntent(()=>prepareMutation(api.privacy.cancelPrivacyCase,{
+                      caseId:selected.caseId,precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
+                    },selected.caseId),async()=>{setSelected(undefined);await query.reload();});}}>Отменить неисполненное обращение</Button>}
                 <MutationNotice state={contactErasure}/>
               </>}
               {selected.status===PrivacyCaseStatus.AWAITING_APPROVAL&&<Button
@@ -323,7 +329,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                 }}}>Утвердить точный план</Button>}
             </>}
         </>}
-        {selected.status===PrivacyCaseStatus.PLANNED&&<p>План утверждён. Исполнение и результаты владельцев ещё не подтверждены.</p>}
+        {selected.status===PrivacyCaseStatus.PLANNED&&<p>План утверждён. Полное исполнение обращения ещё не подтверждено.</p>}
       </Card>}
       {exportCaseId&&<Card title="Экспорт исходной записи по обращению">
         <p>CSV включает только исходную запись подтверждённого человека. Это часть ответа, а не полный экспорт персональных данных.</p>

@@ -273,6 +273,7 @@ pub(super) async fn transition_typed(
     let Some(mut case) = current? else {
         return Ok(Err(Failure::domain("NOT_FOUND", ErrorCode::NotFound)));
     };
+    let cancelling = matches!(&action, Transition::Cancel);
     let now = now_nanos();
     let result = match action {
         Transition::Submit => case.submit(expected_version, now),
@@ -305,6 +306,25 @@ pub(super) async fn transition_typed(
             },
         )));
     }
+    if cancelling {
+        #[derive(Deserialize)]
+        struct CommittedEffect {
+            present: i64,
+        }
+        let committed = bind(
+            db,
+            "SELECT 1 AS present FROM crm_privacy_contact_redactions WHERE tenant=? AND case_id=? LIMIT 1",
+            &[JsValue::from_str(tenant), JsValue::from_str(id)],
+        )?
+        .first::<CommittedEffect>(None)
+        .await?;
+        if committed.is_some_and(|effect| effect.present != 0) {
+            return Ok(Err(Failure::domain(
+                "PRIVACY_CASE_IRREVERSIBLE_EFFECT_COMMITTED",
+                ErrorCode::FailedPrecondition,
+            )));
+        }
+    }
     let state = encode(&case)?;
     let mut values = vec![
         JsValue::from_str(&state),
@@ -331,6 +351,10 @@ pub(super) async fn transition_typed(
             JsValue::from_str(&party_id),
         ]);
         "UPDATE crm_privacy_case_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? AND created_by=? AND EXISTS (SELECT 1 FROM crm_contact_point_records WHERE tenant=? AND id=? AND party_id=? AND version=?) AND NOT EXISTS (SELECT 1 FROM crm_identity_merge_records WHERE tenant=? AND status='active' AND (source_party=? OR survivor_party=?))"
+    } else if cancelling {
+        // Cancellation and an irreversible owner effect are mutually exclusive
+        // in D1 even if both requests passed their earlier reads.
+        "UPDATE crm_privacy_case_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? AND NOT EXISTS (SELECT 1 FROM crm_privacy_contact_redactions e WHERE e.tenant=crm_privacy_case_records.tenant AND e.case_id=crm_privacy_case_records.id)"
     } else {
         "UPDATE crm_privacy_case_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=?"
     };
