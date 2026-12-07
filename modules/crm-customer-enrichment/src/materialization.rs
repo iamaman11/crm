@@ -45,13 +45,17 @@ pub fn record_and_materialize_provider_response(
         ));
     }
     let mut next = request.clone();
-    let receipt = record_dispatched_provider_response(
-        &mut next, dispatch, profile, response, recorded_at_unix_ms,
-    )?;
+    let receipt =
+        record_dispatched_provider_response(&mut next, dispatch, profile, response, recorded_at_unix_ms)?;
     let suggestions = match receipt.response_class() {
         ProviderResponseClass::Success | ProviderResponseClass::NoMatch => {
             materialize_suggestions(
-                &mut next, &receipt, profile, mapping, candidates, recorded_at_unix_ms,
+                &mut next,
+                &receipt,
+                profile,
+                mapping,
+                candidates,
+                recorded_at_unix_ms,
             )?
         }
         ProviderResponseClass::RetryableFailure | ProviderResponseClass::TerminalFailure => {
@@ -87,13 +91,7 @@ pub fn materialize_suggestions(
     let protected_reference = receipt.protected_evidence_reference();
     let mut suggestions = Vec::with_capacity(candidates.len());
     for candidate in candidates {
-        validate_candidate(
-            request,
-            profile,
-            mapping,
-            &candidate,
-            protected_reference,
-        )?;
+        validate_candidate(request, profile, mapping, &candidate, protected_reference)?;
         suggestions.push(Suggestion::materialize(SuggestionDraft {
             request_id: request.request_id().clone(),
             response_receipt_id: receipt.receipt_id().clone(),
@@ -228,7 +226,6 @@ fn validate_candidate_count(
 
 fn validate_candidate(
     request: &EnrichmentRequest,
-    request_state: &RequestStateView,
     profile: &ProviderProfileVersion,
     mapping: &MappingVersion,
     candidate: &SuggestionCandidateDraft,
@@ -574,6 +571,83 @@ mod tests {
         assert_eq!(request.retry_generation(), 1);
         let bytes = crate::encode_enrichment_request_state(&request).unwrap();
         assert_eq!(crate::decode_enrichment_request_state(&bytes).unwrap(), request);
+    }
+
+    #[test]
+    fn exact_suggestion_review_builds_original_owner_command_and_records_only_exact_result() {
+        let (mut request, dispatch, profile, mapping) = dispatched_fixture(true);
+        let proposal = candidate(&request, "Verified Company", Some(9_000));
+        let (_, suggestions) = record_and_materialize_provider_response(
+            &mut request, &dispatch, &profile, &mapping,
+            response(ProviderResponseClass::Success), vec![proposal], 40,
+        ).unwrap();
+        let suggestion = &suggestions[0];
+        let decision = crate::ReviewDecision::decide(
+            suggestion, ActorId::try_new("reviewer-a").unwrap(),
+            crate::ReviewDecisionKind::Accepted, "1.0.0", "accepted",
+            crate::ApprovalRequirement::NotRequired, None, 45, Some(90),
+        ).unwrap();
+        let mut attempt = crate::ApplicationAttempt::plan(
+            request.tenant_id().clone(), suggestion, &decision, 0, 50,
+        ).unwrap();
+        let party = crate::PartySnapshot {
+            party_id: dispatch.party_id.clone(),
+            display_name: dispatch.current_display_name.clone(),
+            resource_version: 7,
+            observed_at_unix_ms: 50,
+        };
+        let actor = ActorId::try_new("worker-a").unwrap();
+        let allowed = crate::EnrichmentPolicyDecision::Allowed {
+            decision_id: "final-policy-a".to_owned(),
+            policy_version: "1.0.0".to_owned(),
+        };
+        let denied = crate::EnrichmentPolicyDecision::Denied {
+            decision_id: "final-policy-denied".to_owned(),
+            policy_version: "1.0.0".to_owned(),
+            safe_reason_code: "denied".to_owned(),
+        };
+        assert!(attempt.party_display_name_command(
+            &request, suggestion, &decision, &party, actor.clone(), &denied, 50,
+        ).is_err());
+        let mut stale_party = party.clone();
+        stale_party.resource_version += 1;
+        assert!(attempt.party_display_name_command(
+            &request, suggestion, &decision, &stale_party, actor.clone(), &allowed, 50,
+        ).is_err());
+        let command = attempt.party_display_name_command(
+            &request, suggestion, &decision, &party, actor.clone(), &allowed, 50,
+        ).unwrap();
+        assert_eq!(command.reviewed_display_name, "Verified Company");
+        assert_eq!(command.expected_party_resource_version, 7);
+        assert_eq!(command.target_idempotency_key, attempt.target_idempotency_key().as_str());
+        assert_eq!(
+            attempt.party_display_name_command(
+                &request, suggestion, &decision, &party, actor, &allowed, 51,
+            ).unwrap(), command,
+        );
+        assert!(attempt.record_party_display_name_result(
+            crate::PartyDisplayNameApplicationResult::Applied {
+                business_transaction_id: "owner-tx-a".to_owned(),
+                resulting_party_resource_version: 9,
+            }, 55,
+        ).is_err());
+        assert!(attempt.recorded_outcome().is_none());
+        let outcome = crate::PartyDisplayNameApplicationResult::Applied {
+            business_transaction_id: "owner-tx-a".to_owned(),
+            resulting_party_resource_version: 8,
+        };
+        assert_eq!(
+            attempt.record_party_display_name_result(outcome.clone(), 55).unwrap(),
+            crate::ReplayDisposition::New,
+        );
+        assert_eq!(
+            attempt.record_party_display_name_result(outcome, 55).unwrap(),
+            crate::ReplayDisposition::Duplicate,
+        );
+        assert_eq!(
+            crate::derive_suggestion_status(suggestion, Some(&decision), Some(&attempt), None, 60),
+            crate::SuggestionLifecycleStatus::Applied,
+        );
     }
 
     fn candidate(

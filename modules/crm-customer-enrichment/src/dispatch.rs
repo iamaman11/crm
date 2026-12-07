@@ -1,8 +1,7 @@
 use crate::{
     EnrichmentRequest, EnrichmentRequestStatus, PartySnapshot, ProviderAdapterCoordinate,
-    ProviderDispatchRequest, ProviderProfileVersion, ProviderResponseClass,
-    ProviderResponseReceipt, ProviderResponseReceiptDraft, RawPayloadPolicy,
-    SanitizedProviderResponse,
+    ProviderDispatchRequest, ProviderProfileVersion, ProviderResponseClass, ProviderResponseReceipt,
+    ProviderResponseReceiptDraft, RawPayloadPolicy, SanitizedProviderResponse,
 };
 use crm_module_sdk::{ActorId, ErrorCategory, RecordId, SdkError};
 use sha2::{Digest, Sha256};
@@ -142,7 +141,9 @@ pub fn record_dispatched_provider_response(
         .provider_observed_at_unix_ms
         .map(u64::try_from)
         .transpose()
-        .map_err(|_| SdkError::invalid_argument("response.provider_observed_at_unix_ms", "negative time"))?;
+        .map_err(|_| {
+            SdkError::invalid_argument("response.provider_observed_at_unix_ms", "negative time")
+        })?;
     if retrieved_at < request.updated_at_unix_ms()
         || retrieved_at > recorded_at_unix_ms
         || retrieved_at >= request.deadline_at_unix_ms()
@@ -186,13 +187,19 @@ pub fn record_dispatched_provider_response(
         }
         ProviderResponseClass::RetryableFailure => {
             next.fail_retryable(
-                response.safe_provider_code.as_deref().unwrap_or("provider_retryable_failure"),
+                response
+                    .safe_provider_code
+                    .as_deref()
+                    .unwrap_or("provider_retryable_failure"),
                 recorded_at_unix_ms,
             )?;
         }
         ProviderResponseClass::TerminalFailure => {
             next.fail_terminal(
-                response.safe_provider_code.as_deref().unwrap_or("provider_terminal_failure"),
+                response
+                    .safe_provider_code
+                    .as_deref()
+                    .unwrap_or("provider_terminal_failure"),
                 recorded_at_unix_ms,
             )?;
         }
@@ -264,6 +271,9 @@ fn validate_dispatch_inputs(
         || !provider_profile
             .supported_target_fields()
             .contains(&request.target().target_field)
+        || !provider_profile
+            .purpose_codes()
+            .contains(&request.policy_evidence().purpose_code)
     {
         return Err(dispatch_profile_conflict());
     }

@@ -1,4 +1,7 @@
-use crate::{MappingVersionId, ProviderProfileVersionId, TargetField};
+use crate::{
+    EnrichmentPolicyDecision, MappingVersionId, PartyDisplayNameApplicationRequest,
+    PartyDisplayNameApplicationResult, PartySnapshot, ProviderProfileVersionId, TargetField,
+};
 use crm_module_sdk::{
     ActorId, BusinessTransactionId, ErrorCategory, FieldName, FieldViolation, IdempotencyKey,
     SdkError, TenantId,
@@ -1378,6 +1381,155 @@ impl ApplicationAttempt {
             planned_at_unix_ms,
             recorded_outcome: None,
         })
+    }
+
+    /// Build the exact original-owner command from a persisted attempt, never
+    /// from a caller-supplied proposed value. Recheck current policy before every
+    /// new invocation; after an unknown outcome the caller must read the owner
+    /// receipt by target_idempotency_key before deciding to invoke again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn party_display_name_command(
+        &self,
+        request: &EnrichmentRequest,
+        suggestion: &Suggestion,
+        decision: &ReviewDecision,
+        party: &PartySnapshot,
+        actor: ActorId,
+        policy: &EnrichmentPolicyDecision,
+        at_unix_ms: u64,
+    ) -> Result<PartyDisplayNameApplicationRequest, SdkError> {
+        if self.recorded_outcome.is_some()
+            || self.tenant_id != *request.tenant_id()
+            || !matches!(
+                request.status(),
+                EnrichmentRequestStatus::SuggestionsMaterialized | EnrichmentRequestStatus::Completed
+            )
+            || suggestion.request_id != *request.request_id()
+            || request.response_receipt_id() != Some(suggestion.response_receipt_id())
+            || suggestion.provider_profile_version_id() != request.provider_profile_version_id()
+            || suggestion.mapping_version_id() != request.mapping_version_id()
+            || suggestion.target() != request.target()
+            || suggestion.purpose_code != request.policy_evidence().purpose_code
+            || suggestion.legal_basis_code != request.policy_evidence().legal_basis_code
+            || suggestion.consent_evidence_reference
+                != request.policy_evidence().consent_evidence_reference
+            || self.suggestion_id != *suggestion.suggestion_id()
+            || self.review_decision_id != *decision.decision_id()
+            || self.target != *suggestion.target()
+            || self.proposed_value_digest != *suggestion.proposed_value_digest()
+            || self.target.target_field != TargetField::PartyDisplayName
+            || at_unix_ms < self.planned_at_unix_ms
+        {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_APPLICATION_BINDING_MISMATCH",
+                "the application command requires exact request, review and attempt lineage",
+            ));
+        }
+        // Re-run the same original planning invariants without issuing a new key.
+        Self::plan(
+            self.tenant_id.clone(),
+            suggestion,
+            decision,
+            self.application_generation,
+            at_unix_ms,
+        )?;
+        let EnrichmentPolicyDecision::Allowed { decision_id, .. } = policy else {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_APPLICATION_POLICY_DENIED",
+                "the current policy does not permit owner application",
+            ));
+        };
+        let expected = i64::try_from(self.target.resource_version).map_err(|_| {
+            conflict(
+                "CUSTOMER_ENRICHMENT_APPLICATION_TARGET_VERSION_INVALID",
+                "the expected Party version cannot be represented",
+            )
+        })?;
+        if party.party_id.as_str() != self.target.resource_id
+            || party.resource_version != expected
+            || party.observed_at_unix_ms < 0
+            || u64::try_from(party.observed_at_unix_ms).ok() > Some(at_unix_ms)
+        {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_APPLICATION_TARGET_CHANGED",
+                "the authoritative Party snapshot no longer matches the review",
+            ));
+        }
+        Ok(PartyDisplayNameApplicationRequest {
+            tenant_id: self.tenant_id.clone(),
+            actor_id: actor,
+            suggestion_id: self.suggestion_id.clone(),
+            review_decision_id: self.review_decision_id.clone(),
+            application_attempt_id: self.attempt_id.clone(),
+            party_id: party.party_id.clone(),
+            expected_party_resource_version: expected,
+            reviewed_display_name: suggestion.proposed_value().to_owned(),
+            target_idempotency_key: self.target_idempotency_key.as_str().to_owned(),
+            final_authorization_decision_id: bounded_identifier(
+                decision_id.clone(),
+                MAX_EVIDENCE_REFERENCE_BYTES,
+                "application.final_authorization_decision_id",
+                "CUSTOMER_ENRICHMENT_APPLICATION_AUTHORIZATION_INVALID",
+            )?,
+        })
+    }
+
+    /// Convert only a typed original-owner result, with an exact committed
+    /// transaction and next resource version for a successful mutation.
+    pub fn record_party_display_name_result(
+        &mut self,
+        result: PartyDisplayNameApplicationResult,
+        at_unix_ms: u64,
+    ) -> Result<ReplayDisposition, SdkError> {
+        let version = |actual: i64| {
+            u64::try_from(actual).ok().filter(|v| *v > 0).ok_or_else(|| {
+                conflict(
+                    "CUSTOMER_ENRICHMENT_APPLICATION_TARGET_VERSION_INVALID",
+                    "the original owner returned an invalid Party version",
+                )
+            })
+        };
+        let outcome = match result {
+            PartyDisplayNameApplicationResult::Applied {
+                business_transaction_id,
+                resulting_party_resource_version,
+            } => {
+                let resulting = version(resulting_party_resource_version)?;
+                if self.target.resource_version.checked_add(1) != Some(resulting) {
+                    return Err(conflict(
+                        "CUSTOMER_ENRICHMENT_APPLICATION_TARGET_VERSION_INVALID",
+                        "the original owner must confirm the exact next Party version",
+                    ));
+                }
+                ApplicationOutcome::Succeeded {
+                    business_transaction_id: BusinessTransactionId::try_new(
+                        business_transaction_id,
+                    )
+                    .map_err(|_| {
+                        conflict(
+                            "CUSTOMER_ENRICHMENT_APPLICATION_TRANSACTION_INVALID",
+                            "the original owner must confirm a valid transaction identity",
+                        )
+                    })?,
+                    resulting_target_version: resulting,
+                }
+            }
+            PartyDisplayNameApplicationResult::StaleTarget {
+                actual_party_resource_version,
+            } => ApplicationOutcome::StaleTarget {
+                actual_target_version: version(actual_party_resource_version)?,
+            },
+            PartyDisplayNameApplicationResult::AuthorizationDenied { .. } => {
+                ApplicationOutcome::AuthorizationDenied
+            }
+            PartyDisplayNameApplicationResult::RetryableFailure { safe_code } => {
+                ApplicationOutcome::RetryableFailure { safe_code }
+            }
+            PartyDisplayNameApplicationResult::TerminalFailure { safe_code } => {
+                ApplicationOutcome::TerminalFailure { safe_code }
+            }
+        };
+        self.record_outcome(outcome, at_unix_ms)
     }
 
     pub fn record_outcome(
