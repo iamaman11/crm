@@ -1959,19 +1959,19 @@ impl ReviewedPlan {
         #[derive(Deserialize)]
         struct CompletedRow {
             contact_id: String,
+            idem_key: String,
+            actor: String,
+            request_id: String,
         }
-        let completed = bind(
+        let tenant = self.case.tenant_id().as_str();
+        let case_id = self.case.case_id().as_str();
+        let mut completed = bind(
             db,
-            "SELECT e.contact_id FROM crm_privacy_contact_redactions e
-             JOIN crm_contact_point_records p ON p.tenant=e.tenant AND p.id=e.contact_id
-              AND p.version=e.result_version AND p.state=e.redacted_state
-             JOIN crm_contact_point_receipts r ON r.tenant=e.tenant AND r.key=e.idem_key
-              AND r.state=e.redacted_state AND r.digest=e.idem_digest
-              AND r.original_request_id=e.request_id
-             WHERE e.tenant=? AND e.case_id=? AND e.case_version=?",
+            "SELECT contact_id,idem_key,actor,request_id
+             FROM crm_privacy_contact_redactions WHERE tenant=? AND case_id=? AND case_version=?",
             &[
-                JsValue::from_str(self.case.tenant_id().as_str()),
-                JsValue::from_str(self.case.case_id().as_str()),
+                JsValue::from_str(tenant),
+                JsValue::from_str(case_id),
                 JsValue::from_str(&self.case.version().to_string()),
             ],
         )?
@@ -1979,27 +1979,69 @@ impl ReviewedPlan {
         .await?
         .results::<CompletedRow>()?
         .into_iter()
-        .map(|row| row.contact_id)
-        .collect::<std::collections::BTreeSet<_>>();
-        Ok(retention
-            .items()
-            .iter()
-            .filter(|item| {
-                item.owner_module_id().as_str() == crm_contact_points::MODULE_ID
-                    && item.resource_type() == "crm.contact-points.contact-point"
-                    && item.resource_id().as_str() != self.capture.preview.ownership_contact_id
-                    && matches!(
-                        item.final_action(),
-                        PlannedPrivacyAction::Delete | PlannedPrivacyAction::Anonymize
-                    )
-                    && item.legal_hold().is_none()
-            })
-            .map(|item| ContactErasureTarget {
-                contact_id: item.resource_id().as_str().to_owned(),
+        .map(|row| (row.contact_id.clone(), row))
+        .collect::<std::collections::BTreeMap<_, _>>();
+        let mut targets = Vec::new();
+        let invalid = || worker::Error::RustError("PRIVACY_CONTACT_ERASURE_RECEIPT_INVALID".into());
+        for item in retention.items().iter().filter(|item| {
+            item.owner_module_id().as_str() == crm_contact_points::MODULE_ID
+                && item.resource_type() == "crm.contact-points.contact-point"
+                && item.resource_id().as_str() != self.capture.preview.ownership_contact_id
+                && matches!(
+                    item.final_action(),
+                    PlannedPrivacyAction::Delete | PlannedPrivacyAction::Anonymize
+                )
+                && item.legal_hold().is_none()
+        }) {
+            let contact_id = item.resource_id().as_str();
+            let is_completed = if let Some(row) = completed.remove(contact_id) {
+                let input = ContactErasureInput {
+                    case_id,
+                    contact_id,
+                    plan_digest: self.plan.digest().as_slice(),
+                    expected_version: self.case.version(),
+                    key: &row.idem_key,
+                    trace: &row.request_id,
+                };
+                let attempt = crm_customer_privacy::PrivacyOwnerActionAttempt::build(
+                    retention.tenant_id().clone(),
+                    self.case.case_id().clone(),
+                    self.plan.plan_id().clone(),
+                    *self.plan.digest(),
+                    retention.decision_id().clone(),
+                    *retention.digest(),
+                    item,
+                    1,
+                    retention.evaluated_at_unix_nanos(),
+                )
+                .map_err(|error| worker::Error::RustError(error.code))?;
+                let hash = digest(
+                    "contact-erasure-v1",
+                    contact_id,
+                    &json!([
+                        case_id,
+                        input.expected_version,
+                        input.plan_digest,
+                        row.actor
+                    ]),
+                );
+                match contact_erasure_receipt(db, tenant, &input, &hash, &attempt).await? {
+                    Some(Ok(_)) => true,
+                    _ => return Err(invalid()),
+                }
+            } else {
+                false
+            };
+            targets.push(ContactErasureTarget {
+                contact_id: contact_id.to_owned(),
                 source_version: item.resource_version(),
-                completed: completed.contains(item.resource_id().as_str()),
-            })
-            .collect())
+                completed: is_completed,
+            });
+        }
+        if !completed.is_empty() {
+            return Err(invalid());
+        }
+        Ok(targets)
     }
 }
 
@@ -2347,7 +2389,7 @@ struct ContactErasureRow {
 
 async fn contact_erasure_receipt(
     db: &D1Database,
-    actor: &access::Actor,
+    tenant: &str,
     input: &ContactErasureInput<'_>,
     hash: &str,
     expected_attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
@@ -2361,7 +2403,7 @@ async fn contact_erasure_receipt(
         "SELECT case_id,contact_id,attempt_state,outcome_state,result_version,idem_digest,request_id
          FROM crm_privacy_contact_redactions WHERE tenant=? AND idem_key=?",
         &[
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(input.key),
         ],
     )?
@@ -2401,7 +2443,7 @@ async fn contact_erasure_receipt(
         "SELECT digest,state,original_request_id FROM crm_contact_point_receipts
          WHERE tenant=? AND key=?",
         &[
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(input.key),
         ],
     )?
@@ -2409,7 +2451,7 @@ async fn contact_erasure_receipt(
     .await?
     .ok_or_else(invalid)?;
     let owner_point = contact_points::decode(&owner_receipt.state)?;
-    let current = contact_points::load(db, &actor.tenant, input.contact_id)
+    let current = contact_points::load(db, tenant, input.contact_id)
         .await?
         .ok_or_else(invalid)?;
     if owner_receipt.digest != hash
@@ -2431,9 +2473,13 @@ async fn contact_erasure_receipt(
         db,
         "SELECT COUNT(*) AS count FROM crm_contact_point_receipts WHERE tenant=?
          AND json_extract(state,'$.contact_point_id')=? AND key<>?
-         AND json_extract(state,'$.receipt_kind') IS NOT 'privacy_minimized_v1'",
+         AND (json_extract(state,'$.receipt_kind') IS NOT 'privacy_minimized_v1'
+          OR json_type(state,'$.contact_point_id') IS NOT 'text'
+          OR json_type(state,'$.version') IS NOT 'integer'
+          OR json_extract(state,'$.version')<=0
+          OR (SELECT COUNT(*) FROM json_each(state))<>3)",
         &[
-            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(tenant),
             JsValue::from_str(input.contact_id),
             JsValue::from_str(input.key),
         ],
@@ -2532,7 +2578,7 @@ pub(super) async fn erase_approved_contact(
             actor.identity
         ]),
     );
-    if let Some(saved) = contact_erasure_receipt(db, actor, &input, &hash, &attempt).await? {
+    if let Some(saved) = contact_erasure_receipt(db, &actor.tenant, &input, &hash, &attempt).await? {
         return Ok(saved);
     }
     let target = retention.canonical_party_id().as_str();
@@ -2603,7 +2649,7 @@ pub(super) async fn erase_approved_contact(
     )?
     .run()
     .await;
-    let lookup = || contact_erasure_receipt(db, actor, &input, &hash, &attempt);
+    let lookup = || contact_erasure_receipt(db, &actor.tenant, &input, &hash, &attempt);
     match super::d1_write::confirm(
         write,
         lookup(),

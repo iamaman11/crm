@@ -973,6 +973,21 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  const afterErasure=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body;
  assert.ok(afterErasure.contactErasureTargets.some(target=>target.contactPointId===eraseContactId&&target.completed));
  assert.equal(afterErasure.privacyCase?.status,6);
+ // A superficially minimized receipt with an extra historical payload must
+ // invalidate the completed readback and replay, not display false success.
+ const minimizedFixture=minimizedReceipts.find(row=>row.key===oldReceipts[0]?.key)!;
+ await sql("UPDATE crm_contact_point_receipts SET state=json_set(state,'$.unexpected_payload',?) WHERE tenant=? AND key=?",
+   "synthetic-old-payload","tenant-a",minimizedFixture.key);
+ try{
+   assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.code,"internal");
+   assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedContactPoint,admin,eraseInput)).body.code,"internal");
+ }finally{
+   await sql("UPDATE crm_contact_point_receipts SET state=? WHERE tenant=? AND key=?",
+     minimizedFixture.state,"tenant-a",minimizedFixture.key);
+ }
+ assert.ok((await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.contactErasureTargets
+   .some(target=>target.contactPointId===eraseContactId&&target.completed));
+ assert.equal((await fixtureRpc(dispatch,privacy.eraseApprovedContactPoint,admin,eraseInput)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:r4Contact})).body.contactPoint?.verified,true);
  console.log(JSON.stringify({event:"crm.native-w8-privacy-contact-erasure",result:"PASS",historical_payload_minimized:true,
    original_commit_versions:true,irreversible:true,atomic_audit:true,canonical_outcome:true,proof_contact_preserved:true,whole_case_completed:false}));
