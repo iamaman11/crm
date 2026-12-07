@@ -814,6 +814,18 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
    assert.deepEqual(await applicationCounts(),beforeApplication);
    assert.equal((await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:appliedParty})).body.party?.displayName,"Before verified application");
  }finally{await sql("DROP TRIGGER fixture_fail_enrichment_application");}
+ // Simulate an authority change inside the atomic transaction, after
+ // the original Party update. The application guard must roll back both.
+ await sql("CREATE TRIGGER fixture_revoke_enrichment_application AFTER UPDATE ON crm_party_records "+
+   "WHEN NEW.tenant='tenant-a' AND NEW.id='enrichment-application-fixture-party' "+
+   "BEGIN UPDATE crm_users SET active=0 WHERE email='native-a@example.test' AND tenant_id='tenant-a'; END");
+ try{
+   await assertUnconfirmed(await sendFixtureRpc(dispatch,methods.applyEnrichmentSuggestion,admin,applyInput,503),
+     "ENRICHMENT_APPLICATION_WRITE_UNCONFIRMED");
+   assert.deepEqual(await applicationCounts(),beforeApplication);
+   const [membership]=await sql("SELECT active FROM crm_users WHERE email=? AND tenant_id=?","native-a@example.test","tenant-a");
+   assert.equal(membership?.active,1);
+ }finally{await sql("DROP TRIGGER fixture_revoke_enrichment_application");}
  const applicationResult=(await fixtureRpc(dispatch,methods.applyEnrichmentSuggestion,admin,applyInput)).body;
  assert.ok(applicationResult.application);
  assert.equal(applicationResult.application.resultingPartyVersion,2n);
@@ -839,7 +851,7 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  await sendFixtureRpc(dispatch,methods.getEnrichmentDraft,tenantB,{
    enrichmentRequestId:applicationRequestId,applicationReceiptIdempotencyKey:applyInput.precondition.idempotencyKey},404);
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-application",result:"PASS",fixture_response_only:true,
-   actual_party_owner_update:true,atomic_audit_rollback:true,review_cas:true,receipt_recovery:true,replay:true,tenant_isolation:true}));
+   actual_party_owner_update:true,atomic_audit_rollback:true,authority_race_rollback:true,review_cas:true,receipt_recovery:true,replay:true,tenant_isolation:true}));
  const secondOwn=(await fixtureRpc(dispatch,methods.createOwnEnrichment,admin,{
    ...authorizedInput,precondition:{idempotencyKey:"enrichment-own-authorization-recheck"}
  })).body.draft;

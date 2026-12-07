@@ -1513,6 +1513,8 @@ struct StoredApplication {
     trace: String,
     owner_state: String,
     owner_trace: String,
+    suggestion_state: String,
+    review_state: String,
 }
 
 pub(super) struct ApplicationSaved {
@@ -1525,7 +1527,14 @@ pub(super) struct ApplicationSaved {
 
 const APPLICATION_COLUMNS: &str =
     "a.request_id,a.suggestion_id,a.decision_id,a.attempt_id,a.state,a.target_key,a.idem_digest,a.trace,
-     r.state AS owner_state,r.original_request_id AS owner_trace";
+     r.state AS owner_state,r.original_request_id AS owner_trace,
+     s.value AS suggestion_state,d.state AS review_state";
+
+const APPLICATION_JOINS: &str =
+    "JOIN crm_party_receipts r ON r.tenant=a.tenant AND r.key=a.target_key
+     JOIN crm_enrichment_review_decisions d ON d.tenant=a.tenant AND d.decision_id=a.decision_id
+     JOIN crm_enrichment_request_receipts source ON source.tenant=d.tenant AND source.provider_receipt_id=d.response_receipt_id
+     JOIN json_each(source.suggestion_states) s ON json_extract(s.value,'$.suggestion_id')=a.suggestion_id";
 
 fn decode_application(
     row: StoredApplication,
@@ -1537,6 +1546,12 @@ fn decode_application(
         .map_err(|error| worker::Error::RustError(error.code))?;
     let owner = crm_parties::decode_party_state(row.owner_state.as_bytes())
         .map_err(|error| worker::Error::RustError(error.code))?;
+    let suggestion = crm_customer_enrichment::decode_suggestion_state(
+        row.suggestion_state.as_bytes(),
+    )
+    .map_err(|_| invalid_response_evidence())?;
+    let decision = crm_customer_enrichment::decode_review_decision_state(row.review_state.as_bytes())
+        .map_err(|_| invalid_response_evidence())?;
     let Some(recorded) = attempt.recorded_outcome() else {
         return Err(invalid_response_evidence());
     };
@@ -1555,6 +1570,10 @@ fn decode_application(
         || business_transaction_id.as_str() != row.trace
         || row.owner_trace != row.trace
         || owner.party_id().as_str() != attempt.target().resource_id
+        || row.request_id != suggestion.request_id().as_str()
+        || !attempt.matches_review(&suggestion, &decision)
+        || decision.kind() != crm_customer_enrichment::ReviewDecisionKind::Accepted
+        || owner.display_name() != suggestion.proposed_value()
         || u64::try_from(owner.version()).ok() != Some(*resulting_target_version)
         || attempt.target().resource_version.checked_add(1) != Some(*resulting_target_version)
     {
@@ -1578,7 +1597,7 @@ async fn stored_application_receipt(
         db,
         &format!(
             "SELECT {APPLICATION_COLUMNS} FROM crm_enrichment_applications a
-             JOIN crm_party_receipts r ON r.tenant=a.tenant AND r.key=a.target_key
+             {APPLICATION_JOINS}
              WHERE a.tenant=? AND a.idem_key=?"
         ),
         &[JsValue::from_str(tenant), JsValue::from_str(key)],
@@ -1609,7 +1628,7 @@ pub(super) async fn applications_for_response(
         db,
         &format!(
             "SELECT {APPLICATION_COLUMNS} FROM crm_enrichment_applications a
-             JOIN crm_party_receipts r ON r.tenant=a.tenant AND r.key=a.target_key
+             {APPLICATION_JOINS}
              WHERE a.tenant=? AND a.request_id=?"
         ),
         &[
@@ -2174,7 +2193,7 @@ pub(super) async fn privacy_scope_inventory(
             &format!(
                 "SELECT {APPLICATION_COLUMNS} FROM crm_enrichment_applications a
                  JOIN crm_enrichment_requests q ON q.tenant=a.tenant AND q.id=a.request_id
-                 JOIN crm_party_receipts r ON r.tenant=a.tenant AND r.key=a.target_key
+                 {APPLICATION_JOINS}
                  WHERE a.tenant=? AND q.party_id=? AND a.attempt_id>? ORDER BY a.attempt_id LIMIT 100"
             ),
             &[

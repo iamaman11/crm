@@ -923,7 +923,15 @@ pub(super) async fn update_typed(
         )));
     };
     let (party, statement) = match prepare_update(
-        db, actor, party, id, name, expected_version, key, &hash, request_id,
+        db,
+        actor,
+        party,
+        id,
+        name,
+        expected_version,
+        key,
+        &hash,
+        request_id,
     )? {
         Ok(prepared) => prepared,
         Err(failure) => return Ok(Err(failure)),
@@ -1008,7 +1016,10 @@ pub(super) async fn commit_enrichment_application(
     }
     let id = command.party_id.as_str();
     let Some(party) = stored(db, &actor.tenant, id).await? else {
-        return Ok(Err(MutationFailure::domain("NOT_FOUND", ErrorCode::NotFound)));
+        return Ok(Err(MutationFailure::domain(
+            "NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
     };
     let hash = digest(
         "update",
