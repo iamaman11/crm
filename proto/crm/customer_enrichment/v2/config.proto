@@ -205,11 +205,42 @@ message EnrichmentAuthorizationCheck {
   google.protobuf.Timestamp evaluated_at = 3;
 }
 
+enum EnrichmentResponseClass {
+  ENRICHMENT_RESPONSE_CLASS_UNSPECIFIED = 0;
+  ENRICHMENT_RESPONSE_CLASS_SUCCESS = 1;
+  ENRICHMENT_RESPONSE_CLASS_NO_MATCH = 2;
+  ENRICHMENT_RESPONSE_CLASS_RETRYABLE_FAILURE = 3;
+  ENRICHMENT_RESPONSE_CLASS_TERMINAL_FAILURE = 4;
+}
+
+message EnrichmentSuggestionComparison {
+  string suggestion_id = 1;
+  string proposed_display_name = 2;
+  string license_id = 3;
+  optional uint32 confidence_basis_points = 4;
+  google.protobuf.Timestamp fresh_until = 5;
+  google.protobuf.Timestamp expires_at = 6;
+  bool fresh = 7;
+}
+
+message EnrichmentResponseEvidence {
+  string provider_receipt_id = 1;
+  uint32 retry_generation = 2;
+  EnrichmentResponseClass response_class = 3;
+  google.protobuf.Timestamp retrieved_at = 4;
+  string current_display_name = 5;
+  int64 current_party_version = 6;
+  bool target_version_matches = 7;
+  repeated EnrichmentSuggestionComparison suggestions = 8;
+}
+
 message GetEnrichmentDraftResponse {
   EnrichmentRequestDraft draft = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
   // Only for an explicit current request ID, not a historical receipt lookup.
   EnrichmentAuthorizationCheck authorization_check = 3;
+  // Canonical committed evidence only; never synthesized from a queued request.
+  EnrichmentResponseEvidence response_evidence = 4;
 }
 enum EnrichmentDraftStatusFilter {
   ENRICHMENT_DRAFT_STATUS_FILTER_UNSPECIFIED = 0;
@@ -217,6 +248,10 @@ enum EnrichmentDraftStatusFilter {
   ENRICHMENT_DRAFT_STATUS_FILTER_CANCELLED = 2;
   ENRICHMENT_DRAFT_STATUS_FILTER_EXPIRED = 3;
   ENRICHMENT_DRAFT_STATUS_FILTER_QUEUED = 4;
+  ENRICHMENT_DRAFT_STATUS_FILTER_DISPATCHED = 5;
+  ENRICHMENT_DRAFT_STATUS_FILTER_SUGGESTIONS_MATERIALIZED = 6;
+  ENRICHMENT_DRAFT_STATUS_FILTER_FAILED_RETRYABLE = 7;
+  ENRICHMENT_DRAFT_STATUS_FILTER_FAILED_TERMINAL = 8;
 }
 message ListEnrichmentDraftsRequest {
   string party_id = 1;

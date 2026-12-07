@@ -107,14 +107,7 @@ impl EnrichmentV2Service {
         value: &crm_customer_enrichment::EnrichmentRequest,
         version: i64,
     ) -> std::result::Result<enrichment_wire::EnrichmentRequestDraft, ConnectError> {
-        use crm_customer_enrichment::EnrichmentRequestStatus;
-        let status = match value.status() {
-            EnrichmentRequestStatus::Created => "created",
-            EnrichmentRequestStatus::Queued => "queued",
-            EnrichmentRequestStatus::Cancelled => "cancelled",
-            EnrichmentRequestStatus::Expired => "expired",
-            _ => return Err(ConnectError::internal("unexpected enrichment draft state")),
-        };
+        let status = value.status().as_str();
         Ok(enrichment_wire::EnrichmentRequestDraft {
             request_id: value.request_id().as_str().to_owned(),
             party_id: value.target().resource_id.clone(),
@@ -331,6 +324,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             None
         };
         let mut authorization_check = None;
+        let mut response_evidence = None;
         let draft = if input.enrichment_request_id.is_empty() {
             let saved = saved
                 .as_ref()
@@ -379,11 +373,59 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                 evaluated_at: Some(Self::timestamp(check.evaluated_at_unix_ms)?).into(),
                 ..Default::default()
             });
+            if let Some(evidence) = owner::latest_response_evidence(&db, tenant, &value)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            {
+                use crm_customer_enrichment::ProviderResponseClass;
+                use enrichment_wire::EnrichmentResponseClass as WireClass;
+                let response_class = match evidence.receipt.response_class() {
+                    ProviderResponseClass::Success => WireClass::ENRICHMENT_RESPONSE_CLASS_SUCCESS,
+                    ProviderResponseClass::NoMatch => WireClass::ENRICHMENT_RESPONSE_CLASS_NO_MATCH,
+                    ProviderResponseClass::RetryableFailure => {
+                        WireClass::ENRICHMENT_RESPONSE_CLASS_RETRYABLE_FAILURE
+                    }
+                    ProviderResponseClass::TerminalFailure => {
+                        WireClass::ENRICHMENT_RESPONSE_CLASS_TERMINAL_FAILURE
+                    }
+                };
+                let party = super::super::parties::stored(&db, tenant, &value.target().resource_id)
+                    .await
+                    .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                    .ok_or_else(|| ConnectError::internal("ENRICHMENT_PARTY_NOT_FOUND"))?;
+                let now = super::super::now_nanos() as u64 / 1_000_000;
+                let mut suggestions = Vec::with_capacity(evidence.suggestions.len());
+                for suggestion in evidence.suggestions {
+                    suggestions.push(enrichment_wire::EnrichmentSuggestionComparison {
+                        suggestion_id: suggestion.suggestion_id().as_str().to_owned(),
+                        proposed_display_name: suggestion.proposed_value().to_owned(),
+                        license_id: suggestion.license_id().to_owned(),
+                        confidence_basis_points: suggestion.confidence_basis_points().map(u32::from),
+                        fresh_until: Some(Self::timestamp(suggestion.fresh_until_unix_ms())?).into(),
+                        expires_at: Some(Self::timestamp(suggestion.expires_at_unix_ms())?).into(),
+                        fresh: suggestion.is_fresh_at(now),
+                        ..Default::default()
+                    });
+                }
+                response_evidence = Some(enrichment_wire::EnrichmentResponseEvidence {
+                    provider_receipt_id: evidence.receipt.receipt_id().as_str().to_owned(),
+                    retry_generation: evidence.generation,
+                    response_class: response_class.into(),
+                    retrieved_at: Some(Self::timestamp(evidence.receipt.retrieved_at_unix_ms())?).into(),
+                    current_display_name: party.display_name().to_owned(),
+                    current_party_version: party.version(),
+                    target_version_matches: u64::try_from(party.version()).ok()
+                        == Some(value.target().resource_version),
+                    suggestions,
+                    ..Default::default()
+                });
+            }
             Self::draft_wire(&value, row.version)?
         };
         RpcResponse::ok(enrichment_wire::GetEnrichmentDraftResponse {
             draft: Some(draft).into(),
             authorization_check: authorization_check.into(),
+            response_evidence: response_evidence.into(),
             confirmed_mutation: saved
                 .map(|saved| core_v2::MutationCommitEvidence {
                     request_id: self.request_id.clone(),
@@ -417,6 +459,18 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             }
             buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_QUEUED) => {
                 Some("queued")
+            }
+            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_DISPATCHED) => {
+                Some("dispatched")
+            }
+            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_SUGGESTIONS_MATERIALIZED) => {
+                Some("suggestions_materialized")
+            }
+            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_FAILED_RETRYABLE) => {
+                Some("failed_retryable")
+            }
+            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_FAILED_TERMINAL) => {
+                Some("failed_terminal")
             }
             _ => {
                 return Err(ConnectError::invalid_argument(

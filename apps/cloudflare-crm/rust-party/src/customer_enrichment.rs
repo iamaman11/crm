@@ -1,6 +1,7 @@
 //! Original customer-enrichment immutable provider/mapping definitions and preflight.
 //! Local request authorization uses original signed ContactPoint evidence.
-//! No provider network, credentials, responses or Party updates.
+//! Committed provider evidence is read via original owner codecs; no provider
+//! network or Party mutation is inferred from a local authorization.
 use super::{access, bind};
 use crm_customer_enrichment::{
     MappingDraft, MappingNormalization, MappingVersion, ProviderProfileDraft,
@@ -1016,9 +1017,127 @@ pub(super) async fn list_request_drafts(
     Ok((rows, next))
 }
 
+#[derive(Deserialize)]
+struct StoredProviderResponse {
+    state: String,
+    provider_receipt_id: String,
+    provider_generation: u32,
+    provider_response_state: String,
+    suggestion_states: String,
+}
+
+pub(super) struct ResponseEvidence {
+    pub(super) receipt: crm_customer_enrichment::ProviderResponseReceipt,
+    pub(super) generation: u32,
+    pub(super) suggestions: Vec<crm_customer_enrichment::Suggestion>,
+}
+
+fn invalid_response_evidence() -> worker::Error {
+    worker::Error::RustError("ENRICHMENT_RESPONSE_EVIDENCE_INVALID".into())
+}
+
+fn decode_response_evidence(
+    row: StoredProviderResponse,
+    current: &EnrichmentRequest,
+) -> Result<ResponseEvidence> {
+    use crm_customer_enrichment::{
+        ProviderResponseClass, decode_provider_response_receipt_state, decode_suggestion_state,
+    };
+    let transition = decode_enrichment_request_state(row.state.as_bytes())
+        .map_err(|_| invalid_response_evidence())?;
+    let receipt = decode_provider_response_receipt_state(row.provider_response_state.as_bytes())
+        .map_err(|_| invalid_response_evidence())?;
+    if transition.request_id() != current.request_id()
+        || transition.tenant_id() != current.tenant_id()
+        || transition.target() != current.target()
+        || transition.provider_profile_version_id() != current.provider_profile_version_id()
+        || transition.mapping_version_id() != current.mapping_version_id()
+        || transition.policy_evidence() != current.policy_evidence()
+        || transition.retry_generation() != row.provider_generation
+        || row.provider_generation > current.retry_generation()
+        || receipt.receipt_id().as_str() != row.provider_receipt_id
+        || receipt.request_id() != transition.request_id()
+        || receipt.provider_profile_version_id() != transition.provider_profile_version_id()
+        || receipt.mapping_version_id() != transition.mapping_version_id()
+        || receipt.retrieved_at_unix_ms() > transition.updated_at_unix_ms()
+    {
+        return Err(invalid_response_evidence());
+    }
+    let states: Vec<String> =
+        serde_json::from_str(&row.suggestion_states).map_err(|_| invalid_response_evidence())?;
+    let suggestions = states
+        .iter()
+        .map(|state| decode_suggestion_state(state.as_bytes()).map_err(|_| invalid_response_evidence()))
+        .collect::<Result<Vec<_>>>()?;
+    let mut ids = std::collections::BTreeSet::new();
+    if suggestions.iter().any(|suggestion| {
+        !suggestion.matches_request_response(&transition, &receipt)
+            || !ids.insert(suggestion.suggestion_id().clone())
+    }) {
+        return Err(invalid_response_evidence());
+    }
+    let valid = match receipt.response_class() {
+        ProviderResponseClass::Success | ProviderResponseClass::NoMatch => {
+            transition.status() == EnrichmentRequestStatus::SuggestionsMaterialized
+                && transition.response_receipt_id() == Some(receipt.receipt_id())
+                && (receipt.response_class() == ProviderResponseClass::Success)
+                    != suggestions.is_empty()
+        }
+        ProviderResponseClass::RetryableFailure => {
+            transition.status() == EnrichmentRequestStatus::FailedRetryable
+                && transition.response_receipt_id().is_none()
+                && suggestions.is_empty()
+        }
+        ProviderResponseClass::TerminalFailure => {
+            transition.status() == EnrichmentRequestStatus::FailedTerminal
+                && transition.response_receipt_id().is_none()
+                && suggestions.is_empty()
+        }
+    };
+    if !valid {
+        return Err(invalid_response_evidence());
+    }
+    Ok(ResponseEvidence {
+        receipt,
+        generation: row.provider_generation,
+        suggestions,
+    })
+}
+
+pub(super) async fn latest_response_evidence(
+    db: &D1Database,
+    tenant: &str,
+    current: &EnrichmentRequest,
+) -> Result<Option<ResponseEvidence>> {
+    let row = bind(
+        db,
+        "SELECT state,provider_receipt_id,provider_generation,provider_response_state,suggestion_states
+         FROM crm_enrichment_request_receipts WHERE tenant=? AND json_extract(state,'$.request_id')=?
+         AND provider_receipt_id IS NOT NULL ORDER BY provider_generation DESC LIMIT 1",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(current.request_id().as_str()),
+        ],
+    )?
+    .first::<StoredProviderResponse>(None)
+    .await?;
+    let evidence = row
+        .map(|row| decode_response_evidence(row, current))
+        .transpose()?;
+    if current.response_receipt_id().is_some_and(|id| {
+        evidence.as_ref().is_none_or(|value| value.receipt.receipt_id() != id)
+    }) || matches!(
+        current.status(),
+        EnrichmentRequestStatus::FailedRetryable | EnrichmentRequestStatus::FailedTerminal
+    ) && evidence.as_ref().is_none_or(|value| value.generation != current.retry_generation())
+    {
+        return Err(invalid_response_evidence());
+    }
+    Ok(evidence)
+}
+
 // Exact subject-linked requests and immutable receipt snapshots, including
-// the subject's own request authorization. Provider responses and suggestions
-// are not yet covered.
+// canonical response and suggestion evidence. Full privacy execution is separate.
 fn local_request_policy_valid(value: &EnrichmentRequest) -> bool {
     match value.policy_evidence().legal_basis_code.as_str() {
         "not_assessed" => value.policy_evidence().consent_evidence_reference.is_none(),
@@ -1041,6 +1160,7 @@ pub(super) async fn privacy_scope_inventory(
 )> {
     use crm_customer_enrichment::{
         ENRICHMENT_REQUEST_RECORD_TYPE, LIFECYCLE_STATE_RETENTION_POLICY_ID,
+        PROVIDER_RESPONSE_RECEIPT_RECORD_TYPE, SUGGESTION_RECORD_TYPE,
     };
     use crm_customer_privacy::{ContributionCompletenessProof, EvidenceClass, ScopeResource};
     use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
@@ -1084,13 +1204,8 @@ pub(super) async fn privacy_scope_inventory(
                 || value.tenant_id().as_str() != tenant
                 || value.target().resource_id != party_id
                 || !local_request_policy_valid(&value)
-                || !matches!(
-                    (value.status(), row.status.as_str(), version),
-                    (EnrichmentRequestStatus::Created, "created", 1)
-                        | (EnrichmentRequestStatus::Queued, "queued", 1)
-                        | (EnrichmentRequestStatus::Cancelled, "cancelled", 2)
-                        | (EnrichmentRequestStatus::Expired, "expired", 2)
-                )
+                || value.status().as_str() != row.status
+                || version == 0
             {
                 return Err(invalid());
             }
@@ -1118,13 +1233,18 @@ pub(super) async fn privacy_scope_inventory(
         version: String,
         state: String,
         live_version: String,
+        provider_receipt_id: Option<String>,
+        provider_generation: Option<u32>,
+        provider_response_state: Option<String>,
+        suggestion_states: Option<String>,
     }
     let mut after = String::new();
     loop {
         let rows = bind(
             db,
             "SELECT r.key,CAST(r.version AS TEXT) AS version,r.state,
-             CAST(q.version AS TEXT) AS live_version
+             CAST(q.version AS TEXT) AS live_version,r.provider_receipt_id,
+             r.provider_generation,r.provider_response_state,r.suggestion_states
              FROM crm_enrichment_request_receipts r
              JOIN crm_enrichment_requests q
                ON q.tenant=r.tenant AND q.id=json_extract(r.state,'$.request_id')
@@ -1152,13 +1272,7 @@ pub(super) async fn privacy_scope_inventory(
                 || value.target().resource_id != party_id
                 || !local_request_policy_valid(&value)
                 || version > live_version
-                || !matches!(
-                    (value.status(), version),
-                    (EnrichmentRequestStatus::Created, 1)
-                        | (EnrichmentRequestStatus::Queued, 1)
-                        | (EnrichmentRequestStatus::Cancelled, 2)
-                        | (EnrichmentRequestStatus::Expired, 2)
-                )
+                || version == 0
             {
                 return Err(invalid());
             }
@@ -1188,6 +1302,53 @@ pub(super) async fn privacy_scope_inventory(
                 )
                 .map_err(|_| invalid())?,
             );
+            match (
+                row.provider_receipt_id,
+                row.provider_generation,
+                row.provider_response_state,
+                row.suggestion_states,
+            ) {
+                (Some(id), Some(generation), Some(response), Some(suggestions)) => {
+                    let evidence = decode_response_evidence(
+                        StoredProviderResponse {
+                            state: row.state,
+                            provider_receipt_id: id,
+                            provider_generation: generation,
+                            provider_response_state: response,
+                            suggestion_states: suggestions,
+                        },
+                        &value,
+                    )?;
+                    resources.push(
+                        ScopeResource::new(
+                            PROVIDER_RESPONSE_RECEIPT_RECORD_TYPE,
+                            RecordId::try_new(evidence.receipt.receipt_id().as_str())
+                                .map_err(|_| invalid())?,
+                            1,
+                            DataClass::Personal,
+                            EvidenceClass::ImmutableRequiredEvidence,
+                            retention.clone(),
+                        )
+                        .map_err(|_| invalid())?,
+                    );
+                    for suggestion in evidence.suggestions {
+                        resources.push(
+                            ScopeResource::new(
+                                SUGGESTION_RECORD_TYPE,
+                                RecordId::try_new(suggestion.suggestion_id().as_str())
+                                    .map_err(|_| invalid())?,
+                                1,
+                                DataClass::Personal,
+                                EvidenceClass::RetainMinimizedEvidence,
+                                retention.clone(),
+                            )
+                            .map_err(|_| invalid())?,
+                        );
+                    }
+                }
+                (None, None, None, None) => {}
+                _ => return Err(invalid()),
+            }
             after = row.key;
         }
         if terminal {
@@ -1197,7 +1358,7 @@ pub(super) async fn privacy_scope_inventory(
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
     let digest: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
-            "enrichment-local-request-scope-v3",
+            "enrichment-local-response-scope-v4",
             request_cursor,
             tenant,
             party_id,

@@ -208,6 +208,10 @@ pub enum EnrichmentRequestStatus {
 }
 
 impl EnrichmentRequestStatus {
+    pub fn as_str(self) -> &'static str {
+        status_name(self)
+    }
+
     pub const fn is_terminal(self) -> bool {
         matches!(
             self,
@@ -996,6 +1000,38 @@ impl Suggestion {
 
     pub fn proposed_value(&self) -> &str {
         &self.proposed_value
+    }
+
+    pub fn request_id(&self) -> &EnrichmentRequestId {
+        &self.request_id
+    }
+
+    pub fn license_id(&self) -> &str {
+        &self.license_id
+    }
+
+    pub const fn confidence_basis_points(&self) -> Option<u16> {
+        self.confidence_basis_points
+    }
+
+    pub const fn fresh_until_unix_ms(&self) -> u64 {
+        self.fresh_until_unix_ms
+    }
+
+    pub fn matches_request_response(
+        &self,
+        request: &EnrichmentRequest,
+        receipt: &ProviderResponseReceipt,
+    ) -> bool {
+        self.request_id == *request.request_id()
+            && self.response_receipt_id == *receipt.receipt_id()
+            && self.provider_profile_version_id == *request.provider_profile_version_id()
+            && self.mapping_version_id == *request.mapping_version_id()
+            && self.target == *request.target()
+            && self.retrieved_at_unix_ms == receipt.retrieved_at_unix_ms()
+            && self.purpose_code == request.policy_evidence().purpose_code
+            && self.legal_basis_code == request.policy_evidence().legal_basis_code
+            && self.consent_evidence_reference == request.policy_evidence().consent_evidence_reference
     }
 
     pub fn proposed_value_digest(&self) -> &[u8; 32] {

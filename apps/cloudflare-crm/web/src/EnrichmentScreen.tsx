@@ -1,7 +1,7 @@
 import {useCallback,useState} from "react";
 import {Button,Card,RecordPanel,RecordActions,FeedbackPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,field,timestamp,dateText} from "./api";
-import {RawPayloadPolicy,EnrichmentDraftStatusFilter,EnrichmentAuthorizationStatus} from "@ultimate-crm/client/cloudflare";
+import {RawPayloadPolicy,EnrichmentDraftStatusFilter,EnrichmentAuthorizationStatus,EnrichmentResponseClass} from "@ultimate-crm/client/cloudflare";
 import {enumValue,boundedInt} from "./enumFields";
 import {PartyPicker} from "./Pickers";
 import {partyHref} from "./routes";
@@ -15,6 +15,28 @@ function authorizationStatusText(status:EnrichmentAuthorizationStatus):string {
     case EnrichmentAuthorizationStatus.CONTACT_CHANGED:return "Версия подтверждённого контакта изменилась; необходимо новое разрешение.";
     case EnrichmentAuthorizationStatus.SUBJECT_PROOF_INVALID:return "Подтверждение принадлежности контакта больше не действует.";
     default:return "Действительность разрешения не установлена.";
+  }
+}
+function requestStatusText(status:string):string {
+  switch(status){
+    case "created":return "Ожидает проверки основания";
+    case "queued":return "Разрешено субъектом; отправка недоступна";
+    case "dispatched":return "Передача зарегистрирована";
+    case "suggestions_materialized":return "Ответ и предложения сохранены";
+    case "failed_retryable":return "Ошибка; возможна повторная попытка";
+    case "failed_terminal":return "Окончательная ошибка";
+    case "cancelled":return "Отменено";
+    case "expired":return "Истекло";
+    default:return "Неизвестный статус";
+  }
+}
+function responseClassText(status:EnrichmentResponseClass):string {
+  switch(status){
+    case EnrichmentResponseClass.SUCCESS:return "Получены предложения";
+    case EnrichmentResponseClass.NO_MATCH:return "Совпадений нет";
+    case EnrichmentResponseClass.RETRYABLE_FAILURE:return "Временная ошибка";
+    case EnrichmentResponseClass.TERMINAL_FAILURE:return "Окончательная ошибка";
+    default:return "Неизвестный результат";
   }
 }
 export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
@@ -133,23 +155,28 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
       <PartyPicker label="Участник задания" required={false} value={draftParty} onSelect={id=>{setDraftParty(id);setDraftCursor("");}}/>
       <SelectField label="Статус черновика" value={draftStatus} onChange={e=>{
         setDraftStatus(enumValue(e.target.value,[EnrichmentDraftStatusFilter.UNSPECIFIED,EnrichmentDraftStatusFilter.CREATED,
-          EnrichmentDraftStatusFilter.CANCELLED,EnrichmentDraftStatusFilter.EXPIRED,EnrichmentDraftStatusFilter.QUEUED],"Статус черновика"));setDraftCursor("");
+          EnrichmentDraftStatusFilter.CANCELLED,EnrichmentDraftStatusFilter.EXPIRED,EnrichmentDraftStatusFilter.QUEUED,
+          EnrichmentDraftStatusFilter.DISPATCHED,EnrichmentDraftStatusFilter.SUGGESTIONS_MATERIALIZED,
+          EnrichmentDraftStatusFilter.FAILED_RETRYABLE,EnrichmentDraftStatusFilter.FAILED_TERMINAL],"Статус черновика"));setDraftCursor("");
       }}>
         <option value={EnrichmentDraftStatusFilter.UNSPECIFIED}>Все</option>
         <option value={EnrichmentDraftStatusFilter.CREATED}>Ожидает проверки</option>
         <option value={EnrichmentDraftStatusFilter.QUEUED}>Разрешено субъектом</option>
         <option value={EnrichmentDraftStatusFilter.CANCELLED}>Отменено</option>
         <option value={EnrichmentDraftStatusFilter.EXPIRED}>Истекло</option>
+        <option value={EnrichmentDraftStatusFilter.DISPATCHED}>Передача зарегистрирована</option>
+        <option value={EnrichmentDraftStatusFilter.SUGGESTIONS_MATERIALIZED}>Ответ сохранён</option>
+        <option value={EnrichmentDraftStatusFilter.FAILED_RETRYABLE}>Временная ошибка</option>
+        <option value={EnrichmentDraftStatusFilter.FAILED_TERMINAL}>Окончательная ошибка</option>
       </SelectField>
       <MutationNotice state={draftMutation}/>
       {draftReview.error&&<FeedbackPanel tone="danger" title={draftReview.error}/>}
       {drafts.data?.drafts.map(d=><article key={d.requestId} aria-label={"Задание "+d.requestId}>
-        <p><a href={partyHref(d.partyId)}>Участник</a> · {d.purposeCode} · {d.status==="created"?"Ожидает проверки основания":d.status==="queued"?"Разрешено субъектом; отправка недоступна":d.status==="expired"?"Истекло":d.status==="cancelled"?"Отменено":"Неизвестный статус"} · версия {d.version.toString()}</p>
+        <p><a href={partyHref(d.partyId)}>Участник</a> · {d.purposeCode} · {requestStatusText(d.status)} · версия {d.version.toString()}</p>
         <p>{d.requestId} · {d.mappingVersionId}</p>
         <p>Срок действия: {dateText(d.expiresAt)} · исходная версия участника {d.partyVersion.toString()}</p>
         {d.ownAuthorizationRecorded&&<p>Зафиксировано разрешение субъекта на это задание. Это не подтверждение передачи или получения ответа провайдера.</p>}
-        {(d.status==="created"||d.status==="queued")&&<>
-          <Button variant="secondary" disabled={draftReview.busy} onClick={()=>void draftReview.run(async signal=>({
+        <Button variant="secondary" disabled={draftReview.busy} onClick={()=>void draftReview.run(async signal=>({
             requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({
               enrichmentRequestId:d.requestId
             },{signal})
@@ -160,6 +187,22 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
             <p>Проверено: {dateText(draftReview.data.result.authorizationCheck.evaluatedAt)}. Это не разрешение на отправку провайдеру.</p>
             <ul>{draftReview.data.result.authorizationCheck.configurationBlockers.map(code=><li key={code}>{code==="party_version_changed"?"Изменилась версия участника":code==="provider_profile_not_effective"?"Профиль не действует":code}</li>)}</ul>
           </div>}
+        {draftReview.data?.requestId===d.requestId&&draftReview.data.result.responseEvidence&&(()=>{
+          const evidence=draftReview.data.result.responseEvidence;
+          return <div aria-label="Сохранённый ответ">
+            <p>{responseClassText(evidence.responseClass)} · {dateText(evidence.retrievedAt)}</p>
+            <p>Квитанция: {evidence.providerReceiptId} · попытка {evidence.retryGeneration}</p>
+            <p>Текущее имя: {evidence.currentDisplayName} · версия {evidence.currentPartyVersion.toString()}</p>
+            {!evidence.targetVersionMatches&&<p>Исходная версия изменилась. Автоматическое применение невозможно.</p>}
+            {evidence.suggestions.map(s=><div key={s.suggestionId}>
+              <p>Предложение: {s.proposedDisplayName}</p>
+              <p>Лицензия: {s.licenseId}{s.confidenceBasisPoints!==undefined&&` · уверенность ${s.confidenceBasisPoints/100}%`}</p>
+              <p>{s.fresh?"Актуально":"Не актуально"} · срок актуальности: {dateText(s.freshUntil)}</p>
+            </div>)}
+            <p>Сравнение не изменяет данные участника.</p>
+          </div>;
+        })()}
+        {(d.status==="created"||d.status==="queued")&&<>
           <Button variant="secondary" disabled={draftMutation.busy||draftMutation.pending}
             onClick={()=>{draftMutation.changed();void draftMutation.runIntent(()=>prepareMutation(api.enrichment.cancelEnrichmentDraft,{
               enrichmentRequestId:d.requestId,precondition:{expectedVersion:d.version,idempotencyKey:draftMutation.key}
