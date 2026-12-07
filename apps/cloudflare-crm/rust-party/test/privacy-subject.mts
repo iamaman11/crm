@@ -850,6 +850,10 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    ...consentDisclosureInput,consentDisclosure:{...consentDisclosureInput.consentDisclosure,expectedCaseVersion:6n}})).body.code,"failed_precondition");
  assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,{
    ...contactDisclosureInput,contactDisclosure:{...contactDisclosureInput.contactDisclosure,expectedCaseVersion:6n}})).body.code,"failed_precondition");
+ const bundleInput={caseId:accessCaseId,disclosureBundle:{expectedCaseVersion:7n,planDigest:accessReview.planDigest}};
+ assert.equal(accessReview.disclosureBundle,undefined);
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,{
+   ...bundleInput,disclosureBundle:{...bundleInput.disclosureBundle,expectedCaseVersion:6n}})).body.code,"failed_precondition");
  const exportMethods=CustomerDataExportService.method;
  const approvedExportId="approved-party-export-"+randomUUID();
  const accessExportInput={exportJobId:approvedExportId,kindFilter:PartyExportKind.PERSON,maximumResources:1,
@@ -902,6 +906,31 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    ...consentDisclosureInput,consentDisclosure:{...consentDisclosureInput.consentDisclosure,planDigest:new Uint8Array(32)}})).body.code,"aborted");
  assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,{
    ...consentDisclosureInput,contactDisclosure:contactDisclosureInput.contactDisclosure})).body.code,"invalid_argument");
+ const bundle=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,bundleInput)).body.disclosureBundle;
+ assert.ok(bundle?.party);
+ const originalParty=(await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:pagingPersonId})).body.party;
+ assert.deepEqual(bundle.party,originalParty);
+ assert.equal(bundle.manifestId,contactDisclosure.manifestId);
+ assert.deepEqual(bundle.manifestDigest,contactDisclosure.manifestDigest);
+ assert.deepEqual(bundle.planDigest,accessReview.planDigest);
+ assert.deepEqual(bundle.approvalRetentionDigest,disclosurePlan.approvalRetentionDigest);
+ assert.deepEqual(bundle.contactPoints.find(point=>point.contactPointId===r4Contact),originalContact);
+ assert.deepEqual(bundle.authorizations.find(item=>item.authorizationId===planGrantId),originalConsent);
+ assert.ok(bundle.contactPoints.every(point=>point.partyId===pagingPersonId&&point.contactPointId!==r3Contact));
+ assert.ok(bundle.authorizations.every(item=>item.partyId===pagingPersonId));
+ assert.deepEqual(bundle.contactPoints.map(point=>point.contactPointId).sort(),
+   disclosurePlan.contactDisclosureTargets.map(item=>item.contactPointId).sort());
+ assert.deepEqual(bundle.authorizations.map(item=>item.authorizationId).sort(),
+   disclosurePlan.consentDisclosureTargets.map(item=>item.authorizationId).sort());
+ assert.equal(bundle.disclosedItemCount,1+bundle.contactPoints.length+bundle.authorizations.length);
+ assert.equal(bundle.manifestItemCount,bundle.disclosedItemCount+bundle.unresolvedItems.length);
+ assert.equal(bundle.manifestPayloadComplete,bundle.unresolvedItems.length===0);
+ assert.ok(bundle.unresolvedItems.every(item=>item.planItemDigest.length===32));
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,viewer,bundleInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,tenantB,bundleInput)).body.code,"not_found");
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,knownService,bundleInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,{
+   ...bundleInput,contactDisclosure:contactDisclosureInput.contactDisclosure})).body.code,"invalid_argument");
  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),beforeContactDisclosure);
  assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,admin,{
    ...accessExportInput,approvedPrivacyPlanDigest:new Uint8Array(32)})).body.code,"aborted");
@@ -925,6 +954,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpcError(dispatch,exportMethods.startPartyExportExecution,admin,exportExecuteInput)).body.code,"failed_precondition");
  assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,contactDisclosureInput)).body.code,"failed_precondition");
  assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,consentDisclosureInput)).body.code,"failed_precondition");
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,bundleInput)).body.code,"failed_precondition");
  await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{holdId:exportHoldId,
    precondition:{expectedVersion:1n,idempotencyKey:"release-"+exportHoldId}});
  const exportExecuted=await fixtureRpc(dispatch,exportMethods.startPartyExportExecution,admin,exportExecuteInput);
@@ -964,6 +994,10 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.ok(cancelledContactDisclosure.body.code==="failed_precondition"||cancelledContactDisclosure.body.code==="aborted");
  const cancelledConsentDisclosure=await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,consentDisclosureInput);
  assert.ok(cancelledConsentDisclosure.body.code==="failed_precondition"||cancelledConsentDisclosure.body.code==="aborted");
+ const cancelledBundle=await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,bundleInput);
+ assert.ok(cancelledBundle.body.code==="failed_precondition"||cancelledBundle.body.code==="aborted");
+ console.log(JSON.stringify({event:"crm.native-w8-approved-disclosure-bundle",result:"PASS",kind:disclosureKind,
+   original_owners:true,exact_versions:true,coverage:true,role_tenant_hold_cancel:true,read_only:true,full_privacy_completed:false}));
  console.log(JSON.stringify({event:"crm.native-w8-approved-consent-disclosure",result:"PASS",kind:disclosureKind,
    original_owner:true,exact_version:true,manifest:true,role_tenant_hold_cancel:true,read_only:true,full_privacy_completed:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-approved-disclosure-kind",result:"PASS",

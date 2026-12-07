@@ -212,28 +212,58 @@ pub(super) async fn load(db: &D1Database, tenant: &str, id: &str) -> Result<Opti
 }
 // The approved Party view rechecks the case, live identity proof version,
 // canonical lineage and holds in the same statement that reads the endpoint.
-pub(super) async fn load_for_approved_disclosure(
+pub(super) fn prepare_approved_disclosure(
     db: &D1Database,
-    tenant: &str,
+    actor: &access::Actor,
     case_id: &str,
     case_version: u64,
-    contact_id: &str,
-    source_version: u64,
-) -> Result<Option<ContactPoint>> {
+    targets: &[(String, u64)],
+) -> Result<worker::d1::D1PreparedStatement> {
+    let targets = serde_json::to_string(targets)
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
     bind(
         db,
         "SELECT p.state FROM crm_contact_point_records p
          JOIN crm_privacy_approved_party_export_target v
            ON v.tenant=p.tenant AND v.party_id=p.party_id
+         JOIN json_each(?) i ON p.id=json_extract(i.value,'$[0]')
+           AND p.version=json_extract(i.value,'$[1]')
          WHERE p.tenant=? AND v.case_id=? AND v.case_version=?
-           AND p.id=? AND p.version=?",
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=p.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')
+         ORDER BY p.id",
         &[
-            JsValue::from_str(tenant),
+            JsValue::from_str(&targets),
+            JsValue::from_str(&actor.tenant),
             JsValue::from_str(case_id),
             JsValue::from_str(&case_version.to_string()),
-            JsValue::from_str(contact_id),
-            JsValue::from_str(&source_version.to_string()),
+            JsValue::from_str(&actor.identity),
         ],
+    )
+}
+
+pub(super) fn decode_approved_disclosure(result: &worker::D1Result) -> Result<Vec<ContactPoint>> {
+    result
+        .results::<Stored>()?
+        .into_iter()
+        .map(|row| decode(&row.state))
+        .collect()
+}
+
+pub(super) async fn load_for_approved_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+    contact_id: &str,
+    source_version: u64,
+) -> Result<Option<ContactPoint>> {
+    prepare_approved_disclosure(
+        db,
+        actor,
+        case_id,
+        case_version,
+        &[(contact_id.to_owned(), source_version)],
     )?
     .first::<Stored>(None)
     .await?

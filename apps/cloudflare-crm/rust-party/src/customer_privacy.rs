@@ -2504,7 +2504,7 @@ pub(super) async fn approved_contact_disclosure(
     };
     let Some(point) = contact_points::load_for_approved_disclosure(
         db,
-        &actor.tenant,
+        actor,
         case_id,
         expected_version,
         contact_id,
@@ -2617,6 +2617,159 @@ pub(super) async fn approved_consent_disclosure(
         manifest_id: manifest.manifest_id().as_str().to_owned(),
         manifest_digest: *manifest.digest(),
         plan_item_digest: *item.plan_item_digest(),
+    }))
+}
+
+pub(super) struct ApprovedDisclosureBundle {
+    pub(super) manifest: crm_customer_privacy::PrivacyAccessExportManifest,
+    pub(super) party: crm_parties::Party,
+    pub(super) contacts: Vec<crm_contact_points::ContactPoint>,
+    pub(super) authorizations: Vec<crm_consents::ConsentAuthorization>,
+    pub(super) unresolved: Vec<crm_customer_privacy::PrivacyAccessExportManifestItem>,
+}
+
+pub(super) async fn approved_disclosure_bundle(
+    db: &D1Database,
+    actor: &access::Actor,
+    review: &ReviewedPlan,
+    expected_version: u64,
+    expected_digest: &[u8],
+) -> Result<std::result::Result<ApprovedDisclosureBundle, Failure>> {
+    if expected_version == 0 || expected_digest.len() != 32 {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_DISCLOSURE_BUNDLE_INPUT_INVALID",
+            ErrorCode::InvalidArgument,
+        )));
+    }
+    let case_id = review.case.case_id().as_str();
+    let target = match approved_party_export_target(
+        db,
+        actor,
+        case_id,
+        expected_version,
+        Some(expected_digest),
+    )
+    .await?
+    {
+        Ok(target) => target,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    if review.case.version() != expected_version
+        || review.plan.digest().as_slice() != expected_digest
+    {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_APPROVED_PLAN_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let Some(manifest) = review.contact_disclosure_manifest()? else {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_APPROVED_PLAN_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    let mut contact_targets = Vec::new();
+    let mut consent_targets = Vec::new();
+    let mut unresolved = Vec::new();
+    let mut party_version = None;
+    for item in manifest.items() {
+        let selection = (
+            item.resource_id().as_str().to_owned(),
+            item.resource_version(),
+        );
+        if review.contact_disclosure_item(item) {
+            contact_targets.push(selection);
+        } else if review.consent_disclosure_item(item) {
+            consent_targets.push(selection);
+        } else if review.disclosure_item(item, crm_parties::MODULE_ID, "crm.parties.party")
+            && item.resource_id() == &target
+        {
+            party_version = Some(item.resource_version());
+        } else {
+            unresolved.push(item.clone());
+        }
+    }
+    // Owner adapters supply the reads. D1 executes all three statements in
+    // one read-only batch, with the same live case/hold and membership guard.
+    // No N+1 owner requests or separately timed payload snapshots.
+    let results = db
+        .batch(vec![
+            parties::prepare_approved_disclosure(db, actor, case_id, expected_version)?,
+            contact_points::prepare_approved_disclosure(
+                db,
+                actor,
+                case_id,
+                expected_version,
+                &contact_targets,
+            )?,
+            consents::prepare_approved_disclosure(
+                db,
+                actor,
+                case_id,
+                expected_version,
+                &consent_targets,
+            )?,
+        ])
+        .await?;
+    if results.len() != 3 || results.iter().any(|result| !result.success()) {
+        return Err(worker::Error::RustError(
+            "PRIVACY_DISCLOSURE_BUNDLE_READ_UNCONFIRMED".into(),
+        ));
+    }
+    let changed = || {
+        Failure::domain(
+            "PRIVACY_DISCLOSURE_BUNDLE_VERSION_CHANGED",
+            ErrorCode::FailedPrecondition,
+        )
+    };
+    let mut parties = parties::decode_approved_disclosure(&results[0])?;
+    if parties.len() != 1 {
+        return Ok(Err(changed()));
+    }
+    let party = parties.pop().expect("one validated Party");
+    if party.party_id().as_str() != target.as_str()
+        || party.kind() != PartyKind::Person
+        || u64::try_from(party.version()).ok() != party_version
+        || party_version.is_none()
+    {
+        return Ok(Err(changed()));
+    }
+    let contacts = contact_points::decode_approved_disclosure(&results[1])?;
+    let authorizations = consents::decode_approved_disclosure(&results[2])?;
+    let mut contact_versions = contact_targets
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for point in &contacts {
+        if point.party_ref().as_str() != target.as_str()
+            || contact_versions.remove(point.contact_point_id().as_str())
+                != u64::try_from(point.version()).ok()
+        {
+            return Ok(Err(changed()));
+        }
+    }
+    let mut consent_versions = consent_targets
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for authorization in &authorizations {
+        if authorization.party_ref().as_str() != target.as_str()
+            || consent_versions.remove(authorization.authorization_id().as_str())
+                != u64::try_from(authorization.version()).ok()
+        {
+            return Ok(Err(changed()));
+        }
+    }
+    if !contact_versions.is_empty()
+        || !consent_versions.is_empty()
+        || 1 + contacts.len() + authorizations.len() + unresolved.len() != manifest.items().len()
+    {
+        return Ok(Err(changed()));
+    }
+    Ok(Ok(ApprovedDisclosureBundle {
+        manifest,
+        party,
+        contacts,
+        authorizations,
+        unresolved,
     }))
 }
 

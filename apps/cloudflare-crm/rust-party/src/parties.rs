@@ -80,6 +80,41 @@ pub(super) async fn stored(db: &D1Database, tenant: &str, id: &str) -> Result<Op
     .transpose()
 }
 
+/// Original Party payload read at the approved disclosure boundary.
+pub(super) fn prepare_approved_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+) -> Result<worker::d1::D1PreparedStatement> {
+    bind(
+        db,
+        "SELECT p.state FROM crm_party_records p
+         JOIN crm_privacy_approved_party_export_target v
+           ON v.tenant=p.tenant AND v.party_id=p.id AND v.party_resource_version=p.version
+         WHERE p.tenant=? AND v.case_id=? AND v.case_version=?
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=p.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_disclosure(result: &worker::D1Result) -> Result<Vec<Party>> {
+    result
+        .results::<Stored>()?
+        .into_iter()
+        .map(|row| {
+            decode_party_state(row.state.as_bytes())
+                .map_err(|error| worker::Error::RustError(error.code))
+        })
+        .collect()
+}
+
 pub(super) async fn stored_versioned(
     db: &D1Database,
     tenant: &str,

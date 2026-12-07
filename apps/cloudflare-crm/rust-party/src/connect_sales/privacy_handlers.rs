@@ -997,6 +997,15 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 .collect::<Vec<_>>()
         };
         let recovery_key = receipt_key(input.contact_erasure_receipt_idempotency_key.as_deref())?;
+        let selectors = usize::from(recovery_key.is_some())
+            + usize::from(input.contact_disclosure.as_option().is_some())
+            + usize::from(input.consent_disclosure.as_option().is_some())
+            + usize::from(input.disclosure_bundle.as_option().is_some());
+        if selectors > 1 {
+            return Err(ConnectError::invalid_argument(
+                "PRIVACY_PLAN_READ_SELECTOR_CONFLICT",
+            ));
+        }
         let mut confirmed_contact_erasure = None;
         let contact_erasure_targets = review
             .contact_erasure_targets(&self.d1()?, recovery_key)
@@ -1123,7 +1132,72 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         } else {
             None
         };
+        let disclosure_bundle = if let Some(selection) = input.disclosure_bundle.as_option() {
+            let version = u64::try_from(selection.expected_case_version)
+                .map_err(|_| ConnectError::invalid_argument("PRIVACY_CASE_VERSION_INVALID"))?;
+            let saved = customer_privacy::approved_disclosure_bundle(
+                &self.d1()?,
+                &self.actor,
+                &review,
+                version,
+                &selection.plan_digest,
+            )
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("GetPrivacyPlan", &self.request_id))?;
+            let count = |value: usize| {
+                u32::try_from(value)
+                    .map_err(|_| ConnectError::internal("Privacy manifest count overflow"))
+            };
+            let unresolved_items = saved
+                .unresolved
+                .iter()
+                .map(|item| {
+                    Ok(privacy_wire::PrivacyDisclosureUnresolvedItem {
+                        sequence: item.sequence(),
+                        owner_module_id: item.owner_module_id().as_str().to_owned(),
+                        resource_type: item.resource_type().to_owned(),
+                        resource_id: item.resource_id().as_str().to_owned(),
+                        resource_version: i64::try_from(item.resource_version())
+                            .map_err(|_| ConnectError::internal("Privacy version overflow"))?,
+                        plan_item_digest: item.plan_item_digest().to_vec(),
+                        ..Default::default()
+                    })
+                })
+                .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+            let approval = review
+                .approved_retention
+                .as_ref()
+                .ok_or_else(|| ConnectError::internal("Privacy bundle approval missing"))?;
+            Some(privacy_wire::PrivacyDisclosureBundle {
+                case_id: id.as_str().to_owned(),
+                case_version: selection.expected_case_version,
+                manifest_id: saved.manifest.manifest_id().as_str().to_owned(),
+                manifest_digest: saved.manifest.digest().to_vec(),
+                plan_digest: review.plan.digest().to_vec(),
+                approval_retention_digest: approval.digest().to_vec(),
+                party: Some(PartyV3Service::convert(&saved.party)?).into(),
+                contact_points: saved
+                    .contacts
+                    .iter()
+                    .map(ContactPointV2Service::convert)
+                    .collect::<std::result::Result<Vec<_>, ConnectError>>()?,
+                authorizations: saved
+                    .authorizations
+                    .iter()
+                    .map(ConsentV2Service::convert)
+                    .collect(),
+                manifest_item_count: count(saved.manifest.items().len())?,
+                disclosed_item_count: count(1 + saved.contacts.len() + saved.authorizations.len())?,
+                manifest_payload_complete: unresolved_items.is_empty(),
+                unresolved_items,
+                ..Default::default()
+            })
+        } else {
+            None
+        };
         RpcResponse::ok(privacy_wire::GetPrivacyPlanResponse {
+            disclosure_bundle: disclosure_bundle.into(),
             consent_disclosure_targets,
             consent_disclosure: consent_disclosure.into(),
             privacy_case: Some(Self::convert(&review.case)?).into(),

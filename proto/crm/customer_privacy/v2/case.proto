@@ -5,6 +5,7 @@ package crm.customer_privacy.v2;
 import "crm/consents/v2/consent.proto";
 import "crm/contact_points/v2/contact_point.proto";
 import "crm/core/v2/operation.proto";
+import "crm/parties/v3/party.proto";
 
 // CRM connects intake and signed-human own-subject verification.
 // Staff/document verification, complete owner discovery, exports and
@@ -224,6 +225,7 @@ message GetPrivacyPlanRequest {
   // Explicit read of one approved owner record; ordinary plan reads contain no values.
   PrivacyContactDisclosureSelection contact_disclosure = 3;
   PrivacyConsentDisclosureSelection consent_disclosure = 4;
+  PrivacyDisclosureBundleSelection disclosure_bundle = 5;
 }
 message PrivacyPlanActionCount {
   PrivacyScopeAdvisoryAction action = 1;
@@ -273,6 +275,35 @@ message PrivacyConsentDisclosure {
   bytes plan_item_digest = 5;
   crm.consents.v2.ConsentAuthorization authorization = 6;
 }
+message PrivacyDisclosureBundleSelection {
+  int64 expected_case_version = 1;
+  bytes plan_digest = 2;
+}
+message PrivacyDisclosureUnresolvedItem {
+  uint32 sequence = 1;
+  string owner_module_id = 2;
+  string resource_type = 3;
+  string resource_id = 4;
+  int64 resource_version = 5;
+  bytes plan_item_digest = 6;
+}
+// One consistent, explicitly requested read of supported original owner
+// records. No persistent export job or completed Privacy case is implied.
+message PrivacyDisclosureBundle {
+  string case_id = 1;
+  int64 case_version = 2;
+  string manifest_id = 3;
+  bytes manifest_digest = 4;
+  bytes plan_digest = 5;
+  bytes approval_retention_digest = 6;
+  crm.parties.v3.Party party = 7;
+  repeated crm.contact_points.v2.ContactPoint contact_points = 8;
+  repeated crm.consents.v2.ConsentAuthorization authorizations = 9;
+  repeated PrivacyDisclosureUnresolvedItem unresolved_items = 10;
+  uint32 manifest_item_count = 11;
+  uint32 disclosed_item_count = 12;
+  bool manifest_payload_complete = 13;
+}
 message GetPrivacyPlanResponse {
   PrivacyCase privacy_case = 1;
   bytes plan_digest = 2;
@@ -293,6 +324,7 @@ message GetPrivacyPlanResponse {
   PrivacyContactDisclosure contact_disclosure = 17;
   repeated PrivacyConsentDisclosureTarget consent_disclosure_targets = 18;
   PrivacyConsentDisclosure consent_disclosure = 19;
+  PrivacyDisclosureBundle disclosure_bundle = 20;
 }
 message ApprovePrivacyPlanRequest {
   string case_id = 1;
