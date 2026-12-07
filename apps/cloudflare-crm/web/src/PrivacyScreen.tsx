@@ -333,7 +333,27 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
           },captureId),async()=>{await loadCapture(captureId);setCaptureId(newId());setShowCaptured(true);})}>Сохранить состав и предварительный план</Button>
         <Button variant="secondary" disabled={capturedScope.busy||captureMutation.busy}
           onClick={()=>{setShowCaptured(true);void capturedScope.run(signal=>api.privacy.getOwnPrivacyScopeCapture({caseId:selected.caseId},{signal}));}}>Открыть последнее сохранённое наблюдение</Button>
+        {showCaptured&&capturedScope.data?.capture?.preview?.caseId===selected.caseId&&<Button variant="secondary"
+          disabled={capturedScope.busy||captureMutation.busy}
+          onClick={()=>{const id=capturedScope.data?.capture?.captureId;if(id)void capturedScope.run(signal=>api.privacy.getOwnPrivacyScopeCapture({captureId:id,compareCurrent:true},{signal}));}}>
+          Сверить сохранённый состав с текущими данными
+        </Button>}
         <QueryNotice query={capturedScope}/>
+        {showCaptured&&capturedScope.data?.capture?.preview?.caseId===selected.caseId&&capturedScope.data.comparison&&(()=>{
+          const comparison=capturedScope.data.comparison;
+          return <Card title="Актуальность сохранённого состава">
+            <p>{comparison.unchanged?"Изменений в наблюдаемом составе не обнаружено.":"Сохранённый состав изменился. Перед планированием требуется новое наблюдение."}</p>
+            <p>Добавлено: {comparison.addedResources} · исчезло: {comparison.removedResources} · изменено: {comparison.changedResources}.</p>
+            {comparison.changedOwnerModuleIds.length>0&&<p>Изменились доказательства владельцев: {comparison.changedOwnerModuleIds.join(", ")}.</p>}
+            {comparison.legalHoldsChanged&&<p>Изменились действующие Legal Hold.</p>}
+            {comparison.subjectProofChanged&&<p>Изменилось основание доступа субъекта.</p>}
+            {comparison.caseChanged&&<p>Изменилась версия обращения.</p>}
+            {comparison.registryChanged&&<p>Изменился реестр владельцев.</p>}
+            {comparison.partialOwnerModuleIds.length>0&&<p>Неполные владельцы: {comparison.partialOwnerModuleIds.join(", ")}.</p>}
+            {comparison.missingOwnerModuleIds.length>0&&<p>Отсутствующие владельцы: {comparison.missingOwnerModuleIds.join(", ")}.</p>}
+            {!comparison.executionAuthorized&&<p>Сверка не разрешает исполнение полного плана.</p>}
+          </Card>;
+        })()}
         {showCaptured&&!capturedScope.busy&&!capturedScope.error&&!capturedScope.data?.capture&&<p>Сохранённых наблюдений нет.</p>}
         {capturedScope.data?.capture?.preview?.caseId===selected.caseId&&<p>Сохранённое наблюдение: {capturedScope.data.capture.captureId} · версия обращения {capturedScope.data.capture.preview.caseVersion.toString()}.</p>}
         <MutationNotice state={captureMutation}/>

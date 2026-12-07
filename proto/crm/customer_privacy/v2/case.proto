@@ -165,10 +165,31 @@ message GetOwnPrivacyScopeCaptureRequest {
   optional string capture_id = 1;
   optional string case_id = 2;
   optional string receipt_idempotency_key = 3;
+  // Explicit read-only comparison with original owners. Receipt-only
+  // recovery does not trigger a new full inventory.
+  bool compare_current = 4;
+}
+message PrivacyScopeComparison {
+  uint32 added_resources = 1;
+  uint32 removed_resources = 2;
+  uint32 changed_resources = 3;
+  repeated string changed_owner_module_ids = 4;
+  bool legal_holds_changed = 5;
+  bool subject_proof_changed = 6;
+  bool case_changed = 7;
+  bool registry_changed = 8;
+  repeated string partial_owner_module_ids = 9;
+  repeated string missing_owner_module_ids = 10;
+  bool unchanged = 11;
+  int64 evaluated_at_unix_nanos = 12;
+  // This comparison is observational. Even unchanged partial evidence
+  // cannot authorize execution or satisfy a complete action plan.
+  bool execution_authorized = 13;
 }
 message GetOwnPrivacyScopeCaptureResponse {
   PrivacyScopeCapture capture = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  PrivacyScopeComparison comparison = 3;
 }
 message GetPrivacyCaseRequest {
   string case_id = 1;

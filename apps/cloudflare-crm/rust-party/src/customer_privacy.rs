@@ -1239,6 +1239,132 @@ pub(super) async fn get_own_scope_capture(
     Ok(Ok(Some(saved)))
 }
 
+// A saved observation is evidence, never authority to execute. Compare
+// complete resource identities and classifications, owner proofs and holds
+// independently of the changing evaluation clock.
+pub(super) struct ScopeComparison {
+    pub(super) added: u32,
+    pub(super) removed: u32,
+    pub(super) changed: u32,
+    pub(super) changed_owners: Vec<String>,
+    pub(super) holds_changed: bool,
+    pub(super) subject_proof_changed: bool,
+    pub(super) case_changed: bool,
+    pub(super) registry_changed: bool,
+    pub(super) partial_owners: Vec<String>,
+    pub(super) missing_owners: Vec<String>,
+    pub(super) evaluated_at: i64,
+}
+
+impl ScopeComparison {
+    pub(super) fn unchanged(&self) -> bool {
+        self.added == 0
+            && self.removed == 0
+            && self.changed == 0
+            && self.changed_owners.is_empty()
+            && !self.holds_changed
+            && !self.subject_proof_changed
+            && !self.case_changed
+            && !self.registry_changed
+    }
+}
+
+fn scope_resource_index(
+    preview: &ScopePreview,
+) -> std::collections::BTreeMap<(String, String, String), &ScopeResource> {
+    preview
+        .contributions
+        .iter()
+        .flat_map(|owner| {
+            owner.resources().iter().map(move |resource| {
+                (
+                    (
+                        owner.contract().owner_module_id().as_str().to_owned(),
+                        resource.resource_type().to_owned(),
+                        resource.resource_id().as_str().to_owned(),
+                    ),
+                    resource,
+                )
+            })
+        })
+        .collect()
+}
+
+fn scope_owner_index(preview: &ScopePreview) -> std::collections::BTreeMap<String, [u8; 32]> {
+    preview
+        .contributions
+        .iter()
+        .map(|owner| {
+            (
+                owner.contract().owner_module_id().as_str().to_owned(),
+                *owner.digest(),
+            )
+        })
+        .collect()
+}
+
+pub(super) async fn compare_scope_capture(
+    db: &D1Database,
+    actor: &access::Actor,
+    saved: &ScopeCapture,
+) -> Result<std::result::Result<ScopeComparison, Failure>> {
+    let current = match preview_own_scope(db, actor, saved.preview.case.case_id().as_str()).await? {
+        Ok(preview) => preview,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let previous = &saved.preview;
+    let before = scope_resource_index(previous);
+    let after = scope_resource_index(&current);
+    let old_owners = scope_owner_index(previous);
+    let new_owners = scope_owner_index(&current);
+    let owner_keys: std::collections::BTreeSet<_> =
+        old_owners.keys().chain(new_owners.keys()).collect();
+    let count = |value: usize| {
+        u32::try_from(value)
+            .map_err(|_| worker::Error::RustError("PRIVACY_SCOPE_COUNT_OVERFLOW".into()))
+    };
+    let changed_owners = owner_keys
+        .into_iter()
+        .filter(|key| old_owners.get(*key) != new_owners.get(*key))
+        .cloned()
+        .collect();
+    let old_holds = previous
+        .active_holds
+        .iter()
+        .map(|hold| Ok((hold.hold_id().as_str(), encode_hold(hold)?)))
+        .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+    let new_holds = current
+        .active_holds
+        .iter()
+        .map(|hold| Ok((hold.hold_id().as_str(), encode_hold(hold)?)))
+        .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+    Ok(Ok(ScopeComparison {
+        added: count(after.keys().filter(|key| !before.contains_key(*key)).count())?,
+        removed: count(before.keys().filter(|key| !after.contains_key(*key)).count())?,
+        changed: count(
+            before
+                .iter()
+                .filter(|(key, value)| after.get(*key).is_some_and(|new| new != *value))
+                .count(),
+        )?,
+        changed_owners,
+        holds_changed: old_holds != new_holds,
+        subject_proof_changed: previous.ownership_contact_id != current.ownership_contact_id
+            || previous.ownership_contact_version != current.ownership_contact_version
+            || previous.case.subject_binding() != current.case.subject_binding(),
+        case_changed: previous.case.version() != current.case.version(),
+        registry_changed: previous.registry_digest != current.registry_digest,
+        partial_owners: current
+            .contributions
+            .iter()
+            .filter(|owner| !owner.completeness().complete())
+            .map(|owner| owner.contract().owner_module_id().as_str().to_owned())
+            .collect(),
+        missing_owners: current.missing_owner_module_ids,
+        evaluated_at: current.hold_evaluated_at,
+    }))
+}
+
 pub(super) async fn list_page_typed(
     db: &D1Database,
     tenant: &str,

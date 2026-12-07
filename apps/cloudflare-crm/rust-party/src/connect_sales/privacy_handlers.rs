@@ -884,6 +884,40 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
         .map_err(|failure| failure.connect("GetOwnPrivacyScopeCapture", &self.request_id))?;
+        let comparison = if input.compare_current {
+            if let Some(saved) = saved.as_ref() {
+                let compared = customer_privacy::compare_scope_capture(
+                    &self.d1()?,
+                    &self.actor,
+                    saved,
+                )
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                .map_err(|failure| {
+                    failure.connect("GetOwnPrivacyScopeCapture", &self.request_id)
+                })?;
+                Some(privacy_wire::PrivacyScopeComparison {
+                    unchanged: compared.unchanged(),
+                    added_resources: compared.added,
+                    removed_resources: compared.removed,
+                    changed_resources: compared.changed,
+                    changed_owner_module_ids: compared.changed_owners,
+                    legal_holds_changed: compared.holds_changed,
+                    subject_proof_changed: compared.subject_proof_changed,
+                    case_changed: compared.case_changed,
+                    registry_changed: compared.registry_changed,
+                    partial_owner_module_ids: compared.partial_owners,
+                    missing_owner_module_ids: compared.missing_owners,
+                    evaluated_at_unix_nanos: compared.evaluated_at,
+                    execution_authorized: false,
+                    ..Default::default()
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let (capture, confirmed_mutation) = match saved {
             None => (None, None),
             Some(saved) => {
@@ -906,6 +940,7 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             }
         };
         RpcResponse::ok(privacy_wire::GetOwnPrivacyScopeCaptureResponse {
+            comparison: comparison.into(),
             capture: capture.into(),
             confirmed_mutation: confirmed_mutation.into(),
             ..Default::default()

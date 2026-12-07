@@ -391,6 +391,21 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  const recoveredCapture=(await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{
    captureId,receiptIdempotencyKey:captureInput.precondition.idempotencyKey})).body;
  assert.deepEqual(recoveredCapture.capture,captured.body.capture);
+ assert.equal(recoveredCapture.comparison,undefined,"Receipt recovery must not trigger inventory");
+ const beforeComparison=await sql("SELECT COUNT(*) AS n FROM crm_audit");
+ const sameCapture=(await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{
+   captureId,compareCurrent:true})).body;
+ assert.deepEqual(sameCapture.capture,captured.body.capture);
+ assert.equal(sameCapture.comparison?.unchanged,true);
+ assert.equal(sameCapture.comparison?.addedResources,0);
+ assert.equal(sameCapture.comparison?.removedResources,0);
+ assert.equal(sameCapture.comparison?.changedResources,0);
+ assert.equal(sameCapture.comparison?.legalHoldsChanged,false);
+ assert.equal(sameCapture.comparison?.executionAuthorized,false);
+ assert.deepEqual(sameCapture.comparison?.partialOwnerModuleIds,["crm.customer-data-operations","crm.customer-enrichment"]);
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),beforeComparison);
+ await sendFixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,viewer,{captureId,compareCurrent:true},403);
+ await sendFixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,tenantB,{captureId,compareCurrent:true},404);
  assert.equal(recoveredCapture.confirmedMutation?.originalRequestId,captured.body.receipt?.originalRequestId);
  assert.equal(recoveredCapture.confirmedMutation?.resourceVersion,1n);
  assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,viewer,{captureId})).body.code,"permission_denied");
@@ -433,6 +448,14 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  const historical=(await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{captureId})).body.capture;
  assert.deepEqual(historical,captured.body.capture,"Historical evidence must not change after hold release");
  assert.equal(historical?.preview?.resources.find(r=>r.resourceId===r4Contact)?.retentionAction,1);
+ const beforeChangedScopeComparison=await sql("SELECT COUNT(*) AS n FROM crm_audit");
+ const changedCapture=(await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{
+   captureId,compareCurrent:true})).body;
+ assert.deepEqual(changedCapture.capture,captured.body.capture);
+ assert.equal(changedCapture.comparison?.unchanged,false);
+ assert.equal(changedCapture.comparison?.legalHoldsChanged,true);
+ assert.equal(changedCapture.comparison?.executionAuthorized,false);
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),beforeChangedScopeComparison);
  assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:erasureCaseId})).body.privacyCase?.version,3n);
  assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:r4Contact})).body.contactPoint?.contactPointId,r4Contact);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",classHoldId))[0]?.n,2);
