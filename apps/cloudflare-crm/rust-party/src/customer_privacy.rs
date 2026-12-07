@@ -873,7 +873,6 @@ pub(super) async fn list_page_typed(
     Ok((cases, next))
 }
 
-
 // Current deployment supports an indefinite subject-wide hold based on an
 // explicit staff authority reference, not verification of an external order.
 use crm_customer_privacy::{
@@ -922,7 +921,10 @@ async fn replay_hold(
         .await?
         .map(|row| {
             if row.digest != hash {
-                return Ok(Err(Failure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted)));
+                return Ok(Err(Failure::domain(
+                    "IDEMPOTENCY_CONFLICT",
+                    ErrorCode::Aborted,
+                )));
             }
             Ok(Ok(HoldSaved {
                 hold: decode_hold(&row.state)?,
@@ -981,7 +983,11 @@ pub(super) async fn place_hold(
     let hash = digest(
         "place-hold-v1",
         input.id.as_str(),
-        &json!([input.party_id.as_str(), input.authority.as_str(), input.reason]),
+        &json!([
+            input.party_id.as_str(),
+            input.authority.as_str(),
+            input.reason
+        ]),
     );
     if let Some(saved) = replay_hold(db, tenant, key, &hash).await? {
         return Ok(saved);
@@ -990,13 +996,25 @@ pub(super) async fn place_hold(
         input.reason.as_str(),
         "legal_obligation" | "dispute_preservation" | "regulatory_request"
     ) {
-        return Ok(Err(Failure::domain("PRIVACY_HOLD_REASON_INVALID", ErrorCode::InvalidArgument)));
+        return Ok(Err(Failure::domain(
+            "PRIVACY_HOLD_REASON_INVALID",
+            ErrorCode::InvalidArgument,
+        )));
     }
-    if parties::stored(db, tenant, input.party_id.as_str()).await?.is_none() {
-        return Ok(Err(Failure::domain("PRIVACY_HOLD_PARTY_NOT_FOUND", ErrorCode::NotFound)));
+    if parties::stored(db, tenant, input.party_id.as_str())
+        .await?
+        .is_none()
+    {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_HOLD_PARTY_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
     }
     if super::identity_resolution::has_active_lineage(db, tenant, input.party_id.as_str()).await? {
-        return Ok(Err(Failure::domain("PRIVACY_HOLD_CANONICAL_GENERATION_REQUIRED", ErrorCode::FailedPrecondition)));
+        return Ok(Err(Failure::domain(
+            "PRIVACY_HOLD_CANONICAL_GENERATION_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
     }
     let tenant_id = TenantId::try_new(tenant)
         .map_err(|_| worker::Error::RustError("PRIVACY_TENANT_INVALID".into()))?;
@@ -1017,7 +1035,12 @@ pub(super) async fn place_hold(
         None,
     ) {
         Ok(value) => value,
-        Err(error) => return Ok(Err(Failure::domain(error.code(), ErrorCode::InvalidArgument))),
+        Err(error) => {
+            return Ok(Err(Failure::domain(
+                error.code(),
+                ErrorCode::InvalidArgument,
+            )));
+        }
     };
     let state = encode_hold(&hold)?;
     let result = bind(
@@ -1075,10 +1098,16 @@ pub(super) async fn release_hold(
         return Ok(saved);
     }
     let Some(mut hold) = stored_hold(db, tenant, id).await? else {
-        return Ok(Err(Failure::domain("PRIVACY_HOLD_NOT_FOUND", ErrorCode::NotFound)));
+        return Ok(Err(Failure::domain(
+            "PRIVACY_HOLD_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
     };
     if hold.version() != expected || hold.status() != LegalHoldStatus::Active {
-        return Ok(Err(Failure::domain("PRIVACY_HOLD_VERSION_OR_STATUS_CONFLICT", ErrorCode::Aborted)));
+        return Ok(Err(Failure::domain(
+            "PRIVACY_HOLD_VERSION_OR_STATUS_CONFLICT",
+            ErrorCode::Aborted,
+        )));
     }
     let released_by = ActorId::try_new(actor.identity.clone())
         .map_err(|_| worker::Error::RustError("PRIVACY_ACTOR_INVALID".into()))?;
@@ -1148,6 +1177,9 @@ pub(super) async fn list_holds(
     } else {
         None
     };
-    let values = rows.into_iter().map(|row| decode_hold(&row.state)).collect::<Result<Vec<_>>>()?;
+    let values = rows
+        .into_iter()
+        .map(|row| decode_hold(&row.state))
+        .collect::<Result<Vec<_>>>()?;
     Ok((values, next))
 }

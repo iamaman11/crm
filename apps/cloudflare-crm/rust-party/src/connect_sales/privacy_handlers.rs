@@ -107,7 +107,9 @@ impl PrivacyV2Service {
             ..Default::default()
         })
     }
-    fn hold_wire(hold: &crm_customer_privacy::CustomerDataLegalHold) -> privacy_wire::CustomerLegalHold {
+    fn hold_wire(
+        hold: &crm_customer_privacy::CustomerDataLegalHold,
+    ) -> privacy_wire::CustomerLegalHold {
         privacy_wire::CustomerLegalHold {
             hold_id: hold.hold_id().as_str().to_owned(),
             party_id: hold.canonical_party_id().as_str().to_owned(),
@@ -256,7 +258,11 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         req: ServiceRequest<'_, privacy_wire::ListLegalHoldsRequest>,
     ) -> ServiceResult<privacy_wire::ListLegalHoldsResponse> {
         let party = Self::id(req.party_id)?;
-        let size = if req.page.page_size == 0 { 25 } else { req.page.page_size };
+        let size = if req.page.page_size == 0 {
+            25
+        } else {
+            req.page.page_size
+        };
         if size > 100 {
             return Err(ConnectError::invalid_argument("page_size exceeds 100"));
         }
@@ -278,7 +284,8 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             page_info: Some(core_v2::PageInfo {
                 next_page_token: next.unwrap_or_default(),
                 ..Default::default()
-            }).into(),
+            })
+            .into(),
             ..Default::default()
         })
     }
