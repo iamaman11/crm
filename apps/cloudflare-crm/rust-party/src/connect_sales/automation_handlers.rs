@@ -48,6 +48,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
             ) => "schedule_due",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_IMPORT_FINISHED,
+            ) => "import_finished",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_TRIGGER_NOT_ENABLED",
@@ -104,6 +107,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             wait_calendar_id: input.wait_calendar_id,
             wait_calendar_version: input.wait_calendar_version,
             schedule_account_id: input.schedule_account_id,
+            import_account_id: input.import_account_id,
             schedule_start_millis: input.schedule_start_millis,
             schedule_interval_seconds: input.schedule_interval_seconds,
             schedule_calendar_frequency: match input.schedule_calendar_frequency {
@@ -179,6 +183,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 "interaction_created"
             }
             buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_SCHEDULE_DUE) => "schedule_due",
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_IMPORT_FINISHED) => "import_finished",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "AUTOMATION_APPROVAL_SOURCE_INVALID",
@@ -544,6 +549,21 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_TEAM_ID) => {
                         ConditionField::CurrentTeamId
                     }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_IMPORT_OUTCOME) => {
+                        ConditionField::ImportOutcome
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_IMPORT_SUCCEEDED_ROWS) => {
+                        ConditionField::ImportSucceededRows
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_IMPORT_INVALID_ROWS) => {
+                        ConditionField::ImportInvalidRows
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_IMPORT_TOTAL_ROWS) => {
+                        ConditionField::ImportTotalRows
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_IMPORT_CHECKPOINT) => {
+                        ConditionField::ImportCheckpoint
+                    }
                     _ => return Err(invalid()),
                 };
                 let operator = match predicate.operator {
@@ -661,6 +681,21 @@ impl AutomationV2Service {
                                     ConditionField::CurrentTeamId => {
                                         Field::AUTOMATION_CONDITION_FIELD_CURRENT_TEAM_ID
                                     }
+                                    ConditionField::ImportOutcome => {
+                                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_OUTCOME
+                                    }
+                                    ConditionField::ImportSucceededRows => {
+                                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_SUCCEEDED_ROWS
+                                    }
+                                    ConditionField::ImportInvalidRows => {
+                                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_INVALID_ROWS
+                                    }
+                                    ConditionField::ImportTotalRows => {
+                                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_TOTAL_ROWS
+                                    }
+                                    ConditionField::ImportCheckpoint => {
+                                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_CHECKPOINT
+                                    }
                                 }
                                 .into(),
                                 operator: match predicate.operator {
@@ -738,6 +773,9 @@ impl AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
             ) => "schedule_due",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_IMPORT_FINISHED,
+            ) => "import_finished",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_SOURCE_TYPE_REQUIRED",
@@ -855,6 +893,7 @@ impl AutomationV2Service {
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED
             }
             "schedule_due" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
+            "import_finished" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_IMPORT_FINISHED,
             _ => {
                 return Err(ConnectError::internal(
                     "ACTIVITIES_AUTOMATION_TRIGGER_INVALID",
@@ -876,6 +915,7 @@ impl AutomationV2Service {
             wait_calendar_id: row.wait_calendar_id.clone(),
             wait_calendar_version: row.wait_calendar_version,
             schedule_account_id: row.schedule_account_id.clone(),
+            import_account_id: row.import_account_id.clone(),
             schedule_start_millis: row.schedule_start_millis,
             schedule_interval_seconds: row.schedule_interval_seconds,
             schedule_calendar_frequency: match row.schedule_calendar_frequency {
@@ -1016,6 +1056,7 @@ impl AutomationV2Service {
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED
             }
             "schedule_due" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
+            "import_finished" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_IMPORT_FINISHED,
             _ => {
                 return Err(ConnectError::internal(
                     "ACTIVITIES_AUTOMATION_TRIGGER_INVALID",
@@ -1047,7 +1088,32 @@ impl AutomationV2Service {
                 ..Default::default()
             })
             .collect();
+        #[derive(serde::Deserialize)]
+        struct ImportResult {
+            outcome: String,
+            total_rows: i64,
+            succeeded_rows: i64,
+            invalid_rows: i64,
+            checkpoint: i64,
+        }
+        let import_result = row
+            .import_result_json
+            .as_deref()
+            .map(|value| {
+                let result: ImportResult = serde_json::from_str(value)
+                    .map_err(|_| ConnectError::internal("AUTOMATION_IMPORT_RESULT_INVALID"))?;
+                Ok::<_, ConnectError>(auto_wire::AutomationImportResult {
+                    outcome: result.outcome,
+                    total_rows: result.total_rows,
+                    succeeded_rows: result.succeeded_rows,
+                    invalid_rows: result.invalid_rows,
+                    checkpoint: result.checkpoint,
+                    ..Default::default()
+                })
+            })
+            .transpose()?;
         Ok(auto_wire::AutomationRun {
+            import_result: import_result.into(),
             condition_evidence_available,
             condition_evidence,
             rule_id: row.rule_id.clone(),
@@ -1056,7 +1122,9 @@ impl AutomationV2Service {
             interaction_id: row.interaction_id.clone(),
             source_type: source_type.into(),
             source_id: row.source_id.clone(),
-            source_record_id: if !row.source_overdue_task_id.is_empty() {
+            source_record_id: if !row.source_import_job_id.is_empty() {
+                row.source_import_job_id.clone()
+            } else if !row.source_overdue_task_id.is_empty() {
                 row.source_overdue_task_id.clone()
             } else if !row.source_task_assignment_id.is_empty() {
                 row.source_task_assignment_id.clone()

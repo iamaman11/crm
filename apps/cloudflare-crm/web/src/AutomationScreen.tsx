@@ -90,6 +90,7 @@ function triggerLabel(trigger:AutomationTrigger) {
     case AutomationTrigger.TASK_ASSIGNMENT_CHANGED: return "Владелец задачи изменён";
     case AutomationTrigger.TASK_OVERDUE: return "Задача просрочена";
     case AutomationTrigger.SCHEDULE_DUE: return "Расписание";
+    case AutomationTrigger.IMPORT_FINISHED: return "Итог импорта данных";
     default: return "Неизвестный источник";
   }
 }
@@ -138,7 +139,7 @@ function parseRunResource(resourceId:string) {
   let expectedRuleVersion:bigint;
   try { expectedRuleVersion=BigInt(version); } catch { throw Error("Некорректная версия запуска"); }
   const supportedTypes:number[]=[AutomationTrigger.INTERACTION_CREATED,
-    AutomationTrigger.DEAL_CREATED,AutomationTrigger.DEAL_CHANGED,AutomationTrigger.CASE_ASSIGNMENT_CHANGED,AutomationTrigger.HEALTH_THRESHOLD_CROSSED,AutomationTrigger.TASK_ASSIGNMENT_CHANGED,AutomationTrigger.TASK_OVERDUE,AutomationTrigger.SCHEDULE_DUE];
+    AutomationTrigger.DEAL_CREATED,AutomationTrigger.DEAL_CHANGED,AutomationTrigger.CASE_ASSIGNMENT_CHANGED,AutomationTrigger.HEALTH_THRESHOLD_CROSSED,AutomationTrigger.TASK_ASSIGNMENT_CHANGED,AutomationTrigger.TASK_OVERDUE,AutomationTrigger.SCHEDULE_DUE,AutomationTrigger.IMPORT_FINISHED];
   if(!ruleId||!sourceId||expectedRuleVersion<1n||!supportedTypes.includes(parsedType))
     throw Error("Некорректный исходный запуск");
   return {ruleId,sourceType:parsedType as AutomationTrigger,sourceId,expectedRuleVersion};
@@ -148,7 +149,8 @@ type ConditionDraft={field:Field;operator:Op;value:string;negate:boolean};
 const newPredicate=():ConditionDraft=>({field:Field.ACCOUNT_ID,operator:Op.EQUAL,value:"",negate:false});
 const presence=(operator:Op)=>operator===Op.IS_MISSING||operator===Op.IS_PRESENT;
 const healthScoreField=(field:Field)=>field===Field.PREVIOUS_HEALTH_SCORE||field===Field.CURRENT_HEALTH_SCORE;
-const integerField=(field:Field)=>field===Field.SOURCE_VERSION||healthScoreField(field);
+const importCountField=(field:Field)=>[Field.IMPORT_SUCCEEDED_ROWS,Field.IMPORT_INVALID_ROWS,Field.IMPORT_TOTAL_ROWS,Field.IMPORT_CHECKPOINT].includes(field);
+const integerField=(field:Field)=>field===Field.SOURCE_VERSION||healthScoreField(field)||importCountField(field);
 function conditionOperators(field:Field) {
   return [
     {value:Op.EQUAL,label:"Равно"},
@@ -181,6 +183,7 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
       <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
         {rule.enabled?" Активно при публикации":" Отключено при публикации"}</p>
       <p>Срок задачи после начала создания: {rule.dueAfterSeconds.toString()} сек. · Ожидание: {rule.waitAfterSeconds.toString()} сек.</p>
+      {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>Клиент для задачи по импорту: {rule.importAccountId}</p>}
       {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
       {rule.waitCalendarId&&<p>Календарь: {rule.waitCalendarId} · v{rule.waitCalendarVersion.toString()}</p>}
       <p>Повторы: {rule.retryAttemptLimit===0n?"5":rule.retryAttemptLimit.toString()} · Базовая задержка:
@@ -328,7 +331,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
     setWaitCalendar(rule.waitCalendarId?{id:rule.waitCalendarId,version:rule.waitCalendarVersion}:undefined);
     setAttemptLimit(String(rule.retryAttemptLimit));setRetryDelay(String(rule.retryDelaySeconds));
     setEnabled(rule.enabled);setTrigger(rule.trigger);
-    setScheduleAccount(rule.scheduleAccountId);setScheduleStart(rule.scheduleStartMillis>0n?new Date(Number(rule.scheduleStartMillis)).toISOString():"");
+    setScheduleAccount(rule.trigger===AutomationTrigger.IMPORT_FINISHED?rule.importAccountId:rule.scheduleAccountId);setScheduleStart(rule.scheduleStartMillis>0n?new Date(Number(rule.scheduleStartMillis)).toISOString():"");
     setScheduleInterval(String(rule.scheduleIntervalSeconds));
     setCalendarFrequency(rule.scheduleCalendarFrequency);
     setCalendarInterval(String(rule.scheduleCalendarInterval||1n));
@@ -377,7 +380,8 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           {rule.enabled?" Активно":" Отключено"}</p>
         <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
           Срок после начала создания задачи: {rule.dueAfterSeconds.toString()} сек.</p>
-        {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
+        {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>Клиент для задачи по импорту: {rule.importAccountId}</p>}
+      {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
         {rule.waitAfterSeconds>0n&&<p>Ожидание до выполнения: {rule.waitAfterSeconds.toString()} сек.
           {rule.waitCalendarId?" · Рабочий календарь "+rule.waitCalendarId+" · Версия "+rule.waitCalendarVersion.toString():" · UTC"}</p>}
         {rule.conditions&&<p>Условия: {rule.conditions.anyOf.length} групп (ИЛИ), внутри каждой — И.</p>}
@@ -442,11 +446,16 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             !presence(predicate.operator)&&(!predicate.value.trim()||
               (predicate.field===Field.SOURCE_VERSION&&(!/^[1-9][0-9]*$/.test(predicate.value)||
                 BigInt(predicate.value)>9_223_372_036_854_775_807n))||
-              (healthScoreField(predicate.field)&&(!/^(0|[1-9][0-9]?)$|^100$/.test(predicate.value))))))){
+              (healthScoreField(predicate.field)&&(!/^(0|[1-9][0-9]?)$|^100$/.test(predicate.value)))||
+              (importCountField(predicate.field)&&(!/^(0|[1-9][0-9]{0,4}|100000)$/.test(predicate.value))))))){
             void ruleMutation.reportError(new Error("Заполните условия совместимыми идентификаторами, положительными версиями или баллами от 0 до 100."));
             return;
           }
           const scheduled=trigger===AutomationTrigger.SCHEDULE_DUE;
+          const importFinished=trigger===AutomationTrigger.IMPORT_FINISHED;
+          if(importFinished&&!scheduleAccount.trim()){
+            void ruleMutation.reportError(new Error("Выберите клиента для задачи по результату импорта."));return;
+          }
           const calendarSeries=calendarFrequency!==AutomationCalendarFrequency.UNSPECIFIED;
           const localSeries=calendarSeries&&scheduleTimezone.trim()!=="";
           const scheduleMillis=localSeries?0:Date.parse(scheduleStart),interval=calendarSeries?0:Number(scheduleInterval);
@@ -470,6 +479,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             ...(scheduled?{scheduleAccountId:scheduleAccount.trim(),scheduleStartMillis:BigInt(scheduleMillis),scheduleIntervalSeconds:BigInt(interval),
               ...(calendarSeries?{scheduleCalendarFrequency:calendarFrequency,scheduleCalendarInterval:BigInt(civilInterval),scheduleCalendarCount:BigInt(civilCount),
                 ...(localSeries?{scheduleTimezone:scheduleTimezone.trim(),scheduleLocalStart}:{})}:{})}:{}),
+            ...(importFinished?{importAccountId:scheduleAccount.trim()}:{}),
             dueAfterSeconds:BigInt(seconds),waitAfterSeconds:BigInt(executionSeconds),
             retryAttemptLimit:BigInt(attempts),retryDelaySeconds:BigInt(backoff),
             ...(executionSeconds>0&&waitCalendar?{waitCalendarId:waitCalendar.id,waitCalendarVersion:waitCalendar.version}:{}),
@@ -498,6 +508,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
               ruleMutation.changed();}}>
             <option value={AutomationTrigger.INTERACTION_CREATED}>Взаимодействие создано (ручной запуск)</option>
             <option value={AutomationTrigger.SCHEDULE_DUE}>Расписание</option>
+            <option value={AutomationTrigger.IMPORT_FINISHED}>Итог импорта данных</option>
             <option value={AutomationTrigger.DEAL_CREATED}>Сделка создана (автоматически)</option>
             <option value={AutomationTrigger.DEAL_CHANGED}>Сделка изменена (событие истории Sales)</option>
             <option value={AutomationTrigger.CASE_ASSIGNMENT_CHANGED}>Ответственный, команда или очередь обращения изменены (связанное обращение)</option>
@@ -517,6 +528,10 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
           {trigger===AutomationTrigger.TASK_OVERDUE&&<p>Одна задача на каждый эпизод просрочки. Перенос срока создаёт новый эпизод; редактирование правила само по себе не повторяет запуск. Завершённые задачи не запускают правило.</p>}
+          {trigger===AutomationTrigger.IMPORT_FINISHED&&<>
+            <AccountPicker label="Клиент для задачи по импорту" value={scheduleAccount} onSelect={id=>{setScheduleAccount(id);ruleMutation.changed();}}/>
+            <p>Один итог на импорт: завершён полностью, частично или отменён. Клиент — явно выбранное место назначения задачи, не каждый импортированный Party.</p>
+          </>}
           {trigger===AutomationTrigger.SCHEDULE_DUE&&<>
             <p>Такты до первой публикации версии не запускаются; пропущенные в период действия версии догоняются по очереди даже после редактирования. Календарная серия сохраняет время суток выбранного часового пояса и исходный день месяца.</p>
             <AccountPicker label="Клиент для расписания" value={scheduleAccount}
@@ -609,6 +624,13 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
                     {trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED&&<>
                       <option value={Field.PREVIOUS_OWNER_KIND}>Предыдущий тип владельца (actor / team)</option>
                       <option value={Field.CURRENT_OWNER_KIND}>Новый тип владельца (actor / team)</option>
+                    </>}
+                    {trigger===AutomationTrigger.IMPORT_FINISHED&&<>
+                      <option value={Field.IMPORT_OUTCOME}>Итог (completed / partial / cancelled)</option>
+                      <option value={Field.IMPORT_SUCCEEDED_ROWS}>Успешные строки</option>
+                      <option value={Field.IMPORT_INVALID_ROWS}>Отклонённые строки</option>
+                      <option value={Field.IMPORT_TOTAL_ROWS}>Всего строк</option>
+                      <option value={Field.IMPORT_CHECKPOINT}>Обработано строк</option>
                     </>}
                     {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<>
                       <option value={Field.PREVIOUS_HEALTH_BAND}>Предыдущая категория (healthy / watch / at_risk)</option>
@@ -742,6 +764,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         {run.sourceType===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<p>Обращение: {run.sourceRecordId}</p>}
         {run.sourceType===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>Снимки здоровья: {run.sourcePreviousRecordId} → {run.sourceRecordId}</p>}
         {(run.sourceType===AutomationTrigger.TASK_ASSIGNMENT_CHANGED||run.sourceType===AutomationTrigger.TASK_OVERDUE)&&run.sourceRecordId&&<p>Исходная задача: {run.sourceRecordId}</p>}
+        {run.importResult&&<p>Импорт {run.sourceRecordId}: {run.importResult.outcome==="completed"?"Успешно":run.importResult.outcome==="partial"?"Частично":"Отменён"} · успешно {run.importResult.succeededRows.toString()} · отклонено {run.importResult.invalidRows.toString()} · всего {run.importResult.totalRows.toString()} · обработано {run.importResult.checkpoint.toString()}</p>}
         {run.sourceType===AutomationTrigger.SCHEDULE_DUE&&<p>Такт UTC: {new Date(Number(run.sourceVersion)).toISOString()}</p>}
         <p>Оригинальный запрос: {run.originalRequestId}</p>
         {gate&&<section aria-label="Согласование запуска">
