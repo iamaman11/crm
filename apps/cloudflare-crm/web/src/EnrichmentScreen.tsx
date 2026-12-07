@@ -20,7 +20,7 @@ function authorizationStatusText(status:EnrichmentAuthorizationStatus):string {
 function requestStatusText(status:string):string {
   switch(status){
     case "created":return "Ожидает проверки основания";
-    case "queued":return "Разрешено субъектом; отправка недоступна";
+    case "queued":return "Разрешено субъектом; ожидает исполнения";
     case "dispatched":return "Подготовлена попытка отправки";
     case "suggestions_materialized":return "Ответ и предложения сохранены";
     case "failed_retryable":return "Ошибка; возможна повторная попытка";

@@ -1287,9 +1287,16 @@ pub(super) async fn execution_by_receipt(
         return Ok(None);
     };
     let hash = row.digest.clone();
-    replay_request(row, &hash)?
-        .map(Some)
-        .map_err(|_| invalid_response_evidence())
+    let saved = replay_request(row, &hash)?
+        .map_err(|_| invalid_response_evidence())?;
+    if saved.value.tenant_id().as_str() != tenant
+        || latest_response_evidence(db, tenant, &saved.value, saved.version)
+            .await?
+            .is_none_or(|evidence| evidence.generation != saved.value.retry_generation())
+    {
+        return Err(invalid_response_evidence());
+    }
+    Ok(Some(saved))
 }
 
 pub(super) struct RuntimeInput<'a> {
@@ -1336,7 +1343,16 @@ pub(super) async fn execute_request(
     );
     // A replay of an already committed response does not touch the provider.
     if let Some(row) = request_receipt(db, tenant, key).await? {
-        return replay_request(row, &hash);
+        if row.digest != hash {
+            return Ok(Err(Failure::domain(
+                "IDEMPOTENCY_CONFLICT",
+                ErrorCode::Aborted,
+            )));
+        }
+        let saved = execution_by_receipt(db, tenant, key)
+            .await?
+            .ok_or_else(invalid_response_evidence)?;
+        return Ok(Ok(saved));
     }
     let Some(row) = stored_request(db, tenant, input.request_id).await? else {
         return Ok(Err(Failure::domain(
@@ -1525,6 +1541,26 @@ pub(super) async fn execute_request(
             ErrorCode::FailedPrecondition,
         )));
     }
+    // Check the signed actor's current membership as close as possible to
+    // external invocation. The SQL reservation and response guards also
+    // check membership inside their own atomic write.
+    #[derive(Deserialize)]
+    struct ActiveMembership {
+        active: i64,
+    }
+    let membership = bind(
+        db,
+        "SELECT active FROM crm_users WHERE email=? AND tenant_id=? AND active=1 AND role='admin'",
+        &[JsValue::from_str(&actor.identity), JsValue::from_str(tenant)],
+    )?
+    .first::<ActiveMembership>(None)
+    .await?;
+    if membership.is_none_or(|member| member.active != 1) {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_HUMAN_EXECUTION_REQUIRED",
+            ErrorCode::PermissionDenied,
+        )));
+    }
     let (response, candidates) = match adapter(&dispatch, &value, &profile, &mapping).await {
         Ok(result) => result,
         Err(_) => {
@@ -1536,6 +1572,12 @@ pub(super) async fn execute_request(
             )));
         }
     };
+    if response.replay_key != dispatch.provider_idempotency_key {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_RUNTIME_RESPONSE_REPLAY_KEY_MISMATCH",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
     let now = super::now_nanos() as u64 / 1_000_000;
     let (receipt, suggestions) = match record_and_materialize_provider_response(
         &mut value,
@@ -1603,16 +1645,38 @@ pub(super) async fn execute_request(
     {
         Ok(super::d1_write::Confirmation::Applied) => {}
         Ok(super::d1_write::Confirmation::Replayed(saved)) => {
-            return replay_request(saved, &hash);
+            if saved.digest != hash {
+                return Ok(Err(Failure::domain(
+                    "IDEMPOTENCY_CONFLICT",
+                    ErrorCode::Aborted,
+                )));
+            }
         }
         Err(failure) => return Ok(Err(Failure::Write(failure))),
     }
-    Ok(Ok(RequestSaved {
-        value,
-        version: dispatched_version + 1,
-        replayed: false,
-        original_request_id: trace.to_owned(),
-    }))
+    let mut saved = match super::d1_write::require_receipt(
+        execution_by_receipt(db, tenant, key),
+        "ENRICHMENT_RUNTIME_RESPONSE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(saved) => saved,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let evidence = latest_response_evidence(db, tenant, &saved.value, saved.version)
+        .await?
+        .ok_or_else(invalid_response_evidence)?;
+    if saved.version != dispatched_version + 1
+        || evidence.receipt != receipt
+        || evidence.suggestions != suggestions
+    {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_RUNTIME_RESPONSE_EVIDENCE_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    saved.replayed = saved.original_request_id != trace;
+    Ok(Ok(saved))
 }
 
 #[derive(Deserialize)]
