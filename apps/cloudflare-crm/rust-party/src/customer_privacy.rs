@@ -3032,9 +3032,14 @@ pub(super) async fn place_restriction(
                 ErrorCode::FailedPrecondition,
             )));
         };
+        // Subject-level deny protects future communications even when no
+        // provider conversation exists. Require the exact original Party
+        // in the approved restriction plan; never claim an item-level effect.
         if review.case.kind() != PrivacyCaseKind::RestrictProcessing
             || !retention.items().iter().any(|item| {
-                item.owner_module_id().as_str() == crm_communications::MODULE_ID
+                item.owner_module_id().as_str() == crm_parties::MODULE_ID
+                    && item.resource_type() == "crm.parties.party"
+                    && item.resource_id() == retention.canonical_party_id()
                     && item.final_action() == crm_customer_privacy::PlannedPrivacyAction::RestrictOnly
             })
         {

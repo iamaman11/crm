@@ -732,6 +732,77 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    approvedPlanId:approveInput.planId,approvedPlanDigest:planRead.planDigest,
    precondition:{idempotencyKey:"restriction-wrong-kind-"+randomUUID()}};
  assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,wrongKindRestriction)).body.code,"failed_precondition");
+ // Positive approved restriction: existing consent owner observes the
+ // exact deny effect, including on an otherwise permitted communication.
+ const planGrantId="privacy-plan-grant-"+randomUUID();
+ const grantForPlan=await fixtureRpc(dispatch,consent.grantVerifiedEmailConsent,admin,{
+   authorizationId:planGrantId,partyId:pagingPersonId,contactPointId:r4Contact,
+   purpose:"privacy.plan.restriction",jurisdiction:"eu",precondition:{idempotencyKey:"grant-"+planGrantId}});
+ assert.equal(grantForPlan.status,200,formatRpcFailure(grantForPlan));
+ const consentInput={partyId:pagingPersonId,contactPointId:r4Contact,purpose:"privacy.plan.restriction",channel:1};
+ assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,admin,consentInput)).body.allowed,true);
+ const restrictionObservation="restriction-observation-"+randomUUID();
+ const restrictionDiscovery="restriction-discovery-"+randomUUID();
+ assert.equal((await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   captureId:restrictionObservation,caseId:executionCaseId,expectedCaseVersion:3n,
+   precondition:{idempotencyKey:"capture-"+restrictionObservation}})).status,200);
+ const discoveredRestriction=await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   captureId:restrictionDiscovery,caseId:executionCaseId,expectedCaseVersion:3n,
+   finalizeFromCaptureId:restrictionObservation,precondition:{idempotencyKey:"finalize-"+restrictionDiscovery}});
+ assert.equal(discoveredRestriction.status,200,formatRpcFailure(discoveredRestriction));
+ const restrictionPlan=await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+   caseId:executionCaseId,discoveryCaptureId:restrictionDiscovery,jurisdictionCode:"EU",
+   policyAuthorityReference:"fixture-policy-authority",
+   precondition:{expectedVersion:3n,idempotencyKey:"plan-"+executionCaseId}});
+ assert.equal(restrictionPlan.status,200,formatRpcFailure(restrictionPlan));
+ const restrictionReview=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:executionCaseId})).body;
+ const approvedEffectId="approved-restriction-"+randomUUID();
+ const effectInput={restrictionId:approvedEffectId,privacyCaseId:executionCaseId,expectedPrivacyCaseVersion:7n,
+   approvedPlanId:restrictionPlan.body.privacyCase?.actionPlanId??"",approvedPlanDigest:restrictionReview.planDigest,
+   precondition:{idempotencyKey:"effect-"+approvedEffectId}};
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,{
+   ...effectInput,expectedPrivacyCaseVersion:6n})).body.code,"failed_precondition");
+ const restrictionApproval=await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,{
+   caseId:executionCaseId,planId:effectInput.approvedPlanId,planDigest:effectInput.approvedPlanDigest,
+   precondition:{expectedVersion:6n,idempotencyKey:"approve-"+executionCaseId}});
+ assert.equal(restrictionApproval.status,200,formatRpcFailure(restrictionApproval));
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,viewer,effectInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,tenantB,effectInput)).body.code,"not_found");
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,knownService,effectInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,{
+   ...effectInput,approvedPlanDigest:new Uint8Array(32)})).body.code,"aborted");
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,{
+   ...effectInput,approvedPlanId:undefined,approvedPlanDigest:undefined})).body.code,"failed_precondition");
+ const effectHoldId="privacy-effect-hold-"+randomUUID();
+ await fixtureRpc(dispatch,privacy.placeLegalHold,admin,{...holdInput,holdId:effectHoldId,
+   precondition:{idempotencyKey:"place-"+effectHoldId}});
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,effectInput)).body.code,"failed_precondition");
+ await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{holdId:effectHoldId,
+   precondition:{expectedVersion:1n,idempotencyKey:"release-"+effectHoldId}});
+ await sql("CREATE TRIGGER fixture_approved_effect_fail BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+approvedEffectId+"' BEGIN SELECT RAISE(ABORT,'test audit failure'); END");
+ try{
+   assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,effectInput)).body.code,"unavailable");
+   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_communication_restrictions WHERE tenant=? AND id=?","tenant-a",approvedEffectId))[0]?.n,0);
+   assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,admin,consentInput)).body.allowed,true);
+ }finally{await sql("DROP TRIGGER fixture_approved_effect_fail");}
+ const approvedEffect=await fixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,effectInput);
+ assert.equal(approvedEffect.status,200,formatRpcFailure(approvedEffect));
+ assert.equal(approvedEffect.body.restriction?.status,"active");
+ assert.equal((await fixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,effectInput)).body.receipt?.replayed,true);
+ assert.deepEqual(await sql("SELECT approved_plan_id,privacy_case_version FROM crm_privacy_communication_restrictions WHERE tenant=? AND id=?","tenant-a",approvedEffectId),
+   [{approved_plan_id:effectInput.approvedPlanId,privacy_case_version:7}]);
+ const denied=(await fixtureRpc(dispatch,consent.evaluateConsent,admin,consentInput)).body;
+ assert.equal(denied.allowed,false);
+ assert.equal(denied.blockingRestrictionId,approvedEffectId);
+ assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:executionCaseId})).body.privacyCase?.status,6,
+   "A real communication deny is not completion of the full processing restriction");
+ assert.equal((await fixtureRpc(dispatch,privacy.getCommunicationRestriction,admin,{
+   restrictionId:approvedEffectId,receiptIdempotencyKey:effectInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
+ await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,{restrictionId:approvedEffectId,
+   precondition:{expectedVersion:1n,idempotencyKey:"release-"+approvedEffectId}});
+ assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,admin,consentInput)).body.allowed,true);
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-approved-communication-effect",result:"PASS",
+   original_consent_deny:true,plan_binding:true,audit_rollback:true,replay:true,whole_case_completed:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-plan-approval",result:"PASS",immutable_plan:true,live_hold:true,atomic_audit:true,replay:true,owner_mutation:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-immutable-plan",result:"PASS",approval_required:true,atomic_audit:true,replay:true,owner_mutation:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-verified-case-filter",result:"PASS",

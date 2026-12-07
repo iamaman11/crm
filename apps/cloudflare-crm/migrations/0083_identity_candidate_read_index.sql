@@ -1583,7 +1583,9 @@ WHEN NEW.approved_plan_id IS NOT NULL BEGIN
    AND json_extract(c.state,'$.subject_binding.canonical_party_id')=NEW.party_id
    AND s.party_id=NEW.party_id
    AND EXISTS(SELECT 1 FROM json_each(v.retention_state,'$.items') i
-    WHERE json_extract(i.value,'$.owner_module_id')='crm.communications'
+    WHERE json_extract(i.value,'$.owner_module_id')='crm.parties'
+     AND json_extract(i.value,'$.resource_type')='crm.parties.party'
+     AND json_extract(i.value,'$.resource_id')=NEW.party_id
      AND json_extract(i.value,'$.final_action')='restrict_only')
    AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
      AND h.party_id=s.party_id AND h.status='active')=json_array_length(s.state,'$.active_holds')
