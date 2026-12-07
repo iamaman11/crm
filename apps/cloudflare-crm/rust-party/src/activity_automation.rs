@@ -352,14 +352,16 @@ fn resolve_schedule_local(local: &str, zone: &str) -> Result<i64, ConnectError> 
     let invalid_local = || invalid("AUTOMATION_SCHEDULE_LOCAL_TIME_INVALID");
     if local.len() != 19
         || !local.is_ascii()
-        || local.as_bytes().iter().enumerate().any(|(index, byte)| {
-            match index {
+        || local
+            .as_bytes()
+            .iter()
+            .enumerate()
+            .any(|(index, byte)| match index {
                 4 | 7 => *byte != b'-',
                 10 => *byte != b'T',
                 13 | 16 => *byte != b':',
                 _ => !byte.is_ascii_digit(),
-            }
-        })
+            })
         || zone.is_empty()
         || zone.len() > 128
         || zone.trim() != zone
@@ -388,7 +390,10 @@ fn calendar_occurrences(input: &RuleInput) -> Result<Vec<i64>, ConnectError> {
     let invalid_series = || invalid("AUTOMATION_SCHEDULE_CALENDAR_INVALID");
     let local = !input.schedule_timezone.is_empty() || !input.schedule_local_start.is_empty();
     let frequency = match input.schedule_calendar_frequency {
-        0 if input.schedule_calendar_interval == 0 && input.schedule_calendar_count == 0 && !local => {
+        0 if input.schedule_calendar_interval == 0
+            && input.schedule_calendar_count == 0
+            && !local =>
+        {
             return Ok(Vec::new());
         }
         1 => TaskRecurrenceFrequency::Daily,
