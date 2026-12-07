@@ -351,9 +351,10 @@ message GetPrivacyPlanResponse {
 }
 // Create once, or download the exact saved authorized snapshot on retry.
 message SavePrivacyExportRequest {
+  reserved 2;
   string case_id = 1;
-  int64 expected_case_version = 2;
   bytes plan_digest = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
 }
 message SavePrivacyExportResponse {
   string export_job_id = 1;
@@ -363,6 +364,7 @@ message SavePrivacyExportResponse {
   bool replayed = 5;
   uint32 disclosed_item_count = 6;
   uint32 unresolved_item_count = 7;
+  crm.core.v2.MutationReceipt receipt = 8;
 }
 message ApprovePrivacyPlanRequest {
   string case_id = 1;
@@ -385,19 +387,6 @@ message EraseApprovedContactPointResponse {
   string attempt_id = 1;
   string outcome_id = 2;
   crm.core.v2.MutationReceipt receipt = 3;
-}
-// Resumes the original owner effects for approved ordinary contacts.
-message ExecuteApprovedContactErasureRequest {
-  string case_id = 1;
-  int64 expected_case_version = 2;
-  bytes plan_digest = 3;
-}
-message ExecuteApprovedContactErasureResponse {
-  repeated PrivacyContactErasureTarget contact_targets = 1;
-  uint32 completed_targets = 2;
-  uint32 remaining_targets = 3;
-  bool proof_contact_preserved = 4;
-  uint32 unresolved_other_actions = 5;
 }
 message GetOwnPrivacyScopeCaptureResponse {
   PrivacyScopeCapture capture = 1;
@@ -606,9 +595,6 @@ service PrivacyCaseService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc EraseApprovedContactPoint(EraseApprovedContactPointRequest) returns (EraseApprovedContactPointResponse) {
-    option idempotency_level = IDEMPOTENT;
-  }
-  rpc ExecuteApprovedContactErasure(ExecuteApprovedContactErasureRequest) returns (ExecuteApprovedContactErasureResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetOwnPrivacyScopeCapture(GetOwnPrivacyScopeCaptureRequest) returns (GetOwnPrivacyScopeCaptureResponse) {

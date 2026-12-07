@@ -135,11 +135,17 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     }catch(error){setDisclosureError(api.describeError(error));}
     finally{setDisclosureBusy(false);}
   };
+  const privacyCommandKey=async(operation:string,caseId:string,caseVersion:bigint,planDigest:Uint8Array,target="")=>{
+    const bytes=new TextEncoder().encode(JSON.stringify([operation,caseId,caseVersion.toString(),Array.from(planDigest),target]));
+    const hash=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+    return "privacy-"+Array.from(hash,value=>value.toString(16).padStart(2,"0")).join("");
+  };
   const downloadDisclosureBundle=async(caseId:string,caseVersion:bigint,planDigest:Uint8Array)=>{
     setDisclosureBusy(true);setDisclosureError("");
     try{
-      const file=await api.privacy.savePrivacyExport({caseId,expectedCaseVersion:caseVersion,planDigest});
-      if(!file.fileId||file.contentSha256.length!==32||file.jsonBytes.length===0)
+      const idempotencyKey=await privacyCommandKey("save-export",caseId,caseVersion,planDigest);
+      const file=await api.privacy.savePrivacyExport({caseId,planDigest,precondition:{expectedVersion:caseVersion,idempotencyKey}});
+      if(!file.receipt?.originalRequestId||!file.fileId||file.contentSha256.length!==32||file.jsonBytes.length===0)
         throw Error("Сохранённый файл не подтверждён.");
       const hash=new Uint8Array(await crypto.subtle.digest("SHA-256",new Uint8Array(file.jsonBytes)));
       if(!hash.every((value,index)=>value===file.contentSha256[index]))
@@ -150,11 +156,19 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   };
   const [erasureBusy,setErasureBusy]=useState(false);
   const [erasureError,setErasureError]=useState("");
-  const [erasureProgress,setErasureProgress]=useState<Awaited<ReturnType<typeof api.privacy.executeApprovedContactErasure>>>();
+  const [erasureProgress,setErasureProgress]=useState<{completedTargets:number;remainingTargets:number}>();
   const runApprovedErasure=async(caseId:string,caseVersion:bigint,planDigest:Uint8Array)=>{
     setErasureBusy(true);setErasureError("");setErasureProgress(undefined);
     try{
-      setErasureProgress(await api.privacy.executeApprovedContactErasure({caseId,expectedCaseVersion:caseVersion,planDigest}));
+      const plan=await api.privacy.getPrivacyPlan({caseId});
+      for(const target of plan.contactErasureTargets.filter(item=>!item.completed)){
+        const idempotencyKey=await privacyCommandKey("erase-contact",caseId,caseVersion,planDigest,target.contactPointId);
+        await api.privacy.eraseApprovedContactPoint({caseId,contactPointId:target.contactPointId,planDigest,
+          precondition:{expectedVersion:caseVersion,idempotencyKey}});
+      }
+      const refreshed=await api.privacy.getPrivacyPlan({caseId});
+      const completedTargets=refreshed.contactErasureTargets.filter(target=>target.completed).length;
+      setErasureProgress({completedTargets,remainingTargets:refreshed.contactErasureTargets.length-completedTargets});
     }catch(error){setErasureError(api.describeError(error));}
     finally{
       try{await planReview.run(signal=>api.privacy.getPrivacyPlan({caseId},{signal}));}
@@ -394,7 +408,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                   onClick={()=>{const plan=planReview.data;if(plan)void runApprovedErasure(selected.caseId,selected.version,plan.planDigest);}}>
                   Исполнить удаление разрешённых контактов
                 </Button>
-                {erasureProgress&&<p role="status">Исполнено контактов: {erasureProgress.completedTargets} · осталось контактов: {erasureProgress.remainingTargets} · другие незавершённые действия: {erasureProgress.unresolvedOtherActions}.</p>}
+                {erasureProgress&&<p role="status">Исполнено контактов: {erasureProgress.completedTargets} · осталось контактов: {erasureProgress.remainingTargets} · остальные действия не входят в эту операцию.</p>}
                 {erasureError&&<p role="alert">{erasureError} · Результаты исполненных действий сохранены. Повтор продолжит оставшиеся.</p>}
                 {planReview.data.contactErasureTargets.map(target=><article key={target.contactPointId}>
                   <p>Контакт {target.contactPointId} · исходная версия {target.sourceVersion.toString()} · {target.completed?"Значения и исторические ответы минимизированы":"Ожидает исполнения"}</p>

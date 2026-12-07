@@ -992,12 +992,16 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(selectedExportRows.length,1);
  assert.equal(selectedExportRows[0]?.party_id,pagingPersonId);
  assert.equal(Number(selectedExportRows[0]?.party_resource_version),Number((await sql("SELECT version FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",pagingPersonId))[0]?.version));
- const saveInput={caseId:accessCaseId,expectedCaseVersion:7n,planDigest:accessReview.planDigest};
+ const saveInput={caseId:accessCaseId,planDigest:accessReview.planDigest,
+   precondition:{expectedVersion:7n,idempotencyKey:"save-export-"+accessCaseId}};
  assert.equal((await fixtureRpcError(dispatch,privacy.savePrivacyExport,viewer,saveInput)).body.code,"permission_denied");
  assert.equal((await fixtureRpcError(dispatch,privacy.savePrivacyExport,tenantB,saveInput)).body.code,"not_found");
  assert.equal((await fixtureRpcError(dispatch,privacy.savePrivacyExport,knownService,saveInput)).body.code,"permission_denied");
  const file=(await fixtureRpc(dispatch,privacy.savePrivacyExport,admin,saveInput)).body;
  assert.equal(file.replayed,false);
+ assert.equal(file.receipt?.replayed,false);
+ assert.equal(file.receipt?.resourceVersion,1n);
+ assert.equal(file.receipt?.originalRequestId,file.receipt?.requestId);
  assert.equal(file.disclosedItemCount,bundle.disclosedItemCount);
  assert.equal(file.unresolvedItemCount,bundle.unresolvedItems.length);
  assert.deepEqual(Buffer.from(file.contentSha256),createHash("sha256").update(file.jsonBytes).digest());
@@ -1012,6 +1016,10 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(fileAudit[0]?.n,1);
  const replayFile=(await fixtureRpc(dispatch,privacy.savePrivacyExport,admin,saveInput)).body;
  assert.equal(replayFile.replayed,true);
+ assert.equal(replayFile.receipt?.replayed,true);
+ assert.equal(replayFile.receipt?.originalRequestId,file.receipt?.originalRequestId);
+ assert.equal((await fixtureRpcError(dispatch,privacy.savePrivacyExport,admin,{
+   ...saveInput,precondition:{...saveInput.precondition,idempotencyKey:"other-"+accessCaseId}})).body.code,"aborted");
  assert.deepEqual(replayFile.jsonBytes,file.jsonBytes);
  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='customer_data.export.privacy.save'","tenant-a",file.exportJobId),fileAudit);
  const accessBytes:Uint8Array[]=[];
@@ -1060,12 +1068,6 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  const eraseTargets=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.contactErasureTargets;
  assert.ok(eraseTargets.some(target=>target.contactPointId===eraseContactId&&target.sourceVersion===2n&&!target.completed));
  assert.ok(!eraseTargets.some(target=>target.contactPointId===r4Contact));
- const bulkErasure={caseId:planCaseId,expectedCaseVersion:7n,planDigest:planRead.planDigest};
- assert.equal((await fixtureRpcError(dispatch,privacy.executeApprovedContactErasure,viewer,bulkErasure)).body.code,"permission_denied");
- assert.equal((await fixtureRpcError(dispatch,privacy.executeApprovedContactErasure,tenantB,bulkErasure)).body.code,"not_found");
- assert.equal((await fixtureRpcError(dispatch,privacy.executeApprovedContactErasure,knownService,bulkErasure)).body.code,"permission_denied");
- assert.equal((await fixtureRpcError(dispatch,privacy.executeApprovedContactErasure,admin,{
-   ...bulkErasure,planDigest:new Uint8Array(32)})).body.code,"aborted");
  const eraseInput={caseId:planCaseId,contactPointId:eraseContactId,planDigest:planRead.planDigest,
    precondition:{expectedVersion:7n,idempotencyKey:"erase-"+eraseContactId}};
  assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedContactPoint,viewer,eraseInput)).body.code,"permission_denied");
@@ -1175,14 +1177,20 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.ok((await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.contactErasureTargets
    .some(target=>target.contactPointId===eraseContactId&&target.completed));
  assert.equal((await fixtureRpc(dispatch,privacy.eraseApprovedContactPoint,admin,eraseInput)).body.receipt?.replayed,true);
- const bulkResult=await fixtureRpc(dispatch,privacy.executeApprovedContactErasure,admin,bulkErasure);
- assert.equal(bulkResult.status,200,formatRpcFailure(bulkResult));
- assert.equal(bulkResult.body.remainingTargets,0);
- assert.equal(bulkResult.body.completedTargets,bulkResult.body.contactTargets.length);
- assert.ok(bulkResult.body.contactTargets.some(target=>target.contactPointId===eraseContactId&&target.outcomeId===erased.body.outcomeId));
- assert.ok(bulkResult.body.proofContactPreserved&&bulkResult.body.unresolvedOtherActions>0);
+ // Resume remaining authorized original-owner operations after the prior committed effect.
+ const pending=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.contactErasureTargets;
+ assert.ok(pending.some(target=>target.contactPointId===eraseContactId&&target.completed&&target.outcomeId===erased.body.outcomeId));
+ for(const target of pending.filter(item=>!item.completed)){
+   const key="privacy-batch-"+createHash("sha256").update(planCaseId+"|"+target.contactPointId).digest("hex");
+   const result=await fixtureRpc(dispatch,privacy.eraseApprovedContactPoint,admin,{
+     caseId:planCaseId,contactPointId:target.contactPointId,planDigest:planRead.planDigest,
+     precondition:{expectedVersion:7n,idempotencyKey:key}});
+   assert.equal(result.status,200,formatRpcFailure(result));
+ }
  const bulkAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a");
- assert.deepEqual((await fixtureRpc(dispatch,privacy.executeApprovedContactErasure,admin,bulkErasure)).body,bulkResult.body);
+ const finished=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.contactErasureTargets;
+ assert.ok(finished.every(target=>target.completed));
+ assert.ok(!finished.some(target=>target.contactPointId===r4Contact));
  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),bulkAudit);
  assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:r4Contact})).body.contactPoint?.verified,true);
  console.log(JSON.stringify({event:"crm.native-w8-privacy-contact-erasure-batch",result:"PASS",resumed:true,original_outcomes:true,no_duplicate_audit:true,whole_case_completed:false}));

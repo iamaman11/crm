@@ -1851,11 +1851,13 @@ CREATE TABLE crm_customer_data_privacy_exports (
  size_bytes INTEGER NOT NULL CHECK(size_bytes>0 AND size_bytes<=262144),
  reference_state TEXT NOT NULL CHECK(json_valid(reference_state)),
  payload TEXT NOT NULL CHECK(json_valid(payload) AND length(CAST(payload AS BLOB))=size_bytes),
+ idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
  request_id TEXT NOT NULL,
  actor TEXT NOT NULL,
  PRIMARY KEY(tenant,id),
  UNIQUE(tenant,case_id,case_version),
  UNIQUE(tenant,file_id),
+ UNIQUE(tenant,idem_key),
  FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_records(tenant,id),
  FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id)
 );

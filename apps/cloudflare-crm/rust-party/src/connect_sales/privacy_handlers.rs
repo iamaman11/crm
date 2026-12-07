@@ -1322,7 +1322,8 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         use crm_customer_privacy::PrivacyAccessExportReference;
         let input = req.to_owned_message();
         let id = Self::id(&input.case_id)?;
-        let version = u64::try_from(input.expected_case_version)
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let version = u64::try_from(version.unwrap_or_default())
             .map_err(|_| ConnectError::invalid_argument("PRIVACY_CASE_VERSION_INVALID"))?;
         if version == 0 || input.plan_digest.len() != 32 {
             return Err(ConnectError::invalid_argument(
@@ -1356,6 +1357,9 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         let (file, replayed) = if let Some(file) = existing {
+            if file.idem_key != key {
+                return Err(ConnectError::aborted("PRIVACY_EXPORT_KEY_CONFLICT"));
+            }
             (file, true)
         } else {
             let saved = customer_privacy::approved_disclosure_bundle(
@@ -1377,6 +1381,7 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 version,
                 reference,
                 &payload,
+                &key,
                 &self.request_id,
             )
             .await
@@ -1386,7 +1391,7 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         let bundle: privacy_wire::PrivacyDisclosureBundle = serde_json::from_str(&file.payload)
             .map_err(|_| ConnectError::internal("PRIVACY_EXPORT_JSON_INVALID"))?;
         if bundle.case_id != id.as_str()
-            || bundle.case_version != input.expected_case_version
+            || u64::try_from(bundle.case_version).ok() != Some(version)
             || bundle.plan_digest != input.plan_digest
             || bundle.approval_retention_digest != approval.digest().as_slice()
             || bundle.manifest_digest != file.reference.manifest().digest().as_slice()
@@ -1408,6 +1413,14 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             disclosed_item_count: bundle.disclosed_item_count,
             unresolved_item_count: u32::try_from(bundle.unresolved_items.len())
                 .map_err(|_| ConnectError::internal("PRIVACY_EXPORT_COUNT_INVALID"))?,
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                replayed,
+                original_request_id: Some(file.original_request_id),
+                resource_version: 1,
+                ..Default::default()
+            })
+            .into(),
             ..Default::default()
         })
     }
@@ -1484,66 +1497,6 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 ..Default::default()
             })
             .into(),
-            ..Default::default()
-        })
-    }
-
-    #[worker::send]
-    async fn execute_approved_contact_erasure(
-        &self,
-        _ctx: RequestContext,
-        req: ServiceRequest<'_, privacy_wire::ExecuteApprovedContactErasureRequest>,
-    ) -> ServiceResult<privacy_wire::ExecuteApprovedContactErasureResponse> {
-        let input = req.to_owned_message();
-        let case_id = Self::id(&input.case_id)?;
-        let version = u64::try_from(input.expected_case_version)
-            .map_err(|_| ConnectError::invalid_argument("PRIVACY_CASE_VERSION_INVALID"))?;
-        let progress = customer_privacy::execute_approved_contact_erasure(
-            &self.d1()?,
-            &self.actor,
-            case_id.as_str(),
-            version,
-            &input.plan_digest,
-            &self.request_id,
-        )
-        .await
-        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
-        .map_err(|failure| failure.connect("ExecuteApprovedContactErasure", &self.request_id))?;
-        let contact_targets = progress
-            .targets
-            .into_iter()
-            .map(|target| {
-                let evidence = target.evidence.as_ref();
-                Ok(privacy_wire::PrivacyContactErasureTarget {
-                    contact_point_id: target.contact_id,
-                    source_version: i64::try_from(target.source_version)
-                        .map_err(|_| ConnectError::internal("Privacy contact version overflow"))?,
-                    completed: evidence.is_some(),
-                    attempt_id: evidence
-                        .map(|saved| saved.attempt.attempt_id().as_str().to_owned()),
-                    outcome_id: evidence
-                        .map(|saved| saved.outcome.outcome_id().as_str().to_owned()),
-                    result_version: evidence.map(|saved| saved.resource_version),
-                    ..Default::default()
-                })
-            })
-            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
-        let completed_targets = u32::try_from(
-            contact_targets
-                .iter()
-                .filter(|target| target.completed)
-                .count(),
-        )
-        .map_err(|_| ConnectError::internal("Privacy contact count overflow"))?;
-        let remaining_targets = u32::try_from(contact_targets.len())
-            .map_err(|_| ConnectError::internal("Privacy contact count overflow"))?
-            - completed_targets;
-        RpcResponse::ok(privacy_wire::ExecuteApprovedContactErasureResponse {
-            contact_targets,
-            completed_targets,
-            remaining_targets,
-            proof_contact_preserved: true,
-            unresolved_other_actions: progress.unresolved_other_actions,
             ..Default::default()
         })
     }

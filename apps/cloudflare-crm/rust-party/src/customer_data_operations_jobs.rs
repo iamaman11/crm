@@ -1872,12 +1872,16 @@ pub(super) struct ExportChunkSnapshot {
 pub(super) struct SavedPrivacyExport {
     pub(super) reference: crm_customer_privacy::PrivacyAccessExportReference,
     pub(super) payload: String,
+    pub(super) idem_key: String,
+    pub(super) original_request_id: String,
 }
 
 #[derive(Deserialize)]
 struct PrivacyExportRow {
     reference_state: String,
     payload: String,
+    idem_key: String,
+    request_id: String,
 }
 
 pub(super) async fn saved_privacy_export(
@@ -1888,7 +1892,7 @@ pub(super) async fn saved_privacy_export(
 ) -> Result<Option<SavedPrivacyExport>> {
     let Some(row) = bind(
         db,
-        "SELECT e.reference_state,e.payload FROM crm_customer_data_privacy_exports e
+        "SELECT e.reference_state,e.payload,e.idem_key,e.request_id FROM crm_customer_data_privacy_exports e
          JOIN crm_customer_data_privacy_export_current v
           ON v.tenant=e.tenant AND v.id=e.id
          WHERE e.tenant=? AND e.id=? AND e.case_version=?
@@ -1923,6 +1927,8 @@ pub(super) async fn saved_privacy_export(
     Ok(Some(SavedPrivacyExport {
         reference,
         payload: row.payload,
+        idem_key: row.idem_key,
+        original_request_id: row.request_id,
     }))
 }
 
@@ -1932,6 +1938,7 @@ pub(super) async fn persist_privacy_export(
     version: u64,
     mut reference: crm_customer_privacy::PrivacyAccessExportReference,
     payload: &str,
+    key: &str,
     trace: &str,
 ) -> Result<std::result::Result<(SavedPrivacyExport, bool), parties::MutationFailure>> {
     use crm_customer_privacy::{ACCESS_EXPORT_MANIFEST_MEDIA_TYPE, encode_access_export_reference};
@@ -1971,8 +1978,8 @@ pub(super) async fn persist_privacy_export(
         db,
         "INSERT INTO crm_customer_data_privacy_exports
          (tenant,id,case_id,case_version,party_id,file_id,content_sha256,size_bytes,
-          reference_state,payload,request_id,actor)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+          reference_state,payload,idem_key,request_id,actor)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
         &[
             JsValue::from_str(&actor.tenant),
             JsValue::from_str(job_id.as_str()),
@@ -1984,6 +1991,7 @@ pub(super) async fn persist_privacy_export(
             JsValue::from_str(&payload.len().to_string()),
             JsValue::from_str(&state),
             JsValue::from_str(payload),
+            JsValue::from_str(key),
             JsValue::from_str(trace),
             JsValue::from_str(&actor.identity),
         ],
@@ -1999,7 +2007,20 @@ pub(super) async fn persist_privacy_export(
     // Always read the committed file through the live authorization boundary;
     // a lost response or competing identical request never creates a second file.
     if let Some(saved) = saved_privacy_export(db, actor, version, &reference).await? {
+        if saved.idem_key != key {
+            return Ok(Err(conflict("PRIVACY_EXPORT_KEY_CONFLICT")));
+        }
         return Ok(Ok((saved, !applied)));
+    }
+    let used_key = bind(
+        db,
+        "SELECT 1 AS present FROM crm_customer_data_privacy_exports WHERE tenant=? AND idem_key=?",
+        &[JsValue::from_str(&actor.tenant), JsValue::from_str(key)],
+    )?
+    .first::<ExistingRow>(None)
+    .await?;
+    if used_key.is_some() {
+        return Ok(Err(conflict("PRIVACY_EXPORT_KEY_CONFLICT")));
     }
     if result.is_err() {
         return Ok(Err(precondition(
