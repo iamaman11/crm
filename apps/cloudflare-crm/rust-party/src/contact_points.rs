@@ -210,6 +210,36 @@ pub(super) async fn load(db: &D1Database, tenant: &str, id: &str) -> Result<Opti
     .map(|row| decode(&row.state))
     .transpose()
 }
+// The approved Party view rechecks the case, live identity proof version,
+// canonical lineage and holds in the same statement that reads the endpoint.
+pub(super) async fn load_for_approved_disclosure(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    case_version: u64,
+    contact_id: &str,
+    source_version: u64,
+) -> Result<Option<ContactPoint>> {
+    bind(
+        db,
+        "SELECT p.state FROM crm_contact_point_records p
+         JOIN crm_privacy_approved_party_export_target v
+           ON v.tenant=p.tenant AND v.party_id=p.party_id
+         WHERE p.tenant=? AND v.case_id=? AND v.case_version=?
+           AND p.id=? AND p.version=?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(contact_id),
+            JsValue::from_str(&source_version.to_string()),
+        ],
+    )?
+    .first::<Stored>(None)
+    .await?
+    .map(|row| decode(&row.state))
+    .transpose()
+}
 async fn party_exists(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
     Ok(bind(
         db,

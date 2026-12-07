@@ -838,6 +838,12 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    precondition:{expectedVersion:3n,idempotencyKey:"plan-"+accessCaseId}});
  assert.equal(accessPlan.status,200,formatRpcFailure(accessPlan));
  const accessReview=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:accessCaseId})).body;
+ const contactDisclosureInput={caseId:accessCaseId,contactDisclosure:{
+   contactPointId:r4Contact,expectedCaseVersion:7n,planDigest:accessReview.planDigest}};
+ assert.equal(accessReview.contactDisclosureTargets.length,0);
+ assert.equal(accessReview.contactDisclosure,undefined);
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,{
+   ...contactDisclosureInput,contactDisclosure:{...contactDisclosureInput.contactDisclosure,expectedCaseVersion:6n}})).body.code,"failed_precondition");
  const exportMethods=CustomerDataExportService.method;
  const approvedExportId="approved-party-export-"+randomUUID();
  const accessExportInput={exportJobId:approvedExportId,kindFilter:PartyExportKind.PERSON,maximumResources:1,
@@ -849,6 +855,27 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    caseId:accessCaseId,planId:accessPlan.body.privacyCase?.actionPlanId??"",planDigest:accessReview.planDigest,
    precondition:{expectedVersion:6n,idempotencyKey:"approve-"+accessCaseId}});
  assert.equal(accessApproved.status,200,formatRpcFailure(accessApproved));
+ const disclosurePlan=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:accessCaseId})).body;
+ assert.equal(disclosurePlan.contactDisclosure,undefined);
+ assert.ok(disclosurePlan.contactDisclosureTargets.some(target=>target.contactPointId===r4Contact&&target.sourceVersion===2n));
+ assert.ok(!disclosurePlan.contactDisclosureTargets.some(target=>target.contactPointId===r3Contact));
+ const beforeContactDisclosure=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a");
+ const contactDisclosure=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,contactDisclosureInput)).body.contactDisclosure;
+ const originalContact=(await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:r4Contact})).body.contactPoint;
+ assert.ok(contactDisclosure);
+ assert.equal(contactDisclosure.caseId,accessCaseId);
+ assert.equal(contactDisclosure.caseVersion,7n);
+ assert.equal(contactDisclosure.manifestDigest.length,32);
+ assert.equal(contactDisclosure.planItemDigest.length,32);
+ assert.deepEqual(contactDisclosure.contactPoint,originalContact);
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,viewer,contactDisclosureInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,tenantB,contactDisclosureInput)).body.code,"not_found");
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,knownService,contactDisclosureInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,{
+   ...contactDisclosureInput,contactDisclosure:{...contactDisclosureInput.contactDisclosure,contactPointId:r3Contact}})).body.code,"failed_precondition");
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,{
+   ...contactDisclosureInput,contactDisclosure:{...contactDisclosureInput.contactDisclosure,planDigest:new Uint8Array(32)}})).body.code,"aborted");
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),beforeContactDisclosure);
  assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,admin,{
    ...accessExportInput,approvedPrivacyPlanDigest:new Uint8Array(32)})).body.code,"aborted");
  assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,admin,{
@@ -869,6 +896,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  await fixtureRpc(dispatch,privacy.placeLegalHold,admin,{...holdInput,holdId:exportHoldId,
    precondition:{idempotencyKey:"place-"+exportHoldId}});
  assert.equal((await fixtureRpcError(dispatch,exportMethods.startPartyExportExecution,admin,exportExecuteInput)).body.code,"failed_precondition");
+ assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,contactDisclosureInput)).body.code,"failed_precondition");
  await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{holdId:exportHoldId,
    precondition:{expectedVersion:1n,idempotencyKey:"release-"+exportHoldId}});
  const exportExecuted=await fixtureRpc(dispatch,exportMethods.startPartyExportExecution,admin,exportExecuteInput);
@@ -904,8 +932,11 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    caseId:accessCaseId,precondition:{expectedVersion:7n,idempotencyKey:"cancel-"+accessCaseId}});
  assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{exportJobId:approvedExportId,chunkIndex:0})).body.code,"not_found");
  assert.equal((await fixtureRpcError(dispatch,exportMethods.startPartyExportExecution,admin,exportExecuteInput)).body.code,"aborted");
+ const cancelledContactDisclosure=await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,contactDisclosureInput);
+ assert.ok(cancelledContactDisclosure.body.code==="failed_precondition"||cancelledContactDisclosure.body.code==="aborted");
  console.log(JSON.stringify({event:"crm.native-w8-privacy-approved-disclosure-kind",result:"PASS",
-   case_kind:disclosureKind,original_csv_owner:true,exact_party_version:true,download_revocation:true,whole_case_completed:false}));
+   case_kind:disclosureKind,original_csv_owner:true,exact_party_version:true,download_revocation:true,
+   original_contact_disclosure:true,manifest_item_digest:true,contact_read_only:true,whole_case_completed:false}));
  }
  // The approved erasure contains a normal endpoint and the separate ownership proof.
  const eraseTargets=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.contactErasureTargets;

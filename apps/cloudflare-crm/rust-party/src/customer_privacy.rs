@@ -2388,6 +2388,130 @@ pub(super) async fn approved_party_export_target(
     Ok(Ok(target.clone()))
 }
 
+pub(super) struct ContactDisclosureEvidence {
+    pub(super) point: crm_contact_points::ContactPoint,
+    pub(super) manifest_id: String,
+    pub(super) manifest_digest: [u8; 32],
+    pub(super) plan_item_digest: [u8; 32],
+}
+
+impl ReviewedPlan {
+    pub(super) fn contact_disclosure_manifest(
+        &self,
+    ) -> Result<Option<crm_customer_privacy::PrivacyAccessExportManifest>> {
+        if self.approved_retention.is_none()
+            || !matches!(
+                self.case.kind(),
+                PrivacyCaseKind::Access | PrivacyCaseKind::PortabilityExport
+            )
+        {
+            return Ok(None);
+        }
+        crm_customer_privacy::PrivacyAccessExportManifest::build(&self.plan)
+            .map(Some)
+            .map_err(|error| worker::Error::RustError(error.code))
+    }
+
+    pub(super) fn contact_disclosure_item(
+        &self,
+        item: &crm_customer_privacy::PrivacyAccessExportManifestItem,
+    ) -> bool {
+        item.owner_module_id().as_str() == crm_contact_points::MODULE_ID
+            && item.resource_type() == "crm.contact-points.contact-point"
+            && self.approved_retention.as_ref().is_some_and(|approved| {
+                approved.items().iter().any(|decision| {
+                    decision.owner_module_id() == item.owner_module_id()
+                        && decision.resource_type() == item.resource_type()
+                        && decision.resource_id() == item.resource_id()
+                        && decision.resource_version() == item.resource_version()
+                        && decision.final_action() == crm_customer_privacy::PlannedPrivacyAction::Retain
+                })
+            })
+    }
+}
+
+pub(super) async fn approved_contact_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    review: &ReviewedPlan,
+    contact_id: &str,
+    expected_version: u64,
+    expected_digest: &[u8],
+) -> Result<std::result::Result<ContactDisclosureEvidence, Failure>> {
+    if expected_digest.len() != 32 || expected_version == 0 {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CONTACT_DISCLOSURE_INPUT_INVALID",
+            ErrorCode::InvalidArgument,
+        )));
+    }
+    if review.case.version() != expected_version
+        || review.plan.digest().as_slice() != expected_digest
+    {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_APPROVED_PLAN_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let Some(manifest) = review.contact_disclosure_manifest()? else {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_APPROVED_PLAN_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    let Some(item) = manifest.items().iter().find(|item| {
+        item.resource_id().as_str() == contact_id && review.contact_disclosure_item(item)
+    }) else {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CONTACT_DISCLOSURE_NOT_AUTHORIZED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    let case_id = review.case.case_id().as_str();
+    // Reuse the same live signed-subject, Party, hold and retention checks
+    // as the original approved Party CSV path; do not authorize a new plan.
+    let party = match approved_party_export_target(
+        db,
+        actor,
+        case_id,
+        expected_version,
+        Some(expected_digest),
+    )
+    .await?
+    {
+        Ok(party) => party,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let Some(point) = contact_points::load_for_approved_disclosure(
+        db,
+        &actor.tenant,
+        case_id,
+        expected_version,
+        contact_id,
+        item.resource_version(),
+    )
+    .await?
+    else {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CONTACT_DISCLOSURE_VERSION_CHANGED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    if point.contact_point_id().as_str() != contact_id
+        || point.party_ref().as_str() != party.as_str()
+        || u64::try_from(point.version()).ok() != Some(item.resource_version())
+    {
+        return Err(worker::Error::RustError(
+            "PRIVACY_CONTACT_DISCLOSURE_STATE_INVALID".into(),
+        ));
+    }
+    Ok(Ok(ContactDisclosureEvidence {
+        point,
+        manifest_id: manifest.manifest_id().as_str().to_owned(),
+        manifest_digest: *manifest.digest(),
+        plan_item_digest: *item.plan_item_digest(),
+    }))
+}
+
 pub(super) struct ContactErasureInput<'a> {
     pub(super) case_id: &'a str,
     pub(super) contact_id: &'a str,

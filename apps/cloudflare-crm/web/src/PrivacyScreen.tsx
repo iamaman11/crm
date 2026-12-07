@@ -2,10 +2,10 @@ import {useCallback,useState} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {PartyPicker} from "./Pickers";
 import {partyHref} from "./routes";
-import {downloadExportJob} from "./downloadCsv";
+import {downloadCsv,downloadExportJob} from "./downloadCsv";
 import type {PrivacyCase} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
-import {PrivacyCaseKind,PrivacyCaseStatus,PartyExportKind,PartyExportJobStatus,MemberRole,PrivacyScopeAdvisoryAction} from "@ultimate-crm/client/cloudflare";
+import {PrivacyCaseKind,PrivacyCaseStatus,PartyExportKind,PartyExportJobStatus,MemberRole,PrivacyScopeAdvisoryAction,serializePrivacyContactDisclosure} from "@ultimate-crm/client/cloudflare";
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,useReadAction,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 const kinds:Partial<Record<PrivacyCaseKind,string>>={
@@ -101,6 +101,24 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   });
   const [selected,setSelected]=useState<PrivacyCase>();
   const planReview=useReadAction<Awaited<ReturnType<typeof api.privacy.getPrivacyPlan>>>();
+  const [disclosureBusy,setDisclosureBusy]=useState(false);
+  const [disclosureError,setDisclosureError]=useState("");
+  const downloadContactDisclosure=async(caseId:string,caseVersion:bigint,planDigest:Uint8Array,contactPointId:string,sourceVersion:bigint)=>{
+    setDisclosureBusy(true);setDisclosureError("");
+    try{
+      const response=await api.privacy.getPrivacyPlan({caseId,contactDisclosure:{
+        contactPointId,expectedCaseVersion:caseVersion,planDigest
+      }});
+      const disclosure=response.contactDisclosure;
+      if(!disclosure||disclosure.caseId!==caseId||disclosure.caseVersion!==caseVersion||
+        disclosure.contactPoint?.contactPointId!==contactPointId||disclosure.contactPoint.version!==sourceVersion||
+        disclosure.manifestDigest.length!==32||disclosure.planItemDigest.length!==32)
+        throw Error("Полученная запись не соответствует утверждённому составу.");
+      downloadCsv(new TextEncoder().encode(serializePrivacyContactDisclosure(disclosure)),
+        "crm-privacy-contact-"+contactPointId+".json","application/json;charset=utf-8");
+    }catch(error){setDisclosureError(api.describeError(error));}
+    finally{setDisclosureBusy(false);}
+  };
   const contactErasure=useMutation({
     storageKey:"crm.privacy.contact-erasure.pending.v2",
     lookup:async({resourceId,key},signal)=>(await api.privacy.getPrivacyPlan({
@@ -260,7 +278,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
       }}>Открыть запрос</Button>
     </Card>)}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
-    <RecordPanel open={!!selected} title={selected?"Обращение "+selected.caseId:"Обращение"} onClose={()=>{if(!mutation.busy&&!mutation.pending&&!exportAction)setSelected(undefined);}}>{selected&&<>
+    <RecordPanel open={!!selected} title={selected?"Обращение "+selected.caseId:"Обращение"} onClose={()=>{if(!mutation.busy&&!mutation.pending&&!exportAction&&!disclosureBusy)setSelected(undefined);}}>{selected&&<>
       <p>{statuses[selected.status]??"Неизвестный статус"} · {selected.subjectVerified?"Личность подтверждена":"Личность не подтверждена"}</p>
       {selected.status===PrivacyCaseStatus.SUBMITTED&&<form
         onChange={mutation.changed}
@@ -298,6 +316,17 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
               <p>С учётом обязательного сохранения: {planReview.data.retentionActions.map(x=>(advisoryLabels[x.action]??"Неизвестно")+": "+x.resourceCount).join(" · ")}</p>
               <p>Под действующими Legal Hold: {planReview.data.heldResourceCount}</p>
               {planReview.data.approvedAtUnixNanos!==undefined&&<p>Квитанция утверждения и повторная проверка Retention сохранены.</p>}
+              {(selected.kind===PrivacyCaseKind.ACCESS||selected.kind===PrivacyCaseKind.PORTABILITY_EXPORT)&&selected.status===PrivacyCaseStatus.PLANNED&&
+                planReview.data.contactDisclosureTargets.length>0&&<>
+                  <p>Контакты из утверждённого состава. Каждый JSON содержит одну исходную запись и ссылку на её план. Это не полный экспорт обращения.</p>
+                  {planReview.data.contactDisclosureTargets.map(target=><article key={target.contactPointId}>
+                    <p>Контакт {target.contactPointId} · версия {target.sourceVersion.toString()}</p>
+                    <Button disabled={disclosureBusy||planReview.busy||!!planReview.error}
+                      onClick={()=>{const plan=planReview.data;if(plan)void downloadContactDisclosure(selected.caseId,selected.version,
+                        plan.planDigest,target.contactPointId,target.sourceVersion);}}>Скачать контакт (JSON)</Button>
+                  </article>)}
+                  {disclosureError&&<p role="alert">{disclosureError}</p>}
+                </>}
               {selected.kind===PrivacyCaseKind.ERASURE&&selected.status===PrivacyCaseStatus.PLANNED&&<>
                 <p>Удаление значений обычных контактов необратимо. Подтверждающий контакт и остальные владельцы обрабатываются отдельно.</p>
                 {planReview.data.contactErasureTargets.map(target=><article key={target.contactPointId}>

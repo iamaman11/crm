@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package crm.customer_privacy.v2;
 
+import "crm/contact_points/v2/contact_point.proto";
 import "crm/core/v2/operation.proto";
 
 // CRM connects intake and signed-human own-subject verification.
@@ -219,6 +220,8 @@ message GetPrivacyPlanRequest {
   string case_id = 1;
   // Read-only recovery of an exact approved contact erasure, never a new write.
   optional string contact_erasure_receipt_idempotency_key = 2;
+  // Explicit read of one approved owner record; ordinary plan reads contain no values.
+  PrivacyContactDisclosureSelection contact_disclosure = 3;
 }
 message PrivacyPlanActionCount {
   PrivacyScopeAdvisoryAction action = 1;
@@ -231,6 +234,24 @@ message PrivacyContactErasureTarget {
   optional string attempt_id = 4;
   optional string outcome_id = 5;
   optional int64 result_version = 6;
+}
+message PrivacyContactDisclosureSelection {
+  string contact_point_id = 1;
+  int64 expected_case_version = 2;
+  bytes plan_digest = 3;
+}
+message PrivacyContactDisclosureTarget {
+  string contact_point_id = 1;
+  int64 source_version = 2;
+}
+// Machine-readable single owner item, not an assembled whole-case export.
+message PrivacyContactDisclosure {
+  string case_id = 1;
+  int64 case_version = 2;
+  string manifest_id = 3;
+  bytes manifest_digest = 4;
+  bytes plan_item_digest = 5;
+  crm.contact_points.v2.ContactPoint contact_point = 6;
 }
 message GetPrivacyPlanResponse {
   PrivacyCase privacy_case = 1;
@@ -248,6 +269,8 @@ message GetPrivacyPlanResponse {
   optional int64 approved_at_unix_nanos = 13;
   repeated PrivacyContactErasureTarget contact_erasure_targets = 14;
   crm.core.v2.MutationCommitEvidence confirmed_contact_erasure = 15;
+  repeated PrivacyContactDisclosureTarget contact_disclosure_targets = 16;
+  PrivacyContactDisclosure contact_disclosure = 17;
 }
 message ApprovePrivacyPlanRequest {
   string case_id = 1;

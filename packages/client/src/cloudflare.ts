@@ -19,7 +19,9 @@ import { TelegramAccountService, TelegramInboxService } from "../gen/crm/communi
 import { LeadService } from "../gen/crm/sales/v2/lead_pb";
 import { DealService as DealServiceV2 } from "../gen/crm/sales/v2/deal_pb";
 
-import { PrivacyCaseService } from "../gen/crm/customer_privacy/v2/case_pb";
+import { PrivacyCaseService, PrivacyContactDisclosureSchema } from "../gen/crm/customer_privacy/v2/case_pb";
+import type { PrivacyContactDisclosure } from "../gen/crm/customer_privacy/v2/case_pb";
+import { toJsonString } from "@bufbuild/protobuf";
 import { EnrichmentConfigurationService } from "../gen/crm/customer_enrichment/v2/config_pb";
 import { PartyCsvService } from "../gen/crm/customer_data_operations/v2/party_csv_pb";
 import { CustomerDataOperationsSourceService, CustomerDataOperationsService, CustomerDataExportService } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb";
@@ -114,6 +116,11 @@ export {
   StakeholderRole, CustomerReviewKind, RiskDecision,
   RenewalOpportunityKind, RenewalSourceKind, RenewalDecision, RenewalQueueSort, RenewalLinkFilter, CommercialRenewalStatus,
 } from "../gen/crm/customer_success/v2/customer_success_pb";
+
+// Export the exact generated schema, including int64 and bytes JSON encodings.
+export function serializePrivacyContactDisclosure(disclosure: PrivacyContactDisclosure): string {
+  return toJsonString(PrivacyContactDisclosureSchema, disclosure);
+}
 
 // One generated binary Connect client for the single Rust Worker.
 // Cloudflare Access supplies identity. Browser NEVER supplies tenant/actor.
