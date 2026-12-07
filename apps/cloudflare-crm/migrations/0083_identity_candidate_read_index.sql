@@ -151,18 +151,22 @@ CREATE TRIGGER crm_identity_candidate_create_guard BEFORE INSERT ON crm_identity
  THEN RAISE(ABORT,'IDENTITY_CANDIDATE_SOURCE_CHANGED') END;
 END;
 CREATE TRIGGER crm_identity_candidate_update_guard BEFORE UPDATE ON crm_identity_candidate_cases BEGIN
- SELECT CASE WHEN NEW.tenant!=OLD.tenant OR NEW.id!=OLD.id
-   OR NEW.left_party!=OLD.left_party OR NEW.right_party!=OLD.right_party OR NEW.version!=OLD.version+1
-   OR NOT ((OLD.status='open' AND NEW.last_action='refresh' AND NEW.status='open')
+ SELECT CASE WHEN NEW.tenant!=OLD.tenant
+  OR NEW.id!=OLD.id
+  OR NEW.left_party!=OLD.left_party
+  OR NEW.right_party!=OLD.right_party
+  OR NEW.version!=OLD.version+1
+ THEN RAISE(ABORT,'IDENTITY_CANDIDATE_TRANSITION_INVALID') END;
+ SELECT CASE WHEN NOT ((OLD.status='open' AND NEW.last_action='refresh' AND NEW.status='open')
         OR (OLD.status='open' AND NEW.last_action='confirm' AND NEW.status='confirmed_duplicate')
         OR (OLD.status='open' AND NEW.last_action='dismiss' AND NEW.status='dismissed')
         OR (OLD.status!='open' AND NEW.last_action='reopen' AND NEW.status='open'))
-   OR json_extract(NEW.state,'$.created_at_unix_nanos') IS NOT json_extract(OLD.state,'$.created_at_unix_nanos')
-   OR json_extract(NEW.state,'$.updated_at_unix_nanos')<=json_extract(OLD.state,'$.updated_at_unix_nanos')
-   OR (NEW.last_action!='reopen' AND
+  OR json_extract(NEW.state,'$.created_at_unix_nanos') IS NOT json_extract(OLD.state,'$.created_at_unix_nanos')
+  OR json_extract(NEW.state,'$.updated_at_unix_nanos')<=json_extract(OLD.state,'$.updated_at_unix_nanos')
+  OR (NEW.last_action!='reopen' AND
        COALESCE(json_extract(NEW.state,'$.superseded_decisions'),'[]')!=
        COALESCE(json_extract(OLD.state,'$.superseded_decisions'),'[]'))
-   OR (NEW.last_action='reopen' AND (
+  OR (NEW.last_action='reopen' AND (
        COALESCE(json_array_length(NEW.state,'$.superseded_decisions'),0)!=
           COALESCE(json_array_length(OLD.state,'$.superseded_decisions'),0)+1
        OR json_remove(json_extract(NEW.state,'$.superseded_decisions'),'$[#-1]')!=
@@ -178,14 +182,16 @@ CREATE TRIGGER crm_identity_candidate_update_guard BEFORE UPDATE ON crm_identity
           AND NEW.left_contact_version=OLD.left_contact_version AND NEW.right_contact_version=OLD.right_contact_version
           AND json_extract(NEW.state,'$.evidence_history[#-1].left_party_version')=json_extract(OLD.state,'$.evidence_history[#-1].left_party_version')
           AND json_extract(NEW.state,'$.evidence_history[#-1].right_party_version')=json_extract(OLD.state,'$.evidence_history[#-1].right_party_version'))))
-   OR json_extract(NEW.state,'$.case_id') IS NOT NEW.id
-   OR json_extract(NEW.state,'$.left_party_id') IS NOT NEW.left_party
-   OR json_extract(NEW.state,'$.right_party_id') IS NOT NEW.right_party
-   OR json_extract(NEW.state,'$.version') IS NOT NEW.version
-   OR json_extract(NEW.state,'$.status') IS NOT NEW.status
-   OR (NEW.last_action IN ('refresh','reopen') AND (json_array_length(NEW.state,'$.evidence_history')!=json_array_length(OLD.state,'$.evidence_history')+1
+ THEN RAISE(ABORT,'IDENTITY_CANDIDATE_TRANSITION_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.state,'$.case_id') IS NOT NEW.id
+  OR json_extract(NEW.state,'$.left_party_id') IS NOT NEW.left_party
+  OR json_extract(NEW.state,'$.right_party_id') IS NOT NEW.right_party
+  OR json_extract(NEW.state,'$.version') IS NOT NEW.version
+  OR json_extract(NEW.state,'$.status') IS NOT NEW.status
+ THEN RAISE(ABORT,'IDENTITY_CANDIDATE_TRANSITION_INVALID') END;
+ SELECT CASE WHEN (NEW.last_action IN ('refresh','reopen') AND (json_array_length(NEW.state,'$.evidence_history')!=json_array_length(OLD.state,'$.evidence_history')+1
        OR json_remove(json_extract(NEW.state,'$.evidence_history'),'$[#-1]')!=json_extract(OLD.state,'$.evidence_history')))
-   OR (NEW.last_action NOT IN ('refresh','reopen') AND (NEW.left_contact!=OLD.left_contact OR NEW.right_contact!=OLD.right_contact
+  OR (NEW.last_action NOT IN ('refresh','reopen') AND (NEW.left_contact!=OLD.left_contact OR NEW.right_contact!=OLD.right_contact
        OR NEW.left_contact_version!=OLD.left_contact_version OR NEW.right_contact_version!=OLD.right_contact_version
        OR json_extract(NEW.state,'$.evidence_history')!=json_extract(OLD.state,'$.evidence_history')))
  THEN RAISE(ABORT,'IDENTITY_CANDIDATE_TRANSITION_INVALID') END;
@@ -499,11 +505,13 @@ CREATE UNIQUE INDEX crm_enrichment_response_identity ON crm_enrichment_request_r
 CREATE UNIQUE INDEX crm_enrichment_response_generation ON crm_enrichment_request_receipts(tenant,json_extract(state,'$.request_id'),provider_generation)
  WHERE provider_receipt_id IS NOT NULL;
 CREATE TRIGGER crm_enrichment_request_create_guard BEFORE INSERT ON crm_enrichment_requests BEGIN
- SELECT CASE WHEN NEW.version!=1 OR NEW.status NOT IN ('created','queued')
+ SELECT CASE WHEN NEW.version!=1
+  OR NEW.status NOT IN ('created','queued')
   OR json_extract(NEW.state,'$.request_id') IS NOT NEW.id
   OR json_extract(NEW.state,'$.tenant_id') IS NOT NEW.tenant
   OR json_extract(NEW.state,'$.target.resource_id') IS NOT NEW.party_id
-  OR json_extract(NEW.state,'$.status') IS NOT NEW.status
+ THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.state,'$.status') IS NOT NEW.status
   OR (NEW.status='created' AND (
    json_extract(NEW.state,'$.policy_evidence.legal_basis_code') IS NOT 'not_assessed'
    OR json_extract(NEW.state,'$.policy_evidence.consent_evidence_reference') IS NOT NULL
@@ -522,40 +530,55 @@ CREATE TRIGGER crm_enrichment_request_create_guard BEFORE INSERT ON crm_enrichme
       AND json_extract(c.state,'$.verification.evidence_ref') LIKE 'access-email:%')))
   OR json_extract(NEW.state,'$.response_receipt_id') IS NOT NULL
   OR json_extract(NEW.state,'$.last_safe_failure_code') IS NOT NULL
-  OR json_extract(NEW.state,'$.retry_generation') IS NOT 0
+ THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.state,'$.retry_generation') IS NOT 0
   OR json_extract(NEW.state,'$.target.target_field') IS NOT 'party_display_name'
   OR json_extract(NEW.state,'$.requested_fields') IS NOT '["party_display_name"]'
   OR json_extract(NEW.state,'$.created_at_unix_ms') IS NOT json_extract(NEW.state,'$.updated_at_unix_ms')
   OR json_extract(NEW.state,'$.requested_by') IS NOT NEW.actor
-  OR json_extract(NEW.state,'$.idempotency_key') IS NOT NEW.idem_key
-  OR NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.party_id
+ THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.state,'$.idempotency_key') IS NOT NEW.idem_key
+ THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_INVALID') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.party_id
     AND p.version=json_extract(NEW.state,'$.target.resource_version'))
-  OR EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=NEW.tenant AND m.status='active'
+ THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_INVALID') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=NEW.tenant AND m.status='active'
     AND (m.source_party=NEW.party_id OR m.survivor_party=NEW.party_id))
-  OR NOT EXISTS(SELECT 1 FROM crm_enrichment_profiles p JOIN crm_enrichment_mappings m ON m.tenant=p.tenant
-    WHERE p.tenant=NEW.tenant AND p.id=json_extract(NEW.state,'$.provider_profile_version_id')
-    AND m.id=json_extract(NEW.state,'$.mapping_version_id')
-    AND json_extract(m.state,'$.provider_profile_version_id')=p.id
-    AND json_extract(m.state,'$.target_field')=json_extract(NEW.state,'$.target.target_field')
-    AND json_extract(p.state,'$.effective_at_unix_ms')<=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)
-    AND (json_extract(p.state,'$.expires_at_unix_ms') IS NULL OR
+ THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_INVALID') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_enrichment_profiles p JOIN crm_enrichment_mappings m ON m.tenant=p.tenant
+    WHERE (
+     p.tenant=NEW.tenant
+     AND p.id=json_extract(NEW.state,'$.provider_profile_version_id')
+     AND m.id=json_extract(NEW.state,'$.mapping_version_id')
+     AND json_extract(m.state,'$.provider_profile_version_id')=p.id
+     AND json_extract(m.state,'$.target_field')=json_extract(NEW.state,'$.target.target_field')
+   )
+   AND (
+     json_extract(p.state,'$.effective_at_unix_ms')<=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)
+     AND (json_extract(p.state,'$.expires_at_unix_ms') IS NULL OR
       json_extract(p.state,'$.expires_at_unix_ms')>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))
-    AND EXISTS(SELECT 1 FROM json_each(p.state,'$.supported_target_fields') WHERE value=json_extract(NEW.state,'$.target.target_field'))
-    AND EXISTS(SELECT 1 FROM json_each(p.state,'$.purpose_codes') WHERE value=json_extract(NEW.state,'$.policy_evidence.purpose_code')))
+     AND EXISTS(SELECT 1 FROM json_each(p.state,'$.supported_target_fields') WHERE value=json_extract(NEW.state,'$.target.target_field'))
+     AND EXISTS(SELECT 1 FROM json_each(p.state,'$.purpose_codes') WHERE value=json_extract(NEW.state,'$.policy_evidence.purpose_code'))
+   )
+  )
  THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_INVALID') END;
 END;
 -- Original owner supplies a fully validated state. SQL protects the exact CAS,
 -- lineage and atomic transition; it is not a provider authentication boundary.
 CREATE TRIGGER crm_enrichment_request_finish_guard BEFORE UPDATE ON crm_enrichment_requests BEGIN
- SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id OR NEW.party_id IS NOT OLD.party_id
+ SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant
+  OR NEW.id IS NOT OLD.id
+  OR NEW.party_id IS NOT OLD.party_id
   OR NEW.version!=OLD.version+1
   OR NEW.authorization_contact_id IS NOT OLD.authorization_contact_id
-  OR NEW.authorization_contact_version IS NOT OLD.authorization_contact_version
+ THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_TRANSITION_INVALID') END;
+ SELECT CASE WHEN NEW.authorization_contact_version IS NOT OLD.authorization_contact_version
   OR json_extract(NEW.state,'$.status') IS NOT NEW.status
   OR json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(OLD.state,'$.updated_at_unix_ms')
   OR json_remove(NEW.state,'$.status','$.updated_at_unix_ms','$.retry_generation','$.response_receipt_id','$.last_safe_failure_code')
      !=json_remove(OLD.state,'$.status','$.updated_at_unix_ms','$.retry_generation','$.response_receipt_id','$.last_safe_failure_code')
-  OR NOT COALESCE((
+ THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_TRANSITION_INVALID') END;
+ SELECT CASE WHEN NOT COALESCE((
    (OLD.status IN ('created','queued') AND NEW.status IN ('cancelled','expired')
     AND json_remove(NEW.state,'$.status','$.updated_at_unix_ms')=json_remove(OLD.state,'$.status','$.updated_at_unix_ms')
     AND (NEW.status!='expired' OR (json_extract(NEW.state,'$.updated_at_unix_ms')>=json_extract(OLD.state,'$.expires_at_unix_ms')
@@ -610,30 +633,41 @@ CREATE TRIGGER crm_enrichment_provider_response_guard BEFORE INSERT ON crm_enric
   SELECT 1 FROM crm_enrichment_requests q
   JOIN crm_enrichment_profiles p ON p.tenant=q.tenant AND p.id=json_extract(q.state,'$.provider_profile_version_id')
   JOIN crm_enrichment_mappings m ON m.tenant=q.tenant AND m.id=json_extract(q.state,'$.mapping_version_id')
-  WHERE q.tenant=NEW.tenant AND q.id=json_extract(NEW.state,'$.request_id') AND q.status='dispatched'
-   AND EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.provider_actor AND u.tenant_id=q.tenant
+  WHERE (
+     q.tenant=NEW.tenant
+     AND q.id=json_extract(NEW.state,'$.request_id')
+     AND q.status='dispatched'
+     AND EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.provider_actor AND u.tenant_id=q.tenant
      AND u.active=1 AND u.role='admin' AND instr(u.email,'@')>0 AND u.email NOT LIKE 'service:%')
-   AND NEW.version=q.version+1
-   AND NEW.provider_generation=json_extract(q.state,'$.retry_generation')
-   AND json_extract(NEW.state,'$.retry_generation')=NEW.provider_generation
-   AND json_remove(NEW.state,'$.status','$.updated_at_unix_ms','$.response_receipt_id','$.last_safe_failure_code')
+     AND NEW.version=q.version+1
+   )
+   AND (
+     NEW.provider_generation=json_extract(q.state,'$.retry_generation')
+     AND json_extract(NEW.state,'$.retry_generation')=NEW.provider_generation
+     AND json_remove(NEW.state,'$.status','$.updated_at_unix_ms','$.response_receipt_id','$.last_safe_failure_code')
        =json_remove(q.state,'$.status','$.updated_at_unix_ms','$.response_receipt_id','$.last_safe_failure_code')
-   AND json_extract(NEW.provider_response_state,'$.receipt_id')=NEW.provider_receipt_id
-   AND json_extract(NEW.provider_response_state,'$.request_id')=q.id
-   AND json_extract(NEW.provider_response_state,'$.provider_profile_version_id')=p.id
-   AND json_extract(NEW.provider_response_state,'$.mapping_version_id')=m.id
-   AND json_extract(m.state,'$.provider_profile_version_id')=p.id
-   AND json_extract(m.state,'$.target_field')=json_extract(q.state,'$.target.target_field')
-   AND json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms')>=json_extract(q.state,'$.updated_at_unix_ms')
-   AND json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms')<=json_extract(NEW.state,'$.updated_at_unix_ms')
-   AND json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms')<json_extract(q.state,'$.deadline_at_unix_ms')
-   AND json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(q.state,'$.expires_at_unix_ms')
-   AND json_extract(p.state,'$.effective_at_unix_ms')<=json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms')
-   AND (json_extract(p.state,'$.expires_at_unix_ms') IS NULL OR json_extract(p.state,'$.expires_at_unix_ms')>json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms'))
-   AND (json_extract(p.state,'$.raw_payload_policy')!='digest_only' OR json_extract(NEW.provider_response_state,'$.protected_evidence_reference') IS NULL)
-   AND json_array_length(NEW.suggestion_states)<=json_extract(m.state,'$.maximum_suggestions_per_response')
-   AND (SELECT COUNT(DISTINCT json_extract(value,'$.suggestion_id')) FROM json_each(NEW.suggestion_states))=json_array_length(NEW.suggestion_states)
-   AND NOT EXISTS(SELECT 1 FROM json_each(NEW.suggestion_states) s WHERE s.type!='text' OR NOT COALESCE((
+     AND json_extract(NEW.provider_response_state,'$.receipt_id')=NEW.provider_receipt_id
+     AND json_extract(NEW.provider_response_state,'$.request_id')=q.id
+   )
+   AND (
+     json_extract(NEW.provider_response_state,'$.provider_profile_version_id')=p.id
+     AND json_extract(NEW.provider_response_state,'$.mapping_version_id')=m.id
+     AND json_extract(m.state,'$.provider_profile_version_id')=p.id
+     AND json_extract(m.state,'$.target_field')=json_extract(q.state,'$.target.target_field')
+     AND json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms')>=json_extract(q.state,'$.updated_at_unix_ms')
+   )
+   AND (
+     json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms')<=json_extract(NEW.state,'$.updated_at_unix_ms')
+     AND json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms')<json_extract(q.state,'$.deadline_at_unix_ms')
+     AND json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(q.state,'$.expires_at_unix_ms')
+     AND json_extract(p.state,'$.effective_at_unix_ms')<=json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms')
+     AND (json_extract(p.state,'$.expires_at_unix_ms') IS NULL OR json_extract(p.state,'$.expires_at_unix_ms')>json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms'))
+   )
+   AND (
+     (json_extract(p.state,'$.raw_payload_policy')!='digest_only' OR json_extract(NEW.provider_response_state,'$.protected_evidence_reference') IS NULL)
+     AND json_array_length(NEW.suggestion_states)<=json_extract(m.state,'$.maximum_suggestions_per_response')
+     AND (SELECT COUNT(DISTINCT json_extract(value,'$.suggestion_id')) FROM json_each(NEW.suggestion_states))=json_array_length(NEW.suggestion_states)
+     AND NOT EXISTS(SELECT 1 FROM json_each(NEW.suggestion_states) s WHERE s.type!='text' OR NOT COALESCE((
      json_extract(s.value,'$.request_id')=q.id
      AND json_extract(s.value,'$.response_receipt_id')=NEW.provider_receipt_id
      AND json_extract(s.value,'$.provider_profile_version_id')=p.id
@@ -651,7 +685,7 @@ CREATE TRIGGER crm_enrichment_provider_response_guard BEFORE INSERT ON crm_enric
      AND (json_extract(NEW.provider_response_state,'$.protected_evidence_reference') IS NULL OR EXISTS(
        SELECT 1 FROM json_each(s.value,'$.evidence_references') e WHERE e.value=json_extract(NEW.provider_response_state,'$.protected_evidence_reference')))
    ),0))
-   AND (
+     AND (
     (json_extract(NEW.provider_response_state,'$.response_class') IN ('success','no_match')
       AND EXISTS(SELECT 1 FROM crm_contact_point_records c
         WHERE c.tenant=q.tenant AND c.id=q.authorization_contact_id AND c.party_id=q.party_id
@@ -674,7 +708,9 @@ CREATE TRIGGER crm_enrichment_provider_response_guard BEFORE INSERT ON crm_enric
       AND length(json_extract(NEW.state,'$.last_safe_failure_code'))>0
       AND json_array_length(NEW.suggestion_states)=0)
    )
- ) THEN RAISE(ABORT,'ENRICHMENT_RESPONSE_COMMIT_INVALID') END;
+   )
+  )
+ THEN RAISE(ABORT,'ENRICHMENT_RESPONSE_COMMIT_INVALID') END;
 END;
 CREATE TRIGGER crm_enrichment_provider_response_committed AFTER INSERT ON crm_enrichment_request_receipts
  WHEN NEW.provider_receipt_id IS NOT NULL BEGIN
@@ -735,27 +771,40 @@ CREATE TRIGGER crm_enrichment_review_guard BEFORE INSERT ON crm_enrichment_revie
   OR json_extract(NEW.state,'$.suggestion_id') IS NOT NEW.suggestion_id
   OR json_extract(NEW.state,'$.reviewed_by') IS NOT NEW.actor
   OR json_extract(NEW.state,'$.policy_version') IS NOT '1.0.0'
-  OR NOT COALESCE(json_extract(NEW.state,'$.kind') IN ('accepted','rejected'),0)
-  OR json_extract(NEW.state,'$.safe_reason_code') IS NOT CASE json_extract(NEW.state,'$.kind')
+ THEN RAISE(ABORT,'ENRICHMENT_REVIEW_BINDING_INVALID') END;
+ SELECT CASE WHEN NOT COALESCE(json_extract(NEW.state,'$.kind') IN ('accepted','rejected'),0)
+ THEN RAISE(ABORT,'ENRICHMENT_REVIEW_BINDING_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.state,'$.safe_reason_code') IS NOT CASE json_extract(NEW.state,'$.kind')
     WHEN 'accepted' THEN 'review.accepted' ELSE 'review.rejected' END
   OR json_extract(NEW.state,'$.approval_evidence_reference') IS NOT NULL
-  OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant
+ THEN RAISE(ABORT,'ENRICHMENT_REVIEW_BINDING_INVALID') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant
     AND u.active=1 AND u.role='admin' AND instr(u.email,'@')>0 AND u.email NOT LIKE 'service:%')
-  OR NOT EXISTS(
+ THEN RAISE(ABORT,'ENRICHMENT_REVIEW_BINDING_INVALID') END;
+ SELECT CASE WHEN NOT EXISTS(
    SELECT 1 FROM crm_enrichment_requests q
    JOIN crm_enrichment_request_receipts r ON r.tenant=q.tenant AND r.provider_receipt_id=NEW.response_receipt_id
    JOIN json_each(r.suggestion_states) s
-   WHERE q.tenant=NEW.tenant AND q.id=NEW.request_id AND q.version=NEW.request_version
-    AND q.status='suggestions_materialized' AND json_extract(q.state,'$.response_receipt_id')=NEW.response_receipt_id
-    AND r.version=q.version AND json_extract(r.state,'$.request_id')=q.id
-    AND json_extract(s.value,'$.suggestion_id')=NEW.suggestion_id
-    AND json_extract(NEW.state,'$.target_resource_version')=json_extract(s.value,'$.target.resource_version')
-    AND json_extract(NEW.state,'$.proposed_value_digest')=json_extract(s.value,'$.proposed_value_digest')
-    AND json_extract(NEW.state,'$.decided_at_unix_ms')>=json_extract(q.state,'$.updated_at_unix_ms')
-    AND json_extract(NEW.state,'$.decided_at_unix_ms')<json_extract(s.value,'$.expires_at_unix_ms')
-    AND json_extract(NEW.state,'$.expires_at_unix_ms')=CASE json_extract(NEW.state,'$.kind')
+   WHERE (
+     q.tenant=NEW.tenant
+     AND q.id=NEW.request_id
+     AND q.version=NEW.request_version
+     AND q.status='suggestions_materialized'
+     AND json_extract(q.state,'$.response_receipt_id')=NEW.response_receipt_id
+   )
+   AND (
+     r.version=q.version
+     AND json_extract(r.state,'$.request_id')=q.id
+     AND json_extract(s.value,'$.suggestion_id')=NEW.suggestion_id
+     AND json_extract(NEW.state,'$.target_resource_version')=json_extract(s.value,'$.target.resource_version')
+     AND json_extract(NEW.state,'$.proposed_value_digest')=json_extract(s.value,'$.proposed_value_digest')
+   )
+   AND (
+     json_extract(NEW.state,'$.decided_at_unix_ms')>=json_extract(q.state,'$.updated_at_unix_ms')
+     AND json_extract(NEW.state,'$.decided_at_unix_ms')<json_extract(s.value,'$.expires_at_unix_ms')
+     AND json_extract(NEW.state,'$.expires_at_unix_ms')=CASE json_extract(NEW.state,'$.kind')
       WHEN 'accepted' THEN json_extract(s.value,'$.fresh_until_unix_ms') ELSE json_extract(s.value,'$.expires_at_unix_ms') END
-    AND (json_extract(NEW.state,'$.kind')='rejected' OR (
+     AND (json_extract(NEW.state,'$.kind')='rejected' OR (
      json_extract(NEW.state,'$.decided_at_unix_ms')>=json_extract(s.value,'$.effective_at_unix_ms')
      AND json_extract(NEW.state,'$.decided_at_unix_ms')<json_extract(s.value,'$.fresh_until_unix_ms')
      AND json_extract(NEW.state,'$.decided_at_unix_ms')<json_extract(q.state,'$.expires_at_unix_ms')
@@ -777,6 +826,7 @@ CREATE TRIGGER crm_enrichment_review_guard BEFORE INSERT ON crm_enrichment_revie
        AND (json_extract(p.state,'$.expires_at_unix_ms') IS NULL OR json_extract(p.state,'$.expires_at_unix_ms')>json_extract(NEW.state,'$.decided_at_unix_ms'))
        AND EXISTS(SELECT 1 FROM json_each(p.state,'$.purpose_codes') WHERE value=json_extract(q.state,'$.policy_evidence.purpose_code')))
     ))
+   )
   )
  THEN RAISE(ABORT,'ENRICHMENT_REVIEW_BINDING_INVALID') END;
 END;
@@ -822,14 +872,17 @@ CREATE TRIGGER crm_enrichment_application_guard BEFORE INSERT ON crm_enrichment_
   OR NEW.suggestion_id IS NOT json_extract(NEW.state,'$.suggestion_id')
   OR NEW.decision_id IS NOT json_extract(NEW.state,'$.review_decision_id')
   OR NEW.target_key IS NOT json_extract(NEW.state,'$.target_idempotency_key')
-  OR NEW.target_key NOT LIKE 'customer-enrichment-apply-%'
+ THEN RAISE(ABORT,'ENRICHMENT_APPLICATION_BINDING_INVALID') END;
+ SELECT CASE WHEN NEW.target_key NOT LIKE 'customer-enrichment-apply-%'
   OR json_extract(NEW.state,'$.application_generation') IS NOT 0
   OR json_extract(NEW.state,'$.recorded_outcome.outcome.kind') IS NOT 'succeeded'
   OR json_extract(NEW.state,'$.recorded_outcome.outcome.business_transaction_id') IS NOT NEW.trace
   OR length(NEW.policy_decision_id)=0
-  OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant
+ THEN RAISE(ABORT,'ENRICHMENT_APPLICATION_BINDING_INVALID') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant
     AND u.active=1 AND u.role='admin' AND instr(u.email,'@')>0 AND u.email NOT LIKE 'service:%')
-  OR NOT EXISTS(
+ THEN RAISE(ABORT,'ENRICHMENT_APPLICATION_BINDING_INVALID') END;
+ SELECT CASE WHEN NOT EXISTS(
    SELECT 1 FROM crm_enrichment_requests q
    JOIN crm_enrichment_review_decisions d ON d.tenant=q.tenant AND d.request_id=q.id AND d.decision_id=NEW.decision_id
    JOIN crm_enrichment_request_receipts r ON r.tenant=q.tenant AND r.provider_receipt_id=d.response_receipt_id
@@ -838,38 +891,66 @@ CREATE TRIGGER crm_enrichment_application_guard BEFORE INSERT ON crm_enrichment_
    JOIN crm_party_receipts pr ON pr.tenant=p.tenant AND pr.key=NEW.target_key
    JOIN crm_contact_point_records c ON c.tenant=q.tenant AND c.id=q.authorization_contact_id AND c.party_id=q.party_id
    JOIN crm_enrichment_profiles profile ON profile.tenant=q.tenant AND profile.id=json_extract(q.state,'$.provider_profile_version_id')
-   WHERE q.tenant=NEW.tenant AND q.id=NEW.request_id AND q.version=NEW.request_version
-    AND q.status='suggestions_materialized' AND d.version=NEW.review_version AND d.request_version=q.version
-    AND d.suggestion_id=NEW.suggestion_id AND json_extract(d.state,'$.kind')='accepted'
-    AND NOT EXISTS(SELECT 1 FROM crm_enrichment_review_decisions later WHERE later.tenant=d.tenant AND later.suggestion_id=d.suggestion_id AND later.version>d.version)
-    AND json_extract(q.state,'$.response_receipt_id')=d.response_receipt_id
-    AND json_extract(s.value,'$.suggestion_id')=NEW.suggestion_id
-    AND json_extract(NEW.state,'$.target')=json_extract(s.value,'$.target')
-    AND json_extract(NEW.state,'$.proposed_value_digest')=json_extract(s.value,'$.proposed_value_digest')
-    AND json_extract(s.value,'$.target.resource_version')=json_extract(d.state,'$.target_resource_version')
-    AND json_extract(s.value,'$.proposed_value_digest')=json_extract(d.state,'$.proposed_value_digest')
-    AND json_extract(NEW.state,'$.planned_at_unix_ms')>=json_extract(d.state,'$.decided_at_unix_ms')
-    AND CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)<json_extract(d.state,'$.expires_at_unix_ms')
-    AND CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)<json_extract(s.value,'$.fresh_until_unix_ms')
-    AND CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)<json_extract(q.state,'$.expires_at_unix_ms')
-    AND json_extract(q.state,'$.policy_evidence.legal_basis_code')='consent.affirmative'
-    AND c.version=q.authorization_contact_version
-    AND json_extract(c.state,'$.kind')='email' AND json_extract(c.state,'$.status')='active'
-    AND json_extract(c.state,'$.normalized_value')=json_extract(q.state,'$.requested_by')
-    AND json_extract(c.state,'$.verification.state')='verified'
-    AND json_extract(c.state,'$.verification.evidence_ref') LIKE 'access-email:%'
-    AND (json_extract(c.state,'$.valid_from_unix_nanos') IS NULL OR CAST(json_extract(c.state,'$.valid_from_unix_nanos') AS INTEGER)<=CAST((julianday('now')-2440587.5)*86400000000000 AS INTEGER))
-    AND (json_extract(c.state,'$.valid_until_unix_nanos') IS NULL OR CAST(json_extract(c.state,'$.valid_until_unix_nanos') AS INTEGER)>CAST((julianday('now')-2440587.5)*86400000000000 AS INTEGER))
-    AND json_extract(profile.state,'$.effective_at_unix_ms')<=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)
-    AND (json_extract(profile.state,'$.expires_at_unix_ms') IS NULL OR json_extract(profile.state,'$.expires_at_unix_ms')>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))
-    AND EXISTS(SELECT 1 FROM json_each(profile.state,'$.purpose_codes') WHERE value=json_extract(q.state,'$.policy_evidence.purpose_code'))
-    AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=q.tenant AND m.status='active' AND (m.source_party=q.party_id OR m.survivor_party=q.party_id))
-    AND p.version=json_extract(s.value,'$.target.resource_version')+1
-    AND p.version=json_extract(NEW.state,'$.recorded_outcome.outcome.resulting_target_version')
-    AND p.idem_key=NEW.target_key AND p.request_id=NEW.trace AND p.actor=NEW.actor
-    AND json_extract(p.state,'$.kind')='person'
-    AND json_extract(p.state,'$.display_name')=json_extract(s.value,'$.proposed_value')
-    AND pr.original_request_id=NEW.trace AND pr.state=p.state AND pr.digest=p.idem_digest
+   WHERE (
+     q.tenant=NEW.tenant
+     AND q.id=NEW.request_id
+     AND q.version=NEW.request_version
+     AND q.status='suggestions_materialized'
+     AND d.version=NEW.review_version
+   )
+   AND (
+     d.request_version=q.version
+     AND d.suggestion_id=NEW.suggestion_id
+     AND json_extract(d.state,'$.kind')='accepted'
+     AND NOT EXISTS(SELECT 1 FROM crm_enrichment_review_decisions later WHERE later.tenant=d.tenant AND later.suggestion_id=d.suggestion_id AND later.version>d.version)
+     AND json_extract(q.state,'$.response_receipt_id')=d.response_receipt_id
+   )
+   AND (
+     json_extract(s.value,'$.suggestion_id')=NEW.suggestion_id
+     AND json_extract(NEW.state,'$.target')=json_extract(s.value,'$.target')
+     AND json_extract(NEW.state,'$.proposed_value_digest')=json_extract(s.value,'$.proposed_value_digest')
+     AND json_extract(s.value,'$.target.resource_version')=json_extract(d.state,'$.target_resource_version')
+     AND json_extract(s.value,'$.proposed_value_digest')=json_extract(d.state,'$.proposed_value_digest')
+   )
+   AND (
+     json_extract(NEW.state,'$.planned_at_unix_ms')>=json_extract(d.state,'$.decided_at_unix_ms')
+     AND CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)<json_extract(d.state,'$.expires_at_unix_ms')
+     AND CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)<json_extract(s.value,'$.fresh_until_unix_ms')
+     AND CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)<json_extract(q.state,'$.expires_at_unix_ms')
+     AND json_extract(q.state,'$.policy_evidence.legal_basis_code')='consent.affirmative'
+   )
+   AND (
+     c.version=q.authorization_contact_version
+     AND json_extract(c.state,'$.kind')='email'
+     AND json_extract(c.state,'$.status')='active'
+     AND json_extract(c.state,'$.normalized_value')=json_extract(q.state,'$.requested_by')
+     AND json_extract(c.state,'$.verification.state')='verified'
+   )
+   AND (
+     json_extract(c.state,'$.verification.evidence_ref') LIKE 'access-email:%'
+     AND (json_extract(c.state,'$.valid_from_unix_nanos') IS NULL OR CAST(json_extract(c.state,'$.valid_from_unix_nanos') AS INTEGER)<=CAST((julianday('now')-2440587.5)*86400000000000 AS INTEGER))
+     AND (json_extract(c.state,'$.valid_until_unix_nanos') IS NULL OR CAST(json_extract(c.state,'$.valid_until_unix_nanos') AS INTEGER)>CAST((julianday('now')-2440587.5)*86400000000000 AS INTEGER))
+     AND json_extract(profile.state,'$.effective_at_unix_ms')<=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)
+     AND (json_extract(profile.state,'$.expires_at_unix_ms') IS NULL OR json_extract(profile.state,'$.expires_at_unix_ms')>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))
+   )
+   AND (
+     EXISTS(SELECT 1 FROM json_each(profile.state,'$.purpose_codes') WHERE value=json_extract(q.state,'$.policy_evidence.purpose_code'))
+     AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=q.tenant AND m.status='active' AND (m.source_party=q.party_id OR m.survivor_party=q.party_id))
+     AND p.version=json_extract(s.value,'$.target.resource_version')+1
+     AND p.version=json_extract(NEW.state,'$.recorded_outcome.outcome.resulting_target_version')
+     AND p.idem_key=NEW.target_key
+   )
+   AND (
+     p.request_id=NEW.trace
+     AND p.actor=NEW.actor
+     AND json_extract(p.state,'$.kind')='person'
+     AND json_extract(p.state,'$.display_name')=json_extract(s.value,'$.proposed_value')
+     AND pr.original_request_id=NEW.trace
+   )
+   AND (
+     pr.state=p.state
+     AND pr.digest=p.idem_digest
+   )
   )
  THEN RAISE(ABORT,'ENRICHMENT_APPLICATION_BINDING_INVALID') END;
 END;
@@ -1408,44 +1489,62 @@ CREATE TRIGGER crm_privacy_plan_guard BEFORE INSERT ON crm_privacy_action_plans 
   JOIN crm_privacy_scope_captures s ON s.tenant=c.tenant AND s.case_id=c.id AND s.id=NEW.capture_id
   JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id
    AND p.id=json_extract(s.state,'$.ownership_contact_id') AND p.version=json_extract(s.state,'$.ownership_contact_version')
-  WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.source_version
-   AND c.created_by=NEW.actor AND s.actor=NEW.actor AND s.case_version=NEW.source_version
-   AND c.state=json_extract(s.state,'$.case_state') AND s.discovery_state IS NOT NULL
-   AND json_extract(c.state,'$.status.code')='subject_verified'
-   AND json_extract(NEW.plan_state,'$.lineage.scope_snapshot_id')=json_extract(s.discovery_state,'$.snapshot_id')
-   AND json_extract(NEW.plan_state,'$.lineage.scope_snapshot_binding_digest')=json_extract(s.discovery_state,'$.binding_digest')
-   AND json_extract(NEW.plan_state,'$.lineage.policy_version')=json_extract(c.state,'$.policy_version')
-   AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
+  WHERE (
+     c.tenant=NEW.tenant
+     AND c.id=NEW.case_id
+     AND c.version=NEW.source_version
+     AND c.created_by=NEW.actor
+     AND s.actor=NEW.actor
+   )
+   AND (
+     s.case_version=NEW.source_version
+     AND c.state=json_extract(s.state,'$.case_state')
+     AND s.discovery_state IS NOT NULL
+     AND json_extract(c.state,'$.status.code')='subject_verified'
+     AND json_extract(NEW.plan_state,'$.lineage.scope_snapshot_id')=json_extract(s.discovery_state,'$.snapshot_id')
+   )
+   AND (
+     json_extract(NEW.plan_state,'$.lineage.scope_snapshot_binding_digest')=json_extract(s.discovery_state,'$.binding_digest')
+     AND json_extract(NEW.plan_state,'$.lineage.policy_version')=json_extract(c.state,'$.policy_version')
+     AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
     AND i.status='active' AND (i.source_party=s.party_id OR i.survivor_party=s.party_id))
-   AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+     AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
      AND h.party_id=s.party_id AND h.status='active')=json_array_length(s.state,'$.active_holds')
-   AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+     AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
      AND h.party_id=s.party_id AND h.status='active'
-     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state)))
- OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
- OR json_extract(NEW.plan_state,'$.plan_id') IS NOT NEW.id
- OR json_extract(NEW.plan_state,'$.lineage.tenant_id') IS NOT NEW.tenant
- OR json_extract(NEW.plan_state,'$.lineage.privacy_case_id') IS NOT NEW.case_id
- OR CAST(json_extract(NEW.plan_state,'$.lineage.source_case_version') AS INTEGER) IS NOT NEW.source_version+2
- OR json_extract(NEW.plan_state,'$.lineage.approval_required') IS NOT 1
- OR json_extract(NEW.plan_state,'$.lineage.crypto_shred_supported') IS NOT 0
- OR json_extract(NEW.retention_state,'$.action_plan_id') IS NOT NEW.id
- OR json_extract(NEW.retention_state,'$.action_plan_digest') IS NOT json_extract(NEW.plan_state,'$.plan_digest')
- OR json_extract(NEW.scoping_state,'$.status.code') IS NOT 'scoping'
- OR json_extract(NEW.scoped_state,'$.status.code') IS NOT 'scoped'
- OR json_extract(NEW.final_state,'$.status.code') IS NOT 'awaiting_approval'
- OR CAST(json_extract(NEW.scoping_state,'$.version') AS INTEGER) IS NOT NEW.source_version+1
- OR CAST(json_extract(NEW.scoped_state,'$.version') AS INTEGER) IS NOT NEW.source_version+2
- OR CAST(json_extract(NEW.final_state,'$.version') AS INTEGER) IS NOT NEW.source_version+3
- OR json_extract(NEW.scoping_state,'$.case_id') IS NOT NEW.case_id
- OR json_extract(NEW.scoped_state,'$.case_id') IS NOT NEW.case_id
- OR json_extract(NEW.final_state,'$.case_id') IS NOT NEW.case_id
- OR json_extract(NEW.scoping_state,'$.tenant_id') IS NOT NEW.tenant
- OR json_extract(NEW.scoped_state,'$.tenant_id') IS NOT NEW.tenant
- OR json_extract(NEW.final_state,'$.tenant_id') IS NOT NEW.tenant
- OR json_extract(NEW.scoped_state,'$.scope_snapshot_id') IS NOT json_extract(NEW.plan_state,'$.lineage.scope_snapshot_id')
- OR json_extract(NEW.final_state,'$.action_plan_id') IS NOT NEW.id
- OR json_extract(NEW.final_state,'$.scope_snapshot_id') IS NOT json_extract(NEW.plan_state,'$.lineage.scope_snapshot_id')
+     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state))
+   )
+  )
+ THEN RAISE(ABORT,'PRIVACY_PLAN_SOURCE_INVALID') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
+ THEN RAISE(ABORT,'PRIVACY_PLAN_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.plan_state,'$.plan_id') IS NOT NEW.id
+  OR json_extract(NEW.plan_state,'$.lineage.tenant_id') IS NOT NEW.tenant
+  OR json_extract(NEW.plan_state,'$.lineage.privacy_case_id') IS NOT NEW.case_id
+  OR CAST(json_extract(NEW.plan_state,'$.lineage.source_case_version') AS INTEGER) IS NOT NEW.source_version+2
+  OR json_extract(NEW.plan_state,'$.lineage.approval_required') IS NOT 1
+ THEN RAISE(ABORT,'PRIVACY_PLAN_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.plan_state,'$.lineage.crypto_shred_supported') IS NOT 0
+  OR json_extract(NEW.retention_state,'$.action_plan_id') IS NOT NEW.id
+  OR json_extract(NEW.retention_state,'$.action_plan_digest') IS NOT json_extract(NEW.plan_state,'$.plan_digest')
+  OR json_extract(NEW.scoping_state,'$.status.code') IS NOT 'scoping'
+  OR json_extract(NEW.scoped_state,'$.status.code') IS NOT 'scoped'
+ THEN RAISE(ABORT,'PRIVACY_PLAN_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.final_state,'$.status.code') IS NOT 'awaiting_approval'
+  OR CAST(json_extract(NEW.scoping_state,'$.version') AS INTEGER) IS NOT NEW.source_version+1
+  OR CAST(json_extract(NEW.scoped_state,'$.version') AS INTEGER) IS NOT NEW.source_version+2
+  OR CAST(json_extract(NEW.final_state,'$.version') AS INTEGER) IS NOT NEW.source_version+3
+  OR json_extract(NEW.scoping_state,'$.case_id') IS NOT NEW.case_id
+ THEN RAISE(ABORT,'PRIVACY_PLAN_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.scoped_state,'$.case_id') IS NOT NEW.case_id
+  OR json_extract(NEW.final_state,'$.case_id') IS NOT NEW.case_id
+  OR json_extract(NEW.scoping_state,'$.tenant_id') IS NOT NEW.tenant
+  OR json_extract(NEW.scoped_state,'$.tenant_id') IS NOT NEW.tenant
+  OR json_extract(NEW.final_state,'$.tenant_id') IS NOT NEW.tenant
+ THEN RAISE(ABORT,'PRIVACY_PLAN_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.scoped_state,'$.scope_snapshot_id') IS NOT json_extract(NEW.plan_state,'$.lineage.scope_snapshot_id')
+  OR json_extract(NEW.final_state,'$.action_plan_id') IS NOT NEW.id
+  OR json_extract(NEW.final_state,'$.scope_snapshot_id') IS NOT json_extract(NEW.plan_state,'$.lineage.scope_snapshot_id')
  THEN RAISE(ABORT,'PRIVACY_PLAN_SOURCE_INVALID') END;
 END;
 CREATE TRIGGER crm_privacy_plan_no_update BEFORE UPDATE ON crm_privacy_action_plans
@@ -1533,37 +1632,55 @@ CREATE TRIGGER crm_privacy_approval_guard BEFORE INSERT ON crm_privacy_plan_appr
   JOIN crm_privacy_scope_captures s ON s.tenant=a.tenant AND s.id=a.capture_id
   JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id
    AND p.id=json_extract(s.state,'$.ownership_contact_id') AND p.version=json_extract(s.state,'$.ownership_contact_version')
-  WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.source_version
-   AND c.state=NEW.prior_state AND c.state=a.final_state
-   AND c.created_by=s.actor AND s.actor=a.actor AND s.discovery_state IS NOT NULL
-   AND json_extract(c.state,'$.status.code')='awaiting_approval'
-   AND json_extract(c.state,'$.action_plan_id')=NEW.plan_id
-   AND json_extract(c.state,'$.scope_snapshot_id')=json_extract(s.discovery_state,'$.snapshot_id')
-   AND json_extract(c.state,'$.subject_binding.verified_by')=s.actor
-   AND json_extract(a.plan_state,'$.lineage.approval_required')=1
-   AND json_extract(a.plan_state,'$.lineage.crypto_shred_supported')=0
-   AND json_extract(NEW.retention_state,'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
-   AND json_extract(NEW.retention_state,'$.items')=json_extract(a.retention_state,'$.items')
-   AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
+  WHERE (
+     c.tenant=NEW.tenant
+     AND c.id=NEW.case_id
+     AND c.version=NEW.source_version
+     AND c.state=NEW.prior_state
+     AND c.state=a.final_state
+   )
+   AND (
+     c.created_by=s.actor
+     AND s.actor=a.actor
+     AND s.discovery_state IS NOT NULL
+     AND json_extract(c.state,'$.status.code')='awaiting_approval'
+     AND json_extract(c.state,'$.action_plan_id')=NEW.plan_id
+   )
+   AND (
+     json_extract(c.state,'$.scope_snapshot_id')=json_extract(s.discovery_state,'$.snapshot_id')
+     AND json_extract(c.state,'$.subject_binding.verified_by')=s.actor
+     AND json_extract(a.plan_state,'$.lineage.approval_required')=1
+     AND json_extract(a.plan_state,'$.lineage.crypto_shred_supported')=0
+     AND json_extract(NEW.retention_state,'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
+   )
+   AND (
+     json_extract(NEW.retention_state,'$.items')=json_extract(a.retention_state,'$.items')
+     AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
     AND i.status='active' AND (i.source_party=s.party_id OR i.survivor_party=s.party_id))
-   AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+     AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
      AND h.party_id=s.party_id AND h.status='active')=json_array_length(s.state,'$.active_holds')
-   AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+     AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
      AND h.party_id=s.party_id AND h.status='active'
-     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state)))
- OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
- OR json_extract(NEW.case_state,'$.status.code') IS NOT 'planned'
- OR CAST(json_extract(NEW.case_state,'$.version') AS INTEGER) IS NOT NEW.source_version+1
- OR json_extract(NEW.case_state,'$.tenant_id') IS NOT NEW.tenant
- OR json_extract(NEW.case_state,'$.case_id') IS NOT NEW.case_id
- OR json_extract(NEW.case_state,'$.action_plan_id') IS NOT NEW.plan_id
- OR json_extract(NEW.case_state,'$.scope_snapshot_id') IS NOT json_extract(NEW.prior_state,'$.scope_snapshot_id')
- OR json_extract(NEW.case_state,'$.subject_binding') IS NOT json_extract(NEW.prior_state,'$.subject_binding')
- OR json_extract(NEW.case_state,'$.approval.approved_by') IS NOT NEW.actor
- OR json_extract(NEW.case_state,'$.approval.approved_at_unix_nanos') IS NOT json_extract(NEW.retention_state,'$.evaluated_at_unix_nanos')
- OR json_extract(NEW.retention_state,'$.action_plan_id') IS NOT NEW.plan_id
- OR json_extract(NEW.retention_state,'$.tenant_id') IS NOT NEW.tenant
- OR json_extract(NEW.retention_state,'$.privacy_case_id') IS NOT NEW.case_id
+     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state))
+   )
+  )
+ THEN RAISE(ABORT,'PRIVACY_APPROVAL_SOURCE_INVALID') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
+ THEN RAISE(ABORT,'PRIVACY_APPROVAL_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.case_state,'$.status.code') IS NOT 'planned'
+  OR CAST(json_extract(NEW.case_state,'$.version') AS INTEGER) IS NOT NEW.source_version+1
+  OR json_extract(NEW.case_state,'$.tenant_id') IS NOT NEW.tenant
+  OR json_extract(NEW.case_state,'$.case_id') IS NOT NEW.case_id
+  OR json_extract(NEW.case_state,'$.action_plan_id') IS NOT NEW.plan_id
+ THEN RAISE(ABORT,'PRIVACY_APPROVAL_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.case_state,'$.scope_snapshot_id') IS NOT json_extract(NEW.prior_state,'$.scope_snapshot_id')
+  OR json_extract(NEW.case_state,'$.subject_binding') IS NOT json_extract(NEW.prior_state,'$.subject_binding')
+  OR json_extract(NEW.case_state,'$.approval.approved_by') IS NOT NEW.actor
+  OR json_extract(NEW.case_state,'$.approval.approved_at_unix_nanos') IS NOT json_extract(NEW.retention_state,'$.evaluated_at_unix_nanos')
+  OR json_extract(NEW.retention_state,'$.action_plan_id') IS NOT NEW.plan_id
+ THEN RAISE(ABORT,'PRIVACY_APPROVAL_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.retention_state,'$.tenant_id') IS NOT NEW.tenant
+  OR json_extract(NEW.retention_state,'$.privacy_case_id') IS NOT NEW.case_id
  THEN RAISE(ABORT,'PRIVACY_APPROVAL_SOURCE_INVALID') END;
 END;
 CREATE TRIGGER crm_privacy_approval_no_update BEFORE UPDATE ON crm_privacy_plan_approvals
@@ -1689,24 +1806,37 @@ BEFORE INSERT ON crm_privacy_contact_redactions BEGIN
    AND proof.id=json_extract(s.state,'$.ownership_contact_id')
    AND proof.version=json_extract(s.state,'$.ownership_contact_version')
   JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id AND p.id=NEW.contact_id
-  WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.case_version
-   AND c.state=v.case_state AND c.version=v.source_version+1
-   AND json_extract(c.state,'$.status.code')='planned'
-   AND json_extract(c.state,'$.kind')='erasure'
-   AND json_extract(c.state,'$.subject_binding.canonical_party_id')=s.party_id
-   AND json_extract(c.state,'$.subject_binding.submitted_party_id')=s.party_id
-   AND p.id<>proof.id AND p.version=NEW.source_version
-   AND json_extract(p.state,'$.normalized_value')<>''
-   AND json_extract(NEW.redacted_state,'$.contact_point_id')=p.id
-   AND json_extract(NEW.redacted_state,'$.party_id')=p.party_id
-   AND json_extract(NEW.redacted_state,'$.kind')=json_extract(p.state,'$.kind')
-   AND json_extract(NEW.redacted_state,'$.created_at_unix_nanos')=json_extract(p.state,'$.created_at_unix_nanos')
-   AND CAST(json_extract(NEW.redacted_state,'$.updated_at_unix_nanos') AS INTEGER)>=CAST(json_extract(p.state,'$.updated_at_unix_nanos') AS INTEGER)
-   AND json_extract(NEW.attempt_state,'$.action_plan_id')=a.id
-   AND json_extract(NEW.attempt_state,'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
-   AND json_extract(NEW.attempt_state,'$.retention_decision_id')=json_extract(v.retention_state,'$.decision_id')
-   AND json_extract(NEW.attempt_state,'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
-   AND EXISTS(SELECT 1 FROM json_each(v.retention_state,'$.items') i
+  WHERE (
+     c.tenant=NEW.tenant
+     AND c.id=NEW.case_id
+     AND c.version=NEW.case_version
+     AND c.state=v.case_state
+     AND c.version=v.source_version+1
+   )
+   AND (
+     json_extract(c.state,'$.status.code')='planned'
+     AND json_extract(c.state,'$.kind')='erasure'
+     AND json_extract(c.state,'$.subject_binding.canonical_party_id')=s.party_id
+     AND json_extract(c.state,'$.subject_binding.submitted_party_id')=s.party_id
+     AND p.id<>proof.id
+   )
+   AND (
+     p.version=NEW.source_version
+     AND json_extract(p.state,'$.normalized_value')<>''
+     AND json_extract(NEW.redacted_state,'$.contact_point_id')=p.id
+     AND json_extract(NEW.redacted_state,'$.party_id')=p.party_id
+     AND json_extract(NEW.redacted_state,'$.kind')=json_extract(p.state,'$.kind')
+   )
+   AND (
+     json_extract(NEW.redacted_state,'$.created_at_unix_nanos')=json_extract(p.state,'$.created_at_unix_nanos')
+     AND CAST(json_extract(NEW.redacted_state,'$.updated_at_unix_nanos') AS INTEGER)>=CAST(json_extract(p.state,'$.updated_at_unix_nanos') AS INTEGER)
+     AND json_extract(NEW.attempt_state,'$.action_plan_id')=a.id
+     AND json_extract(NEW.attempt_state,'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
+     AND json_extract(NEW.attempt_state,'$.retention_decision_id')=json_extract(v.retention_state,'$.decision_id')
+   )
+   AND (
+     json_extract(NEW.attempt_state,'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
+     AND EXISTS(SELECT 1 FROM json_each(v.retention_state,'$.items') i
     WHERE json_extract(i.value,'$.owner_module_id')='crm.contact-points'
      AND json_extract(i.value,'$.resource_type')='crm.contact-points.contact-point'
      AND json_extract(i.value,'$.resource_id')=p.id
@@ -1716,35 +1846,43 @@ BEFORE INSERT ON crm_privacy_contact_redactions BEGIN
      AND json_extract(i.value,'$.item_digest')=json_extract(NEW.attempt_state,'$.item_digest')
      AND json_extract(i.value,'$.sequence')=json_extract(NEW.attempt_state,'$.item_sequence')
      AND json_extract(i.value,'$.final_action')=json_extract(NEW.attempt_state,'$.action_code'))
-   AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
+     AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
     AND i.status='active' AND (i.source_party=s.party_id OR i.survivor_party=s.party_id))
-   AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+     AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
      AND h.party_id=s.party_id AND h.status='active')=json_array_length(s.state,'$.active_holds')
-   AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+     AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
      AND h.party_id=s.party_id AND h.status='active'
-     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state)))
- OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
- OR json_extract(NEW.redacted_state,'$.normalized_value') IS NOT ''
- OR json_extract(NEW.redacted_state,'$.display_value') IS NOT ''
- OR json_extract(NEW.redacted_state,'$.status') IS NOT 'inactive'
- OR json_extract(NEW.redacted_state,'$.preferred') IS NOT 0
- OR json_extract(NEW.redacted_state,'$.verification.state') IS NOT 'unverified'
- OR json_extract(NEW.redacted_state,'$.verification.evidence_ref') IS NOT NULL
- OR json_extract(NEW.redacted_state,'$.valid_from_unix_nanos') IS NOT NULL
- OR json_extract(NEW.redacted_state,'$.valid_until_unix_nanos') IS NOT NULL
- OR json_extract(NEW.redacted_state,'$.version') IS NOT NEW.result_version
- OR json_extract(NEW.attempt_state,'$.tenant_id') IS NOT NEW.tenant
- OR json_extract(NEW.attempt_state,'$.privacy_case_id') IS NOT NEW.case_id
- OR json_extract(NEW.attempt_state,'$.owner_module_id') IS NOT 'crm.contact-points'
- OR json_extract(NEW.attempt_state,'$.resource_type') IS NOT 'crm.contact-points.contact-point'
- OR json_extract(NEW.attempt_state,'$.resource_id') IS NOT NEW.contact_id
- OR CAST(json_extract(NEW.attempt_state,'$.resource_version') AS INTEGER) IS NOT NEW.source_version
- OR json_extract(NEW.outcome_state,'$.tenant_id') IS NOT NEW.tenant
- OR json_extract(NEW.outcome_state,'$.privacy_case_id') IS NOT NEW.case_id
- OR json_extract(NEW.outcome_state,'$.attempt_id') IS NOT json_extract(NEW.attempt_state,'$.attempt_id')
- OR json_extract(NEW.outcome_state,'$.attempt_digest') IS NOT json_extract(NEW.attempt_state,'$.attempt_digest')
- OR json_extract(NEW.outcome_state,'$.status') IS NOT 'succeeded'
- OR json_extract(NEW.outcome_state,'$.safe_failure_code') IS NOT NULL
+     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state))
+   )
+  )
+ THEN RAISE(ABORT,'PRIVACY_CONTACT_ERASURE_SOURCE_INVALID') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
+ THEN RAISE(ABORT,'PRIVACY_CONTACT_ERASURE_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.redacted_state,'$.normalized_value') IS NOT ''
+  OR json_extract(NEW.redacted_state,'$.display_value') IS NOT ''
+  OR json_extract(NEW.redacted_state,'$.status') IS NOT 'inactive'
+  OR json_extract(NEW.redacted_state,'$.preferred') IS NOT 0
+  OR json_extract(NEW.redacted_state,'$.verification.state') IS NOT 'unverified'
+ THEN RAISE(ABORT,'PRIVACY_CONTACT_ERASURE_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.redacted_state,'$.verification.evidence_ref') IS NOT NULL
+  OR json_extract(NEW.redacted_state,'$.valid_from_unix_nanos') IS NOT NULL
+  OR json_extract(NEW.redacted_state,'$.valid_until_unix_nanos') IS NOT NULL
+  OR json_extract(NEW.redacted_state,'$.version') IS NOT NEW.result_version
+  OR json_extract(NEW.attempt_state,'$.tenant_id') IS NOT NEW.tenant
+ THEN RAISE(ABORT,'PRIVACY_CONTACT_ERASURE_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.attempt_state,'$.privacy_case_id') IS NOT NEW.case_id
+  OR json_extract(NEW.attempt_state,'$.owner_module_id') IS NOT 'crm.contact-points'
+  OR json_extract(NEW.attempt_state,'$.resource_type') IS NOT 'crm.contact-points.contact-point'
+  OR json_extract(NEW.attempt_state,'$.resource_id') IS NOT NEW.contact_id
+  OR CAST(json_extract(NEW.attempt_state,'$.resource_version') AS INTEGER) IS NOT NEW.source_version
+ THEN RAISE(ABORT,'PRIVACY_CONTACT_ERASURE_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.outcome_state,'$.tenant_id') IS NOT NEW.tenant
+  OR json_extract(NEW.outcome_state,'$.privacy_case_id') IS NOT NEW.case_id
+  OR json_extract(NEW.outcome_state,'$.attempt_id') IS NOT json_extract(NEW.attempt_state,'$.attempt_id')
+  OR json_extract(NEW.outcome_state,'$.attempt_digest') IS NOT json_extract(NEW.attempt_state,'$.attempt_digest')
+  OR json_extract(NEW.outcome_state,'$.status') IS NOT 'succeeded'
+ THEN RAISE(ABORT,'PRIVACY_CONTACT_ERASURE_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.outcome_state,'$.safe_failure_code') IS NOT NULL
  THEN RAISE(ABORT,'PRIVACY_CONTACT_ERASURE_SOURCE_INVALID') END;
 END;
 CREATE TRIGGER crm_privacy_contact_redaction_no_update BEFORE UPDATE ON crm_privacy_contact_redactions
