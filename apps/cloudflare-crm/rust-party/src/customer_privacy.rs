@@ -935,6 +935,32 @@ async fn replay_hold(
         .transpose()
 }
 
+#[derive(Deserialize)]
+struct HoldRow {
+    id: String,
+    party_id: String,
+    version: u64,
+    status: String,
+    state: String,
+}
+
+impl HoldRow {
+    fn decode(&self, tenant: &str) -> Result<CustomerDataLegalHold> {
+        let hold = decode_hold(&self.state)?;
+        if hold.tenant_id().as_str() != tenant
+            || hold.hold_id().as_str() != self.id
+            || hold.canonical_party_id().as_str() != self.party_id
+            || hold.version() != self.version
+            || hold.status().label() != self.status
+        {
+            return Err(worker::Error::RustError(
+                "PRIVACY_HOLD_INDEX_STATE_MISMATCH".into(),
+            ));
+        }
+        Ok(hold)
+    }
+}
+
 pub(super) async fn stored_hold(
     db: &D1Database,
     tenant: &str,
@@ -942,12 +968,12 @@ pub(super) async fn stored_hold(
 ) -> Result<Option<CustomerDataLegalHold>> {
     let row = bind(
         db,
-        "SELECT state FROM crm_privacy_legal_holds WHERE tenant=? AND id=?",
+        "SELECT id,party_id,version,status,state FROM crm_privacy_legal_holds WHERE tenant=? AND id=?",
         &[JsValue::from_str(tenant), JsValue::from_str(id)],
     )?
-    .first::<StateRow>(None)
+    .first::<HoldRow>(None)
     .await?;
-    row.map(|row| decode_hold(&row.state)).transpose()
+    row.map(|row| row.decode(tenant)).transpose()
 }
 
 pub(super) async fn has_active_legal_hold(
@@ -955,14 +981,14 @@ pub(super) async fn has_active_legal_hold(
     tenant: &str,
     party_id: &str,
 ) -> Result<bool> {
-    Ok(bind(
+    let row = bind(
         db,
-        "SELECT id,state FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=? AND status='active' LIMIT 1",
+        "SELECT id,party_id,version,status,state FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=? AND status='active' ORDER BY id LIMIT 1",
         &[JsValue::from_str(tenant), JsValue::from_str(party_id)],
     )?
-    .first::<PageRow>(None)
-    .await?
-    .is_some())
+    .first::<HoldRow>(None)
+    .await?;
+    Ok(row.map(|row| row.decode(tenant)).transpose()?.is_some())
 }
 
 pub(super) struct PlaceHoldInput {
@@ -1160,7 +1186,7 @@ pub(super) async fn list_holds(
 ) -> Result<(Vec<CustomerDataLegalHold>, Option<String>)> {
     let mut rows = bind(
         db,
-        "SELECT id,state FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=? AND id>? ORDER BY id LIMIT ?",
+        "SELECT id,party_id,version,status,state FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=? AND id>? ORDER BY id LIMIT ?",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(party),
@@ -1170,7 +1196,7 @@ pub(super) async fn list_holds(
     )?
     .all()
     .await?
-    .results::<PageRow>()?;
+    .results::<HoldRow>()?;
     let next = if rows.len() > size {
         rows.truncate(size);
         rows.last().map(|row| row.id.clone())
@@ -1179,7 +1205,7 @@ pub(super) async fn list_holds(
     };
     let values = rows
         .into_iter()
-        .map(|row| decode_hold(&row.state))
+        .map(|row| row.decode(tenant))
         .collect::<Result<Vec<_>>>()?;
     Ok((values, next))
 }

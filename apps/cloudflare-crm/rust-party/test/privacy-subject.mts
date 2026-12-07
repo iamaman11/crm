@@ -257,6 +257,21 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpc(dispatch,privacy.getLegalHold,viewer,{holdId})).body.hold?.status,"active");
  assert.equal((await fixtureRpcError(dispatch,privacy.getLegalHold,tenantB,{holdId})).body.code,"not_found");
  assert.equal((await fixtureRpc(dispatch,privacy.listLegalHolds,viewer,{partyId:pagingPersonId,page:{pageSize:1}})).body.holds[0]?.holdId,holdId);
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeLegalHold,admin,{
+   ...holdInput,reasonCode:"LEGAL_OBLIGATION"})).body.code,"aborted");
+ const secondHoldId="privacy-hold-second-"+randomUUID();
+ const secondHold={...holdInput,holdId:secondHoldId,reasonCode:"LEGAL_OBLIGATION",
+   precondition:{idempotencyKey:"privacy-hold-place-"+secondHoldId}};
+ assert.equal((await fixtureRpc(dispatch,privacy.placeLegalHold,admin,secondHold)).body.hold?.version,1n);
+ const holdReadAuditBefore=(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
+ const holdPage1=(await fixtureRpc(dispatch,privacy.listLegalHolds,viewer,{partyId:pagingPersonId,page:{pageSize:1}})).body;
+ const holdPageToken=holdPage1.pageInfo?.nextPageToken;
+ assert.ok(holdPageToken);
+ const holdPage2=(await fixtureRpc(dispatch,privacy.listLegalHolds,viewer,{partyId:pagingPersonId,page:{pageSize:1,pageToken:holdPageToken}})).body;
+ assert.deepEqual([...holdPage1.holds,...holdPage2.holds].map(h=>h.holdId),[holdId,secondHoldId].sort());
+ assert.equal(holdPage2.pageInfo?.nextPageToken??"","");
+ assert.equal((await fixtureRpc(dispatch,privacy.listLegalHolds,tenantB,{partyId:pagingPersonId,page:{pageSize:1}})).body.holds.length,0);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,holdReadAuditBefore);
  assert.equal((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body.activeLegalHold,true);
  const blockedMerge={
    operationId:"privacy-hold-blocked-"+randomUUID(),sourcePartyId:relatedParty,sourcePartyVersion:1n,
@@ -278,11 +293,17 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(released.hold?.status,"released");assert.equal(released.hold?.version,2n);
  assert.equal((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,release)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch,privacy.getLegalHold,viewer,{holdId,receiptIdempotencyKey:holdInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
+ assert.equal((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body.activeLegalHold,true,
+   "Releasing one hold must not clear a second active hold");
+ assert.equal((await fixtureRpcError(dispatch,IdentityResolutionService.method.mergeParty,admin,blockedMerge)).body.code,"failed_precondition");
+ const secondRelease={holdId:secondHoldId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-hold-release-"+secondHoldId}};
+ assert.equal((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,secondRelease)).body.hold?.version,2n);
  assert.equal((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body.activeLegalHold,false);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",holdId))[0]?.n,2);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",secondHoldId))[0]?.n,2);
  console.log(JSON.stringify({event:"crm.native-w8-privacy-legal-hold",result:"PASS",place_release:true,
    tenant_isolation:true,viewer_denied:true,cas:true,replay:true,active_merge_denied:true,scope_advisory:true,
-   canonical_reason:true,audit_failure_atomic:true}));
+   canonical_reason:true,audit_failure_atomic:true,independent_active_holds:true,paged_read_only:true,payload_conflict:true}));
  const mergeId="privacy-lineage-op-"+randomUUID();
  const lineage=await fixtureRpc(dispatch,IdentityResolutionService.method.mergeParty,admin,{
    operationId:mergeId,sourcePartyId:relatedParty,sourcePartyVersion:1n,
