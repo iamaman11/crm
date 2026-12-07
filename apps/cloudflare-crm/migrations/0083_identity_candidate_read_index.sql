@@ -458,8 +458,8 @@ CREATE TABLE crm_enrichment_requests (
  id TEXT NOT NULL,
  party_id TEXT NOT NULL,
  state TEXT NOT NULL,
- version INTEGER NOT NULL CHECK(version IN (1,2)),
- status TEXT NOT NULL CHECK(status IN ('created','queued','cancelled','expired')),
+ version INTEGER NOT NULL CHECK(version>0),
+ status TEXT NOT NULL CHECK(status IN ('created','queued','dispatched','suggestions_materialized','failed_retryable','failed_terminal','cancelled','expired')),
  idem_key TEXT NOT NULL,
  idem_digest TEXT NOT NULL,
  request_id TEXT NOT NULL,
@@ -480,10 +480,24 @@ CREATE TABLE crm_enrichment_request_receipts (
  state TEXT NOT NULL,
  version INTEGER NOT NULL,
  original_request_id TEXT NOT NULL,
+ provider_receipt_id TEXT,
+ provider_generation INTEGER,
+ provider_response_state TEXT,
+ suggestion_states TEXT,
+ provider_actor TEXT,
+ CHECK((provider_receipt_id IS NULL AND provider_generation IS NULL AND provider_response_state IS NULL AND suggestion_states IS NULL AND provider_actor IS NULL)
+    OR (provider_receipt_id IS NOT NULL AND provider_generation IS NOT NULL AND provider_generation BETWEEN 0 AND 100
+      AND provider_response_state IS NOT NULL AND json_valid(provider_response_state)
+      AND suggestion_states IS NOT NULL AND json_valid(suggestion_states) AND json_type(suggestion_states)='array'
+      AND provider_actor IS NOT NULL AND length(provider_actor)>0)),
  PRIMARY KEY(tenant,key)
 );
 CREATE INDEX crm_enrichment_request_receipt_subject
  ON crm_enrichment_request_receipts(tenant,json_extract(state,'$.target.resource_id'),key);
+CREATE UNIQUE INDEX crm_enrichment_response_identity ON crm_enrichment_request_receipts(tenant,provider_receipt_id)
+ WHERE provider_receipt_id IS NOT NULL;
+CREATE UNIQUE INDEX crm_enrichment_response_generation ON crm_enrichment_request_receipts(tenant,json_extract(state,'$.request_id'),provider_generation)
+ WHERE provider_receipt_id IS NOT NULL;
 CREATE TRIGGER crm_enrichment_request_create_guard BEFORE INSERT ON crm_enrichment_requests BEGIN
  SELECT CASE WHEN NEW.version!=1 OR NEW.status NOT IN ('created','queued')
   OR json_extract(NEW.state,'$.request_id') IS NOT NEW.id
@@ -530,17 +544,131 @@ CREATE TRIGGER crm_enrichment_request_create_guard BEFORE INSERT ON crm_enrichme
     AND EXISTS(SELECT 1 FROM json_each(p.state,'$.purpose_codes') WHERE value=json_extract(NEW.state,'$.policy_evidence.purpose_code')))
  THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_INVALID') END;
 END;
+-- Original owner supplies a fully validated state. SQL protects the exact CAS,
+-- lineage and atomic transition; it is not a provider authentication boundary.
 CREATE TRIGGER crm_enrichment_request_finish_guard BEFORE UPDATE ON crm_enrichment_requests BEGIN
  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id OR NEW.party_id IS NOT OLD.party_id
-  OR OLD.status NOT IN ('created','queued') OR NEW.status NOT IN ('cancelled','expired') OR NEW.version!=OLD.version+1
+  OR NEW.version!=OLD.version+1
   OR NEW.authorization_contact_id IS NOT OLD.authorization_contact_id
   OR NEW.authorization_contact_version IS NOT OLD.authorization_contact_version
   OR json_extract(NEW.state,'$.status') IS NOT NEW.status
-  OR (NEW.status='expired' AND (json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(OLD.state,'$.expires_at_unix_ms')
-    OR json_extract(OLD.state,'$.expires_at_unix_ms')>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)))
   OR json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(OLD.state,'$.updated_at_unix_ms')
-  OR json_remove(NEW.state,'$.status','$.updated_at_unix_ms')!=json_remove(OLD.state,'$.status','$.updated_at_unix_ms')
+  OR json_remove(NEW.state,'$.status','$.updated_at_unix_ms','$.retry_generation','$.response_receipt_id','$.last_safe_failure_code')
+     !=json_remove(OLD.state,'$.status','$.updated_at_unix_ms','$.retry_generation','$.response_receipt_id','$.last_safe_failure_code')
+  OR NOT COALESCE((
+   (OLD.status IN ('created','queued') AND NEW.status IN ('cancelled','expired')
+    AND json_remove(NEW.state,'$.status','$.updated_at_unix_ms')=json_remove(OLD.state,'$.status','$.updated_at_unix_ms')
+    AND (NEW.status!='expired' OR (json_extract(NEW.state,'$.updated_at_unix_ms')>=json_extract(OLD.state,'$.expires_at_unix_ms')
+      AND json_extract(OLD.state,'$.expires_at_unix_ms')<=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))))
+   OR
+   (OLD.status IN ('queued','failed_retryable') AND NEW.status='dispatched'
+    AND json_extract(NEW.state,'$.retry_generation')=json_extract(OLD.state,'$.retry_generation')+CASE OLD.status WHEN 'failed_retryable' THEN 1 ELSE 0 END
+    AND json_extract(NEW.state,'$.retry_generation')<=100
+    AND json_extract(NEW.state,'$.response_receipt_id') IS NULL
+    AND json_extract(NEW.state,'$.last_safe_failure_code') IS NULL
+    AND json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(OLD.state,'$.deadline_at_unix_ms')
+    AND json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(OLD.state,'$.expires_at_unix_ms')
+    AND json_extract(OLD.state,'$.policy_evidence.legal_basis_code')='consent.affirmative'
+    AND EXISTS(SELECT 1 FROM crm_contact_point_records c JOIN crm_party_records p ON p.tenant=c.tenant AND p.id=c.party_id
+      WHERE c.tenant=OLD.tenant AND c.id=OLD.authorization_contact_id AND c.party_id=OLD.party_id
+      AND c.version=OLD.authorization_contact_version
+      AND p.version=json_extract(OLD.state,'$.target.resource_version')
+      AND json_extract(p.state,'$.kind')='person'
+      AND json_extract(c.state,'$.kind')='email' AND json_extract(c.state,'$.status')='active'
+      AND json_extract(c.state,'$.normalized_value')=json_extract(OLD.state,'$.requested_by')
+      AND json_extract(c.state,'$.verification.state')='verified'
+      AND json_extract(c.state,'$.verification.evidence_ref') LIKE 'access-email:%'
+      AND (json_extract(c.state,'$.valid_from_unix_nanos') IS NULL OR CAST(json_extract(c.state,'$.valid_from_unix_nanos') AS INTEGER)<=CAST((julianday('now')-2440587.5)*86400000000000 AS INTEGER))
+      AND (json_extract(c.state,'$.valid_until_unix_nanos') IS NULL OR CAST(json_extract(c.state,'$.valid_until_unix_nanos') AS INTEGER)>CAST((julianday('now')-2440587.5)*86400000000000 AS INTEGER)))
+    AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=OLD.tenant AND m.status='active'
+      AND (m.source_party=OLD.party_id OR m.survivor_party=OLD.party_id))
+    AND EXISTS(SELECT 1 FROM crm_enrichment_profiles p JOIN crm_enrichment_mappings m ON m.tenant=p.tenant
+      WHERE p.tenant=OLD.tenant AND p.id=json_extract(OLD.state,'$.provider_profile_version_id')
+      AND m.id=json_extract(OLD.state,'$.mapping_version_id')
+      AND json_extract(m.state,'$.provider_profile_version_id')=p.id
+      AND json_extract(m.state,'$.target_field')=json_extract(OLD.state,'$.target.target_field')
+      AND json_extract(p.state,'$.effective_at_unix_ms')<=json_extract(NEW.state,'$.updated_at_unix_ms')
+      AND (json_extract(p.state,'$.expires_at_unix_ms') IS NULL OR json_extract(p.state,'$.expires_at_unix_ms')>json_extract(NEW.state,'$.updated_at_unix_ms'))
+      AND EXISTS(SELECT 1 FROM json_each(p.state,'$.purpose_codes') WHERE value=json_extract(OLD.state,'$.policy_evidence.purpose_code'))))
+   OR
+   (OLD.status='dispatched' AND NEW.status IN ('suggestions_materialized','failed_retryable','failed_terminal')
+    AND EXISTS(SELECT 1 FROM crm_enrichment_request_receipts r WHERE r.tenant=NEW.tenant AND r.key=NEW.idem_key
+      AND r.provider_receipt_id IS NOT NULL AND r.version=NEW.version AND r.state=NEW.state
+      AND r.digest=NEW.idem_digest AND r.original_request_id=NEW.request_id AND r.provider_actor=NEW.actor))
+  ),0)
  THEN RAISE(ABORT,'ENRICHMENT_REQUEST_DRAFT_TRANSITION_INVALID') END;
+END;
+
+-- The existing immutable request mutation receipt is the atomic commit record
+-- for a provider response. It contains the original owner codec states, never
+-- raw payloads or browser assertions. No second request snapshot is written.
+CREATE TRIGGER crm_enrichment_provider_response_guard BEFORE INSERT ON crm_enrichment_request_receipts
+ WHEN NEW.provider_receipt_id IS NOT NULL BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_enrichment_requests q
+  JOIN crm_enrichment_profiles p ON p.tenant=q.tenant AND p.id=json_extract(q.state,'$.provider_profile_version_id')
+  JOIN crm_enrichment_mappings m ON m.tenant=q.tenant AND m.id=json_extract(q.state,'$.mapping_version_id')
+  WHERE q.tenant=NEW.tenant AND q.id=json_extract(NEW.state,'$.request_id') AND q.status='dispatched'
+   AND NEW.version=q.version+1
+   AND NEW.provider_generation=json_extract(q.state,'$.retry_generation')
+   AND json_extract(NEW.state,'$.retry_generation')=NEW.provider_generation
+   AND json_remove(NEW.state,'$.status','$.updated_at_unix_ms','$.response_receipt_id','$.last_safe_failure_code')
+       =json_remove(q.state,'$.status','$.updated_at_unix_ms','$.response_receipt_id','$.last_safe_failure_code')
+   AND json_extract(NEW.provider_response_state,'$.receipt_id')=NEW.provider_receipt_id
+   AND json_extract(NEW.provider_response_state,'$.request_id')=q.id
+   AND json_extract(NEW.provider_response_state,'$.provider_profile_version_id')=p.id
+   AND json_extract(NEW.provider_response_state,'$.mapping_version_id')=m.id
+   AND json_extract(m.state,'$.provider_profile_version_id')=p.id
+   AND json_extract(m.state,'$.target_field')=json_extract(q.state,'$.target.target_field')
+   AND json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms')>=json_extract(q.state,'$.updated_at_unix_ms')
+   AND json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms')<=json_extract(NEW.state,'$.updated_at_unix_ms')
+   AND json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms')<json_extract(q.state,'$.deadline_at_unix_ms')
+   AND json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(q.state,'$.expires_at_unix_ms')
+   AND json_extract(p.state,'$.effective_at_unix_ms')<=json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms')
+   AND (json_extract(p.state,'$.expires_at_unix_ms') IS NULL OR json_extract(p.state,'$.expires_at_unix_ms')>json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms'))
+   AND (json_extract(p.state,'$.raw_payload_policy')!='digest_only' OR json_extract(NEW.provider_response_state,'$.protected_evidence_reference') IS NULL)
+   AND json_array_length(NEW.suggestion_states)<=json_extract(m.state,'$.maximum_suggestions_per_response')
+   AND (SELECT COUNT(DISTINCT json_extract(value,'$.suggestion_id')) FROM json_each(NEW.suggestion_states))=json_array_length(NEW.suggestion_states)
+   AND NOT EXISTS(SELECT 1 FROM json_each(NEW.suggestion_states) s WHERE s.type!='text' OR NOT COALESCE((
+     json_extract(s.value,'$.request_id')=q.id
+     AND json_extract(s.value,'$.response_receipt_id')=NEW.provider_receipt_id
+     AND json_extract(s.value,'$.provider_profile_version_id')=p.id
+     AND json_extract(s.value,'$.mapping_version_id')=m.id
+     AND json_extract(s.value,'$.target')=json_extract(q.state,'$.target')
+     AND json_extract(s.value,'$.retrieved_at_unix_ms')=json_extract(NEW.provider_response_state,'$.retrieved_at_unix_ms')
+     AND json_extract(s.value,'$.purpose_code')=json_extract(q.state,'$.policy_evidence.purpose_code')
+     AND json_extract(s.value,'$.legal_basis_code')=json_extract(q.state,'$.policy_evidence.legal_basis_code')
+     AND json_extract(s.value,'$.consent_evidence_reference') IS json_extract(q.state,'$.policy_evidence.consent_evidence_reference')
+     AND json_extract(s.value,'$.license_id')=json_extract(p.state,'$.license_id')
+     AND json_extract(s.value,'$.permitted_use_class')=json_extract(p.state,'$.permitted_use_class')
+     AND json_extract(s.value,'$.residency_region')=json_extract(p.state,'$.residency_region')
+     AND json_extract(s.value,'$.retention_days')=json_extract(p.state,'$.retention_days')
+     AND (json_extract(m.state,'$.confidence_required')=0 OR json_extract(s.value,'$.confidence_basis_points') IS NOT NULL)
+     AND (json_extract(NEW.provider_response_state,'$.protected_evidence_reference') IS NULL OR EXISTS(
+       SELECT 1 FROM json_each(s.value,'$.evidence_references') e WHERE e.value=json_extract(NEW.provider_response_state,'$.protected_evidence_reference')))
+   ),0))
+   AND (
+    (json_extract(NEW.provider_response_state,'$.response_class') IN ('success','no_match')
+      AND json_extract(NEW.state,'$.status')='suggestions_materialized'
+      AND json_extract(NEW.state,'$.response_receipt_id')=NEW.provider_receipt_id
+      AND json_extract(NEW.state,'$.last_safe_failure_code') IS NULL
+      AND ((json_extract(NEW.provider_response_state,'$.response_class')='success' AND json_array_length(NEW.suggestion_states)>0)
+        OR (json_extract(NEW.provider_response_state,'$.response_class')='no_match' AND json_array_length(NEW.suggestion_states)=0)))
+    OR
+    (json_extract(NEW.provider_response_state,'$.response_class') IN ('retryable_failure','terminal_failure')
+      AND json_extract(NEW.state,'$.status')=CASE json_extract(NEW.provider_response_state,'$.response_class') WHEN 'retryable_failure' THEN 'failed_retryable' ELSE 'failed_terminal' END
+      AND json_extract(NEW.state,'$.response_receipt_id') IS NULL
+      AND length(json_extract(NEW.state,'$.last_safe_failure_code'))>0
+      AND json_array_length(NEW.suggestion_states)=0)
+   )
+ ) THEN RAISE(ABORT,'ENRICHMENT_RESPONSE_COMMIT_INVALID') END;
+END;
+CREATE TRIGGER crm_enrichment_provider_response_committed AFTER INSERT ON crm_enrichment_request_receipts
+ WHEN NEW.provider_receipt_id IS NOT NULL BEGIN
+ UPDATE crm_enrichment_requests SET state=NEW.state,version=NEW.version,status=json_extract(NEW.state,'$.status'),
+   idem_key=NEW.key,idem_digest=NEW.digest,request_id=NEW.original_request_id,actor=NEW.provider_actor
+ WHERE tenant=NEW.tenant AND id=json_extract(NEW.state,'$.request_id') AND status='dispatched' AND version=NEW.version-1;
+ SELECT CASE WHEN changes()!=1 THEN RAISE(ABORT,'ENRICHMENT_RESPONSE_CAS_CONFLICT') END;
 END;
 CREATE TRIGGER crm_enrichment_request_no_delete BEFORE DELETE ON crm_enrichment_requests
 BEGIN SELECT RAISE(ABORT,'ENRICHMENT_REQUEST_HISTORY_IMMUTABLE'); END;
@@ -549,14 +677,20 @@ BEGIN SELECT RAISE(ABORT,'ENRICHMENT_REQUEST_RECEIPT_IMMUTABLE'); END;
 CREATE TRIGGER crm_enrichment_request_receipt_no_delete BEFORE DELETE ON crm_enrichment_request_receipts
 BEGIN SELECT RAISE(ABORT,'ENRICHMENT_REQUEST_RECEIPT_IMMUTABLE'); END;
 CREATE TRIGGER crm_enrichment_request_created AFTER INSERT ON crm_enrichment_requests BEGIN
- INSERT INTO crm_enrichment_request_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.version,NEW.request_id);
+ INSERT INTO crm_enrichment_request_receipts(tenant,key,digest,state,version,original_request_id) VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.version,NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,CASE NEW.status WHEN 'queued' THEN 'customer_enrichment.request.own_authorized_create' ELSE 'customer_enrichment.request.draft_create' END,NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;
 CREATE TRIGGER crm_enrichment_request_finished AFTER UPDATE ON crm_enrichment_requests BEGIN
- INSERT INTO crm_enrichment_request_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.version,NEW.request_id);
+ INSERT INTO crm_enrichment_request_receipts(tenant,key,digest,state,version,original_request_id)
+ SELECT NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.version,NEW.request_id
+ WHERE NEW.status NOT IN ('suggestions_materialized','failed_retryable','failed_terminal');
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- VALUES(lower(hex(randomblob(16))),NEW.tenant,CASE NEW.status WHEN 'expired' THEN 'customer_enrichment.request.draft_expire' ELSE 'customer_enrichment.request.draft_cancel' END,NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,CASE NEW.status
+   WHEN 'expired' THEN 'customer_enrichment.request.draft_expire'
+   WHEN 'cancelled' THEN 'customer_enrichment.request.draft_cancel'
+   WHEN 'dispatched' THEN 'customer_enrichment.request.dispatch'
+   ELSE 'customer_enrichment.response.commit' END,NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;
 
 -- Legal holds, immutable original owner state and receipts.
