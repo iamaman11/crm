@@ -4,10 +4,7 @@ use super::{
     access, accounts, bind, consents, contact_points, now_nanos, parties, party_relationships,
 };
 use crm_consents::CONSENT_AUTHORIZATION_STATE_RETENTION_POLICY_ID;
-use crm_contact_points::{
-    CONTACT_POINT_STATE_RETENTION_POLICY_ID, ContactPointKind, ContactPointStatus,
-    VerificationState,
-};
+use crm_contact_points::CONTACT_POINT_STATE_RETENTION_POLICY_ID;
 use crm_customer_accounts::ACCOUNT_STATE_RETENTION_POLICY_ID;
 use crm_customer_privacy::{
     ContributionCompletenessProof, EvidenceClass, OwnerScopeContribution, OwnerScopeRegistry,
@@ -215,18 +212,12 @@ pub(super) async fn transition_typed(
                 ErrorCode::PermissionDenied,
             )));
         };
-        let trusted = matches!(
-            point.verification(),
-            VerificationState::Verified(evidence)
-                if evidence.evidence_ref().starts_with("access-email:")
-        );
-        if !trusted
-            || point.kind() != ContactPointKind::Email
-            || point.status() != ContactPointStatus::Active
-            || point.normalized_value() != email
-            || point.party_ref().as_str() != submitted_party_id.as_str()
-            || !point.is_valid_at(now_nanos())
-        {
+        if !contact_points::has_signed_human_email_proof(
+            &point,
+            submitted_party_id.as_str(),
+            email,
+            now_nanos(),
+        ) {
             return Ok(Err(Failure::domain(
                 "PRIVACY_SUBJECT_OWNERSHIP_REQUIRED",
                 ErrorCode::PermissionDenied,
@@ -384,24 +375,6 @@ struct VerifiedScopeSubject {
     ownership_contact_id: String,
 }
 
-fn scope_owned_contact(
-    point: &crm_contact_points::ContactPoint,
-    id: &str,
-    email: &str,
-    at: i64,
-) -> bool {
-    point.party_ref().as_str() == id
-        && point.kind() == ContactPointKind::Email
-        && point.status() == ContactPointStatus::Active
-        && point.normalized_value() == email
-        && point.is_valid_at(at)
-        && matches!(
-            point.verification(),
-            VerificationState::Verified(evidence)
-                if evidence.evidence_ref().starts_with("access-email:")
-        )
-}
-
 async fn verify_own_scope_subject(
     db: &D1Database,
     actor: &access::Actor,
@@ -517,7 +490,7 @@ async fn verify_own_scope_subject(
     let now = now_nanos();
     let Some(ownership_contact_id) = contacts
         .iter()
-        .find(|point| scope_owned_contact(point, id, email, now))
+        .find(|point| contact_points::has_signed_human_email_proof(point, id, email, now))
         .map(|point| point.contact_point_id().as_str().to_owned())
     else {
         return Ok(Err(Failure::domain(
@@ -863,7 +836,7 @@ pub(super) async fn preview_own_scope(
     }
     let current_contact = contact_points::load(db, tenant, &ownership_contact_id).await?;
     let Some(current_contact) =
-        current_contact.filter(|point| scope_owned_contact(point, id, email, now_nanos()))
+        current_contact.filter(|point| contact_points::has_signed_human_email_proof(point, id, email, now_nanos()))
     else {
         return Ok(Err(Failure::domain(
             "PRIVACY_SUBJECT_OWNERSHIP_REQUIRED",

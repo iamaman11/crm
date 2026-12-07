@@ -459,13 +459,18 @@ CREATE TABLE crm_enrichment_requests (
  party_id TEXT NOT NULL,
  state TEXT NOT NULL,
  version INTEGER NOT NULL CHECK(version IN (1,2)),
- status TEXT NOT NULL CHECK(status IN ('created','cancelled','expired')),
+ status TEXT NOT NULL CHECK(status IN ('created','queued','cancelled','expired')),
  idem_key TEXT NOT NULL,
  idem_digest TEXT NOT NULL,
  request_id TEXT NOT NULL,
  actor TEXT NOT NULL,
+ authorization_contact_id TEXT,
+ authorization_contact_version INTEGER,
+ CHECK((authorization_contact_id IS NULL AND authorization_contact_version IS NULL)
+    OR (authorization_contact_id IS NOT NULL AND authorization_contact_version>0)),
  PRIMARY KEY(tenant,id),
- FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id)
+ FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id),
+ FOREIGN KEY(tenant,authorization_contact_id) REFERENCES crm_contact_point_records(tenant,id)
 );
 CREATE INDEX crm_enrichment_request_party ON crm_enrichment_requests(tenant,party_id,id);
 CREATE TABLE crm_enrichment_request_receipts (
@@ -480,13 +485,27 @@ CREATE TABLE crm_enrichment_request_receipts (
 CREATE INDEX crm_enrichment_request_receipt_subject
  ON crm_enrichment_request_receipts(tenant,json_extract(state,'$.target.resource_id'),key);
 CREATE TRIGGER crm_enrichment_request_create_guard BEFORE INSERT ON crm_enrichment_requests BEGIN
- SELECT CASE WHEN NEW.version!=1 OR NEW.status!='created'
+ SELECT CASE WHEN NEW.version!=1 OR NEW.status NOT IN ('created','queued')
   OR json_extract(NEW.state,'$.request_id') IS NOT NEW.id
   OR json_extract(NEW.state,'$.tenant_id') IS NOT NEW.tenant
   OR json_extract(NEW.state,'$.target.resource_id') IS NOT NEW.party_id
-  OR json_extract(NEW.state,'$.status') IS NOT 'created'
-  OR json_extract(NEW.state,'$.policy_evidence.legal_basis_code') IS NOT 'not_assessed'
-  OR json_extract(NEW.state,'$.policy_evidence.consent_evidence_reference') IS NOT NULL
+  OR json_extract(NEW.state,'$.status') IS NOT NEW.status
+  OR (NEW.status='created' AND (
+   json_extract(NEW.state,'$.policy_evidence.legal_basis_code') IS NOT 'not_assessed'
+   OR json_extract(NEW.state,'$.policy_evidence.consent_evidence_reference') IS NOT NULL
+   OR NEW.authorization_contact_id IS NOT NULL))
+  OR (NEW.status='queued' AND (
+   json_extract(NEW.state,'$.policy_evidence.legal_basis_code') IS NOT 'consent.affirmative'
+   OR COALESCE(json_extract(NEW.state,'$.policy_evidence.consent_evidence_reference'),'') NOT LIKE 'own-enrichment:%'
+   OR NEW.authorization_contact_id IS NULL OR NOT EXISTS(
+    SELECT 1 FROM crm_contact_point_records c JOIN crm_party_records p ON p.tenant=c.tenant AND p.id=c.party_id
+    WHERE c.tenant=NEW.tenant AND c.id=NEW.authorization_contact_id AND c.party_id=NEW.party_id
+      AND c.version=NEW.authorization_contact_version
+      AND json_extract(p.state,'$.kind')='person'
+      AND json_extract(c.state,'$.kind')='email' AND json_extract(c.state,'$.status')='active'
+      AND json_extract(c.state,'$.normalized_value')=NEW.actor
+      AND json_extract(c.state,'$.verification.state')='verified'
+      AND json_extract(c.state,'$.verification.evidence_ref') LIKE 'access-email:%')))
   OR json_extract(NEW.state,'$.response_receipt_id') IS NOT NULL
   OR json_extract(NEW.state,'$.last_safe_failure_code') IS NOT NULL
   OR json_extract(NEW.state,'$.retry_generation') IS NOT 0
@@ -513,7 +532,9 @@ CREATE TRIGGER crm_enrichment_request_create_guard BEFORE INSERT ON crm_enrichme
 END;
 CREATE TRIGGER crm_enrichment_request_finish_guard BEFORE UPDATE ON crm_enrichment_requests BEGIN
  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id OR NEW.party_id IS NOT OLD.party_id
-  OR OLD.status!='created' OR NEW.status NOT IN ('cancelled','expired') OR NEW.version!=OLD.version+1
+  OR OLD.status NOT IN ('created','queued') OR NEW.status NOT IN ('cancelled','expired') OR NEW.version!=OLD.version+1
+  OR NEW.authorization_contact_id IS NOT OLD.authorization_contact_id
+  OR NEW.authorization_contact_version IS NOT OLD.authorization_contact_version
   OR json_extract(NEW.state,'$.status') IS NOT NEW.status
   OR (NEW.status='expired' AND (json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(OLD.state,'$.expires_at_unix_ms')
     OR json_extract(OLD.state,'$.expires_at_unix_ms')>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)))
@@ -530,7 +551,7 @@ BEGIN SELECT RAISE(ABORT,'ENRICHMENT_REQUEST_RECEIPT_IMMUTABLE'); END;
 CREATE TRIGGER crm_enrichment_request_created AFTER INSERT ON crm_enrichment_requests BEGIN
  INSERT INTO crm_enrichment_request_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.version,NEW.request_id);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_enrichment.request.draft_create',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,CASE NEW.status WHEN 'queued' THEN 'customer_enrichment.request.own_authorized_create' ELSE 'customer_enrichment.request.draft_create' END,NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;
 CREATE TRIGGER crm_enrichment_request_finished AFTER UPDATE ON crm_enrichment_requests BEGIN
  INSERT INTO crm_enrichment_request_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,NEW.state,NEW.version,NEW.request_id);

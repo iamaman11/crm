@@ -134,7 +134,8 @@ message PreviewEnrichmentResponse {
   google.protobuf.Timestamp evaluated_at = 11;
 }
 
-// Local review draft. No external dispatch or policy approval.
+// Local request lifecycle. Own-subject evidence is distinct from a
+// final dispatch policy decision or an external provider effect.
 message EnrichmentRequestDraft {
   string request_id = 1;
   string party_id = 2;
@@ -146,6 +147,18 @@ message EnrichmentRequestDraft {
   int64 version = 8;
   google.protobuf.Timestamp expires_at = 9;
   bool policy_approved = 10;
+  bool own_authorization_recorded = 11;
+  bool provider_execution_available = 12;
+}
+message CreateOwnEnrichmentRequest {
+  PreviewEnrichmentRequest target = 1;
+  string verified_contact_point_id = 2;
+  bool affirmative_authorization = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message CreateOwnEnrichmentResponse {
+  EnrichmentRequestDraft draft = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
 }
 message CreateEnrichmentDraftRequest {
   PreviewEnrichmentRequest target = 1;
@@ -184,6 +197,7 @@ enum EnrichmentDraftStatusFilter {
   ENRICHMENT_DRAFT_STATUS_FILTER_CREATED = 1;
   ENRICHMENT_DRAFT_STATUS_FILTER_CANCELLED = 2;
   ENRICHMENT_DRAFT_STATUS_FILTER_EXPIRED = 3;
+  ENRICHMENT_DRAFT_STATUS_FILTER_QUEUED = 4;
 }
 message ListEnrichmentDraftsRequest {
   string party_id = 1;
@@ -196,6 +210,9 @@ message ListEnrichmentDraftsResponse {
 }
 
 service EnrichmentConfigurationService {
+  rpc CreateOwnEnrichmentRequest(CreateOwnEnrichmentRequest) returns (CreateOwnEnrichmentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc CreateEnrichmentDraft(CreateEnrichmentDraftRequest) returns (CreateEnrichmentDraftResponse) {
     option idempotency_level = IDEMPOTENT;
   }

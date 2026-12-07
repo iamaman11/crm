@@ -117,6 +117,22 @@ pub(super) fn signed_human_email(identity: &str) -> Option<&str> {
     }
 }
 
+pub(super) fn has_signed_human_email_proof(
+    point: &ContactPoint,
+    party_id: &str,
+    email: &str,
+    at: i64,
+) -> bool {
+    point.party_ref().as_str() == party_id
+        && point.kind() == ContactPointKind::Email
+        && point.status() == ContactPointStatus::Active
+        && point.normalized_value() == email
+        && point.is_valid_at(at)
+        && point.verification().evidence().is_some_and(|evidence| {
+            evidence.evidence_ref().starts_with("access-email:")
+        })
+}
+
 fn digest<T: Serialize>(operation: &str, id: &str, input: &T) -> Result<String> {
     let bytes = serde_json::to_vec(&json!([operation, id, input]))
         .map_err(|e| worker::Error::RustError(e.to_string()))?;

@@ -497,6 +497,56 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.ok(staleReadback.body.configurationBlockers.includes("party_version_changed"));
  assert.deepEqual(await draftCounts(),beforeStaleRecheck);
  assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:foreignDraft.requestId})).body.draft?.partyVersion,1n);
+ const authorizedInput={
+   target:draftInput.target,verifiedContactPointId:ownEmail,affirmativeAuthorization:true,
+   precondition:{idempotencyKey:"enrichment-own-authorization-create"}
+ };
+ await sendFixtureRpc(dispatch,methods.createOwnEnrichmentRequest,viewer,authorizedInput,403);
+ await sendFixtureRpc(dispatch,methods.createOwnEnrichmentRequest,tenantB,authorizedInput,404);
+ await sendFixtureRpc(dispatch,methods.createOwnEnrichmentRequest,knownService,authorizedInput,403);
+ await sendFixtureRpc(dispatch,methods.createOwnEnrichmentRequest,admin,{...authorizedInput,affirmativeAuthorization:false},400);
+ await sendFixtureRpc(dispatch,methods.createOwnEnrichmentRequest,admin,{...authorizedInput,verifiedContactPointId:"nonexistent-contact"},403);
+ const beforeOwnFailure=await draftCounts();
+ await sql("CREATE TRIGGER fixture_fail_own_enrichment BEFORE INSERT ON crm_audit "+
+   "WHEN NEW.action='customer_enrichment.request.own_authorized_create' BEGIN SELECT RAISE(ABORT,'fixture authorization audit failure'); END");
+ try{
+   await assertUnconfirmed(await sendFixtureRpc(dispatch,methods.createOwnEnrichmentRequest,admin,authorizedInput,503),
+     "ENRICHMENT_REQUEST_WRITE_UNCONFIRMED");
+   assert.deepEqual(await draftCounts(),beforeOwnFailure);
+ }finally{await sql("DROP TRIGGER fixture_fail_own_enrichment");}
+ const ownRequest=(await fixtureRpc(dispatch,methods.createOwnEnrichmentRequest,admin,authorizedInput)).body;
+ assert.ok(ownRequest.draft);
+ assert.equal(ownRequest.draft.status,"queued");
+ assert.equal(ownRequest.draft.ownAuthorizationRecorded,true);
+ assert.equal(ownRequest.draft.policyApproved,false);
+ assert.equal(ownRequest.draft.providerExecutionAvailable,false);
+ assert.notEqual(ownRequest.draft.requestId,activeDraft.requestId);
+ assert.equal((await fixtureRpc(dispatch,methods.createOwnEnrichmentRequest,admin,authorizedInput)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpcError(dispatch,methods.createOwnEnrichmentRequest,admin,{
+   ...authorizedInput,target:{...authorizedInput.target,purposeCode:"due_diligence"}})).body.code,"aborted");
+ const ownId=ownRequest.draft.requestId;
+ const [ownStored]=await sql("SELECT authorization_contact_id,authorization_contact_version,"+
+   "json_extract(state,'$.policy_evidence.legal_basis_code') AS basis,json_extract(state,'$.response_receipt_id') AS response "+
+   "FROM crm_enrichment_requests WHERE tenant=? AND id=?","tenant-a",ownId);
+ assert.deepEqual(ownStored,{authorization_contact_id:ownEmail,authorization_contact_version:2,basis:"consent.affirmative",response:null});
+ const ownRecovery=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,admin,{
+   enrichmentRequestId:ownId,receiptIdempotencyKey:authorizedInput.precondition.idempotencyKey})).body;
+ assert.equal(ownRecovery.confirmedMutation?.originalRequestId,ownRequest.receipt?.originalRequestId);
+ assert.equal(ownRecovery.confirmedMutation?.resourceVersion,1n);
+ assert.equal((await fixtureRpc(dispatch,methods.listEnrichmentDrafts,viewer,{
+   partyId:draftParty,status:EnrichmentDraftStatusFilter.QUEUED,page:{pageSize:1}})).body.drafts[0]?.requestId,ownId);
+ const ownScope=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
+ assert.ok(ownScope.resources.some(resource=>resource.resourceId===ownId&&resource.resourceType==="customer_enrichment.request"));
+ const cancelledOwn=(await fixtureRpc(dispatch,methods.cancelEnrichmentDraft,admin,{
+   enrichmentRequestId:ownId,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-own-authorization-withdraw"}})).body;
+ assert.equal(cancelledOwn.draft?.status,"cancelled");
+ assert.equal(cancelledOwn.draft?.version,2n);
+ assert.equal(cancelledOwn.draft?.ownAuthorizationRecorded,true);
+ assert.equal(cancelledOwn.draft?.providerExecutionAvailable,false);
+ assert.equal((await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:draftParty})).body.party?.version,1n);
+ console.log(JSON.stringify({event:"crm.native-w8-enrichment-own-authorization",result:"PASS",
+   signed_subject:true,exact_target:true,local_queue:true,receipt_recovery:true,withdrawal:true,
+   external_dispatch:false,party_unchanged:true}));
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-expiry",result:"PASS",historical_fixture:true,premature_denied:true,cas:true,replay:true,receipt:true,audit_failure_atomic:true,filtered_page:true}));
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-draft",result:"PASS",
    original_owner:true,tenant_isolation:true,viewer_denied:true,create_cancel:true,receipt_replay:true,

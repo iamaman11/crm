@@ -89,7 +89,7 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
           target_field_not_supported:"Поле не поддерживается профилем",provider_profile_not_effective:"Профиль не действует",
           purpose_not_permitted_by_profile:"Цель не разрешена профилем",governed_identity_review_required:"Требуется проверка канонической записи"
         } as Record<string,string>)[code]??code}</li>)}</ul>
-        <p>Правовое основание ещё не подтверждено. Можно сохранить только локальный черновик; отправка провайдеру запрещена.</p>
+        <p>Без разрешения субъекта можно сохранить локальный черновик. Отправка провайдеру недоступна.</p>
         <Button disabled={!requestPreview.data.configurationReady||requestPreview.busy||draftMutation.busy||draftMutation.pending}
           onClick={()=>void draftMutation.runIntent(()=>{
             const v=requestPreview.data!;
@@ -99,26 +99,45 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
               precondition:{idempotencyKey:draftMutation.key}
             },v.partyId);
           },drafts.reload)}>Сохранить черновик задания</Button>
+        <form onSubmit={e=>{
+          e.preventDefault();const data=new FormData(e.currentTarget);
+          const v=requestPreview.data!;
+          draftMutation.changed();
+          void draftMutation.runIntent(()=>prepareMutation(api.enrichment.createOwnEnrichmentRequest,{
+            target:{partyId:v.partyId,expectedPartyVersion:v.currentPartyVersion,
+              providerProfileVersionId:v.providerProfileVersionId,mappingVersionId:v.mappingVersionId,purposeCode:v.purposeCode},
+            verifiedContactPointId:field(data,"verifiedContactPointId"),affirmativeAuthorization:data.get("authorization")==="on",
+            precondition:{idempotencyKey:draftMutation.key}
+          },v.partyId),drafts.reload);
+        }}>
+          <FormGrid>
+            <TextField name="verifiedContactPointId" label="ID моего проверенного email ContactPoint" required/>
+            <label><input type="checkbox" name="authorization" required/> Разрешаю обработку моей записи для указанной цели, профиля и сопоставления. Передача провайдеру сейчас не выполняется.</label>
+          </FormGrid>
+          <Button type="submit" disabled={!requestPreview.data.configurationReady||requestPreview.busy||draftMutation.busy||draftMutation.pending}>Создать разрешённое мной задание</Button>
+        </form>
       </div>}
     </Card>
     <Card title="Черновики заданий"><QueryNotice query={drafts}/>
       <PartyPicker label="Участник задания" required={false} value={draftParty} onSelect={id=>{setDraftParty(id);setDraftCursor("");}}/>
       <SelectField label="Статус черновика" value={draftStatus} onChange={e=>{
         setDraftStatus(enumValue(e.target.value,[EnrichmentDraftStatusFilter.UNSPECIFIED,EnrichmentDraftStatusFilter.CREATED,
-          EnrichmentDraftStatusFilter.CANCELLED,EnrichmentDraftStatusFilter.EXPIRED],"Статус черновика"));setDraftCursor("");
+          EnrichmentDraftStatusFilter.CANCELLED,EnrichmentDraftStatusFilter.EXPIRED,EnrichmentDraftStatusFilter.QUEUED],"Статус черновика"));setDraftCursor("");
       }}>
         <option value={EnrichmentDraftStatusFilter.UNSPECIFIED}>Все</option>
         <option value={EnrichmentDraftStatusFilter.CREATED}>Ожидает проверки</option>
+        <option value={EnrichmentDraftStatusFilter.QUEUED}>Разрешено субъектом</option>
         <option value={EnrichmentDraftStatusFilter.CANCELLED}>Отменено</option>
         <option value={EnrichmentDraftStatusFilter.EXPIRED}>Истекло</option>
       </SelectField>
       <MutationNotice state={draftMutation}/>
       {draftReview.error&&<FeedbackPanel tone="danger" title={draftReview.error}/>}
       {drafts.data?.drafts.map(d=><article key={d.requestId} aria-label={"Задание "+d.requestId}>
-        <p><a href={partyHref(d.partyId)}>Участник</a> · {d.purposeCode} · {d.status==="created"?"Ожидает проверки основания":d.status==="expired"?"Истекло":d.status==="cancelled"?"Отменено":"Неизвестный статус"} · версия {d.version.toString()}</p>
+        <p><a href={partyHref(d.partyId)}>Участник</a> · {d.purposeCode} · {d.status==="created"?"Ожидает проверки основания":d.status==="queued"?"Разрешено субъектом; отправка недоступна":d.status==="expired"?"Истекло":d.status==="cancelled"?"Отменено":"Неизвестный статус"} · версия {d.version.toString()}</p>
         <p>{d.requestId} · {d.mappingVersionId}</p>
         <p>Срок действия: {dateText(d.expiresAt)} · исходная версия участника {d.partyVersion.toString()}</p>
-        {d.status==="created"&&<>
+        {d.ownAuthorizationRecorded&&<p>Зафиксировано разрешение субъекта на это задание. Это не подтверждение передачи или получения ответа провайдера.</p>}
+        {(d.status==="created"||d.status==="queued")&&<>
           <Button variant="secondary" disabled={draftReview.busy} onClick={()=>void draftReview.run(async signal=>({
             requestId:d.requestId,result:await api.enrichment.previewEnrichment({
               partyId:d.partyId,expectedPartyVersion:BigInt(d.partyVersion),

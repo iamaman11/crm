@@ -110,6 +110,7 @@ impl EnrichmentV2Service {
         use crm_customer_enrichment::EnrichmentRequestStatus;
         let status = match value.status() {
             EnrichmentRequestStatus::Created => "created",
+            EnrichmentRequestStatus::Queued => "queued",
             EnrichmentRequestStatus::Cancelled => "cancelled",
             EnrichmentRequestStatus::Expired => "expired",
             _ => return Err(ConnectError::internal("unexpected enrichment draft state")),
@@ -125,6 +126,9 @@ impl EnrichmentV2Service {
             version,
             expires_at: Some(Self::timestamp(value.expires_at_unix_ms())?).into(),
             policy_approved: false,
+            own_authorization_recorded: value.policy_evidence().legal_basis_code
+                == "consent.affirmative",
+            provider_execution_available: false,
             ..Default::default()
         })
     }
@@ -173,7 +177,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                 "ENRICHMENT_DRAFT_INPUT_INVALID",
             ));
         }
-        let saved = owner::create_request_draft(
+        let saved = owner::create_request(
             &self.d1()?,
             &self.actor,
             owner::RequestPreflightInput {
@@ -183,6 +187,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                 mapping_id: &target.mapping_version_id,
                 purpose: &target.purpose_code,
             },
+            owner::RequestAuthorization::Unassessed,
             &key,
             &self.request_id,
         )
@@ -190,6 +195,58 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         .map_err(|_| ConnectError::unavailable("ENRICHMENT_DRAFT_WRITE_UNAVAILABLE"))?
         .map_err(|failure| failure.connect("CreateEnrichmentDraft", &self.request_id))?;
         RpcResponse::ok(enrichment_wire::CreateEnrichmentDraftResponse {
+            draft: Some(Self::draft_wire(&saved.value, saved.version)?).into(),
+            receipt: Some(self.draft_receipt(&saved)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn create_own_enrichment_request(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, enrichment_wire::CreateOwnEnrichmentRequest>,
+    ) -> ServiceResult<enrichment_wire::CreateOwnEnrichmentResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let target = input
+            .target
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("ENRICHMENT_TARGET_REQUIRED"))?;
+        let party = PartyV3Service::valid_id(&target.party_id)?;
+        let contact = PartyV3Service::valid_id(&input.verified_contact_point_id)?;
+        Self::id(&target.provider_profile_version_id)?;
+        Self::id(&target.mapping_version_id)?;
+        if !input.affirmative_authorization
+            || target.expected_party_version <= 0
+            || target.purpose_code.is_empty()
+            || target.purpose_code.len() > 128
+            || target.purpose_code.chars().any(char::is_control)
+        {
+            return Err(ConnectError::invalid_argument(
+                "ENRICHMENT_OWN_AUTHORIZATION_REQUIRED",
+            ));
+        }
+        let saved = owner::create_request(
+            &self.d1()?,
+            &self.actor,
+            owner::RequestPreflightInput {
+                party_id: party.as_str(),
+                party_version: target.expected_party_version,
+                profile_id: &target.provider_profile_version_id,
+                mapping_id: &target.mapping_version_id,
+                purpose: &target.purpose_code,
+            },
+            owner::RequestAuthorization::OwnSubject {
+                contact_point_id: contact.as_str(),
+            },
+            &key,
+            &self.request_id,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("ENRICHMENT_REQUEST_WRITE_UNAVAILABLE"))?
+        .map_err(|failure| failure.connect("CreateOwnEnrichmentRequest", &self.request_id))?;
+        RpcResponse::ok(enrichment_wire::CreateOwnEnrichmentResponse {
             draft: Some(Self::draft_wire(&saved.value, saved.version)?).into(),
             receipt: Some(self.draft_receipt(&saved)).into(),
             ..Default::default()
@@ -322,6 +379,9 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             }
             buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_EXPIRED) => {
                 Some("expired")
+            }
+            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_QUEUED) => {
+                Some("queued")
             }
             _ => {
                 return Err(ConnectError::invalid_argument(

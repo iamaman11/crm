@@ -1,4 +1,5 @@
 //! Original customer-enrichment immutable provider/mapping definitions and preflight.
+//! Local request authorization uses original signed ContactPoint evidence.
 //! No provider network, credentials, responses or Party updates.
 use super::{access, bind};
 use crm_customer_enrichment::{
@@ -614,15 +615,28 @@ pub(super) async fn stored_request(
     .await
 }
 
-pub(super) async fn create_request_draft(
+#[derive(Clone, Copy, Serialize)]
+pub(super) enum RequestAuthorization<'a> {
+    Unassessed,
+    OwnSubject { contact_point_id: &'a str },
+}
+
+pub(super) async fn create_request(
     db: &D1Database,
     actor: &access::Actor,
     input: RequestPreflightInput<'_>,
+    authorization: RequestAuthorization<'_>,
     key: &str,
     trace: &str,
 ) -> Result<std::result::Result<RequestSaved, Failure>> {
     let tenant = actor.tenant.as_str();
-    let hash = digest("request-draft-v1", &input);
+    let hash = match authorization {
+        RequestAuthorization::Unassessed => digest("request-draft-v1", &input),
+        RequestAuthorization::OwnSubject { .. } => digest(
+            "own-authorized-request-v1",
+            &(&input, authorization, &actor.identity),
+        ),
+    };
     if let Some(row) = request_receipt(db, tenant, key).await? {
         return replay_request(row, &hash);
     }
@@ -650,12 +664,69 @@ pub(super) async fn create_request_draft(
             )));
         }
     };
+    let mut contact_id = None;
+    let mut contact_version = None;
+    let mut evidence_reference = None;
+    let basis = match authorization {
+        RequestAuthorization::Unassessed => "not_assessed",
+        RequestAuthorization::OwnSubject { contact_point_id } => {
+            let Some(email) = super::contact_points::signed_human_email(&actor.identity) else {
+                return Ok(Err(Failure::domain(
+                    "ENRICHMENT_SIGNED_HUMAN_REQUIRED",
+                    ErrorCode::PermissionDenied,
+                )));
+            };
+            let Some(point) =
+                super::contact_points::load(db, tenant, contact_point_id).await?
+            else {
+                return Ok(Err(Failure::domain(
+                    "ENRICHMENT_SUBJECT_OWNERSHIP_REQUIRED",
+                    ErrorCode::PermissionDenied,
+                )));
+            };
+            let at = super::now_nanos();
+            if !super::contact_points::has_signed_human_email_proof(
+                &point,
+                input.party_id,
+                email,
+                at,
+            ) || super::parties::stored(db, tenant, input.party_id)
+                .await?
+                .is_none_or(|party| party.kind() != crm_parties::PartyKind::Person)
+            {
+                return Ok(Err(Failure::domain(
+                    "ENRICHMENT_SUBJECT_OWNERSHIP_REQUIRED",
+                    ErrorCode::PermissionDenied,
+                )));
+            }
+            // This evidence records the subject's affirmative action for
+            // this immutable request, not a general communication grant.
+            // No provider dispatch policy decision is inferred from it.
+            evidence_reference = Some(format!(
+                "own-enrichment:{}",
+                digest(
+                    "own-enrichment-consent-v1",
+                    &(
+                        tenant,
+                        &actor.identity,
+                        &input,
+                        contact_point_id,
+                        point.version(),
+                        key,
+                    )
+                )
+            ));
+            contact_id = Some(contact_point_id);
+            contact_version = Some(point.version());
+            "consent.affirmative"
+        }
+    };
     let policy_evidence =
-        match RequestPolicyEvidence::try_new(input.purpose, "not_assessed", None, "1.0.0") {
+        match RequestPolicyEvidence::try_new(input.purpose, basis, evidence_reference, "1.0.0") {
             Ok(value) => value,
             Err(error) => return Ok(Err(Failure::domain(error.code, ErrorCode::InvalidArgument))),
         };
-    let value = match EnrichmentRequest::create(EnrichmentRequestDraft {
+    let mut value = match EnrichmentRequest::create(EnrichmentRequestDraft {
         tenant_id,
         requested_by,
         idempotency_key,
@@ -671,11 +742,19 @@ pub(super) async fn create_request_draft(
         Ok(value) => value,
         Err(error) => return Ok(Err(Failure::domain(error.code, ErrorCode::InvalidArgument))),
     };
+    let status = if contact_id.is_some() {
+        if let Err(error) = value.queue(now) {
+            return Ok(Err(Failure::domain(error.code, ErrorCode::FailedPrecondition)));
+        }
+        "queued"
+    } else {
+        "created"
+    };
     let encoded = request_state(&value)?;
     let result = bind(
         db,
-        "INSERT INTO crm_enrichment_requests(tenant,id,party_id,state,version,status,idem_key,idem_digest,request_id,actor)
-         SELECT ?,?,?,?,1,'created',?,?,?,? WHERE EXISTS(
+        "INSERT INTO crm_enrichment_requests(tenant,id,party_id,state,version,status,idem_key,idem_digest,request_id,actor,authorization_contact_id,authorization_contact_version)
+         SELECT ?,?,?,?,1,?,?,?,?,?,?,? WHERE EXISTS(
           SELECT 1 FROM crm_party_records WHERE tenant=? AND id=? AND version=?)
          AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records WHERE tenant=? AND status='active'
           AND (source_party=? OR survivor_party=?))",
@@ -684,10 +763,13 @@ pub(super) async fn create_request_draft(
             JsValue::from_str(value.request_id().as_str()),
             JsValue::from_str(input.party_id),
             JsValue::from_str(&encoded),
+            JsValue::from_str(status),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
             JsValue::from_str(trace),
             JsValue::from_str(&actor.identity),
+            contact_id.map_or(JsValue::NULL, JsValue::from_str),
+            contact_version.map_or(JsValue::NULL, |version| JsValue::from_f64(version as f64)),
             JsValue::from_str(tenant),
             JsValue::from_str(input.party_id),
             JsValue::from_f64(input.party_version as f64),
@@ -749,7 +831,12 @@ pub(super) async fn finish_request_draft(
         )));
     };
     let mut value = row.value()?;
-    if row.version != expected || value.status() != EnrichmentRequestStatus::Created {
+    if row.version != expected
+        || !matches!(
+            value.status(),
+            EnrichmentRequestStatus::Created | EnrichmentRequestStatus::Queued
+        )
+    {
         return Ok(Err(Failure::domain(
             "ENRICHMENT_REQUEST_VERSION_OR_STATUS_CONFLICT",
             ErrorCode::Aborted,
@@ -772,7 +859,7 @@ pub(super) async fn finish_request_draft(
     let result = bind(
         db,
         "UPDATE crm_enrichment_requests SET state=?,version=version+1,status=?,
-         idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? AND status='created'",
+         idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? AND status IN ('created','queued')",
         &[
             JsValue::from_str(&encoded),
             JsValue::from_str(status),
@@ -847,8 +934,21 @@ pub(super) async fn list_request_drafts(
     Ok((rows, next))
 }
 
-// Exact subject-linked requests and immutable receipt snapshots.
-// The eventual provider/suggestion/review lifecycle is not yet covered.
+// Exact subject-linked requests and immutable receipt snapshots, including
+// the subject's own request authorization. Provider responses and suggestions
+// are not yet covered.
+fn local_request_policy_valid(value: &EnrichmentRequest) -> bool {
+    match value.policy_evidence().legal_basis_code.as_str() {
+        "not_assessed" => value.policy_evidence().consent_evidence_reference.is_none(),
+        "consent.affirmative" => value
+            .policy_evidence()
+            .consent_evidence_reference
+            .as_ref()
+            .is_some_and(|reference| reference.starts_with("own-enrichment:")),
+        _ => false,
+    }
+}
+
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
     tenant: &str,
@@ -901,10 +1001,11 @@ pub(super) async fn privacy_scope_inventory(
                 || value.request_id().as_str() != row.id
                 || value.tenant_id().as_str() != tenant
                 || value.target().resource_id != party_id
-                || value.policy_evidence().legal_basis_code != "not_assessed"
+                || !local_request_policy_valid(&value)
                 || !matches!(
                     (value.status(), row.status.as_str(), version),
                     (EnrichmentRequestStatus::Created, "created", 1)
+                        | (EnrichmentRequestStatus::Queued, "queued", 1)
                         | (EnrichmentRequestStatus::Cancelled, "cancelled", 2)
                         | (EnrichmentRequestStatus::Expired, "expired", 2)
                 )
@@ -967,11 +1068,12 @@ pub(super) async fn privacy_scope_inventory(
             if row.key <= after
                 || value.tenant_id().as_str() != tenant
                 || value.target().resource_id != party_id
-                || value.policy_evidence().legal_basis_code != "not_assessed"
+                || !local_request_policy_valid(&value)
                 || version > live_version
                 || !matches!(
                     (value.status(), version),
                     (EnrichmentRequestStatus::Created, 1)
+                        | (EnrichmentRequestStatus::Queued, 1)
                         | (EnrichmentRequestStatus::Cancelled, 2)
                         | (EnrichmentRequestStatus::Expired, 2)
                 )
@@ -1013,7 +1115,7 @@ pub(super) async fn privacy_scope_inventory(
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
     let digest: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
-            "enrichment-draft-scope-v2",
+            "enrichment-local-request-scope-v3",
             request_cursor,
             tenant,
             party_id,
