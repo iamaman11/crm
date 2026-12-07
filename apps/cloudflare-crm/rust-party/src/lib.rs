@@ -1117,6 +1117,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_privacy.v2.PrivacyCaseService/ExecuteApprovedContactErasure",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.customer_privacy.v2.PrivacyCaseService/GetOwnPrivacyScopeCapture",
         RpcPolicy {
             permission: RpcPermission::Read,

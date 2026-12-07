@@ -152,6 +152,19 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     }catch(error){setDisclosureError(api.describeError(error));}
     finally{setDisclosureBusy(false);}
   };
+  const [erasureBusy,setErasureBusy]=useState(false);
+  const [erasureError,setErasureError]=useState("");
+  const [erasureProgress,setErasureProgress]=useState<Awaited<ReturnType<typeof api.privacy.executeApprovedContactErasure>>>();
+  const runApprovedErasure=async(caseId:string,caseVersion:bigint,planDigest:Uint8Array)=>{
+    setErasureBusy(true);setErasureError("");setErasureProgress(undefined);
+    try{
+      setErasureProgress(await api.privacy.executeApprovedContactErasure({caseId,expectedCaseVersion:caseVersion,planDigest}));
+    }catch(error){setErasureError(api.describeError(error));}
+    finally{
+      try{await planReview.run(signal=>api.privacy.getPrivacyPlan({caseId},{signal}));}
+      finally{setErasureBusy(false);}
+    }
+  };
   const contactErasure=useMutation({
     storageKey:"crm.privacy.contact-erasure.pending.v2",
     lookup:async({resourceId,key},signal)=>(await api.privacy.getPrivacyPlan({
@@ -306,12 +319,12 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     {query.data?.cases.map(c=><Card key={c.caseId} title={kinds[c.kind]??"Запрос"}>
       <p>{statuses[c.status]??"Неизвестный статус"} · версия {c.version.toString()}</p>
       <p><small>ID: {c.caseId}</small></p><Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={async()=>{
-        try {setSelected((await api.privacy.getPrivacyCase({caseId:c.caseId})).privacyCase);setCaseRestrictionCursor("");setCaseRestrictionId(newId());setExportCursor("");setExportId(newId());setExportActionError("");setExportActionRefreshed(false);setCaptureId(newId());setShowCaptured(false);mutation.changed();caseRestrictionMutation.changed();caseExportMutation.changed();captureMutation.changed();}
+        try {setSelected((await api.privacy.getPrivacyCase({caseId:c.caseId})).privacyCase);setCaseRestrictionCursor("");setCaseRestrictionId(newId());setExportCursor("");setExportId(newId());setExportActionError("");setExportActionRefreshed(false);setCaptureId(newId());setShowCaptured(false);setErasureProgress(undefined);setErasureError("");mutation.changed();caseRestrictionMutation.changed();caseExportMutation.changed();captureMutation.changed();}
         catch(error){await mutation.reportError(error);}
       }}>Открыть запрос</Button>
     </Card>)}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
-    <RecordPanel open={!!selected} title={selected?"Обращение "+selected.caseId:"Обращение"} onClose={()=>{if(!mutation.busy&&!mutation.pending&&!exportAction&&!disclosureBusy)setSelected(undefined);}}>{selected&&<>
+    <RecordPanel open={!!selected} title={selected?"Обращение "+selected.caseId:"Обращение"} onClose={()=>{if(!mutation.busy&&!mutation.pending&&!exportAction&&!disclosureBusy&&!erasureBusy)setSelected(undefined);}}>{selected&&<>
       <p>{statuses[selected.status]??"Неизвестный статус"} · {selected.subjectVerified?"Личность подтверждена":"Личность не подтверждена"}</p>
       {selected.status===PrivacyCaseStatus.SUBMITTED&&<form
         onChange={mutation.changed}
@@ -379,11 +392,18 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                 </>}
               {disclosureError&&<p role="alert">{disclosureError}</p>}
               {selected.kind===PrivacyCaseKind.ERASURE&&selected.status===PrivacyCaseStatus.PLANNED&&<>
-                <p>Удаление значений обычных контактов необратимо. Подтверждающий контакт и остальные владельцы обрабатываются отдельно.</p>
+                <p>Удаление значений обычных контактов необратимо. Повтор команды продолжает с сохранённых результатов. Подтверждающий контакт и остальные владельцы пока не обрабатываются этой командой.</p>
+                <Button variant="danger" disabled={erasureBusy||contactErasure.busy||contactErasure.pending||planReview.busy||!!planReview.error||
+                  !planReview.data.contactErasureTargets.some(target=>!target.completed)}
+                  onClick={()=>{const plan=planReview.data;if(plan)void runApprovedErasure(selected.caseId,selected.version,plan.planDigest);}}>
+                  Исполнить удаление разрешённых контактов
+                </Button>
+                {erasureProgress&&<p role="status">Исполнено контактов: {erasureProgress.completedTargets} · осталось контактов: {erasureProgress.remainingTargets} · другие незавершённые действия: {erasureProgress.unresolvedOtherActions}.</p>}
+                {erasureError&&<p role="alert">{erasureError} · Результаты исполненных действий сохранены. Повтор продолжит оставшиеся.</p>}
                 {planReview.data.contactErasureTargets.map(target=><article key={target.contactPointId}>
                   <p>Контакт {target.contactPointId} · исходная версия {target.sourceVersion.toString()} · {target.completed?"Значения и исторические ответы минимизированы":"Ожидает исполнения"}</p>
                   {target.completed&&target.resultVersion!==undefined&&<p>Итоговая версия: {target.resultVersion.toString()} · результат {target.outcomeId}</p>}
-                  {!target.completed&&<Button disabled={contactErasure.busy||contactErasure.pending||planReview.busy||!!planReview.error}
+                  {!target.completed&&<Button disabled={erasureBusy||contactErasure.busy||contactErasure.pending||planReview.busy||!!planReview.error}
                     onClick={()=>{const plan=planReview.data;if(plan){
                       contactErasure.changed();void contactErasure.runIntent(()=>prepareMutation(api.privacy.eraseApprovedContactPoint,{
                         caseId:selected.caseId,contactPointId:target.contactPointId,planDigest:plan.planDigest,
@@ -393,7 +413,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                 </article>)}
                 {planReview.data.contactErasureTargets.some(target=>target.completed)?
                   <p role="status">Часть плана исполнена необратимо. Отмена обращения недоступна; остальные действия требуют завершения.</p>:
-                  <Button variant="danger" disabled={mutation.busy||mutation.pending||contactErasure.busy||contactErasure.pending||planReview.busy||!!planReview.error}
+                  <Button variant="danger" disabled={mutation.busy||mutation.pending||erasureBusy||contactErasure.busy||contactErasure.pending||planReview.busy||!!planReview.error}
                     onClick={()=>{mutation.changed();void mutation.runIntent(()=>prepareMutation(api.privacy.cancelPrivacyCase,{
                       caseId:selected.caseId,precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
                     },selected.caseId),async()=>{setSelected(undefined);await query.reload();});}}>Отменить неисполненное обращение</Button>}

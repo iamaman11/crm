@@ -1383,6 +1383,62 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
     }
 
     #[worker::send]
+    async fn execute_approved_contact_erasure(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::ExecuteApprovedContactErasureRequest>,
+    ) -> ServiceResult<privacy_wire::ExecuteApprovedContactErasureResponse> {
+        let input = req.to_owned_message();
+        let case_id = Self::id(&input.case_id)?;
+        let version = u64::try_from(input.expected_case_version)
+            .map_err(|_| ConnectError::invalid_argument("PRIVACY_CASE_VERSION_INVALID"))?;
+        let progress = customer_privacy::execute_approved_contact_erasure(
+            &self.d1()?,
+            &self.actor,
+            case_id.as_str(),
+            version,
+            &input.plan_digest,
+            &self.request_id,
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+        .map_err(|failure| failure.connect("ExecuteApprovedContactErasure", &self.request_id))?;
+        let contact_targets = progress
+            .targets
+            .into_iter()
+            .map(|target| {
+                let evidence = target.evidence.as_ref();
+                Ok(privacy_wire::PrivacyContactErasureTarget {
+                    contact_point_id: target.contact_id,
+                    source_version: i64::try_from(target.source_version)
+                        .map_err(|_| ConnectError::internal("Privacy contact version overflow"))?,
+                    completed: evidence.is_some(),
+                    attempt_id: evidence
+                        .map(|saved| saved.attempt.attempt_id().as_str().to_owned()),
+                    outcome_id: evidence
+                        .map(|saved| saved.outcome.outcome_id().as_str().to_owned()),
+                    result_version: evidence.map(|saved| saved.resource_version),
+                    ..Default::default()
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        let completed_targets =
+            u32::try_from(contact_targets.iter().filter(|target| target.completed).count())
+                .map_err(|_| ConnectError::internal("Privacy contact count overflow"))?;
+        let remaining_targets = u32::try_from(contact_targets.len())
+            .map_err(|_| ConnectError::internal("Privacy contact count overflow"))?
+            - completed_targets;
+        RpcResponse::ok(privacy_wire::ExecuteApprovedContactErasureResponse {
+            contact_targets,
+            completed_targets,
+            remaining_targets,
+            proof_contact_preserved: true,
+            unresolved_other_actions: progress.unresolved_other_actions,
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn get_own_privacy_scope_capture(
         &self,
         _ctx: RequestContext,

@@ -371,6 +371,19 @@ message EraseApprovedContactPointResponse {
   string outcome_id = 2;
   crm.core.v2.MutationReceipt receipt = 3;
 }
+// Resumes the original owner effects for approved ordinary contacts.
+message ExecuteApprovedContactErasureRequest {
+  string case_id = 1;
+  int64 expected_case_version = 2;
+  bytes plan_digest = 3;
+}
+message ExecuteApprovedContactErasureResponse {
+  repeated PrivacyContactErasureTarget contact_targets = 1;
+  uint32 completed_targets = 2;
+  uint32 remaining_targets = 3;
+  bool proof_contact_preserved = 4;
+  uint32 unresolved_other_actions = 5;
+}
 message GetOwnPrivacyScopeCaptureResponse {
   PrivacyScopeCapture capture = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
@@ -575,6 +588,9 @@ service PrivacyCaseService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc EraseApprovedContactPoint(EraseApprovedContactPointRequest) returns (EraseApprovedContactPointResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ExecuteApprovedContactErasure(ExecuteApprovedContactErasureRequest) returns (ExecuteApprovedContactErasureResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetOwnPrivacyScopeCapture(GetOwnPrivacyScopeCaptureRequest) returns (GetOwnPrivacyScopeCaptureResponse) {
