@@ -998,10 +998,15 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     fixtureRpc(dispatch, inbox.queueReply, viewer, replyInput),
   ]);
   assert.ok(concurrentReplies.every(result=>result.status===200));
+  assert.equal(new Set(concurrentReplies.map(result=>result.headers.get("x-request-id"))).size,2,
+    "each signed call must have its own request ID");
+  assert.ok(concurrentReplies.every(result=>result.body.receipt?.originalRequestId),
+    "both responses must identify the durable original receipt");
   const queued=concurrentReplies.find(result=>result.body.receipt?.replayed===false);
   assert.ok(queued,"exactly one concurrent request commits");
   const duplicate=concurrentReplies.find(result=>result.body.receipt?.replayed===true);
   assert.ok(duplicate,"the other concurrent request recovers the original receipt");
+  assert.equal(queued.body.receipt?.originalRequestId,queued.headers.get("x-request-id"));
   assert.equal(duplicate.body.receipt?.originalRequestId,queued.headers.get("x-request-id"));
   assert.equal(duplicate.body.outboxItem?.outboxId,queued.body.outboxItem?.outboxId);
   receipt(queued.body.receipt, queued, 1n);

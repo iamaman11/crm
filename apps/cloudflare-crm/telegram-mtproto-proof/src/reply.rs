@@ -5,7 +5,7 @@ use crate::{
 use grammers_client::{message::Message, peer::Peer};
 use grammers_session::{Session, types::PeerId};
 use grammers_tl_types as tl;
-use std::{error::Error, num::NonZeroI64};
+use std::{error::Error, future::Future, num::NonZeroI64};
 use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +132,39 @@ pub trait ReplyJournal {
     ) -> Result<(), ProviderError>;
 }
 
+/// The same durable send boundary is used in production and native tests.
+/// The closure represents only the single provider invocation, never an
+/// alternate transport or a journal bypass.
+pub(crate) async fn invoke_fenced_reply<J, F, Fut>(
+    gate: &mut SendGate,
+    journal: &mut J,
+    account_id: i64,
+    inbound: InboundIdentity,
+    intent: &ReplyIntent,
+    invoke: F,
+) -> Result<SendOutcome, ProviderError>
+where
+    J: ReplyJournal,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = SendOutcome>,
+{
+    if *gate != SendGate::Ready {
+        return Err(ProviderError::InvalidTransition);
+    }
+    // A failed journal write could have committed without acknowledgement.
+    *gate = SendGate::JournalUnconfirmed;
+    journal
+        .mark_sending(account_id, inbound, intent)
+        .map_err(|_| ProviderError::JournalUnconfirmed)?;
+    *gate = SendGate::AwaitingReceipt(intent.random_id());
+    let outcome = invoke().await;
+    journal
+        .record_outcome(account_id, intent.random_id(), outcome)
+        .map_err(|_| ProviderError::JournalUnconfirmed)?;
+    gate.reconcile(Some(outcome));
+    Ok(outcome)
+}
+
 impl<S: IdentitySession> NativeTransport<S>
 where
     S::Error: Error + Send + Sync + 'static,
@@ -213,35 +246,36 @@ where
         if peer.id != peer_id {
             return Err(ProviderError::InvalidPrivatePeer);
         }
-        // Keep this instance blocked even when a journal write fails: it could
-        // have committed without acknowledgement.
-        self.send_gate = SendGate::JournalUnconfirmed;
-        journal
-            .mark_sending(account_id, inbound, &intent)
-            .map_err(|_| ProviderError::JournalUnconfirmed)?;
-        self.send_gate = SendGate::AwaitingReceipt(intent.random_id());
-        let mut request = reply_request(peer.into(), &intent);
-        let response = self.client.invoke(&request).await;
-        request.message.zeroize();
-        let outcome = match response {
-            Ok(updates) => classify_response(&updates, intent.random_id()),
-            // Never retry an uncertain call or bypass a provider hold.
-            Err(error) => match ProviderHold::from_error(&error) {
-                Some(hold) => {
-                    if hold == ProviderHold::ReauthRequired {
-                        self.phase = Phase::ReauthRequired;
-                        self.recovery_ready = false;
-                    }
-                    SendOutcome::Held(hold)
+        let client = &self.client;
+        let phase = &mut self.phase;
+        let recovery_ready = &mut self.recovery_ready;
+        invoke_fenced_reply(
+            &mut self.send_gate,
+            journal,
+            account_id,
+            inbound,
+            &intent,
+            || async {
+                let mut request = reply_request(peer.into(), &intent);
+                let response = client.invoke(&request).await;
+                request.message.zeroize();
+                match response {
+                    Ok(updates) => classify_response(&updates, intent.random_id()),
+                    // Never retry an uncertain call or bypass a provider hold.
+                    Err(error) => match ProviderHold::from_error(&error) {
+                        Some(hold) => {
+                            if hold == ProviderHold::ReauthRequired {
+                                *phase = Phase::ReauthRequired;
+                                *recovery_ready = false;
+                            }
+                            SendOutcome::Held(hold)
+                        }
+                        None => SendOutcome::Unknown,
+                    },
                 }
-                None => SendOutcome::Unknown,
             },
-        };
-        journal
-            .record_outcome(account_id, intent.random_id(), outcome)
-            .map_err(|_| ProviderError::JournalUnconfirmed)?;
-        self.send_gate.reconcile(Some(outcome));
-        Ok(outcome)
+        )
+        .await
     }
 }
 

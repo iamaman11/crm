@@ -1123,6 +1123,98 @@ mod tests {
     use crate::{ProofScope, ProofStore};
     use zeroize::Zeroizing;
 
+    #[tokio::test]
+    async fn lost_ack_at_native_send_boundary_reconciles_without_second_effect() {
+        use crate::reply::{SendGate, invoke_fenced_reply};
+        use std::{cell::Cell, future::pending};
+
+        let directory = super::super::tests::private_directory();
+        let scope = ProofScope::new(10, 1, 1).unwrap();
+        let key = || Zeroizing::new([3; 32]);
+        let (session, mut journal) = ProofStore::create(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        journal
+            .initialize(10, RecoveryCursor::new(10, 0, 100, 1).unwrap())
+            .unwrap();
+        journal
+            .0
+            .change(|snapshot| {
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::Text {
+                        peer_user_id: 20,
+                        message_id: 17,
+                        outgoing: false,
+                        sent_at: 101,
+                        edited_at: None,
+                        text: Zeroizing::new("test inbound".into()),
+                    },
+                )
+            })
+            .unwrap();
+        let inbound = InboundIdentity {
+            peer_user_id: 20,
+            message_id: 17,
+        };
+        let intent = ReplyIntent::new(20, 17, 91, Zeroizing::new("test reply".into())).unwrap();
+        let effects = Cell::new(0);
+        let mut gate = SendGate::Ready;
+        // The injected provider effect occurs once, then the response never
+        // arrives. Drop the exact production send-boundary future at this point.
+        {
+            let (notify, effect) = tokio::sync::oneshot::channel();
+            let effects = &effects;
+            let call = invoke_fenced_reply(
+                &mut gate,
+                &mut journal,
+                10,
+                inbound,
+                &intent,
+                || async move {
+                    effects.set(effects.get() + 1);
+                    notify.send(()).unwrap();
+                    pending::<SendOutcome>().await
+                },
+            );
+            tokio::pin!(call);
+            tokio::select! {
+                result = &mut call => panic!("unexpected send completion: {result:?}"),
+                result = effect => result.unwrap(),
+            }
+        }
+        assert_eq!(effects.get(), 1);
+        assert_eq!(gate, SendGate::AwaitingReceipt(91));
+        drop(session);
+        drop(journal);
+
+        let (_session, mut journal) = ProofStore::restore(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        assert_eq!(journal.outcome(91).unwrap(), Some(SendOutcome::Unknown));
+        let mut gate = SendGate::Ready;
+        // Restart cannot send the uncertain intention again.
+        let replay =
+            invoke_fenced_reply(&mut gate, &mut journal, 10, inbound, &intent, || async {
+                effects.set(effects.get() + 1);
+                SendOutcome::Accepted { message_id: 18 }
+            })
+            .await;
+        assert_eq!(replay, Err(ProviderError::JournalUnconfirmed));
+        assert_eq!(effects.get(), 1);
+        journal.observe_mapping(999, 19).unwrap();
+        assert_eq!(journal.outcome(91).unwrap(), Some(SendOutcome::Unknown));
+        journal.observe_mapping(91, 18).unwrap();
+        journal.observe_mapping(91, 18).unwrap();
+        assert!(journal.observe_mapping(91, 19).is_err());
+        assert_eq!(
+            journal.outcome(91).unwrap(),
+            Some(SendOutcome::Accepted { message_id: 18 })
+        );
+        assert_eq!(journal.accepted_replies(10).unwrap().len(), 1);
+        assert_eq!(effects.get(), 1);
+    }
+
     #[test]
     fn committed_intention_survives_restart_and_unknown_never_resends() {
         let directory = super::super::tests::private_directory();

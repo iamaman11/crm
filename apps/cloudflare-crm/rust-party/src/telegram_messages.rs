@@ -527,7 +527,7 @@ async fn queue_receipt(
     conversation_id: &str,
     key: &str,
     digest: &str,
-    replayed: bool,
+    request_id: &str,
 ) -> Result<Option<QueuedReply>, OwnerConnectionError> {
     let row = bind(
         db,
@@ -556,8 +556,8 @@ async fn queue_receipt(
                     .version
                     .parse()
                     .map_err(|_| OwnerConnectionError::Storage)?,
+                replayed: row.original_request_id != request_id,
                 original_request_id: row.original_request_id,
-                replayed,
             },
         })
     })
@@ -818,7 +818,7 @@ pub async fn queue_reply(
         conversation_id.as_str(),
         idempotency_key,
         &digest,
-        true,
+        request_id,
     )
     .await?
     {
@@ -905,13 +905,15 @@ pub async fn queue_reply(
         .is_ok_and(|value| value.meta().ok().flatten().and_then(|meta| meta.changes) == Some(1));
     // The response can be lost after the D1 commit, and concurrent duplicate
     // requests may race. Only the exact immutable receipt proves success.
+    // Its original request ID, not D1 change-count metadata, identifies the
+    // initial commit even if the write acknowledgement was lost.
     if let Some(receipt) = queue_receipt(
         &db,
         actor,
         conversation_id.as_str(),
         idempotency_key,
         &digest,
-        !inserted,
+        request_id,
     )
     .await?
     {

@@ -158,3 +158,10 @@ validation as Email. Search decrypts only an authorized candidate page, includes
 local outbox entries with their existing state, excludes tombstone text, and
 rechecks current read access. Empty candidate pages retain their continuation.
 No plaintext search index or additional search endpoint is introduced.
+
+The native send boundary commits SENDING before its single provider invocation.
+A lost response/cancelled future leaves the durable random ID uncertain; the
+original journal rejects another invocation and only an exact mapping resolves
+it. Concurrent CRM requests recover the immutable original request ID instead
+of deriving replay from D1 change-count metadata. The native fault test injects
+the provider response boundary, not a physical Telegram effect.
