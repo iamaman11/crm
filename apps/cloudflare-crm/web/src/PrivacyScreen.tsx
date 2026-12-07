@@ -5,7 +5,7 @@ import {partyHref} from "./routes";
 import {downloadExportJob} from "./downloadCsv";
 import type {PrivacyCase} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
-import {PrivacyCaseKind,PrivacyCaseStatus,PartyExportKind,PartyExportJobStatus,MemberRole} from "@ultimate-crm/client/cloudflare";
+import {PrivacyCaseKind,PrivacyCaseStatus,PartyExportKind,PartyExportJobStatus,MemberRole,PrivacyScopeAdvisoryAction} from "@ultimate-crm/client/cloudflare";
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,useReadAction,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 const kinds:Partial<Record<PrivacyCaseKind,string>>={
@@ -48,6 +48,21 @@ const holdScopeOptions=[
   ...["crm.parties","crm.customer-accounts","crm.contact-points","crm.party-relationships","crm.consents",
     "crm.identity-resolution","crm.customer-data-operations","crm.data-quality","crm.customer-enrichment","crm.communications"].map(owner=>["owner:"+owner,"Владелец: "+owner])
 ];
+const advisoryLabels:Partial<Record<PrivacyScopeAdvisoryAction,string>>={
+  [PrivacyScopeAdvisoryAction.RETAIN]:"Сохранить",
+  [PrivacyScopeAdvisoryAction.RESTRICT_ONLY]:"Ограничить обработку",
+  [PrivacyScopeAdvisoryAction.ANONYMIZE]:"Обезличить",
+  [PrivacyScopeAdvisoryAction.DELETE]:"Удалить",
+  [PrivacyScopeAdvisoryAction.CRYPTO_SHRED]:"Уничтожить ключ",
+  [PrivacyScopeAdvisoryAction.NO_OP_ALREADY_COMPLIANT]:"Изменений не требуется",
+  [PrivacyScopeAdvisoryAction.BLOCKED]:"Исполнение недоступно"
+};
+const retentionReasonLabels:Record<string,string>={
+  active_legal_hold:"Действующий Legal Hold запрещает уничтожение",
+  mandatory_retention:"Обязательное сохранение доказательств",
+  proposed_action_only:"Предложение не является разрешением на исполнение",
+  planning_blocked:"Требуемый способ исполнения недоступен"
+};
 const evidenceLabels:Record<string,string>={
   destroyable_subject_data:"Данные субъекта",
   retain_minimized_evidence:"Сохраняемое минимальное доказательство",
@@ -310,6 +325,10 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                 <p>{evidenceLabels[r.evidenceClass]??"Класс доказательства неизвестен"}
                   {" · Политика хранения: "}{r.retentionPolicyId||"Не определена"}
                   {" · Класс данных: "}{r.dataClass||"Не определён"}</p>
+                <p>Предлагаемое действие: {advisoryLabels[r.proposedAction]??"Не определено"}.
+                  {" · С учётом хранения: "}{advisoryLabels[r.retentionAction]??"Не определено"}.
+                  {" · "}{retentionReasonLabels[r.retentionReasonCode]??r.retentionReasonCode}</p>
+                <details><summary>Основание классификации</summary><code>{r.planningReasonCode}</code></details>
                 {r.matchingActiveHoldCount>0&&<p>Действующих Legal Hold для записи: {r.matchingActiveHoldCount}</p>}
               </li>)}</ul>
             {scope.data.activeLegalHold&&<p role="status">Действует Legal Hold: уничтожение охваченных данных запрещено.</p>}

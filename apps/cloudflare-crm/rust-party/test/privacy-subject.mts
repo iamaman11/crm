@@ -215,6 +215,11 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.deepEqual(preview.body.missingOwnerModuleIds,[]);
  assert.equal(preview.body.owners.find(o=>o.ownerModuleId==="crm.customer-enrichment")?.resourceCount,0);
  assert.ok(preview.body.owners.every(o=>o.pageCount>=1));
+ // Portability never proposes destructive changes. No partial preview grants
+ // permission, even when an owner has no active hold.
+ assert.ok(preview.body.resources.every(resource=>resource.proposedAction===1&&resource.retentionAction===1&&
+   resource.planningReasonCode==="portability_disclosure_only"&&
+   ["proposed_action_only","mandatory_retention"].includes(resource.retentionReasonCode)));
  const scopedConsents=preview.body.resources.filter(x=>x.ownerModuleId==="crm.consents");
  assert.deepEqual(scopedConsents.map(x=>({id:x.resourceId,version:Number(x.resourceVersion)})),expectedConsents);
  assert.ok(scopedConsents.some(x=>x.resourceId===ownConsentId&&x.resourceVersion===2n));
@@ -354,6 +359,20 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  }
  const secondRelease={holdId:secondHoldId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-hold-release-"+secondHoldId}};
  assert.equal((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,secondRelease)).body.hold?.version,2n);
+ const erasureCaseId="privacy-erasure-review-"+randomUUID();
+ await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+   caseId:erasureCaseId,kind:4,precondition:{idempotencyKey:"create-"+erasureCaseId}});
+ await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+   caseId:erasureCaseId,precondition:{expectedVersion:1n,idempotencyKey:"submit-"+erasureCaseId}});
+ await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+   caseId:erasureCaseId,partyId:pagingPersonId,contactPointId:r4Contact,
+   precondition:{expectedVersion:2n,idempotencyKey:"verify-"+erasureCaseId}});
+ const erasureWithHold=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:erasureCaseId})).body;
+ const heldContact=erasureWithHold.resources.find(r=>r.resourceId===r4Contact);
+ assert.equal(heldContact?.proposedAction,4);
+ assert.equal(heldContact?.retentionAction,1);
+ assert.equal(heldContact?.retentionReasonCode,"active_legal_hold");
+ assert.equal(erasureWithHold.complete,false);
  const classHoldId="privacy-hold-class-"+randomUUID();
  const classScope={scope:{case:"dataClass" as const,value:"personal"}};
  const classHold={...holdInput,holdId:classHoldId,scope:classScope,
@@ -378,6 +397,14 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.deepEqual((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{
    holdId:classHoldId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-hold-release-"+classHoldId}})).body.hold?.scope?.scope,classScope.scope);
  assert.equal((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body.activeLegalHold,false);
+ const erasureWithoutHold=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:erasureCaseId})).body;
+ const unheldContact=erasureWithoutHold.resources.find(r=>r.resourceId===r4Contact);
+ assert.equal(unheldContact?.proposedAction,4);
+ assert.equal(unheldContact?.retentionAction,4);
+ assert.equal(unheldContact?.retentionReasonCode,"proposed_action_only");
+ assert.equal(erasureWithoutHold.complete,false);
+ assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:erasureCaseId})).body.privacyCase?.version,3n);
+ assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:r4Contact})).body.contactPoint?.contactPointId,r4Contact);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",classHoldId))[0]?.n,2);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",holdId))[0]?.n,2);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",secondHoldId))[0]?.n,2);

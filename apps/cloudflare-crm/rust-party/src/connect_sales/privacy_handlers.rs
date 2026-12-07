@@ -107,6 +107,33 @@ impl PrivacyV2Service {
             ..Default::default()
         })
     }
+    fn advisory_action(
+        action: crm_customer_privacy::PlannedPrivacyAction,
+    ) -> privacy_wire::PrivacyScopeAdvisoryAction {
+        use crm_customer_privacy::PlannedPrivacyAction;
+        use privacy_wire::PrivacyScopeAdvisoryAction;
+        match action {
+            PlannedPrivacyAction::Retain => {
+                PrivacyScopeAdvisoryAction::PRIVACY_SCOPE_ADVISORY_ACTION_RETAIN
+            }
+            PlannedPrivacyAction::RestrictOnly => {
+                PrivacyScopeAdvisoryAction::PRIVACY_SCOPE_ADVISORY_ACTION_RESTRICT_ONLY
+            }
+            PlannedPrivacyAction::Anonymize => {
+                PrivacyScopeAdvisoryAction::PRIVACY_SCOPE_ADVISORY_ACTION_ANONYMIZE
+            }
+            PlannedPrivacyAction::Delete => {
+                PrivacyScopeAdvisoryAction::PRIVACY_SCOPE_ADVISORY_ACTION_DELETE
+            }
+            PlannedPrivacyAction::CryptoShred => {
+                PrivacyScopeAdvisoryAction::PRIVACY_SCOPE_ADVISORY_ACTION_CRYPTO_SHRED
+            }
+            PlannedPrivacyAction::NoOpAlreadyCompliant => {
+                PrivacyScopeAdvisoryAction::PRIVACY_SCOPE_ADVISORY_ACTION_NO_OP_ALREADY_COMPLIANT
+            }
+        }
+    }
+
     fn hold_scope(
         input: Option<&privacy_wire::LegalHoldScope>,
     ) -> std::result::Result<crm_customer_privacy::LegalHoldScope, ConnectError> {
@@ -685,6 +712,51 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                     .map(move |resource| (owner, resource))
             })
             .map(|(owner, resource)| {
+                let matching_active_hold_count = u32::try_from(
+                    preview
+                        .active_holds
+                        .iter()
+                        .filter(|hold| {
+                            crm_customer_privacy::legal_hold_scope_matches(
+                                hold.scope(),
+                                owner.contract().owner_module_id(),
+                                resource.data_class(),
+                            )
+                        })
+                        .count(),
+                )
+                .map_err(|_| ConnectError::internal("Privacy hold count overflow"))?;
+                let (proposed, retained, plan_reason, retention_reason) =
+                    match crm_customer_privacy::preview_resource_action(
+                        preview.case.kind(),
+                        owner.contract().owner_module_id(),
+                        resource,
+                    ) {
+                        Ok((action, reason)) => {
+                            let (final_action, final_reason) =
+                                crm_customer_privacy::preview_retention_action(
+                                    action,
+                                    resource.evidence_class(),
+                                    matching_active_hold_count > 0,
+                                );
+                            let retention_reason = match final_reason {
+                                crm_customer_privacy::RetentionDecisionReason::ApprovedPrivacyAction => {
+                                    "proposed_action_only"
+                                }
+                                other => other.label(),
+                            };
+                            (
+                                Self::advisory_action(action),
+                                Self::advisory_action(final_action),
+                                reason.label(),
+                                retention_reason,
+                            )
+                        }
+                        Err(error) => {
+                            let blocked = privacy_wire::PrivacyScopeAdvisoryAction::PRIVACY_SCOPE_ADVISORY_ACTION_BLOCKED;
+                            (blocked, blocked, error.code(), "planning_blocked")
+                        }
+                    };
                 Ok(privacy_wire::PrivacyScopePreviewResource {
                     owner_module_id: owner.contract().owner_module_id().as_str().to_owned(),
                     resource_type: resource.resource_type().to_owned(),
@@ -694,20 +766,11 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                     evidence_class: resource.evidence_class().label().to_owned(),
                     retention_policy_id: resource.retention_policy_id().as_str().to_owned(),
                     data_class: customer_privacy::hold_class_code(resource.data_class()).to_owned(),
-                    matching_active_hold_count: u32::try_from(
-                        preview
-                            .active_holds
-                            .iter()
-                            .filter(|hold| {
-                                crm_customer_privacy::legal_hold_scope_matches(
-                                    hold.scope(),
-                                    owner.contract().owner_module_id(),
-                                    resource.data_class(),
-                                )
-                            })
-                            .count(),
-                    )
-                    .map_err(|_| ConnectError::internal("Privacy hold count overflow"))?,
+                    matching_active_hold_count,
+                    proposed_action: proposed.into(),
+                    retention_action: retained.into(),
+                    planning_reason_code: plan_reason.to_owned(),
+                    retention_reason_code: retention_reason.to_owned(),
                     ..Default::default()
                 })
             })

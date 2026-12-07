@@ -101,6 +101,42 @@ mod planning_tests {
     }
 
     #[test]
+    fn known_resource_preview_uses_the_same_classification_without_approval() {
+        let snapshot = discovery_snapshot(&all_evidence_classes());
+        let plan = PrivacyActionPlan::build(
+            &snapshot,
+            3,
+            PrivacyCaseKind::Erasure,
+            policy("1.0.0", true, true),
+            100_000_001,
+        )
+        .unwrap();
+        for scoped in snapshot.aggregation().resources() {
+            let resource = scoped.resource();
+            let preview = preview_resource_action(
+                PrivacyCaseKind::Erasure,
+                scoped.owner_module_id(),
+                resource,
+            );
+            if resource.evidence_class() == EvidenceClass::CryptoShreddableData {
+                assert!(matches!(
+                    preview,
+                    Err(PrivacyPlanningError::UnsupportedCryptoShred { .. })
+                ));
+            } else {
+                let (action, reason) = preview.unwrap();
+                let item = plan
+                    .items()
+                    .iter()
+                    .find(|item| item.resource_id() == resource.resource_id())
+                    .unwrap();
+                assert_eq!(action, item.action());
+                assert_eq!(reason, item.reason());
+            }
+        }
+    }
+
+    #[test]
     fn planning_coordinates_bounds_and_state_contract_are_exact() {
         assert_eq!(ACTION_PLAN_BUILD_COORDINATE, "customer_privacy.plan.build@1.0.0");
         assert_eq!(ACTION_PLAN_GET_COORDINATE, "customer_privacy.case.plan.get@1.0.0");

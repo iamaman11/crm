@@ -94,6 +94,17 @@ message CancelPrivacyCaseResponse {
 message PreviewOwnPrivacyScopeRequest {
   string case_id = 1;
 }
+// Advisory only: neither action field authorizes a mutation.
+enum PrivacyScopeAdvisoryAction {
+  PRIVACY_SCOPE_ADVISORY_ACTION_UNSPECIFIED = 0;
+  PRIVACY_SCOPE_ADVISORY_ACTION_RETAIN = 1;
+  PRIVACY_SCOPE_ADVISORY_ACTION_RESTRICT_ONLY = 2;
+  PRIVACY_SCOPE_ADVISORY_ACTION_ANONYMIZE = 3;
+  PRIVACY_SCOPE_ADVISORY_ACTION_DELETE = 4;
+  PRIVACY_SCOPE_ADVISORY_ACTION_CRYPTO_SHRED = 5;
+  PRIVACY_SCOPE_ADVISORY_ACTION_NO_OP_ALREADY_COMPLIANT = 6;
+  PRIVACY_SCOPE_ADVISORY_ACTION_BLOCKED = 7;
+}
 message PrivacyScopePreviewResource {
   string owner_module_id = 1;
   string resource_type = 2;
@@ -104,6 +115,11 @@ message PrivacyScopePreviewResource {
   string data_class = 7;
   // Exact matching active holds on this resource; zero is not permission to erase.
   uint32 matching_active_hold_count = 8;
+  PrivacyScopeAdvisoryAction proposed_action = 9;
+  PrivacyScopeAdvisoryAction retention_action = 10;
+  string planning_reason_code = 11;
+  // Advisory reason, not approval evidence.
+  string retention_reason_code = 12;
 }
 message PrivacyScopePreviewOwner {
   string owner_module_id = 1;
