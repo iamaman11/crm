@@ -24,6 +24,7 @@ pub(super) enum KindInput {
     Postal,
     Web,
     Messaging,
+    Social,
 }
 impl From<KindInput> for ContactPointKind {
     fn from(value: KindInput) -> Self {
@@ -33,6 +34,7 @@ impl From<KindInput> for ContactPointKind {
             KindInput::Postal => Self::Postal,
             KindInput::Web => Self::Web,
             KindInput::Messaging => Self::Messaging,
+            KindInput::Social => Self::Social,
         }
     }
 }
@@ -491,6 +493,7 @@ pub(super) async fn list_page_typed(
             KindInput::Postal => "postal",
             KindInput::Web => "web",
             KindInput::Messaging => "messaging",
+            KindInput::Social => "social",
         };
         query.push_str(" AND json_extract(state,'$.kind')=?");
         params.push(JsValue::from_str(value));

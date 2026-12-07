@@ -28,6 +28,9 @@ impl contact_wire::ContactPointService for ContactPointV2Service {
             x if x == contact_wire::ContactPointKind::CONTACT_POINT_KIND_MESSAGING => {
                 contact_points::KindInput::Messaging
             }
+            x if x == contact_wire::ContactPointKind::CONTACT_POINT_KIND_SOCIAL => {
+                contact_points::KindInput::Social
+            }
             _ => return Err(ConnectError::invalid_argument("invalid ContactPointKind")),
         };
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
@@ -204,6 +207,9 @@ impl contact_wire::ContactPointService for ContactPointV2Service {
             }
             Some(x) if x == contact_wire::ContactPointKind::CONTACT_POINT_KIND_MESSAGING => {
                 Some(contact_points::KindInput::Messaging)
+            }
+            Some(x) if x == contact_wire::ContactPointKind::CONTACT_POINT_KIND_SOCIAL => {
+                Some(contact_points::KindInput::Social)
             }
             _ => {
                 return Err(ConnectError::invalid_argument(

@@ -513,6 +513,9 @@ impl ContactPointV2Service {
             DomainContactPointKind::Messaging => {
                 contact_wire::ContactPointKind::CONTACT_POINT_KIND_MESSAGING
             }
+            DomainContactPointKind::Social => {
+                contact_wire::ContactPointKind::CONTACT_POINT_KIND_SOCIAL
+            }
         };
         let status = match point.status() {
             DomainContactPointStatus::Active => {

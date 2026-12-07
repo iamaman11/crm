@@ -286,5 +286,24 @@ export async function verifyContacts({dispatch,sql,id,pagingPersonId,admin,viewe
    no_browser_verification:true,d1_cas:true,d1_receipts:true,d1_audit:true,
    published_active:true}));
 
+ // C34: distinct original kinds, independent preferred and verification.
+ const extraContactTypes=[[3,"Postal address"],[4,"https://example.test/site"],[5,"chat:account"],[6,"https://example.test/profile"]] as const;
+ for(const [kind,value] of extraContactTypes){
+   const extraId="w8-contact-"+kind+"-"+randomUUID();
+   const input={contactPointId:extraId,partyId:id,kind,value,preferred:true,precondition:{idempotencyKey:"w8-create-"+extraId}};
+   const saved=await fixtureRpc(dispatch,contact.createContactPoint,admin,input);
+   assert.equal(saved.body.contactPoint?.kind,kind);
+   assert.equal(saved.body.contactPoint?.preferred,true);
+   assert.equal(saved.body.contactPoint?.verified,false);
+   const reloaded=await fixtureRpc(dispatch,contact.getContactPoint,viewer,{contactPointId:extraId});
+   assert.equal(reloaded.body.contactPoint?.kind,kind);
+   assert.equal(reloaded.body.contactPoint?.verified,false);
+   assert.equal((await fixtureRpcError(dispatch,contact.getContactPoint,tenantB,{contactPointId:extraId})).status,404);
+   assert.ok((await collectContacts({partyId:id,kind})).some(point=>point.contactPointId===extraId));
+ }
+ assert.equal((await fixtureRpcError(dispatch,contact.createContactPoint,admin,{
+   contactPointId:"w8-social-invalid-"+randomUUID(),partyId:id,kind:6,value:"chat:account",preferred:false,
+   precondition:{idempotencyKey:"w8-social-invalid"}})).status,400);
+ console.log(JSON.stringify({event:"crm.native-w8-contact-kinds",result:"PASS",postal_web_messaging_social:true,preferred_not_verified:true,tenant_isolation:true,typed_filters:true}));
  return {contactId,contactInput,contactCreated,contactLastId,contactRetryInput};
 }

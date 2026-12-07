@@ -65,6 +65,7 @@ export function RelationshipScreen({initialPartyId="",focusedRelationshipId=""}:
     <QueryNotice query={focusedRelationshipId?focused:query}/>
     {scopeMismatch&&<FeedbackPanel tone="danger" title="Связь не относится к выбранному участнику"/>}
     {visible.map(r=><Card key={r.relationshipId} title={r.type?.code??"Связь"}>
+      {r.type?.code==="parent_subsidiary"&&<p>Иерархия: родитель → подразделение. Для смены родителя сначала завершите исходную связь, затем создайте новую.</p>}
       <p>{r.type?.fromRole}: <PartyName partyId={r.fromPartyId}/> → {r.type?.toRole}: <PartyName partyId={r.toPartyId}/></p>
       <p>{r.status===RelationshipStatus.ACTIVE?"Активна":r.status===RelationshipStatus.INACTIVE?"Неактивна":"Неизвестный статус"} · с {dateText(r.validFrom)} до {dateText(r.validUntil)}</p>
       {!focusedRelationshipId&&<p><a href={relationshipHref(r.relationshipId,partyId||r.fromPartyId)}>Открыть карточку связи</a></p>}

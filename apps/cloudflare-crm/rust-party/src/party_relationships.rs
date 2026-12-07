@@ -154,6 +154,49 @@ async fn party_exists(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
     .await?
     .is_some())
 }
+// Active parent/subsidiary topology is checked before mutation and again
+// by D1 in the owner transaction. All other configurable relationships
+// retain their original semantics. UNION terminates even on legacy cycles.
+async fn hierarchy_conflict(
+    db: &D1Database,
+    tenant: &str,
+    relationship: &PartyRelationship,
+) -> Result<bool> {
+    if relationship.relationship_type().code() != "parent_subsidiary"
+        || relationship.status() != PartyRelationshipStatus::Active
+    {
+        return Ok(false);
+    }
+    let from = relationship.from_party_ref().as_str();
+    let to = relationship.to_party_ref().as_str();
+    let id = relationship.party_relationship_id().as_str();
+    let row = bind(
+        db,
+        "WITH RECURSIVE descendants(party_id) AS (
+           SELECT ? UNION SELECT r.to_party FROM crm_party_relationship_records r
+           JOIN descendants d ON r.from_party=d.party_id
+           WHERE r.tenant=? AND r.id<>? AND json_extract(r.state,'$.status')='active'
+             AND json_extract(r.state,'$.relationship_type.code')='parent_subsidiary'
+         )
+         SELECT 1 AS present WHERE EXISTS(SELECT 1 FROM descendants WHERE party_id=?)
+          OR EXISTS(SELECT 1 FROM crm_party_relationship_records r WHERE r.tenant=? AND r.id<>?
+           AND r.to_party=? AND json_extract(r.state,'$.status')='active'
+           AND json_extract(r.state,'$.relationship_type.code')='parent_subsidiary')",
+        &[
+            JsValue::from_str(to),
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_str(from),
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_str(to),
+        ],
+    )?
+    .first::<Value>(None)
+    .await?;
+    Ok(row.is_some())
+}
+
 // ONE persistence implementation, shared by native Connect and the blocked
 // historical HTTP surface; original crm-party-relationships owns all rules.
 pub(super) async fn create_typed(
@@ -260,6 +303,12 @@ pub(super) async fn create_typed(
             )));
         }
     };
+    if hierarchy_conflict(db, tenant, &relationship).await? {
+        return Ok(Err(MutationFailure::domain(
+            "PARTY_RELATIONSHIPS_HIERARCHY_CONFLICT",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
     let stored = encoded(&relationship)?;
     let r=bind(db,"INSERT INTO crm_party_relationship_records(tenant,id,from_party,to_party,state,version,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
         &[JsValue::from_str(tenant),
@@ -353,6 +402,12 @@ pub(super) async fn update_typed(
             } else {
                 ErrorCode::InvalidArgument
             },
+        )));
+    }
+    if hierarchy_conflict(db, tenant, &relationship).await? {
+        return Ok(Err(MutationFailure::domain(
+            "PARTY_RELATIONSHIPS_HIERARCHY_CONFLICT",
+            ErrorCode::FailedPrecondition,
         )));
     }
     let stored = encoded(&relationship)?;

@@ -800,3 +800,56 @@ BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SYNC_EVIDENCE_IMMUTABLE'); END;
 
 CREATE INDEX crm_customer_data_sync_outbound_subject
  ON crm_customer_data_sync_outbound(tenant,party_id,source_id,external_id_sha256,party_version);
+
+-- Preserve original active parent/subsidiary topology. Other relation types
+-- are unaffected; inactive historical edges remain available for audit.
+CREATE INDEX crm_party_relationship_hierarchy_from
+ ON crm_party_relationship_records(tenant,from_party,to_party)
+ WHERE json_extract(state,'$.status')='active'
+   AND json_extract(state,'$.relationship_type.code')='parent_subsidiary';
+CREATE INDEX crm_party_relationship_hierarchy_to
+ ON crm_party_relationship_records(tenant,to_party,from_party)
+ WHERE json_extract(state,'$.status')='active'
+   AND json_extract(state,'$.relationship_type.code')='parent_subsidiary';
+CREATE TRIGGER crm_party_relationship_hierarchy_insert_guard
+ BEFORE INSERT ON crm_party_relationship_records
+ WHEN json_extract(NEW.state,'$.status')='active'
+  AND json_extract(NEW.state,'$.relationship_type.code')='parent_subsidiary'
+ BEGIN
+  SELECT CASE WHEN EXISTS(
+   SELECT 1 FROM crm_party_relationship_records r WHERE r.tenant=NEW.tenant AND r.id<>NEW.id
+    AND r.to_party=NEW.to_party AND json_extract(r.state,'$.status')='active'
+    AND json_extract(r.state,'$.relationship_type.code')='parent_subsidiary'
+  ) OR EXISTS(
+   WITH RECURSIVE descendants(party_id) AS (
+     SELECT NEW.to_party UNION
+     SELECT r.to_party FROM crm_party_relationship_records r
+     JOIN descendants d ON r.from_party=d.party_id
+     WHERE r.tenant=NEW.tenant AND r.id<>NEW.id
+      AND json_extract(r.state,'$.status')='active'
+      AND json_extract(r.state,'$.relationship_type.code')='parent_subsidiary'
+   )
+   SELECT 1 FROM descendants WHERE party_id=NEW.from_party
+  ) THEN RAISE(ABORT,'PARTY_RELATIONSHIPS_HIERARCHY_CONFLICT') END;
+ END;
+CREATE TRIGGER crm_party_relationship_hierarchy_update_guard
+ BEFORE UPDATE ON crm_party_relationship_records
+ WHEN json_extract(NEW.state,'$.status')='active'
+  AND json_extract(NEW.state,'$.relationship_type.code')='parent_subsidiary'
+ BEGIN
+  SELECT CASE WHEN EXISTS(
+   SELECT 1 FROM crm_party_relationship_records r WHERE r.tenant=NEW.tenant AND r.id<>NEW.id
+    AND r.to_party=NEW.to_party AND json_extract(r.state,'$.status')='active'
+    AND json_extract(r.state,'$.relationship_type.code')='parent_subsidiary'
+  ) OR EXISTS(
+   WITH RECURSIVE descendants(party_id) AS (
+     SELECT NEW.to_party UNION
+     SELECT r.to_party FROM crm_party_relationship_records r
+     JOIN descendants d ON r.from_party=d.party_id
+     WHERE r.tenant=NEW.tenant AND r.id<>NEW.id
+      AND json_extract(r.state,'$.status')='active'
+      AND json_extract(r.state,'$.relationship_type.code')='parent_subsidiary'
+   )
+   SELECT 1 FROM descendants WHERE party_id=NEW.from_party
+  ) THEN RAISE(ABORT,'PARTY_RELATIONSHIPS_HIERARCHY_CONFLICT') END;
+ END;
