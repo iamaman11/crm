@@ -180,8 +180,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         let precondition = input.precondition.as_option();
         let create = precondition.is_some_and(|pre| pre.expected_version.is_none());
         let (key, expected) = wire_precondition(precondition, create)?;
-        if input.expected_request_version <= 0 || expected.is_some_and(|v| v >= i64::MAX - 1)
-        {
+        if input.expected_request_version <= 0 || expected.is_some_and(|v| v >= i64::MAX - 1) {
             return Err(ConnectError::invalid_argument(
                 "ENRICHMENT_REVIEW_VERSION_INVALID",
             ));
@@ -478,9 +477,10 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                 evaluated_at: Some(Self::timestamp(check.evaluated_at_unix_ms)?).into(),
                 ..Default::default()
             });
-            if let Some(evidence) = owner::latest_response_evidence(&db, tenant, &value, row.version)
-                .await
-                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            if let Some(evidence) =
+                owner::latest_response_evidence(&db, tenant, &value, row.version)
+                    .await
+                    .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             {
                 use crm_customer_enrichment::ProviderResponseClass;
                 use enrichment_wire::EnrichmentResponseClass as WireClass;
@@ -513,8 +513,11 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                         suggestion_id: suggestion.suggestion_id().as_str().to_owned(),
                         proposed_display_name: suggestion.proposed_value().to_owned(),
                         license_id: suggestion.license_id().to_owned(),
-                        confidence_basis_points: suggestion.confidence_basis_points().map(u32::from),
-                        fresh_until: Some(Self::timestamp(suggestion.fresh_until_unix_ms())?).into(),
+                        confidence_basis_points: suggestion
+                            .confidence_basis_points()
+                            .map(u32::from),
+                        fresh_until: Some(Self::timestamp(suggestion.fresh_until_unix_ms())?)
+                            .into(),
                         expires_at: Some(Self::timestamp(suggestion.expires_at_unix_ms())?).into(),
                         fresh: suggestion.is_fresh_at(now),
                         ..Default::default()
@@ -586,9 +589,9 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_DISPATCHED) => {
                 Some("dispatched")
             }
-            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_SUGGESTIONS_MATERIALIZED) => {
-                Some("suggestions_materialized")
-            }
+            buffa::EnumValue::Known(
+                Status::ENRICHMENT_DRAFT_STATUS_FILTER_SUGGESTIONS_MATERIALIZED,
+            ) => Some("suggestions_materialized"),
             buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_FAILED_RETRYABLE) => {
                 Some("failed_retryable")
             }

@@ -1137,11 +1137,15 @@ pub(super) async fn latest_response_evidence(
         .map(|row| decode_response_evidence(row, current))
         .transpose()?;
     if current.response_receipt_id().is_some_and(|id| {
-        evidence.as_ref().is_none_or(|value| value.receipt.receipt_id() != id)
+        evidence
+            .as_ref()
+            .is_none_or(|value| value.receipt.receipt_id() != id)
     }) || matches!(
         current.status(),
         EnrichmentRequestStatus::FailedRetryable | EnrichmentRequestStatus::FailedTerminal
-    ) && evidence.as_ref().is_none_or(|value| value.generation != current.retry_generation())
+    ) && evidence
+        .as_ref()
+        .is_none_or(|value| value.generation != current.retry_generation())
     {
         return Err(invalid_response_evidence());
     }
@@ -1253,10 +1257,12 @@ pub(super) async fn reviews_for_response(
 ) -> Result<std::collections::BTreeMap<String, ReviewSaved>> {
     let rows = bind(
         db,
-        &format!("SELECT {REVIEW_COLUMNS} FROM crm_enrichment_review_decisions d
+        &format!(
+            "SELECT {REVIEW_COLUMNS} FROM crm_enrichment_review_decisions d
           WHERE d.tenant=? AND d.request_id=? AND d.response_receipt_id=?
             AND d.version=(SELECT MAX(history.version) FROM crm_enrichment_review_decisions history
-              WHERE history.tenant=d.tenant AND history.suggestion_id=d.suggestion_id)"),
+              WHERE history.tenant=d.tenant AND history.suggestion_id=d.suggestion_id)"
+        ),
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(request.request_id().as_str()),
@@ -1421,7 +1427,12 @@ pub(super) async fn review_suggestion(
         Some(expires_at),
     ) {
         Ok(decision) => decision,
-        Err(error) => return Ok(Err(Failure::domain(error.code, ErrorCode::FailedPrecondition))),
+        Err(error) => {
+            return Ok(Err(Failure::domain(
+                error.code,
+                ErrorCode::FailedPrecondition,
+            )));
+        }
     };
     let encoded = String::from_utf8(
         encode_review_decision_state(&decision)
@@ -1728,12 +1739,12 @@ pub(super) async fn privacy_scope_inventory(
         pages = pages.checked_add(1).ok_or_else(invalid)?;
         let terminal = rows.len() < 100;
         for row in rows {
-            let decision = crm_customer_enrichment::decode_review_decision_state(row.state.as_bytes())
-                .map_err(|_| invalid())?;
-            let suggestion = crm_customer_enrichment::decode_suggestion_state(
-                row.suggestion_state.as_bytes(),
-            )
-            .map_err(|_| invalid())?;
+            let decision =
+                crm_customer_enrichment::decode_review_decision_state(row.state.as_bytes())
+                    .map_err(|_| invalid())?;
+            let suggestion =
+                crm_customer_enrichment::decode_suggestion_state(row.suggestion_state.as_bytes())
+                    .map_err(|_| invalid())?;
             let version = row.version.parse::<u64>().map_err(|_| invalid())?;
             if row.decision_id <= after
                 || decision.decision_id().as_str() != row.decision_id
