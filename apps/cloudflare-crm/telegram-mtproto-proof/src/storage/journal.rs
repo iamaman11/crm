@@ -1194,12 +1194,11 @@ mod tests {
         assert_eq!(journal.outcome(91).unwrap(), Some(SendOutcome::Unknown));
         let mut gate = SendGate::Ready;
         // Restart cannot send the uncertain intention again.
-        let replay =
-            invoke_fenced_reply(&mut gate, &mut journal, 10, inbound, &intent, || async {
-                effects.set(effects.get() + 1);
-                SendOutcome::Accepted { message_id: 18 }
-            })
-            .await;
+        let replay = invoke_fenced_reply(&mut gate, &mut journal, 10, inbound, &intent, || async {
+            effects.set(effects.get() + 1);
+            SendOutcome::Accepted { message_id: 18 }
+        })
+        .await;
         assert_eq!(replay, Err(ProviderError::JournalUnconfirmed));
         assert_eq!(effects.get(), 1);
         journal.observe_mapping(999, 19).unwrap();
