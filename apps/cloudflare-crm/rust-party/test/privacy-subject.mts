@@ -11,7 +11,7 @@ import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/par
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { decodeFixtureDetail, fixtureRpc, fixtureRpcError } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
-import { record, records } from "../../scripts/json-boundary.mts";
+import { record, records, string } from "../../scripts/json-boundary.mts";
 import { formatRpcFailure } from "../../scripts/rpc-error-response.mts";
 
 type PrivacySubjectFixture = {
@@ -975,15 +975,17 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(afterErasure.privacyCase?.status,6);
  // A superficially minimized receipt with an extra historical payload must
  // invalidate the completed readback and replay, not display false success.
- const minimizedFixture=minimizedReceipts.find(row=>row.key===oldReceipts[0]?.key)!;
+ const minimizedFixture=minimizedReceipts.find(row=>row.key===oldReceipts[0]?.key);
+ assert.ok(minimizedFixture);
+ const minimizedKey=string(minimizedFixture.key),minimizedState=string(minimizedFixture.state);
  await sql("UPDATE crm_contact_point_receipts SET state=json_set(state,'$.unexpected_payload',?) WHERE tenant=? AND key=?",
-   "synthetic-old-payload","tenant-a",minimizedFixture.key);
+   "synthetic-old-payload","tenant-a",minimizedKey);
  try{
    assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.code,"internal");
    assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedContactPoint,admin,eraseInput)).body.code,"internal");
  }finally{
    await sql("UPDATE crm_contact_point_receipts SET state=? WHERE tenant=? AND key=?",
-     minimizedFixture.state,"tenant-a",minimizedFixture.key);
+     minimizedState,"tenant-a",minimizedKey);
  }
  assert.ok((await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.contactErasureTargets
    .some(target=>target.contactPointId===eraseContactId&&target.completed));

@@ -1,6 +1,5 @@
 // Real Chromium -> built React -> generated Connect client -> signed native Worker -> D1.
 import {chromium} from "playwright";
-import {fromBinary} from "@bufbuild/protobuf";
 import type {APIResponse, BrowserContext, Dialog, Locator, Page, Request, Response, Route} from "playwright";
 import type {WorkerHandle} from "wrangler";
 import type {BrowserFailurePhase, BrowserSql} from "./browser-boundaries.mts";
@@ -27,7 +26,7 @@ import {ContactPointService} from "../../../../packages/client/gen/crm/contact_p
 import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {DomainErrorDetailSchema, MutationCommitOutcome} from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
-import {decodeFixtureDetail, fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {decodeFixtureDetail, decodeFixtureRpcOutput, fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {Customer360Service} from "../../../../packages/client/gen/crm/customer_360/v2/customer_360_pb.js";
@@ -2497,7 +2496,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    }).click();
    const scopeReply=await scopeResponse;
    assert.equal(scopeReply.status(),200);
-   const preview=fromBinary(scopeMethod.output,await scopeReply.body());
+   const preview=decodeFixtureRpcOutput(scopeMethod,await scopeReply.body());
    assert.equal(preview.caseId,r4CaseId);
    assert.equal(preview.caseVersion,3n);
    assert.equal(preview.canonicalPartyId,privacyPartyId);

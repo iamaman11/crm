@@ -63,6 +63,13 @@ export async function sendFixtureRpc<I extends DescMessage, O extends DescMessag
   return response;
 }
 
+export function decodeFixtureRpcOutput<O extends DescMessage>(
+  method: DescMethodUnary<DescMessage, O>,
+  bytes: Uint8Array,
+): MessageShape<O> {
+  return fromBinary(method.output, bytes);
+}
+
 export async function fixtureRpc<I extends DescMessage, O extends DescMessage>(
   dispatch: RpcDispatch,
   method: DescMethodUnary<I, O>,
