@@ -51,7 +51,7 @@ export function DealPartnerGrants({deal,canManage,refreshRegistrations,choices}:
   const [reference,setReference]=useState("");
   const grants=useQuery(useCallback(signal=>api.deals.listDealPartnerGrants({
     dealId:deal.dealId,page:{pageSize:25,pageToken:cursor}
-  },{signal}),[deal.dealId,cursor]));
+  },{signal}),[deal.dealId,deal.version,cursor]));
   const revoke=useMutation({
     storageKey:"crm.sales.partner-grant-revoke.pending.v1:"+deal.dealId,
     lookup:async({resourceId,key},signal)=>(await api.deals.getDealPartnerGrant({
@@ -72,11 +72,11 @@ export function DealPartnerGrants({deal,canManage,refreshRegistrations,choices}:
     <QueryNotice query={grants}/>
     {!canManage&&deal.status===DealStatus.OPEN&&<TextField label="Основание партнёрской регистрации" value={reference} onChange={event=>{setReference(event.target.value);register.changed();}}/>}
     {grants.data?.grants.map(grant=><div key={grant.grantId}>
-      <p><AccountName accountId={grant.partnerAccountId}/> · {grant.subject} · {grant.contribution===PartnerContribution.SOURCE?"Источник":"Влияние"} · {dateText(grant.expiresAt)} · {grant.revokedAt?"Отозвано":grant.dealVersion!==deal.version?"Устарело":"Не отозвано"}</p>
+      <p><AccountName accountId={grant.partnerAccountId}/> · {grant.subject} · {grant.contribution===PartnerContribution.SOURCE?"Источник":"Влияние"} · {dateText(grant.expiresAt)} · {grant.revokedAt?"Отозвано":grant.effective===true?"Действует":grant.dealVersion!==deal.version?"Устарело":"Не действует"}</p>
       {canManage&&!grant.revokedAt&&<Button variant="secondary" disabled={revoke.busy||revoke.pending} onClick={()=>void revoke.runIntent(()=>prepareMutation(api.deals.revokeDealPartnerGrant,{
         grantId:grant.grantId,dealId:deal.dealId,precondition:{idempotencyKey:revoke.key,expectedVersion:grant.version}
       },grant.grantId),async()=>{await grants.reload();})}>Отозвать право регистрации</Button>}
-      {!canManage&&!grant.revokedAt&&grant.dealVersion===deal.version&&deal.status===DealStatus.OPEN&&
+      {!canManage&&!grants.stale&&grant.effective===true&&grant.dealVersion===deal.version&&deal.status===DealStatus.OPEN&&
         <Button disabled={register.busy||register.pending||!reference.trim()} onClick={()=>void register.runIntent(()=>{
           const registrationId=newId();
           return prepareMutation(api.deals.registerDealPartner,{

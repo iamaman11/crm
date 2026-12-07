@@ -12,7 +12,7 @@ export function QuoteGrantPanel({quote,choices}:{quote:Quote;choices:ReturnType<
   const [expiry,setExpiry]=useState("");
   const [cursor,setCursor]=useState("");
    const grants=useQuery(useCallback(signal=>api.quotes.listQuoteGrants({quoteId:quote.quoteId,
-    page:{pageSize:25,pageToken:cursor}},{signal}),[quote.quoteId,cursor]));
+    page:{pageSize:25,pageToken:cursor}},{signal}),[quote.quoteId,quote.version,cursor]));
   const mutation=useMutation({
     storageKey:"crm.sales.quote-grants.pending.v1:"+quote.quoteId,
     lookup:async({resourceId,key},signal)=>
@@ -25,7 +25,7 @@ export function QuoteGrantPanel({quote,choices}:{quote:Quote;choices:ReturnType<
     <p>Только существующий подтверждённый человек, конкретная редакция и одно действие. Это не публичная ссылка и не принятие предложения.</p>
     <QueryNotice query={grants}/>
     {grants.data?.grants.map(grant=><div key={grant.grantId}>
-      <p>{grant.subject} · {grant.action===QuoteGrantAction.VIEW_QUOTE?"Просмотр":"Принятие"} · редакция {grant.quoteRevision.toString()} · действует до {dateText(grant.expiresAt)} · {grant.revokedAt?"Отозвано":grant.quoteVersion!==quote.version?"Устаревшая версия":"Не отозвано"}</p>
+      <p>{grant.subject} · {grant.action===QuoteGrantAction.VIEW_QUOTE?"Просмотр":"Принятие"} · редакция {grant.quoteRevision.toString()} · действует до {dateText(grant.expiresAt)} · {grant.revokedAt?"Отозвано":grant.effective===true?"Действует":grant.quoteVersion!==quote.version?"Устаревшая версия":"Не действует"}</p>
       {!grant.revokedAt&&<Button variant="secondary" disabled={busy} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.quotes.revokeQuoteGrant,{
         grantId:grant.grantId,quoteId:quote.quoteId,
         precondition:{idempotencyKey:mutation.key,expectedVersion:grant.version}

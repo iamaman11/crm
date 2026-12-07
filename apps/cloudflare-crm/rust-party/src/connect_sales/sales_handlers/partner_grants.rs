@@ -161,11 +161,12 @@ impl SalesV2Service {
     ) -> ServiceResult<sale_wire::GetDealPartnerGrantResponse> {
         Self::id(&input.grant_id)?;
         let db = self.d1()?;
-        let grant = owner::get(&db, &self.tenant, &input.grant_id)
-            .await
-            .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
-            .filter(|g| self.admin || g.scope.subject == self.actor)
-            .ok_or_else(|| ConnectError::not_found("SALES_PARTNER_GRANT_NOT_FOUND"))?;
+        let (grant, effective) =
+            owner::current(&db, &self.tenant, &input.grant_id, crate::now_nanos())
+                .await
+                .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+                .filter(|(grant, _)| self.admin || grant.scope.subject == self.actor)
+                .ok_or_else(|| ConnectError::not_found("SALES_PARTNER_GRANT_NOT_FOUND"))?;
         let evidence = if self.admin {
             match receipt_key(input.receipt_idempotency_key.as_deref())? {
                 Some(key) => owner::evidence(&db, &self.tenant, &input.grant_id, key)
@@ -177,7 +178,11 @@ impl SalesV2Service {
             None
         };
         RpcResponse::ok(sale_wire::GetDealPartnerGrantResponse {
-            grant: Some(grant_wire(&grant)).into(),
+            grant: Some(sale_wire::PartnerRegistrationGrant {
+                effective: Some(effective),
+                ..grant_wire(&grant)
+            })
+            .into(),
             confirmed_mutation: evidence
                 .map(
                     |(version, original_request_id)| core_v2::MutationCommitEvidence {
@@ -228,7 +233,13 @@ impl SalesV2Service {
         .await
         .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
         RpcResponse::ok(sale_wire::ListDealPartnerGrantsResponse {
-            grants: grants.iter().map(grant_wire).collect(),
+            grants: grants
+                .iter()
+                .map(|(grant, effective)| sale_wire::PartnerRegistrationGrant {
+                    effective: Some(*effective),
+                    ..grant_wire(grant)
+                })
+                .collect(),
             page_info: Some(core_v2::PageInfo {
                 next_page_token: next.unwrap_or_default(),
                 ..Default::default()

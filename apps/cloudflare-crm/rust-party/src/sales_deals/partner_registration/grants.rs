@@ -41,21 +41,96 @@ pub(crate) async fn get(
         &[text(tenant),text(grant_id)])?.first::<Row>(None).await?.map(decode_grant).transpose()
 }
 
+#[derive(Deserialize)]
+struct GrantAuthorityRow {
+    state: String,
+    deal_version: Option<String>,
+    deal_status: Option<String>,
+    account_version: Option<String>,
+    account_status: Option<String>,
+    member_version: Option<String>,
+    program_state: Option<String>,
+}
+
+const CURRENT_GRANT: &str = "SELECT g.state,CAST(d.version AS TEXT) deal_version,json_extract(d.state,'$.status') deal_status,CAST(a.version AS TEXT) account_version,json_extract(a.state,'$.status') account_status,CAST(m.version AS TEXT) member_version,p.state program_state FROM crm_sales_partner_grant_events g LEFT JOIN crm_sales_deal_records d ON d.tenant=g.tenant AND d.id=g.deal_id LEFT JOIN crm_account_records a ON a.tenant=g.tenant AND a.id=json_extract(g.state,'$.scope.partner_account_id') LEFT JOIN crm_users m ON m.tenant_id=g.tenant AND m.email=json_extract(g.state,'$.scope.subject') AND m.active=1 LEFT JOIN crm_sales_partner_program_events p ON p.tenant=g.tenant AND p.account_id=a.id AND p.version=(SELECT MAX(x.version) FROM crm_sales_partner_program_events x WHERE x.tenant=p.tenant AND x.account_id=p.account_id) WHERE g.tenant=? AND g.version=(SELECT MAX(x.version) FROM crm_sales_partner_grant_events x WHERE x.tenant=g.tenant AND x.grant_id=g.grant_id)";
+
+impl GrantAuthorityRow {
+    fn project(self, tenant: &str, now: i64) -> Result<(PartnerGrant, bool)> {
+        let corrupt = || worker::Error::RustError("SALES_PARTNER_GRANT_CORRUPT".into());
+        let grant: PartnerGrant = serde_json::from_str(&self.state).map_err(|_| corrupt())?;
+        let (Some(deal_version), Some(account_version), Some(member_version), Some(program)) = (
+            self.deal_version,
+            self.account_version,
+            self.member_version,
+            self.program_state,
+        ) else {
+            return Ok((grant, false));
+        };
+        let program: crm_sales::partner_registration::PartnerProgram =
+            serde_json::from_str(&program).map_err(|_| corrupt())?;
+        let scope = PartnerGrantScope {
+            deal_version: deal_version.parse().map_err(|_| corrupt())?,
+            partner_account_version: account_version.parse().map_err(|_| corrupt())?,
+            member_version: member_version.parse().map_err(|_| corrupt())?,
+            ..grant.scope.clone()
+        };
+        let reference = GrantReference {
+            grant_id: grant.grant_id.clone(),
+            version: grant.version,
+        };
+        let effective = self.deal_status.as_deref() == Some("open")
+            && self.account_status.as_deref() == Some("active")
+            && program.permits(scope.contribution, now)
+            && Some(program.version) == grant.program_version
+            && grant.permits(&reference, &scope, tenant, now);
+        Ok((grant, effective))
+    }
+}
+
+pub(crate) async fn current(
+    db: &D1Database,
+    tenant: &str,
+    grant_id: &str,
+    now: i64,
+) -> Result<Option<(PartnerGrant, bool)>> {
+    let sql = format!("{CURRENT_GRANT} AND g.grant_id=?");
+    bind(db, &sql, &[text(tenant), text(grant_id)])?
+        .first::<GrantAuthorityRow>(None)
+        .await?
+        .map(|row| row.project(tenant, now))
+        .transpose()
+}
+
 pub(crate) async fn list(
     ctx: &Context<'_>,
     deal_id: &str,
     cursor: &str,
     size: usize,
-) -> Result<(Vec<PartnerGrant>, Option<String>)> {
-    let rows = bind(ctx.db, "SELECT g.state FROM crm_sales_partner_grant_events g WHERE g.tenant=? AND g.deal_id=? AND g.grant_id>? AND (?='admin' OR json_extract(g.state,'$.scope.subject')=?) AND g.version=(SELECT MAX(version) FROM crm_sales_partner_grant_events WHERE tenant=g.tenant AND grant_id=g.grant_id) ORDER BY g.grant_id LIMIT ?",
-        &[text(ctx.tenant),text(deal_id),text(cursor),text(if ctx.admin {"admin"} else {"self"}),text(ctx.actor),number((size+1) as i64)])?.all().await?.results::<Row>()?;
+) -> Result<(Vec<(PartnerGrant, bool)>, Option<String>)> {
+    let sql = format!("{CURRENT_GRANT} AND g.deal_id=? AND g.grant_id>? AND (?='admin' OR json_extract(g.state,'$.scope.subject')=?) ORDER BY g.grant_id LIMIT ?");
+    let rows = bind(
+        ctx.db,
+        &sql,
+        &[
+            text(ctx.tenant),
+            text(deal_id),
+            text(cursor),
+            text(if ctx.admin { "admin" } else { "self" }),
+            text(ctx.actor),
+            number((size + 1) as i64),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<GrantAuthorityRow>()?;
+    let now = crate::now_nanos();
     let mut grants = rows
         .into_iter()
-        .map(decode_grant)
+        .map(|row| row.project(ctx.tenant, now))
         .collect::<Result<Vec<_>>>()?;
     let next = if grants.len() > size {
         grants.truncate(size);
-        grants.last().map(|grant| grant.grant_id.clone())
+        grants.last().map(|(grant, _)| grant.grant_id.clone())
     } else {
         None
     };
@@ -99,46 +174,17 @@ pub(crate) async fn permits(
     input: &RegistrationInput,
     reference: &GrantReference,
 ) -> Result<bool> {
-    let Some(grant) = get(ctx.db, ctx.tenant, &reference.grant_id).await? else {
-        return Ok(false);
-    };
-    let Some(deal) = super::super::load(ctx.db, ctx.tenant, deal_id).await? else {
-        return Ok(false);
-    };
-    let Some(account) = accounts::identity(ctx.db, ctx.tenant, &input.partner_account_id).await?
-    else {
-        return Ok(false);
-    };
-    let Some(member_version) =
-        access_members::member_version(ctx.db, ctx.tenant, ctx.actor).await?
-    else {
-        return Ok(false);
-    };
-    let scope = PartnerGrantScope {
-        deal_id: deal_id.to_owned(),
-        deal_version,
-        partner_account_id: input.partner_account_id.clone(),
-        partner_account_version: account.version,
-        contribution: input.contribution,
-        subject: ctx.actor.to_owned(),
-        member_version,
-        expires_at: grant.scope.expires_at,
-    };
-    let program = programs::eligible(
-        ctx.db,
-        ctx.tenant,
-        &input.partner_account_id,
-        input.contribution,
-        crate::now_nanos(),
-    )
-    .await?;
-    Ok(
-        program.is_some_and(|value| Some(value.version) == grant.program_version)
-            && deal.status() == crm_sales::DealStatus::Open
-            && deal.version() == deal_version
-            && account.status == crm_customer_accounts::AccountStatus::Active
-            && grant.permits(reference, &scope, ctx.tenant, crate::now_nanos()),
-    )
+    Ok(current(ctx.db, ctx.tenant, &reference.grant_id, crate::now_nanos())
+        .await?
+        .is_some_and(|(grant, effective)| {
+            effective
+                && grant.version == reference.version
+                && grant.scope.deal_id == deal_id
+                && grant.scope.deal_version == deal_version
+                && grant.scope.partner_account_id == input.partner_account_id
+                && grant.scope.contribution == input.contribution
+                && grant.scope.subject == ctx.actor
+        }))
 }
 
 pub(crate) async fn mutate(

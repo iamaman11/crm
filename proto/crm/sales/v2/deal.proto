@@ -1598,6 +1598,8 @@ message PartnerRegistrationGrant {
   optional string revoked_by = 13;
   google.protobuf.Timestamp revoked_at = 14;
   optional int64 program_version = 15;
+  // Present for a current authority read; absent on historical mutation receipts.
+  optional bool effective = 16;
 }
 message IssueDealPartnerGrantRequest {
   string grant_id = 1;

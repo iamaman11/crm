@@ -200,6 +200,7 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal((await fixtureRpcError(dispatch,rpc.getQuoteGrant,viewer,{grantId})).status,403);
   const grantRead=await fixtureRpc(dispatch,rpc.getQuoteGrant,admin,{grantId,receiptIdempotencyKey:grantInput.precondition.idempotencyKey});
   assert.equal(grantRead.body.confirmedMutation?.originalRequestId,issued.body.receipt?.requestId);
+  assert.equal(grantRead.body.grant?.effective,true);
   assert.ok((await fixtureRpc(dispatch,rpc.listQuoteGrants,admin,{quoteId,page:{pageSize:1}})).body.grants.some(g=>g.grantId===grantId));
   const [revoked,concurrentCheck]=await Promise.all([
     fixtureRpcRace(dispatch,rpc.revokeQuoteGrant,admin,{grantId,quoteId,precondition:pre(1n)}),
@@ -219,6 +220,7 @@ export async function verifySalesQuotes(f:Fixture) {
   const accepted=await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,acceptance);
   assert.equal(accepted.body.quote?.status,QuoteStatus.ACCEPTED);
   assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,viewer,{...check,grantId:staleGrantId})).status,403);
+  assert.equal((await fixtureRpc(dispatch,rpc.getQuoteGrant,admin,{grantId:staleGrantId})).body.grant?.effective,false);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_quote_grant_events g JOIN crm_audit a ON a.tenant_id=g.tenant AND a.subject_id=g.grant_id AND a.request_id=g.request_id WHERE g.tenant=? AND g.grant_id=?","tenant-a",grantId))[0]?.n,2);
   console.log(JSON.stringify({event:"crm.native.quote-grants",result:"PASS",exact_scope:true,subject:true,revocation:true,stale_quote:true,replay:true,tenant:true}));
   assert.equal(accepted.body.quote?.acceptance?.evidenceRef,acceptance.evidenceRef);
@@ -717,10 +719,10 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
         await grants.getByLabel("Подтверждённый получатель права",{exact:true}).selectOption("native-viewer@example.test");
         await grants.getByLabel("Срок действия права",{exact:true}).fill(new Date(Date.now()+60_000).toISOString().slice(0,23));
         await clickRpc(reviewer.page,grants.getByRole("button",{name:"Выдать ограниченное право",exact:true}),"IssueQuoteGrant");
-        await grants.getByText(/native-viewer@example.test.*Не отозвано/).waitFor();
+        await grants.getByText(/native-viewer@example.test.*Действует/).waitFor();
         await reviewer.page.reload();
         await reviewer.section.getByRole("button",{name:new RegExp(quoteId)}).click();
-        await grants.getByText(/native-viewer@example.test.*Не отозвано/).waitFor();
+        await grants.getByText(/native-viewer@example.test.*Действует/).waitFor();
         await clickRpc(reviewer.page,grants.getByRole("button",{name:"Отозвать право",exact:true}),"RevokeQuoteGrant");
         await grants.getByText(/native-viewer@example.test.*Отозвано/).waitFor();
         console.log(JSON.stringify({event:"crm.browser.quote-grant",result:"PASS",issue:true,reload:true,revoke:true}));

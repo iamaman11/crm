@@ -379,6 +379,8 @@ message QuoteGrant {
   int64 version = 11;
   optional string revoked_by = 12;
   google.protobuf.Timestamp revoked_at = 13;
+  // Present for a current authority read; absent on historical mutation receipts.
+  optional bool effective = 14;
 }
 message IssueQuoteGrantRequest {
   string grant_id = 1;

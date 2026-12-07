@@ -132,11 +132,11 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,deal
       await panel.getByLabel("Получатель права регистрации",{exact:true}).selectOption(issue.subject);
       await panel.getByLabel("Срок действия права партнёра",{exact:true}).fill(new Date(Date.now()+60_000).toISOString().slice(0,23));
       await panel.getByRole("button",{name:"Выдать право регистрации партнёра",exact:true}).click();
-      await panel.getByText(/native-viewer@example.test.*Не отозвано/).waitFor();
+      await panel.getByText(/native-viewer@example.test.*Действует/).waitFor();
       await page.reload();
-      await panel.getByText(/native-viewer@example.test.*Не отозвано/).waitFor();
+      await panel.getByText(/native-viewer@example.test.*Действует/).waitFor();
       await panel.getByRole("button",{name:"Отозвать право регистрации",exact:true}).click();
-      await panel.getByText(/native-viewer@example.test.*Не отозвано/).waitFor({state:"detached"});
+      await panel.getByText(/native-viewer@example.test.*Действует/).waitFor({state:"detached"});
     } finally {await adminContext.close();}
     const viewerContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},timezoneId:"UTC",viewport:{width:390,height:844}});
     try {
@@ -160,6 +160,7 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,deal
     accountId:winner.partnerAccountId,terms:{...terms,active:false},precondition:{...key(),expectedVersion:1n}
   });
   assert.equal(paused.body.program?.version,2n);
+  assert.equal((await fixtureRpc(dispatch,rpc.getDealPartnerGrant,viewer,{grantId:expiringGrantId})).body.grant?.effective,false);
   assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,{
     ...register(winner.partnerAccountId,PartnerContribution.INFLUENCE),grant:{grantId:expiringGrantId,version:1n}
   })).status,403);

@@ -101,18 +101,30 @@ pub(crate) async fn list(
     quote_id: &str,
     after: &str,
     size: usize,
-) -> Result<(Vec<QuoteGrant>, Option<String>)> {
-    let rows = bind(db,
-        "SELECT g.state,g.digest,g.request_id FROM crm_sales_quote_grant_events g WHERE g.tenant=? AND g.quote_id=? AND g.grant_id>? AND g.version=(SELECT MAX(e.version) FROM crm_sales_quote_grant_events e WHERE e.tenant=g.tenant AND e.grant_id=g.grant_id) ORDER BY g.grant_id LIMIT ?",
-        &[text(tenant),text(quote_id),text(after),number((size+1) as i64)])?.all().await?;
+) -> Result<(Vec<(QuoteGrant, bool)>, Option<String>)> {
+    let sql =
+        format!("{CURRENT_GRANT} AND g.quote_id=? AND g.grant_id>? ORDER BY g.grant_id LIMIT ?");
+    let rows = bind(
+        db,
+        &sql,
+        &[
+            text(tenant),
+            text(quote_id),
+            text(after),
+            number((size + 1) as i64),
+        ],
+    )?
+    .all()
+    .await?;
+    let now = crate::now_nanos();
     let mut grants = rows
-        .results::<Row>()?
-        .iter()
-        .map(decode)
+        .results::<CheckRow>()?
+        .into_iter()
+        .map(|row| row.project(tenant, now))
         .collect::<Result<Vec<_>>>()?;
     let next = if grants.len() > size {
         grants.truncate(size);
-        grants.last().map(|g| g.grant_id.clone())
+        grants.last().map(|(grant, _)| grant.grant_id.clone())
     } else {
         None
     };
@@ -236,11 +248,48 @@ struct CheckRow {
     quote_version: i64,
     quote_status: QuoteStatus,
     quote_expiry: String,
-    member_version: String,
+    member_version: Option<String>,
 }
 
-/// One D1 statement obtains the current grant, enrolled member and Quote head.
-/// The result cannot be reused as authorization for a later mutation.
+const CURRENT_GRANT: &str = "SELECT g.state,q.revision quote_revision,q.version quote_version,q.status quote_status,CAST(q.expires_at_unix_nanos AS TEXT) quote_expiry,CAST(m.version AS TEXT) member_version FROM crm_sales_quote_grant_events g JOIN crm_sales_quote_heads q ON q.tenant=g.tenant AND q.quote_id=g.quote_id LEFT JOIN crm_users m ON m.tenant_id=g.tenant AND m.email=json_extract(g.state,'$.subject') AND m.active=1 WHERE g.tenant=? AND g.version=(SELECT MAX(version) FROM crm_sales_quote_grant_events WHERE tenant=g.tenant AND grant_id=g.grant_id)";
+
+impl CheckRow {
+    fn project(self, tenant: &str, now: i64) -> Result<(QuoteGrant, bool)> {
+        let grant: QuoteGrant = serde_json::from_str(&self.state).map_err(|_| corrupt())?;
+        let Some(member_version) = self.member_version else {
+            return Ok((grant, false));
+        };
+        let authority = QuoteGrantAuthority {
+            tenant: tenant.to_owned(),
+            quote_id: grant.quote_id.clone(),
+            quote_revision: self.quote_revision,
+            quote_version: self.quote_version,
+            quote_status: self.quote_status,
+            quote_expires_at_unix_nanos: self.quote_expiry.parse().map_err(|_| corrupt())?,
+            subject: grant.subject.clone(),
+            member_version: member_version.parse().map_err(|_| corrupt())?,
+        };
+        let effective = grant.permits(grant.version, grant.action, &authority, now);
+        Ok((grant, effective))
+    }
+}
+
+pub(crate) async fn current(
+    db: &D1Database,
+    tenant: &str,
+    grant_id: &str,
+    now: i64,
+) -> Result<Option<(QuoteGrant, bool)>> {
+    let sql = format!("{CURRENT_GRANT} AND g.grant_id=?");
+    bind(db, &sql, &[text(tenant), text(grant_id)])?
+        .first::<CheckRow>(None)
+        .await?
+        .map(|row| row.project(tenant, now))
+        .transpose()
+}
+
+/// The same current-authority projection serves both read status and use.
+/// Its result cannot be reused as authorization for a later mutation.
 pub(crate) async fn check(
     db: &D1Database,
     actor: &Actor,
@@ -250,24 +299,14 @@ pub(crate) async fn check(
     action: QuoteGrantAction,
     now: i64,
 ) -> Result<Option<QuoteGrant>> {
-    let row = bind(db,
-        "SELECT g.state,q.revision quote_revision,q.version quote_version,q.status quote_status,CAST(q.expires_at_unix_nanos AS TEXT) quote_expiry,CAST(m.version AS TEXT) member_version FROM crm_sales_quote_grant_events g JOIN crm_sales_quote_events q ON q.tenant=g.tenant AND q.quote_id=g.quote_id JOIN crm_users m ON m.tenant_id=g.tenant AND m.email=? AND m.active=1 WHERE g.tenant=? AND g.quote_id=? AND g.grant_id=? AND json_extract(g.state,'$.subject')=m.email AND g.version=(SELECT MAX(version) FROM crm_sales_quote_grant_events WHERE tenant=g.tenant AND grant_id=g.grant_id) AND q.version=(SELECT MAX(version) FROM crm_sales_quote_events WHERE tenant=q.tenant AND quote_id=q.quote_id)",
-        &[text(&actor.identity),text(&actor.tenant),text(quote_id),text(grant_id)])?.first::<CheckRow>(None).await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let grant: QuoteGrant = serde_json::from_str(&row.state).map_err(|_| corrupt())?;
-    let authority = QuoteGrantAuthority {
-        tenant: actor.tenant.clone(),
-        quote_id: quote_id.to_owned(),
-        quote_revision: row.quote_revision,
-        quote_version: row.quote_version,
-        quote_status: row.quote_status,
-        quote_expires_at_unix_nanos: row.quote_expiry.parse().map_err(|_| corrupt())?,
-        subject: actor.identity.clone(),
-        member_version: row.member_version.parse().map_err(|_| corrupt())?,
-    };
-    Ok(grant
-        .permits(version, action, &authority, now)
-        .then_some(grant))
+    Ok(current(db, &actor.tenant, grant_id, now)
+        .await?
+        .filter(|(grant, effective)| {
+            *effective
+                && grant.quote_id == quote_id
+                && grant.subject == actor.identity
+                && grant.version == version
+                && grant.action == action
+        })
+        .map(|(grant, _)| grant))
 }

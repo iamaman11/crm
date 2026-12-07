@@ -757,10 +757,11 @@ impl wire::QuoteService for SalesQuoteV2Service {
         let input = req.to_owned_message();
         id(&input.grant_id)?;
         let db = self.d1()?;
-        let grant = owner::grants::get(&db, &self.actor.tenant, &input.grant_id)
-            .await
-            .map_err(|error| self.read_error(error))?
-            .ok_or_else(|| ConnectError::not_found("SALES_QUOTE_GRANT_NOT_FOUND"))?;
+        let (grant, effective) =
+            owner::grants::current(&db, &self.actor.tenant, &input.grant_id, crate::now_nanos())
+                .await
+                .map_err(|error| self.read_error(error))?
+                .ok_or_else(|| ConnectError::not_found("SALES_QUOTE_GRANT_NOT_FOUND"))?;
         let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
             Some(key) => owner::grants::evidence(&db, &self.actor.tenant, &input.grant_id, key)
                 .await
@@ -768,7 +769,11 @@ impl wire::QuoteService for SalesQuoteV2Service {
             None => None,
         };
         RpcResponse::ok(wire::GetQuoteGrantResponse {
-            grant: Some(grant_wire(&grant)).into(),
+            grant: Some(wire::QuoteGrant {
+                effective: Some(effective),
+                ..grant_wire(&grant)
+            })
+            .into(),
             confirmed_mutation: evidence
                 .map(
                     |(version, original_request_id)| core_v2::MutationCommitEvidence {
@@ -806,7 +811,13 @@ impl wire::QuoteService for SalesQuoteV2Service {
         .await
         .map_err(|error| self.read_error(error))?;
         RpcResponse::ok(wire::ListQuoteGrantsResponse {
-            grants: grants.iter().map(grant_wire).collect(),
+            grants: grants
+                .iter()
+                .map(|(grant, effective)| wire::QuoteGrant {
+                    effective: Some(*effective),
+                    ..grant_wire(grant)
+                })
+                .collect(),
             page_info: Some(page_info(next)).into(),
             ..Default::default()
         })
@@ -839,7 +850,11 @@ impl wire::QuoteService for SalesQuoteV2Service {
         .map_err(|error| self.read_error(error))?
         .ok_or_else(|| ConnectError::permission_denied("SALES_QUOTE_GRANT_DENIED"))?;
         RpcResponse::ok(wire::CheckQuoteGrantResponse {
-            grant: Some(grant_wire(&grant)).into(),
+            grant: Some(wire::QuoteGrant {
+                effective: Some(true),
+                ..grant_wire(&grant)
+            })
+            .into(),
             ..Default::default()
         })
     }
