@@ -2400,6 +2400,46 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
    checkpoint("R4a own-scope preview: current 8/10 complete contributions, two partial, none missing, D1 read-only");
 
+   // Legal Hold must survive document reload and be visible on a verified
+   // subject preview; releasing it preserves the original state in receipts.
+   const holdPartyBefore=await sql("SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?",tenantA,privacyPartyId);
+   const holdIdsBefore=new Set((await sql("SELECT id FROM crm_privacy_legal_holds WHERE tenant=?",tenantA)).map(x=>x.id));
+   await selectPagedPicker(page,"Участник для сохранения",privacyPartyId);
+   await page.getByLabel("ID основания (без текста документа)",{exact:true}).fill("browser-hold-"+runId);
+   await page.getByLabel("Причина сохранения",{exact:true}).selectOption("DISPUTE_PRESERVATION");
+   await mutation(page.getByRole("button",{name:"Установить Legal Hold",exact:true}),PrivacyCaseService.method.placeLegalHold);
+   const holdRows=(await sql("SELECT id,version,status FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=?",tenantA,privacyPartyId)).filter(row=>!holdIdsBefore.has(row.id));
+   assert.equal(holdRows.length,1);
+   const browserHoldId=string(holdRows[0]?.id);
+   assert.equal(holdRows[0]?.version,1);assert.equal(holdRows[0]?.status,"active");
+   await reloadDocument();
+   await selectPagedPicker(page,"Участник для сохранения",privacyPartyId);
+   const browserHold=page.getByRole("article",{name:"Legal Hold "+browserHoldId,exact:true});
+   await expect(browserHold).toContainText("Действует");
+   await expect(browserHold).toContainText("DISPUTE_PRESERVATION");
+   await r4Card.getByRole("button",{name:"Открыть запрос",exact:true}).click();
+   await page.getByRole("button",{name:"Посмотреть предварительный состав моих данных",exact:true}).click();
+   await expect(page.getByText("Действует Legal Hold: уничтожение данных запрещено.",{exact:true})).toBeVisible();
+   await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
+   await page.getByRole("dialog").waitFor({state:"hidden"});
+   await mutation(browserHold.getByRole("button",{name:"Снять Legal Hold",exact:true}),PrivacyCaseService.method.releaseLegalHold);
+   await reloadDocument();
+   await selectPagedPicker(page,"Участник для сохранения",privacyPartyId);
+   await expect(browserHold).toContainText("Снято");
+   await expect(browserHold.getByRole("button",{name:"Снять Legal Hold",exact:true})).toHaveCount(0);
+   const releasedHold=record((await sql("SELECT version,status FROM crm_privacy_legal_holds WHERE tenant=? AND id=?",tenantA,browserHoldId))[0]);
+   assert.equal(releasedHold.version,2);assert.equal(releasedHold.status,"released");
+   assert.deepEqual((await sql("SELECT action FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid",tenantA,browserHoldId)).map(row=>row.action),
+     ["customer_privacy.legal_hold.place","customer_privacy.legal_hold.release"]);
+   assert.deepEqual(await sql("SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?",tenantA,privacyPartyId),holdPartyBefore);
+   await r4Card.getByRole("button",{name:"Открыть запрос",exact:true}).click();
+   await page.getByRole("button",{name:"Посмотреть предварительный состав моих данных",exact:true}).click();
+   await page.getByText("Неполный предварительный состав",{exact:true}).waitFor();
+   await expect(page.getByText("Действует Legal Hold: уничтожение данных запрещено.",{exact:true})).toHaveCount(0);
+   await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
+   await page.getByRole("dialog").waitFor({state:"hidden"});
+   checkpoint("W8 Legal Hold place/release, reload, live verified scope, D1 versions and audit, original Party unchanged");
+
    }else{
      checkpoint("R4a human-only positive verification reserved for signed human browser; service principal cannot verify");
    }
