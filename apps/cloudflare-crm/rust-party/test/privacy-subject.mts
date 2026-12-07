@@ -27,12 +27,12 @@ type PrivacySubjectFixture = {
 export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Contact,admin,viewer,tenantB,knownService}: PrivacySubjectFixture) {
  const privacy=PrivacyCaseService.method;
  const contact=ContactPointService.method;
- const assertUnconfirmed=(failed: Awaited<ReturnType<typeof fixtureRpcError>>) => {
+ const assertUnconfirmed=(failed: Awaited<ReturnType<typeof fixtureRpcError>>, domainCode: "PRIVACY_CASE_WRITE_UNCONFIRMED" | "PRIVACY_HOLD_WRITE_UNCONFIRMED") => {
    assert.equal(failed.status,503);
    assert.equal(failed.body.code,"unavailable");
    const detail=decodeFixtureDetail(DomainErrorDetailSchema,records(record(failed.body).details));
    assert.equal(detail.commitOutcome,MutationCommitOutcome.UNCONFIRMED);
-   assert.equal(detail.domainCode,"PRIVACY_CASE_WRITE_UNCONFIRMED");
+   assert.equal(detail.domainCode,domainCode);
    assert.equal(detail.requestId,failed.headers.get("x-request-id"));
  };
  // R4a human self-verification: signed Access email + independently verified
@@ -246,7 +246,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    "WHEN NEW.subject_id='"+holdId+"' AND NEW.action='customer_privacy.legal_hold.place' "+
    "BEGIN SELECT RAISE(ABORT,'test audit failure'); END");
  try {
-   assertUnconfirmed(await fixtureRpcError(dispatch,privacy.placeLegalHold,admin,holdInput));
+   assertUnconfirmed(await fixtureRpcError(dispatch,privacy.placeLegalHold,admin,holdInput),"PRIVACY_HOLD_WRITE_UNCONFIRMED");
    assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_legal_holds WHERE tenant=? AND id=?","tenant-a",holdId))[0]?.n,0);
    assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_hold_receipts WHERE tenant=? AND key=?","tenant-a",holdInput.precondition.idempotencyKey))[0]?.n,0);
  }finally{await sql("DROP TRIGGER fixture_w8_hold_audit_fail");}
@@ -270,7 +270,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    "WHEN NEW.subject_id='"+holdId+"' AND NEW.action='customer_privacy.legal_hold.release' "+
    "BEGIN SELECT RAISE(ABORT,'test audit failure'); END");
  try {
-   assertUnconfirmed(await fixtureRpcError(dispatch,privacy.releaseLegalHold,admin,release));
+   assertUnconfirmed(await fixtureRpcError(dispatch,privacy.releaseLegalHold,admin,release),"PRIVACY_HOLD_WRITE_UNCONFIRMED");
    assert.equal((await fixtureRpc(dispatch,privacy.getLegalHold,admin,{holdId})).body.hold?.version,1n);
    assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_hold_receipts WHERE tenant=? AND key=?","tenant-a",release.precondition.idempotencyKey))[0]?.n,0);
  }finally{await sql("DROP TRIGGER fixture_w8_hold_release_audit_fail");}
@@ -345,7 +345,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    "WHEN NEW.subject_id='"+failProofId+"' AND NEW.action='customer_privacy.subject.verify_own' "+
    "BEGIN SELECT RAISE(ABORT,'test audit failure'); END");
  try {
-   assertUnconfirmed(await fixtureRpcError(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,failVerification));
+   assertUnconfirmed(await fixtureRpcError(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,failVerification),"PRIVACY_CASE_WRITE_UNCONFIRMED");
    assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:failProofId}))
      .body.privacyCase?.subjectVerified,false);
    assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_case_receipts "+
