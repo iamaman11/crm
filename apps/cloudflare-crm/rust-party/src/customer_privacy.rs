@@ -926,7 +926,9 @@ impl ScopeCaptureState {
                     .map_err(|error| worker::Error::RustError(error.code))
                     .and_then(|bytes| {
                         String::from_utf8(bytes).map_err(|_| {
-                            worker::Error::RustError("PRIVACY_SCOPE_CAPTURE_ENCODING_INVALID".into())
+                            worker::Error::RustError(
+                                "PRIVACY_SCOPE_CAPTURE_ENCODING_INVALID".into(),
+                            )
                         })
                     })
             })
@@ -945,8 +947,9 @@ impl ScopeCaptureState {
             ownership_contact_id: preview.ownership_contact_id.clone(),
             ownership_contact_version: preview.ownership_contact_version,
         };
-        let encoded = serde_json::to_string(&state)
-            .map_err(|_| worker::Error::RustError("PRIVACY_SCOPE_CAPTURE_ENCODING_INVALID".into()))?;
+        let encoded = serde_json::to_string(&state).map_err(|_| {
+            worker::Error::RustError("PRIVACY_SCOPE_CAPTURE_ENCODING_INVALID".into())
+        })?;
         Ok(encoded)
     }
 
@@ -1053,11 +1056,12 @@ impl ScopeCaptureRow {
                 subject.verified_by.as_str() != self.actor
                     || subject.canonical_party_id.as_str() != self.party_id
             })
-            || self.idem_digest != digest(
-                "capture-scope-v1",
-                &self.id,
-                &json!([self.case_id, self.case_version]),
-            )
+            || self.idem_digest
+                != digest(
+                    "capture-scope-v1",
+                    &self.id,
+                    &json!([self.case_id, self.case_version]),
+                )
         {
             return Err(worker::Error::RustError(
                 "PRIVACY_SCOPE_CAPTURE_INDEX_STATE_MISMATCH".into(),
@@ -1088,7 +1092,10 @@ async fn scope_capture_replay(
     .await?;
     row.map(|row| {
         if row.idem_digest != hash {
-            Ok(Err(Failure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted)))
+            Ok(Err(Failure::domain(
+                "IDEMPOTENCY_CONFLICT",
+                ErrorCode::Aborted,
+            )))
         } else {
             Ok(Ok(row.decode(tenant, true)?))
         }
@@ -1219,7 +1226,12 @@ pub(super) async fn get_own_scope_capture(
             "SELECT id,case_id,case_version,party_id,state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND case_id=? ORDER BY rowid DESC LIMIT 1",
             id,
         ),
-        _ => return Ok(Err(Failure::domain("PRIVACY_SCOPE_CAPTURE_TARGET_INVALID", ErrorCode::InvalidArgument))),
+        _ => {
+            return Ok(Err(Failure::domain(
+                "PRIVACY_SCOPE_CAPTURE_TARGET_INVALID",
+                ErrorCode::InvalidArgument,
+            )));
+        }
     };
     let row = bind(
         db,
@@ -1235,7 +1247,10 @@ pub(super) async fn get_own_scope_capture(
             }
             return Ok(Ok(None));
         }
-        return Ok(Err(Failure::domain("PRIVACY_SCOPE_CAPTURE_NOT_FOUND", ErrorCode::NotFound)));
+        return Ok(Err(Failure::domain(
+            "PRIVACY_SCOPE_CAPTURE_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
     };
     let current = match verify_own_scope_subject(db, actor, &row.case_id).await? {
         Ok(subject) => subject,

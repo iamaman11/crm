@@ -2857,15 +2857,16 @@ fn privacy_export_execution_inventory(
     use crm_customer_privacy::{EvidenceClass, ScopeResource};
     use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
 
-    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_EXPORT_EVIDENCE_INVALID".into());
+    let invalid =
+        || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_EXPORT_EVIDENCE_INVALID".into());
     let Some(outcome_state) = row.outcome_state else {
         if row.stage_state.is_some() || row.stage_sha256.is_some() || row.chunk_index.is_some() {
             return Err(invalid());
         }
         return Ok(Vec::new());
     };
-    let outcome = decode_export_execution_outcome_state(outcome_state.as_bytes())
-        .map_err(sdk_error)?;
+    let outcome =
+        decode_export_execution_outcome_state(outcome_state.as_bytes()).map_err(sdk_error)?;
     if outcome.job_id() != item.job_id() || outcome.manifest_position() != item.manifest_position()
     {
         return Err(invalid());
@@ -2897,7 +2898,11 @@ fn privacy_export_execution_inventory(
                 row.stage_state.as_deref().ok_or_else(invalid)?.as_bytes(),
             )
             .map_err(sdk_error)?;
-            let PartyExportExecutionStageKind::Emitted { row_utf8, row_sha256, .. } = stage.kind()
+            let PartyExportExecutionStageKind::Emitted {
+                row_utf8,
+                row_sha256,
+                ..
+            } = stage.kind()
             else {
                 return Err(invalid());
             };
@@ -2907,7 +2912,8 @@ fn privacy_export_execution_inventory(
                 || row.stage_sha256.as_deref() != Some(row_sha256.as_str())
                 || row.chunk_index != Some(*artifact_chunk_index)
                 || row.chunk_sha256.as_deref() != Some(chunk_sha256.as_str())
-                || row.size_bytes.and_then(|size| u64::try_from(size).ok()) != Some(*chunk_size_bytes)
+                || row.size_bytes.and_then(|size| u64::try_from(size).ok())
+                    != Some(*chunk_size_bytes)
                 || bytes.len() as u64 != *chunk_size_bytes
                 || bytes.as_slice() != row_utf8.as_bytes()
                 || row_sha256 != chunk_sha256
@@ -2925,13 +2931,16 @@ fn privacy_export_execution_inventory(
             // outcome, not a content hash that may leak personal data.
             let opaque = format!(
                 "export-row-chunk-{}",
-                digest(&json!([
-                    "customer-data-export-row-chunk/v1",
-                    tenant,
-                    item.job_id().as_str(),
-                    item.manifest_position(),
-                    artifact_chunk_index,
-                ]).to_string())
+                digest(
+                    &json!([
+                        "customer-data-export-row-chunk/v1",
+                        tenant,
+                        item.job_id().as_str(),
+                        item.manifest_position(),
+                        artifact_chunk_index,
+                    ])
+                    .to_string()
+                )
             );
             resources.push(reference(
                 "crm.customer-data-operations.export-row-chunk",
@@ -2941,7 +2950,8 @@ fn privacy_export_execution_inventory(
             )?);
         }
         PartyExportExecutionOutcomeKind::Excluded(_) => {
-            if row.stage_state.is_some() || row.stage_sha256.is_some() || row.chunk_index.is_some() {
+            if row.stage_state.is_some() || row.stage_sha256.is_some() || row.chunk_index.is_some()
+            {
                 return Err(invalid());
             }
         }
@@ -3180,7 +3190,10 @@ pub(super) async fn privacy_scope_inventory(
             if job.job_id().as_str() != row.id
                 || job.version() != row.version
                 || row.id <= after_job
-                || job.specification().scope().privacy_subject()
+                || job
+                    .specification()
+                    .scope()
+                    .privacy_subject()
                     .is_none_or(|subject| subject.party_id().as_str() != party_id)
             {
                 return Err(invalid());
@@ -3222,7 +3235,8 @@ pub(super) async fn privacy_scope_inventory(
                 resources.push(
                     ScopeResource::new(
                         "crm.customer-data-operations.subject-export-artifact",
-                        RecordId::try_new(artifact.artifact_id().as_str()).map_err(|_| invalid())?,
+                        RecordId::try_new(artifact.artifact_id().as_str())
+                            .map_err(|_| invalid())?,
                         1,
                         DataClass::Personal,
                         EvidenceClass::DestroyableSubjectData,

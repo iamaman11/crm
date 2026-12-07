@@ -858,7 +858,8 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 capture_id: saved.id,
                 preview: Some(Self::scope_preview_wire(saved.preview)?).into(),
                 ..Default::default()
-            }).into(),
+            })
+            .into(),
             receipt: Some(receipt).into(),
             ..Default::default()
         })
@@ -886,19 +887,22 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         let (capture, confirmed_mutation) = match saved {
             None => (None, None),
             Some(saved) => {
-                let proof = key
-                    .filter(|key| *key == saved.idem_key)
-                    .map(|_| core_v2::MutationCommitEvidence {
+                let proof = key.filter(|key| *key == saved.idem_key).map(|_| {
+                    core_v2::MutationCommitEvidence {
                         request_id: self.request_id.clone(),
                         original_request_id: saved.original_request_id,
                         resource_version: 1,
                         ..Default::default()
-                    });
-                (Some(privacy_wire::PrivacyScopeCapture {
-                    capture_id: saved.id,
-                    preview: Some(Self::scope_preview_wire(saved.preview)?).into(),
-                    ..Default::default()
-                }), proof)
+                    }
+                });
+                (
+                    Some(privacy_wire::PrivacyScopeCapture {
+                        capture_id: saved.id,
+                        preview: Some(Self::scope_preview_wire(saved.preview)?).into(),
+                        ..Default::default()
+                    }),
+                    proof,
+                )
             }
         };
         RpcResponse::ok(privacy_wire::GetOwnPrivacyScopeCaptureResponse {
