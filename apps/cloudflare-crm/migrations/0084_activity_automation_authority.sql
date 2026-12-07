@@ -587,28 +587,28 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_POLICY_INVALID'); END;
 DROP TRIGGER crm_activity_automation_approval_gate_claim;
 CREATE TRIGGER crm_activity_automation_approval_gate_claim
 AFTER INSERT ON crm_activity_automation_runs
-WHEN NEW.condition_outcome='matched' AND NEW.failure_kind<>'rejected' AND EXISTS(SELECT 1 FROM crm_activity_automation_rules r WHERE r.tenant=NEW.tenant
- AND r.id=NEW.rule_id AND r.version=NEW.rule_version AND r.approval_mode<>'none')
+WHEN NEW.condition_outcome='matched' AND NEW.failure_kind<>'rejected' AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_versions r WHERE r.tenant=NEW.tenant
+ AND r.rule_id=NEW.rule_id AND r.version=NEW.rule_version AND json_extract(r.state,'$.approval_mode')<>'none')
 BEGIN
  INSERT INTO crm_activity_automation_approval_gates
  (tenant,run_seq,mode,first_approver,second_approver,first_member_version,second_member_version,
   not_before_unix_millis,expires_at_unix_millis,join_any,
   escalation_slot,escalation_approver,escalation_member_version,escalation_due_unix_millis)
- SELECT NEW.tenant,NEW.seq,r.approval_mode,r.first_approver,r.second_approver,
-  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=r.first_approver
+ SELECT NEW.tenant,NEW.seq,COALESCE(json_extract(r.state,'$.approval_mode'),'none'),COALESCE(json_extract(r.state,'$.first_approver'),''),COALESCE(json_extract(r.state,'$.second_approver'),''),
+  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=COALESCE(json_extract(r.state,'$.first_approver'),'')
    AND u.active=1 AND u.role='admin'),0),
-  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=r.second_approver
+  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=COALESCE(json_extract(r.state,'$.second_approver'),'')
    AND u.active=1 AND u.role='admin'),0),
-  NEW.created_at_unix_millis+r.approval_delay_seconds*1000,
-  NEW.created_at_unix_millis+r.approval_expiry_seconds*1000,r.approval_join_any,
-  r.approval_escalation_slot,r.approval_escalation_approver,
-  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=r.approval_escalation_approver
+  NEW.created_at_unix_millis+COALESCE(json_extract(r.state,'$.approval_delay_seconds'),0)*1000,
+  NEW.created_at_unix_millis+COALESCE(json_extract(r.state,'$.approval_expiry_seconds'),0)*1000,COALESCE(json_extract(r.state,'$.approval_join_any'),0),
+  COALESCE(json_extract(r.state,'$.approval_escalation_slot'),0),COALESCE(json_extract(r.state,'$.approval_escalation_approver'),''),
+  COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=r.tenant AND u.email=COALESCE(json_extract(r.state,'$.approval_escalation_approver'),'')
    AND u.active=1 AND u.role='admin'),0),
-  CASE WHEN r.approval_escalation_slot=0 THEN 0
-   ELSE NEW.created_at_unix_millis+r.approval_escalation_after_seconds*1000 END
- FROM crm_activity_automation_rules r
- WHERE r.tenant=NEW.tenant AND r.id=NEW.rule_id AND r.version=NEW.rule_version
- AND r.approval_mode<>'none';
+  CASE WHEN COALESCE(json_extract(r.state,'$.approval_escalation_slot'),0)=0 THEN 0
+   ELSE NEW.created_at_unix_millis+COALESCE(json_extract(r.state,'$.approval_escalation_after_seconds'),0)*1000 END
+ FROM crm_activity_automation_rule_versions r
+ WHERE r.tenant=NEW.tenant AND r.rule_id=NEW.rule_id AND r.version=NEW.rule_version
+ AND COALESCE(json_extract(r.state,'$.approval_mode'),'none')<>'none';
 END;
 
 CREATE TRIGGER crm_activity_automation_condition_no_action_audit
@@ -1046,3 +1046,87 @@ WHEN (NEW.source_schedule_millis>0 AND NOT EXISTS(
  OR (NEW.source_schedule_millis>0 AND
  (NEW.source_deal_id<>'' OR NEW.source_case_id<>'' OR NEW.source_health_id<>'' OR NEW.source_task_assignment_id<>''))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_SCHEDULE_SOURCE_INVALID'); END;
+
+-- Immutable enabled publication windows: an ordinary edit cannot discard
+-- committed owner events or due ticks that the native callback has not seen.
+CREATE VIEW crm_activity_automation_dispatch_versions AS
+ WITH revisions AS (
+ SELECT v.tenant,v.rule_id AS id,v.version,c.version AS current_version,
+ json_extract(v.state,'$.trigger') AS trigger,
+ COALESCE(json_extract(v.state,'$.published_at_unix_nanos'),CASE WHEN v.version=c.version THEN c.published_at_unix_nanos END) AS published_at_unix_nanos,
+ COALESCE(json_extract(v.state,'$.published_after_deal_event_rowid'),CASE WHEN v.version=c.version THEN c.published_after_deal_event_rowid END) AS published_after_deal_event_rowid,
+ COALESCE(json_extract(v.state,'$.published_after_case_event_rowid'),CASE WHEN v.version=c.version THEN c.published_after_case_event_rowid END) AS published_after_case_event_rowid,
+ COALESCE(json_extract(v.state,'$.published_after_health_rowid'),CASE WHEN v.version=c.version THEN c.published_after_health_rowid END) AS published_after_health_rowid,
+ COALESCE(json_extract(v.state,'$.published_after_task_receipt_rowid'),CASE WHEN v.version=c.version THEN c.published_after_task_receipt_rowid END) AS published_after_task_receipt_rowid,
+ COALESCE(json_extract(v.state,'$.schedule_start_millis'),CASE WHEN v.version=c.version THEN c.schedule_start_millis END) AS schedule_start_millis,
+ COALESCE(json_extract(v.state,'$.schedule_interval_seconds'),CASE WHEN v.version=c.version THEN c.schedule_interval_seconds END) AS schedule_interval_seconds,
+ COALESCE(json_extract(v.state,'$.schedule_calendar_frequency'),CASE WHEN v.version=c.version THEN c.schedule_calendar_frequency END) AS schedule_calendar_frequency,
+ COALESCE(json_extract(v.state,'$.schedule_occurrences_json'),CASE WHEN v.version=c.version THEN c.schedule_occurrences_json END) AS schedule_occurrences_json,
+ json_extract(n.state,'$.published_at_unix_nanos') AS next_published_at_unix_nanos,
+ json_extract(n.state,'$.published_after_deal_event_rowid') AS next_published_after_deal_event_rowid,
+ json_extract(n.state,'$.published_after_case_event_rowid') AS next_published_after_case_event_rowid,
+ json_extract(n.state,'$.published_after_health_rowid') AS next_published_after_health_rowid,
+ json_extract(n.state,'$.published_after_task_receipt_rowid') AS next_published_after_task_receipt_rowid
+ FROM crm_activity_automation_rule_versions v
+ JOIN crm_activity_automation_rules c ON c.tenant=v.tenant AND c.id=v.rule_id
+ JOIN crm_activity_automation_execution_version x ON x.tenant=v.tenant AND x.rule_id=v.rule_id AND x.version=v.version
+ LEFT JOIN crm_activity_automation_rule_versions n ON n.tenant=v.tenant AND n.rule_id=v.rule_id AND n.version=v.version+1
+ WHERE v.publisher_member_version>0
+ )
+ SELECT *,
+ CASE trigger WHEN 'schedule_due' THEN (published_at_unix_nanos+999999)/1000000
+ WHEN 'deal_created' THEN published_after_deal_event_rowid WHEN 'deal_changed' THEN published_after_deal_event_rowid
+ WHEN 'case_assignment_changed' THEN published_after_case_event_rowid
+ WHEN 'health_threshold_crossed' THEN published_after_health_rowid
+ WHEN 'task_assignment_changed' THEN published_after_task_receipt_rowid ELSE 0 END AS start_position,
+ CASE trigger WHEN 'schedule_due' THEN (next_published_at_unix_nanos+999999)/1000000
+ WHEN 'deal_created' THEN next_published_after_deal_event_rowid WHEN 'deal_changed' THEN next_published_after_deal_event_rowid
+ WHEN 'case_assignment_changed' THEN next_published_after_case_event_rowid
+ WHEN 'health_threshold_crossed' THEN next_published_after_health_rowid
+ WHEN 'task_assignment_changed' THEN next_published_after_task_receipt_rowid ELSE 0 END AS end_position
+ FROM revisions;
+
+-- An overdue episode begins at the first contiguous open Task revision with
+-- the same deadline. Original immutable owner receipts identify a reschedule
+-- or reopen; unrelated edits do not re-arm a consumed episode.
+ALTER TABLE crm_activity_automation_runs ADD COLUMN source_overdue_task_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE crm_activity_automation_runs ADD COLUMN source_overdue_episode INTEGER NOT NULL DEFAULT 0
+ CHECK(source_overdue_episode>=0 AND ((source_overdue_episode=0 AND source_overdue_task_id='') OR
+ (source_overdue_episode>0 AND source_type='task_overdue' AND source_overdue_task_id<>'' AND source_overdue_episode<=source_version)));
+CREATE UNIQUE INDEX crm_automation_overdue_episode_once
+ ON crm_activity_automation_runs(tenant,rule_id,source_overdue_task_id,source_overdue_episode)
+ WHERE source_overdue_episode>0;
+CREATE TRIGGER crm_activity_automation_overdue_episode_immutable
+ BEFORE UPDATE ON crm_activity_automation_runs
+ WHEN NEW.source_overdue_task_id IS NOT OLD.source_overdue_task_id OR NEW.source_overdue_episode IS NOT OLD.source_overdue_episode
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_SOURCE_EVENT_IMMUTABLE'); END;
+CREATE VIEW crm_activity_automation_overdue_episodes AS
+ SELECT t.tenant,t.id,t.version,t.state,
+ CAST(json_extract(t.state,'$.due_at_unix_nanos') AS INTEGER) AS due_nanos,
+ COALESCE((SELECT MAX(CAST(json_extract(p.state,'$.version') AS INTEGER))
+ FROM crm_activity_task_receipts p WHERE p.tenant=t.tenant AND json_valid(p.state)
+ AND json_extract(p.state,'$.task_id')=t.id AND json_extract(p.state,'$.version')<t.version
+ AND (json_extract(p.state,'$.status') IS NOT 'open'
+ OR json_extract(p.state,'$.due_at_unix_nanos') IS NOT json_extract(t.state,'$.due_at_unix_nanos'))),0)+1 AS episode
+ FROM crm_activity_task_records t
+ WHERE json_extract(t.state,'$.status')='open' AND json_type(t.state,'$.due_at_unix_nanos')='integer';
+DROP TRIGGER crm_activity_automation_task_overdue_source_guard;
+CREATE TRIGGER crm_activity_automation_task_overdue_source_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_type='task_overdue'
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_overdue_episodes t
+ WHERE t.tenant=a.tenant AND t.id=COALESCE(NULLIF(a.source_overdue_task_id,''),a.source_id)
+ AND t.due_nanos<=a.source_checked_at_unix_nanos
+ AND ((a.source_overdue_episode=0 AND t.version=a.source_version)
+ OR (a.source_overdue_episode>0 AND t.episode=a.source_overdue_episode))))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_SOURCE_STALE'); END;
+CREATE TRIGGER crm_activity_automation_overdue_claim_guard
+AFTER INSERT ON crm_activity_automation_runs WHEN NEW.source_overdue_episode>0
+ AND (NOT EXISTS(SELECT 1 FROM crm_activity_automation_overdue_episodes t
+ WHERE t.tenant=NEW.tenant AND t.id=NEW.source_overdue_task_id AND t.episode=NEW.source_overdue_episode
+ AND t.version=NEW.source_version AND t.due_nanos<=NEW.source_checked_at_unix_nanos)
+ OR EXISTS(SELECT 1 FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.rule_id=NEW.rule_id
+ AND a.source_type='task_overdue' AND a.source_overdue_episode=0 AND a.source_id=NEW.source_overdue_task_id
+ AND a.source_version>=NEW.source_overdue_episode AND a.source_version<=NEW.source_version))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_OVERDUE_EPISODE_INVALID'); END;

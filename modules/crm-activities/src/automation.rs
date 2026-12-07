@@ -535,6 +535,17 @@ impl AutomationRule {
     /// Pure planning, not permission evaluation or execution.
     /// A Task is never eligible when its trusted persisted run provenance
     /// says it was created by automation, so timer rules cannot self-loop.
+    pub fn task_id_for_source(
+        &self,
+        kind: AutomationTrigger,
+        source_id: &str,
+    ) -> Result<RecordId, SdkError> {
+        let identity = serde_json::to_vec(&(self.rule_id.as_str(), self.version, kind.code(), source_id))
+            .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
+        RecordId::try_new(format!("automation-{:x}", Sha256::digest(identity)))
+            .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))
+    }
+
     pub fn plan(
         &self,
         source: AutomationSource<'_>,
@@ -756,14 +767,7 @@ impl AutomationRule {
             }
             _ => source_id.to_owned(),
         };
-        let identity = serde_json::to_vec(&(
-            self.rule_id.as_str(),
-            self.version,
-            kind.code(),
-            source_id.as_str(),
-        ))
-        .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
-        let digest = format!("{:x}", Sha256::digest(identity));
+        let task_id = self.task_id_for_source(kind, &source_id)?;
         let due_at_unix_nanos = self
             .due_after_seconds
             .map(|seconds| {
@@ -780,9 +784,8 @@ impl AutomationRule {
             },
         );
         Ok(Some(PlannedAutomationTask {
-            task_id: RecordId::try_new(format!("automation-{digest}"))
-                .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?,
-            idempotency_key: format!("automation-{digest}"),
+            idempotency_key: task_id.as_str().to_owned(),
+            task_id,
             source_id,
             source_version,
             account_id,

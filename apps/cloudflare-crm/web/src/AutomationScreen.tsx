@@ -86,7 +86,7 @@ function triggerLabel(trigger:AutomationTrigger) {
     case AutomationTrigger.DEAL_CREATED: return "Сделка создана";
     case AutomationTrigger.DEAL_CHANGED: return "Сделка изменена";
     case AutomationTrigger.CASE_ASSIGNMENT_CHANGED: return "Назначение обращения изменено";
-    case AutomationTrigger.HEALTH_THRESHOLD_CROSSED: return "Пересечён порог здоровья клиента";
+    case AutomationTrigger.HEALTH_THRESHOLD_CROSSED: return "Изменилась категория здоровья клиента";
     case AutomationTrigger.TASK_ASSIGNMENT_CHANGED: return "Владелец задачи изменён";
     case AutomationTrigger.TASK_OVERDUE: return "Задача просрочена";
     case AutomationTrigger.SCHEDULE_DUE: return "Расписание";
@@ -501,7 +501,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             <option value={AutomationTrigger.DEAL_CREATED}>Сделка создана (автоматически)</option>
             <option value={AutomationTrigger.DEAL_CHANGED}>Сделка изменена (событие истории Sales)</option>
             <option value={AutomationTrigger.CASE_ASSIGNMENT_CHANGED}>Ответственный, команда или очередь обращения изменены (связанное обращение)</option>
-            <option value={AutomationTrigger.HEALTH_THRESHOLD_CROSSED}>Пересечён порог здоровья клиента (сопоставимые снимки Customer Success)</option>
+            <option value={AutomationTrigger.HEALTH_THRESHOLD_CROSSED}>Изменилась категория здоровья клиента (балл пересёк границу категории)</option>
             <option value={AutomationTrigger.TASK_ASSIGNMENT_CHANGED}>Владелец задачи изменён (сотрудник или команда)</option>
             <option value={AutomationTrigger.TASK_OVERDUE}>Задача просрочена (автоматически)</option>
           </SelectField>
@@ -513,11 +513,11 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             {eligible.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
           </SelectField>
           <QueryNotice query={members}/>
-          <TextField label="Срок после выполнения (секунды; 0 — без срока)"
+          <TextField label="Срок задачи от начала запуска (секунды; 0 — без срока)"
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
           {trigger===AutomationTrigger.SCHEDULE_DUE&&<>
-            <p>Такты до публикации версии не запускаются; пропущенные после публикации догоняются по очереди. Календарная серия сохраняет время суток выбранного часового пояса и исходный день месяца.</p>
+            <p>Такты до первой публикации версии не запускаются; пропущенные в период действия версии догоняются по очереди даже после редактирования. Календарная серия сохраняет время суток выбранного часового пояса и исходный день месяца.</p>
             <AccountPicker label="Клиент для расписания" value={scheduleAccount}
               onSelect={id=>{setScheduleAccount(id);ruleMutation.changed();}}/>
             {(calendarFrequency===AutomationCalendarFrequency.UNSPECIFIED||!scheduleTimezone.trim())&&
@@ -640,7 +640,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           </fieldset>
           <fieldset style={{minInlineSize:0}}>
             <legend>Согласование запуска</legend>
-            <p>Срок задачи фиксируется при запуске. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока.</p>
+            <p>Срок задачи фиксируется при запуске и не переносится из-за ожидания или согласования. Если согласование затянулось, задача может быть создана уже просроченной. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока согласования.</p>
             <SelectField label="Режим согласования" value={String(approvalMode)}
               onChange={e=>{const next=Number(e.target.value) as AutomationApprovalMode;setApprovalMode(next);
                 if(next===AutomationApprovalMode.SINGLE){setSecondApprover("");if(escalationSlot==="2")setEscalationSlot("0");}if(next!==AutomationApprovalMode.PARALLEL)setJoinAny(false);ruleMutation.changed();}}>

@@ -1055,7 +1055,9 @@ impl AutomationV2Service {
             interaction_id: row.interaction_id.clone(),
             source_type: source_type.into(),
             source_id: row.source_id.clone(),
-            source_record_id: if !row.source_task_assignment_id.is_empty() {
+            source_record_id: if !row.source_overdue_task_id.is_empty() {
+                row.source_overdue_task_id.clone()
+            } else if !row.source_task_assignment_id.is_empty() {
                 row.source_task_assignment_id.clone()
             } else if !row.source_health_id.is_empty() {
                 row.source_health_id.clone()

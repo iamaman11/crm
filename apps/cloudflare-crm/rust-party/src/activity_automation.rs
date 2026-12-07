@@ -202,6 +202,8 @@ pub(super) struct RunRow {
     pub source_health_id: String,
     pub source_health_previous_id: String,
     pub source_task_assignment_id: String,
+    pub source_overdue_task_id: String,
+    source_overdue_episode: i64,
     pub source_deal_action: String,
     pub source_version: i64,
     pub interaction_id: String,
@@ -1002,7 +1004,7 @@ const RUN_SELECT: &str = concat!(
     "SELECT a.seq,a.rule_id,a.rule_version,a.source_event_id,",
     "CASE WHEN a.source_schedule_millis>0 THEN 'schedule_due' WHEN a.source_task_assignment_id<>'' THEN 'task_assignment_changed' WHEN a.source_health_id<>'' THEN 'health_threshold_crossed' WHEN a.source_case_id<>'' THEN 'case_assignment_changed' WHEN a.source_deal_id<>'' THEN 'deal_changed' ELSE a.source_type END AS source_type,",
     "a.source_id,a.source_deal_id,a.source_deal_action,a.source_case_id,a.source_health_id,a.source_health_previous_id,a.source_task_assignment_id,",
-    "a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.manual_initiator_version,a.condition_evidence_json,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
+    "a.source_overdue_task_id,a.source_overdue_episode,a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.manual_initiator_version,a.condition_evidence_json,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
     "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.status,a.requested_by,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_id') FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),'') AS wait_calendar_id,",
@@ -1467,18 +1469,25 @@ async fn execute_claimed(
             // worker. The request id belongs to the new attempt, not the expired
             // lease recorded on this durable run.
             let now = context.now.to_string();
+            let task_source = if row.source_overdue_task_id.is_empty() {
+                &row.source_id
+            } else {
+                &row.source_overdue_task_id
+            };
             let current = bind(
                 db,
                 concat!(
-                    "SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=? AND version=?",
-                    " AND json_extract(state,'$.status')='open'",
-                    " AND json_type(state,'$.due_at_unix_nanos')='integer'",
-                    " AND CAST(json_extract(state,'$.due_at_unix_nanos') AS INTEGER)<=CAST(? AS INTEGER)"
+                    "SELECT id FROM crm_activity_automation_overdue_episodes WHERE tenant=? AND id=?",
+                    " AND ((?=0 AND version=?) OR (?<>0 AND episode=?))",
+                    " AND due_nanos<=CAST(? AS INTEGER)"
                 ),
                 &[
                     JsValue::from_str(context.tenant),
-                    JsValue::from_str(&row.source_id),
+                    JsValue::from_str(task_source),
+                    JsValue::from_f64(row.source_overdue_episode as f64),
                     JsValue::from_f64(row.source_version as f64),
+                    JsValue::from_f64(row.source_overdue_episode as f64),
+                    JsValue::from_f64(row.source_overdue_episode as f64),
                     JsValue::from_str(&now),
                 ],
             )
@@ -1507,10 +1516,9 @@ async fn execute_claimed(
                         " WHERE r.tenant=crm_activity_automation_runs.tenant",
                         " AND r.key=crm_activity_automation_runs.task_id)",
                         " AND NOT EXISTS(",
-                        " SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=?",
-                        " AND t.id=? AND t.version=? AND json_extract(t.state,'$.status')='open'",
-                        " AND json_type(t.state,'$.due_at_unix_nanos')='integer'",
-                        " AND CAST(json_extract(t.state,'$.due_at_unix_nanos') AS INTEGER)<=CAST(? AS INTEGER))"
+                        " SELECT 1 FROM crm_activity_automation_overdue_episodes t WHERE t.tenant=?",
+                        " AND t.id=? AND ((?=0 AND t.version=?) OR (?<>0 AND t.episode=?))",
+                        " AND t.due_nanos<=CAST(? AS INTEGER))"
                     ),
                     &[
                         JsValue::from_str(context.tenant),
@@ -1521,8 +1529,11 @@ async fn execute_claimed(
                         JsValue::from_f64(row.attempt_count as f64),
                         JsValue::from_f64(row.next_attempt_at_unix_millis as f64),
                         JsValue::from_str(context.tenant),
-                        JsValue::from_str(&row.source_id),
+                        JsValue::from_str(task_source),
+                        JsValue::from_f64(row.source_overdue_episode as f64),
                         JsValue::from_f64(row.source_version as f64),
+                        JsValue::from_f64(row.source_overdue_episode as f64),
+                        JsValue::from_f64(row.source_overdue_episode as f64),
                         JsValue::from_str(&now),
                     ],
                 )
@@ -1671,6 +1682,7 @@ struct ScheduledRunRef {
 struct ScheduledDealSource {
     rule_id: String,
     rule_version: i64,
+    source_position: i64,
     source_id: String,
     source_version: i64,
     account_id: String,
@@ -1684,6 +1696,7 @@ struct ScheduledDealSource {
 struct ScheduledAssignmentSource {
     rule_id: String,
     rule_version: i64,
+    source_position: i64,
     source_id: String,
     source_version: i64,
     account_id: String,
@@ -1698,6 +1711,7 @@ struct ScheduledAssignmentSource {
 struct ScheduledHealthSource {
     rule_id: String,
     rule_version: i64,
+    source_position: i64,
     source_id: String,
     previous_snapshot_id: String,
     source_version: i64,
@@ -1711,6 +1725,8 @@ struct ScheduledHealthSource {
 struct ScheduledTaskSource {
     rule_id: String,
     rule_version: i64,
+    episode: i64,
+    used_raw_id: i64,
     source_id: String,
     source_version: i64,
     state: String,
@@ -1725,6 +1741,9 @@ pub(super) struct ScheduledSource<'a> {
     source_health_id: &'a str,
     source_health_previous_id: &'a str,
     source_task_assignment_id: &'a str,
+    source_overdue_task_id: &'a str,
+    source_overdue_episode: i64,
+    source_position: i64,
     source_version: i64,
     checked_at_unix_nanos: i64,
     condition_outcome: ConditionOutcome,
@@ -1833,6 +1852,9 @@ async fn claim_scheduled_run(
         source_health_id,
         source_health_previous_id,
         source_task_assignment_id,
+        source_overdue_task_id,
+        source_overdue_episode,
+        source_position,
         source_version,
         checked_at_unix_nanos: now,
         condition_outcome,
@@ -1878,12 +1900,15 @@ async fn claim_scheduled_run(
         concat!(
             "INSERT INTO crm_activity_automation_runs",
             "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,",
-            "source_deal_id,source_deal_action,source_case_id,source_health_id,source_health_previous_id,source_task_assignment_id,source_schedule_millis,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
+            "source_deal_id,source_deal_action,source_case_id,source_health_id,source_health_previous_id,source_task_assignment_id,source_overdue_task_id,source_overdue_episode,source_schedule_millis,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
             "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code)",
-            " SELECT ?,r.id,r.version,?,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?,?",
-            " FROM crm_activity_automation_rules r WHERE r.tenant=? AND r.id=?",
-            " AND r.version=? AND (CASE WHEN r.schedule_start_millis>0 THEN 'schedule_due' WHEN r.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN r.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN r.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN r.is_deal_changed=1 THEN 'deal_changed' ELSE r.trigger_kind END)=?",
-            " AND r.enabled=1 ON CONFLICT DO NOTHING"
+            " SELECT ?,r.id,r.version,?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?,?",
+            " FROM crm_activity_automation_dispatch_versions r WHERE r.tenant=? AND r.id=?",
+            " AND r.version=? AND r.trigger=? AND (",
+            " (r.trigger='task_overdue' AND r.version=r.current_version)",
+            " OR (r.trigger='schedule_due' AND ?>=r.start_position AND (r.version=r.current_version OR ?<r.end_position))",
+            " OR (r.trigger NOT IN ('task_overdue','schedule_due') AND ?>r.start_position AND (r.version=r.current_version OR ?<=r.end_position)))",
+            " ON CONFLICT DO NOTHING"
         ),
         &[
             JsValue::from_str(tenant),
@@ -1897,6 +1922,8 @@ async fn claim_scheduled_run(
             JsValue::from_str(source_health_id),
             JsValue::from_str(source_health_previous_id),
             JsValue::from_str(source_task_assignment_id),
+            JsValue::from_str(source_overdue_task_id),
+            JsValue::from_f64(source_overdue_episode as f64),
             JsValue::from_f64(if source_type == "schedule_due" {
                 source_version as f64
             } else {
@@ -1925,6 +1952,10 @@ async fn claim_scheduled_run(
             JsValue::from_str(&rule.rule_id),
             JsValue::from_f64(rule.version as f64),
             JsValue::from_str(source_type),
+            JsValue::from_f64(source_position as f64),
+            JsValue::from_f64(source_position as f64),
+            JsValue::from_f64(source_position as f64),
+            JsValue::from_f64(source_position as f64),
         ],
     )
     .map_err(|_| storage())?
@@ -1948,6 +1979,8 @@ async fn claim_scheduled_run(
         || row.source_health_id != source_health_id
         || row.source_health_previous_id != source_health_previous_id
         || row.source_task_assignment_id != source_task_assignment_id
+        || row.source_overdue_task_id != source_overdue_task_id
+        || row.source_overdue_episode != source_overdue_episode
     {
         return Err(ConnectError::unavailable(
             "AUTOMATION_SCHEDULED_SOURCE_IDENTITY_MISMATCH",
@@ -2046,6 +2079,20 @@ async fn scheduled_tenants(db: &D1Database, after: &str) -> Result<Vec<TenantRef
     .map_err(|_| storage())?
     .results::<TenantRef>()
     .map_err(|_| storage())
+}
+
+async fn scheduled_rule(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    version: i64,
+) -> Result<Option<RuleRow>, ConnectError> {
+    if let Some(current) = get(db, tenant, id).await? {
+        if current.version == version {
+            return Ok(Some(current));
+        }
+    }
+    get_version(db, tenant, id, version).await
 }
 
 async fn dispatch_tenant(
@@ -2197,13 +2244,13 @@ async fn dispatch_tenant(
             "WITH candidates AS (SELECT r.id AS rule_id,r.version AS rule_version,",
             " r.schedule_start_millis AS start_ms,r.schedule_interval_seconds*1000 AS interval_ms,",
             " r.schedule_calendar_frequency AS calendar_frequency,r.schedule_occurrences_json AS calendar_occurrences,",
-            " (r.published_at_unix_nanos+999999)/1000000 AS published_ms,",
+            " r.start_position AS published_ms,r.end_position AS end_ms,r.version=r.current_version AS is_current,",
             " (SELECT MAX(a.source_schedule_millis) FROM crm_activity_automation_runs a",
             " WHERE a.tenant=r.tenant AND a.rule_id=r.id AND a.rule_version=r.version AND a.source_schedule_millis>0) AS last_ms",
-            " FROM crm_activity_automation_rules r WHERE r.tenant=? AND r.enabled=1 AND r.schedule_start_millis>0",
+            " FROM crm_activity_automation_dispatch_versions r WHERE r.tenant=? AND r.trigger='schedule_due' AND r.schedule_start_millis>0",
             " AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v",
             " WHERE v.tenant=r.tenant AND v.rule_id=r.id AND v.version=r.version)),",
-            " next AS (SELECT rule_id,rule_version,CASE",
+            " next AS (SELECT rule_id,rule_version,end_ms,is_current,CASE",
             " WHEN calendar_frequency>0 THEN (SELECT MIN(CAST(value AS INTEGER)) FROM json_each(calendar_occurrences)",
             " WHERE CAST(value AS INTEGER)>=published_ms AND (last_ms IS NULL OR CAST(value AS INTEGER)>last_ms))",
             " WHEN last_ms IS NOT NULL THEN CASE WHEN interval_ms>0 THEN last_ms+interval_ms END",
@@ -2211,7 +2258,7 @@ async fn dispatch_tenant(
             " WHEN interval_ms>0 THEN start_ms+((published_ms-start_ms+interval_ms-1)/interval_ms)*interval_ms",
             " END AS occurrence_millis FROM candidates)",
             " SELECT rule_id,rule_version,occurrence_millis FROM next",
-            " WHERE occurrence_millis<=? AND occurrence_millis<=8000000000000",
+            " WHERE occurrence_millis<=? AND occurrence_millis<=8000000000000 AND (is_current OR occurrence_millis<end_ms)",
             " ORDER BY occurrence_millis,rule_id LIMIT ?"
         ),
         &[
@@ -2227,7 +2274,7 @@ async fn dispatch_tenant(
     .results::<DueSchedule>()
     .map_err(|_| storage())?;
     for candidate in schedules {
-        let Some(rule) = get(db, tenant, &candidate.rule_id).await? else {
+        let Some(rule) = scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await? else {
             continue;
         };
         if rule.version != candidate.rule_version || rule.enabled != 1 {
@@ -2268,6 +2315,7 @@ async fn dispatch_tenant(
                 source_type: "schedule_due",
                 source_id: &occurrence_id,
                 source_version: candidate.occurrence_millis,
+                source_position: candidate.occurrence_millis,
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
                 condition_evidence: &plan.condition_evidence,
@@ -2305,18 +2353,17 @@ async fn dispatch_tenant(
         db,
         concat!(
             "SELECT r.id AS rule_id,r.version AS rule_version,",
-            " e.deal_id AS source_id,e.deal_version AS source_version,d.account_id,",
+            " e.deal_id AS source_id,e.deal_version AS source_version,d.account_id,e.rowid AS source_position,",
             " e.action,e.previous_stage_id,e.stage_id,e.previous_status,e.status",
-            " FROM crm_activity_automation_rules r",
+            " FROM crm_activity_automation_dispatch_versions r",
             " JOIN crm_sales_deal_events e ON e.tenant=r.tenant",
             " JOIN crm_sales_deal_records d ON d.tenant=e.tenant AND d.id=e.deal_id",
-            " WHERE r.tenant=? AND r.trigger_kind='deal_created' AND r.is_case_assignment_changed=0 AND r.is_health_threshold_crossed=0 AND r.is_task_assignment_changed=0 AND r.schedule_start_millis=0 AND r.enabled=1",
-            " AND ((r.is_deal_changed=0 AND e.action='created') OR (r.is_deal_changed=1 AND e.action<>'created'))",
-            " AND e.rowid>r.published_after_deal_event_rowid",
+            " WHERE r.tenant=? AND ((r.trigger='deal_created' AND e.action='created') OR (r.trigger='deal_changed' AND e.action<>'created'))",
+            " AND e.rowid>r.start_position AND (r.version=r.current_version OR e.rowid<=r.end_position)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs a",
             "  WHERE a.tenant=r.tenant AND a.rule_id=r.id AND a.source_type='deal_created' AND a.rule_version=r.version",
-            "   AND ((r.is_deal_changed=0 AND a.source_deal_id='' AND a.source_id=e.deal_id)",
-            "     OR (r.is_deal_changed=1 AND a.source_deal_id=e.deal_id AND a.source_version=e.deal_version)))",
+            "   AND ((r.trigger='deal_created' AND a.source_deal_id='' AND a.source_id=e.deal_id)",
+            "     OR (r.trigger='deal_changed' AND a.source_deal_id=e.deal_id AND a.source_version=e.deal_version)))",
             " ORDER BY e.rowid,r.id LIMIT ?"
         ),
         &[
@@ -2331,7 +2378,7 @@ async fn dispatch_tenant(
     .results::<ScheduledDealSource>()
     .map_err(|_| storage())?;
     for candidate in deals {
-        let Some(rule) = get(db, tenant, &candidate.rule_id).await? else {
+        let Some(rule) = scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await? else {
             continue;
         };
         let changed = candidate.action != "created";
@@ -2399,6 +2446,9 @@ async fn dispatch_tenant(
                 source_health_id: "",
                 source_health_previous_id: "",
                 source_task_assignment_id: "",
+                source_overdue_task_id: "",
+                source_overdue_episode: 0,
+                source_position: candidate.source_position,
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome,
@@ -2437,12 +2487,12 @@ async fn dispatch_tenant(
         db,
         concat!(
             "SELECT r.id AS rule_id,r.version AS rule_version,",
-            " e.case_id AS source_id,e.version AS source_version,e.account_id,",
+            " e.case_id AS source_id,e.version AS source_version,e.account_id,e.event_rowid AS source_position,",
             " e.previous_assignment,e.current_assignment,e.previous_assignee,e.current_assignee,e.previous_team,e.current_team",
-            " FROM crm_activity_automation_rules r",
+            " FROM crm_activity_automation_dispatch_versions r",
             " JOIN crm_activity_automation_case_assignment_events e ON e.tenant=r.tenant",
-            " WHERE r.tenant=? AND r.is_case_assignment_changed=1 AND r.enabled=1",
-            " AND e.event_rowid>r.published_after_case_event_rowid",
+            " WHERE r.tenant=? AND r.trigger='case_assignment_changed'",
+            " AND e.event_rowid>r.start_position AND (r.version=r.current_version OR e.event_rowid<=r.end_position)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs a",
             "  WHERE a.tenant=r.tenant AND a.rule_id=r.id AND a.rule_version=r.version",
             "   AND a.source_case_id=e.case_id AND a.source_version=e.version)",
@@ -2460,7 +2510,7 @@ async fn dispatch_tenant(
     .results::<ScheduledAssignmentSource>()
     .map_err(|_| storage())?;
     for candidate in cases {
-        let Some(rule) = get(db, tenant, &candidate.rule_id).await? else {
+        let Some(rule) = scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await? else {
             continue;
         };
         if rule.version != candidate.rule_version
@@ -2519,6 +2569,9 @@ async fn dispatch_tenant(
                 source_health_id: "",
                 source_health_previous_id: "",
                 source_task_assignment_id: "",
+                source_overdue_task_id: "",
+                source_overdue_episode: 0,
+                source_position: candidate.source_position,
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
@@ -2557,12 +2610,12 @@ async fn dispatch_tenant(
         db,
         concat!(
             "SELECT r.id AS rule_id,r.version AS rule_version,",
-            " e.task_id AS source_id,e.version AS source_version,e.account_id,",
+            " e.task_id AS source_id,e.version AS source_version,e.account_id,e.event_rowid AS source_position,",
             " e.previous_assignment,e.current_assignment,e.previous_assignee,e.current_assignee,e.previous_team,e.current_team",
-            " FROM crm_activity_automation_rules r",
+            " FROM crm_activity_automation_dispatch_versions r",
             " JOIN crm_activity_automation_task_assignment_events e ON e.tenant=r.tenant",
-            " WHERE r.tenant=? AND r.is_task_assignment_changed=1 AND r.enabled=1",
-            " AND e.event_rowid>r.published_after_task_receipt_rowid",
+            " WHERE r.tenant=? AND r.trigger='task_assignment_changed'",
+            " AND e.event_rowid>r.start_position AND (r.version=r.current_version OR e.event_rowid<=r.end_position)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs a",
             "  WHERE a.tenant=r.tenant AND a.rule_id=r.id AND a.rule_version=r.version",
             "   AND a.source_task_assignment_id=e.task_id AND a.source_version=e.version)",
@@ -2580,7 +2633,7 @@ async fn dispatch_tenant(
     .results::<ScheduledAssignmentSource>()
     .map_err(|_| storage())?;
     for candidate in task_assignments {
-        let Some(rule) = get(db, tenant, &candidate.rule_id).await? else {
+        let Some(rule) = scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await? else {
             continue;
         };
         if rule.version != candidate.rule_version
@@ -2639,6 +2692,9 @@ async fn dispatch_tenant(
                 source_health_id: "",
                 source_health_previous_id: "",
                 source_task_assignment_id: &candidate.source_id,
+                source_overdue_task_id: "",
+                source_overdue_episode: 0,
+                source_position: candidate.source_position,
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
@@ -2676,12 +2732,12 @@ async fn dispatch_tenant(
         db,
         concat!(
             "SELECT r.id AS rule_id,r.version AS rule_version,",
-            " e.snapshot_id AS source_id,e.previous_snapshot_id,e.version AS source_version,e.account_id,",
+            " e.snapshot_id AS source_id,e.previous_snapshot_id,e.version AS source_version,e.account_id,e.event_rowid AS source_position,",
             " e.previous_band,e.current_band,e.previous_score,e.current_score",
-            " FROM crm_activity_automation_rules r",
+            " FROM crm_activity_automation_dispatch_versions r",
             " JOIN crm_activity_automation_health_threshold_events e ON e.tenant=r.tenant",
-            " WHERE r.tenant=? AND r.is_health_threshold_crossed=1 AND r.enabled=1",
-            " AND e.event_rowid>r.published_after_health_rowid",
+            " WHERE r.tenant=? AND r.trigger='health_threshold_crossed'",
+            " AND e.event_rowid>r.start_position AND (r.version=r.current_version OR e.event_rowid<=r.end_position)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs a",
             "  WHERE a.tenant=r.tenant AND a.rule_id=r.id AND a.rule_version=r.version",
             "   AND a.source_health_id=e.snapshot_id)",
@@ -2699,7 +2755,7 @@ async fn dispatch_tenant(
     .results::<ScheduledHealthSource>()
     .map_err(|_| storage())?;
     for candidate in health {
-        let Some(rule) = get(db, tenant, &candidate.rule_id).await? else {
+        let Some(rule) = scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await? else {
             continue;
         };
         if rule.version != candidate.rule_version
@@ -2756,6 +2812,9 @@ async fn dispatch_tenant(
                 source_health_id: &candidate.source_id,
                 source_health_previous_id: &candidate.previous_snapshot_id,
                 source_task_assignment_id: "",
+                source_overdue_task_id: "",
+                source_overdue_episode: 0,
+                source_position: candidate.source_position,
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
@@ -2795,9 +2854,10 @@ async fn dispatch_tenant(
         db,
         concat!(
             "SELECT r.id AS rule_id,r.version AS rule_version,",
-            " t.id AS source_id,t.version AS source_version,t.state",
+            " t.id AS source_id,t.version AS source_version,t.state,t.episode,",
+            " EXISTS(SELECT 1 FROM crm_activity_automation_runs a WHERE a.tenant=r.tenant AND a.rule_id=r.id AND a.source_type='task_overdue' AND a.source_id=t.id) AS used_raw_id",
             " FROM crm_activity_automation_rules r",
-            " JOIN crm_activity_task_records t ON t.tenant=r.tenant",
+            " JOIN crm_activity_automation_overdue_episodes t ON t.tenant=r.tenant",
             " WHERE r.tenant=? AND r.trigger_kind='task_overdue' AND r.enabled=1",
             " AND json_extract(t.state,'$.status')='open'",
             " AND json_type(t.state,'$.due_at_unix_nanos')='integer'",
@@ -2806,7 +2866,8 @@ async fn dispatch_tenant(
             "  WHERE made.tenant=t.tenant AND made.task_id=t.id)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs a",
             "  WHERE a.tenant=r.tenant AND a.rule_id=r.id AND a.source_type='task_overdue'",
-            "   AND a.source_id=t.id AND a.rule_version=r.version)",
+            "   AND ((a.source_overdue_task_id=t.id AND a.source_overdue_episode=t.episode)",
+            "    OR (a.source_overdue_episode=0 AND a.source_id=t.id AND a.source_version BETWEEN t.episode AND t.version)))",
             " ORDER BY CAST(json_extract(t.state,'$.due_at_unix_nanos') AS INTEGER),t.id LIMIT ?"
         ),
         &[
@@ -2822,7 +2883,7 @@ async fn dispatch_tenant(
     .results::<ScheduledTaskSource>()
     .map_err(|_| storage())?;
     for candidate in overdue {
-        let Some(rule) = get(db, tenant, &candidate.rule_id).await? else {
+        let Some(rule) = scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await? else {
             continue;
         };
         if rule.version != candidate.rule_version
@@ -2846,8 +2907,18 @@ async fn dispatch_tenant(
             continue;
         };
         let condition_outcome = plan.condition_outcome;
+        let source_id = if candidate.used_raw_id == 0 {
+            candidate.source_id.clone()
+        } else {
+            let identity = serde_json::to_vec(&(&candidate.source_id, candidate.episode))
+                .map_err(|_| storage())?;
+            format!("overdue-{:x}", Sha256::digest(identity))
+        };
+        let task_id = domain
+            .task_id_for_source(AutomationTrigger::TaskOverdue, &source_id)
+            .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_INVALID"))?;
         let input = activity_tasks::CreateInput {
-            id: plan.task_id.as_str().to_owned(),
+            id: task_id.as_str().to_owned(),
             subject: plan.subject,
             description: Some(format!(
                 "Автоматически создано из просроченной задачи {}",
@@ -2867,13 +2938,16 @@ async fn dispatch_tenant(
             &rule,
             ScheduledSource {
                 source_type: "task_overdue",
-                source_id: &candidate.source_id,
+                source_id: &source_id,
                 source_deal_id: "",
                 source_deal_action: "",
                 source_case_id: "",
                 source_health_id: "",
                 source_health_previous_id: "",
                 source_task_assignment_id: "",
+                source_overdue_task_id: &candidate.source_id,
+                source_overdue_episode: candidate.episode,
+                source_position: 0,
                 source_version: candidate.source_version,
                 checked_at_unix_nanos: now,
                 condition_outcome,
