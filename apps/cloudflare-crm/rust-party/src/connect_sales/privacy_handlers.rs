@@ -925,6 +925,84 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
     }
 
     #[worker::send]
+    async fn get_privacy_plan(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::GetPrivacyPlanRequest>,
+    ) -> ServiceResult<privacy_wire::GetPrivacyPlanResponse> {
+        let input = req.to_owned_message();
+        let id = Self::id(&input.case_id)?;
+        let review = customer_privacy::reviewed_plan(&self.d1()?, &self.actor, id.as_str())
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .map_err(|failure| failure.connect("GetPrivacyPlan", &self.request_id))?;
+        let counts = |actions: Vec<crm_customer_privacy::PlannedPrivacyAction>| {
+            let mut counts = std::collections::BTreeMap::<i32, u32>::new();
+            for action in actions {
+                *counts.entry(Self::advisory_action(action) as i32).or_default() += 1;
+            }
+            counts.into_iter().map(|(action, resource_count)| {
+                privacy_wire::PrivacyPlanActionCount {
+                    action: privacy_wire::PrivacyScopeAdvisoryAction::try_from(action)
+                        .expect("canonical advisory action")
+                        .into(),
+                    resource_count,
+                    ..Default::default()
+                }
+            }).collect::<Vec<_>>()
+        };
+        RpcResponse::ok(privacy_wire::GetPrivacyPlanResponse {
+            privacy_case: Some(Self::convert(&review.case)?).into(),
+            plan_digest: review.plan.digest().to_vec(),
+            retention_digest: review.retention.digest().to_vec(),
+            jurisdiction_code: review.plan.lineage().jurisdiction_code().to_owned(),
+            policy_version: review.plan.lineage().policy_version().as_str().to_owned(),
+            policy_authority_reference: review.authority,
+            planned_actions: counts(review.plan.items().iter().map(|item| item.action()).collect()),
+            retention_actions: counts(review.retention.items().iter().map(|item| item.final_action()).collect()),
+            held_resource_count: u32::try_from(review.retention.items().iter().filter(|item| item.legal_hold().is_some()).count())
+                .map_err(|_| ConnectError::internal("Privacy hold count overflow"))?,
+            execution_authorized: false,
+            approval_required: review.plan.lineage().approval_required(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn approve_privacy_plan(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::ApprovePrivacyPlanRequest>,
+    ) -> ServiceResult<privacy_wire::ApprovePrivacyPlanResponse> {
+        let input = req.to_owned_message();
+        let case_id = Self::id(&input.case_id)?;
+        let plan_id = Self::id(&input.plan_id)?;
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let version = u64::try_from(version.unwrap_or_default())
+            .map_err(|_| ConnectError::invalid_argument("PRIVACY_CASE_VERSION_INVALID"))?;
+        let saved = customer_privacy::approve_plan(
+            &self.d1()?,
+            &self.actor,
+            customer_privacy::ApprovePlanInput {
+                case_id: case_id.as_str(),
+                plan_id: plan_id.as_str(),
+                plan_digest: &input.plan_digest,
+                expected_version: version,
+                key: &key,
+                trace: &self.request_id,
+            },
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+        .map_err(|failure| failure.connect("ApprovePrivacyPlan", &self.request_id))?;
+        RpcResponse::ok(privacy_wire::ApprovePrivacyPlanResponse {
+            privacy_case: Some(Self::convert(&saved.case)?).into(),
+            receipt: Some(self.receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn get_own_privacy_scope_capture(
         &self,
         _ctx: RequestContext,

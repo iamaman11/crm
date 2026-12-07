@@ -215,6 +215,36 @@ message SubmitOwnPrivacyPlanForApprovalResponse {
   PrivacyCase privacy_case = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
+message GetPrivacyPlanRequest {
+  string case_id = 1;
+}
+message PrivacyPlanActionCount {
+  PrivacyScopeAdvisoryAction action = 1;
+  uint32 resource_count = 2;
+}
+message GetPrivacyPlanResponse {
+  PrivacyCase privacy_case = 1;
+  bytes plan_digest = 2;
+  bytes retention_digest = 3;
+  string jurisdiction_code = 4;
+  string policy_version = 5;
+  string policy_authority_reference = 6;
+  repeated PrivacyPlanActionCount planned_actions = 7;
+  repeated PrivacyPlanActionCount retention_actions = 8;
+  uint32 held_resource_count = 9;
+  bool execution_authorized = 10;
+  bool approval_required = 11;
+}
+message ApprovePrivacyPlanRequest {
+  string case_id = 1;
+  string plan_id = 2;
+  bytes plan_digest = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message ApprovePrivacyPlanResponse {
+  PrivacyCase privacy_case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
 message GetOwnPrivacyScopeCaptureResponse {
   PrivacyScopeCapture capture = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
@@ -398,6 +428,12 @@ service PrivacyCaseService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc SubmitOwnPrivacyPlanForApproval(SubmitOwnPrivacyPlanForApprovalRequest) returns (SubmitOwnPrivacyPlanForApprovalResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetPrivacyPlan(GetPrivacyPlanRequest) returns (GetPrivacyPlanResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ApprovePrivacyPlan(ApprovePrivacyPlanRequest) returns (ApprovePrivacyPlanResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetOwnPrivacyScopeCapture(GetOwnPrivacyScopeCaptureRequest) returns (GetOwnPrivacyScopeCaptureResponse) {

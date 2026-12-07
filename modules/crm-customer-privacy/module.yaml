@@ -147,6 +147,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_privacy.v2.PrivacyCaseService.SubmitOwnPrivacyPlanForApproval
+    - id: customer_privacy.case.plan.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.GetPrivacyPlan
+    - id: customer_privacy.case.approve
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.ApprovePrivacyPlan
     - id: customer_privacy.scope.capture.get_own
       version: 2.0.0
       binding:

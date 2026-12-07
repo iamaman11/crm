@@ -389,8 +389,17 @@ async fn verify_own_scope_subject_at_stage(
     case_id: &str,
     allow_planned: bool,
 ) -> Result<std::result::Result<VerifiedScopeSubject, Failure>> {
-    let tenant = actor.tenant.as_str();
-    let Some(email) = contact_points::signed_human_email(&actor.identity) else {
+    verify_scope_subject_at_stage(db, &actor.tenant, &actor.identity, case_id, allow_planned).await
+}
+
+async fn verify_scope_subject_at_stage(
+    db: &D1Database,
+    tenant: &str,
+    subject_identity: &str,
+    case_id: &str,
+    allow_planned: bool,
+) -> Result<std::result::Result<VerifiedScopeSubject, Failure>> {
+    let Some(email) = contact_points::signed_human_email(subject_identity) else {
         return Ok(Err(Failure::domain(
             "PRIVACY_SIGNED_HUMAN_EMAIL_REQUIRED",
             ErrorCode::PermissionDenied,
@@ -428,8 +437,8 @@ async fn verify_own_scope_subject_at_stage(
     )?
     .first::<CreatorRow>(None)
     .await?;
-    if creator.is_none_or(|row| row.created_by != actor.identity)
-        || subject.verified_by.as_str() != actor.identity
+    if creator.is_none_or(|row| row.created_by != subject_identity)
+        || subject.verified_by.as_str() != subject_identity
     {
         return Ok(Err(Failure::domain(
             "PRIVACY_CASE_OWNERSHIP_REQUIRED",
@@ -529,14 +538,25 @@ pub(super) async fn preview_own_scope(
     actor: &access::Actor,
     case_id: &str,
 ) -> Result<std::result::Result<ScopePreview, Failure>> {
-    let tenant = actor.tenant.as_str();
+    preview_scope_at_stage(db, &actor.tenant, &actor.identity, case_id, false).await
+}
+
+async fn preview_scope_at_stage(
+    db: &D1Database,
+    tenant: &str,
+    subject_identity: &str,
+    case_id: &str,
+    allow_planned: bool,
+) -> Result<std::result::Result<ScopePreview, Failure>> {
     let VerifiedScopeSubject {
         case,
         party,
         contacts,
         contact_pages,
         ownership_contact_id,
-    } = match verify_own_scope_subject(db, actor, case_id).await? {
+    } = match verify_scope_subject_at_stage(db, tenant, subject_identity, case_id, allow_planned)
+        .await?
+    {
         Ok(subject) => subject,
         Err(failure) => return Ok(Err(failure)),
     };
@@ -544,7 +564,7 @@ pub(super) async fn preview_own_scope(
         .subject_binding()
         .ok_or_else(|| worker::Error::RustError("PRIVACY_SUBJECT_UNVERIFIED".into()))?;
     let id = subject.canonical_party_id.as_str();
-    let email = contact_points::signed_human_email(&actor.identity)
+    let email = contact_points::signed_human_email(subject_identity)
         .ok_or_else(|| worker::Error::RustError("PRIVACY_SIGNED_HUMAN_EMAIL_REQUIRED".into()))?;
     let as_scope_error = |error: crm_customer_privacy::PrivacyScopeError| {
         worker::Error::RustError(error.code().into())
@@ -1540,11 +1560,18 @@ pub(super) async fn compare_scope_capture(
         Ok(preview) => preview,
         Err(failure) => return Ok(Err(failure)),
     };
-    let previous = &saved.preview;
+    Ok(Ok(compare_scope_previews(&saved.preview, &current, &saved.preview.case)?))
+}
+
+fn compare_scope_previews(
+    previous: &ScopePreview,
+    current: &ScopePreview,
+    expected_case: &PrivacyCase,
+) -> Result<ScopeComparison> {
     let before = scope_resource_index(previous);
-    let after = scope_resource_index(&current);
+    let after = scope_resource_index(current);
     let old_owners = scope_owner_index(previous);
-    let new_owners = scope_owner_index(&current);
+    let new_owners = scope_owner_index(current);
     let owner_keys: std::collections::BTreeSet<_> =
         old_owners.keys().chain(new_owners.keys()).collect();
     let count = |value: usize| {
@@ -1590,7 +1617,7 @@ pub(super) async fn compare_scope_capture(
         subject_proof_changed: previous.ownership_contact_id != current.ownership_contact_id
             || previous.ownership_contact_version != current.ownership_contact_version
             || previous.case.subject_binding() != current.case.subject_binding(),
-        case_changed: previous.case.version() != current.case.version(),
+        case_changed: expected_case != &current.case,
         registry_changed: previous.registry_digest != current.registry_digest,
         partial_owners: current
             .contributions
@@ -1598,7 +1625,7 @@ pub(super) async fn compare_scope_capture(
             .filter(|owner| !owner.completeness().complete())
             .map(|owner| owner.contract().owner_module_id().as_str().to_owned())
             .collect(),
-        missing_owners: current.missing_owner_module_ids,
+        missing_owners: current.missing_owner_module_ids.clone(),
         evaluated_at: current.hold_evaluated_at,
         snapshot: None,
     };
@@ -1611,7 +1638,7 @@ pub(super) async fn compare_scope_capture(
     {
         comparison.snapshot = Some(finalize_observed_scope(previous)?);
     }
-    Ok(Ok(comparison))
+    Ok(comparison)
 }
 
 pub(super) struct SubmitPlanInput<'a> {
@@ -1774,7 +1801,12 @@ pub(super) async fn submit_own_plan_for_approval(
         false,
     ) {
         Ok(policy) => policy,
-        Err(error) => return Ok(Err(Failure::domain(error.code(), ErrorCode::InvalidArgument))),
+        Err(error) => {
+            return Ok(Err(Failure::domain(
+                error.code(),
+                ErrorCode::InvalidArgument,
+            )));
+        }
     };
     let mut case = verified.case;
     let at = now_nanos();
@@ -1796,12 +1828,9 @@ pub(super) async fn submit_own_plan_for_approval(
     };
     // Persist the retention evaluation as evidence only, not as approved
     // execution authority; approval/execution must re-evaluate live holds.
-    let holds = active_holds_for_preview(
-        db,
-        tenant,
-        snapshot.lineage().canonical_party_id().as_str(),
-    )
-    .await?;
+    let holds =
+        active_holds_for_preview(db, tenant, snapshot.lineage().canonical_party_id().as_str())
+            .await?;
     if holds != saved.preview.active_holds {
         return Ok(Err(Failure::domain(
             "PRIVACY_DISCOVERY_HOLDS_CHANGED",
@@ -1864,7 +1893,9 @@ pub(super) async fn submit_own_plan_for_approval(
     // A successful insert alone is not sufficient: confirm the original
     // case receipt and exact canonical plan/retention evidence.
     let Some(Ok(mut confirmed)) = replay_plan_submission(db, tenant, &input, &hash).await? else {
-        return Err(worker::Error::RustError("PRIVACY_PLAN_RECEIPT_MISSING".into()));
+        return Err(worker::Error::RustError(
+            "PRIVACY_PLAN_RECEIPT_MISSING".into(),
+        ));
     };
     #[derive(Deserialize)]
     struct PlanEvidence {
@@ -1874,7 +1905,10 @@ pub(super) async fn submit_own_plan_for_approval(
     let evidence = bind(
         db,
         "SELECT plan_state,retention_state FROM crm_privacy_action_plans WHERE tenant=? AND id=?",
-        &[JsValue::from_str(tenant), JsValue::from_str(plan.plan_id().as_str())],
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(plan.plan_id().as_str()),
+        ],
     )?
     .first::<PlanEvidence>(None)
     .await?;
@@ -1883,7 +1917,379 @@ pub(super) async fn submit_own_plan_for_approval(
             evidence.plan_state != plan_state || evidence.retention_state != retention_state
         })
     {
-        return Err(worker::Error::RustError("PRIVACY_PLAN_READBACK_MISMATCH".into()));
+        return Err(worker::Error::RustError(
+            "PRIVACY_PLAN_READBACK_MISMATCH".into(),
+        ));
+    }
+    confirmed.replayed = false;
+    Ok(Ok(confirmed))
+}
+
+pub(super) struct ReviewedPlan {
+    pub(super) case: PrivacyCase,
+    pub(super) plan: crm_customer_privacy::PrivacyActionPlan,
+    pub(super) retention: crm_customer_privacy::PrivacyRetentionDecisionSet,
+    pub(super) authority: String,
+    capture: ScopeCapture,
+}
+
+#[derive(Deserialize)]
+struct ReviewedPlanRow {
+    id: String,
+    capture_id: String,
+    authority_reference: String,
+    plan_state: String,
+    retention_state: String,
+    final_state: String,
+    actor: String,
+}
+
+async fn load_reviewed_plan(
+    db: &D1Database,
+    case: PrivacyCase,
+) -> Result<Option<ReviewedPlan>> {
+    use crm_customer_privacy::{ActionPlanningPolicy, PrivacyActionPlan, PrivacyRetentionDecisionSet};
+    let tenant = case.tenant_id().as_str();
+    let row = bind(
+        db,
+        "SELECT id,capture_id,authority_reference,plan_state,retention_state,final_state,actor
+         FROM crm_privacy_action_plans WHERE tenant=? AND case_id=?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(case.case_id().as_str()),
+        ],
+    )?
+    .first::<ReviewedPlanRow>(None)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    let invalid = || worker::Error::RustError("PRIVACY_PLAN_LINEAGE_INVALID".into());
+    let capture = bind(
+        db,
+        "SELECT id,case_id,case_version,party_id,state,source_capture_id,discovery_state,idem_key,idem_digest,request_id,actor
+         FROM crm_privacy_scope_captures WHERE tenant=? AND id=?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(&row.capture_id),
+        ],
+    )?
+    .first::<ScopeCaptureRow>(None)
+    .await?
+    .ok_or_else(invalid)?
+    .decode(tenant, false)?;
+    let snapshot = capture.discovery.as_ref().ok_or_else(invalid)?;
+    let plan = crm_customer_privacy::decode_action_plan_state(row.plan_state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let retention =
+        crm_customer_privacy::decode_retention_decision_state(row.retention_state.as_bytes())
+            .map_err(|error| worker::Error::RustError(error.code))?;
+    let submitted = decode(&row.final_state)?;
+    let lineage = plan.lineage();
+    let subject = case.subject_binding().ok_or_else(invalid)?;
+    if capture.preview.case.subject_binding() != Some(subject)
+        || submitted.subject_binding() != Some(subject)
+        || submitted.case_id() != case.case_id()
+        || submitted.tenant_id() != case.tenant_id()
+        || submitted.kind() != case.kind()
+        || submitted.policy_version() != case.policy_version()
+        || submitted.status() != PrivacyCaseStatus::AwaitingApproval
+        || submitted.version() != lineage.source_case_version() + 1
+        || capture.preview.case.version() + 2 != lineage.source_case_version()
+        || row.actor != subject.verified_by.as_str()
+        || case.action_plan_id() != Some(plan.plan_id())
+        || submitted.action_plan_id() != Some(plan.plan_id())
+        || case.scope_snapshot_id() != Some(snapshot.snapshot_id())
+        || submitted.scope_snapshot_id() != Some(snapshot.snapshot_id())
+        || row.id != plan.plan_id().as_str()
+        || lineage.privacy_case_id() != case.case_id()
+        || lineage.tenant_id() != case.tenant_id()
+        || lineage.canonical_party_id() != &subject.canonical_party_id
+        || lineage.scope_snapshot_binding_digest() != snapshot.binding_digest()
+        || lineage.policy_version() != case.policy_version()
+        || !lineage.approval_required()
+        || lineage.crypto_shred_supported()
+        || row.authority_reference.is_empty()
+    {
+        return Err(invalid());
+    }
+    let policy = ActionPlanningPolicy::new(
+        lineage.policy_version().clone(),
+        lineage.jurisdiction_code(),
+        true,
+        false,
+    )
+    .map_err(|_| invalid())?;
+    let rebuilt = PrivacyActionPlan::build(
+        snapshot,
+        lineage.source_case_version(),
+        case.kind(),
+        policy,
+        plan.planned_at_unix_nanos(),
+    )
+    .map_err(|_| invalid())?;
+    let rebuilt_retention = PrivacyRetentionDecisionSet::build(
+        &plan,
+        &capture.preview.active_holds,
+        retention.evaluated_at_unix_nanos(),
+    )
+    .map_err(|_| invalid())?;
+    if rebuilt != plan || rebuilt_retention != retention {
+        return Err(invalid());
+    }
+    Ok(Some(ReviewedPlan {
+        case,
+        plan,
+        retention,
+        authority: row.authority_reference,
+        capture,
+    }))
+}
+
+// A staff review is an explicitly authorized admin read, with reference-only
+// evidence. Revalidate the original verified human, not the reviewer's email.
+pub(super) async fn reviewed_plan(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+) -> Result<std::result::Result<ReviewedPlan, Failure>> {
+    if actor.role != "admin" || contact_points::signed_human_email(&actor.identity).is_none() {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_SIGNED_ADMIN_REQUIRED",
+            ErrorCode::PermissionDenied,
+        )));
+    }
+    let Some(case) = stored(db, &actor.tenant, case_id).await? else {
+        return Ok(Err(Failure::domain("NOT_FOUND", ErrorCode::NotFound)));
+    };
+    let Some(subject) = case.subject_binding() else {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_SUBJECT_UNVERIFIED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    let verified = match verify_scope_subject_at_stage(
+        db,
+        &actor.tenant,
+        subject.verified_by.as_str(),
+        case_id,
+        true,
+    )
+    .await?
+    {
+        Ok(verified) => verified,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    if verified.case != case {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CASE_VERSION_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let Some(review) = load_reviewed_plan(db, case).await? else {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_PLAN_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    Ok(Ok(review))
+}
+
+pub(super) struct ApprovePlanInput<'a> {
+    pub(super) case_id: &'a str,
+    pub(super) plan_id: &'a str,
+    pub(super) plan_digest: &'a [u8],
+    pub(super) expected_version: u64,
+    pub(super) key: &'a str,
+    pub(super) trace: &'a str,
+}
+
+async fn replay_plan_approval(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: &ApprovePlanInput<'_>,
+    hash: &str,
+    plan: &crm_customer_privacy::PrivacyActionPlan,
+) -> Result<Option<std::result::Result<Saved, Failure>>> {
+    let Some(saved) = replay(db, &actor.tenant, input.key, hash).await? else {
+        return Ok(None);
+    };
+    let saved = match saved {
+        Ok(saved) => saved,
+        Err(failure) => return Ok(Some(Err(failure))),
+    };
+    #[derive(Deserialize)]
+    struct ApprovalRow {
+        retention_state: String,
+        case_state: String,
+        actor: String,
+        request_id: String,
+    }
+    let row = bind(
+        db,
+        "SELECT retention_state,case_state,actor,request_id FROM crm_privacy_plan_approvals
+         WHERE tenant=? AND case_id=? AND plan_id=? AND idem_key=? AND idem_digest=?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.case_id),
+            JsValue::from_str(input.plan_id),
+            JsValue::from_str(input.key),
+            JsValue::from_str(hash),
+        ],
+    )?
+    .first::<ApprovalRow>(None)
+    .await?;
+    let invalid = || worker::Error::RustError("PRIVACY_APPROVAL_RECEIPT_INVALID".into());
+    let row = row.ok_or_else(invalid)?;
+    let decision = crm_customer_privacy::decode_retention_decision_state(row.retention_state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    if saved.case != decode(&row.case_state)?
+        || saved.case.case_id().as_str() != input.case_id
+        || saved.case.action_plan_id() != Some(plan.plan_id())
+        || saved.case.version() != input.expected_version + 1
+        || saved.case.status() != PrivacyCaseStatus::Planned
+        || saved.case.approval().is_none_or(|approval| {
+            approval.approved_by.as_str() != actor.identity
+                || approval.approved_at_unix_nanos != decision.evaluated_at_unix_nanos()
+        })
+        || row.actor != actor.identity
+        || saved.original_request_id.as_deref() != Some(row.request_id.as_str())
+        || decision.action_plan_id() != plan.plan_id()
+        || decision.action_plan_digest() != plan.digest()
+    {
+        return Err(invalid());
+    }
+    Ok(Some(Ok(saved)))
+}
+
+pub(super) async fn approve_plan(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: ApprovePlanInput<'_>,
+) -> Result<std::result::Result<Saved, Failure>> {
+    if !(8..=120).contains(&input.key.len()) || input.plan_digest.len() != 32 {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_APPROVAL_INPUT_INVALID",
+            ErrorCode::InvalidArgument,
+        )));
+    }
+    let review = match reviewed_plan(db, actor, input.case_id).await? {
+        Ok(review) => review,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let plan = &review.plan;
+    if plan.plan_id().as_str() != input.plan_id || plan.digest().as_slice() != input.plan_digest {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_APPROVAL_PLAN_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let hash = digest(
+        "approve-plan-v1",
+        input.case_id,
+        &json!([input.expected_version, input.plan_id, input.plan_digest, actor.identity]),
+    );
+    if let Some(saved) = replay_plan_approval(db, actor, &input, &hash, plan).await? {
+        return Ok(saved);
+    }
+    if review.case.version() != input.expected_version {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CASE_VERSION_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    if review.case.status() != PrivacyCaseStatus::AwaitingApproval {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_CASE_NOT_AWAITING_APPROVAL",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let subject = review.case.subject_binding().ok_or_else(|| {
+        worker::Error::RustError("PRIVACY_SUBJECT_UNVERIFIED".into())
+    })?;
+    let current = match preview_scope_at_stage(
+        db,
+        &actor.tenant,
+        subject.verified_by.as_str(),
+        input.case_id,
+        true,
+    )
+    .await?
+    {
+        Ok(current) => current,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let comparison = compare_scope_previews(&review.capture.preview, &current, &review.case)?;
+    let snapshot = review.capture.discovery.as_ref().ok_or_else(|| {
+        worker::Error::RustError("PRIVACY_DISCOVERY_SNAPSHOT_REQUIRED".into())
+    })?;
+    if comparison.snapshot.as_ref() != Some(snapshot.aggregation()) {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_DISCOVERY_SCOPE_INCOMPLETE_OR_CHANGED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let at = now_nanos();
+    let retention = crm_customer_privacy::PrivacyRetentionDecisionSet::build(
+        plan,
+        &current.active_holds,
+        at,
+    )
+    .map_err(|error| worker::Error::RustError(error.code().into()))?;
+    if retention.items() != review.retention.items() {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_RETENTION_DECISION_CHANGED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let actor_id = ActorId::try_new(actor.identity.clone())
+        .map_err(|_| worker::Error::RustError("PRIVACY_ACTOR_INVALID".into()))?;
+    let prior_state = encode(&review.case)?;
+    let mut case = review.case;
+    case.approve(input.expected_version, actor_id, at)
+        .map_err(|error| worker::Error::RustError(error.code().into()))?;
+    let case_state = encode(&case)?;
+    let retention_state = String::from_utf8(
+        crm_customer_privacy::encode_retention_decision_state(&retention)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| worker::Error::RustError("PRIVACY_RETENTION_ENCODING_INVALID".into()))?;
+    let result = bind(
+        db,
+        "INSERT INTO crm_privacy_plan_approvals
+         (tenant,case_id,plan_id,source_version,prior_state,case_state,retention_state,idem_key,idem_digest,request_id,actor)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.case_id),
+            JsValue::from_str(input.plan_id),
+            JsValue::from_str(&input.expected_version.to_string()),
+            JsValue::from_str(&prior_state),
+            JsValue::from_str(&case_state),
+            JsValue::from_str(&retention_state),
+            JsValue::from_str(input.key),
+            JsValue::from_str(&hash),
+            JsValue::from_str(input.trace),
+            JsValue::from_str(&actor.identity),
+        ],
+    )?
+    .run()
+    .await;
+    match super::d1_write::confirm(
+        result,
+        replay_plan_approval(db, actor, &input, &hash, plan),
+        "PRIVACY_CASE_APPROVAL_CONFLICT",
+        "PRIVACY_CASE_WRITE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(super::d1_write::Confirmation::Applied) => {}
+        Ok(super::d1_write::Confirmation::Replayed(saved)) => return Ok(saved),
+        Err(failure) => return Ok(Err(Failure::Write(failure))),
+    }
+    let Some(Ok(mut confirmed)) = replay_plan_approval(db, actor, &input, &hash, plan).await? else {
+        return Err(worker::Error::RustError("PRIVACY_APPROVAL_RECEIPT_INVALID".into()));
+    };
+    if confirmed.case != case {
+        return Err(worker::Error::RustError("PRIVACY_APPROVAL_RECEIPT_INVALID".into()));
     }
     confirmed.replayed = false;
     Ok(Ok(confirmed))

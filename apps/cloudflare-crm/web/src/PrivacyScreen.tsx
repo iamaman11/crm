@@ -100,6 +100,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     refresh:restrictions.reload
   });
   const [selected,setSelected]=useState<PrivacyCase>();
+  const planReview=useReadAction<Awaited<ReturnType<typeof api.privacy.getPrivacyPlan>>>();
   const member=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
   const [exportId,setExportId]=useState(newId);
   const [exportCursor,setExportCursor]=useState("");
@@ -277,6 +278,29 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
       {selected.actionPlanId&&<Card title="План обработки">
         <p>План: {selected.actionPlanId}</p><p>Состав: {selected.scopeSnapshotId}</p>
         <p>Наличие плана не подтверждает исполнение обработки.</p>
+        {member.data?.role===MemberRole.ADMIN&&member.data.active&&<>
+          <Button variant="secondary" disabled={planReview.busy} onClick={()=>void planReview.run(
+            signal=>api.privacy.getPrivacyPlan({caseId:selected.caseId},{signal})
+          )}>Прочитать сохранённый план</Button>
+          <QueryNotice query={planReview}/>
+          {planReview.data?.privacyCase?.caseId===selected.caseId&&planReview.data.privacyCase.version===selected.version&&
+            planReview.data.privacyCase.actionPlanId===selected.actionPlanId&&<>
+              <p>Юрисдикция: {planReview.data.jurisdictionCode} · версия политики: {planReview.data.policyVersion}</p>
+              <p>Заявленное основание: {planReview.data.policyAuthorityReference}</p>
+              <p>Запланированные действия: {planReview.data.plannedActions.map(x=>(advisoryLabels[x.action]??"Неизвестно")+": "+x.resourceCount).join(" · ")}</p>
+              <p>С учётом обязательного сохранения: {planReview.data.retentionActions.map(x=>(advisoryLabels[x.action]??"Неизвестно")+": "+x.resourceCount).join(" · ")}</p>
+              <p>Под действующими Legal Hold: {planReview.data.heldResourceCount}</p>
+              {selected.status===PrivacyCaseStatus.AWAITING_APPROVAL&&<Button
+                disabled={mutation.busy||mutation.pending||planReview.busy||!!planReview.error}
+                onClick={()=>{const plan=planReview.data;if(plan&&selected.actionPlanId){
+                  mutation.changed();void mutation.runIntent(()=>prepareMutation(api.privacy.approvePrivacyPlan,{
+                    caseId:selected.caseId,planId:selected.actionPlanId!,planDigest:plan.planDigest,
+                    precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
+                  },selected.caseId),async()=>{setSelected((await api.privacy.getPrivacyCase({caseId:selected.caseId})).privacyCase);await query.reload();});
+                }}}>Утвердить точный план</Button>}
+            </>}
+        </>}
+        {selected.status===PrivacyCaseStatus.PLANNED&&<p>План утверждён. Исполнение и результаты владельцев ещё не подтверждены.</p>}
       </Card>}
       {exportCaseId&&<Card title="Экспорт исходной записи по обращению">
         <p>CSV включает только исходную запись подтверждённого человека. Это часть ответа, а не полный экспорт персональных данных.</p>

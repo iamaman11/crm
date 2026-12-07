@@ -1099,6 +1099,18 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_privacy.v2.PrivacyCaseService/GetPrivacyPlan",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/ApprovePrivacyPlan",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.customer_privacy.v2.PrivacyCaseService/GetOwnPrivacyScopeCapture",
         RpcPolicy {
             permission: RpcPermission::Read,
