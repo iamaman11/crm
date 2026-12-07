@@ -830,9 +830,9 @@ pub(super) async fn list_request_drafts(
     query.push_str(" ORDER BY id LIMIT ?");
     params.push(JsValue::from_f64((size + 1) as f64));
     let mut rows = bind(db, &query, &params)?
-    .all()
-    .await?
-    .results::<RequestRow>()?;
+        .all()
+        .await?
+        .results::<RequestRow>()?;
     let next = if rows.len() > size {
         rows.truncate(size);
         rows.last()

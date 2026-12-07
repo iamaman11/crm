@@ -459,17 +459,28 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal(expiredDraft.draft?.version,2n);
  assert.equal((await fixtureRpc(dispatch,methods.expireEnrichmentDraft,admin,expire)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:"",receiptIdempotencyKey:expire.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,2n);
- await sendFixtureRpc(dispatch,methods.cancelEnrichmentDraft,admin,{...expire,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-expiry-cas"}},409);
+ assert.equal((await fixtureRpcError(dispatch,methods.cancelEnrichmentDraft,admin,{...expire,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-expiry-cas"}})).body.code,"aborted");
+ assert.equal((await fixtureRpcError(dispatch,methods.cancelEnrichmentDraft,admin,expire)).body.code,"aborted");
  const expiredPage=(await fixtureRpc(dispatch,methods.listEnrichmentDrafts,viewer,{partyId:foreignParty,status:EnrichmentDraftStatusFilter.EXPIRED,page:{pageSize:1}})).body;
  assert.deepEqual(expiredPage.drafts.map(d=>d.requestId),[historicalId]);
  assert.equal(expiredPage.pageInfo?.nextPageToken??"","");
  const createdPage=(await fixtureRpc(dispatch,methods.listEnrichmentDrafts,viewer,{partyId:foreignParty,status:EnrichmentDraftStatusFilter.CREATED,page:{pageSize:1}})).body;
  assert.deepEqual(createdPage.drafts.map(d=>d.requestId),[foreignDraft.requestId]);
+ assert.equal((await fixtureRpcError(dispatch,methods.listEnrichmentDrafts,viewer,{partyId:foreignParty,status:99 as EnrichmentDraftStatusFilter,page:{pageSize:1}})).body.code,"invalid_argument");
  const beforeDraftRecheck=await draftCounts();
  const readback=await fixtureRpc(dispatch,methods.previewEnrichment,viewer,{...draftInput.target,partyId:foreignParty});
+ assert.equal(readback.body.configurationReady,true);
  assert.equal(readback.body.policyApproved,false);
  assert.equal(readback.body.providerExecutionAvailable,false);
  assert.deepEqual(await draftCounts(),beforeDraftRecheck);
+ await fixtureRpc(dispatch,PartyService.method.updateParty,admin,{partyId:foreignParty,displayName:"Updated other draft fixture",
+   precondition:{expectedVersion:1n,idempotencyKey:"enrichment-stale-draft-recheck"}});
+ const beforeStaleRecheck=await draftCounts();
+ const staleReadback=await fixtureRpc(dispatch,methods.previewEnrichment,viewer,{...draftInput.target,partyId:foreignParty});
+ assert.equal(staleReadback.body.configurationReady,false);
+ assert.ok(staleReadback.body.configurationBlockers.includes("party_version_changed"));
+ assert.deepEqual(await draftCounts(),beforeStaleRecheck);
+ assert.equal((await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:foreignDraft.requestId})).body.draft?.partyVersion,1n);
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-expiry",result:"PASS",historical_fixture:true,premature_denied:true,cas:true,replay:true,receipt:true,audit_failure_atomic:true,filtered_page:true}));
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-draft",result:"PASS",
    original_owner:true,tenant_isolation:true,viewer_denied:true,create_cancel:true,receipt_replay:true,

@@ -314,11 +314,15 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         use enrichment_wire::EnrichmentDraftStatusFilter as Status;
         let status = match req.status {
             buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_UNSPECIFIED) => None,
-            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_CREATED) => Some("created"),
+            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_CREATED) => {
+                Some("created")
+            }
             buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_CANCELLED) => {
                 Some("cancelled")
             }
-            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_EXPIRED) => Some("expired"),
+            buffa::EnumValue::Known(Status::ENRICHMENT_DRAFT_STATUS_FILTER_EXPIRED) => {
+                Some("expired")
+            }
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ENRICHMENT_DRAFT_STATUS_FILTER_INVALID",
