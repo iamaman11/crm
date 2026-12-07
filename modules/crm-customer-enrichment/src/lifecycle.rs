@@ -1402,7 +1402,8 @@ impl ApplicationAttempt {
             || self.tenant_id != *request.tenant_id()
             || !matches!(
                 request.status(),
-                EnrichmentRequestStatus::SuggestionsMaterialized | EnrichmentRequestStatus::Completed
+                EnrichmentRequestStatus::SuggestionsMaterialized
+                    | EnrichmentRequestStatus::Completed
             )
             || suggestion.request_id != *request.request_id()
             || request.response_receipt_id() != Some(suggestion.response_receipt_id())
@@ -1426,13 +1427,23 @@ impl ApplicationAttempt {
             ));
         }
         // Re-run the same original planning invariants without issuing a new key.
-        Self::plan(
+        let plan = Self::plan(
             self.tenant_id.clone(),
             suggestion,
             decision,
             self.application_generation,
             at_unix_ms,
         )?;
+        if plan.attempt_id != self.attempt_id
+            || plan.target_idempotency_key != self.target_idempotency_key
+            || plan.owner_capability_id != self.owner_capability_id
+            || plan.owner_capability_version != self.owner_capability_version
+        {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_APPLICATION_BINDING_MISMATCH",
+                "the stored attempt differs from the original owner command identity",
+            ));
+        }
         let EnrichmentPolicyDecision::Allowed { decision_id, .. } = policy else {
             return Err(conflict(
                 "CUSTOMER_ENRICHMENT_APPLICATION_POLICY_DENIED",
@@ -1448,7 +1459,7 @@ impl ApplicationAttempt {
         if party.party_id.as_str() != self.target.resource_id
             || party.resource_version != expected
             || party.observed_at_unix_ms < 0
-            || u64::try_from(party.observed_at_unix_ms).ok() > Some(at_unix_ms)
+            || u64::try_from(party.observed_at_unix_ms).is_ok_and(|time| time > at_unix_ms)
         {
             return Err(conflict(
                 "CUSTOMER_ENRICHMENT_APPLICATION_TARGET_CHANGED",
@@ -1482,12 +1493,15 @@ impl ApplicationAttempt {
         at_unix_ms: u64,
     ) -> Result<ReplayDisposition, SdkError> {
         let version = |actual: i64| {
-            u64::try_from(actual).ok().filter(|v| *v > 0).ok_or_else(|| {
-                conflict(
-                    "CUSTOMER_ENRICHMENT_APPLICATION_TARGET_VERSION_INVALID",
-                    "the original owner returned an invalid Party version",
-                )
-            })
+            u64::try_from(actual)
+                .ok()
+                .filter(|v| *v > 0)
+                .ok_or_else(|| {
+                    conflict(
+                        "CUSTOMER_ENRICHMENT_APPLICATION_TARGET_VERSION_INVALID",
+                        "the original owner returned an invalid Party version",
+                    )
+                })
         };
         let outcome = match result {
             PartyDisplayNameApplicationResult::Applied {
@@ -1502,15 +1516,13 @@ impl ApplicationAttempt {
                     ));
                 }
                 ApplicationOutcome::Succeeded {
-                    business_transaction_id: BusinessTransactionId::try_new(
-                        business_transaction_id,
-                    )
-                    .map_err(|_| {
-                        conflict(
-                            "CUSTOMER_ENRICHMENT_APPLICATION_TRANSACTION_INVALID",
-                            "the original owner must confirm a valid transaction identity",
-                        )
-                    })?,
+                    business_transaction_id: BusinessTransactionId::try_new(business_transaction_id)
+                        .map_err(|_| {
+                            conflict(
+                                "CUSTOMER_ENRICHMENT_APPLICATION_TRANSACTION_INVALID",
+                                "the original owner must confirm a valid transaction identity",
+                            )
+                        })?,
                     resulting_target_version: resulting,
                 }
             }

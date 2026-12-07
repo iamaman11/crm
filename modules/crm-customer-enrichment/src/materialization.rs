@@ -45,8 +45,13 @@ pub fn record_and_materialize_provider_response(
         ));
     }
     let mut next = request.clone();
-    let receipt =
-        record_dispatched_provider_response(&mut next, dispatch, profile, response, recorded_at_unix_ms)?;
+    let receipt = record_dispatched_provider_response(
+        &mut next,
+        dispatch,
+        profile,
+        response,
+        recorded_at_unix_ms,
+    )?;
     let suggestions = match receipt.response_class() {
         ProviderResponseClass::Success | ProviderResponseClass::NoMatch => {
             materialize_suggestions(
@@ -500,13 +505,19 @@ mod tests {
             40,
         )
         .unwrap();
-        assert_eq!(request.status(), EnrichmentRequestStatus::SuggestionsMaterialized);
+        assert_eq!(
+            request.status(),
+            EnrichmentRequestStatus::SuggestionsMaterialized
+        );
         assert_eq!(request.response_receipt_id(), Some(receipt.receipt_id()));
         assert_eq!(suggestions.len(), 1);
         assert_eq!(suggestions[0].response_receipt_id(), receipt.receipt_id());
         assert_eq!(suggestions[0].proposed_value(), "Verified Company");
         let bytes = crate::encode_enrichment_request_state(&request).unwrap();
-        assert_eq!(crate::decode_enrichment_request_state(&bytes).unwrap(), request);
+        assert_eq!(
+            crate::decode_enrichment_request_state(&bytes).unwrap(),
+            request
+        );
     }
 
     #[test]
@@ -514,29 +525,78 @@ mod tests {
         let (mut request, dispatch, profile, mapping) = dispatched_fixture(true);
         let before = request.clone();
         let proposal = candidate(&request, "Verified Company", None);
-        assert!(record_and_materialize_provider_response(
-            &mut request, &dispatch, &profile, &mapping,
-            response(ProviderResponseClass::Success), vec![proposal], 40,
-        ).is_err());
+        assert!(
+            record_and_materialize_provider_response(
+                &mut request,
+                &dispatch,
+                &profile,
+                &mapping,
+                response(ProviderResponseClass::Success),
+                vec![proposal],
+                40,
+            )
+            .is_err()
+        );
         assert_eq!(request, before);
         let mut obsolete_dispatch = dispatch.clone();
         obsolete_dispatch.retry_generation += 1;
-        assert!(record_and_materialize_provider_response(
-            &mut request, &obsolete_dispatch, &profile, &mapping,
-            response(ProviderResponseClass::NoMatch), vec![], 40,
-        ).is_err());
+        assert!(
+            record_and_materialize_provider_response(
+                &mut request,
+                &obsolete_dispatch,
+                &profile,
+                &mapping,
+                response(ProviderResponseClass::NoMatch),
+                vec![],
+                40,
+            )
+            .is_err()
+        );
+        assert_eq!(request, before);
+        let mut foreign_dispatch = dispatch.clone();
+        foreign_dispatch.tenant_id = TenantId::try_new("tenant-b").unwrap();
+        assert!(
+            record_and_materialize_provider_response(
+                &mut request,
+                &foreign_dispatch,
+                &profile,
+                &mapping,
+                response(ProviderResponseClass::NoMatch),
+                vec![],
+                40,
+            )
+            .is_err()
+        );
         assert_eq!(request, before);
         let mut late = response(ProviderResponseClass::NoMatch);
         late.retrieved_at_unix_ms = 100;
-        assert!(record_and_materialize_provider_response(
-            &mut request, &dispatch, &profile, &mapping, late, vec![], 100,
-        ).is_err());
+        assert!(
+            record_and_materialize_provider_response(
+                &mut request,
+                &dispatch,
+                &profile,
+                &mapping,
+                late,
+                vec![],
+                100,
+            )
+            .is_err()
+        );
         assert_eq!(request, before);
         let mut forbidden = response(ProviderResponseClass::NoMatch);
         forbidden.protected_evidence_reference = Some("protected-a".to_owned());
-        assert!(record_and_materialize_provider_response(
-            &mut request, &dispatch, &profile, &mapping, forbidden, vec![], 40,
-        ).is_err());
+        assert!(
+            record_and_materialize_provider_response(
+                &mut request,
+                &dispatch,
+                &profile,
+                &mapping,
+                forbidden,
+                vec![],
+                40,
+            )
+            .is_err()
+        );
         assert_eq!(request, before);
     }
 
@@ -544,33 +604,62 @@ mod tests {
     fn no_match_and_failure_are_distinct_and_retry_preserves_request_codec() {
         let (mut request, dispatch, profile, mapping) = dispatched_fixture(false);
         let (receipt, suggestions) = record_and_materialize_provider_response(
-            &mut request, &dispatch, &profile, &mapping,
-            response(ProviderResponseClass::NoMatch), vec![], 40,
-        ).unwrap();
+            &mut request,
+            &dispatch,
+            &profile,
+            &mapping,
+            response(ProviderResponseClass::NoMatch),
+            vec![],
+            40,
+        )
+        .unwrap();
         assert_eq!(receipt.response_class(), ProviderResponseClass::NoMatch);
         assert!(suggestions.is_empty());
-        assert_eq!(request.status(), EnrichmentRequestStatus::SuggestionsMaterialized);
+        assert_eq!(
+            request.status(),
+            EnrichmentRequestStatus::SuggestionsMaterialized
+        );
 
         let (mut request, dispatch, profile, mapping) = dispatched_fixture(false);
         let before = request.clone();
         let proposal = candidate(&request, "Not a valid failure proposal", None);
-        assert!(record_and_materialize_provider_response(
-            &mut request, &dispatch, &profile, &mapping,
-            response(ProviderResponseClass::RetryableFailure), vec![proposal], 40,
-        ).is_err());
+        assert!(
+            record_and_materialize_provider_response(
+                &mut request,
+                &dispatch,
+                &profile,
+                &mapping,
+                response(ProviderResponseClass::RetryableFailure),
+                vec![proposal],
+                40,
+            )
+            .is_err()
+        );
         assert_eq!(request, before);
         let (receipt, suggestions) = record_and_materialize_provider_response(
-            &mut request, &dispatch, &profile, &mapping,
-            response(ProviderResponseClass::RetryableFailure), vec![], 40,
-        ).unwrap();
-        assert_eq!(receipt.response_class(), ProviderResponseClass::RetryableFailure);
+            &mut request,
+            &dispatch,
+            &profile,
+            &mapping,
+            response(ProviderResponseClass::RetryableFailure),
+            vec![],
+            40,
+        )
+        .unwrap();
+        assert_eq!(
+            receipt.response_class(),
+            ProviderResponseClass::RetryableFailure
+        );
         assert!(suggestions.is_empty());
         assert_eq!(request.status(), EnrichmentRequestStatus::FailedRetryable);
         assert!(request.response_receipt_id().is_none());
         request.queue(50).unwrap();
         assert_eq!(request.retry_generation(), 1);
         let bytes = crate::encode_enrichment_request_state(&request).unwrap();
-        assert_eq!(crate::decode_enrichment_request_state(&bytes).unwrap(), request);
+        assert_eq!(
+            crate::decode_enrichment_request_state(&bytes).unwrap(),
+            request
+        );
     }
 
     #[test]
@@ -578,18 +667,36 @@ mod tests {
         let (mut request, dispatch, profile, mapping) = dispatched_fixture(true);
         let proposal = candidate(&request, "Verified Company", Some(9_000));
         let (_, suggestions) = record_and_materialize_provider_response(
-            &mut request, &dispatch, &profile, &mapping,
-            response(ProviderResponseClass::Success), vec![proposal], 40,
-        ).unwrap();
+            &mut request,
+            &dispatch,
+            &profile,
+            &mapping,
+            response(ProviderResponseClass::Success),
+            vec![proposal],
+            40,
+        )
+        .unwrap();
         let suggestion = &suggestions[0];
         let decision = crate::ReviewDecision::decide(
-            suggestion, ActorId::try_new("reviewer-a").unwrap(),
-            crate::ReviewDecisionKind::Accepted, "1.0.0", "accepted",
-            crate::ApprovalRequirement::NotRequired, None, 45, Some(90),
-        ).unwrap();
+            suggestion,
+            ActorId::try_new("reviewer-a").unwrap(),
+            crate::ReviewDecisionKind::Accepted,
+            "1.0.0",
+            "accepted",
+            crate::ApprovalRequirement::NotRequired,
+            None,
+            45,
+            Some(90),
+        )
+        .unwrap();
         let mut attempt = crate::ApplicationAttempt::plan(
-            request.tenant_id().clone(), suggestion, &decision, 0, 50,
-        ).unwrap();
+            request.tenant_id().clone(),
+            suggestion,
+            &decision,
+            0,
+            50,
+        )
+        .unwrap();
         let party = crate::PartySnapshot {
             party_id: dispatch.party_id.clone(),
             display_name: dispatch.current_display_name.clone(),
@@ -606,38 +713,85 @@ mod tests {
             policy_version: "1.0.0".to_owned(),
             safe_reason_code: "denied".to_owned(),
         };
-        assert!(attempt.party_display_name_command(
-            &request, suggestion, &decision, &party, actor.clone(), &denied, 50,
-        ).is_err());
+        assert!(
+            attempt
+                .party_display_name_command(
+                    &request,
+                    suggestion,
+                    &decision,
+                    &party,
+                    actor.clone(),
+                    &denied,
+                    50,
+                )
+                .is_err()
+        );
         let mut stale_party = party.clone();
         stale_party.resource_version += 1;
-        assert!(attempt.party_display_name_command(
-            &request, suggestion, &decision, &stale_party, actor.clone(), &allowed, 50,
-        ).is_err());
-        let command = attempt.party_display_name_command(
-            &request, suggestion, &decision, &party, actor.clone(), &allowed, 50,
-        ).unwrap();
+        assert!(
+            attempt
+                .party_display_name_command(
+                    &request,
+                    suggestion,
+                    &decision,
+                    &stale_party,
+                    actor.clone(),
+                    &allowed,
+                    50,
+                )
+                .is_err()
+        );
+        let command = attempt
+            .party_display_name_command(
+                &request,
+                suggestion,
+                &decision,
+                &party,
+                actor.clone(),
+                &allowed,
+                50,
+            )
+            .unwrap();
         assert_eq!(command.reviewed_display_name, "Verified Company");
         assert_eq!(command.expected_party_resource_version, 7);
-        assert_eq!(command.target_idempotency_key, attempt.target_idempotency_key().as_str());
         assert_eq!(
-            attempt.party_display_name_command(
-                &request, suggestion, &decision, &party, actor, &allowed, 51,
-            ).unwrap(), command,
+            command.target_idempotency_key,
+            attempt.target_idempotency_key().as_str()
         );
-        assert!(attempt.record_party_display_name_result(
-            crate::PartyDisplayNameApplicationResult::Applied {
-                business_transaction_id: "owner-tx-a".to_owned(),
-                resulting_party_resource_version: 9,
-            }, 55,
-        ).is_err());
+        assert_eq!(
+            attempt
+                .party_display_name_command(
+                    &request,
+                    suggestion,
+                    &decision,
+                    &party,
+                    actor,
+                    &allowed,
+                    51,
+                )
+                .unwrap(),
+            command,
+        );
+        assert!(
+            attempt
+                .record_party_display_name_result(
+                    crate::PartyDisplayNameApplicationResult::Applied {
+                        business_transaction_id: "owner-tx-a".to_owned(),
+                        resulting_party_resource_version: 9,
+                    },
+                    55,
+                )
+                .is_err()
+        );
         assert!(attempt.recorded_outcome().is_none());
         let outcome = crate::PartyDisplayNameApplicationResult::Applied {
             business_transaction_id: "owner-tx-a".to_owned(),
             resulting_party_resource_version: 8,
         };
         assert_eq!(
-            attempt.record_party_display_name_result(outcome.clone(), 55).unwrap(),
+            attempt
+                .record_party_display_name_result(outcome.clone(), 55)
+                .unwrap(),
             crate::ReplayDisposition::New,
         );
         assert_eq!(
