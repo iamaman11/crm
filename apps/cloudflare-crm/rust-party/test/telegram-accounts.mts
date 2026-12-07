@@ -915,7 +915,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   // reverse-arrival chain. Measure real queries; these are fixture sizes,
   // not application limits. No plaintext index and no sleep.
   const scaleIds=Array.from({length:32},(_,index)=>"<scale-"+index+"-"+randomUUID()+"@example.test>");
-  const scaleRoots=Array.from({length:32},(_,index)=>"<root-"+index+"-"+randomUUID()+"@example.test>");
+  const scaleRoots=Array.from({length:128},(_,index)=>"<root-"+index+"-"+randomUUID()+"@example.test>");
   let scaleLatest="";
   for(let index=scaleIds.length-1;index>=0;index--){
     const id=scaleIds[index];
@@ -933,7 +933,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   let scaleToken="",scalePages=0;
   do{
     const page=await fixtureRpc(dispatch,emailRpc.listEmailThreads,owner,{
-      accountId:emailId,page:{pageSize:7,pageToken:scaleToken},
+      accountId:emailId,page:{pageSize:25,pageToken:scaleToken},
     });
     for(const thread of page.body.threads){
       assert.ok(!scaleThreads.has(thread.threadId),"thread pagination must not repeat a root");
@@ -948,7 +948,8 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
     scaleToken=next;
     scalePages++;
   }while(scaleToken);
-  assert.equal(scaleThreads.size,38,"five existing threads plus 32 roots and one resolved chain");
+  assert.equal(scaleThreads.size,134,"five existing threads plus 128 roots and one resolved chain");
+  assert.equal(scalePages,6);
   const listElapsed=Math.round(performance.now()-started);
   const detailStarted=performance.now();
   const threadIds:string[]=[];
@@ -985,7 +986,7 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   })).status,403);
   assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n),scaleAudit);
   console.log(JSON.stringify({event:"crm.native-communications-email-scale",result:"PASS",
-    added_observations:64,chain_messages:32,threads:scaleThreads.size,pages:scalePages,
+    added_observations:160,chain_messages:32,threads:scaleThreads.size,pages:scalePages,
     list_elapsed_ms:listElapsed,detail_pages:detailPages,detail_elapsed_ms:Math.round(performance.now()-detailStarted)}));
 
   // Seed a synthetic provider observation using the same account-scoped

@@ -135,8 +135,11 @@ RFC root identity as detail. Search reuses already decrypted page rows and
 fetches only additional ancestors. A detail read returns a chronological keyset page of exact thread members.
 The existing indexed projection selects the page before decrypting message
 bodies, with the selected observation and page ancestors authenticated by
-the domain graph. The cursor is scoped to the resolved root. Full-mailbox
-recursive projection and long ancestor paths still require workload validation.
+the domain graph. The cursor is scoped to the resolved root. Detail classification traverses
+only the indexed connected component, in both directions so conflicting and
+missing references remain detectable. List classification still operates on
+the visible mailbox graph; long connected components and large mailboxes
+require workload validation.
 Missing ancestors and conflicting roots remain explicit and isolated; identical
 subjects never merge. The common channel Inbox uses the same scoped thread
 projection, one representative per resolved RFC thread; a search for an older

@@ -1215,17 +1215,43 @@ async fn resolve_page_threads(
 pub(super) enum ThreadProjectionScope {
     Account,
     Tenant,
+    RootComponent,
 }
 
 pub(super) fn thread_projection(scope: ThreadProjectionScope) -> String {
-    let (account_filter, identity) = match scope {
-        ThreadProjectionScope::Account => ("AND o.account_id=?2", "?3"),
-        ThreadProjectionScope::Tenant => ("AND ?3 IS NULL", "?2"),
+    // Detail reads can restrict the same classification to the indexed
+    // connected component of the known root, without changing its meaning.
+    // Include both directions: a descendant may refer to a second root,
+    // a missing parent or a cycle and must still be classified as ambiguous
+    // or pending, not silently joined to the selected root.
+    let (prefix, source, account_filter, identity) = match scope {
+        ThreadProjectionScope::Account => (
+            "",
+            "crm_email_observations o",
+            "AND o.account_id=?2",
+            "?3",
+        ),
+        ThreadProjectionScope::Tenant => ("", "crm_email_observations o", "AND ?3 IS NULL", "?2"),
+        ThreadProjectionScope::RootComponent => (
+            r#"email_component(key) AS (
+               SELECT ?4 UNION
+               SELECT r.message_key FROM email_component c
+                 JOIN crm_email_observation_references r
+                   ON r.tenant=?1 AND r.account_id=?2 AND r.referenced_message_key=c.key
+               UNION
+               SELECT r.referenced_message_key FROM email_component c
+                 JOIN crm_email_observation_references r
+                   ON r.tenant=?1 AND r.account_id=?2 AND r.message_key=c.key
+             ),"#,
+            "email_component c JOIN crm_email_observations o ON o.tenant=?1 AND o.account_id=?2 AND o.message_key=c.key",
+            "AND o.account_id=?2",
+            "?3",
+        ),
     };
     format!(
-        r#"email_visible AS (
+        r#"{prefix}email_visible AS (
            SELECT o.account_id,o.message_key,o.occurred_at
-           FROM crm_email_observations o
+           FROM {source}
            WHERE o.tenant=?1 {account_filter}
              AND EXISTS(SELECT 1 FROM crm_email_account_access x
                WHERE x.tenant=o.tenant AND x.account_id=o.account_id AND x.identity={identity})
@@ -1729,7 +1755,7 @@ pub async fn get_observation_thread(
     };
     let db = human_db(env, actor)?;
     draft_access(&db, actor, account, false).await?;
-    let projection = thread_projection(ThreadProjectionScope::Account);
+    let projection = thread_projection(ThreadProjectionScope::RootComponent);
     let sql = format!(
         r#"WITH RECURSIVE {projection}
          SELECT {OBSERVATION_COLUMNS}
