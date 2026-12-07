@@ -313,6 +313,97 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   console.log(JSON.stringify({event:"crm.native-w8-manual-deferred",result:"PASS",
     signed_manual_claim:true,claim_receipt:true,approval:true,wait_before_due:true,closed_ui:true,reload:true,
     one_effect:true,initiator_revocation:true,restoration_fenced:true,manual_retry_fenced:true}));
+  // Timer-specific publication, revision and authority proof. Generic Deal
+  // wait tests do not establish the distinct scheduled occurrence boundary.
+  {
+    const ruleId="w8-timer-pinned-"+suffix;
+    const start=Date.now()+120_000;
+    const day=86_400_000;
+    const anchor=start-day;
+    const put={ruleId,trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,
+      taskSubject:"W8 timer original revision",assigneeEmail:first,dueAfterSeconds:0n,
+      scheduleAccountId:accountId,scheduleStartMillis:BigInt(anchor),
+      scheduleIntervalSeconds:86_400n,waitAfterSeconds:120n};
+    assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{
+      ...put,precondition:key("timer-pinned-rule")
+    })).status,200);
+    const rows=()=>sql("SELECT rule_version,source_schedule_millis FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY rule_version,source_schedule_millis","tenant-a",ruleId);
+    await tickAt(start-1);
+    assert.deepEqual(await rows(),[],"prepublication occurrences must never be backfilled");
+    await tickAt(start);
+    const read={ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,
+      sourceId:"schedule-"+start,expectedRuleVersion:1n};
+    const get=async()=>(await fixtureRpc(dispatch,methods.getAutomationRun,viewer,read)).body.run;
+    const original=await get();assert.ok(original);
+    assert.equal(original.disposition,15);assert.equal(original.attemptCount,0n);
+    assert.equal(original.waitUntilUnixMillis,BigInt(start+120_000));
+    assert.equal(await count(original.taskId),0);
+    const nextStart=start+60_000;
+    const next={...put,taskSubject:"W8 timer second revision",scheduleStartMillis:BigInt(nextStart),
+      scheduleIntervalSeconds:0n,waitAfterSeconds:0n};
+    assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{
+      ...next,precondition:key("timer-pinned-v2",1n)
+    })).status,200);
+    await reloadAutomationWorker();
+    assert.deepEqual(await get(),original);
+    await tickAt(nextStart-1);
+    assert.deepEqual(await rows(),[{rule_version:1,source_schedule_millis:start}]);
+    await tickAt(nextStart);
+    const secondRead={...read,sourceId:"schedule-"+nextStart,expectedRuleVersion:2n};
+    const secondRun=(await fixtureRpc(dispatch,methods.getAutomationRun,viewer,secondRead)).body.run;
+    assert.ok(secondRun);assert.equal(secondRun.status,2);
+    assert.notEqual(secondRun.taskId,original.taskId);
+    assert.equal(await count(secondRun.taskId),1);
+    await tickAt(start+120_000-1);
+    assert.equal((await get())?.disposition,15);assert.equal(await count(original.taskId),0);
+    await Promise.all([tickAt(start+120_000),tickAt(start+120_000)]);
+    assert.equal((await get())?.status,2);assert.equal(await count(original.taskId),1);
+    assert.equal((await sql("SELECT json_extract(task_intent,'$.subject') subject FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",original.taskId))[0]?.subject,put.taskSubject);
+    assert.equal((await sql("SELECT json_extract(task_intent,'$.subject') subject FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",secondRun.taskId))[0]?.subject,next.taskSubject);
+    assert.deepEqual(await rows(),[{rule_version:1,source_schedule_millis:start},{rule_version:2,source_schedule_millis:nextStart}]);
+    assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{
+      ...next,enabled:false,precondition:key("timer-pinned-disable",2n)
+    })).status,200);
+
+    const revokedStart=start+180_000;
+    const revokedPut={...put,ruleId:"w8-timer-revoked-"+suffix,
+      scheduleStartMillis:BigInt(revokedStart),scheduleIntervalSeconds:0n};
+    // The existing publisher was restored above at membership version 3.
+    assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,jwt(publisher),{
+      ...revokedPut,precondition:key("timer-revoked-rule")
+    })).status,200);
+    await tickAt(revokedStart);
+    const revokedRead={ruleId:revokedPut.ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,
+      sourceId:"schedule-"+revokedStart,expectedRuleVersion:1n};
+    const revokedGet=async()=>(await fixtureRpc(dispatch,methods.getAutomationRun,viewer,revokedRead)).body.run;
+    const revokedRun=await revokedGet();assert.ok(revokedRun);
+    assert.equal(revokedRun.disposition,15);assert.equal(await count(revokedRun.taskId),0);
+    assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{
+      email:publisher,active:false,precondition:key("timer-publisher-revoke",3n)
+    })).status,200);
+    await reloadAutomationWorker();
+    await tickAt(Number(revokedRun.waitUntilUnixMillis));
+    assert.equal((await revokedGet())?.disposition,12);
+    assert.equal((await revokedGet())?.attemptCount,0n);
+    assert.equal(await count(revokedRun.taskId),0);
+    assert.equal((await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{
+      email:publisher,active:true,precondition:key("timer-publisher-restore",4n)
+    })).status,200);
+    await tickAt(Number(revokedRun.waitUntilUnixMillis)+1);
+    assert.equal((await revokedGet())?.disposition,12);
+    assert.equal(await count(revokedRun.taskId),0);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",revokedRun.taskId))[0]?.n,0);
+    assert.equal((await fixtureRpc(dispatch,methods.cancelAutomationRun,admin,{
+      ...revokedRead,precondition:key("timer-revoked-cancel")
+    })).status,200);
+    assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{
+      ...revokedPut,enabled:false,precondition:key("timer-revoked-disable",1n)
+    })).status,200);
+    console.log(JSON.stringify({event:"crm.native-w8-schedule-revision-authority",result:"PASS",
+      no_prepublication_backfill:true,pinned_wait_revision:true,new_revision_distinct:true,
+      native_reload:true,one_receipt_per_occurrence:true,revoked_publisher_zero_effect:true,
+      restoration_fenced:true}));
+  }
   console.log(JSON.stringify({event:"crm.native-f2-durable-approvals",result:"PASS",serial:true,parallel:true,
     native_worker_reload_join:true,partial_decision_persisted:true,approval_receipt_replayed:true,
     signed_authority:true,receipt_recovery:true,expiry:true,cancellation:true,revocation_fenced:true,
