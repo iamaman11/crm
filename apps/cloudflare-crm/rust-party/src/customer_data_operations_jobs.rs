@@ -2203,6 +2203,21 @@ pub(super) async fn start_export_execution(
         let job = read_export_job(db, &actor.tenant, job_id)
             .await?
             .ok_or_else(|| worker::Error::RustError("CUSTOMER_DATA_EXPORT_JOB_NOT_FOUND".into()))?;
+        if let Some(subject) = job.specification().scope().privacy_subject() {
+            let current = privacy_export_scope(
+                db,
+                actor,
+                subject.case_id().as_str(),
+                subject.case_version(),
+                None,
+            )
+            .await?;
+            match current {
+                Ok(scope) if &scope == job.specification().scope() => {}
+                Ok(_) => return Ok(Err(conflict("PRIVACY_EXPORT_SUBJECT_CHANGED"))),
+                Err(failure) => return Ok(Err(failure)),
+            }
+        }
         return Ok(Ok((job, true, old.original_request_id)));
     }
     let Some(record) = export_job_record(db, &actor.tenant, job_id).await? else {
@@ -2752,12 +2767,14 @@ pub(super) async fn get_export_artifact_chunk(
           AND json_extract(c.state,'$.kind') IN ('access','portability_export')
           AND json_extract(c.state,'$.subject_binding.canonical_party_id')=json_extract(j.state,'$.specification.scope.privacy_subject.party_id')
           AND (json_extract(c.state,'$.status.code')='subject_verified'
-           OR EXISTS(SELECT 1 FROM crm_privacy_approved_party_export_target v
-            WHERE v.tenant=c.tenant AND v.case_id=c.id AND v.case_version=c.version))
+           OR (EXISTS(SELECT 1 FROM crm_privacy_approved_party_export_target v
+            WHERE v.tenant=c.tenant AND v.case_id=c.id AND v.case_version=c.version)
+            AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=c.tenant
+             AND u.email=? AND u.active=1 AND u.role='admin')))
           AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=c.tenant
             AND i.status='active' AND (i.source_party=json_extract(c.state,'$.subject_binding.canonical_party_id')
              OR i.survivor_party=json_extract(c.state,'$.subject_binding.canonical_party_id')))))",
-      &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_f64(chunk_index as f64)])?
+      &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_f64(chunk_index as f64),JsValue::from_str(&actor.identity)])?
       .first::<ExportChunkRecord>(None).await? else{return Ok(None)};
     let bytes = unhex(&chunk.chunk_hex)?;
     if bytes.len() != chunk.size_bytes as usize || hex(Sha256::digest(&bytes)) != chunk.chunk_sha256

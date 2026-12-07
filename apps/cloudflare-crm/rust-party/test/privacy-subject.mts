@@ -872,12 +872,24 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  }
  const accessCsv=Buffer.concat(accessBytes.map(bytes=>Buffer.from(bytes))).toString("utf8");
  assert.ok(accessCsv.includes(pagingPersonId)&&!accessCsv.includes(r4Contact));
+ assert.equal((await fixtureRpc(dispatch,exportMethods.startPartyExportExecution,admin,exportExecuteInput)).body.receipt?.replayed,true);
+ const lateExportHold="late-export-hold-"+randomUUID();
+ await fixtureRpc(dispatch,privacy.placeLegalHold,admin,{...holdInput,holdId:lateExportHold,
+   precondition:{idempotencyKey:"place-"+lateExportHold}});
+ assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{
+   exportJobId:approvedExportId,chunkIndex:0})).body.code,"not_found");
+ assert.equal((await fixtureRpcError(dispatch,exportMethods.startPartyExportExecution,admin,exportExecuteInput)).body.code,"failed_precondition");
+ await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{holdId:lateExportHold,
+   precondition:{expectedVersion:1n,idempotencyKey:"release-"+lateExportHold}});
+ assert.equal((await fixtureRpc(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{
+   exportJobId:approvedExportId,chunkIndex:0})).status,200);
  assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:accessCaseId})).body.privacyCase?.status,6);
  assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,viewer,{exportJobId:approvedExportId,chunkIndex:0})).body.code,"permission_denied");
  assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,tenantB,{exportJobId:approvedExportId,chunkIndex:0})).body.code,"not_found");
  await fixtureRpc(dispatch,privacy.cancelPrivacyCase,admin,{
    caseId:accessCaseId,precondition:{expectedVersion:7n,idempotencyKey:"cancel-"+accessCaseId}});
  assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{exportJobId:approvedExportId,chunkIndex:0})).body.code,"not_found");
+ assert.equal((await fixtureRpcError(dispatch,exportMethods.startPartyExportExecution,admin,exportExecuteInput)).body.code,"aborted");
  console.log(JSON.stringify({event:"crm.native-w8-privacy-approved-party-disclosure",result:"PASS",
    original_csv_owner:true,plan_digest:true,exact_party_version:true,live_hold:true,download_revocation:true,whole_case_completed:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-approved-communication-effect",result:"PASS",
