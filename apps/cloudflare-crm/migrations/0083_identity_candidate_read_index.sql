@@ -1396,7 +1396,12 @@ CREATE TRIGGER crm_privacy_plan_guard BEFORE INSERT ON crm_privacy_action_plans 
    AND json_extract(NEW.plan_state,'$.lineage.scope_snapshot_binding_digest')=json_extract(s.discovery_state,'$.binding_digest')
    AND json_extract(NEW.plan_state,'$.lineage.policy_version')=json_extract(c.state,'$.policy_version')
    AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
-    AND i.status='active' AND (i.source_party=s.party_id OR i.survivor_party=s.party_id)))
+    AND i.status='active' AND (i.source_party=s.party_id OR i.survivor_party=s.party_id))
+   AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+     AND h.party_id=s.party_id AND h.status='active')=json_array_length(s.state,'$.active_holds')
+   AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+     AND h.party_id=s.party_id AND h.status='active'
+     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state)))
  OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
  OR json_extract(NEW.plan_state,'$.plan_id') IS NOT NEW.id
  OR json_extract(NEW.plan_state,'$.lineage.tenant_id') IS NOT NEW.tenant
@@ -1409,6 +1414,16 @@ CREATE TRIGGER crm_privacy_plan_guard BEFORE INSERT ON crm_privacy_action_plans 
  OR json_extract(NEW.scoping_state,'$.status.code') IS NOT 'scoping'
  OR json_extract(NEW.scoped_state,'$.status.code') IS NOT 'scoped'
  OR json_extract(NEW.final_state,'$.status.code') IS NOT 'awaiting_approval'
+ OR CAST(json_extract(NEW.scoping_state,'$.version') AS INTEGER) IS NOT NEW.source_version+1
+ OR CAST(json_extract(NEW.scoped_state,'$.version') AS INTEGER) IS NOT NEW.source_version+2
+ OR CAST(json_extract(NEW.final_state,'$.version') AS INTEGER) IS NOT NEW.source_version+3
+ OR json_extract(NEW.scoping_state,'$.case_id') IS NOT NEW.case_id
+ OR json_extract(NEW.scoped_state,'$.case_id') IS NOT NEW.case_id
+ OR json_extract(NEW.final_state,'$.case_id') IS NOT NEW.case_id
+ OR json_extract(NEW.scoping_state,'$.tenant_id') IS NOT NEW.tenant
+ OR json_extract(NEW.scoped_state,'$.tenant_id') IS NOT NEW.tenant
+ OR json_extract(NEW.final_state,'$.tenant_id') IS NOT NEW.tenant
+ OR json_extract(NEW.scoped_state,'$.scope_snapshot_id') IS NOT json_extract(NEW.plan_state,'$.lineage.scope_snapshot_id')
  OR json_extract(NEW.final_state,'$.action_plan_id') IS NOT NEW.id
  OR json_extract(NEW.final_state,'$.scope_snapshot_id') IS NOT json_extract(NEW.plan_state,'$.lineage.scope_snapshot_id')
  THEN RAISE(ABORT,'PRIVACY_PLAN_SOURCE_INVALID') END;

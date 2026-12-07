@@ -1624,12 +1624,77 @@ pub(super) struct SubmitPlanInput<'a> {
     pub(super) trace: &'a str,
 }
 
+async fn replay_plan_submission(
+    db: &D1Database,
+    tenant: &str,
+    input: &SubmitPlanInput<'_>,
+    hash: &str,
+) -> Result<Option<std::result::Result<Saved, Failure>>> {
+    let Some(saved) = replay(db, tenant, input.key, hash).await? else {
+        return Ok(None);
+    };
+    let saved = match saved {
+        Ok(saved) => saved,
+        Err(failure) => return Ok(Some(Err(failure))),
+    };
+    #[derive(Deserialize)]
+    struct Evidence {
+        id: String,
+        capture_id: String,
+        source_version: u64,
+        authority_reference: String,
+        plan_state: String,
+        retention_state: String,
+        final_state: String,
+    }
+    let evidence = bind(
+        db,
+        "SELECT id,capture_id,source_version,authority_reference,plan_state,retention_state,final_state
+         FROM crm_privacy_action_plans WHERE tenant=? AND case_id=? AND idem_key=? AND idem_digest=?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(input.case_id),
+            JsValue::from_str(input.key),
+            JsValue::from_str(hash),
+        ],
+    )?
+    .first::<Evidence>(None)
+    .await?;
+    let invalid = || worker::Error::RustError("PRIVACY_PLAN_RECEIPT_EVIDENCE_INVALID".into());
+    let evidence = evidence.ok_or_else(invalid)?;
+    let plan = crm_customer_privacy::decode_action_plan_state(evidence.plan_state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let retention =
+        crm_customer_privacy::decode_retention_decision_state(evidence.retention_state.as_bytes())
+            .map_err(|error| worker::Error::RustError(error.code))?;
+    if evidence.capture_id != input.capture_id
+        || evidence.source_version != input.expected_version
+        || evidence.authority_reference != input.authority
+        || saved.case != decode(&evidence.final_state)?
+        || saved.case.action_plan_id() != Some(plan.plan_id())
+        || saved.case.scope_snapshot_id() != Some(plan.lineage().scope_snapshot_id())
+        || plan.plan_id().as_str() != evidence.id
+        || plan.lineage().privacy_case_id() != saved.case.case_id()
+        || plan.lineage().tenant_id() != saved.case.tenant_id()
+        || plan.lineage().jurisdiction_code() != input.jurisdiction
+        || !plan.lineage().approval_required()
+        || plan.lineage().crypto_shred_supported()
+        || retention.action_plan_id() != plan.plan_id()
+        || retention.action_plan_digest() != plan.digest()
+    {
+        return Err(invalid());
+    }
+    Ok(Some(Ok(saved)))
+}
+
 pub(super) async fn submit_own_plan_for_approval(
     db: &D1Database,
     actor: &access::Actor,
     input: SubmitPlanInput<'_>,
 ) -> Result<std::result::Result<Saved, Failure>> {
-    use crm_customer_privacy::{ActionPlanningPolicy, PrivacyActionPlan, PrivacyRetentionDecisionSet};
+    use crm_customer_privacy::{
+        ActionPlanningPolicy, PrivacyActionPlan, PrivacyRetentionDecisionSet,
+    };
     let tenant = actor.tenant.as_str();
     if actor.role != "admin" || contact_points::signed_human_email(&actor.identity).is_none() {
         return Ok(Err(Failure::domain(
@@ -1657,7 +1722,7 @@ pub(super) async fn submit_own_plan_for_approval(
             input.authority
         ]),
     );
-    if let Some(saved) = replay(db, tenant, input.key, &hash).await? {
+    if let Some(saved) = replay_plan_submission(db, tenant, &input, &hash).await? {
         return Ok(saved);
     }
     if verified.case.version() != input.expected_version {
@@ -1731,7 +1796,12 @@ pub(super) async fn submit_own_plan_for_approval(
     };
     // Persist the retention evaluation as evidence only, not as approved
     // execution authority; approval/execution must re-evaluate live holds.
-    let holds = active_holds_for_preview(db, tenant, snapshot.lineage().canonical_party_id().as_str()).await?;
+    let holds = active_holds_for_preview(
+        db,
+        tenant,
+        snapshot.lineage().canonical_party_id().as_str(),
+    )
+    .await?;
     if holds != saved.preview.active_holds {
         return Ok(Err(Failure::domain(
             "PRIVACY_DISCOVERY_HOLDS_CHANGED",
@@ -1781,7 +1851,7 @@ pub(super) async fn submit_own_plan_for_approval(
     .await;
     match super::d1_write::confirm(
         result,
-        replay(db, tenant, input.key, &hash),
+        replay_plan_submission(db, tenant, &input, &hash),
         "PRIVACY_CASE_PLAN_CONFLICT",
         "PRIVACY_CASE_WRITE_UNCONFIRMED",
     )
@@ -1793,7 +1863,7 @@ pub(super) async fn submit_own_plan_for_approval(
     }
     // A successful insert alone is not sufficient: confirm the original
     // case receipt and exact canonical plan/retention evidence.
-    let Some(Ok(mut confirmed)) = replay(db, tenant, input.key, &hash).await? else {
+    let Some(Ok(mut confirmed)) = replay_plan_submission(db, tenant, &input, &hash).await? else {
         return Err(worker::Error::RustError("PRIVACY_PLAN_RECEIPT_MISSING".into()));
     };
     #[derive(Deserialize)]

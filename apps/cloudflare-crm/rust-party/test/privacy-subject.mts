@@ -660,6 +660,13 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:planCaseId})).body.privacyCase?.version,3n);
    assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_action_plans WHERE tenant=? AND case_id=?","tenant-a",planCaseId))[0]?.n,0);
  }finally{await sql("DROP TRIGGER fixture_plan_audit_fail");}
+ const planHoldId="privacy-plan-hold-"+randomUUID();
+ const planHold={...holdInput,holdId:planHoldId,
+   precondition:{idempotencyKey:"privacy-plan-hold-"+planHoldId}};
+ assert.equal((await fixtureRpc(dispatch,privacy.placeLegalHold,admin,planHold)).status,200);
+ assert.equal((await fixtureRpcError(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,planInput)).body.code,"failed_precondition");
+ assert.equal((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{
+   holdId:planHoldId,precondition:{expectedVersion:1n,idempotencyKey:"release-"+planHoldId}})).status,200);
  const submittedPlan=await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,planInput);
  assert.equal(submittedPlan.status,200,formatRpcFailure(submittedPlan));
  assert.equal(submittedPlan.body.privacyCase?.status,7);
