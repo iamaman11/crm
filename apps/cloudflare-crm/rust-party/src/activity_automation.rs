@@ -2105,10 +2105,10 @@ async fn scheduled_rule(
     id: &str,
     version: i64,
 ) -> Result<Option<RuleRow>, ConnectError> {
-    if let Some(current) = get(db, tenant, id).await? {
-        if current.version == version {
-            return Ok(Some(current));
-        }
+    if let Some(current) = get(db, tenant, id).await?
+        && current.version == version
+    {
+        return Ok(Some(current));
     }
     get_version(db, tenant, id, version).await
 }
