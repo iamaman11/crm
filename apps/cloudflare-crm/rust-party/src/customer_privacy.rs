@@ -2092,7 +2092,8 @@ async fn load_reviewed_plan(db: &D1Database, case: PrivacyCase) -> Result<Option
                 || approval_row.idem_digest != expected_hash
                 || committed.digest != expected_hash
                 || committed.state != approval_row.case_state
-                || committed.original_request_id.as_deref() != Some(approval_row.request_id.as_str())
+                || committed.original_request_id.as_deref()
+                    != Some(approval_row.request_id.as_str())
                 || decision.items() != retention.items()
                 || PrivacyRetentionDecisionSet::build(
                     &plan,
@@ -2383,11 +2384,10 @@ pub(super) async fn approve_plan(
         Err(failure) => return Ok(Err(failure)),
     };
     let comparison = compare_scope_previews(&review.capture.preview, &current, &review.case)?;
-    let snapshot = review
-        .capture
-        .discovery
-        .as_ref()
-        .ok_or_else(|| worker::Error::RustError("PRIVACY_DISCOVERY_SNAPSHOT_REQUIRED".into()))?;
+    let snapshot =
+        review.capture.discovery.as_ref().ok_or_else(|| {
+            worker::Error::RustError("PRIVACY_DISCOVERY_SNAPSHOT_REQUIRED".into())
+        })?;
     if comparison.snapshot.as_ref() != Some(snapshot.aggregation()) {
         return Ok(Err(Failure::domain(
             "PRIVACY_DISCOVERY_SCOPE_INCOMPLETE_OR_CHANGED",
@@ -2449,7 +2449,8 @@ pub(super) async fn approve_plan(
         Ok(super::d1_write::Confirmation::Replayed(saved)) => return Ok(saved),
         Err(failure) => return Ok(Err(Failure::Write(failure))),
     }
-    let Some(Ok(mut confirmed)) = replay_plan_approval(db, actor, &input, &hash, plan).await? else {
+    let Some(Ok(mut confirmed)) = replay_plan_approval(db, actor, &input, &hash, plan).await?
+    else {
         return Err(worker::Error::RustError(
             "PRIVACY_APPROVAL_RECEIPT_INVALID".into(),
         ));
@@ -3124,7 +3125,8 @@ pub(super) async fn place_restriction(
                 item.owner_module_id().as_str() == crm_parties::MODULE_ID
                     && item.resource_type() == "crm.parties.party"
                     && item.resource_id() == retention.canonical_party_id()
-                    && item.final_action() == crm_customer_privacy::PlannedPrivacyAction::RestrictOnly
+                    && item.final_action()
+                        == crm_customer_privacy::PlannedPrivacyAction::RestrictOnly
             })
         {
             return Ok(Err(Failure::domain(
@@ -3191,7 +3193,11 @@ pub(super) async fn place_restriction(
             let comparison =
                 compare_scope_previews(&review.capture.preview, &current, &review.case)?;
             if comparison.snapshot.as_ref()
-                != review.capture.discovery.as_ref().map(|snapshot| snapshot.aggregation())
+                != review
+                    .capture
+                    .discovery
+                    .as_ref()
+                    .map(|snapshot| snapshot.aggregation())
             {
                 return Ok(Err(Failure::domain(
                     "PRIVACY_DISCOVERY_SCOPE_INCOMPLETE_OR_CHANGED",

@@ -962,11 +962,13 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             }
             counts
                 .into_values()
-                .map(|(action, resource_count)| privacy_wire::PrivacyPlanActionCount {
-                    action: action.into(),
-                    resource_count,
-                    ..Default::default()
-                })
+                .map(
+                    |(action, resource_count)| privacy_wire::PrivacyPlanActionCount {
+                        action: action.into(),
+                        resource_count,
+                        ..Default::default()
+                    },
+                )
                 .collect::<Vec<_>>()
         };
         RpcResponse::ok(privacy_wire::GetPrivacyPlanResponse {
@@ -985,7 +987,14 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             jurisdiction_code: review.plan.lineage().jurisdiction_code().to_owned(),
             policy_version: review.plan.lineage().policy_version().as_str().to_owned(),
             policy_authority_reference: review.authority,
-            planned_actions: counts(review.plan.items().iter().map(|item| item.action()).collect()),
+            planned_actions: counts(
+                review
+                    .plan
+                    .items()
+                    .iter()
+                    .map(|item| item.action())
+                    .collect(),
+            ),
             retention_actions: counts(
                 review
                     .retention
