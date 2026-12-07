@@ -660,8 +660,7 @@ pub(super) async fn import_source_batch(
                 ErrorCode::InvalidArgument,
             )));
         }
-        if super::customer_privacy::active_processing_restriction(db, tenant, &row.party_id)
-            .await?
+        if super::customer_privacy::active_processing_restriction(db, tenant, &row.party_id).await?
         {
             return Ok(Err(MutationFailure::domain(
                 "PRIVACY_PROCESSING_RESTRICTED",
