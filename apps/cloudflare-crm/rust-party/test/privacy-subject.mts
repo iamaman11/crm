@@ -454,6 +454,55 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  }finally{await sql("DROP TRIGGER fixture_r4_privacy_audit_fail");}
  assert.equal((await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,failVerification)).status,200,
    "Retry after atomic rollback must commit exactly once");
+ // Execute only the connected communication control of a verified restriction
+ // case. No caller-supplied Party, no full-case completion and no foreign effect.
+ const executionCaseId="privacy-restrict-case-"+randomUUID();
+ await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+   caseId:executionCaseId,kind:3,precondition:{idempotencyKey:"create-"+executionCaseId}});
+ await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+   caseId:executionCaseId,precondition:{expectedVersion:1n,idempotencyKey:"submit-"+executionCaseId}});
+ const executionId="privacy-restrict-"+randomUUID();
+ const execution={restrictionId:executionId,privacyCaseId:executionCaseId,
+   expectedPrivacyCaseVersion:3n,precondition:{idempotencyKey:"execute-"+executionId}};
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,execution)).body.code,"aborted");
+ await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+   caseId:executionCaseId,partyId:pagingPersonId,contactPointId:r4Contact,
+   precondition:{expectedVersion:2n,idempotencyKey:"verify-"+executionCaseId}});
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,viewer,execution)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,tenantB,execution)).body.code,"not_found");
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,{...execution,partyId:id})).body.code,"invalid_argument");
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,{...execution,expectedPrivacyCaseVersion:2n})).body.code,"aborted");
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,{...execution,privacyCaseId:failProofId})).body.code,"failed_precondition");
+ await sql("CREATE TRIGGER fixture_case_restriction_fail BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+executionId+"' BEGIN SELECT RAISE(ABORT,'test audit failure'); END");
+ try {
+   assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,execution)).body.code,"unavailable");
+   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_communication_restrictions WHERE tenant=? AND id=?","tenant-a",executionId))[0]?.n,0);
+   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_restriction_receipts WHERE tenant=? AND key=?","tenant-a",execution.precondition.idempotencyKey))[0]?.n,0);
+ }finally{await sql("DROP TRIGGER fixture_case_restriction_fail");}
+ const executed=await fixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,execution);
+ assert.equal(executed.body.restriction?.partyId,pagingPersonId);
+ assert.equal(executed.body.restriction?.status,"active");
+ assert.equal((await fixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,execution)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,{...execution,expectedPrivacyCaseVersion:4n})).body.code,"aborted");
+ const linked=await sql("SELECT party_id,privacy_case_id,privacy_case_version FROM crm_privacy_communication_restrictions WHERE tenant=? AND id=?","tenant-a",executionId);
+ assert.deepEqual(linked,[{party_id:pagingPersonId,privacy_case_id:executionCaseId,privacy_case_version:3}]);
+ const caseFilter={privacyCaseId:executionCaseId,page:{pageSize:1}};
+ const linkedHistory=(await fixtureRpc(dispatch,privacy.listCommunicationRestrictions,viewer,caseFilter)).body;
+ assert.deepEqual(linkedHistory.restrictions.map(r=>r.restrictionId),[executionId]);
+ assert.equal((await fixtureRpcError(dispatch,privacy.listCommunicationRestrictions,tenantB,caseFilter)).body.code,"not_found");
+ const recovered=(await fixtureRpc(dispatch,privacy.getCommunicationRestriction,admin,{
+   restrictionId:executionId,receiptIdempotencyKey:execution.precondition.idempotencyKey})).body.confirmedMutation;
+ assert.equal(recovered?.originalRequestId,executed.body.receipt?.originalRequestId);
+ assert.equal(recovered?.resourceVersion,1n);
+ const duplicate={...execution,restrictionId:"duplicate-"+randomUUID(),precondition:{idempotencyKey:"duplicate-"+randomUUID()}};
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,duplicate)).body.code,"aborted");
+ assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:executionCaseId})).body.privacyCase?.status,3);
+ await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,{
+   restrictionId:executionId,precondition:{expectedVersion:1n,idempotencyKey:"release-"+executionId}});
+ assert.equal((await fixtureRpc(dispatch,privacy.listCommunicationRestrictions,admin,caseFilter)).body.restrictions[0]?.status,"released");
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",executionId))[0]?.n,2);
+ console.log(JSON.stringify({event:"crm.native-w8-case-communication-execution",result:"PASS",case_cas:true,atomic_audit:true,
+   tenant_isolation:true,immutable_case_link:true,receipt_recovery:true,full_case_completed:false}));
  const verifiedCases=await listForSubject(pagingPersonId,viewer);
  assert.ok(verifiedCases.includes(ownCaseId)&&verifiedCases.includes(failProofId));
  assert.deepEqual(verifiedCases,[...verifiedCases].sort());

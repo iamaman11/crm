@@ -224,8 +224,13 @@ message CommunicationRestriction {
 }
 message PlaceCommunicationRestrictionRequest {
   string restriction_id = 1;
+  // Direct restriction target; empty when executing a verified privacy case.
   string party_id = 2;
   crm.core.v2.MutationPrecondition precondition = 3;
+  // Both fields are required for case-bound execution. The original owner
+  // resolves the subject and checks the exact case version at commit.
+  optional string privacy_case_id = 4;
+  optional int64 expected_privacy_case_version = 5;
 }
 message PlaceCommunicationRestrictionResponse {
   CommunicationRestriction restriction = 1;
@@ -250,6 +255,8 @@ message GetCommunicationRestrictionResponse {
 message ListCommunicationRestrictionsRequest {
   string party_id = 1;
   crm.core.v2.PageRequest page = 2;
+  // Alternative to party_id: exact case-linked restriction history.
+  optional string privacy_case_id = 3;
 }
 message ListCommunicationRestrictionsResponse {
   repeated CommunicationRestriction restrictions = 1;

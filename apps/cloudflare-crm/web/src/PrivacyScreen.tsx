@@ -84,6 +84,19 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     refresh:restrictions.reload
   });
   const [selected,setSelected]=useState<PrivacyCase>();
+  const [caseRestrictionCursor,setCaseRestrictionCursor]=useState("");
+  const [caseRestrictionId,setCaseRestrictionId]=useState(newId);
+  const restrictionCaseId=selected?.kind===PrivacyCaseKind.RESTRICT_PROCESSING&&selected.subjectVerified?selected.caseId:"";
+  const caseRestrictions=useQuery(useCallback(async(signal:AbortSignal)=>restrictionCaseId?
+    api.privacy.listCommunicationRestrictions({privacyCaseId:restrictionCaseId,page:{pageSize:25,pageToken:caseRestrictionCursor}},{signal}):undefined,
+    [restrictionCaseId,caseRestrictionCursor]));
+  const caseRestrictionMutation=useMutation({
+    storageKey:"crm.privacy.case-restriction.pending.v1",
+    lookup:async({resourceId,key},signal)=>(await api.privacy.getCommunicationRestriction({
+      restrictionId:resourceId,receiptIdempotencyKey:key
+    },{signal})).confirmedMutation,
+    refresh:async()=>{await Promise.all([caseRestrictions.reload(),restrictions.reload()]);}
+  });
   const [createOpen,setCreateOpen]=useState(false);
   const [draftId,setDraftId]=useState(newId);
   const query=useQuery(useCallback((signal:AbortSignal)=>api.privacy.listPrivacyCases({
@@ -98,7 +111,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     refresh:query.reload
   });
   return <>
-    <PageHeader title="Запросы о данных" description="Создание и подтверждение собственного обращения. Доступен неполный предварительный состав данных; экспорт и исполнение пока недоступны." actions={<Button disabled={mutation.busy||mutation.pending} onClick={()=>{setSelected(undefined);setCreateOpen(true);mutation.changed();}}>Новое обращение</Button>}/>
+    <PageHeader title="Запросы о данных" description="Обращения, подтверждение личности, сохранение данных и исполнение поддерживаемых ограничений. Полный экспорт и удаление пока недоступны." actions={<Button disabled={mutation.busy||mutation.pending} onClick={()=>{setSelected(undefined);setCreateOpen(true);mutation.changed();}}>Новое обращение</Button>}/>
     {initialPartyId&&<p><a href={partyHref(initialPartyId)}>К карточке участника</a>. Ниже сохранение, ограничения и подтверждённые обращения исходной записи.</p>}
     <Card title="Обязательное сохранение данных (Legal Hold)">
       <p>Сохранение всего состава, класса или данных одного владельца до явного снятия. Ссылка на основание фиксирует заявление сотрудника, а не проверку внешнего документа.</p>
@@ -164,7 +177,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     {query.data?.cases.map(c=><Card key={c.caseId} title={kinds[c.kind]??"Запрос"}>
       <p>{statuses[c.status]??"Неизвестный статус"} · версия {c.version.toString()}</p>
       <p><small>ID: {c.caseId}</small></p><Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={async()=>{
-        try {setSelected((await api.privacy.getPrivacyCase({caseId:c.caseId})).privacyCase);mutation.changed();}
+        try {setSelected((await api.privacy.getPrivacyCase({caseId:c.caseId})).privacyCase);setCaseRestrictionCursor("");setCaseRestrictionId(newId());mutation.changed();caseRestrictionMutation.changed();}
         catch(error){await mutation.reportError(error);}
       }}>Открыть запрос</Button>
     </Card>)}
@@ -191,6 +204,27 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         </FormGrid>
         <Button type="submit" disabled={mutation.busy||mutation.pending}>Подтвердить свою личность</Button>
       </form>}
+      {restrictionCaseId&&<Card title="Исполнение обращения: коммуникации">
+        <p>Ограничение применяется к подтверждённому субъекту обращения через существующую политику согласий. Это не завершает запрос об ограничении всей обработки.</p>
+        <QueryNotice query={caseRestrictions}/>
+        {selected.status===PrivacyCaseStatus.SUBJECT_VERIFIED&&<Button
+          disabled={caseRestrictions.busy||!!caseRestrictions.error||caseRestrictionMutation.busy||caseRestrictionMutation.pending||!!caseRestrictions.data?.restrictions.some(r=>r.status==="active")}
+          onClick={()=>void caseRestrictionMutation.runIntent(()=>prepareMutation(api.privacy.placeCommunicationRestriction,{
+            restrictionId:caseRestrictionId,privacyCaseId:selected.caseId,expectedPrivacyCaseVersion:selected.version,
+            precondition:{idempotencyKey:caseRestrictionMutation.key}
+          },caseRestrictionId),async()=>{setCaseRestrictionId(newId());await Promise.all([caseRestrictions.reload(),restrictions.reload()]);})}>Исполнить ограничение коммуникаций по обращению</Button>}
+        {caseRestrictions.data?.restrictions.map(r=><article key={r.restrictionId} aria-label={"Исполнение "+r.restrictionId}>
+          <p>{r.status==="active"?"Коммуникации ограничены":"Ограничение снято"} · версия {r.version.toString()}</p>
+          <p><a href={partyHref(r.partyId)}>Подтверждённый субъект</a></p>
+          {r.status==="active"&&<Button variant="secondary" disabled={caseRestrictionMutation.busy||caseRestrictionMutation.pending}
+            onClick={()=>{caseRestrictionMutation.changed();void caseRestrictionMutation.runIntent(()=>prepareMutation(api.privacy.releaseCommunicationRestriction,{
+              restrictionId:r.restrictionId,precondition:{idempotencyKey:caseRestrictionMutation.key,expectedVersion:r.version}
+            },r.restrictionId),async()=>{await Promise.all([caseRestrictions.reload(),restrictions.reload()]);});}}>Снять ограничение по обращению</Button>}
+        </article>)}
+        <Paging next={caseRestrictions.data?.pageInfo?.nextPageToken??""} busy={caseRestrictions.busy}
+          onFirst={()=>setCaseRestrictionCursor("")} onNext={()=>setCaseRestrictionCursor(caseRestrictions.data?.pageInfo?.nextPageToken??"")}/>
+        <MutationNotice state={caseRestrictionMutation}/>
+      </Card>}
       {selected.status===PrivacyCaseStatus.SUBJECT_VERIFIED&&<>
         <Button variant="secondary" disabled={scope.busy} onClick={()=>void scope.run(
           signal=>api.privacy.previewOwnPrivacyScope({caseId:selected.caseId},{signal})
@@ -199,7 +233,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         {scope.data?.caseId===selected.caseId&&scope.data.caseVersion===selected.version&&
           <Card title="Неполный предварительный состав">
             <p>Данные читаются из действующей CRM, но не сохраняются как окончательный Privacy scope.
-              До охвата всех владельцев экспорт и исполнение запрещены.</p>
+              До охвата всех владельцев полный экспорт и удаление запрещены. Поддерживаемые ограничения имеют отдельное доказательство исполнения.</p>
             <p>Проверено владельцев: {scope.data.owners.filter(owner=>!owner.partial).length} из {scope.data.owners.length+scope.data.missingOwnerModuleIds.length}.
               Данных: {scope.data.resources.length}.</p>
             <ul>{scope.data.owners.map(owner=><li key={owner.ownerModuleId}>
@@ -244,5 +278,6 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
       {[PrivacyCaseKind.ACCESS,PrivacyCaseKind.PORTABILITY_EXPORT,PrivacyCaseKind.RESTRICT_PROCESSING,PrivacyCaseKind.ERASURE].map(kind=><option key={kind} value={kind}>{kinds[kind]}</option>)}
     </SelectField></FormGrid><Button type="submit" disabled={mutation.busy||mutation.pending}>Создать обращение</Button></form><MutationNotice state={mutation}/></RecordPanel>
     {!createOpen&&!selected&&<MutationNotice state={mutation}/>}
+    {!restrictionCaseId&&<MutationNotice state={caseRestrictionMutation}/>}
   </>;
 }

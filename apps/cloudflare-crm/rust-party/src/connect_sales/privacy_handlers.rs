@@ -377,12 +377,25 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
     ) -> ServiceResult<privacy_wire::PlaceCommunicationRestrictionResponse> {
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let target = match (
+            input.privacy_case_id.as_deref(),
+            input.expected_privacy_case_version,
+        ) {
+            (None, None) => customer_privacy::RestrictionTarget::Party(Self::id(&input.party_id)?),
+            (Some(case_id), Some(version)) if input.party_id.is_empty() && version > 0 => {
+                customer_privacy::RestrictionTarget::VerifiedCase {
+                    case_id: Self::id(case_id)?,
+                    expected_version: version as u64,
+                }
+            }
+            _ => return Err(ConnectError::invalid_argument("PRIVACY_RESTRICTION_TARGET_INVALID")),
+        };
         let saved = customer_privacy::place_restriction(
             &self.d1()?,
             &self.actor,
             customer_privacy::PlaceRestrictionInput {
                 id: Self::id(&input.restriction_id)?,
-                party_id: Self::id(&input.party_id)?,
+                target,
             },
             &key,
             &self.request_id,
@@ -480,7 +493,11 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, privacy_wire::ListCommunicationRestrictionsRequest>,
     ) -> ServiceResult<privacy_wire::ListCommunicationRestrictionsResponse> {
-        let party = Self::id(req.party_id)?;
+        let (target, by_case) = match req.privacy_case_id {
+            Some(case_id) if req.party_id.is_empty() => (Self::id(case_id)?, true),
+            None => (Self::id(req.party_id)?, false),
+            _ => return Err(ConnectError::invalid_argument("PRIVACY_RESTRICTION_TARGET_INVALID")),
+        };
         let size = if req.page.page_size == 0 {
             25
         } else {
@@ -493,10 +510,20 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         if !after.is_empty() {
             Self::id(after)?;
         }
+        let db = self.d1()?;
+        if by_case
+            && customer_privacy::stored(&db, &self.actor.tenant, target.as_str())
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                .is_none()
+        {
+            return Err(ConnectError::not_found("PRIVACY_CASE_NOT_FOUND"));
+        }
         let (restrictions, next) = customer_privacy::list_restrictions(
-            &self.d1()?,
+            &db,
             &self.actor.tenant,
-            party.as_str(),
+            target.as_str(),
+            by_case,
             after,
             size as usize,
         )

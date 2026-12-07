@@ -1420,9 +1420,17 @@ pub(super) async fn active_communication_restriction(
     .transpose()
 }
 
+pub(super) enum RestrictionTarget {
+    Party(RecordId),
+    VerifiedCase {
+        case_id: RecordId,
+        expected_version: u64,
+    },
+}
+
 pub(super) struct PlaceRestrictionInput {
     pub(super) id: RecordId,
-    pub(super) party_id: RecordId,
+    pub(super) target: RestrictionTarget,
 }
 
 pub(super) async fn place_restriction(
@@ -1433,15 +1441,50 @@ pub(super) async fn place_restriction(
     trace: &str,
 ) -> Result<std::result::Result<RestrictionSaved, Failure>> {
     let tenant = actor.tenant.as_str();
-    let hash = digest(
-        "place-restriction-v1",
-        input.id.as_str(),
-        &json!([input.party_id.as_str(), "communication"]),
-    );
+    let hash = match &input.target {
+        RestrictionTarget::Party(party_id) => digest(
+            "place-restriction-v1",
+            input.id.as_str(),
+            &json!([party_id.as_str(), "communication"]),
+        ),
+        RestrictionTarget::VerifiedCase {
+            case_id,
+            expected_version,
+        } => digest(
+            "place-restriction-for-case-v1",
+            input.id.as_str(),
+            &json!([case_id.as_str(), expected_version, "communication"]),
+        ),
+    };
     if let Some(saved) = replay_restriction(db, tenant, key, &hash).await? {
         return Ok(saved);
     }
-    if parties::stored(db, tenant, input.party_id.as_str())
+    let (party_id, case_id, case_version) = match input.target {
+        RestrictionTarget::Party(party_id) => (party_id, None, None),
+        RestrictionTarget::VerifiedCase {
+            case_id,
+            expected_version,
+        } => {
+            let Some(case) = stored(db, tenant, case_id.as_str()).await? else {
+                return Ok(Err(Failure::domain(
+                    "PRIVACY_CASE_NOT_FOUND",
+                    ErrorCode::NotFound,
+                )));
+            };
+            let party_id = match case.communication_restriction_subject(expected_version) {
+                Ok(party) => party.clone(),
+                Err(error) => {
+                    let code = match error {
+                        PrivacyDomainError::VersionConflict { .. } => ErrorCode::Aborted,
+                        _ => ErrorCode::FailedPrecondition,
+                    };
+                    return Ok(Err(Failure::domain(error.code(), code)));
+                }
+            };
+            (party_id, Some(case_id), Some(expected_version))
+        }
+    };
+    if parties::stored(db, tenant, party_id.as_str())
         .await?
         .is_none()
     {
@@ -1450,7 +1493,7 @@ pub(super) async fn place_restriction(
             ErrorCode::NotFound,
         )));
     }
-    if super::identity_resolution::has_active_lineage(db, tenant, input.party_id.as_str()).await? {
+    if super::identity_resolution::has_active_lineage(db, tenant, party_id.as_str()).await? {
         return Ok(Err(Failure::domain(
             "PRIVACY_RESTRICTION_CANONICAL_GENERATION_REQUIRED",
             ErrorCode::FailedPrecondition,
@@ -1466,7 +1509,7 @@ pub(super) async fn place_restriction(
     let restriction = match ProcessingRestriction::place(
         input.id,
         tenant_id,
-        input.party_id,
+        party_id,
         RestrictionScope::Communication,
         policy,
         placed_by,
@@ -1483,11 +1526,19 @@ pub(super) async fn place_restriction(
         }
     };
     let state = encode_restriction(&restriction)?;
+    let case_value = case_id
+        .as_ref()
+        .map_or(JsValue::NULL, |id| JsValue::from_str(id.as_str()));
+    let version_value = case_version.map_or(JsValue::NULL, |version| {
+        JsValue::from_str(&version.to_string())
+    });
     let result = bind(
         db,
-        "INSERT INTO crm_privacy_communication_restrictions(tenant,id,party_id,state,version,status,idem_key,idem_digest,request_id,actor)
-         SELECT ?,?,?,?,1,'active',?,?,?,? WHERE NOT EXISTS(
+        "INSERT INTO crm_privacy_communication_restrictions(tenant,id,party_id,state,version,status,idem_key,idem_digest,request_id,actor,privacy_case_id,privacy_case_version)
+         SELECT ?,?,?,?,1,'active',?,?,?,?,?,? WHERE NOT EXISTS(
           SELECT 1 FROM crm_identity_merge_records WHERE tenant=? AND status='active' AND (source_party=? OR survivor_party=?))
+         AND (? IS NULL OR (EXISTS(SELECT 1 FROM crm_privacy_case_records WHERE tenant=? AND id=? AND version=?)
+          AND NOT EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions WHERE tenant=? AND privacy_case_id=? AND status='active')))
          ON CONFLICT(tenant,id) DO NOTHING",
         &[
             JsValue::from_str(tenant),
@@ -1498,9 +1549,17 @@ pub(super) async fn place_restriction(
             JsValue::from_str(&hash),
             JsValue::from_str(trace),
             JsValue::from_str(&actor.identity),
+            case_value.clone(),
+            version_value.clone(),
             JsValue::from_str(tenant),
             JsValue::from_str(restriction.canonical_party_id().as_str()),
             JsValue::from_str(restriction.canonical_party_id().as_str()),
+            case_value.clone(),
+            JsValue::from_str(tenant),
+            case_value.clone(),
+            version_value,
+            JsValue::from_str(tenant),
+            case_value,
         ],
     )?
     .run()
@@ -1594,16 +1653,22 @@ pub(super) async fn release_restriction(
 pub(super) async fn list_restrictions(
     db: &D1Database,
     tenant: &str,
-    party: &str,
+    target: &str,
+    by_case: bool,
     after: &str,
     size: usize,
 ) -> Result<(Vec<ProcessingRestriction>, Option<String>)> {
+    let sql = if by_case {
+        "SELECT id,party_id,version,status,state FROM crm_privacy_communication_restrictions WHERE tenant=? AND privacy_case_id=? AND id>? ORDER BY id LIMIT ?"
+    } else {
+        "SELECT id,party_id,version,status,state FROM crm_privacy_communication_restrictions WHERE tenant=? AND party_id=? AND id>? ORDER BY id LIMIT ?"
+    };
     let mut rows = bind(
         db,
-        "SELECT id,party_id,version,status,state FROM crm_privacy_communication_restrictions WHERE tenant=? AND party_id=? AND id>? ORDER BY id LIMIT ?",
+        sql,
         &[
             JsValue::from_str(tenant),
-            JsValue::from_str(party),
+            JsValue::from_str(target),
             JsValue::from_str(after),
             JsValue::from_f64((size + 1) as f64),
         ],

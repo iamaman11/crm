@@ -2455,6 +2455,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await navigate("privacy","Запросы о данных");
    const r4CaseBefore=new Set((await sql("SELECT id FROM crm_privacy_case_records WHERE tenant='"+tenantSql+"'")).map(x=>x.id));
    await page.getByRole("button",{name:"Новое обращение",exact:true}).click();
+   await page.getByLabel("Вид обращения",{exact:true}).selectOption("3");
    await mutation(page.getByRole("button",{name:"Создать обращение",exact:true}),PrivacyCaseService.method.createPrivacyCase);
    const r4Cases=(await sql("SELECT id FROM crm_privacy_case_records WHERE tenant='"+tenantSql+"'"))
      .filter(x=>!r4CaseBefore.has(x.id));
@@ -2493,6 +2494,22 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const afterScopeReads=record((await sql("SELECT COUNT(*) AS n FROM crm_audit "+
      "WHERE tenant_id=? AND subject_id=?",tenantA,r4CaseId))[0]).n;
    assert.equal(afterScopeReads,beforeScopeReads,"Privacy preview must be read-only in real Chromium");
+   await mutation(page.getByRole("button",{name:"Исполнить ограничение коммуникаций по обращению",exact:true}),
+     PrivacyCaseService.method.placeCommunicationRestriction);
+   const caseEffects=await sql("SELECT id,party_id,privacy_case_version,status FROM crm_privacy_communication_restrictions WHERE tenant=? AND privacy_case_id=?",tenantA,r4CaseId);
+   assert.equal(caseEffects.length,1);
+   const caseEffectId=string(caseEffects[0]?.id);
+   assert.equal(caseEffects[0]?.party_id,privacyPartyId);
+   assert.equal(caseEffects[0]?.privacy_case_version,3);
+   assert.equal(caseEffects[0]?.status,"active");
+   await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
+   await reloadDocument();
+   await r4Card.getByRole("button",{name:"Открыть запрос",exact:true}).click();
+   const caseEffect=page.getByRole("article",{name:"Исполнение "+caseEffectId});
+   await expect(caseEffect.getByText("Коммуникации ограничены · версия 1",{exact:true})).toBeVisible();
+   await mutation(caseEffect.getByRole("button",{name:"Снять ограничение по обращению",exact:true}),PrivacyCaseService.method.releaseCommunicationRestriction);
+   await expect(caseEffect.getByText("Ограничение снято · версия 2",{exact:true})).toBeVisible();
+   assert.equal(record((await sql("SELECT version FROM crm_privacy_case_records WHERE tenant=? AND id=?",tenantA,r4CaseId))[0]).version,3);
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
    checkpoint("R4a own-scope preview: current 8/10 complete contributions, two partial, none missing, D1 read-only");
 

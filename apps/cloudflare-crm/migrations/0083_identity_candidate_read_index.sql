@@ -637,11 +637,18 @@ CREATE TABLE crm_privacy_communication_restrictions (
  idem_digest TEXT NOT NULL,
  request_id TEXT NOT NULL,
  actor TEXT NOT NULL,
+ privacy_case_id TEXT,
+ privacy_case_version INTEGER,
+ CHECK((privacy_case_id IS NULL AND privacy_case_version IS NULL)
+    OR (privacy_case_id IS NOT NULL AND privacy_case_version IS NOT NULL AND privacy_case_version>0)),
  PRIMARY KEY(tenant,id),
- FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id)
+ FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id),
+ FOREIGN KEY(tenant,privacy_case_id) REFERENCES crm_privacy_case_records(tenant,id)
 );
 CREATE INDEX crm_privacy_restriction_subject ON crm_privacy_communication_restrictions(tenant,party_id,id);
 CREATE INDEX crm_privacy_restriction_active ON crm_privacy_communication_restrictions(tenant,party_id) WHERE status='active';
+CREATE INDEX crm_privacy_restriction_case ON crm_privacy_communication_restrictions(tenant,privacy_case_id,id) WHERE privacy_case_id IS NOT NULL;
+CREATE UNIQUE INDEX crm_privacy_restriction_case_active ON crm_privacy_communication_restrictions(tenant,privacy_case_id) WHERE privacy_case_id IS NOT NULL AND status='active';
 CREATE TABLE crm_privacy_restriction_receipts (
  tenant TEXT NOT NULL REFERENCES crm_tenants(id),
  key TEXT NOT NULL,
@@ -665,12 +672,20 @@ CREATE TRIGGER crm_privacy_restriction_create_guard BEFORE INSERT ON crm_privacy
   OR json_extract(NEW.state,'$.expires_at_unix_nanos') IS NOT NULL
   OR json_extract(NEW.state,'$.released_by') IS NOT NULL
   OR json_extract(NEW.state,'$.released_at_unix_nanos') IS NOT NULL
+  OR (NEW.privacy_case_id IS NOT NULL AND NOT EXISTS(
+    SELECT 1 FROM crm_privacy_case_records c WHERE c.tenant=NEW.tenant AND c.id=NEW.privacy_case_id
+      AND c.version=NEW.privacy_case_version AND json_extract(c.state,'$.status.code')='subject_verified'
+      AND json_extract(c.state,'$.kind')='restrict_processing'
+      AND json_extract(c.state,'$.subject_binding.canonical_party_id')=NEW.party_id
+      AND json_extract(c.state,'$.subject_binding.submitted_party_id')=NEW.party_id
+      AND json_extract(c.state,'$.subject_binding.identity_resolution_generation')='1'))
   OR EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=NEW.tenant AND m.status='active'
     AND (m.source_party=NEW.party_id OR m.survivor_party=NEW.party_id))
  THEN RAISE(ABORT,'PRIVACY_RESTRICTION_INVALID') END;
 END;
 CREATE TRIGGER crm_privacy_restriction_release_guard BEFORE UPDATE ON crm_privacy_communication_restrictions BEGIN
  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id OR NEW.party_id IS NOT OLD.party_id
+  OR NEW.privacy_case_id IS NOT OLD.privacy_case_id OR NEW.privacy_case_version IS NOT OLD.privacy_case_version
   OR OLD.status!='active' OR NEW.status!='released' OR NEW.version!=OLD.version+1
   OR json_extract(NEW.state,'$.version') IS NOT '2'
   OR json_extract(NEW.state,'$.status') IS NOT 'released'
