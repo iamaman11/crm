@@ -1900,7 +1900,8 @@ pub(super) async fn privacy_scope_inventory(
     crm_customer_privacy::ContributionCompletenessProof,
 )> {
     use crm_customer_enrichment::{
-        ENRICHMENT_REQUEST_RECORD_TYPE, LIFECYCLE_STATE_RETENTION_POLICY_ID,
+        APPLICATION_ATTEMPT_RECORD_TYPE, ENRICHMENT_REQUEST_RECORD_TYPE,
+        LIFECYCLE_STATE_RETENTION_POLICY_ID,
         PROVIDER_RESPONSE_RECEIPT_RECORD_TYPE, REVIEW_DECISION_RECORD_TYPE, SUGGESTION_RECORD_TYPE,
     };
     use crm_customer_privacy::{ContributionCompletenessProof, EvidenceClass, ScopeResource};
@@ -2165,12 +2166,58 @@ pub(super) async fn privacy_scope_inventory(
             break;
         }
     }
+    let review_cursor = after;
+    let mut after = String::new();
+    loop {
+        let rows = bind(
+            db,
+            &format!(
+                "SELECT {APPLICATION_COLUMNS} FROM crm_enrichment_applications a
+                 JOIN crm_enrichment_requests q ON q.tenant=a.tenant AND q.id=a.request_id
+                 JOIN crm_party_receipts r ON r.tenant=a.tenant AND r.key=a.target_key
+                 WHERE a.tenant=? AND q.party_id=? AND a.attempt_id>? ORDER BY a.attempt_id LIMIT 100"
+            ),
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<StoredApplication>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let saved = decode_application(row, tenant, false)?;
+            let id = saved.attempt.attempt_id().as_str();
+            if id <= after.as_str() || saved.attempt.target().resource_id != party_id {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    APPLICATION_ATTEMPT_RECORD_TYPE,
+                    RecordId::try_new(id).map_err(|_| invalid())?,
+                    1,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after = id.to_owned();
+        }
+        if terminal {
+            break;
+        }
+    }
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
     let digest: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
-            "enrichment-local-review-scope-v5",
+            "enrichment-local-application-scope-v6",
             request_cursor,
             receipt_cursor,
+            review_cursor,
             tenant,
             party_id,
             after,

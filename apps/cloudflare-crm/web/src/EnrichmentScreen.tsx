@@ -105,7 +105,7 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
   const [publishMode,setPublishMode]=useState<"profile"|"mapping"|null>(null);
   const [detailMode,setDetailMode]=useState<"profile"|"mapping"|null>(null);
   return <>
-    <PageHeader title="Обогащение данных" description="Неизменяемые версии настроек провайдеров и сопоставлений. Запросы к провайдерам и изменение данных участников пока недоступны." actions={<RecordActions><Button disabled={profileMutation.busy||profileMutation.pending} onClick={()=>{setPublishMode("profile");profileMutation.changed();}}>Новый профиль</Button><Button variant="secondary" disabled={mappingMutation.busy||mappingMutation.pending} onClick={()=>{setPublishMode("mapping");mappingMutation.changed();}}>Новое сопоставление</Button></RecordActions>}/>
+    <PageHeader title="Обогащение данных" description="Настройки, задания, сравнение предложений и применение подтверждённых изменений. Внешний провайдер пока не подключён." actions={<RecordActions><Button disabled={profileMutation.busy||profileMutation.pending} onClick={()=>{setPublishMode("profile");profileMutation.changed();}}>Новый профиль</Button><Button variant="secondary" disabled={mappingMutation.busy||mappingMutation.pending} onClick={()=>{setPublishMode("mapping");mappingMutation.changed();}}>Новое сопоставление</Button></RecordActions>}/>
     {initialPartyId&&<p><a href={partyHref(initialPartyId)}>К карточке участника</a></p>}
     <Card title="Предварительная проверка задания">
       <form onSubmit={e=>{

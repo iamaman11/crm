@@ -722,6 +722,124 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  const reviewScope=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
  assert.ok(reviewScope.resources.some(resource=>resource.resourceId===accepted.review?.decisionId&&resource.resourceType==="customer_enrichment.review_decision"));
  assert.equal((await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:draftParty})).body.party?.version,1n);
+ const blockedApplication={
+   enrichmentRequestId:responseRequestId,suggestionId,decisionId:accepted.review.decisionId,
+   expectedRequestVersion:3n,expectedReviewVersion:1n,precondition:{idempotencyKey:"enrichment-revoked-application"}
+ };
+ // Independent Party for the successful application; preserve the earlier
+ // stale/revoked fixture and its browser review path.
+ const appliedParty="enrichment-application-fixture-party";
+ const appliedContact="enrichment-application-fixture-contact";
+ await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
+   partyId:appliedParty,kind:PartyKind.PERSON,displayName:"Before verified application",
+   precondition:{idempotencyKey:"enrichment-application-fixture-party"}
+ });
+ await fixtureRpc(dispatch,contact.createContactPoint,admin,{
+   contactPointId:appliedContact,partyId:appliedParty,kind:1,value:"native-a@example.test",preferred:false,
+   precondition:{idempotencyKey:"enrichment-application-fixture-contact"}
+ });
+ await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
+   contactPointId:appliedContact,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-application-fixture-proof"}
+ });
+ const applicationDraft=(await fixtureRpc(dispatch,methods.createOwnEnrichment,admin,{
+   ...authorizedInput,target:{...authorizedInput.target,partyId:appliedParty},
+   verifiedContactPointId:appliedContact,precondition:{idempotencyKey:"enrichment-application-fixture-request"}
+ })).body.draft;
+ assert.ok(applicationDraft);
+ const applicationRequestId=applicationDraft.requestId;
+ const [applicationRequestRow]=await sql("SELECT state FROM crm_enrichment_requests WHERE tenant=? AND id=?","tenant-a",applicationRequestId);
+ assert.ok(typeof applicationRequestRow?.state==="string");
+ const applicationRequest=record(JSON.parse(applicationRequestRow.state));
+ const applicationTarget=record(applicationRequest.target);
+ const applicationPolicy=record(applicationRequest.policy_evidence);
+ const applicationAt=Date.now();
+ const applicationReceiptId=fixtureId("enrichment-response-","crm.customer-enrichment.response-receipt/v1",{
+   semantic_version:"1.0.0",request_id:applicationRequestId,replay_key:providerReplayKey
+ });
+ const applicationResponse={
+   ...providerReceiptState,receipt_id:applicationReceiptId,request_id:applicationRequestId,
+   provider_observed_at_unix_ms:applicationAt,retrieved_at_unix_ms:applicationAt
+ };
+ const applicationSuggestionId=fixtureId("enrichment-suggestion-","crm.customer-enrichment.suggestion/v1",{
+   semantic_version:"1.0.0",request_id:applicationRequestId,response_receipt_id:applicationReceiptId,
+   mapping_version_id:applicationDraft.mappingVersionId,target:applicationTarget,proposed_value_digest:valueDigest
+ });
+ const applicationSuggestion={
+   ...suggestionState,suggestion_id:applicationSuggestionId,request_id:applicationRequestId,
+   response_receipt_id:applicationReceiptId,target:applicationTarget,
+   observed_at_unix_ms:applicationAt,retrieved_at_unix_ms:applicationAt,effective_at_unix_ms:applicationAt,
+   fresh_until_unix_ms:applicationAt+3600000,expires_at_unix_ms:applicationAt+7200000,
+   consent_evidence_reference:applicationPolicy.consent_evidence_reference
+ };
+ const applicationDispatchKey="enrichment-application-fixture-dispatch";
+ await sql("UPDATE crm_enrichment_requests SET state=?,version=2,status='dispatched',idem_key=?,idem_digest=?,request_id=?,actor=? "+
+   "WHERE tenant=? AND id=? AND version=1",
+   JSON.stringify({...applicationRequest,status:"dispatched",updated_at_unix_ms:applicationAt}),
+   applicationDispatchKey,createHash("sha256").update(applicationDispatchKey).digest("hex"),applicationDispatchKey,
+   "fixture:enrichment-adapter","tenant-a",applicationRequestId);
+ const applicationResponseKey="enrichment-application-fixture-response";
+ const applicationState=JSON.stringify({...applicationRequest,status:"suggestions_materialized",
+   response_receipt_id:applicationReceiptId,updated_at_unix_ms:applicationAt});
+ const applicationSuggestions=JSON.stringify([JSON.stringify(applicationSuggestion)]);
+ const applicationResponseDigest=createHash("sha256").update(applicationState).update(JSON.stringify(applicationResponse)).update(applicationSuggestions).digest("hex");
+ await sql("INSERT INTO crm_enrichment_request_receipts(tenant,key,digest,state,version,original_request_id,"+
+   "provider_receipt_id,provider_generation,provider_response_state,suggestion_states,provider_actor) "+
+   "VALUES(?,?,?,?,3,?,?,0,?,?,?)",
+   "tenant-a",applicationResponseKey,applicationResponseDigest,applicationState,applicationResponseKey,
+   applicationReceiptId,JSON.stringify(applicationResponse),applicationSuggestions,"fixture:enrichment-adapter");
+ const applicationReview=(await fixtureRpc(dispatch,methods.reviewEnrichmentSuggestion,admin,{
+   enrichmentRequestId:applicationRequestId,suggestionId:applicationSuggestionId,kind:EnrichmentReviewKind.ACCEPTED,
+   expectedRequestVersion:3n,precondition:{idempotencyKey:"enrichment-application-fixture-review"}
+ })).body.review;
+ assert.ok(applicationReview);
+ const applyInput={
+   enrichmentRequestId:applicationRequestId,suggestionId:applicationSuggestionId,decisionId:applicationReview.decisionId,
+   expectedRequestVersion:3n,expectedReviewVersion:1n,precondition:{idempotencyKey:"enrichment-application-fixture-apply"}
+ };
+ const applicationCounts=async()=>await sql("SELECT (SELECT COUNT(*) FROM crm_enrichment_applications) AS applications,"+
+   "(SELECT COUNT(*) FROM crm_party_receipts) AS receipts,(SELECT COUNT(*) FROM crm_audit) AS audits,"+
+   "(SELECT version FROM crm_party_records WHERE tenant='tenant-a' AND id='enrichment-application-fixture-party') AS party_version");
+ const beforeApplication=await applicationCounts();
+ await sendFixtureRpc(dispatch,methods.applyEnrichmentSuggestion,viewer,applyInput,403);
+ await sendFixtureRpc(dispatch,methods.applyEnrichmentSuggestion,tenantB,applyInput,404);
+ await sendFixtureRpc(dispatch,methods.applyEnrichmentSuggestion,knownService,applyInput,403);
+ assert.equal((await fixtureRpcError(dispatch,methods.applyEnrichmentSuggestion,admin,{
+   ...applyInput,expectedReviewVersion:2n})).body.code,"aborted");
+ assert.deepEqual(await applicationCounts(),beforeApplication);
+ await sql("CREATE TRIGGER fixture_fail_enrichment_application BEFORE INSERT ON crm_audit "+
+   "WHEN NEW.action='customer_enrichment.application.applied' BEGIN SELECT RAISE(ABORT,'fixture application audit failure'); END");
+ try{
+   await assertUnconfirmed(await sendFixtureRpc(dispatch,methods.applyEnrichmentSuggestion,admin,applyInput,503),
+     "ENRICHMENT_APPLICATION_WRITE_UNCONFIRMED");
+   assert.deepEqual(await applicationCounts(),beforeApplication);
+   assert.equal((await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:appliedParty})).body.party?.displayName,"Before verified application");
+ }finally{await sql("DROP TRIGGER fixture_fail_enrichment_application");}
+ const applicationResult=(await fixtureRpc(dispatch,methods.applyEnrichmentSuggestion,admin,applyInput)).body;
+ assert.ok(applicationResult.application);
+ assert.equal(applicationResult.application.resultingPartyVersion,2n);
+ assert.equal(applicationResult.receipt?.resourceVersion,1n);
+ const appliedOwner=(await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:appliedParty})).body.party;
+ assert.equal(appliedOwner?.version,2n);
+ assert.equal(appliedOwner?.displayName,proposedName);
+ const afterApplication=await applicationCounts();
+ assert.equal((await fixtureRpc(dispatch,methods.applyEnrichmentSuggestion,admin,applyInput)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpcError(dispatch,methods.applyEnrichmentSuggestion,admin,{
+   ...applyInput,decisionId:"other-decision"})).body.code,"aborted");
+ assert.equal((await fixtureRpcError(dispatch,methods.applyEnrichmentSuggestion,admin,{
+   ...applyInput,precondition:{idempotencyKey:"enrichment-application-second-write"}})).body.code,"aborted");
+ assert.equal((await fixtureRpcError(dispatch,methods.reviewEnrichmentSuggestion,admin,{
+   enrichmentRequestId:applicationRequestId,suggestionId:applicationSuggestionId,kind:EnrichmentReviewKind.REJECTED,
+   expectedRequestVersion:3n,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-review-after-application"}})).body.code,"aborted");
+ const recoveredApplication=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+   enrichmentRequestId:applicationRequestId,applicationReceiptIdempotencyKey:applyInput.precondition.idempotencyKey})).body;
+ assert.equal(recoveredApplication.confirmedApplication?.attemptId,applicationResult.application.attemptId);
+ assert.equal(recoveredApplication.confirmedApplicationMutation?.originalRequestId,applicationResult.receipt?.originalRequestId);
+ assert.equal(recoveredApplication.responseEvidence?.suggestions[0]?.application?.resultingPartyVersion,2n);
+ assert.deepEqual(await applicationCounts(),afterApplication);
+ await sendFixtureRpc(dispatch,methods.getEnrichmentDraft,tenantB,{
+   enrichmentRequestId:applicationRequestId,applicationReceiptIdempotencyKey:applyInput.precondition.idempotencyKey},404);
+ console.log(JSON.stringify({event:"crm.native-w8-enrichment-application",result:"PASS",fixture_response_only:true,
+   actual_party_owner_update:true,atomic_audit_rollback:true,review_cas:true,receipt_recovery:true,replay:true,tenant_isolation:true}));
  const secondOwn=(await fixtureRpc(dispatch,methods.createOwnEnrichment,admin,{
    ...authorizedInput,precondition:{idempotencyKey:"enrichment-own-authorization-recheck"}
  })).body.draft;
@@ -731,6 +849,8 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
    precondition:{expectedVersion:2n,idempotencyKey:"enrichment-own-contact-inactivated"}
  });
  const beforeChangedCheck=await draftCounts();
+ assert.equal((await fixtureRpcError(dispatch,methods.applyEnrichmentSuggestion,admin,blockedApplication)).body.code,"failed_precondition");
+ assert.deepEqual(await draftCounts(),beforeChangedCheck);
  const changedCheck=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
    enrichmentRequestId:secondOwn.requestId})).body;
  assert.equal(changedCheck.authorizationCheck?.status,EnrichmentAuthorizationStatus.CONTACT_CHANGED);

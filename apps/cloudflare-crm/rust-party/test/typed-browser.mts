@@ -2843,6 +2843,18 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await responseFixture.getByRole("button",{name:"Перепроверить исходные данные",exact:true}).click();
    await expect(responseFixture).toContainText("Отклонено · версия решения 3");
    checkpoint("W8 Enrichment immutable review revision and reload");
+   const appliedFixtureRows=await sql("SELECT id FROM crm_enrichment_requests WHERE tenant=? AND party_id=? AND status='suggestions_materialized'",
+     tenantA,"enrichment-application-fixture-party");
+   assert.equal(appliedFixtureRows.length,1);
+   await selectPagedPicker(page,"Участник задания","enrichment-application-fixture-party");
+   const appliedFixture=page.getByRole("article",{name:"Задание "+string(appliedFixtureRows[0]?.id),exact:true});
+   const beforeApplicationRead=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await appliedFixture.getByRole("button",{name:"Перепроверить исходные данные",exact:true}).click();
+   await expect(appliedFixture).toContainText("Текущее имя: Verified fixture name");
+   await expect(appliedFixture).toContainText("Применено к участнику · версия 2");
+   await expect(appliedFixture.getByRole("button",{name:"Применить к участнику",exact:true})).toHaveCount(0);
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),beforeApplicationRead);
+   checkpoint("W8 Enrichment actual Party application evidence after browser reload");
 
    await navigate("data","Импорт и экспорт");
    const brokenCsv="party_id,kind,display_name,resource_version\r\n"+
