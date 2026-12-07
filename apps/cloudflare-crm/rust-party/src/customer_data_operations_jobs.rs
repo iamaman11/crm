@@ -2674,7 +2674,10 @@ pub(super) async fn list_import_job_details(
     for (predicate, value) in [
         (" AND status=?", status),
         (" AND source_id=?", source_id),
-        (" AND json_extract(state,'$.mapping_version_id')=?", mapping_version_id),
+        (
+            " AND json_extract(state,'$.mapping_version_id')=?",
+            mapping_version_id,
+        ),
     ] {
         if let Some(value) = value {
             sql.push_str(predicate);
@@ -2933,4 +2936,336 @@ pub(super) async fn privacy_scope_inventory(
     let proof = ContributionCompletenessProof::new(false, pages, count, count, digest)
         .map_err(|_| invalid())?;
     Ok((resources, proof))
+}
+
+// Source-scoped synchronization journals. Existing import jobs retain all
+// row/conflict outcomes; acknowledgements never mutate original Parties.
+use super::d1_write::{Confirmation, OwnerFailure, Receipt};
+
+#[derive(Clone, Debug, serde::Serialize, Deserialize)]
+pub(super) struct InboundCheckpoint {
+    pub(super) source_id: String,
+    pub(super) sequence: i64,
+    pub(super) cursor_sha256: String,
+    pub(super) import_job_id: String,
+    pub(super) import_job_version: i64,
+    pub(super) mapping_version_id: String,
+    pub(super) artifact_sha256: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, Deserialize)]
+pub(super) struct OutboundAcknowledgement {
+    pub(super) source_id: String,
+    pub(super) external_id_sha256: String,
+    pub(super) party_id: String,
+    pub(super) party_version: i64,
+    pub(super) envelope_sha256: String,
+}
+
+pub(super) struct SyncSaved<T> {
+    pub(super) evidence: T,
+    pub(super) replayed: bool,
+    pub(super) original_request_id: String,
+}
+
+pub(super) struct InboundSyncInput {
+    pub(super) source_id: SourceSystemId,
+    pub(super) expected_sequence: i64,
+    pub(super) previous_cursor: String,
+    pub(super) next_cursor: ExternalPartyIdentifierDigest,
+    pub(super) import_job_id: ImportJobId,
+    pub(super) import_job_version: i64,
+    pub(super) mapping_version: MappingVersionId,
+    pub(super) artifact_sha256: ExternalPartyIdentifierDigest,
+}
+
+pub(super) struct OutboundSyncRecord {
+    pub(super) identity: OutboundAcknowledgement,
+    pub(super) kind: DomainPartyKind,
+    pub(super) display_name: String,
+    pub(super) blocked: bool,
+}
+
+#[derive(Deserialize)]
+struct SyncBinding {
+    external_id_sha256: String,
+    party_id: String,
+    party_version: i64,
+}
+
+fn sync_invalid() -> worker::Error {
+    worker::Error::RustError("CUSTOMER_DATA_SYNC_EVIDENCE_INVALID".into())
+}
+
+async fn sync_replay<T: serde::de::DeserializeOwned>(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    hash: &str,
+) -> Result<Option<std::result::Result<SyncSaved<T>, OwnerFailure>>> {
+    let row = bind(
+        db,
+        "SELECT digest,state,original_request_id FROM crm_customer_data_sync_receipts WHERE tenant=? AND key=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<Receipt>(None)
+    .await?;
+    row.map(|row| {
+        if row.digest != hash {
+            return Ok(Err(OwnerFailure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted)));
+        }
+        let evidence = serde_json::from_str(&row.state).map_err(|_| sync_invalid())?;
+        let original_request_id = row.original_request_id.ok_or_else(sync_invalid)?;
+        Ok(Ok(SyncSaved {
+            evidence,
+            replayed: true,
+            original_request_id,
+        }))
+    })
+    .transpose()
+}
+
+pub(super) async fn inbound_checkpoint(
+    db: &D1Database,
+    tenant: &str,
+    source: &str,
+) -> Result<Option<InboundCheckpoint>> {
+    if !parties::import_source_exists(db, tenant, source).await? {
+        return Ok(None);
+    }
+    let row = bind(
+        db,
+        "SELECT source_id,sequence,cursor_sha256,import_job_id,import_job_version,mapping_version_id,artifact_sha256
+         FROM crm_customer_data_sync_inbound WHERE tenant=? AND source_id=? ORDER BY sequence DESC LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(source)],
+    )?
+    .first::<InboundCheckpoint>(None)
+    .await?;
+    Ok(Some(row.unwrap_or_else(|| InboundCheckpoint {
+        source_id: source.to_owned(),
+        sequence: 0,
+        cursor_sha256: String::new(),
+        import_job_id: String::new(),
+        import_job_version: 0,
+        mapping_version_id: String::new(),
+        artifact_sha256: String::new(),
+    })))
+}
+
+pub(super) async fn commit_inbound_sync(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: InboundSyncInput,
+    key: &str,
+    trace: &str,
+) -> Result<std::result::Result<SyncSaved<InboundCheckpoint>, OwnerFailure>> {
+    let tenant = actor.tenant.as_str();
+    let source = input.source_id.as_str();
+    let next = input.next_cursor.as_str();
+    let hash = digest(&json!([
+        "sync-inbound-v1", source, input.expected_sequence, input.previous_cursor, next,
+        input.import_job_id.as_str(), input.import_job_version, input.mapping_version.as_str(),
+        input.artifact_sha256.as_str()
+    ]).to_string());
+    if let Some(saved) = sync_replay(db, tenant, key, &hash).await? {
+        return Ok(saved);
+    }
+    if input.expected_sequence < 0
+        || input.expected_sequence >= 9_007_199_254_740_991
+        || input.import_job_version <= 0
+        || input.previous_cursor == next
+        || (input.expected_sequence == 0 && !input.previous_cursor.is_empty())
+        || (input.expected_sequence > 0
+            && ExternalPartyIdentifierDigest::try_from_sha256(&input.previous_cursor).is_err())
+    {
+        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_CURSOR_INVALID", ErrorCode::InvalidArgument)));
+    }
+    let Some(current) = inbound_checkpoint(db, tenant, source).await? else {
+        return Ok(Err(OwnerFailure::domain("IMPORT_SOURCE_NOT_FOUND", ErrorCode::NotFound)));
+    };
+    if current.sequence != input.expected_sequence || current.cursor_sha256 != input.previous_cursor {
+        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_CURSOR_CONFLICT", ErrorCode::Aborted)));
+    }
+    let Some((job, _, indexed_source)) = get_import_job_details(db, tenant, input.import_job_id.as_str()).await? else {
+        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND", ErrorCode::NotFound)));
+    };
+    if indexed_source != source || !job.can_checkpoint_sync(
+        &input.source_id, input.import_job_version, &input.mapping_version, input.artifact_sha256.as_str(),
+    ) {
+        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_IMPORT_INCOMPLETE_OR_CONFLICT", ErrorCode::FailedPrecondition)));
+    }
+    let evidence = InboundCheckpoint {
+        source_id: source.to_owned(),
+        sequence: input.expected_sequence + 1,
+        cursor_sha256: next.to_owned(),
+        import_job_id: input.import_job_id.as_str().to_owned(),
+        import_job_version: input.import_job_version,
+        mapping_version_id: input.mapping_version.as_str().to_owned(),
+        artifact_sha256: input.artifact_sha256.as_str().to_owned(),
+    };
+    let result = bind(
+        db,
+        "INSERT INTO crm_customer_data_sync_inbound(tenant,source_id,sequence,cursor_sha256,previous_cursor_sha256,import_job_id,import_job_version,mapping_version_id,artifact_sha256,idem_key,idem_digest,request_id,actor)
+         SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE
+           COALESCE((SELECT MAX(sequence) FROM crm_customer_data_sync_inbound WHERE tenant=? AND source_id=?),0)=?
+           AND COALESCE((SELECT cursor_sha256 FROM crm_customer_data_sync_inbound WHERE tenant=? AND source_id=? ORDER BY sequence DESC LIMIT 1),'')=?
+         ON CONFLICT DO NOTHING",
+        &[
+            JsValue::from_str(tenant), JsValue::from_str(source),
+            JsValue::from_f64(evidence.sequence as f64), JsValue::from_str(next),
+            JsValue::from_str(&input.previous_cursor), JsValue::from_str(&evidence.import_job_id),
+            JsValue::from_f64(evidence.import_job_version as f64), JsValue::from_str(&evidence.mapping_version_id),
+            JsValue::from_str(&evidence.artifact_sha256), JsValue::from_str(key), JsValue::from_str(&hash),
+            JsValue::from_str(trace), JsValue::from_str(&actor.identity),
+            JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_f64(input.expected_sequence as f64),
+            JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(&input.previous_cursor),
+        ],
+    )?.run().await;
+    match super::d1_write::confirm(
+        result, sync_replay(db, tenant, key, &hash),
+        "CUSTOMER_DATA_SYNC_CURSOR_CONFLICT", "CUSTOMER_DATA_SYNC_INBOUND_UNCONFIRMED",
+    ).await {
+        Ok(Confirmation::Applied) => Ok(Ok(SyncSaved { evidence, replayed: false, original_request_id: trace.to_owned() })),
+        Ok(Confirmation::Replayed(saved)) => Ok(saved),
+        Err(failure) => Ok(Err(OwnerFailure::Write(failure))),
+    }
+}
+
+async fn outbound_envelope(
+    db: &D1Database,
+    tenant: &str,
+    source: &str,
+    binding: SyncBinding,
+) -> Result<OutboundSyncRecord> {
+    let external = ExternalPartyIdentifierDigest::try_from_sha256(&binding.external_id_sha256)
+        .map_err(sdk_error)?;
+    let Some((party, version)) = parties::stored_versioned(db, tenant, &binding.party_id).await? else {
+        return Err(sync_invalid());
+    };
+    if party.party_id().as_str() != binding.party_id
+        || party.version() != version
+        || version != binding.party_version
+        || parties::source_identity(db, tenant, source, external.as_str()).await?.as_deref() != Some(binding.party_id.as_str())
+    {
+        return Err(sync_invalid());
+    }
+    let blocked = super::identity_resolution::has_active_lineage(db, tenant, &binding.party_id).await?;
+    let kind = match party.kind() {
+        DomainPartyKind::Person => "person",
+        DomainPartyKind::Organization => "organization",
+    };
+    let envelope_sha256 = if blocked {
+        String::new()
+    } else {
+        digest(&json!(["sync-outbound-v1", tenant, source, external.as_str(), binding.party_id, version, kind, party.display_name()]).to_string())
+    };
+    Ok(OutboundSyncRecord {
+        identity: OutboundAcknowledgement {
+            source_id: source.to_owned(),
+            external_id_sha256: binding.external_id_sha256,
+            party_id: binding.party_id,
+            party_version: version,
+            envelope_sha256,
+        },
+        kind: party.kind(),
+        display_name: if blocked { String::new() } else { party.display_name().to_owned() },
+        blocked,
+    })
+}
+
+pub(super) async fn list_outbound_sync(
+    db: &D1Database,
+    tenant: &str,
+    source: &str,
+    after: &str,
+    size: usize,
+) -> Result<(Vec<OutboundSyncRecord>, String)> {
+    let mut rows = bind(
+        db,
+        "SELECT b.external_id_sha256,b.party_id,p.version AS party_version
+         FROM crm_party_source_identities b
+         JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
+         WHERE b.tenant=? AND b.source_id=? AND b.external_id_sha256>?
+          AND NOT EXISTS(SELECT 1 FROM crm_customer_data_sync_outbound a
+            WHERE a.tenant=b.tenant AND a.source_id=b.source_id AND a.external_id_sha256=b.external_id_sha256
+              AND a.party_version=p.version)
+         ORDER BY b.external_id_sha256 LIMIT ?",
+        &[
+            JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(after),
+            JsValue::from_f64((size+1) as f64),
+        ],
+    )?.all().await?.results::<SyncBinding>()?;
+    let next = if rows.len() > size {
+        rows.truncate(size);
+        rows.last().map(|row| row.external_id_sha256.clone()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        records.push(outbound_envelope(db, tenant, source, row).await?);
+    }
+    Ok((records, next))
+}
+
+pub(super) async fn acknowledge_outbound_sync(
+    db: &D1Database,
+    actor: &access::Actor,
+    evidence: OutboundAcknowledgement,
+    key: &str,
+    trace: &str,
+) -> Result<std::result::Result<SyncSaved<OutboundAcknowledgement>, OwnerFailure>> {
+    let tenant = actor.tenant.as_str();
+    let hash = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
+    if let Some(saved) = sync_replay(db, tenant, key, &hash).await? {
+        return Ok(saved);
+    }
+    let source = evidence.source_id.as_str();
+    let external = evidence.external_id_sha256.as_str();
+    let row = bind(
+        db,
+        "SELECT b.external_id_sha256,b.party_id,p.version AS party_version
+         FROM crm_party_source_identities b JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
+         WHERE b.tenant=? AND b.source_id=? AND b.external_id_sha256=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(external)],
+    )?.first::<SyncBinding>(None).await?;
+    let Some(row) = row else {
+        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_BINDING_NOT_FOUND", ErrorCode::NotFound)));
+    };
+    if row.party_id != evidence.party_id || row.party_version != evidence.party_version {
+        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_OUTBOUND_VERSION_CONFLICT", ErrorCode::Aborted)));
+    }
+    let live = outbound_envelope(db, tenant, source, row).await?;
+    if live.blocked {
+        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_CANONICAL_REDIRECT_REQUIRED", ErrorCode::FailedPrecondition)));
+    }
+    if live.identity.envelope_sha256 != evidence.envelope_sha256 {
+        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_ENVELOPE_CONFLICT", ErrorCode::Aborted)));
+    }
+    let result = bind(
+        db,
+        "INSERT INTO crm_customer_data_sync_outbound(tenant,source_id,external_id_sha256,party_id,party_version,envelope_sha256,idem_key,idem_digest,request_id,actor)
+         SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(
+          SELECT 1 FROM crm_party_source_identities b JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
+          WHERE b.tenant=? AND b.source_id=? AND b.external_id_sha256=? AND b.party_id=? AND p.version=?
+            AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=b.tenant AND m.status='active'
+             AND (m.source_party=b.party_id OR m.survivor_party=b.party_id)))
+         ON CONFLICT DO NOTHING",
+        &[
+            JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(external),
+            JsValue::from_str(&evidence.party_id), JsValue::from_f64(evidence.party_version as f64),
+            JsValue::from_str(&evidence.envelope_sha256), JsValue::from_str(key), JsValue::from_str(&hash),
+            JsValue::from_str(trace), JsValue::from_str(&actor.identity),
+            JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(external),
+            JsValue::from_str(&evidence.party_id), JsValue::from_f64(evidence.party_version as f64),
+        ],
+    )?.run().await;
+    match super::d1_write::confirm(
+        result, sync_replay(db, tenant, key, &hash),
+        "CUSTOMER_DATA_SYNC_OUTBOUND_VERSION_CONFLICT", "CUSTOMER_DATA_SYNC_OUTBOUND_UNCONFIRMED",
+    ).await {
+        Ok(Confirmation::Applied) => Ok(Ok(SyncSaved { evidence, replayed: false, original_request_id: trace.to_owned() })),
+        Ok(Confirmation::Replayed(saved)) => Ok(saved),
+        Err(failure) => Ok(Err(OwnerFailure::Write(failure))),
+    }
 }

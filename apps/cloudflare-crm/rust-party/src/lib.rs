@@ -835,6 +835,30 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/GetInboundSyncCheckpoint",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/CommitInboundSyncCheckpoint",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/ListOutboundSyncRecords",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/AcknowledgeOutboundSyncRecord",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.customer_data_operations.v2.CustomerDataOperationsService/ListPartyImportJobs",
         RpcPolicy {
             permission: RpcPermission::Read,

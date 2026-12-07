@@ -5,7 +5,8 @@ use super::*;
 use crm_customer_data_operations::{
     ImportJob, ImportJobStatus, ImportParserProfile, ImportRowStatus, PartialExecutionPolicy,
     PartyExportJob, PartyExportJobStatus, PartyExportKindFilter, PartyImportKind,
-    PartyImportMapping, RowIdentitySource,
+    PartyImportMapping, RowIdentitySource, ExternalPartyIdentifierDigest, ImportJobId,
+    MappingVersionId, SourceSystemId, TargetPartyId,
 };
 
 pub(super) struct CustomerDataOperationsJobsV2Service {
@@ -48,6 +49,19 @@ impl CustomerDataOperationsJobsV2Service {
             resource_version: version,
             replayed,
             original_request_id: Some(original),
+            ..Default::default()
+        }
+    }
+
+    fn sync_checkpoint(item: owner::InboundCheckpoint) -> csv_wire::InboundSyncCheckpoint {
+        csv_wire::InboundSyncCheckpoint {
+            source_id: item.source_id,
+            sequence: item.sequence,
+            cursor_sha256: item.cursor_sha256,
+            import_job_id: item.import_job_id,
+            import_job_version: item.import_job_version,
+            mapping_version_id: item.mapping_version_id,
+            artifact_sha256: item.artifact_sha256,
             ..Default::default()
         }
     }
@@ -648,6 +662,159 @@ impl csv_wire::CustomerDataOperationsSourceService for CustomerDataOperationsJob
 
 impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Service {
     #[worker::send]
+    async fn get_inbound_sync_checkpoint(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::GetInboundSyncCheckpointRequest>,
+    ) -> ServiceResult<csv_wire::GetInboundSyncCheckpointResponse> {
+        let source = SourceSystemId::try_new(req.source_id.to_owned())
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        let item = owner::inbound_checkpoint(&self.d1()?, &self.actor.tenant, source.as_str())
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(|| ConnectError::not_found("IMPORT_SOURCE_NOT_FOUND"))?;
+        RpcResponse::ok(csv_wire::GetInboundSyncCheckpointResponse {
+            checkpoint: Some(Self::sync_checkpoint(item)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn commit_inbound_sync_checkpoint(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::CommitInboundSyncCheckpointRequest>,
+    ) -> ServiceResult<csv_wire::CommitInboundSyncCheckpointResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let source_id = SourceSystemId::try_new(input.source_id)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        let next_cursor = ExternalPartyIdentifierDigest::try_from_sha256(input.next_cursor_sha256)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        let artifact_sha256 = ExternalPartyIdentifierDigest::try_from_sha256(input.artifact_sha256)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        let import_job_id = ImportJobId::try_new(input.import_job_id)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        let mapping_version = MappingVersionId::try_new(input.mapping_version_id)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        let saved = owner::commit_inbound_sync(
+            &self.d1()?,
+            &self.actor,
+            owner::InboundSyncInput {
+                source_id,
+                expected_sequence: input.expected_sequence,
+                previous_cursor: input.previous_cursor_sha256,
+                next_cursor,
+                import_job_id,
+                import_job_version: input.import_job_version,
+                mapping_version,
+                artifact_sha256,
+            },
+            &key,
+            &self.request_id,
+        ).await
+        .map_err(|_| ConnectError::unavailable("CUSTOMER_DATA_SYNC_INBOUND_UNAVAILABLE"))?
+        .map_err(|error| error.connect("CommitInboundSyncCheckpoint", &self.request_id))?;
+        let receipt = Self::receipt(&self.request_id, saved.evidence.sequence, saved.replayed, saved.original_request_id);
+        RpcResponse::ok(csv_wire::CommitInboundSyncCheckpointResponse {
+            checkpoint: Some(Self::sync_checkpoint(saved.evidence)).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_outbound_sync_records(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::ListOutboundSyncRecordsRequest>,
+    ) -> ServiceResult<csv_wire::ListOutboundSyncRecordsResponse> {
+        let source = SourceSystemId::try_new(req.source_id.to_owned())
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        let db = self.d1()?;
+        if owner::inbound_checkpoint(&db, &self.actor.tenant, source.as_str()).await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?.is_none() {
+            return Err(ConnectError::not_found("IMPORT_SOURCE_NOT_FOUND"));
+        }
+        if !req.page.page_token.is_empty() {
+            ExternalPartyIdentifierDigest::try_from_sha256(req.page.page_token.to_owned())
+                .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        }
+        let size = if req.page.page_size == 0 { 25 } else { req.page.page_size };
+        if size > 100 {
+            return Err(ConnectError::invalid_argument("page_size exceeds 100"));
+        }
+        let (items, next) = owner::list_outbound_sync(
+            &db, &self.actor.tenant, source.as_str(), &req.page.page_token, size as usize,
+        ).await.map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        let records = items.into_iter().map(|item| csv_wire::OutboundSyncEnvelope {
+            source_id: item.identity.source_id,
+            external_id_sha256: item.identity.external_id_sha256,
+            party_id: item.identity.party_id,
+            party_version: item.identity.party_version,
+            kind: if item.blocked {
+                csv_wire::PartyImportKind::PARTY_IMPORT_KIND_UNSPECIFIED.into()
+            } else {
+                match item.kind {
+                    crm_parties::PartyKind::Person => csv_wire::PartyImportKind::PARTY_IMPORT_KIND_PERSON.into(),
+                    crm_parties::PartyKind::Organization => csv_wire::PartyImportKind::PARTY_IMPORT_KIND_ORGANIZATION.into(),
+                }
+            },
+            display_name: item.display_name,
+            envelope_sha256: item.identity.envelope_sha256,
+            blocked_reason: if item.blocked { "CUSTOMER_DATA_SYNC_CANONICAL_REDIRECT_REQUIRED".to_owned() } else { String::new() },
+            ..Default::default()
+        }).collect();
+        RpcResponse::ok(csv_wire::ListOutboundSyncRecordsResponse {
+            records,
+            page_info: Some(core_v2::PageInfo { next_page_token: next, ..Default::default() }).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn acknowledge_outbound_sync_record(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, csv_wire::AcknowledgeOutboundSyncRecordRequest>,
+    ) -> ServiceResult<csv_wire::AcknowledgeOutboundSyncRecordResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        SourceSystemId::try_new(&input.source_id).map_err(|error| ConnectError::invalid_argument(error.code))?;
+        TargetPartyId::try_new(&input.party_id).map_err(|error| ConnectError::invalid_argument(error.code))?;
+        ExternalPartyIdentifierDigest::try_from_sha256(&input.external_id_sha256)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        ExternalPartyIdentifierDigest::try_from_sha256(&input.envelope_sha256)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        if input.party_version <= 0 {
+            return Err(ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_VERSION_INVALID"));
+        }
+        let saved = owner::acknowledge_outbound_sync(
+            &self.d1()?, &self.actor,
+            owner::OutboundAcknowledgement {
+                source_id: input.source_id,
+                external_id_sha256: input.external_id_sha256,
+                party_id: input.party_id,
+                party_version: input.party_version,
+                envelope_sha256: input.envelope_sha256,
+            },
+            &key, &self.request_id,
+        ).await
+        .map_err(|_| ConnectError::unavailable("CUSTOMER_DATA_SYNC_OUTBOUND_UNAVAILABLE"))?
+        .map_err(|error| error.connect("AcknowledgeOutboundSyncRecord", &self.request_id))?;
+        let item = saved.evidence;
+        RpcResponse::ok(csv_wire::AcknowledgeOutboundSyncRecordResponse {
+            receipt: Some(Self::receipt(&self.request_id, item.party_version, saved.replayed, saved.original_request_id)).into(),
+            acknowledgement: Some(csv_wire::OutboundSyncAcknowledgement {
+                source_id: item.source_id, external_id_sha256: item.external_id_sha256,
+                party_id: item.party_id, party_version: item.party_version,
+                envelope_sha256: item.envelope_sha256, ..Default::default()
+            }).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn create_party_import_job(
         &self,
         _ctx: RequestContext,
@@ -888,9 +1055,12 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
     ) -> ServiceResult<csv_wire::ListPartyImportJobsResponse> {
         let input = req.to_owned_message();
         let status = Self::import_status_filter(input.status)?;
-        for value in [input.source_id.as_deref(), input.mapping_version_id.as_deref()]
-            .into_iter()
-            .flatten()
+        for value in [
+            input.source_id.as_deref(),
+            input.mapping_version_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
         {
             crm_module_sdk::RecordId::try_new(value)
                 .map_err(|error| ConnectError::invalid_argument(error.code))?;

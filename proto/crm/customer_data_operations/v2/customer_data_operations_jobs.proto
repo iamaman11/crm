@@ -366,7 +366,89 @@ service CustomerDataOperationsSourceService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
 }
+// Internal, source-bound synchronization evidence. Cursor hashes are not
+// provider credentials. A local acknowledgement is not proof of delivery.
+message InboundSyncCheckpoint {
+  string source_id = 1;
+  int64 sequence = 2;
+  string cursor_sha256 = 3;
+  string import_job_id = 4;
+  int64 import_job_version = 5;
+  string mapping_version_id = 6;
+  string artifact_sha256 = 7;
+}
+message GetInboundSyncCheckpointRequest {
+  string source_id = 1;
+}
+message GetInboundSyncCheckpointResponse {
+  InboundSyncCheckpoint checkpoint = 1;
+}
+message CommitInboundSyncCheckpointRequest {
+  string source_id = 1;
+  int64 expected_sequence = 2;
+  string previous_cursor_sha256 = 3;
+  string next_cursor_sha256 = 4;
+  string import_job_id = 5;
+  int64 import_job_version = 6;
+  string mapping_version_id = 7;
+  string artifact_sha256 = 8;
+  crm.core.v2.MutationPrecondition precondition = 9;
+}
+message CommitInboundSyncCheckpointResponse {
+  InboundSyncCheckpoint checkpoint = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message OutboundSyncEnvelope {
+  string source_id = 1;
+  string external_id_sha256 = 2;
+  string party_id = 3;
+  int64 party_version = 4;
+  PartyImportKind kind = 5;
+  string display_name = 6;
+  string envelope_sha256 = 7;
+  // No export payload when an original owner redirect is unavailable.
+  string blocked_reason = 8;
+}
+message ListOutboundSyncRecordsRequest {
+  string source_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListOutboundSyncRecordsResponse {
+  repeated OutboundSyncEnvelope records = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message AcknowledgeOutboundSyncRecordRequest {
+  string source_id = 1;
+  string external_id_sha256 = 2;
+  string party_id = 3;
+  int64 party_version = 4;
+  string envelope_sha256 = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message OutboundSyncAcknowledgement {
+  string source_id = 1;
+  string external_id_sha256 = 2;
+  string party_id = 3;
+  int64 party_version = 4;
+  string envelope_sha256 = 5;
+}
+message AcknowledgeOutboundSyncRecordResponse {
+  OutboundSyncAcknowledgement acknowledgement = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
 service CustomerDataOperationsService {
+  rpc GetInboundSyncCheckpoint(GetInboundSyncCheckpointRequest) returns (GetInboundSyncCheckpointResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CommitInboundSyncCheckpoint(CommitInboundSyncCheckpointRequest) returns (CommitInboundSyncCheckpointResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListOutboundSyncRecords(ListOutboundSyncRecordsRequest) returns (ListOutboundSyncRecordsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc AcknowledgeOutboundSyncRecord(AcknowledgeOutboundSyncRecordRequest) returns (AcknowledgeOutboundSyncRecordResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc CreatePartyImportJob(CreatePartyImportJobRequest) returns (CreatePartyImportJobResponse) {
     option idempotency_level = IDEMPOTENT;
   }

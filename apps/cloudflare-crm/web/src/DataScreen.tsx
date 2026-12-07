@@ -104,6 +104,13 @@ export function DataScreen() {
     targetPartyIdColumn:"",externalRowKeyColumn:""
   });
   const [mappingPin,setMappingPin]=useState("");
+  const [syncCursorHash,setSyncCursorHash]=useState("");
+  const [syncPage,setSyncPage]=useState("");
+  const syncState=useQuery(useCallback(async(signal:AbortSignal)=>isAdmin&&sourceId?
+    await Promise.all([
+      api.dataOperations.getInboundSyncCheckpoint({sourceId},{signal}),
+      api.dataOperations.listOutboundSyncRecords({sourceId,page:{pageSize:25,pageToken:syncPage}},{signal})
+    ]):undefined,[isAdmin,sourceId,syncPage]));
   const [durableDelimiter,setDurableDelimiter]=useState("44");
   const [durablePolicy,setDurablePolicy]=useState<PartialExecutionPolicy>(PartialExecutionPolicy.ALL_VALID_ROWS);
   const [selectedImportRows,setSelectedImportRows]=useState<Awaited<ReturnType<typeof api.dataOperations.listPartyImportRows>>["importRows"]>([]);
@@ -368,7 +375,7 @@ export function DataScreen() {
     <Card title="Импорт участников">
       <SelectField label="Источник CSV (необязательно)" value={sourceId}
         disabled={mutation.busy||mutation.pending||previewBusy||sourceBusy} onChange={e=>{
-        setSourceId(e.target.value);setMappingPin("");setPreview(undefined);mutation.changed();
+        setSourceId(e.target.value);setMappingPin("");setSyncCursorHash("");setSyncPage("");setPreview(undefined);mutation.changed();
       }}>
         <option value="">Без источника — действующий импорт</option>
         {sources.map(source=><option key={source.sourceId} value={source.sourceId}>{source.displayName}</option>)}
@@ -385,7 +392,7 @@ export function DataScreen() {
           mutation.changed();
           const refreshed=await api.csv.listPartyImportSources({});
           setSources(refreshed.sources);
-          if(registered.source?.sourceId){setSourceId(registered.source.sourceId);setMappingPin("");}
+          if(registered.source?.sourceId){setSourceId(registered.source.sourceId);setMappingPin("");setSyncCursorHash("");setSyncPage("");}
           setSourceName("");setPreview(undefined);mutation.changed();
         } catch(error) {
           setSourceError(api.describeError(error));
@@ -557,6 +564,43 @@ export function DataScreen() {
             </>}
           </article>;
         })}
+      </section>
+      <section aria-label="Внутренняя синхронизация">
+        <h3>Внутренняя синхронизация источника</h3>
+        <p>Локальные подтверждения версий и курсоров. Внешний провайдер не подключён; подтверждение не означает доставку.</p>
+        {!sourceId?<p>Выберите источник CSV выше.</p>:<>
+          {syncState.error&&<FeedbackPanel tone="danger" title={syncState.error}/>}
+          <Button disabled={syncState.busy||!!durableAction} onClick={()=>void runDurableAction("sync-refresh",syncState.reload)}>Обновить состояние синхронизации</Button>
+          {syncState.data?.[0].checkpoint&&<p>Входной checkpoint: {syncState.data[0].checkpoint.sequence.toString()} · {syncState.data[0].checkpoint.importJobId||"Нет принятого задания"}</p>}
+          <TextField label="SHA-256 нового входного курсора" value={syncCursorHash} onChange={e=>setSyncCursorHash(e.target.value)} />
+          {importJobs.filter(job=>job.sourceId===sourceId&&job.status===ImportJobStatus.COMPLETED&&job.succeededRows===job.totalRows&&job.invalidRows===0).map(job=><p key={job.importJobId}>
+            {job.importJobId} · {job.mappingVersionId}
+            <Button disabled={!!durableAction||syncState.busy||!/^[a-f0-9]{64}$/.test(syncCursorHash)||!syncState.data?.[0].checkpoint}
+              onClick={()=>void runDurableAction("sync-inbound",async()=>{
+                const checkpoint=syncState.data?.[0].checkpoint;
+                if(!checkpoint||checkpoint.sourceId!==sourceId)throw Error("Обновите checkpoint источника.");
+                const key="sync-in-"+hexDigest(await sha256Bytes(new TextEncoder().encode(JSON.stringify([sourceId,job.importJobId,checkpoint.sequence.toString(),syncCursorHash]))));
+                await api.dataOperations.commitInboundSyncCheckpoint({sourceId,expectedSequence:checkpoint.sequence,previousCursorSha256:checkpoint.cursorSha256,
+                  nextCursorSha256:syncCursorHash,importJobId:job.importJobId,importJobVersion:job.version,
+                  mappingVersionId:job.mappingVersionId,artifactSha256:job.sourceSha256Hex,precondition:{idempotencyKey:key}});
+                setSyncCursorHash("");await syncState.reload();
+              })}>Принять завершённое задание в checkpoint</Button>
+          </p>)}
+          <h4>Ожидающие подтверждения версии участников</h4>
+          {syncState.data?.[1].records.map(record=><article key={record.externalIdSha256}>
+            <p>{record.displayName||"Недоступна каноническая привязка"} · версия {record.partyVersion.toString()}</p>
+            <p><a href={partyHref(record.partyId)}>Открыть участника</a> · {record.blockedReason||"Ожидает локального подтверждения"}</p>
+            {!record.blockedReason&&<Button disabled={!!durableAction||syncState.busy} onClick={()=>void runDurableAction("sync-outbound",async()=>{
+              await api.dataOperations.acknowledgeOutboundSyncRecord({sourceId:record.sourceId,externalIdSha256:record.externalIdSha256,
+                partyId:record.partyId,partyVersion:record.partyVersion,envelopeSha256:record.envelopeSha256,
+                precondition:{idempotencyKey:"sync-out-"+record.envelopeSha256}});
+              setSyncPage("");await syncState.reload();
+            })}>Подтвердить локальную версию</Button>}
+          </article>)}
+          <Button variant="secondary" disabled={!syncPage||syncState.busy||!!durableAction} onClick={()=>setSyncPage("")}>Первая страница синхронизации</Button>
+          <Button variant="secondary" disabled={!syncState.data?.[1].pageInfo?.nextPageToken||syncState.busy||!!durableAction}
+            onClick={()=>setSyncPage(syncState.data?.[1].pageInfo?.nextPageToken??"")}>Следующая страница синхронизации</Button>
+        </>}
       </section>
       <section aria-label="Задания экспорта">
         <h3>Экспорт</h3>

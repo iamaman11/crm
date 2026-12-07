@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {PrivacyCaseService} from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
@@ -598,6 +599,58 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal((await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportJobs,viewer,{
     sourceId:"missing-source",mappingVersionId:job.mappingVersionId,page:{pageSize:1}})).body.importJobs.length,0);
   console.log(JSON.stringify({event:"crm.native-w8-import-mapping-pin",result:"PASS",exact_version:true,mismatch_no_write:true,source_filter_before_limit:true}));
+  // F15 internal source cursors: no provider fixture or fake delivery.
+  const sync=CustomerDataOperationsService.method;
+  const initialSync=await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId});
+  assert.equal(initialSync.body.checkpoint?.sequence,0n);
+  assert.equal((await fixtureRpcError(dispatch,sync.getInboundSyncCheckpoint,viewer,{sourceId})).body.code,"permission_denied");
+  const inbound={sourceId,expectedSequence:0n,previousCursorSha256:"",nextCursorSha256:"a".repeat(64),
+    importJobId:job.importJobId,importJobVersion:job.version,mappingVersionId:job.mappingVersionId,
+    artifactSha256:job.sourceSha256Hex,precondition:{idempotencyKey:"sync-inbound-native-1"}};
+  assert.equal((await fixtureRpcError(dispatch,sync.commitInboundSyncCheckpoint,viewer,inbound)).body.code,"permission_denied");
+  assert.equal((await fixtureRpcError(dispatch,sync.commitInboundSyncCheckpoint,admin,{...inbound,importJobId:remapJob.importJobId})).body.code,"failed_precondition");
+  assert.equal((await fixtureRpcError(dispatch,sync.commitInboundSyncCheckpoint,admin,{...inbound,mappingVersionId:remapJob.mappingVersionId})).body.code,"failed_precondition");
+  await sql("CREATE TRIGGER fixture_fail_sync_in_audit BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.sync.inbound.commit' BEGIN SELECT RAISE(ABORT,'sync audit unavailable'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,sync.commitInboundSyncCheckpoint,admin,inbound)).body.code,"unavailable");
+    assert.equal((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.checkpoint?.sequence,0n);
+    assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_sync_receipts WHERE tenant='tenant-a' AND key=?",inbound.precondition.idempotencyKey),0);
+  }finally{await sql("DROP TRIGGER fixture_fail_sync_in_audit");}
+  const committedSync=await fixtureRpc(dispatch,sync.commitInboundSyncCheckpoint,admin,inbound);
+  assert.equal(committedSync.body.checkpoint?.sequence,1n);
+  assert.equal(committedSync.body.checkpoint?.cursorSha256,inbound.nextCursorSha256);
+  assert.equal((await fixtureRpc(dispatch,sync.commitInboundSyncCheckpoint,admin,inbound)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,sync.commitInboundSyncCheckpoint,admin,{...inbound,nextCursorSha256:"b".repeat(64)})).body.code,"aborted");
+  assert.equal((await fixtureRpcError(dispatch,sync.commitInboundSyncCheckpoint,admin,{...inbound,precondition:{idempotencyKey:"sync-stale-native-2"}})).body.code,"aborted");
+  assert.equal((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.checkpoint?.sequence,1n);
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,viewer,{sourceId,page:{pageSize:1}})).body.code,"permission_denied");
+  const outboundPage=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:1}})).body;
+  assert.equal(outboundPage.records.length,1);assert.ok(outboundPage.pageInfo?.nextPageToken);
+  const outgoing=outboundPage.records[0];assert.ok(outgoing&&!outgoing.blockedReason);
+  const nextOutbound=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:1,pageToken:outboundPage.pageInfo.nextPageToken}})).body;
+  assert.notEqual(nextOutbound.records[0]?.externalIdSha256,outgoing.externalIdSha256);
+  const ack={sourceId,externalIdSha256:outgoing.externalIdSha256,partyId:outgoing.partyId,partyVersion:outgoing.partyVersion,
+    envelopeSha256:outgoing.envelopeSha256,precondition:{idempotencyKey:"sync-outbound-native-1"}};
+  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,viewer,ack)).body.code,"permission_denied");
+  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{...ack,envelopeSha256:"0".repeat(64)})).body.code,"aborted");
+  await sql("CREATE TRIGGER fixture_fail_sync_out_audit BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.sync.outbound.acknowledge' BEGIN SELECT RAISE(ABORT,'sync audit unavailable'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack)).body.code,"unavailable");
+    assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_sync_outbound WHERE tenant='tenant-a' AND external_id_sha256=?",outgoing.externalIdSha256),0);
+  }finally{await sql("DROP TRIGGER fixture_fail_sync_out_audit");}
+  assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack)).body.acknowledgement?.partyVersion,outgoing.partyVersion);
+  assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,ack)).body.receipt?.replayed,true);
+  assert.notEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:1}})).body.records[0]?.externalIdSha256,outgoing.externalIdSha256);
+  const changed=await fixtureRpc(dispatch,PartyService.method.updateParty,admin,{partyId:outgoing.partyId,
+    displayName:"Locally edited sync participant",precondition:{expectedVersion:outgoing.partyVersion,idempotencyKey:"sync-party-update-native"}});
+  assert.equal(changed.body.party?.version,outgoing.partyVersion+1n);
+  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{...ack,precondition:{idempotencyKey:"sync-outbound-stale-native"}})).body.code,"aborted");
+  const renewed=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:1}})).body.records[0];
+  assert.equal(renewed?.externalIdSha256,outgoing.externalIdSha256);
+  assert.equal(renewed?.partyVersion,outgoing.partyVersion+1n);
+  assert.notEqual(renewed?.envelopeSha256,outgoing.envelopeSha256);
+  console.log(JSON.stringify({event:"crm.native-w8-internal-sync",result:"PASS",inbound_complete_only:true,cursor_cas:true,replay:true,
+    audit_atomic:true,viewer_denied:true,outbound_versioned:true,local_edit_reappears:true,provider_delivery:false}));
   const listedImportJobs=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportJobs,admin,{
     page:{pageSize:100,pageToken:""},
   });

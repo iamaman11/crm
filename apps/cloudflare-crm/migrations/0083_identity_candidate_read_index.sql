@@ -697,3 +697,97 @@ CREATE INDEX crm_customer_data_import_job_source_page
  ON crm_customer_data_import_jobs(tenant,source_id,id);
 CREATE INDEX crm_customer_data_import_job_mapping_page
  ON crm_customer_data_import_jobs(tenant,json_extract(state,'$.mapping_version_id'),id);
+
+-- Internal synchronization evidence: append-only cursor and per-record
+-- acknowledgements, with one atomic receipt/audit for each local operation.
+CREATE TABLE crm_customer_data_sync_inbound (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ source_id TEXT NOT NULL,
+ sequence INTEGER NOT NULL CHECK(sequence>0),
+ cursor_sha256 TEXT NOT NULL CHECK(length(cursor_sha256)=64 AND cursor_sha256 NOT GLOB '*[^0-9a-f]*'),
+ previous_cursor_sha256 TEXT NOT NULL,
+ import_job_id TEXT NOT NULL,
+ import_job_version INTEGER NOT NULL CHECK(import_job_version>0),
+ mapping_version_id TEXT NOT NULL,
+ artifact_sha256 TEXT NOT NULL CHECK(length(artifact_sha256)=64 AND artifact_sha256 NOT GLOB '*[^0-9a-f]*'),
+ idem_key TEXT NOT NULL, idem_digest TEXT NOT NULL, request_id TEXT NOT NULL, actor TEXT NOT NULL,
+ PRIMARY KEY(tenant,source_id,sequence),
+ UNIQUE(tenant,source_id,cursor_sha256),
+ UNIQUE(tenant,source_id,import_job_id),
+ FOREIGN KEY(tenant,source_id) REFERENCES crm_party_import_sources(tenant,id),
+ FOREIGN KEY(tenant,import_job_id) REFERENCES crm_customer_data_import_jobs(tenant,id)
+);
+CREATE TABLE crm_customer_data_sync_outbound (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ source_id TEXT NOT NULL,
+ external_id_sha256 TEXT NOT NULL,
+ party_id TEXT NOT NULL,
+ party_version INTEGER NOT NULL CHECK(party_version>0),
+ envelope_sha256 TEXT NOT NULL CHECK(length(envelope_sha256)=64 AND envelope_sha256 NOT GLOB '*[^0-9a-f]*'),
+ idem_key TEXT NOT NULL, idem_digest TEXT NOT NULL, request_id TEXT NOT NULL, actor TEXT NOT NULL,
+ PRIMARY KEY(tenant,source_id,external_id_sha256,party_version),
+ FOREIGN KEY(tenant,source_id,external_id_sha256) REFERENCES crm_party_source_identities(tenant,source_id,external_id_sha256),
+ FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id)
+);
+CREATE TABLE crm_customer_data_sync_receipts (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ key TEXT NOT NULL,
+ digest TEXT NOT NULL,
+ state TEXT NOT NULL,
+ original_request_id TEXT NOT NULL,
+ PRIMARY KEY(tenant,key)
+);
+CREATE TRIGGER crm_customer_data_sync_inbound_guard BEFORE INSERT ON crm_customer_data_sync_inbound BEGIN
+ SELECT CASE WHEN NEW.sequence!=COALESCE((SELECT MAX(sequence) FROM crm_customer_data_sync_inbound
+   WHERE tenant=NEW.tenant AND source_id=NEW.source_id),0)+1
+  OR NEW.previous_cursor_sha256 IS NOT COALESCE((SELECT cursor_sha256 FROM crm_customer_data_sync_inbound
+   WHERE tenant=NEW.tenant AND source_id=NEW.source_id ORDER BY sequence DESC LIMIT 1),'')
+  OR NEW.previous_cursor_sha256=NEW.cursor_sha256
+  OR NOT EXISTS(SELECT 1 FROM crm_customer_data_import_jobs j WHERE j.tenant=NEW.tenant AND j.id=NEW.import_job_id
+    AND j.source_id=NEW.source_id AND j.status='completed' AND j.version=NEW.import_job_version
+    AND json_extract(j.state,'$.job_id')=NEW.import_job_id
+    AND json_extract(j.state,'$.source.source_system_id')=NEW.source_id
+    AND json_extract(j.state,'$.mapping_version_id')=NEW.mapping_version_id
+    AND json_extract(j.state,'$.source.content_sha256')=NEW.artifact_sha256
+    AND json_extract(j.state,'$.invalid_rows')=0
+    AND json_extract(j.state,'$.total_rows')=json_extract(j.state,'$.valid_rows')
+    AND json_extract(j.state,'$.total_rows')=json_extract(j.state,'$.succeeded_rows')
+    AND json_extract(j.state,'$.total_rows')=json_extract(j.state,'$.checkpoint_row_position'))
+ THEN RAISE(ABORT,'CUSTOMER_DATA_SYNC_INBOUND_CONFLICT') END;
+END;
+CREATE TRIGGER crm_customer_data_sync_outbound_guard BEFORE INSERT ON crm_customer_data_sync_outbound BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_party_source_identities b
+  JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
+  WHERE b.tenant=NEW.tenant AND b.source_id=NEW.source_id AND b.external_id_sha256=NEW.external_id_sha256
+   AND b.party_id=NEW.party_id AND p.version=NEW.party_version)
+  OR EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=NEW.tenant AND m.status='active'
+   AND (m.source_party=NEW.party_id OR m.survivor_party=NEW.party_id))
+ THEN RAISE(ABORT,'CUSTOMER_DATA_SYNC_OUTBOUND_CONFLICT') END;
+END;
+CREATE TRIGGER crm_customer_data_sync_inbound_receipt AFTER INSERT ON crm_customer_data_sync_inbound BEGIN
+ INSERT INTO crm_customer_data_sync_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
+  json_object('source_id',NEW.source_id,'sequence',NEW.sequence,'cursor_sha256',NEW.cursor_sha256,
+   'import_job_id',NEW.import_job_id,'import_job_version',NEW.import_job_version,'mapping_version_id',NEW.mapping_version_id,
+   'artifact_sha256',NEW.artifact_sha256),NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.sync.inbound.commit',NEW.import_job_id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_customer_data_sync_outbound_receipt AFTER INSERT ON crm_customer_data_sync_outbound BEGIN
+ INSERT INTO crm_customer_data_sync_receipts VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
+  json_object('source_id',NEW.source_id,'external_id_sha256',NEW.external_id_sha256,'party_id',NEW.party_id,
+   'party_version',NEW.party_version,'envelope_sha256',NEW.envelope_sha256),NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.sync.outbound.acknowledge',NEW.party_id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_customer_data_sync_inbound_no_update BEFORE UPDATE ON crm_customer_data_sync_inbound
+BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SYNC_EVIDENCE_IMMUTABLE'); END;
+CREATE TRIGGER crm_customer_data_sync_inbound_no_delete BEFORE DELETE ON crm_customer_data_sync_inbound
+BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SYNC_EVIDENCE_IMMUTABLE'); END;
+CREATE TRIGGER crm_customer_data_sync_outbound_no_update BEFORE UPDATE ON crm_customer_data_sync_outbound
+BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SYNC_EVIDENCE_IMMUTABLE'); END;
+CREATE TRIGGER crm_customer_data_sync_outbound_no_delete BEFORE DELETE ON crm_customer_data_sync_outbound
+BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SYNC_EVIDENCE_IMMUTABLE'); END;
+CREATE TRIGGER crm_customer_data_sync_receipts_no_update BEFORE UPDATE ON crm_customer_data_sync_receipts
+BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SYNC_EVIDENCE_IMMUTABLE'); END;
+CREATE TRIGGER crm_customer_data_sync_receipts_no_delete BEFORE DELETE ON crm_customer_data_sync_receipts
+BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SYNC_EVIDENCE_IMMUTABLE'); END;
