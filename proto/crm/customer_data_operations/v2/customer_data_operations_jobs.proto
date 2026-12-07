@@ -192,6 +192,8 @@ message CreatePartyImportJobFromSourceArtifactRequest {
   PartyImportMapping mapping = 7;
   PartialExecutionPolicy partial_execution_policy = 8;
   crm.core.v2.MutationPrecondition precondition = 9;
+  // Optional pin for a previously selected immutable mapping definition.
+  optional string expected_mapping_version_id = 10;
 }
 message CreatePartyImportJobFromSourceArtifactResponse {
   ImportJob import_job = 1;
@@ -207,6 +209,8 @@ message CreatePartyImportJobRequest {
   PartyImportMapping mapping = 7;
   PartialExecutionPolicy partial_execution_policy = 8;
   crm.core.v2.MutationPrecondition precondition = 9;
+  // Optional pin for a previously selected immutable mapping definition.
+  optional string expected_mapping_version_id = 10;
 }
 message CreatePartyImportJobResponse {
   ImportJob import_job = 1;
@@ -271,6 +275,8 @@ message GetPartyImportJobResponse {
 message ListPartyImportJobsRequest {
   ImportJobStatus status = 1;
   crm.core.v2.PageRequest page = 2;
+  optional string source_id = 3;
+  optional string mapping_version_id = 4;
 }
 message ListPartyImportJobsResponse {
   repeated ImportJob import_jobs = 1;

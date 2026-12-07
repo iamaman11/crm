@@ -288,6 +288,23 @@ impl CustomerDataOperationsJobsV2Service {
         .map_err(|error| ConnectError::invalid_argument(error.code))
     }
 
+    fn check_mapping_pin(
+        mapping: &PartyImportMapping,
+        expected: Option<&str>,
+    ) -> std::result::Result<(), ConnectError> {
+        if let Some(expected) = expected {
+            let actual = mapping
+                .version_id()
+                .map_err(|error| ConnectError::invalid_argument(error.code))?;
+            if actual.as_str() != expected {
+                return Err(ConnectError::failed_precondition(
+                    "CUSTOMER_DATA_IMPORT_MAPPING_VERSION_MISMATCH",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn partial_policy(
         value: buffa::EnumValue<csv_wire::PartialExecutionPolicy>,
     ) -> std::result::Result<PartialExecutionPolicy, ConnectError> {
@@ -561,6 +578,7 @@ impl csv_wire::CustomerDataOperationsSourceService for CustomerDataOperationsJob
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         let profile = Self::parser_profile(input.parser_profile.as_option())?;
         let mapping = Self::import_mapping(input.mapping.as_option())?;
+        Self::check_mapping_pin(&mapping, input.expected_mapping_version_id.as_deref())?;
         let policy = Self::partial_policy(input.partial_execution_policy)?;
         let (job, replayed, original) = owner::create_import_job(
             &self.d1()?,
@@ -639,6 +657,7 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         let profile = Self::parser_profile(input.parser_profile.as_option())?;
         let mapping = Self::import_mapping(input.mapping.as_option())?;
+        Self::check_mapping_pin(&mapping, input.expected_mapping_version_id.as_deref())?;
         let policy = Self::partial_policy(input.partial_execution_policy)?;
         let (job, replayed, original) = owner::create_import_job(
             &self.d1()?,
@@ -869,6 +888,13 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
     ) -> ServiceResult<csv_wire::ListPartyImportJobsResponse> {
         let input = req.to_owned_message();
         let status = Self::import_status_filter(input.status)?;
+        for value in [input.source_id.as_deref(), input.mapping_version_id.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            crm_module_sdk::RecordId::try_new(value)
+                .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        }
         let page_size = if input.page.page_size == 0 {
             50
         } else {
@@ -878,6 +904,8 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
             &self.d1()?,
             &self.actor.tenant,
             status,
+            input.source_id.as_deref(),
+            input.mapping_version_id.as_deref(),
             &input.page.page_token,
             page_size,
         )

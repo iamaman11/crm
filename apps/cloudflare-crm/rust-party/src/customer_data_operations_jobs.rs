@@ -2662,17 +2662,43 @@ pub(super) async fn list_import_job_details(
     db: &D1Database,
     tenant: &str,
     status: Option<&str>,
+    source_id: Option<&str>,
+    mapping_version_id: Option<&str>,
     cursor: &str,
     page_size: u32,
 ) -> Result<Vec<(ImportJob, String, String)>> {
-    let rows=bind(db,
-      "SELECT artifact_id,source_id,state FROM crm_customer_data_import_jobs WHERE tenant=? AND (?='' OR status=?) AND id>? ORDER BY id LIMIT ?",
-      &[JsValue::from_str(tenant),JsValue::from_str(status.unwrap_or("")),JsValue::from_str(status.unwrap_or("")),
-        JsValue::from_str(cursor),JsValue::from_f64(page_size.clamp(1,100) as f64)])?
-      .all().await?.results::<ImportJobListRecord>()?;
+    let mut sql = String::from(
+        "SELECT artifact_id,source_id,state FROM crm_customer_data_import_jobs WHERE tenant=?",
+    );
+    let mut values = vec![JsValue::from_str(tenant)];
+    for (predicate, value) in [
+        (" AND status=?", status),
+        (" AND source_id=?", source_id),
+        (" AND json_extract(state,'$.mapping_version_id')=?", mapping_version_id),
+    ] {
+        if let Some(value) = value {
+            sql.push_str(predicate);
+            values.push(JsValue::from_str(value));
+        }
+    }
+    sql.push_str(" AND id>? ORDER BY id LIMIT ?");
+    values.push(JsValue::from_str(cursor));
+    values.push(JsValue::from_f64(page_size.clamp(1, 100) as f64));
+    let rows = bind(db, &sql, &values)?
+        .all()
+        .await?
+        .results::<ImportJobListRecord>()?;
     rows.into_iter()
         .map(|record| {
             let job = decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
+            if source_id.is_some_and(|id| id != record.source_id)
+                || mapping_version_id.is_some_and(|id| id != job.mapping_version_id().as_str())
+                || job.source().source_system_id().as_str() != record.source_id
+            {
+                return Err(worker::Error::RustError(
+                    "CUSTOMER_DATA_IMPORT_MAPPING_INDEX_MISMATCH".into(),
+                ));
+            }
             Ok((job, record.artifact_id, record.source_id))
         })
         .collect()

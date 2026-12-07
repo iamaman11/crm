@@ -689,3 +689,11 @@ CREATE TRIGGER crm_identity_merge_restriction_guard BEFORE INSERT ON crm_identit
 WHEN EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions h WHERE h.tenant=NEW.tenant AND h.status='active'
  AND (h.party_id=NEW.source_party OR h.party_id=NEW.survivor_party))
 BEGIN SELECT RAISE(ABORT,'IDENTITY_MERGE_RESTRICTION_ACTIVE'); END;
+
+-- Search immutable import mapping versions within original source/tenant.
+CREATE INDEX crm_customer_data_import_job_source_mapping
+ ON crm_customer_data_import_jobs(tenant,source_id,json_extract(state,'$.mapping_version_id'),id);
+CREATE INDEX crm_customer_data_import_job_source_page
+ ON crm_customer_data_import_jobs(tenant,source_id,id);
+CREATE INDEX crm_customer_data_import_job_mapping_page
+ ON crm_customer_data_import_jobs(tenant,json_extract(state,'$.mapping_version_id'),id);

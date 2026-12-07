@@ -575,6 +575,31 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   });
   assert.equal(cancelled.body.exportJob?.status,PartyExportJobStatus.CANCELLED);
 
+  // A selected immutable mapping version must match exactly before any job
+  // is created. The two existing typed create entrypoints share the guard.
+  const pinnedInput={
+    importJobId:"durable-import-job-pinned",artifactId,sourceId,sourceName:"Durable CSV Job Source",sourceSystemId:sourceId,
+    parserProfile,mapping,partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,
+    expectedMappingVersionId:remapJob.mappingVersionId,precondition:{idempotencyKey:"durable-import-job-pinned"},
+  };
+  const pinAuditBefore=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+  assert.notEqual(job.mappingVersionId,remapJob.mappingVersionId);
+  for(const method of [CustomerDataOperationsSourceService.method.createPartyImportJobFromSourceArtifact,
+    CustomerDataOperationsService.method.createPartyImportJob] as const){
+    assert.equal((await fixtureRpcError(dispatch,method,admin,pinnedInput)).body.code,"failed_precondition");
+  }
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_import_jobs WHERE tenant='tenant-a' AND id=?",pinnedInput.importJobId),0);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),pinAuditBefore);
+  const pinned=(await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.createPartyImportJobFromSourceArtifact,admin,
+    {...pinnedInput,expectedMappingVersionId:job.mappingVersionId})).body.importJob;
+  assert.equal(pinned?.mappingVersionId,job.mappingVersionId);
+  assert.deepEqual(pinned?.mapping,job.mapping);
+  const pinnedPage=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportJobs,viewer,{
+    sourceId,mappingVersionId:remapJob.mappingVersionId,page:{pageSize:1}})).body;
+  assert.equal(pinnedPage.importJobs[0]?.importJobId,remapJob.importJobId);
+  assert.equal((await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportJobs,viewer,{
+    sourceId:"missing-source",mappingVersionId:job.mappingVersionId,page:{pageSize:1}})).body.importJobs.length,0);
+  console.log(JSON.stringify({event:"crm.native-w8-import-mapping-pin",result:"PASS",exact_version:true,mismatch_no_write:true,source_filter_before_limit:true}));
   const listedImportJobs=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportJobs,admin,{
     page:{pageSize:100,pageToken:""},
   });

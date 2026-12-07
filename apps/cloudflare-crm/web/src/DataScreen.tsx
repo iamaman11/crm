@@ -103,6 +103,7 @@ export function DataScreen() {
     partyKindColumn:"kind",displayNameColumn:"display_name",sourceExternalIdColumn:"party_id",
     targetPartyIdColumn:"",externalRowKeyColumn:""
   });
+  const [mappingPin,setMappingPin]=useState("");
   const [durableDelimiter,setDurableDelimiter]=useState("44");
   const [durablePolicy,setDurablePolicy]=useState<PartialExecutionPolicy>(PartialExecutionPolicy.ALL_VALID_ROWS);
   const [selectedImportRows,setSelectedImportRows]=useState<Awaited<ReturnType<typeof api.dataOperations.listPartyImportRows>>["importRows"]>([]);
@@ -223,6 +224,7 @@ export function DataScreen() {
         ...(mapped.externalRowKeyColumn?{externalRowKeyColumn:mapped.externalRowKeyColumn}:{})
       },
       partialExecutionPolicy:durablePolicy,
+      ...(mappingPin?{expectedMappingVersionId:mappingPin}:{}),
       precondition:{idempotencyKey:newId()}
     });
     const job=createdJob.importJob;
@@ -366,7 +368,7 @@ export function DataScreen() {
     <Card title="Импорт участников">
       <SelectField label="Источник CSV (необязательно)" value={sourceId}
         disabled={mutation.busy||mutation.pending||previewBusy||sourceBusy} onChange={e=>{
-        setSourceId(e.target.value);setPreview(undefined);mutation.changed();
+        setSourceId(e.target.value);setMappingPin("");setPreview(undefined);mutation.changed();
       }}>
         <option value="">Без источника — действующий импорт</option>
         {sources.map(source=><option key={source.sourceId} value={source.sourceId}>{source.displayName}</option>)}
@@ -465,6 +467,9 @@ export function DataScreen() {
       {durableFileName&&<p>Выбран файл: {durableFileName}</p>}
       <p>Лимит исходного файла — 256 КиБ, части передаются по 16 КиБ. Выбранный источник, профиль CSV v1 и маппинг сохраняются в задании. Проверка строк не меняет карточки участников.</p>
       <details><summary>Настроить профиль и колонки CSV</summary>
+        {mappingPin&&<p>Выбрана сохранённая версия маппинга: <code>{mappingPin}</code></p>}
+        {mappingPin&&<Button variant="secondary" disabled={durableBusy||!!durableAction}
+          onClick={()=>setMappingPin("")}>Редактировать как новую версию</Button>}
         <SelectField label="Разделитель CSV" value={durableDelimiter} disabled={durableBusy||!!durableAction}
           onChange={e=>setDurableDelimiter(e.target.value)}>
           <option value="44">Запятая</option><option value="59">Точка с запятой</option><option value="9">Табуляция</option>
@@ -472,7 +477,7 @@ export function DataScreen() {
         {([["partyKindColumn","Колонка типа"],["displayNameColumn","Колонка имени"],
           ["sourceExternalIdColumn","Колонка внешнего ID"],["targetPartyIdColumn","Колонка целевого ID (необязательно)"],
           ["externalRowKeyColumn","Колонка ключа строки (необязательно)"]] as const).map(([field,label])=>
-          <TextField key={field} label={label} value={durableMapping[field]} disabled={durableBusy||!!durableAction}
+          <TextField key={field} label={label} value={durableMapping[field]} disabled={durableBusy||!!durableAction||!!mappingPin}
             onChange={e=>setDurableMapping(previous=>({...previous,[field]:e.target.value}))}/>)}
         <SelectField label="Политика выполнения" value={String(durablePolicy)} disabled={durableBusy||!!durableAction}
           onChange={e=>setDurablePolicy(enumValue(e.target.value,[PartialExecutionPolicy.ALL_VALID_ROWS,PartialExecutionPolicy.REQUIRE_ALL_VALID],"Политика"))}>
@@ -502,6 +507,15 @@ export function DataScreen() {
               <p>Источник: {job.sourceSystemId||"Не определён"} · артефакт: {job.sourceArtifactId}</p>
               <p>SHA-256 файла: <code>{job.sourceSha256Hex}</code></p>
               <p>Версия маппинга: <code>{job.mappingVersionId}</code></p>
+              {job.mapping&&job.sourceId===sourceId&&<Button variant="secondary" disabled={durableBusy||!!durableAction}
+                onClick={()=>{
+                  const mapping=job.mapping;
+                  if(!mapping)return;
+                  setDurableMapping({partyKindColumn:mapping.partyKindColumn,displayNameColumn:mapping.displayNameColumn,
+                    sourceExternalIdColumn:mapping.sourceExternalIdColumn??"",targetPartyIdColumn:mapping.targetPartyIdColumn??"",
+                    externalRowKeyColumn:mapping.externalRowKeyColumn??""});
+                  setMappingPin(job.mappingVersionId);
+                }}>Использовать эту версию маппинга</Button>}
               <p>Парсер: {job.parserProfileVersion} · разделитель ASCII: {job.parserProfile?.delimiterAscii??"—"}</p>
               {job.mapping?<ul>
                 <li>Тип: {job.mapping.partyKindColumn}</li><li>Имя: {job.mapping.displayNameColumn}</li>
