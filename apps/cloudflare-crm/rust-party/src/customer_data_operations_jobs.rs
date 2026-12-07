@@ -1912,11 +1912,12 @@ pub(super) async fn create_export_job(
     db: &D1Database,
     actor: &access::Actor,
     export_job_id: &str,
-    kind_filter: Option<PartyExportKindFilter>,
-    maximum_resources: u32,
+    specification: PartyExportSpecification,
     key: &str,
     request_id: &str,
 ) -> Result<std::result::Result<(PartyExportJob, bool, String), parties::MutationFailure>> {
+    let kind_filter = specification.scope().kind_filter();
+    let maximum_resources = specification.scope().maximum_resources();
     if !source_key(key)
         || export_job_id.is_empty()
         || maximum_resources == 0
@@ -1925,9 +1926,21 @@ pub(super) async fn create_export_job(
         return Ok(Err(invalid("CUSTOMER_DATA_EXPORT_JOB_DECLARATION_INVALID")));
     }
     let operation = "export.job.create";
-    let operation_digest = digest(&format!(
-        "{export_job_id}:{kind_filter:?}:{maximum_resources}"
-    ));
+    // Preserve the frozen digest for the original full-field specification.
+    let operation_digest = if specification.profile().fields().len() == 4 {
+        digest(&format!(
+            "{export_job_id}:{kind_filter:?}:{maximum_resources}"
+        ))
+    } else {
+        digest(
+            &json!([
+                "export-specification-v1",
+                export_job_id,
+                specification.version_id().as_str()
+            ])
+            .to_string(),
+        )
+    };
     if let Some(old) = operation_receipt(db, &actor.tenant, key).await? {
         let result = match receipt_replay(&old, operation, &operation_digest) {
             Ok(v) => v,
@@ -1941,18 +1954,6 @@ pub(super) async fn create_export_job(
             })?;
         return Ok(Ok((job, true, old.original_request_id)));
     }
-    let scope = PartyExportScope::try_new(kind_filter, maximum_resources).map_err(sdk_error)?;
-    let profile = PartyExportProfile::v1(
-        vec![
-            PartyExportField::PartyId,
-            PartyExportField::Kind,
-            PartyExportField::DisplayName,
-            PartyExportField::ResourceVersion,
-        ],
-        "crm.customer_data.export_job.d1.v2",
-    )
-    .map_err(sdk_error)?;
-    let specification = PartyExportSpecification::try_new(scope, profile).map_err(sdk_error)?;
     let job = PartyExportJob::create(
         ExportJobId::try_new(export_job_id.to_owned()).map_err(sdk_error)?,
         specification,

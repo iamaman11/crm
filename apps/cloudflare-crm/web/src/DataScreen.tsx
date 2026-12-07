@@ -3,7 +3,7 @@ import {Button,Card,FeedbackPanel,PageHeader,SelectField,TextField} from "@ultim
 import {api,newId} from "./api";
 import {partyHref} from "./routes";
 import {MemberRole,PartyKind} from "@ultimate-crm/client/cloudflare";
-import {ImportJobStatus,ImportRowStatus,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,PartyExportKind,PartyExportJobStatus} from "@ultimate-crm/client/cloudflare";
+import {ImportJobStatus,ImportRowStatus,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,PartyExportKind,PartyExportJobStatus,PartyExportField} from "@ultimate-crm/client/cloudflare";
 
 import {enumValue} from "./enumFields";
 import {downloadCsv} from "./downloadCsv";
@@ -69,6 +69,14 @@ function exportStatusLabel(status:number):string {
   }
 }
 
+const exportFieldLabels={
+  [PartyExportField.PARTY_ID]:"Идентификатор участника",
+  [PartyExportField.KIND]:"Тип участника",
+  [PartyExportField.DISPLAY_NAME]:"Имя или название",
+  [PartyExportField.RESOURCE_VERSION]:"Версия записи"
+} as Partial<Record<PartyExportField,string>>;
+const allExportFields=[PartyExportField.PARTY_ID,PartyExportField.KIND,PartyExportField.DISPLAY_NAME,PartyExportField.RESOURCE_VERSION];
+
 export function DataScreen() {
   const me=useQuery(useCallback(async(signal:AbortSignal)=>
     (await api.members.getMyMembership({}, {signal})).member,[]));
@@ -79,6 +87,9 @@ export function DataScreen() {
   const [fileName,setFileName]=useState("");
   const [fileError,setFileError]=useState("");
   const [kind,setKind]=useState("");
+  const [exportFields,setExportFields]=useState<PartyExportField[]>(allExportFields);
+  const [exportPin,setExportPin]=useState("");
+  const [exportMaximum,setExportMaximum]=useState(100);
   const [preview,setPreview]=useState<Awaited<ReturnType<typeof api.csv.previewPartyImport>>>();
   const [previewBusy,setPreviewBusy]=useState(false);
   const [fileInputRevision,setFileInputRevision]=useState(0);
@@ -289,7 +300,8 @@ export function DataScreen() {
   };
   const createExportJob=async()=>{
     const created=await api.dataExport.createPartyExportJob({
-      exportJobId:newId(),kindFilter:kind===String(PartyKind.PERSON)?PartyExportKind.PERSON:kind===String(PartyKind.ORGANIZATION)?PartyExportKind.ORGANIZATION:PartyExportKind.ALL,maximumResources:100,
+      exportJobId:newId(),kindFilter:kind===String(PartyKind.PERSON)?PartyExportKind.PERSON:kind===String(PartyKind.ORGANIZATION)?PartyExportKind.ORGANIZATION:PartyExportKind.ALL,maximumResources:exportMaximum,
+      fields:exportFields,...(exportPin?{expectedSpecificationVersionId:exportPin}:{}),
       precondition:{idempotencyKey:newId()}
     });
     if(!created.exportJob)throw Error("Сервер не вернул задание экспорта.");
@@ -358,7 +370,7 @@ export function DataScreen() {
   return <>
     <PageHeader title="Импорт и экспорт" description="Доступно администратору. CSV-импорт создаёт новых участников; ID исходной системы не заменяют ID CRM."/>
     <Card title="Экспорт участников">
-      <SelectField label="Тип экспорта" value={kind} onChange={e=>setKind(e.target.value===""?"":String(enumValue(e.target.value,[PartyKind.PERSON,PartyKind.ORGANIZATION],"Тип экспорта")))}>
+      <SelectField label="Тип экспорта" value={kind} onChange={e=>{setExportPin("");setKind(e.target.value===""?"":String(enumValue(e.target.value,[PartyKind.PERSON,PartyKind.ORGANIZATION],"Тип экспорта")));}}>
         <option value="">Все</option><option value={PartyKind.PERSON}>Люди</option><option value={PartyKind.ORGANIZATION}>Организации</option>
       </SelectField>
       <p><Button disabled={exported.busy} onClick={()=>void exported.run(async signal=>{
@@ -604,9 +616,22 @@ export function DataScreen() {
       </section>
       <section aria-label="Задания экспорта">
         <h3>Экспорт</h3>
-        <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction("create-export",createExportJob)}>Создать пакетный экспорт участников</Button>
+        <p>Поля CSV пакетного экспорта (порядок определён сервером; идентификатор обязателен).</p>
+        {allExportFields.map(field=><TextField key={field} type="checkbox" label={exportFieldLabels[field]??""}
+          checked={exportFields.includes(field)} disabled={field===PartyExportField.PARTY_ID||!!exportPin||!!durableAction||durableBusy}
+          onChange={event=>setExportFields(old=>event.target.checked?[...old,field]:old.filter(value=>value!==field))}/>)}
+        <TextField label="Максимум записей экспорта" type="number" min={1} max={100} step={1} value={exportMaximum}
+          disabled={!!exportPin||!!durableAction||durableBusy} onChange={event=>setExportMaximum(Number(event.target.value))}/>
+        {exportPin&&<p>Закреплена версия <code>{exportPin}</code>. <Button variant="secondary" disabled={!!durableAction||durableBusy}
+          onClick={()=>setExportPin("")}>Изменить спецификацию</Button></p>}
+        <Button disabled={!!durableAction||durableBusy||!Number.isInteger(exportMaximum)||exportMaximum<1||exportMaximum>100} onClick={()=>void runDurableAction("create-export",createExportJob)}>Создать пакетный экспорт участников</Button>
         {exportJobs.length===0?<p>Заданий экспорта пока нет.</p>:exportJobs.map(job=><article key={job.exportJobId}>
           <p><strong>{job.exportJobId}</strong> · {exportStatusLabel(job.status)}</p>
+          <p>Версия спецификации: <code>{job.specificationVersionId}</code></p>
+          <p>Поля: {job.fields.map(field=>exportFieldLabels[field]??"Неизвестно").join(", ")}</p>
+          <Button variant="secondary" disabled={!job.specificationVersionId||!job.fields.length||!!durableAction||durableBusy}
+            onClick={()=>{setKind(job.kindFilter===PartyExportKind.PERSON?String(PartyKind.PERSON):job.kindFilter===PartyExportKind.ORGANIZATION?String(PartyKind.ORGANIZATION):"");
+              setExportMaximum(job.maximumResources);setExportFields(job.fields);setExportPin(job.specificationVersionId);}}>Использовать спецификацию экспорта</Button>
           <p>Выбрано: {job.selectedResources}; checkpoint: {job.checkpointManifestPosition}; попыток: {job.executionAttempts}; частей: {job.chunkCount}; размер: {job.sizeBytes.toString()} байт.</p>
           {job.status!==PartyExportJobStatus.COMPLETED&&job.status!==PartyExportJobStatus.CANCELLED&&
             <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction(job.exportJobId,()=>resumeExportJob(job.exportJobId))}>Продолжить экспорт</Button>}

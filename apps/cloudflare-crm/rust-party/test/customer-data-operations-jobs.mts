@@ -17,6 +17,7 @@ import {
   ImportParserVersion,
   ImportCanonicalizationVersion,
   PartyExportKind,
+  PartyExportField,
   PartyExportJobStatus,
 } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -493,6 +494,8 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   });
   let exportJob=exportCreated.body.exportJob!;
   assert.equal(exportJob.status,PartyExportJobStatus.CREATED);
+  assert.deepEqual(exportJob.fields,[PartyExportField.PARTY_ID,PartyExportField.KIND,PartyExportField.DISPLAY_NAME,PartyExportField.RESOURCE_VERSION]);
+  assert.match(exportJob.specificationVersionId,/^cdo-export-spec-[a-f0-9]{64}$/);
   const firstExportBatch=await fixtureRpc(dispatch,CustomerDataExportService.method.startPartyExportExecution,admin,{
     exportJobId:exportJob.exportJobId,expectedVersion:exportJob.version,
     precondition:{idempotencyKey:"durable-export-job-primary-start-first"},
@@ -534,6 +537,38 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(BigInt(exportedBytes.length),exportReloaded.sizeBytes);
   assert.equal(hex(sha256(exportedBytes)),exportReloaded.contentSha256Hex);
   assert.match(new TextDecoder().decode(exportedBytes),/^party_id,kind,display_name,resource_version\n/);
+
+  const projectedInput={
+    exportJobId:"durable-export-job-projected",kindFilter:PartyExportKind.ORGANIZATION,maximumResources:100,
+    fields:[PartyExportField.DISPLAY_NAME,PartyExportField.PARTY_ID],
+    precondition:{idempotencyKey:"durable-export-job-projected-create"}
+  };
+  const exportCount=await count("SELECT COUNT(*) AS n FROM crm_customer_data_export_jobs WHERE tenant='tenant-a'");
+  assert.equal((await fixtureRpcError(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
+    ...projectedInput,expectedSpecificationVersionId:exportJob.specificationVersionId
+  })).body.code,"failed_precondition");
+  for(const fields of [[PartyExportField.DISPLAY_NAME],[PartyExportField.PARTY_ID,PartyExportField.PARTY_ID],[PartyExportField.PARTY_ID,99]]){
+    assert.equal((await fixtureRpcError(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
+      ...projectedInput,fields
+    })).body.code,"invalid_argument");
+  }
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_export_jobs WHERE tenant='tenant-a'"),exportCount);
+  const projected=(await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,projectedInput)).body.exportJob!;
+  assert.deepEqual(projected.fields,[PartyExportField.PARTY_ID,PartyExportField.DISPLAY_NAME]);
+  assert.notEqual(projected.specificationVersionId,exportJob.specificationVersionId);
+  const replay=(await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
+    ...projectedInput,fields:[...projectedInput.fields].reverse(),expectedSpecificationVersionId:projected.specificationVersionId
+  })).body;
+  assert.equal(replay.receipt?.replayed,true);
+  assert.equal(replay.exportJob?.specificationVersionId,projected.specificationVersionId);
+  assert.equal((await fixtureRpcError(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
+    ...projectedInput,fields:[PartyExportField.PARTY_ID]
+  })).body.code,"aborted");
+  const readProjected=(await fixtureRpc(dispatch,CustomerDataExportService.method.getPartyExportJob,admin,{
+    exportJobId:projected.exportJobId
+  })).body.exportJob!;
+  assert.deepEqual(readProjected.fields,projected.fields);
+  assert.equal(readProjected.specificationVersionId,projected.specificationVersionId);
 
   const viewerChunk=await fixtureRpcError(dispatch,CustomerDataExportService.method.getPartyExportArtifactChunk,viewer,{
     exportJobId:exportReloaded.exportJobId,chunkIndex:0,

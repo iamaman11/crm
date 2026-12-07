@@ -57,6 +57,13 @@ enum PartyExportKind {
   PARTY_EXPORT_KIND_PERSON = 2;
   PARTY_EXPORT_KIND_ORGANIZATION = 3;
 }
+enum PartyExportField {
+  PARTY_EXPORT_FIELD_UNSPECIFIED = 0;
+  PARTY_EXPORT_FIELD_PARTY_ID = 1;
+  PARTY_EXPORT_FIELD_KIND = 2;
+  PARTY_EXPORT_FIELD_DISPLAY_NAME = 3;
+  PARTY_EXPORT_FIELD_RESOURCE_VERSION = 4;
+}
 enum PartyExportJobStatus {
   PARTY_EXPORT_JOB_STATUS_UNSPECIFIED = 0;
   PARTY_EXPORT_JOB_STATUS_CREATED = 1;
@@ -151,6 +158,8 @@ message PartyExportJob {
   int64 created_at_unix_nanos = 13;
   int64 updated_at_unix_nanos = 14;
   int64 version = 15;
+  string specification_version_id = 16;
+  repeated PartyExportField fields = 17;
 }
 
 message CreatePartyImportSourceArtifactRequest {
@@ -297,6 +306,9 @@ message CreatePartyExportJobRequest {
   PartyExportKind kind_filter = 2;
   uint32 maximum_resources = 3;
   crm.core.v2.MutationPrecondition precondition = 4;
+  // Empty retains the frozen full-field profile; party_id is always required.
+  repeated PartyExportField fields = 5;
+  optional string expected_specification_version_id = 6;
 }
 message CreatePartyExportJobResponse {
   PartyExportJob export_job = 1;

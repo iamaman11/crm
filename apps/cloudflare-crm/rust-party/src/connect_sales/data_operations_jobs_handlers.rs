@@ -4,8 +4,9 @@ use super::super::customer_data_operations_jobs as owner;
 use super::*;
 use crm_customer_data_operations::{
     ExternalPartyIdentifierDigest, ImportJob, ImportJobId, ImportJobStatus, ImportParserProfile,
-    ImportRowStatus, MappingVersionId, PartialExecutionPolicy, PartyExportJob,
-    PartyExportJobStatus, PartyExportKindFilter, PartyImportKind, PartyImportMapping,
+    ImportRowStatus, MappingVersionId, PartialExecutionPolicy, PartyExportField, PartyExportJob,
+    PartyExportJobStatus, PartyExportKindFilter, PartyExportProfile, PartyExportScope,
+    PartyExportSpecification, PartyImportKind, PartyImportMapping,
     RowIdentitySource, SourceSystemId, TargetPartyId,
 };
 
@@ -238,6 +239,14 @@ impl CustomerDataOperationsJobsV2Service {
             export_job_id: job.job_id().as_str().to_owned(),
             kind_filter: kind_filter.into(),
             maximum_resources: job.specification().scope().maximum_resources(),
+            specification_version_id: job.specification().version_id().as_str().to_owned(),
+            fields: job
+                .specification()
+                .profile()
+                .fields()
+                .iter()
+                .map(|field| Self::export_field_wire(*field).into())
+                .collect(),
             status: status.into(),
             selected_resources: selection.map_or(0, |value| value.selected_resources()),
             checkpoint_manifest_position: job.checkpoint_manifest_position(),
@@ -332,6 +341,19 @@ impl CustomerDataOperationsJobsV2Service {
             _ => Err(ConnectError::invalid_argument(
                 "CUSTOMER_DATA_IMPORT_PARTIAL_EXECUTION_POLICY_INVALID",
             )),
+        }
+    }
+
+    fn export_field_wire(field: PartyExportField) -> csv_wire::PartyExportField {
+        match field {
+            PartyExportField::PartyId => csv_wire::PartyExportField::PARTY_EXPORT_FIELD_PARTY_ID,
+            PartyExportField::Kind => csv_wire::PartyExportField::PARTY_EXPORT_FIELD_KIND,
+            PartyExportField::DisplayName => {
+                csv_wire::PartyExportField::PARTY_EXPORT_FIELD_DISPLAY_NAME
+            }
+            PartyExportField::ResourceVersion => {
+                csv_wire::PartyExportField::PARTY_EXPORT_FIELD_RESOURCE_VERSION
+            }
         }
     }
 
@@ -761,7 +783,7 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
             &db,
             &self.actor.tenant,
             source.as_str(),
-            &req.page.page_token,
+            req.page.page_token,
             size as usize,
         )
         .await
@@ -1211,12 +1233,54 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         let kind = Self::export_kind(input.kind_filter)?;
+        let fields = if input.fields.is_empty() {
+            vec![
+                PartyExportField::PartyId,
+                PartyExportField::Kind,
+                PartyExportField::DisplayName,
+                PartyExportField::ResourceVersion,
+            ]
+        } else {
+            input
+                .fields
+                .iter()
+                .map(|field| match field {
+                    buffa::EnumValue::Known(csv_wire::PartyExportField::PARTY_EXPORT_FIELD_PARTY_ID) => {
+                        Ok(PartyExportField::PartyId)
+                    }
+                    buffa::EnumValue::Known(csv_wire::PartyExportField::PARTY_EXPORT_FIELD_KIND) => {
+                        Ok(PartyExportField::Kind)
+                    }
+                    buffa::EnumValue::Known(csv_wire::PartyExportField::PARTY_EXPORT_FIELD_DISPLAY_NAME) => {
+                        Ok(PartyExportField::DisplayName)
+                    }
+                    buffa::EnumValue::Known(csv_wire::PartyExportField::PARTY_EXPORT_FIELD_RESOURCE_VERSION) => {
+                        Ok(PartyExportField::ResourceVersion)
+                    }
+                    _ => Err(ConnectError::invalid_argument("CUSTOMER_DATA_EXPORT_FIELD_INVALID")),
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let scope = PartyExportScope::try_new(kind, input.maximum_resources)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        let profile = PartyExportProfile::v1(fields, "crm.customer_data.export_job.d1.v2")
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        let specification = PartyExportSpecification::try_new(scope, profile)
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        if input
+            .expected_specification_version_id
+            .as_deref()
+            .is_some_and(|expected| expected != specification.version_id().as_str())
+        {
+            return Err(ConnectError::failed_precondition(
+                "CUSTOMER_DATA_EXPORT_SPECIFICATION_VERSION_MISMATCH",
+            ));
+        }
         let (job, replayed, original) = owner::create_export_job(
             &self.d1()?,
             &self.actor,
             &input.export_job_id,
-            kind,
-            input.maximum_resources,
+            specification,
             &key,
             &self.request_id,
         )

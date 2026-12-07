@@ -2973,6 +2973,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const exportIdsBefore=new Set(records(await sql(
      "SELECT id FROM crm_customer_data_export_jobs WHERE tenant=?",tenantA)).map(row=>string(row.id)));
    await page.getByLabel("Тип экспорта",{exact:true}).selectOption({label:"Организации"});
+   await page.getByLabel("Тип участника",{exact:true}).uncheck();
+   await page.getByLabel("Версия записи",{exact:true}).uncheck();
    await page.getByRole("button",{name:"Создать пакетный экспорт участников",exact:true}).click();
    await expect.poll(async()=>records(await sql(
      "SELECT id FROM crm_customer_data_export_jobs WHERE tenant=?",tenantA))
@@ -3008,6 +3010,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(await durableDownload.failure(),null);
    const durableExportCsv=await readFile(await durableDownload.path(),"utf8");
    assert.ok(durableExportCsv.includes(durablePartyName));
+   assert.match(durableExportCsv,/^party_id,display_name\n/);
+   await expect(durableExportArticleAfterReload).toContainText("Поля: Идентификатор участника, Имя или название");
+   await durableExportArticleAfterReload.getByRole("button",{name:"Использовать спецификацию экспорта",exact:true}).click();
+   await expect(page.getByLabel("Тип участника",{exact:true})).not.toBeChecked();
+   await expect(page.getByLabel("Версия записи",{exact:true})).not.toBeChecked();
+   await expect(page.getByLabel("Имя или название",{exact:true})).toBeDisabled();
+   await page.getByRole("button",{name:"Изменить спецификацию",exact:true}).click();
    const durableExportAudit=records(await sql(
      "SELECT action,subject_id,request_id,actor FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid",
      tenantA,durableExportJobId));
