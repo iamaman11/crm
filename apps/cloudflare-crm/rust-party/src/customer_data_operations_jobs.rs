@@ -2831,11 +2831,13 @@ struct PrivacySelectionRow {
     manifest_position: u32,
     party_resource_version: i64,
     state: String,
+    #[serde(flatten)]
+    execution: PrivacyExportExecutionRow,
 }
 
 #[derive(Deserialize)]
 struct PrivacyExportExecutionRow {
-    outcome_state: String,
+    outcome_state: Option<String>,
     stage_state: Option<String>,
     stage_sha256: Option<String>,
     chunk_index: Option<u32>,
@@ -2847,34 +2849,22 @@ struct PrivacyExportExecutionRow {
 /// Exact per-subject export evidence. Mixed jobs and entire mixed artifacts
 /// remain outside the scope; a row's stage, outcome and emitted chunk are
 /// linked by the original immutable selection manifest.
-async fn privacy_export_execution_inventory(
-    db: &D1Database,
+fn privacy_export_execution_inventory(
     tenant: &str,
     item: &PartyExportSelectionItem,
+    row: PrivacyExportExecutionRow,
 ) -> Result<Vec<crm_customer_privacy::ScopeResource>> {
     use crm_customer_privacy::{EvidenceClass, ScopeResource};
     use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
 
     let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_EXPORT_EVIDENCE_INVALID".into());
-    let row = bind(
-        db,
-        "SELECT o.state AS outcome_state,s.state AS stage_state,s.row_sha256 AS stage_sha256,
-          c.chunk_index,c.chunk_sha256,c.chunk_hex,c.size_bytes
-         FROM crm_customer_data_export_outcomes o
-         LEFT JOIN crm_customer_data_export_stages s ON s.tenant=o.tenant AND s.job_id=o.job_id AND s.manifest_position=o.manifest_position
-         LEFT JOIN crm_customer_data_export_chunks c ON c.tenant=o.tenant AND c.job_id=o.job_id
-          AND c.chunk_index=json_extract(o.state,'$.artifact_chunk_index')
-         WHERE o.tenant=? AND o.job_id=? AND o.manifest_position=?",
-        &[
-            JsValue::from_str(tenant),
-            JsValue::from_str(item.job_id().as_str()),
-            JsValue::from_f64(f64::from(item.manifest_position())),
-        ],
-    )?
-    .first::<PrivacyExportExecutionRow>(None)
-    .await?;
-    let Some(row) = row else { return Ok(Vec::new()) };
-    let outcome = decode_export_execution_outcome_state(row.outcome_state.as_bytes())
+    let Some(outcome_state) = row.outcome_state else {
+        if row.stage_state.is_some() || row.stage_sha256.is_some() || row.chunk_index.is_some() {
+            return Err(invalid());
+        }
+        return Ok(Vec::new());
+    };
+    let outcome = decode_export_execution_outcome_state(outcome_state.as_bytes())
         .map_err(sdk_error)?;
     if outcome.job_id() != item.job_id() || outcome.manifest_position() != item.manifest_position()
     {
@@ -3105,10 +3095,16 @@ pub(super) async fn privacy_scope_inventory(
         // Each matching job therefore supplies at most one selection item.
         let rows = bind(
             db,
-            "SELECT job_id,manifest_position,party_resource_version,state
-             FROM crm_customer_data_export_selection
-             WHERE tenant=? AND party_id=? AND job_id>?
-             ORDER BY job_id LIMIT ?",
+            "SELECT s.job_id,s.manifest_position,s.party_resource_version,s.state,
+              o.state AS outcome_state,e.state AS stage_state,e.row_sha256 AS stage_sha256,
+              c.chunk_index,c.chunk_sha256,c.chunk_hex,c.size_bytes
+             FROM crm_customer_data_export_selection s
+             LEFT JOIN crm_customer_data_export_outcomes o ON o.tenant=s.tenant AND o.job_id=s.job_id AND o.manifest_position=s.manifest_position
+             LEFT JOIN crm_customer_data_export_stages e ON e.tenant=s.tenant AND e.job_id=s.job_id AND e.manifest_position=s.manifest_position
+             LEFT JOIN crm_customer_data_export_chunks c ON c.tenant=o.tenant AND c.job_id=o.job_id
+              AND c.chunk_index=json_extract(o.state,'$.artifact_chunk_index')
+             WHERE s.tenant=? AND s.party_id=? AND s.job_id>?
+             ORDER BY s.job_id LIMIT ?",
             &[
                 JsValue::from_str(tenant),
                 JsValue::from_str(party_id),
@@ -3143,7 +3139,11 @@ pub(super) async fn privacy_scope_inventory(
                 )
                 .map_err(|_| invalid())?,
             );
-            resources.extend(privacy_export_execution_inventory(db, tenant, &item).await?);
+            resources.extend(privacy_export_execution_inventory(
+                tenant,
+                &item,
+                row.execution,
+            )?);
             after_job = row.job_id;
         }
         if terminal {
