@@ -301,10 +301,6 @@ impl PrivacyCase {
         self.created_at_unix_nanos
     }
 
-    pub const fn last_transition_at_unix_nanos(&self) -> i64 {
-        self.last_transition_at_unix_nanos
-    }
-
     pub fn previous_case_id(&self) -> Option<&RecordId> {
         self.previous_case_id.as_ref()
     }
