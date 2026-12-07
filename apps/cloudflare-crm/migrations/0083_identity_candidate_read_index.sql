@@ -517,7 +517,7 @@ CREATE TRIGGER crm_enrichment_request_cancelled AFTER UPDATE ON crm_enrichment_r
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_enrichment.request.draft_cancel',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;
 
--- Subject-wide legal holds, immutable original owner state and receipts.
+-- Legal holds, immutable original owner state and receipts.
 CREATE TABLE crm_privacy_legal_holds (
  tenant TEXT NOT NULL REFERENCES crm_tenants(id),
  id TEXT NOT NULL,
@@ -549,7 +549,14 @@ CREATE TRIGGER crm_privacy_hold_create_guard BEFORE INSERT ON crm_privacy_legal_
   OR json_extract(NEW.state,'$.canonical_party_id') IS NOT NEW.party_id
   OR json_extract(NEW.state,'$.version') IS NOT '1'
   OR json_extract(NEW.state,'$.status') IS NOT 'active'
-  OR json_extract(NEW.state,'$.scope.kind') IS NOT 'all_customer_data'
+  OR NOT COALESCE((
+    (json_extract(NEW.state,'$.scope.kind')='all_customer_data' AND json_extract(NEW.state,'$.scope.value') IS NULL)
+    OR (json_extract(NEW.state,'$.scope.kind')='data_class' AND json_extract(NEW.state,'$.scope.value') IN
+      ('public','internal','confidential','restricted','personal','sensitive_personal','biometric','financial','credential'))
+    OR (json_extract(NEW.state,'$.scope.kind')='owner' AND json_extract(NEW.state,'$.scope.value') IN
+      ('crm.parties','crm.customer-accounts','crm.contact-points','crm.party-relationships','crm.consents',
+       'crm.identity-resolution','crm.customer-data-operations','crm.data-quality','crm.customer-enrichment','crm.communications'))
+  ),0)
   OR json_extract(NEW.state,'$.policy_version') IS NOT '1.0.0'
   OR json_extract(NEW.state,'$.placed_by') IS NOT NEW.actor
   OR json_extract(NEW.state,'$.authority_reference') IS NULL

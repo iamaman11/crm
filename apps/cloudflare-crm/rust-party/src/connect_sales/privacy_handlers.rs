@@ -107,9 +107,51 @@ impl PrivacyV2Service {
             ..Default::default()
         })
     }
+    fn hold_scope(
+        input: Option<&privacy_wire::LegalHoldScope>,
+    ) -> std::result::Result<crm_customer_privacy::LegalHoldScope, ConnectError> {
+        use crm_customer_privacy::LegalHoldScope;
+        use privacy_wire::legal_hold_scope::Scope;
+        let Some(input) = input else {
+            return Ok(LegalHoldScope::AllCustomerData);
+        };
+        match input.scope.as_ref() {
+            Some(Scope::AllCustomerData(true)) => Ok(LegalHoldScope::AllCustomerData),
+            Some(Scope::DataClass(code)) => {
+                serde_json::from_value::<crm_module_sdk::DataClass>(serde_json::json!(code))
+                    .map(LegalHoldScope::DataClass)
+                    .map_err(|_| ConnectError::invalid_argument("PRIVACY_HOLD_DATA_CLASS_INVALID"))
+            }
+            Some(Scope::OwnerModuleId(raw)) => {
+                let owner = crm_module_sdk::ModuleId::try_new(raw.clone())
+                    .map_err(|_| ConnectError::invalid_argument("PRIVACY_HOLD_OWNER_INVALID"))?;
+                let registry = crm_customer_privacy::OwnerScopeRegistry::canonical_v2()
+                    .map_err(|_| ConnectError::internal("PRIVACY_HOLD_REGISTRY_INVALID"))?;
+                if !registry
+                    .contracts()
+                    .iter()
+                    .any(|contract| contract.owner_module_id() == &owner)
+                {
+                    return Err(ConnectError::invalid_argument("PRIVACY_HOLD_OWNER_INVALID"));
+                }
+                Ok(LegalHoldScope::Owner(owner))
+            }
+            _ => Err(ConnectError::invalid_argument("PRIVACY_HOLD_SCOPE_INVALID")),
+        }
+    }
+
     fn hold_wire(
         hold: &crm_customer_privacy::CustomerDataLegalHold,
     ) -> privacy_wire::CustomerLegalHold {
+        use crm_customer_privacy::LegalHoldScope;
+        use privacy_wire::legal_hold_scope::Scope;
+        let scope = match hold.scope() {
+            LegalHoldScope::AllCustomerData => Scope::AllCustomerData(true),
+            LegalHoldScope::DataClass(class) => {
+                Scope::DataClass(customer_privacy::hold_class_code(*class).to_owned())
+            }
+            LegalHoldScope::Owner(owner) => Scope::OwnerModuleId(owner.as_str().to_owned()),
+        };
         privacy_wire::CustomerLegalHold {
             hold_id: hold.hold_id().as_str().to_owned(),
             party_id: hold.canonical_party_id().as_str().to_owned(),
@@ -119,6 +161,11 @@ impl PrivacyV2Service {
             version: hold.version() as i64,
             effective_from_unix_nanos: hold.effective_from_unix_nanos(),
             released_at_unix_nanos: hold.released_at_unix_nanos(),
+            scope: Some(privacy_wire::LegalHoldScope {
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .into(),
             ..Default::default()
         }
     }
@@ -174,6 +221,7 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 party_id: Self::id(&input.party_id)?,
                 authority: Self::id(&input.authority_reference)?,
                 reason: input.reason_code,
+                scope: Self::hold_scope(input.scope.as_option())?,
             },
             &key,
             &self.request_id,

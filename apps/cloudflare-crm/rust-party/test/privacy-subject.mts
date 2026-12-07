@@ -253,6 +253,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  const placed=(await fixtureRpc(dispatch,privacy.placeLegalHold,admin,holdInput)).body;
  assert.equal(placed.hold?.status,"active");assert.equal(placed.hold?.version,1n);
  assert.equal(placed.hold?.reasonCode,"DISPUTE_PRESERVATION");
+ assert.deepEqual(placed.hold?.scope?.scope,{case:"allCustomerData",value:true});
  assert.equal((await fixtureRpc(dispatch,privacy.placeLegalHold,admin,holdInput)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch,privacy.getLegalHold,viewer,{holdId})).body.hold?.status,"active");
  assert.equal((await fixtureRpcError(dispatch,privacy.getLegalHold,tenantB,{holdId})).body.code,"not_found");
@@ -261,8 +262,18 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    ...holdInput,reasonCode:"LEGAL_OBLIGATION"})).body.code,"aborted");
  const secondHoldId="privacy-hold-second-"+randomUUID();
  const secondHold={...holdInput,holdId:secondHoldId,reasonCode:"LEGAL_OBLIGATION",
+   scope:{scope:{case:"ownerModuleId" as const,value:"crm.contact-points"}},
    precondition:{idempotencyKey:"privacy-hold-place-"+secondHoldId}};
- assert.equal((await fixtureRpc(dispatch,privacy.placeLegalHold,admin,secondHold)).body.hold?.version,1n);
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeLegalHold,admin,{
+   ...secondHold,scope:{scope:{case:"ownerModuleId",value:"crm.unknown"}}})).body.code,"invalid_argument");
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeLegalHold,admin,{
+   ...secondHold,scope:{scope:{case:"dataClass",value:"unknown"}}})).body.code,"invalid_argument");
+ const secondPlaced=(await fixtureRpc(dispatch,privacy.placeLegalHold,admin,secondHold)).body.hold;
+ assert.equal(secondPlaced?.version,1n);
+ assert.deepEqual(secondPlaced?.scope?.scope,secondHold.scope.scope);
+ assert.equal((await fixtureRpcError(dispatch,privacy.placeLegalHold,admin,{
+   ...secondHold,scope:{scope:{case:"dataClass",value:"personal"}}})).body.code,"aborted");
+ assert.deepEqual((await fixtureRpc(dispatch,privacy.getLegalHold,viewer,{holdId:secondHoldId})).body.hold?.scope?.scope,secondHold.scope.scope);
  const holdReadAuditBefore=(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
  const holdPage1=(await fixtureRpc(dispatch,privacy.listLegalHolds,viewer,{partyId:pagingPersonId,page:{pageSize:1}})).body;
  const holdPageToken=holdPage1.pageInfo?.nextPageToken;
@@ -298,12 +309,21 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpcError(dispatch,IdentityResolutionService.method.mergeParty,admin,blockedMerge)).body.code,"failed_precondition");
  const secondRelease={holdId:secondHoldId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-hold-release-"+secondHoldId}};
  assert.equal((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,secondRelease)).body.hold?.version,2n);
+ const classHoldId="privacy-hold-class-"+randomUUID();
+ const classScope={scope:{case:"dataClass" as const,value:"personal"}};
+ const classHold={...holdInput,holdId:classHoldId,scope:classScope,
+   precondition:{idempotencyKey:"privacy-hold-place-"+classHoldId}};
+ assert.deepEqual((await fixtureRpc(dispatch,privacy.placeLegalHold,admin,classHold)).body.hold?.scope?.scope,classScope.scope);
+ assert.equal((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body.activeLegalHold,true);
+ assert.deepEqual((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{
+   holdId:classHoldId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-hold-release-"+classHoldId}})).body.hold?.scope?.scope,classScope.scope);
  assert.equal((await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:ownCaseId})).body.activeLegalHold,false);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",classHoldId))[0]?.n,2);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",holdId))[0]?.n,2);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",secondHoldId))[0]?.n,2);
  console.log(JSON.stringify({event:"crm.native-w8-privacy-legal-hold",result:"PASS",place_release:true,
    tenant_isolation:true,viewer_denied:true,cas:true,replay:true,active_merge_denied:true,scope_advisory:true,
-   canonical_reason:true,audit_failure_atomic:true,independent_active_holds:true,paged_read_only:true,payload_conflict:true}));
+   canonical_reason:true,audit_failure_atomic:true,independent_active_holds:true,paged_read_only:true,payload_conflict:true,scoped_hold:true}));
  const mergeId="privacy-lineage-op-"+randomUUID();
  const lineage=await fixtureRpc(dispatch,IdentityResolutionService.method.mergeParty,admin,{
    operationId:mergeId,sourcePartyId:relatedParty,sourcePartyVersion:1n,

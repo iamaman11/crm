@@ -2407,6 +2407,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await selectPagedPicker(page,"Участник для сохранения",privacyPartyId);
    await page.getByLabel("ID основания (без текста документа)",{exact:true}).fill("browser-hold-"+runId);
    await page.getByLabel("Причина сохранения",{exact:true}).selectOption("DISPUTE_PRESERVATION");
+   await page.getByLabel("Область сохранения",{exact:true}).selectOption("class:personal");
    await mutation(page.getByRole("button",{name:"Установить Legal Hold",exact:true}),PrivacyCaseService.method.placeLegalHold);
    const holdRows=(await sql("SELECT id,version,status FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=?",tenantA,privacyPartyId)).filter(row=>!holdIdsBefore.has(row.id));
    assert.equal(holdRows.length,1);
@@ -2417,9 +2418,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const browserHold=page.getByRole("article",{name:"Legal Hold "+browserHoldId,exact:true});
    await expect(browserHold).toContainText("Действует");
    await expect(browserHold).toContainText("DISPUTE_PRESERVATION");
+   await expect(browserHold).toContainText("Класс: personal");
    await r4Card.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    await page.getByRole("button",{name:"Посмотреть предварительный состав моих данных",exact:true}).click();
-   await expect(page.getByText("Действует Legal Hold: уничтожение данных запрещено.",{exact:true})).toBeVisible();
+   await expect(page.getByText("Действует Legal Hold: уничтожение охваченных данных запрещено.",{exact:true})).toBeVisible();
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
    await page.getByRole("dialog").waitFor({state:"hidden"});
    await mutation(browserHold.getByRole("button",{name:"Снять Legal Hold",exact:true}),PrivacyCaseService.method.releaseLegalHold);
@@ -2435,7 +2437,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await r4Card.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    await page.getByRole("button",{name:"Посмотреть предварительный состав моих данных",exact:true}).click();
    await page.getByText("Неполный предварительный состав",{exact:true}).waitFor();
-   await expect(page.getByText("Действует Legal Hold: уничтожение данных запрещено.",{exact:true})).toHaveCount(0);
+   await expect(page.getByText("Действует Legal Hold: уничтожение охваченных данных запрещено.",{exact:true})).toHaveCount(0);
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
    await page.getByRole("dialog").waitFor({state:"hidden"});
    checkpoint("W8 Legal Hold place/release, reload, live verified scope, D1 versions and audit, original Party unchanged");

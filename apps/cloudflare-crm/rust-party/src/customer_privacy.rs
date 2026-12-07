@@ -873,8 +873,8 @@ pub(super) async fn list_page_typed(
     Ok((cases, next))
 }
 
-// Current deployment supports an indefinite subject-wide hold based on an
-// explicit staff authority reference, not verification of an external order.
+// Indefinite original-owner hold based on an explicit staff authority
+// reference, not verification of an external order.
 use crm_customer_privacy::{
     CustomerDataLegalHold, LegalHoldScope, LegalHoldStatus, decode_legal_hold_state,
     encode_legal_hold_state,
@@ -991,11 +991,26 @@ pub(super) async fn has_active_legal_hold(
     Ok(row.map(|row| row.decode(tenant)).transpose()?.is_some())
 }
 
+pub(super) fn hold_class_code(class: DataClass) -> &'static str {
+    match class {
+        DataClass::Public => "public",
+        DataClass::Internal => "internal",
+        DataClass::Confidential => "confidential",
+        DataClass::Restricted => "restricted",
+        DataClass::Personal => "personal",
+        DataClass::SensitivePersonal => "sensitive_personal",
+        DataClass::Biometric => "biometric",
+        DataClass::Financial => "financial",
+        DataClass::Credential => "credential",
+    }
+}
+
 pub(super) struct PlaceHoldInput {
     pub(super) id: RecordId,
     pub(super) party_id: RecordId,
     pub(super) authority: RecordId,
     pub(super) reason: String,
+    pub(super) scope: LegalHoldScope,
 }
 
 pub(super) async fn place_hold(
@@ -1006,15 +1021,26 @@ pub(super) async fn place_hold(
     trace: &str,
 ) -> Result<std::result::Result<HoldSaved, Failure>> {
     let tenant = actor.tenant.as_str();
-    let hash = digest(
-        "place-hold-v1",
-        input.id.as_str(),
-        &json!([
-            input.party_id.as_str(),
-            input.authority.as_str(),
-            input.reason
-        ]),
-    );
+    // Preserve historical whole-subject receipt digests. Scoped requests
+    // use a separate coordinate with the exact selected scope.
+    let mut payload = json!([
+        input.party_id.as_str(),
+        input.authority.as_str(),
+        input.reason
+    ]);
+    let coordinate = match &input.scope {
+        LegalHoldScope::AllCustomerData => "place-hold-v1",
+        scope => {
+            let scope = match scope {
+                LegalHoldScope::DataClass(class) => json!(["data_class", hold_class_code(*class)]),
+                LegalHoldScope::Owner(owner) => json!(["owner", owner.as_str()]),
+                LegalHoldScope::AllCustomerData => unreachable!(),
+            };
+            payload = json!([payload, scope]);
+            "place-hold-scoped-v1"
+        }
+    };
+    let hash = digest(coordinate, input.id.as_str(), &payload);
     if let Some(saved) = replay_hold(db, tenant, key, &hash).await? {
         return Ok(saved);
     }
@@ -1052,7 +1078,7 @@ pub(super) async fn place_hold(
         input.id,
         tenant_id,
         input.party_id,
-        LegalHoldScope::AllCustomerData,
+        input.scope,
         input.authority,
         input.reason,
         policy,

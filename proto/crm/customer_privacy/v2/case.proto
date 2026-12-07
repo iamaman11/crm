@@ -144,7 +144,16 @@ message ListPrivacyCasesResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
-// Operator-recorded, subject-wide hold until explicit release.
+// Original owner scope. Data class is the canonical SDK classification code.
+message LegalHoldScope {
+  oneof scope {
+    bool all_customer_data = 1;
+    string data_class = 2;
+    string owner_module_id = 3;
+  }
+}
+
+// Operator-recorded hold until explicit release.
 // Authority reference is an opaque reference asserted by staff, not external verification.
 message CustomerLegalHold {
   string hold_id = 1;
@@ -155,6 +164,7 @@ message CustomerLegalHold {
   int64 version = 6;
   int64 effective_from_unix_nanos = 7;
   optional int64 released_at_unix_nanos = 8;
+  LegalHoldScope scope = 9;
 }
 message PlaceLegalHoldRequest {
   string hold_id = 1;
@@ -162,6 +172,8 @@ message PlaceLegalHoldRequest {
   string authority_reference = 3;
   string reason_code = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  // Absent retains the original subject-wide request semantics.
+  LegalHoldScope scope = 6;
 }
 message PlaceLegalHoldResponse {
   CustomerLegalHold hold = 1;
