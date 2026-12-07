@@ -79,6 +79,16 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
     },
     refresh:drafts.reload
   });
+  const executionMutation=useMutation({
+    storageKey:"crm.enrichment.execution.pending.v1",
+    lookup:async(marker,signal)=>{
+      const result=await api.enrichment.getEnrichmentDraft({
+        enrichmentRequestId:marker.resourceId,executionReceiptIdempotencyKey:marker.key
+      },{signal});
+      return result.draft?.requestId===marker.resourceId?result.confirmedExecutionMutation:undefined;
+    },
+    refresh:drafts.reload
+  });
   const requestPreview=useReadAction<Awaited<ReturnType<typeof api.enrichment.previewEnrichment>>>();
   const profileDetail=useReadAction<Awaited<ReturnType<typeof api.enrichment.getProviderProfile>>>();
   const mappingDetail=useReadAction<Awaited<ReturnType<typeof api.enrichment.getMapping>>>();
@@ -192,6 +202,7 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
       <MutationNotice state={draftMutation}/>
       <MutationNotice state={suggestionMutation}/>
       <MutationNotice state={applicationMutation}/>
+      <MutationNotice state={executionMutation}/>
       {draftReview.error&&<FeedbackPanel tone="danger" title={draftReview.error}/>}
       {drafts.data?.drafts.map(d=><article key={d.requestId} aria-label={"Задание "+d.requestId}>
         <p><a href={partyHref(d.partyId)}>Участник</a> · {d.purposeCode} · {requestStatusText(d.status)} · версия {d.version.toString()}</p>
@@ -209,6 +220,19 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
             <p>Проверено: {dateText(draftReview.data.result.authorizationCheck.evaluatedAt)}. Это не разрешение на отправку провайдеру.</p>
             <ul>{draftReview.data.result.authorizationCheck.configurationBlockers.map(code=><li key={code}>{code==="party_version_changed"?"Изменилась версия участника":code==="provider_profile_not_effective"?"Профиль не действует":code}</li>)}</ul>
           </div>}
+        {draftReview.data?.requestId===d.requestId&&["queued","dispatched","failed_retryable"].includes(d.status)&&(()=>{
+          const current=draftReview.data.result.draft;
+          const check=draftReview.data.result.authorizationCheck;
+          if(!current?.providerExecutionAvailable)return <p>Подключённого адаптера нет. Отправка не выполняется.</p>;
+          return <Button disabled={executionMutation.busy||executionMutation.pending||draftMutation.busy||draftMutation.pending||
+            current.version!==d.version||check?.status!==EnrichmentAuthorizationStatus.CURRENT||(check?.configurationBlockers.length??1)!==0}
+            onClick={()=>{executionMutation.changed();void executionMutation.runIntent(()=>prepareMutation(api.enrichment.executeEnrichment,{
+              enrichmentRequestId:d.requestId,expectedRequestVersion:current.version,expectedRetryGeneration:current.retryGeneration,
+              precondition:{idempotencyKey:executionMutation.key}
+            },d.requestId),async()=>{await drafts.reload();await draftReview.run(async signal=>({requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({enrichmentRequestId:d.requestId},{signal})}));});}}>
+            {d.status==="dispatched"?"Возобновить попытку":d.status==="failed_retryable"?"Повторить отправку":"Выполнить задание"}
+          </Button>;
+        })()}
         {draftReview.data?.requestId===d.requestId&&draftReview.data.result.responseEvidence&&(()=>{
           const evidence=draftReview.data.result.responseEvidence;
           return <div aria-label="Сохранённый ответ">

@@ -122,6 +122,7 @@ impl EnrichmentV2Service {
             own_authorization_recorded: value.policy_evidence().legal_basis_code
                 == "consent.affirmative",
             provider_execution_available: false,
+            retry_generation: value.retry_generation(),
             ..Default::default()
         })
     }
@@ -185,6 +186,48 @@ impl EnrichmentV2Service {
     }
 }
 impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
+    #[worker::send]
+    async fn execute_enrichment(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, enrichment_wire::ExecuteEnrichmentRequest>,
+    ) -> ServiceResult<enrichment_wire::ExecuteEnrichmentResponse> {
+        let input = req.to_owned_message();
+        Self::id(&input.enrichment_request_id)?;
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        if input.expected_request_version <= 0 {
+            return Err(ConnectError::invalid_argument(
+                "ENRICHMENT_RUNTIME_VERSION_INVALID",
+            ));
+        }
+        let saved = owner::execute_request(
+            &self.d1()?,
+            &self.actor,
+            owner::RuntimeInput {
+                request_id: &input.enrichment_request_id,
+                expected_request_version: input.expected_request_version,
+                expected_generation: input.expected_retry_generation,
+            },
+            &key,
+            &self.request_id,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("ENRICHMENT_RUNTIME_WRITE_UNAVAILABLE"))?
+        .map_err(|failure| failure.connect("ExecuteEnrichment", &self.request_id))?;
+        RpcResponse::ok(enrichment_wire::ExecuteEnrichmentResponse {
+            draft: Some(Self::draft_wire(&saved.value, saved.version)?).into(),
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: 1,
+                replayed: saved.replayed,
+                original_request_id: Some(saved.original_request_id),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn apply_enrichment_suggestion(
         &self,
@@ -508,6 +551,20 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             .as_ref()
             .map(Self::application_wire)
             .transpose()?;
+        let execution_key = receipt_key(input.execution_receipt_idempotency_key.as_deref())?;
+        let confirmed_execution = if let Some(key) = execution_key {
+            if input.enrichment_request_id.is_empty() {
+                return Err(ConnectError::invalid_argument(
+                    "ENRICHMENT_RUNTIME_REQUEST_REQUIRED",
+                ));
+            }
+            owner::execution_by_receipt(&db, tenant, key)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                .filter(|saved| saved.value.request_id().as_str() == input.enrichment_request_id)
+        } else {
+            None
+        };
         let mut authorization_check = None;
         let mut response_evidence = None;
         let draft = if input.enrichment_request_id.is_empty() {
@@ -629,12 +686,24 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                     ..Default::default()
                 });
             }
-            Self::draft_wire(&value, row.version)?
+            let mut draft = Self::draft_wire(&value, row.version)?;
+            draft.provider_execution_available = owner::runtime_available(&db, tenant, &value)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+            draft
         };
         RpcResponse::ok(enrichment_wire::GetEnrichmentDraftResponse {
             draft: Some(draft).into(),
             authorization_check: authorization_check.into(),
             response_evidence: response_evidence.into(),
+            confirmed_execution_mutation: confirmed_execution
+                .map(|saved| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    original_request_id: saved.original_request_id,
+                    resource_version: 1,
+                    ..Default::default()
+                })
+                .into(),
             confirmed_application: confirmed_application_wire.into(),
             confirmed_application_mutation: confirmed_application
                 .map(|saved| core_v2::MutationCommitEvidence {

@@ -149,6 +149,7 @@ message EnrichmentRequestDraft {
   bool policy_approved = 10;
   bool own_authorization_recorded = 11;
   bool provider_execution_available = 12;
+  uint32 retry_generation = 13;
 }
 message CreateOwnEnrichmentRequest {
   PreviewEnrichmentRequest target = 1;
@@ -189,6 +190,7 @@ message GetEnrichmentDraftRequest {
   optional string receipt_idempotency_key = 2;
   optional string review_receipt_idempotency_key = 3;
   optional string application_receipt_idempotency_key = 4;
+  optional string execution_receipt_idempotency_key = 5;
 }
 enum EnrichmentAuthorizationStatus {
   ENRICHMENT_AUTHORIZATION_STATUS_UNSPECIFIED = 0;
@@ -242,6 +244,22 @@ message ReviewEnrichmentSuggestionRequest {
 
 message ReviewEnrichmentSuggestionResponse {
   EnrichmentReviewEvidence review = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+// The Worker selects the trusted adapter by the immutable profile. The
+// caller cannot submit a provider URL, credentials, response or candidates.
+message ExecuteEnrichmentRequest {
+  string enrichment_request_id = 1;
+  int64 expected_request_version = 2;
+  uint32 expected_retry_generation = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+
+message ExecuteEnrichmentResponse {
+  EnrichmentRequestDraft draft = 1;
+  // Version one of the immutable execution receipt, independent of the
+  // request aggregate's two transitions (reservation and response).
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
@@ -301,6 +319,7 @@ message GetEnrichmentDraftResponse {
   EnrichmentReviewEvidence confirmed_review = 6;
   crm.core.v2.MutationCommitEvidence confirmed_application_mutation = 7;
   EnrichmentApplicationEvidence confirmed_application = 8;
+  crm.core.v2.MutationCommitEvidence confirmed_execution_mutation = 9;
 }
 enum EnrichmentDraftStatusFilter {
   ENRICHMENT_DRAFT_STATUS_FILTER_UNSPECIFIED = 0;
@@ -324,6 +343,9 @@ message ListEnrichmentDraftsResponse {
 }
 
 service EnrichmentConfigurationService {
+  rpc ExecuteEnrichment(ExecuteEnrichmentRequest) returns (ExecuteEnrichmentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc ApplyEnrichmentSuggestion(ApplyEnrichmentSuggestionRequest) returns (ApplyEnrichmentSuggestionResponse) {
     option idempotency_level = IDEMPOTENT;
   }

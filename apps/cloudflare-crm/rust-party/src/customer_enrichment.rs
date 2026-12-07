@@ -633,6 +633,12 @@ pub(super) async fn create_request(
     trace: &str,
 ) -> Result<std::result::Result<RequestSaved, Failure>> {
     let tenant = actor.tenant.as_str();
+    if key.starts_with("runtime-enrichment-dispatch-") {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_RUNTIME_KEY_RESERVED",
+            ErrorCode::InvalidArgument,
+        )));
+    }
     let hash = match authorization {
         RequestAuthorization::Unassessed => digest("request-draft-v1", &input),
         RequestAuthorization::OwnSubject { .. } => digest(
@@ -908,6 +914,12 @@ pub(super) async fn finish_request_draft(
     completion: DraftCompletion,
 ) -> Result<std::result::Result<RequestSaved, Failure>> {
     let tenant = actor.tenant.as_str();
+    if key.starts_with("runtime-enrichment-dispatch-") {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_RUNTIME_KEY_RESERVED",
+            ErrorCode::InvalidArgument,
+        )));
+    }
     let (operation, status) = match completion {
         DraftCompletion::Cancel => ("request-draft-cancel-v1", "cancelled"),
         DraftCompletion::Expire => ("request-draft-expire-v1", "expired"),
@@ -1251,6 +1263,30 @@ pub(super) async fn runtime_available(
         .is_some())
 }
 
+// Execution recovery is a distinct immutable response receipt, not a
+// dispatch reservation or a historical draft mutation.
+pub(super) async fn execution_by_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<RequestSaved>> {
+    let row = bind(
+        db,
+        "SELECT digest,state,version,original_request_id FROM crm_enrichment_request_receipts
+         WHERE tenant=? AND key=? AND provider_receipt_id IS NOT NULL",
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<RequestReceipt>(None)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let hash = row.digest.clone();
+    replay_request(row, &hash)?
+        .map(Some)
+        .map_err(|_| invalid_response_evidence())
+}
+
 pub(super) struct RuntimeInput<'a> {
     pub(super) request_id: &'a str,
     pub(super) expected_request_version: i64,
@@ -1289,6 +1325,7 @@ pub(super) async fn execute_request(
             input.request_id,
             input.expected_request_version,
             input.expected_generation,
+            key,
             &actor.identity,
         ),
     );
