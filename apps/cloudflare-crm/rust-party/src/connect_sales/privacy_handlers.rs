@@ -772,11 +772,17 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         if !after.is_empty() {
             Self::id(after)?;
         }
+        let verified_party = if req.verified_party_id.is_empty() {
+            None
+        } else {
+            Some(Self::id(req.verified_party_id)?)
+        };
         let (cases, next) = customer_privacy::list_page_typed(
             &self.d1()?,
             &self.actor.tenant,
             after,
             size as usize,
+            verified_party.as_ref().map(|party| party.as_str()),
         )
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;

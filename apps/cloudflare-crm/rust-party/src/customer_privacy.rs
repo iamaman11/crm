@@ -858,29 +858,42 @@ pub(super) async fn list_page_typed(
     tenant: &str,
     after: &str,
     size: usize,
+    verified_party: Option<&str>,
 ) -> Result<(Vec<PrivacyCase>, Option<String>)> {
-    let mut rows = bind(
-        db,
-        "SELECT id,state FROM crm_privacy_case_records WHERE tenant=? AND id>? ORDER BY id LIMIT ?",
-        &[
-            JsValue::from_str(tenant),
-            JsValue::from_str(after),
-            JsValue::from_f64((size + 1) as f64),
-        ],
-    )?
-    .all()
-    .await?
-    .results::<PageRow>()?;
+    let mut query =
+        "SELECT id,state FROM crm_privacy_case_records WHERE tenant=? AND id>?".to_owned();
+    let mut params = vec![JsValue::from_str(tenant), JsValue::from_str(after)];
+    if let Some(party) = verified_party {
+        query.push_str(" AND json_extract(state,'$.subject_binding.submitted_party_id')=?");
+        params.push(JsValue::from_str(party));
+    }
+    query.push_str(" ORDER BY id LIMIT ?");
+    params.push(JsValue::from_f64((size + 1) as f64));
+    let mut rows = bind(db, &query, &params)?
+        .all()
+        .await?
+        .results::<PageRow>()?;
     let next = if rows.len() > size {
         rows.truncate(size);
         rows.last().map(|r| r.id.clone())
     } else {
         None
     };
-    let cases = rows
-        .into_iter()
-        .map(|row| decode(&row.state))
-        .collect::<Result<Vec<_>>>()?;
+    let mut cases = Vec::with_capacity(rows.len());
+    for row in rows {
+        let case = decode(&row.state)?;
+        if case.case_id().as_str() != row.id
+            || verified_party.is_some_and(|party| {
+                case.subject_binding()
+                    .is_none_or(|subject| subject.submitted_party_id.as_str() != party)
+            })
+        {
+            return Err(worker::Error::RustError(
+                "PRIVACY_CASE_LIST_BINDING_INVALID".into(),
+            ));
+        }
+        cases.push(case);
+    }
     Ok((cases, next))
 }
 

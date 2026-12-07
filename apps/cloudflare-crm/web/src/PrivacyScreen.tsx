@@ -56,6 +56,7 @@ const evidenceLabels:Record<string,string>={
 };
 export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   const [cursor,setCursor]=useState("");
+  const [caseParty,setCaseParty]=useState(initialPartyId);
   const [holdParty,setHoldParty]=useState(initialPartyId);
   const [holdCursor,setHoldCursor]=useState("");
   const [holdId,setHoldId]=useState(newId);
@@ -85,7 +86,9 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   const [selected,setSelected]=useState<PrivacyCase>();
   const [createOpen,setCreateOpen]=useState(false);
   const [draftId,setDraftId]=useState(newId);
-  const query=useQuery(useCallback((signal:AbortSignal)=>api.privacy.listPrivacyCases({page:{pageSize:25,pageToken:cursor}},{signal}),[cursor]));
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.privacy.listPrivacyCases({
+    verifiedPartyId:caseParty,page:{pageSize:25,pageToken:cursor}
+  },{signal}),[cursor,caseParty]));
   const scope=useReadAction<Awaited<ReturnType<typeof api.privacy.previewOwnPrivacyScope>>>();
   const mutation=useMutation({
     storageKey:"crm.privacy.pending.v1",
@@ -96,7 +99,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   });
   return <>
     <PageHeader title="Запросы о данных" description="Создание и подтверждение собственного обращения. Доступен неполный предварительный состав данных; экспорт и исполнение пока недоступны." actions={<Button disabled={mutation.busy||mutation.pending} onClick={()=>{setSelected(undefined);setCreateOpen(true);mutation.changed();}}>Новое обращение</Button>}/>
-    {initialPartyId&&<p><a href={partyHref(initialPartyId)}>К карточке участника</a>. Ниже сохранение и ограничения исходной записи. Общий реестр обращений не фильтруется по неподтверждённой личности.</p>}
+    {initialPartyId&&<p><a href={partyHref(initialPartyId)}>К карточке участника</a>. Ниже сохранение, ограничения и подтверждённые обращения исходной записи.</p>}
     <Card title="Обязательное сохранение данных (Legal Hold)">
       <p>Сохранение всего состава, класса или данных одного владельца до явного снятия. Ссылка на основание фиксирует заявление сотрудника, а не проверку внешнего документа.</p>
       <PartyPicker label="Участник для сохранения" value={holdParty} onSelect={id=>{setHoldParty(id);setHoldCursor("");setHoldId(newId());holdMutation.changed();}}/>
@@ -152,7 +155,12 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
       </article>)}
       <Paging next={restrictions.data?.pageInfo?.nextPageToken??""} busy={restrictions.busy} onFirst={()=>setRestrictionCursor("")} onNext={()=>setRestrictionCursor(restrictions.data?.pageInfo?.nextPageToken??"")}/>
     </Card>
+    <h2>Реестр обращений</h2>
+    <PartyPicker label="Подтверждённый субъект обращения" required={false} value={caseParty}
+      onSelect={id=>{setCaseParty(id);setCursor("");}}/>
+    {caseParty&&<p>Только обращения с подтверждённой привязкой к этому исходному участнику. Неподтверждённые обращения доступны в общем реестре.</p>}
     <QueryNotice query={query}/>
+    {!query.busy&&!query.error&&query.data?.cases.length===0&&<p>Обращений в выбранном реестре нет.</p>}
     {query.data?.cases.map(c=><Card key={c.caseId} title={kinds[c.kind]??"Запрос"}>
       <p>{statuses[c.status]??"Неизвестный статус"} · версия {c.version.toString()}</p>
       <p><small>ID: {c.caseId}</small></p><Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={async()=>{
@@ -178,7 +186,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         <p>Подтверждение доступно только создателю обращения для собственного Person с активным email,
           уже проверенным по подписанной Cloudflare Access identity.</p>
         <FormGrid>
-          <PartyPicker label="Мой участник (Person)" name="partyId"/>
+          <PartyPicker label="Мой участник (Person)" name="partyId" initialPartyId={caseParty}/>
           <TextField label="ID проверенного email ContactPoint" name="contactPointId" required/>
         </FormGrid>
         <Button type="submit" disabled={mutation.busy||mutation.pending}>Подтвердить свою личность</Button>

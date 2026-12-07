@@ -524,6 +524,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await reloadDocument();
    await expect(page.getByLabel("Участник для сохранения",{exact:true})).toHaveValue(otherPartyId);
    await expect(page.getByLabel("Участник для ограничения",{exact:true})).toHaveValue(otherPartyId);
+   await expect(page.getByLabel("Подтверждённый субъект обращения",{exact:true})).toHaveValue(otherPartyId);
    await page.getByRole("link",{name:"К карточке участника",exact:true}).click();
    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),customer360Audit);
    checkpoint("W8 Customer 360 original owner Party permalink reload, subject-scoped relationship, consent, enrichment and privacy source navigation");

@@ -1274,7 +1274,10 @@ fn field_coverage(
 
     let mut provenance = NameProvenance::Unknown;
     let mut source_ids = std::collections::BTreeSet::new();
-    for row in observations.iter().filter(|row| row.field_path == field_path) {
+    for row in observations
+        .iter()
+        .filter(|row| row.field_path == field_path)
+    {
         provenance = provenance.max(NameProvenance::from_observation(
             row.current_value_observed == 1,
             row.current_value_created_from_source == 1,

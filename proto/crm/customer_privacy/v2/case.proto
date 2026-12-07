@@ -142,6 +142,9 @@ message GetPrivacyCaseResponse {
 
 message ListPrivacyCasesRequest {
   crm.core.v2.PageRequest page = 1;
+  // Exact original verified subject, never an unverified intake or inferred
+  // canonical association. Empty retains the general case register.
+  string verified_party_id = 2;
 }
 
 message ListPrivacyCasesResponse {

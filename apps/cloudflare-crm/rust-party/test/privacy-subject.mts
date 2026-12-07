@@ -84,6 +84,25 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    .body.code,"failed_precondition");
  assert.equal((await fixtureRpcError(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:"bad/id"}))
    .body.code,"invalid_argument");
+ const listForSubject=async(party:string,actor:string)=>{
+   const ids:string[]=[];
+   let pageToken="";
+   do {
+     const response=(await fixtureRpc(dispatch,privacy.listPrivacyCases,actor,{
+       verifiedPartyId:party,page:{pageSize:1,pageToken}
+     })).body;
+     assert.ok(response.cases.every(c=>c.subjectVerified));
+     for(const c of response.cases){
+       assert.ok(!ids.includes(c.caseId));
+       ids.push(c.caseId);
+     }
+     const next=response.pageInfo?.nextPageToken??"";
+     assert.ok(!next||next>pageToken);
+     pageToken=next;
+   }while(pageToken);
+   return ids;
+ };
+ assert.ok(!(await listForSubject(pagingPersonId,viewer)).includes(ownCaseId));
  const ownVerified=await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,ownProof,{
    "x-crm-tenant":"tenant-b","x-crm-actor":"forged@example.test",
    "cf-access-authenticated-user-email":"forged@example.test"});
@@ -97,6 +116,15 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    .body.receipt?.replayed,true,"Exact intent replay uses original snapshot");
  assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,viewer,{caseId:ownCaseId}))
    .body.privacyCase?.subjectVerified,true);
+ const subjectAuditBefore=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a");
+ assert.ok((await listForSubject(pagingPersonId,viewer)).includes(ownCaseId));
+ assert.deepEqual(await listForSubject(pagingPersonId,admin),await listForSubject(pagingPersonId,viewer));
+ assert.ok(!(await listForSubject(id,viewer)).includes(ownCaseId));
+ assert.ok(!(await listForSubject(pagingPersonId,tenantB)).includes(ownCaseId));
+ assert.equal((await fixtureRpcError(dispatch,privacy.listPrivacyCases,viewer,{
+   verifiedPartyId:"bad/id",page:{pageSize:1}
+ })).body.code,"invalid_argument");
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),subjectAuditBefore);
  assert.equal((await fixtureRpcError(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
    ...ownProof,precondition:{expectedVersion:2n,idempotencyKey:"r4-privacy-verify-stale"}
  })).body.code,"failed_precondition");
@@ -426,6 +454,11 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  }finally{await sql("DROP TRIGGER fixture_r4_privacy_audit_fail");}
  assert.equal((await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,failVerification)).status,200,
    "Retry after atomic rollback must commit exactly once");
+ const verifiedCases=await listForSubject(pagingPersonId,viewer);
+ assert.ok(verifiedCases.includes(ownCaseId)&&verifiedCases.includes(failProofId));
+ assert.deepEqual(verifiedCases,verifiedCases.toSorted());
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-verified-case-filter",result:"PASS",
+   exact_subject:true,unverified_excluded:true,cancelled_retained:true,paged:true,tenant_isolation:true,read_only:true}));
  console.log(JSON.stringify({event:"crm.native-r4a-privacy-scope-preview",result:"PASS",
    scope_complete:false,covered_owners:8,partial_owners:2,missing_owners:0,
    quality_inventory_matches_d1:true,
