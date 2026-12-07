@@ -816,6 +816,22 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.ok(preparedOwn);
   assert.equal(preparedRows.filter(row=>row.party_id===other.party_id).length,1);
   assert.equal(preparedRows.filter(row=>row.party_id!==ownParty&&row.party_id!==other.party_id).length,1);
+  // Invalid values do not establish identity. Only the original source
+  // binding addresses a diagnostic to a known subject; a similar name does not.
+  const conflictBytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+
+    "privacy-person-one,person,Conflicting name for subject\r\n"+
+    "privacy-person-two,person,Conflicting name for other\r\n"+
+    "privacy-unresolved,unknown,Privacy Person One\r\n");
+  const conflictArtifact=await uploadArtifact(dispatch,admin,conflictBytes,"privacy-data-conflicts");
+  let conflictJob=await createImportJob(dispatch,admin,conflictArtifact,sourceId,"Privacy scoped source",
+    "privacy-data-conflicts","privacy-data-conflicts-create");
+  conflictJob=await validateAllRows(dispatch,admin,conflictJob,"privacy-data-conflicts-validate");
+  assert.equal(conflictJob.invalidRows,3);
+  const conflictRows=await sql("SELECT row_id,version,status FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? ORDER BY row_position",
+    tenant,conflictJob.importJobId);
+  assert.equal(conflictRows.length,3);
+  assert.ok(conflictRows.every(row=>row.status==="invalid"));
+  const ownConflict=conflictRows[0]!;
   const createdExport=await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
     exportJobId:"privacy-data-export",kindFilter:PartyExportKind.PERSON,maximumResources:2,
     precondition:{idempotencyKey:"privacy-data-export-create"},
@@ -866,7 +882,7 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(preview.complete,false);
   const owner=preview.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations");
   assert.ok(owner?.partial);
-  assert.equal(owner.resourceCount,4);
+  assert.equal(owner.resourceCount,5);
   assert.ok(!preview.missingOwnerModuleIds.includes("crm.customer-data-operations"));
   // Source evidence belongs to the original Parties owner, not the shared
   // CSV artifact. Independently derive opaque references from native D1 keys.
@@ -902,11 +918,14 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
     {type:"crm.customer-data-operations.export-selection-item",id:String(ownSelection.id),version:1},
     {type:"crm.customer-data-operations.import-row",id:String(own.row_id),version:Number(own.version)},
     {type:"crm.customer-data-operations.import-row",id:String(preparedOwn.row_id),version:Number(preparedOwn.version)},
+    {type:"crm.customer-data-operations.import-row",id:String(ownConflict.row_id),version:Number(ownConflict.version)},
     {type:"crm.customer-data-operations.sync-outbound-acknowledgement",id:"sync-evidence-"+createHash("sha256").update(JSON.stringify([
       "customer-data-sync-ack/v1",tenant,ownParty,sourceId,ownOutbound.externalIdSha256,Number(ownOutbound.partyVersion)
     ])).digest("hex"),version:Number(ownOutbound.partyVersion)},
   ].sort(sortEvidence));
   assert.ok(!resources.some(row=>preparedRows.some(p=>p.party_id!==ownParty&&p.row_id===row.resourceId)));
+  assert.ok(!resources.some(row=>conflictRows.slice(1).some(p=>p.row_id===row.resourceId)));
+  assert.ok(!preview.resources.some(row=>[conflictArtifact,conflictJob.importJobId].includes(row.resourceId)));
   assert.ok(!resources.some(row=>row.resourceId==="sync-evidence-"+createHash("sha256").update(JSON.stringify([
     "customer-data-sync-ack/v1",tenant,other.party_id,sourceId,otherOutbound.externalIdSha256,Number(otherOutbound.partyVersion)
   ])).digest("hex")));
@@ -921,7 +940,7 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),before);
   console.log(JSON.stringify({event:"crm.native-w8-privacy-data-operations",result:"PASS",
     partial_owner:true,subject_bound_import:true,subject_bound_prepared_row:true,unresolved_prepared_excluded:true,
-    subject_bound_export_selection:true,subject_bound_sync_ack:true,
+    subject_bound_export_selection:true,subject_bound_sync_ack:true,subject_bound_invalid_diagnostic:true,
     mixed_artifact_excluded:true,counterparty_excluded:true,source_provenance_matches_d1:true,
     read_only_no_audit:true}));
 }

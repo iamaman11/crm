@@ -2748,9 +2748,11 @@ struct PrivacySelectionRow {
 }
 
 /// A deliberately partial, reference-only inventory. Completed import rows,
-/// prepared rows with existing exact source identity, and export selection
-/// items have subject bindings. Unparsed bytes, unresolved rows and mixed
-/// artifacts do not. Never return a shared job or artifact ID as subject data.
+/// prepared rows with existing exact source identity, invalid diagnostics
+/// addressing a known source identity, and export selection items have
+/// subject references. Invalid values do not prove identity. Unparsed bytes,
+/// unresolved rows and mixed artifacts do not have subject bindings.
+/// Never return a shared job or artifact ID as subject data.
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
     tenant: &str,
@@ -2785,11 +2787,15 @@ pub(super) async fn privacy_scope_inventory(
                  AND EXISTS(SELECT 1 FROM crm_party_source_identities b
                    WHERE b.tenant=r.tenant AND b.source_id=j.source_id
                      AND b.external_id_sha256=r.source_external_id_sha256
-                     AND b.party_id=json_extract(r.state,'$.prepared_party.party_id'))))
+                     AND b.party_id=json_extract(r.state,'$.prepared_party.party_id')))
+               OR (r.status='invalid' AND EXISTS(SELECT 1 FROM crm_party_source_identities b
+                   WHERE b.tenant=r.tenant AND b.source_id=j.source_id
+                     AND b.external_id_sha256=r.source_external_id_sha256 AND b.party_id=?)))
                AND (r.job_id>? OR (r.job_id=? AND r.row_position>?))
              ORDER BY r.job_id,r.row_position LIMIT ?",
             &[
                 JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
                 JsValue::from_str(party_id),
                 JsValue::from_str(party_id),
                 JsValue::from_str(&after_job),
@@ -2813,9 +2819,10 @@ pub(super) async fn privacy_scope_inventory(
                 || import_row_status_text(value.status()) != row.status
                 || value.source_external_id_sha256().map(|id| id.as_str())
                     != row.source_external_id_sha256.as_deref()
-                || value
-                    .prepared_party()
-                    .is_none_or(|party| party.party_id().as_str() != party_id)
+                || (value.status() != ImportRowStatus::Invalid
+                    && value
+                        .prepared_party()
+                        .is_none_or(|party| party.party_id().as_str() != party_id))
                 || (row.job_id.as_str(), row.row_position) <= (after_job.as_str(), after_position)
             {
                 return Err(invalid());
@@ -2830,8 +2837,17 @@ pub(super) async fn privacy_scope_inventory(
                         return Err(invalid());
                     }
                 }
-                ImportRowStatus::Valid | ImportRowStatus::FailedRetryable => {
-                    // Prepared target IDs alone are not verified identity.
+                ImportRowStatus::Valid
+                | ImportRowStatus::FailedRetryable
+                | ImportRowStatus::Invalid => {
+                    // An explicit target or conflicting value is not identity.
+                    // For invalid rows expose only a reference to the diagnostic
+                    // addressed to the exact original source binding.
+                    if value.status() == ImportRowStatus::Invalid
+                        && (value.prepared_party().is_some() || snapshot.target_party_id.is_some())
+                    {
+                        return Err(invalid());
+                    }
                     // Re-enter the original source owner for exact evidence.
                     let source_hash = row
                         .source_external_id_sha256

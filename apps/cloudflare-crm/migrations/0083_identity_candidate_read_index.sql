@@ -35,6 +35,9 @@ CREATE INDEX crm_customer_data_import_rows_subject
 CREATE INDEX crm_customer_data_import_prepared_subject
  ON crm_customer_data_import_rows(tenant,json_extract(state,'$.prepared_party.party_id'),job_id,row_position)
  WHERE status IN ('valid','failed_retryable');
+CREATE INDEX crm_customer_data_import_invalid_source
+ ON crm_customer_data_import_rows(tenant,source_external_id_sha256,job_id,row_position)
+ WHERE status='invalid';
 CREATE INDEX crm_customer_data_export_selection_subject
  ON crm_customer_data_export_selection(tenant,party_id,job_id);
 
