@@ -94,7 +94,7 @@ crm-support = { path = "../../../modules/crm-support" }
 crm-module-sdk = { path = "../../../crates/crm-module-sdk" }
 crm-core-contracts = { path = "../../../crates/crm-core-contracts" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 sha2 = "0.10"
 zeroize = "1.8"
 thiserror = "2"
