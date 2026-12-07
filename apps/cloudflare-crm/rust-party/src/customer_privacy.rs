@@ -2167,6 +2167,90 @@ pub(super) async fn reviewed_plan(
     Ok(Ok(review))
 }
 
+// One original Party disclosure item, never the full access manifest.
+pub(super) async fn approved_party_export_target(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    expected_version: u64,
+    expected_plan_digest: Option<&[u8]>,
+) -> Result<std::result::Result<RecordId, Failure>> {
+    let review = match reviewed_plan(db, actor, case_id).await? {
+        Ok(review) => review,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    if review.case.version() != expected_version
+        || expected_plan_digest.is_some_and(|digest| review.plan.digest().as_slice() != digest)
+    {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_APPROVED_PLAN_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let Some(approved) = review.approved_retention.as_ref() else {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_APPROVED_PLAN_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    if !matches!(
+        review.case.kind(),
+        PrivacyCaseKind::Access | PrivacyCaseKind::PortabilityExport
+    ) {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_CASE_KIND_INVALID",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let manifest = crm_customer_privacy::PrivacyAccessExportManifest::build(&review.plan)
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let target = manifest.canonical_party_id();
+    let mut items = manifest.items().iter().filter(|item| {
+        item.owner_module_id().as_str() == crm_parties::MODULE_ID
+            && item.resource_type() == "crm.parties.party"
+            && item.resource_id() == target
+    });
+    let Some(item) = items.next() else {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_PARTY_ITEM_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    if items.next().is_some() {
+        return Err(worker::Error::RustError(
+            "PRIVACY_EXPORT_PARTY_ITEM_AMBIGUOUS".into(),
+        ));
+    }
+    let Some(party) = parties::stored(db, &actor.tenant, target.as_str()).await? else {
+        return Ok(Err(Failure::domain("NOT_FOUND", ErrorCode::NotFound)));
+    };
+    if party.kind() != PartyKind::Person
+        || u64::try_from(party.version()).ok() != Some(item.resource_version())
+    {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_PARTY_VERSION_CHANGED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let holds = active_holds_for_preview(db, &actor.tenant, target.as_str()).await?;
+    if holds != review.capture.preview.active_holds {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_HOLDS_CHANGED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let decision =
+        crm_customer_privacy::PrivacyRetentionDecisionSet::build(&review.plan, &holds, now_nanos())
+            .map_err(|error| worker::Error::RustError(error.code().into()))?;
+    if decision.items() != approved.items() {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_RETENTION_DECISION_CHANGED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    Ok(Ok(target.clone()))
+}
+
 pub(super) struct ApprovePlanInput<'a> {
     pub(super) case_id: &'a str,
     pub(super) plan_id: &'a str,

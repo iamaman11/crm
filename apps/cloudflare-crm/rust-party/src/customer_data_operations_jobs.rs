@@ -1910,10 +1910,12 @@ pub(super) async fn get_export_job(
 }
 pub(super) async fn privacy_export_scope(
     db: &D1Database,
-    tenant: &str,
+    actor: &access::Actor,
     case_id: &str,
     case_version: i64,
+    creation_plan_digest: Option<&[u8]>,
 ) -> Result<std::result::Result<PartyExportScope, parties::MutationFailure>> {
+    let tenant = actor.tenant.as_str();
     let Some(case) = super::customer_privacy::stored(db, tenant, case_id).await? else {
         return Ok(Err(missing("PRIVACY_CASE_NOT_FOUND")));
     };
@@ -1923,9 +1925,30 @@ pub(super) async fn privacy_export_scope(
     if case.version() != version {
         return Ok(Err(conflict("PRIVACY_CASE_VERSION_CONFLICT")));
     }
-    let party_id = match case.party_export_subject(version) {
-        Ok(id) => id.clone(),
-        Err(error) => return Ok(Err(precondition(error.code()))),
+    let party_id = if case.status() == crm_customer_privacy::PrivacyCaseStatus::Planned {
+        if creation_plan_digest.is_some_and(|digest| digest.len() != 32) {
+            return Ok(Err(invalid("PRIVACY_EXPORT_PLAN_DIGEST_REQUIRED")));
+        }
+        match super::customer_privacy::approved_party_export_target(
+            db,
+            actor,
+            case_id,
+            version,
+            creation_plan_digest,
+        )
+        .await?
+        {
+            Ok(id) => id,
+            Err(failure) => return Ok(Err(failure)),
+        }
+    } else {
+        if creation_plan_digest.is_some_and(|digest| !digest.is_empty()) {
+            return Ok(Err(precondition("PRIVACY_EXPORT_APPROVAL_REQUIRED")));
+        }
+        match case.party_export_subject(version) {
+            Ok(id) => id.clone(),
+            Err(error) => return Ok(Err(precondition(error.code()))),
+        }
     };
     if super::identity_resolution::has_active_lineage(db, tenant, party_id.as_str()).await? {
         return Ok(Err(precondition(
@@ -2192,9 +2215,10 @@ pub(super) async fn start_export_execution(
     if let Some(subject) = job.specification().scope().privacy_subject() {
         let current = privacy_export_scope(
             db,
-            &actor.tenant,
+            actor,
             subject.case_id().as_str(),
             subject.case_version(),
+            None,
         )
         .await?;
         match current {
@@ -2687,10 +2711,11 @@ pub(super) async fn list_export_jobs(
 }
 pub(super) async fn get_export_artifact_chunk(
     db: &D1Database,
-    tenant: &str,
+    actor: &access::Actor,
     job_id: &str,
     chunk_index: u32,
 ) -> Result<Option<ExportChunkSnapshot>> {
+    let tenant = actor.tenant.as_str();
     let Some(job) = read_export_job(db, tenant, job_id).await? else {
         return Ok(None);
     };
@@ -2700,8 +2725,38 @@ pub(super) async fn get_export_artifact_chunk(
     let Some(artifact) = job.artifact() else {
         return Ok(None);
     };
+    // Artifact bytes must not outlive the authorization to disclose them.
+    if let Some(subject) = job.specification().scope().privacy_subject() {
+        let current = privacy_export_scope(
+            db,
+            actor,
+            subject.case_id().as_str(),
+            subject.case_version(),
+            None,
+        )
+        .await?;
+        if !matches!(current, Ok(scope) if &scope == job.specification().scope()) {
+            return Ok(None);
+        }
+    }
     let Some(chunk)=bind(db,
-      "SELECT chunk_index,chunk_sha256,chunk_hex,size_bytes FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? AND chunk_index=?",
+      "SELECT k.chunk_index,k.chunk_sha256,k.chunk_hex,k.size_bytes
+       FROM crm_customer_data_export_chunks k
+       JOIN crm_customer_data_export_jobs j ON j.tenant=k.tenant AND j.id=k.job_id
+       WHERE k.tenant=? AND k.job_id=? AND k.chunk_index=? AND j.status='completed'
+       AND (json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL OR EXISTS(
+         SELECT 1 FROM crm_privacy_case_records c
+         WHERE c.tenant=j.tenant
+          AND c.id=json_extract(j.state,'$.specification.scope.privacy_subject.case_id')
+          AND c.version=json_extract(j.state,'$.specification.scope.privacy_subject.case_version')
+          AND json_extract(c.state,'$.kind') IN ('access','portability_export')
+          AND json_extract(c.state,'$.subject_binding.canonical_party_id')=json_extract(j.state,'$.specification.scope.privacy_subject.party_id')
+          AND (json_extract(c.state,'$.status.code')='subject_verified'
+           OR EXISTS(SELECT 1 FROM crm_privacy_approved_party_export_target v
+            WHERE v.tenant=c.tenant AND v.case_id=c.id AND v.case_version=c.version))
+          AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=c.tenant
+            AND i.status='active' AND (i.source_party=json_extract(c.state,'$.subject_binding.canonical_party_id')
+             OR i.survivor_party=json_extract(c.state,'$.subject_binding.canonical_party_id')))))",
       &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_f64(chunk_index as f64)])?
       .first::<ExportChunkRecord>(None).await? else{return Ok(None)};
     let bytes = unhex(&chunk.chunk_hex)?;

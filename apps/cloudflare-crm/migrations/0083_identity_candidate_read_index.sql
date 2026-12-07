@@ -1249,7 +1249,11 @@ CREATE TRIGGER crm_customer_data_export_privacy_create_guard
    WHERE c.tenant=NEW.tenant
     AND c.id=json_extract(NEW.state,'$.specification.scope.privacy_subject.case_id')
     AND c.version=json_extract(NEW.state,'$.specification.scope.privacy_subject.case_version')
-    AND json_extract(c.state,'$.status.code')='subject_verified'
+    AND (json_extract(c.state,'$.status.code')='subject_verified'
+     OR (EXISTS(SELECT 1 FROM crm_privacy_approved_party_export_target v
+           WHERE v.tenant=c.tenant AND v.case_id=c.id AND v.case_version=c.version)
+        AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=c.tenant
+           AND u.email=NEW.actor AND u.active=1 AND u.role='admin')))
     AND json_extract(c.state,'$.kind') IN ('access','portability_export')
     AND json_extract(c.state,'$.subject_binding.canonical_party_id')=json_extract(NEW.state,'$.specification.scope.privacy_subject.party_id')
     AND json_extract(c.state,'$.subject_binding.submitted_party_id')=json_extract(NEW.state,'$.specification.scope.privacy_subject.party_id')
@@ -1271,7 +1275,9 @@ CREATE TRIGGER crm_customer_data_export_privacy_update_guard
    SELECT 1 FROM crm_privacy_case_records c WHERE c.tenant=NEW.tenant
     AND c.id=json_extract(NEW.state,'$.specification.scope.privacy_subject.case_id')
     AND c.version=json_extract(NEW.state,'$.specification.scope.privacy_subject.case_version')
-    AND json_extract(c.state,'$.status.code')='subject_verified'
+    AND (json_extract(c.state,'$.status.code')='subject_verified'
+     OR EXISTS(SELECT 1 FROM crm_privacy_approved_party_export_target v
+      WHERE v.tenant=c.tenant AND v.case_id=c.id AND v.case_version=c.version))
     AND json_extract(c.state,'$.kind') IN ('access','portability_export')
     AND json_extract(c.state,'$.subject_binding.canonical_party_id')=json_extract(NEW.state,'$.specification.scope.privacy_subject.party_id')
    ) OR EXISTS(
@@ -1284,7 +1290,15 @@ CREATE TRIGGER crm_customer_data_export_privacy_selection_guard
  BEFORE INSERT ON crm_customer_data_export_selection
  WHEN EXISTS(SELECT 1 FROM crm_customer_data_export_jobs j WHERE j.tenant=NEW.tenant AND j.id=NEW.job_id
   AND json_extract(j.state,'$.specification.scope.privacy_subject') IS NOT NULL
-  AND (NEW.manifest_position<>1 OR NEW.party_id IS NOT json_extract(j.state,'$.specification.scope.privacy_subject.party_id')))
+  AND (NEW.manifest_position<>1 OR NEW.party_id IS NOT json_extract(j.state,'$.specification.scope.privacy_subject.party_id')
+   OR NOT EXISTS(SELECT 1 FROM crm_privacy_case_records c
+     WHERE c.tenant=j.tenant
+      AND c.id=json_extract(j.state,'$.specification.scope.privacy_subject.case_id')
+      AND c.version=json_extract(j.state,'$.specification.scope.privacy_subject.case_version')
+      AND (json_extract(c.state,'$.status.code')='subject_verified'
+       OR EXISTS(SELECT 1 FROM crm_privacy_approved_party_export_target v
+         WHERE v.tenant=c.tenant AND v.case_id=c.id AND v.case_version=c.version
+          AND v.party_id=NEW.party_id AND v.party_resource_version=NEW.party_resource_version)))))
  BEGIN SELECT RAISE(ABORT,'PRIVACY_EXPORT_SUBJECT_MISMATCH'); END;
 
 -- Immutable owner observations and explicitly finalized discovery evidence.
@@ -1595,3 +1609,44 @@ WHEN NEW.approved_plan_id IS NOT NULL BEGIN
  OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
  THEN RAISE(ABORT,'PRIVACY_APPROVED_RESTRICTION_SOURCE_INVALID') END;
 END;
+
+-- Exact original Party disclosure item from an approved Access/Portability
+-- plan. The existing CSV owner uses this predicate at create, selection,
+-- commit and byte disclosure; it never certifies the entire manifest.
+CREATE VIEW crm_privacy_approved_party_export_target AS
+ SELECT c.tenant,c.id AS case_id,c.version AS case_version,s.party_id,
+        r.version AS party_resource_version
+ FROM crm_privacy_case_records c
+ JOIN crm_privacy_action_plans a ON a.tenant=c.tenant AND a.case_id=c.id
+  AND a.id=json_extract(c.state,'$.action_plan_id')
+ JOIN crm_privacy_plan_approvals v ON v.tenant=a.tenant AND v.case_id=a.case_id AND v.plan_id=a.id
+ JOIN crm_privacy_scope_captures s ON s.tenant=a.tenant AND s.id=a.capture_id
+ JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id
+  AND p.id=json_extract(s.state,'$.ownership_contact_id') AND p.version=json_extract(s.state,'$.ownership_contact_version')
+ JOIN crm_party_records r ON r.tenant=s.tenant AND r.id=s.party_id
+ WHERE c.state=v.case_state AND c.version=v.source_version+1
+  AND json_extract(c.state,'$.status.code')='planned'
+  AND json_extract(c.state,'$.kind') IN ('access','portability_export')
+  AND json_extract(c.state,'$.subject_binding.canonical_party_id')=s.party_id
+  AND json_extract(c.state,'$.subject_binding.submitted_party_id')=s.party_id
+  AND json_extract(c.state,'$.subject_binding.identity_resolution_generation')='1'
+  AND json_extract(c.state,'$.scope_snapshot_id')=json_extract(s.discovery_state,'$.snapshot_id')
+  AND EXISTS(SELECT 1 FROM json_each(a.plan_state,'$.items') i
+   WHERE json_extract(i.value,'$.owner_module_id')='crm.parties'
+    AND json_extract(i.value,'$.resource_type')='crm.parties.party'
+    AND json_extract(i.value,'$.resource_id')=s.party_id
+    AND CAST(json_extract(i.value,'$.resource_version') AS INTEGER)=r.version
+    AND json_extract(i.value,'$.action')='retain')
+  AND EXISTS(SELECT 1 FROM json_each(v.retention_state,'$.items') i
+   WHERE json_extract(i.value,'$.owner_module_id')='crm.parties'
+    AND json_extract(i.value,'$.resource_type')='crm.parties.party'
+    AND json_extract(i.value,'$.resource_id')=s.party_id
+    AND CAST(json_extract(i.value,'$.resource_version') AS INTEGER)=r.version
+    AND json_extract(i.value,'$.final_action')='retain')
+  AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
+   AND i.status='active' AND (i.source_party=s.party_id OR i.survivor_party=s.party_id))
+  AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+    AND h.party_id=s.party_id AND h.status='active')=json_array_length(s.state,'$.active_holds')
+  AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+    AND h.party_id=s.party_id AND h.status='active'
+    AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state));

@@ -1314,18 +1314,26 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
             input.privacy_case_id.as_deref(),
             input.expected_privacy_case_version,
         ) {
-            (None, None) => PartyExportScope::try_new(kind, input.maximum_resources)
-                .map_err(|error| ConnectError::invalid_argument(error.code))?,
+            (None, None) if input.approved_privacy_plan_digest.is_empty() => {
+                PartyExportScope::try_new(kind, input.maximum_resources)
+                    .map_err(|error| ConnectError::invalid_argument(error.code))?
+            }
             (Some(case_id), Some(version))
                 if !case_id.is_empty()
                     && version > 0
                     && kind == Some(PartyExportKindFilter::Person)
                     && input.maximum_resources == 1 =>
             {
-                owner::privacy_export_scope(&self.d1()?, &self.actor.tenant, case_id, version)
-                    .await
-                    .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
-                    .map_err(|failure| failure.connect("CreatePartyExportJob", &self.request_id))?
+                owner::privacy_export_scope(
+                    &self.d1()?,
+                    &self.actor,
+                    case_id,
+                    version,
+                    Some(input.approved_privacy_plan_digest.as_slice()),
+                )
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                .map_err(|failure| failure.connect("CreatePartyExportJob", &self.request_id))?
             }
             _ => {
                 return Err(ConnectError::invalid_argument(
@@ -1552,7 +1560,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
         let input = req.to_owned_message();
         let chunk = owner::get_export_artifact_chunk(
             &self.d1()?,
-            &self.actor.tenant,
+            &self.actor,
             &input.export_job_id,
             input.chunk_index,
         )

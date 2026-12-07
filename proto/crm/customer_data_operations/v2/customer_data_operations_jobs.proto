@@ -315,6 +315,9 @@ message CreatePartyExportJobRequest {
   // Only for a verified access/portability case; server derives the Party.
   optional string privacy_case_id = 7;
   optional int64 expected_privacy_case_version = 8;
+  // Required for a Planned case. The case version pins its immutable plan.
+  // This export discloses only the original Party record, not the full manifest.
+  bytes approved_privacy_plan_digest = 9;
 }
 message CreatePartyExportJobResponse {
   PartyExportJob export_job = 1;
