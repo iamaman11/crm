@@ -569,6 +569,8 @@ CREATE TRIGGER crm_enrichment_request_finish_guard BEFORE UPDATE ON crm_enrichme
     AND json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(OLD.state,'$.deadline_at_unix_ms')
     AND json_extract(NEW.state,'$.updated_at_unix_ms')<json_extract(OLD.state,'$.expires_at_unix_ms')
     AND json_extract(OLD.state,'$.policy_evidence.legal_basis_code')='consent.affirmative'
+    AND EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=OLD.tenant
+      AND u.active=1 AND u.role='admin' AND instr(u.email,'@')>0 AND u.email NOT LIKE 'service:%')
     AND EXISTS(SELECT 1 FROM crm_contact_point_records c JOIN crm_party_records p ON p.tenant=c.tenant AND p.id=c.party_id
       WHERE c.tenant=OLD.tenant AND c.id=OLD.authorization_contact_id AND c.party_id=OLD.party_id
       AND c.version=OLD.authorization_contact_version
@@ -609,6 +611,8 @@ CREATE TRIGGER crm_enrichment_provider_response_guard BEFORE INSERT ON crm_enric
   JOIN crm_enrichment_profiles p ON p.tenant=q.tenant AND p.id=json_extract(q.state,'$.provider_profile_version_id')
   JOIN crm_enrichment_mappings m ON m.tenant=q.tenant AND m.id=json_extract(q.state,'$.mapping_version_id')
   WHERE q.tenant=NEW.tenant AND q.id=json_extract(NEW.state,'$.request_id') AND q.status='dispatched'
+   AND EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.provider_actor AND u.tenant_id=q.tenant
+     AND u.active=1 AND u.role='admin' AND instr(u.email,'@')>0 AND u.email NOT LIKE 'service:%')
    AND NEW.version=q.version+1
    AND NEW.provider_generation=json_extract(q.state,'$.retry_generation')
    AND json_extract(NEW.state,'$.retry_generation')=NEW.provider_generation

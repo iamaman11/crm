@@ -835,11 +835,15 @@ pub(super) async fn check_request_authorization(
         AuthorizationStatus::NotRecorded
     } else if !matches!(
         value.status(),
-        EnrichmentRequestStatus::Queued | EnrichmentRequestStatus::SuggestionsMaterialized
+        EnrichmentRequestStatus::Queued
+            | EnrichmentRequestStatus::FailedRetryable
+            | EnrichmentRequestStatus::Dispatched
+            | EnrichmentRequestStatus::SuggestionsMaterialized
     ) {
         AuthorizationStatus::RequestClosed
     } else if now >= value.expires_at_unix_ms()
-        || value.status() == EnrichmentRequestStatus::Queued && now >= value.deadline_at_unix_ms()
+        || value.status() != EnrichmentRequestStatus::SuggestionsMaterialized
+            && now >= value.deadline_at_unix_ms()
     {
         AuthorizationStatus::WindowElapsed
     } else if let (Some(contact_id), Some(expected)) = (
@@ -1150,6 +1154,420 @@ pub(super) async fn latest_response_evidence(
         return Err(invalid_response_evidence());
     }
     Ok(evidence)
+}
+
+// The adapter returns only the original typed sanitized result and mapped
+// candidates. It is selected by immutable configuration inside the Worker,
+// never by a URL, a response body or credentials supplied by the browser.
+type AdapterResult = (
+    crm_customer_enrichment::SanitizedProviderResponse,
+    Vec<crm_customer_enrichment::SuggestionCandidateDraft>,
+);
+type RuntimeAdapter = for<'a> fn(
+    &'a crm_customer_enrichment::ProviderDispatchRequest,
+    &'a EnrichmentRequest,
+    &'a ProviderProfileVersion,
+    &'a MappingVersion,
+) -> crm_module_sdk::PortFuture<'a, std::result::Result<AdapterResult, crm_module_sdk::SdkError>>;
+
+fn runtime_adapter(profile: &ProviderProfileVersion) -> Option<RuntimeAdapter> {
+    #[cfg(feature = "native-ci")]
+    if profile.provider_key() == "native_ci_enrichment_fixture"
+        && profile.adapter_kind() == "native_ci_fixture_v1"
+        && profile.adapter_contract_version() == "1.0.0"
+        && profile.raw_payload_policy() == RawPayloadPolicy::DigestOnly
+    {
+        return Some(native_fixture_adapter);
+    }
+    // No production adapter is enrolled in the current deployment. Do not
+    // manufacture provider success, resolve credentials or change state.
+    let _ = profile;
+    None
+}
+
+#[cfg(feature = "native-ci")]
+fn native_fixture_adapter<'a>(
+    dispatch: &'a crm_customer_enrichment::ProviderDispatchRequest,
+    request: &'a EnrichmentRequest,
+    profile: &'a ProviderProfileVersion,
+    _mapping: &'a MappingVersion,
+) -> crm_module_sdk::PortFuture<'a, std::result::Result<AdapterResult, crm_module_sdk::SdkError>> {
+    Box::pin(async move {
+        use crm_customer_enrichment::{ProviderResponseClass, SanitizedProviderResponse, SuggestionCandidateDraft};
+        let now = request.updated_at_unix_ms();
+        let failed = dispatch.retry_generation == 0;
+        let candidates = if failed {
+            Vec::new()
+        } else {
+            vec![SuggestionCandidateDraft {
+                target: request.target().clone(),
+                proposed_value: "Native CI runtime proposal".to_owned(),
+                observed_at_unix_ms: Some(now),
+                effective_at_unix_ms: now,
+                fresh_until_unix_ms: now + 3_600_000,
+                expires_at_unix_ms: now + 7_200_000,
+                confidence_basis_points: Some(9000),
+                license_id: profile.license_id().to_owned(),
+                permitted_use_class: profile.permitted_use_class().to_owned(),
+                residency_region: profile.residency_region().to_owned(),
+                retention_days: profile.retention_days(),
+                consent_evidence_reference: request.policy_evidence().consent_evidence_reference.clone(),
+                evidence_references: Vec::new(),
+            }]
+        };
+        Ok((
+            SanitizedProviderResponse {
+                replay_key: dispatch.provider_idempotency_key.clone(),
+                provider_correlation_id: None,
+                response_class: if failed {
+                    ProviderResponseClass::RetryableFailure
+                } else {
+                    ProviderResponseClass::Success
+                },
+                canonical_response_digest: Sha256::digest(
+                    dispatch.provider_idempotency_key.as_bytes(),
+                )
+                .into(),
+                provider_observed_at_unix_ms: Some(now as i64),
+                retrieved_at_unix_ms: now as i64,
+                metered_units: 0,
+                protected_evidence_reference: None,
+                safe_provider_code: failed.then(|| "fixture_retryable".to_owned()),
+            },
+            candidates,
+        ))
+    })
+}
+
+pub(super) async fn runtime_available(
+    db: &D1Database,
+    tenant: &str,
+    value: &EnrichmentRequest,
+) -> Result<bool> {
+    Ok(profile(db, tenant, value.provider_profile_version_id().as_str())
+        .await?
+        .as_ref()
+        .and_then(runtime_adapter)
+        .is_some())
+}
+
+pub(super) struct RuntimeInput<'a> {
+    pub(super) request_id: &'a str,
+    pub(super) expected_request_version: i64,
+    pub(super) expected_generation: u32,
+}
+
+pub(super) async fn execute_request(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: RuntimeInput<'_>,
+    key: &str,
+    trace: &str,
+) -> Result<std::result::Result<RequestSaved, Failure>> {
+    use crm_customer_enrichment::{
+        PartySnapshot, ProviderDispatchExpectation, encode_provider_response_receipt_state,
+        encode_suggestion_state, prepare_provider_dispatch_attempt,
+        record_and_materialize_provider_response, recover_provider_dispatch_attempt,
+    };
+    let tenant = actor.tenant.as_str();
+    if actor.role != "admin" || super::contact_points::signed_human_email(&actor.identity).is_none()
+    {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_HUMAN_EXECUTION_REQUIRED",
+            ErrorCode::PermissionDenied,
+        )));
+    }
+    if key.starts_with("runtime-enrichment-dispatch-") {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_RUNTIME_KEY_RESERVED",
+            ErrorCode::InvalidArgument,
+        )));
+    }
+    let hash = digest(
+        "enrichment-runtime-v1",
+        &(
+            input.request_id,
+            input.expected_request_version,
+            input.expected_generation,
+            &actor.identity,
+        ),
+    );
+    // A replay of an already committed response does not touch the provider.
+    if let Some(row) = request_receipt(db, tenant, key).await? {
+        return replay_request(row, &hash);
+    }
+    let Some(row) = stored_request(db, tenant, input.request_id).await? else {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_REQUEST_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    let mut value = row.value()?;
+    let Some(profile) = profile(db, tenant, value.provider_profile_version_id().as_str()).await?
+    else {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_PROVIDER_PROFILE_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    let Some(adapter) = runtime_adapter(&profile) else {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_PROVIDER_NOT_CONNECTED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    let Some(mapping) = mapping(db, tenant, value.mapping_version_id().as_str()).await? else {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_MAPPING_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    let authorization = check_request_authorization(db, tenant, &row, &value).await?;
+    if !matches!(authorization.status, AuthorizationStatus::Current)
+        || !authorization.configuration_blockers.is_empty()
+    {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_RUNTIME_AUTHORIZATION_BLOCKED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let party = super::parties::stored(db, tenant, &value.target().resource_id)
+        .await?
+        .ok_or_else(invalid_response_evidence)?;
+    let now = super::now_nanos() as u64 / 1_000_000;
+    let snapshot = PartySnapshot {
+        party_id: crm_module_sdk::RecordId::try_new(party.party_id().as_str())
+            .map_err(|_| invalid_response_evidence())?,
+        display_name: party.display_name().to_owned(),
+        resource_version: party.version(),
+        observed_at_unix_ms: now as i64,
+    };
+    let actor_id =
+        ActorId::try_new(actor.identity.clone()).map_err(|_| invalid_response_evidence())?;
+    let status = value.status();
+    let generation = value.retry_generation();
+    let (dispatch, dispatched_version) = if status == EnrichmentRequestStatus::Dispatched {
+        // Explicit resume of the currently dispatched generation or replay of
+        // the original start command that durably reserved that generation.
+        let dispatch = match recover_provider_dispatch_attempt(
+            &value,
+            generation,
+            &profile,
+            &snapshot,
+            actor_id,
+            now,
+        ) {
+            Ok(dispatch) => dispatch,
+            Err(error) => {
+                return Ok(Err(Failure::domain(
+                    error.code,
+                    ErrorCode::FailedPrecondition,
+                )));
+            }
+        };
+        let dispatch_key = format!("runtime-{}", dispatch.provider_idempotency_key);
+        let reservation = request_receipt(db, tenant, &dispatch_key).await?;
+        let valid = reservation.as_ref().is_some_and(|saved| {
+            saved.version == row.version
+                && saved.state == row.state
+                && ((input.expected_request_version == row.version
+                    && input.expected_generation == generation)
+                    || (input.expected_request_version.checked_add(1) == Some(row.version)
+                        && saved.digest == hash))
+        });
+        if !valid {
+            return Ok(Err(Failure::domain(
+                "ENRICHMENT_RUNTIME_DISPATCH_CONFLICT",
+                ErrorCode::Aborted,
+            )));
+        }
+        (dispatch, row.version)
+    } else {
+        if row.version != input.expected_request_version
+            || generation != input.expected_generation
+            || !matches!(
+                status,
+                EnrichmentRequestStatus::Queued | EnrichmentRequestStatus::FailedRetryable
+            )
+        {
+            return Ok(Err(Failure::domain(
+                "ENRICHMENT_RUNTIME_REQUEST_CONFLICT",
+                ErrorCode::Aborted,
+            )));
+        }
+        let dispatch = match prepare_provider_dispatch_attempt(
+            &mut value,
+            ProviderDispatchExpectation {
+                status,
+                retry_generation: generation,
+            },
+            &profile,
+            &snapshot,
+            actor_id,
+            now,
+        ) {
+            Ok(dispatch) => dispatch,
+            Err(error) => {
+                return Ok(Err(Failure::domain(
+                    error.code,
+                    ErrorCode::FailedPrecondition,
+                )));
+            }
+        };
+        let dispatch_key = format!("runtime-{}", dispatch.provider_idempotency_key);
+        let encoded = request_state(&value)?;
+        let result = bind(
+            db,
+            "UPDATE crm_enrichment_requests SET state=?,version=version+1,status='dispatched',
+             idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? AND status=?",
+            &[
+                JsValue::from_str(&encoded),
+                JsValue::from_str(&dispatch_key),
+                JsValue::from_str(&hash),
+                JsValue::from_str(trace),
+                JsValue::from_str(&actor.identity),
+                JsValue::from_str(tenant),
+                JsValue::from_str(input.request_id),
+                JsValue::from_f64(row.version as f64),
+                JsValue::from_str(status.as_str()),
+            ],
+        )?
+        .run()
+        .await;
+        match super::d1_write::confirm(
+            result,
+            request_receipt(db, tenant, &dispatch_key),
+            "ENRICHMENT_RUNTIME_DISPATCH_CONFLICT",
+            "ENRICHMENT_RUNTIME_DISPATCH_UNCONFIRMED",
+        )
+        .await
+        {
+            Ok(super::d1_write::Confirmation::Applied) => {}
+            Ok(super::d1_write::Confirmation::Replayed(saved)) => {
+                if saved.digest != hash || saved.state != encoded || saved.version != row.version + 1 {
+                    return Ok(Err(Failure::domain(
+                        "ENRICHMENT_RUNTIME_DISPATCH_CONFLICT",
+                        ErrorCode::Aborted,
+                    )));
+                }
+            }
+            Err(failure) => return Ok(Err(Failure::Write(failure))),
+        }
+        (dispatch, row.version + 1)
+    };
+
+    // Confirm the current reservation and recheck policy before invoking the
+    // exact adapter. Unknown provider delivery remains Dispatched; a resume
+    // uses the same deterministic provider-side idempotency key.
+    let Some(current) = stored_request(db, tenant, input.request_id).await? else {
+        return Err(invalid_response_evidence());
+    };
+    if current.version != dispatched_version || current.value()? != value {
+        if let Some(saved) = request_receipt(db, tenant, key).await? {
+            return replay_request(saved, &hash);
+        }
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_RUNTIME_DISPATCH_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let authorization = check_request_authorization(db, tenant, &current, &value).await?;
+    if !matches!(authorization.status, AuthorizationStatus::Current)
+        || !authorization.configuration_blockers.is_empty()
+    {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_RUNTIME_AUTHORIZATION_BLOCKED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let (response, candidates) = match adapter(&dispatch, &value, &profile, &mapping).await {
+        Ok(result) => result,
+        Err(_) => {
+            return Ok(Err(Failure::Write(
+                super::diagnostics::MutationFailure::CommitUnconfirmed {
+                    code: "ENRICHMENT_PROVIDER_OUTCOME_UNCONFIRMED",
+                    reason: super::diagnostics::ReceiptUncertainty::NotFound,
+                },
+            )));
+        }
+    };
+    let now = super::now_nanos() as u64 / 1_000_000;
+    let (receipt, suggestions) = match record_and_materialize_provider_response(
+        &mut value,
+        &dispatch,
+        &profile,
+        &mapping,
+        response,
+        candidates,
+        now,
+    ) {
+        Ok(result) => result,
+        Err(error) => {
+            return Ok(Err(Failure::domain(
+                error.code,
+                ErrorCode::FailedPrecondition,
+            )));
+        }
+    };
+    let encoded = request_state(&value)?;
+    let response_state = String::from_utf8(
+        encode_provider_response_receipt_state(&receipt)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid_response_evidence())?;
+    let states = suggestions
+        .iter()
+        .map(|suggestion| {
+            String::from_utf8(
+                encode_suggestion_state(suggestion)
+                    .map_err(|error| worker::Error::RustError(error.code))?,
+            )
+            .map_err(|_| invalid_response_evidence())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let suggestion_states =
+        serde_json::to_string(&states).map_err(|_| invalid_response_evidence())?;
+    let result = bind(
+        db,
+        "INSERT INTO crm_enrichment_request_receipts(tenant,key,digest,state,version,original_request_id,
+         provider_receipt_id,provider_generation,provider_response_state,suggestion_states,provider_actor)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(key),
+            JsValue::from_str(&hash),
+            JsValue::from_str(&encoded),
+            JsValue::from_f64((dispatched_version + 1) as f64),
+            JsValue::from_str(trace),
+            JsValue::from_str(receipt.receipt_id().as_str()),
+            JsValue::from_f64(f64::from(dispatch.retry_generation)),
+            JsValue::from_str(&response_state),
+            JsValue::from_str(&suggestion_states),
+            JsValue::from_str(&actor.identity),
+        ],
+    )?
+    .run()
+    .await;
+    match super::d1_write::confirm(
+        result,
+        request_receipt(db, tenant, key),
+        "ENRICHMENT_RUNTIME_RESPONSE_CONFLICT",
+        "ENRICHMENT_RUNTIME_RESPONSE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(super::d1_write::Confirmation::Applied) => {}
+        Ok(super::d1_write::Confirmation::Replayed(saved)) => {
+            return replay_request(saved, &hash);
+        }
+        Err(failure) => return Ok(Err(Failure::Write(failure))),
+    }
+    Ok(Ok(RequestSaved {
+        value,
+        version: dispatched_version + 1,
+        replayed: false,
+        original_request_id: trace.to_owned(),
+    }))
 }
 
 #[derive(Deserialize)]
