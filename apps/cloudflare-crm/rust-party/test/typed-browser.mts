@@ -2382,7 +2382,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      "AND subject_id=? AND action='customer_privacy.subject.verify_own'",tenantA,r4CaseId))[0]).n,1);
    checkpoint("R4a signed human ContactPoint -> original PrivacyCase subject verification, D1 receipt and audit");
    // Only the verified human can inspect the current owner preview.
-   // Eight covered, one partial and one missing; execution stays forbidden.
+   // Eight covered, two partial and none missing; execution stays forbidden.
    // and must not create a D1 case receipt or audit write.
    await r4Card.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    const beforeScopeReads=record((await sql("SELECT COUNT(*) AS n FROM crm_audit "+
@@ -2392,13 +2392,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    }).click();
    await page.getByText("Неполный предварительный состав",{exact:true}).waitFor();
    await page.getByText(/Проверено владельцев: 8 из 10/).waitFor();
-   await expect(page.getByText(/Частично охвачены: crm.customer-data-operations/)).toBeVisible();
-   await expect(page.getByText(/Ещё не охвачены: crm.customer-enrichment/)).toBeVisible();
+   await expect(page.getByText(/Частично охвачены: crm.customer-data-operations, crm.customer-enrichment/)).toBeVisible();
+   await expect(page.getByText("Ещё не охвачены: нет.",{exact:true})).toBeVisible();
    const afterScopeReads=record((await sql("SELECT COUNT(*) AS n FROM crm_audit "+
      "WHERE tenant_id=? AND subject_id=?",tenantA,r4CaseId))[0]).n;
    assert.equal(afterScopeReads,beforeScopeReads,"Privacy preview must be read-only in real Chromium");
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
-   checkpoint("R4a own-scope preview: current 8/10 owner contributions, one partial, one missing, D1 read-only");
+   checkpoint("R4a own-scope preview: current 8/10 complete contributions, two partial, none missing, D1 read-only");
 
    }else{
      checkpoint("R4a human-only positive verification reserved for signed human browser; service principal cannot verify");
@@ -2523,9 +2523,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const s5bMappingPath="**"+fixtureRpcPath(EnrichmentConfigurationService.method.publishMapping);
    await page.route(s5bMappingPath,loseMappingAck);
    await page.getByRole("button",{name:"Новое сопоставление",exact:true}).click();
-   await page.getByLabel("Версия профиля",{exact:true}).selectOption(profileId);
-   await page.getByLabel("Ключ сопоставления",{exact:true}).fill(mappingKey);
    const mappingDialog=page.getByRole("dialog");
+   await mappingDialog.getByLabel("Версия профиля",{exact:true}).selectOption(profileId);
+   await mappingDialog.getByLabel("Ключ сопоставления",{exact:true}).fill(mappingKey);
    await mappingDialog.getByRole("button",{name:"Опубликовать сопоставление",exact:true}).click();
    await mappingDialog.getByRole("heading",{name:/Результат записи не подтверждён/}).waitFor();
    await expect(mappingDialog.getByRole("button",{name:"Опубликовать сопоставление",exact:true})).toBeDisabled();
@@ -2558,6 +2558,39 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const mappingId=await firstId("crm_enrichment_mappings","mapping_key",mappingKey);
    await page.getByRole("button",{name:mappingKey,exact:true}).click();
    await page.getByText("ID: "+mappingId+"; поле: organization.legal_name; профиль: "+profileId,{exact:true}).waitFor();
+   await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
+   await page.getByRole("dialog").waitFor({state:"hidden"});
+
+   // Exact existing owner preflight -> local draft -> reload -> cancellation.
+   const draftPartyBefore=await sql("SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?",tenantA,otherPartyId);
+   const draftIdsBefore=new Set((await sql("SELECT id FROM crm_enrichment_requests WHERE tenant=?",tenantA)).map(x=>x.id));
+   const previewCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Предварительная проверка задания",exact:true})});
+   await selectPagedPicker(previewCard,"Участник",otherPartyId);
+   await previewCard.getByLabel("Версия профиля",{exact:true}).selectOption(profileId);
+   await previewCard.getByLabel("Версия сопоставления",{exact:true}).selectOption(mappingId);
+   const draftPreviewRead=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(EnrichmentConfigurationService.method.previewEnrichment)));
+   await previewCard.getByRole("button",{name:"Проверить",exact:true}).click();
+   assert.equal((await draftPreviewRead).status(),200);
+   await previewCard.getByText("Версии и настройки согласованы на момент проверки.",{exact:true}).waitFor();
+   await mutation(previewCard.getByRole("button",{name:"Сохранить черновик задания",exact:true}),EnrichmentConfigurationService.method.createEnrichmentDraft);
+   const browserDraftRows=(await sql("SELECT id,version,status FROM crm_enrichment_requests WHERE tenant=? AND party_id=?",tenantA,otherPartyId)).filter(row=>!draftIdsBefore.has(row.id));
+   assert.equal(browserDraftRows.length,1);
+   const browserDraftId=string(browserDraftRows[0]?.id);
+   assert.equal(browserDraftRows[0]?.version,1);
+   assert.equal(browserDraftRows[0]?.status,"created");
+   await reloadDocument();
+   const browserDraft=page.getByRole("article",{name:"Задание "+browserDraftId,exact:true});
+   await expect(browserDraft).toContainText("Ожидает проверки основания");
+   await mutation(browserDraft.getByRole("button",{name:"Отменить черновик",exact:true}),EnrichmentConfigurationService.method.cancelEnrichmentDraft);
+   await reloadDocument();
+   await expect(browserDraft).toContainText("Отменено");
+   await expect(browserDraft.getByRole("button",{name:"Отменить черновик",exact:true})).toHaveCount(0);
+   const cancelledBrowserDraft=record((await sql("SELECT version,status FROM crm_enrichment_requests WHERE tenant=? AND id=?",tenantA,browserDraftId))[0]);
+   assert.equal(cancelledBrowserDraft.version,2);
+   assert.equal(cancelledBrowserDraft.status,"cancelled");
+   assert.equal((await sql("SELECT action FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid",tenantA,browserDraftId)).length,2);
+   assert.deepEqual(await sql("SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?",tenantA,otherPartyId),draftPartyBefore);
+   checkpoint("W8 Enrichment preflight, local draft, cancel, original Party unchanged, D1 audit and reload");
 
    await navigate("data","Импорт и экспорт");
    const brokenCsv="party_id,kind,display_name,resource_version\r\n"+

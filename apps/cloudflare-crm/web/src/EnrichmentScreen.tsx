@@ -99,14 +99,14 @@ export function EnrichmentScreen() {
     </Card>
     <Card title="Черновики заданий"><QueryNotice query={drafts}/>
       <MutationNotice state={draftMutation}/>
-      {drafts.data?.drafts.map(d=><div key={d.requestId}>
+      {drafts.data?.drafts.map(d=><article key={d.requestId} aria-label={"Задание "+d.requestId}>
         <p><a href={partyHref(d.partyId)}>Участник</a> · {d.purposeCode} · {d.status==="created"?"Ожидает проверки основания":"Отменено"} · версия {d.version.toString()}</p>
         <p>{d.requestId} · {d.mappingVersionId}</p>
         {d.status==="created"&&<Button variant="secondary" disabled={draftMutation.busy||draftMutation.pending}
           onClick={()=>{draftMutation.changed();void draftMutation.runIntent(()=>prepareMutation(api.enrichment.cancelEnrichmentDraft,{
             enrichmentRequestId:d.requestId,precondition:{expectedVersion:d.version,idempotencyKey:draftMutation.key}
           },d.requestId),drafts.reload);}}>Отменить черновик</Button>}
-      </div>)}
+      </article>)}
       <Paging next={drafts.data?.pageInfo?.nextPageToken??""} busy={drafts.busy} onFirst={()=>setDraftCursor("")} onNext={()=>setDraftCursor(drafts.data?.pageInfo?.nextPageToken??"")}/>
     </Card>
     <Card title="Профили провайдеров"><QueryNotice query={profiles}/>

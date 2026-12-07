@@ -109,7 +109,7 @@ export function PrivacyScreen() {
               </li>)}</ul>
             <p>Класс доказательства не означает разрешение на удаление. Требуются отдельные проверки хранения и прав.</p>
             {scope.data.owners.some(owner=>owner.partial)&&<p>Частично охвачены: {scope.data.owners.filter(owner=>owner.partial).map(owner=>owner.ownerModuleId).join(", ")}. Общие файлы и неподтверждённые записи не включены.</p>}
-            <p>Ещё не охвачены: {scope.data.missingOwnerModuleIds.join(", ")}.</p>
+            <p>Ещё не охвачены: {scope.data.missingOwnerModuleIds.length?scope.data.missingOwnerModuleIds.join(", "):"нет"}.</p>
           </Card>}
       </>}
       {selected.status===PrivacyCaseStatus.DRAFT&&<Button disabled={mutation.busy||mutation.pending} onClick={()=>void mutation.runIntent(
