@@ -1005,6 +1005,8 @@ struct ScopeCaptureRow {
     case_version: u64,
     party_id: String,
     state: String,
+    source_capture_id: Option<String>,
+    discovery_state: Option<String>,
     idem_key: String,
     idem_digest: String,
     request_id: String,
@@ -1017,6 +1019,29 @@ pub(super) struct ScopeCapture {
     pub(super) original_request_id: String,
     pub(super) replayed: bool,
     pub(super) idem_key: String,
+    pub(super) source_capture_id: Option<String>,
+    pub(super) discovery: Option<crm_customer_privacy::DiscoveryScopeSnapshot>,
+}
+
+fn capture_scope_digest(
+    id: &str,
+    case_id: &str,
+    version: u64,
+    source: Option<&str>,
+) -> String {
+    match source {
+        Some(source) => digest("finalize-scope-v1", id, &json!([case_id, version, source])),
+        None => digest("capture-scope-v1", id, &json!([case_id, version])),
+    }
+}
+
+fn discovery_purpose(kind: PrivacyCaseKind) -> &'static str {
+    match kind {
+        PrivacyCaseKind::Access => "ACCESS",
+        PrivacyCaseKind::PortabilityExport => "PORTABILITY_EXPORT",
+        PrivacyCaseKind::RestrictProcessing => "RESTRICT_PROCESSING",
+        PrivacyCaseKind::Erasure => "ERASURE",
+    }
 }
 
 impl ScopeCaptureRow {
@@ -1030,15 +1055,36 @@ impl ScopeCaptureRow {
                     || subject.canonical_party_id.as_str() != self.party_id
             })
             || self.idem_digest
-                != digest(
-                    "capture-scope-v1",
+                != capture_scope_digest(
                     &self.id,
-                    &json!([self.case_id, self.case_version]),
+                    &self.case_id,
+                    self.case_version,
+                    self.source_capture_id.as_deref(),
                 )
         {
             return Err(worker::Error::RustError(
                 "PRIVACY_SCOPE_CAPTURE_INDEX_STATE_MISMATCH".into(),
             ));
+        }
+        let discovery = self
+            .discovery_state
+            .as_deref()
+            .map(|state| crm_customer_privacy::decode_discovery_scope_snapshot_state(state.as_bytes()))
+            .transpose()
+            .map_err(|error| worker::Error::RustError(error.code))?;
+        let invalid = || worker::Error::RustError("PRIVACY_DISCOVERY_CAPTURE_INVALID".into());
+        if self.source_capture_id.is_some() != discovery.is_some() {
+            return Err(invalid());
+        }
+        if let Some(snapshot) = &discovery {
+            let expected = finalize_observed_scope(&preview)?;
+            if snapshot.aggregation() != &expected
+                || snapshot.lineage().purpose_code() != discovery_purpose(preview.case.kind())
+                || snapshot.lineage().effective_request_at_unix_ms()
+                    > preview.case.last_transition_at_unix_nanos() / 1_000_000
+            {
+                return Err(invalid());
+            }
         }
         Ok(ScopeCapture {
             id: self.id,
@@ -1046,6 +1092,8 @@ impl ScopeCaptureRow {
             original_request_id: self.request_id,
             replayed,
             idem_key: self.idem_key,
+            source_capture_id: self.source_capture_id,
+            discovery,
         })
     }
 }
@@ -1058,7 +1106,7 @@ async fn scope_capture_replay(
 ) -> Result<Option<std::result::Result<ScopeCapture, Failure>>> {
     let row = bind(
         db,
-        "SELECT id,case_id,case_version,party_id,state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND idem_key=?",
+        "SELECT id,case_id,case_version,party_id,state,source_capture_id,discovery_state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND idem_key=?",
         &[JsValue::from_str(tenant), JsValue::from_str(key)],
     )?
     .first::<ScopeCaptureRow>(None)
@@ -1076,12 +1124,84 @@ async fn scope_capture_replay(
     .transpose()
 }
 
+// Bind purpose to the original case kind and effective request time to the
+// original committed submit receipt. Never substitute verification/capture time.
+async fn finalize_discovery(
+    db: &D1Database,
+    preview: &ScopePreview,
+) -> Result<Option<crm_customer_privacy::DiscoveryScopeSnapshot>> {
+    use crm_customer_privacy::{DiscoveryOwnerScopeContribution, DiscoveryScopeSnapshot, ScopeDiscoveryLineage};
+    let case = &preview.case;
+    let rows = bind(
+        db,
+        "SELECT digest,state,original_request_id FROM crm_privacy_case_receipts
+         WHERE tenant=? AND json_extract(state,'$.case_id')=?
+          AND json_extract(state,'$.status.code')='submitted' LIMIT 2",
+        &[
+            JsValue::from_str(case.tenant_id().as_str()),
+            JsValue::from_str(case.case_id().as_str()),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<Receipt>()?;
+    let [receipt] = rows.as_slice() else {
+        return Ok(None);
+    };
+    let submitted = decode(&receipt.state)?;
+    if receipt.original_request_id.as_ref().is_none_or(String::is_empty)
+        || receipt.digest != digest("submit", case.case_id().as_str(), &json!([1u64]))
+        || submitted.status() != PrivacyCaseStatus::Submitted
+        || submitted.version() != 2
+        || submitted.case_id() != case.case_id()
+        || submitted.tenant_id() != case.tenant_id()
+        || submitted.kind() != case.kind()
+        || submitted.policy_version() != case.policy_version()
+        || submitted.created_at_unix_nanos() != case.created_at_unix_nanos()
+        || submitted.last_transition_at_unix_nanos() > case.last_transition_at_unix_nanos()
+    {
+        return Ok(None);
+    }
+    let aggregate = finalize_observed_scope(preview)?;
+    let as_error = |error: crm_customer_privacy::PrivacyScopeError| {
+        worker::Error::RustError(error.code().into())
+    };
+    let lineage = ScopeDiscoveryLineage::new(
+        aggregate.privacy_case_id().clone(),
+        aggregate.tenant_id().clone(),
+        aggregate.canonical_party_id().clone(),
+        aggregate.identity_resolution_generation(),
+        aggregate.registry().registry_version().clone(),
+        *aggregate.registry().digest(),
+        discovery_purpose(case.kind()),
+        submitted.last_transition_at_unix_nanos() / 1_000_000,
+    )
+    .map_err(as_error)?;
+    let contributions = aggregate
+        .contributions()
+        .iter()
+        .cloned()
+        .map(|contribution| DiscoveryOwnerScopeContribution::new(lineage.clone(), contribution))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(as_error)?;
+    let snapshot = DiscoveryScopeSnapshot::finalize(
+        lineage,
+        aggregate.registry().clone(),
+        aggregate.captured_at_unix_nanos(),
+        contributions,
+    )
+    .map_err(as_error)?;
+    Ok(Some(snapshot))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn capture_own_scope(
     db: &D1Database,
     actor: &access::Actor,
     capture_id: &str,
     case_id: &str,
     expected_case_version: u64,
+    source_capture_id: Option<&str>,
     key: &str,
     trace: &str,
 ) -> Result<std::result::Result<ScopeCapture, Failure>> {
@@ -1092,11 +1212,7 @@ pub(super) async fn capture_own_scope(
             ErrorCode::InvalidArgument,
         )));
     }
-    let hash = digest(
-        "capture-scope-v1",
-        capture_id,
-        &json!([case_id, expected_case_version]),
-    );
+    let hash = capture_scope_digest(capture_id, case_id, expected_case_version, source_capture_id);
     // Replays also require current ownership, not a possession-based receipt.
     if let Some(saved) = scope_capture_replay(db, tenant, key, &hash).await? {
         if let Err(failure) = verify_own_scope_subject(db, actor, case_id).await? {
@@ -1104,9 +1220,45 @@ pub(super) async fn capture_own_scope(
         }
         return Ok(saved);
     }
-    let preview = match preview_own_scope(db, actor, case_id).await? {
-        Ok(preview) => preview,
-        Err(failure) => return Ok(Err(failure)),
+    let (preview, discovery) = if let Some(source_id) = source_capture_id {
+        let source = match get_own_scope_capture(db, actor, Some(source_id), None).await? {
+            Ok(Some(source)) => source,
+            Ok(None) => return Ok(Err(Failure::domain("NOT_FOUND", ErrorCode::NotFound))),
+            Err(failure) => return Ok(Err(failure)),
+        };
+        if source.id == capture_id
+            || source.discovery.is_some()
+            || source.preview.case.case_id().as_str() != case_id
+            || source.preview.case.version() != expected_case_version
+        {
+            return Ok(Err(Failure::domain(
+                "PRIVACY_DISCOVERY_SOURCE_INVALID",
+                ErrorCode::FailedPrecondition,
+            )));
+        }
+        let comparison = match compare_scope_capture(db, actor, &source).await? {
+            Ok(comparison) => comparison,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        if comparison.snapshot.is_none() {
+            return Ok(Err(Failure::domain(
+                "PRIVACY_DISCOVERY_SCOPE_INCOMPLETE_OR_CHANGED",
+                ErrorCode::FailedPrecondition,
+            )));
+        }
+        let Some(discovery) = finalize_discovery(db, &source.preview).await? else {
+            return Ok(Err(Failure::domain(
+                "PRIVACY_DISCOVERY_SUBMISSION_EVIDENCE_REQUIRED",
+                ErrorCode::FailedPrecondition,
+            )));
+        };
+        (source.preview, Some(discovery))
+    } else {
+        let preview = match preview_own_scope(db, actor, case_id).await? {
+            Ok(preview) => preview,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        (preview, None)
     };
     if preview.case.version() != expected_case_version {
         return Ok(Err(Failure::domain(
@@ -1128,10 +1280,19 @@ pub(super) async fn capture_own_scope(
             ErrorCode::FailedPrecondition,
         )));
     }
+    let discovery_state = discovery
+        .as_ref()
+        .map(|snapshot| {
+            let bytes = crm_customer_privacy::encode_discovery_scope_snapshot_state(snapshot)
+                .map_err(|error| worker::Error::RustError(error.code))?;
+            String::from_utf8(bytes)
+                .map_err(|_| worker::Error::RustError("PRIVACY_DISCOVERY_STATE_INVALID".into()))
+        })
+        .transpose()?;
     let result = bind(
         db,
-        "INSERT INTO crm_privacy_scope_captures(tenant,id,case_id,case_version,party_id,state,idem_key,idem_digest,request_id,actor)
-         SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_privacy_case_records c
+        "INSERT INTO crm_privacy_scope_captures(tenant,id,case_id,case_version,party_id,state,source_capture_id,discovery_state,idem_key,idem_digest,request_id,actor)
+         SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_privacy_case_records c
           WHERE c.tenant=? AND c.id=? AND c.version=? AND c.created_by=?)
          AND EXISTS(SELECT 1 FROM crm_contact_point_records p WHERE p.tenant=? AND p.id=? AND p.party_id=? AND p.version=?)
          AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=? AND m.status='active' AND (m.source_party=? OR m.survivor_party=?))
@@ -1143,6 +1304,8 @@ pub(super) async fn capture_own_scope(
             JsValue::from_str(&expected_case_version.to_string()),
             JsValue::from_str(party_id),
             JsValue::from_str(&state),
+            source_capture_id.map(JsValue::from_str).unwrap_or(JsValue::NULL),
+            discovery_state.as_deref().map(JsValue::from_str).unwrap_or(JsValue::NULL),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
             JsValue::from_str(trace),
@@ -1180,6 +1343,8 @@ pub(super) async fn capture_own_scope(
         original_request_id: trace.to_owned(),
         replayed: false,
         idem_key: key.to_owned(),
+        source_capture_id: source_capture_id.map(str::to_owned),
+        discovery,
     }))
 }
 
@@ -1192,11 +1357,11 @@ pub(super) async fn get_own_scope_capture(
     let tenant = actor.tenant.as_str();
     let (sql, target) = match (capture_id, case_id) {
         (Some(id), None) => (
-            "SELECT id,case_id,case_version,party_id,state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND id=?",
+            "SELECT id,case_id,case_version,party_id,state,source_capture_id,discovery_state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND id=?",
             id,
         ),
         (None, Some(id)) => (
-            "SELECT id,case_id,case_version,party_id,state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND case_id=? ORDER BY rowid DESC LIMIT 1",
+            "SELECT id,case_id,case_version,party_id,state,source_capture_id,discovery_state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND case_id=? ORDER BY rowid DESC LIMIT 1",
             id,
         ),
         _ => {

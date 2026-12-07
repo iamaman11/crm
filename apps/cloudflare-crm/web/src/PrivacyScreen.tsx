@@ -352,11 +352,18 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
             {comparison.partialOwnerModuleIds.length>0&&<p>Неполные владельцы: {comparison.partialOwnerModuleIds.join(", ")}.</p>}
             {comparison.missingOwnerModuleIds.length>0&&<p>Отсутствующие владельцы: {comparison.missingOwnerModuleIds.join(", ")}.</p>}
             {comparison.scopeSnapshotCandidateId&&<p>Полный состав подтверждён повторной сверкой. Сформирован кандидат итогового состава; утверждение и исполнение не разрешены.</p>}
+            {comparison.scopeSnapshotCandidateId&&!capturedScope.data?.capture?.discoverySnapshotId&&<Button
+              disabled={captureMutation.busy||captureMutation.pending||capturedScope.busy}
+              onClick={()=>{const source=capturedScope.data?.capture?.captureId;if(source)void captureMutation.runIntent(()=>prepareMutation(api.privacy.captureOwnPrivacyScope,{
+                captureId,caseId:selected.caseId,expectedCaseVersion:selected.version,finalizeFromCaptureId:source,
+                precondition:{idempotencyKey:captureMutation.key}
+              },captureId),async()=>{await loadCapture(captureId);setCaptureId(newId());setShowCaptured(true);});}}>Зафиксировать полный состав данных</Button>}
             {!comparison.executionAuthorized&&<p>Сверка не разрешает исполнение полного плана.</p>}
           </Card>;
         })()}
         {showCaptured&&!capturedScope.busy&&!capturedScope.error&&!capturedScope.data?.capture&&<p>Сохранённых наблюдений нет.</p>}
         {capturedScope.data?.capture?.preview?.caseId===selected.caseId&&<p>Сохранённое наблюдение: {capturedScope.data.capture.captureId} · версия обращения {capturedScope.data.capture.preview.caseVersion.toString()}.</p>}
+        {showCaptured&&capturedScope.data?.capture?.preview?.caseId===selected.caseId&&capturedScope.data.capture.discoverySnapshotId&&<p>Полный состав сохранён: {capturedScope.data.capture.discoverySnapshotId}. План обработки и разрешение на исполнение ещё не сформированы.</p>}
         <MutationNotice state={captureMutation}/>
         {scope.error&&<p role="alert">{scope.error}</p>}
         {displayedScope?.caseId===selected.caseId&&displayedScope.caseVersion===selected.version&&

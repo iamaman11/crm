@@ -149,12 +149,20 @@ message PreviewOwnPrivacyScopeResponse {
 message PrivacyScopeCapture {
   string capture_id = 1;
   PreviewOwnPrivacyScopeResponse preview = 2;
+  // Present only for an explicitly finalized immutable discovery snapshot.
+  // Does not authorize an action plan or execution.
+  optional string discovery_snapshot_id = 3;
+  bytes discovery_binding_digest = 4;
+  optional string source_capture_id = 5;
+  int64 effective_request_at_unix_ms = 6;
 }
 message CaptureOwnPrivacyScopeRequest {
   string capture_id = 1;
   string case_id = 2;
   int64 expected_case_version = 3;
   crm.core.v2.MutationPrecondition precondition = 4;
+  // Finalize this exact immutable observation after a fresh owner comparison.
+  optional string finalize_from_capture_id = 5;
 }
 message CaptureOwnPrivacyScopeResponse {
   PrivacyScopeCapture capture = 1;

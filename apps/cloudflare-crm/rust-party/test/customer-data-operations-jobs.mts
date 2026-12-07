@@ -1051,6 +1051,10 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(partialComparison?.scopeSnapshotCandidateId,undefined);
   assert.equal(partialComparison?.scopeSnapshotCompletenessDigest.length,0);
   assert.equal(partialComparison?.executionAuthorized,false);
+  assert.equal((await fixtureRpcError(dispatch,privacy.captureOwnPrivacyScope,admin,{
+    captureId:"privacy-data-incomplete-finalization",caseId,expectedCaseVersion:3n,
+    finalizeFromCaptureId:partialCaptureId,precondition:{idempotencyKey:"privacy-data-incomplete-finalization"},
+  })).body.code,"failed_precondition");
   // Reuse the durable export owner, but select only the verified Party.
   const scopeExport={exportJobId:"privacy-data-own-export",kindFilter:PartyExportKind.PERSON,maximumResources:1,
     privacyCaseId:caseId,expectedPrivacyCaseVersion:3n,precondition:{idempotencyKey:"privacy-data-own-export-create"}};

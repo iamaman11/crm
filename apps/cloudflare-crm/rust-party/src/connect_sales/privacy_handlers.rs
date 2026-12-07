@@ -829,6 +829,7 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
         let input = req.to_owned_message();
         let id = Self::id(&input.capture_id)?;
         let case_id = Self::id(&input.case_id)?;
+        let source_capture_id = input.finalize_from_capture_id.as_deref().map(Self::id).transpose()?;
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         let version = u64::try_from(input.expected_case_version)
             .ok()
@@ -840,6 +841,7 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             id.as_str(),
             case_id.as_str(),
             version,
+            source_capture_id.as_ref().map(|id| id.as_str()),
             &key,
             &self.request_id,
         )
@@ -857,6 +859,10 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             capture: Some(privacy_wire::PrivacyScopeCapture {
                 capture_id: saved.id,
                 preview: Some(Self::scope_preview_wire(saved.preview)?).into(),
+                discovery_snapshot_id: saved.discovery.as_ref().map(|snapshot| snapshot.snapshot_id().as_str().to_owned()),
+                discovery_binding_digest: saved.discovery.as_ref().map(|snapshot| snapshot.binding_digest().to_vec()).unwrap_or_default(),
+                source_capture_id: saved.source_capture_id,
+                effective_request_at_unix_ms: saved.discovery.as_ref().map(|snapshot| snapshot.lineage().effective_request_at_unix_ms()).unwrap_or_default(),
                 ..Default::default()
             })
             .into(),
@@ -939,6 +945,10 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                     Some(privacy_wire::PrivacyScopeCapture {
                         capture_id: saved.id,
                         preview: Some(Self::scope_preview_wire(saved.preview)?).into(),
+                        discovery_snapshot_id: saved.discovery.as_ref().map(|snapshot| snapshot.snapshot_id().as_str().to_owned()),
+                        discovery_binding_digest: saved.discovery.as_ref().map(|snapshot| snapshot.binding_digest().to_vec()).unwrap_or_default(),
+                        source_capture_id: saved.source_capture_id,
+                        effective_request_at_unix_ms: saved.discovery.as_ref().map(|snapshot| snapshot.lineage().effective_request_at_unix_ms()).unwrap_or_default(),
                         ..Default::default()
                     }),
                     proof,

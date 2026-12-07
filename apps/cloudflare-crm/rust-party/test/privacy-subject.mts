@@ -410,6 +410,23 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(repeatedComparison?.scopeSnapshotCandidateId,sameCapture.comparison?.scopeSnapshotCandidateId);
  assert.deepEqual(repeatedComparison?.scopeSnapshotCompletenessDigest,sameCapture.comparison?.scopeSnapshotCompletenessDigest);
  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),beforeComparison);
+ const finalId="privacy-discovery-"+randomUUID();
+ const finalInput={...captureInput,captureId:finalId,finalizeFromCaptureId:captureId,
+   precondition:{idempotencyKey:"finalize-"+finalId}};
+ assert.equal((await fixtureRpcError(dispatch,privacy.captureOwnPrivacyScope,viewer,finalInput)).body.code,"permission_denied");
+ const finalized=await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,finalInput);
+ assert.equal(finalized.status,200,formatRpcFailure(finalized));
+ assert.match(finalized.body.capture?.discoverySnapshotId??"",/^privacy-discovery-scope-/);
+ assert.equal(finalized.body.capture?.discoveryBindingDigest.length,32);
+ assert.equal(finalized.body.capture?.sourceCaptureId,captureId);
+ assert.ok((finalized.body.capture?.effectiveRequestAtUnixMs??0n)>0n);
+ assert.equal((await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,finalInput)).body.receipt?.replayed,true);
+ assert.deepEqual((await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{
+   captureId:finalId,receiptIdempotencyKey:finalInput.precondition.idempotencyKey,
+ })).body.capture,finalized.body.capture);
+ assert.equal((await fixtureRpcError(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   ...finalInput,finalizeFromCaptureId:finalId,
+ })).body.code,"aborted");
  assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,viewer,{captureId,compareCurrent:true})).body.code,"permission_denied");
  assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,tenantB,{captureId,compareCurrent:true})).body.code,"not_found");
  assert.equal(recoveredCapture.confirmedMutation?.originalRequestId,captured.body.receipt?.originalRequestId);
@@ -417,7 +434,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,viewer,{captureId})).body.code,"permission_denied");
  assert.equal((await fixtureRpcError(dispatch,privacy.getOwnPrivacyScopeCapture,tenantB,{captureId})).body.code,"not_found");
  assert.equal((await fixtureRpc(dispatch,privacy.getOwnPrivacyScopeCapture,admin,{
-   caseId:erasureCaseId})).body.capture?.captureId,captureId);
+   caseId:erasureCaseId})).body.capture?.captureId,finalId);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",captureId))[0]?.n,1);
  const secondRelease={holdId:secondHoldId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-hold-release-"+secondHoldId}};
  assert.equal((await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,secondRelease)).body.hold?.version,2n);
@@ -463,6 +480,10 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(changedCapture.comparison?.executionAuthorized,false);
  assert.equal(changedCapture.comparison?.scopeSnapshotCandidateId,undefined);
  assert.equal(changedCapture.comparison?.scopeSnapshotCompletenessDigest.length,0);
+ assert.equal((await fixtureRpcError(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   ...finalInput,captureId:"privacy-stale-"+randomUUID(),
+   precondition:{idempotencyKey:"privacy-stale-"+randomUUID()},
+ })).body.code,"failed_precondition");
  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),beforeChangedScopeComparison);
  assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:erasureCaseId})).body.privacyCase?.version,3n);
  assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:r4Contact})).body.contactPoint?.contactPointId,r4Contact);
