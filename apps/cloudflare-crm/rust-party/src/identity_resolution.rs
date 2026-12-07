@@ -249,6 +249,11 @@ const REFERENCE_COUNTS: &[(&str, &str, bool)] = &[
         true,
     ),
     (
+        "sync_outbound_ack",
+        "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_customer_data_sync_outbound WHERE tenant=? AND party_id=?",
+        false,
+    ),
+    (
         "communication_restriction",
         "SELECT CAST(COUNT(*) AS TEXT) AS reference_count FROM crm_privacy_communication_restrictions WHERE tenant=? AND party_id=?",
         false,

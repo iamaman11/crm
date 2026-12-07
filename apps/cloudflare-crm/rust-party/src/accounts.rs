@@ -313,6 +313,7 @@ pub(super) async fn list_page_typed(
     size: usize,
     status: Option<AccountStatus>,
     search: &str,
+    party_id: Option<&str>,
 ) -> Result<(Vec<Account>, Option<String>)> {
     // Original Account persisted state has top-level snake_case status.
     // Select and page the filtered rows in the same tenant-scoped D1 query.
@@ -325,6 +326,12 @@ pub(super) async fn list_page_typed(
     if let Some(value) = filter {
         query.push_str(" AND json_extract(state,'$.status')=?");
         params.push(JsValue::from_str(value));
+    }
+    if let Some(party) = party_id {
+        query.push_str(
+            " AND (primary_party=? OR EXISTS (SELECT 1 FROM json_each(state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=?))",
+        );
+        params.extend([JsValue::from_str(party), JsValue::from_str(party)]);
     }
     if !search.is_empty() {
         query.push_str(" AND (instr(search_name,?)>0 OR instr(id,?)>0)");
@@ -345,6 +352,18 @@ pub(super) async fn list_page_typed(
     let mut accounts = Vec::new();
     for row in rows.iter().take(size) {
         let account = decoded(&row.state)?;
+        if account.account_id().as_str() != row.id
+            || party_id.is_some_and(|party| {
+                !account
+                    .party_associations()
+                    .iter()
+                    .any(|association| association.party().as_str() == party)
+            })
+        {
+            return Err(worker::Error::RustError(
+                "CUSTOMER_ACCOUNTS_PARTY_INDEX_MISMATCH".into(),
+            ));
+        }
         accounts.push(account);
     }
     Ok((accounts, next))
@@ -361,43 +380,5 @@ pub(super) async fn list_by_party_typed(
     after: &str,
     size: usize,
 ) -> Result<(Vec<Account>, Option<String>)> {
-    let rows = bind(
-        db,
-        "SELECT id,state FROM crm_account_records
-         WHERE tenant=? AND id>? AND (primary_party=? OR EXISTS (
-           SELECT 1 FROM json_each(state,'$.party_associations') j
-           WHERE json_extract(j.value,'$.party_id')=?
-         )) ORDER BY id LIMIT ?",
-        &[
-            JsValue::from_str(tenant),
-            JsValue::from_str(after),
-            JsValue::from_str(party_id),
-            JsValue::from_str(party_id),
-            JsValue::from_f64((size + 1) as f64),
-        ],
-    )?
-    .all()
-    .await?
-    .results::<Row>()?;
-    let next = if rows.len() > size {
-        rows.get(size - 1).map(|row| row.id.clone())
-    } else {
-        None
-    };
-    let mut result = Vec::with_capacity(rows.len().min(size));
-    for row in rows.into_iter().take(size) {
-        let account = decoded(&row.state)?;
-        if account.account_id().as_str() != row.id
-            || !account
-                .party_associations()
-                .iter()
-                .any(|association| association.party().as_str() == party_id)
-        {
-            return Err(worker::Error::RustError(
-                "CUSTOMER_ACCOUNTS_PARTY_INDEX_MISMATCH".into(),
-            ));
-        }
-        result.push(account);
-    }
-    Ok((result, next))
+    list_page_typed(db, tenant, after, size, None, "", Some(party_id)).await
 }

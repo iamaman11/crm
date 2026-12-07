@@ -336,6 +336,12 @@ WHEN NEW.status='active' BEGIN
  JOIN crm_privacy_communication_restrictions a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
  INSERT INTO crm_identity_merge_original_references
    (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'sync_outbound_ack',
+   a.source_id||':'||a.external_id_sha256||':'||a.party_version,a.party_version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_customer_data_sync_outbound a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
  SELECT NEW.tenant,NEW.id,p.party_id,'enrichment_request',a.id,a.version
  FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
  JOIN crm_enrichment_requests a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
@@ -791,3 +797,6 @@ CREATE TRIGGER crm_customer_data_sync_receipts_no_update BEFORE UPDATE ON crm_cu
 BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SYNC_EVIDENCE_IMMUTABLE'); END;
 CREATE TRIGGER crm_customer_data_sync_receipts_no_delete BEFORE DELETE ON crm_customer_data_sync_receipts
 BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SYNC_EVIDENCE_IMMUTABLE'); END;
+
+CREATE INDEX crm_customer_data_sync_outbound_subject
+ ON crm_customer_data_sync_outbound(tenant,party_id,source_id,external_id_sha256,party_version);

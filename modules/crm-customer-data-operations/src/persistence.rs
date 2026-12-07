@@ -22,6 +22,8 @@ pub const IMPORT_ROW_STATE_SCHEMA_ID: &str = "crm.customer-data-operations.impor
 pub const IMPORT_ROW_STATE_SCHEMA_VERSION: &str = "1.0.0";
 pub const IMPORT_ROW_STATE_MAXIMUM_BYTES: u64 = 128 * 1024;
 pub const IMPORT_ROW_STATE_RETENTION_POLICY_ID: &str = "crm.customer_data.import_row";
+/// Retain the exact source-bound acknowledgement as immutable evidence.
+pub const SYNC_EVIDENCE_RETENTION_POLICY_ID: &str = "crm.customer_data.sync_evidence";
 
 const IMPORT_JOB_STATE_DESCRIPTOR: &[u8] = b"crm.customer-data-operations.import_job.state/v1:job_id,source[source_artifact_id,source_name,content_sha256,row_count,source_system_id,parser_profile[format,encoding,delimiter_ascii,quote_ascii,header_mode,parser_version,canonicalization_version]],mapping[target_party_id_column,party_kind_column,display_name_column,source_external_id_column,external_row_key_column],mapping_version_id,partial_execution_policy,status,total_rows,valid_rows,invalid_rows,succeeded_rows,checkpoint_row_position,created_at_unix_nanos,updated_at_unix_nanos,version";
 const IMPORT_ROW_STATE_DESCRIPTOR: &[u8] = b"crm.customer-data-operations.import_row.state/v1:row_id,job_id,row_position,identity_source,source_external_id_sha256,status,prepared_party[party_id,kind,display_name],diagnostics[code,field],execution_attempts,last_execution_error_code,target_party_id,created_at_unix_nanos,updated_at_unix_nanos,version";

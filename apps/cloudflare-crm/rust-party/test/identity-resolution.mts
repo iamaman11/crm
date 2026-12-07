@@ -87,6 +87,8 @@ export async function verifyIdentityResolution(
    ["import_row","SELECT COUNT(*) AS n FROM crm_customer_data_import_rows WHERE tenant=? AND json_extract(state,'$.prepared_party.party_id')=?",false],
    ["privacy_case","SELECT COUNT(*) AS n FROM crm_privacy_case_records WHERE tenant=? AND (json_extract(state,'$.subject_binding.submitted_party_id')=? OR json_extract(state,'$.subject_binding.canonical_party_id')=?)",true],
    ["legal_hold","SELECT COUNT(*) AS n FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=?",false],
+   ["communication_restriction","SELECT COUNT(*) AS n FROM crm_privacy_communication_restrictions WHERE tenant=? AND party_id=?",false],
+   ["sync_outbound_ack","SELECT COUNT(*) AS n FROM crm_customer_data_sync_outbound WHERE tenant=? AND party_id=?",false],
    ["enrichment_request","SELECT COUNT(*) AS n FROM crm_enrichment_requests WHERE tenant=? AND party_id=?",false],
    ["telegram_conversation","SELECT COUNT(*) AS n FROM crm_telegram_conversations WHERE tenant=? AND party_id=?",false],
  ] as const;

@@ -2919,14 +2919,78 @@ pub(super) async fn privacy_scope_inventory(
             break;
         }
     }
+    // Outbound acknowledgement evidence has a single authoritative Party.
+    // Inbound checkpoints refer to shared jobs and are not subject records.
+    let sync_retention =
+        RetentionPolicyId::try_new(SYNC_EVIDENCE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
+    let mut after_source = String::new();
+    let mut after_external = String::new();
+    let mut after_version = 0i64;
+    loop {
+        let rows = bind(
+            db,
+            "SELECT source_id,external_id_sha256,party_id,party_version,envelope_sha256
+             FROM crm_customer_data_sync_outbound WHERE tenant=? AND party_id=?
+              AND (source_id,external_id_sha256,party_version)>(?,?,?)
+             ORDER BY source_id,external_id_sha256,party_version LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after_source),
+                JsValue::from_str(&after_external),
+                JsValue::from_f64(after_version as f64),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<OutboundAcknowledgement>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            if row.party_id != party_id
+                || row.party_version <= 0
+                || ExternalPartyIdentifierDigest::try_from_sha256(&row.external_id_sha256).is_err()
+                || ExternalPartyIdentifierDigest::try_from_sha256(&row.envelope_sha256).is_err()
+                || (row.source_id.as_str(), row.external_id_sha256.as_str(), row.party_version)
+                    <= (after_source.as_str(), after_external.as_str(), after_version)
+            {
+                return Err(invalid());
+            }
+            let opaque = format!(
+                "sync-evidence-{}",
+                digest(&json!([
+                    "customer-data-sync-ack/v1", tenant, party_id, row.source_id,
+                    row.external_id_sha256, row.party_version
+                ]).to_string())
+            );
+            resources.push(
+                ScopeResource::new(
+                    "crm.customer-data-operations.sync-outbound-acknowledgement",
+                    RecordId::try_new(opaque).map_err(|_| invalid())?,
+                    u64::try_from(row.party_version).map_err(|_| invalid())?,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    sync_retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after_source = row.source_id;
+            after_external = row.external_id_sha256;
+            after_version = row.party_version;
+        }
+        if terminal {
+            break;
+        }
+    }
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
     let digest: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
-            "customer-data-subject-reference-preview-v1",
+            "customer-data-subject-reference-preview-v2",
             tenant,
             party_id,
             import_cursor,
             after_job,
+            (after_source, after_external, after_version),
             pages,
             count,
         ))
@@ -3012,7 +3076,10 @@ async fn sync_replay<T: serde::de::DeserializeOwned>(
     .await?;
     row.map(|row| {
         if row.digest != hash {
-            return Ok(Err(OwnerFailure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted)));
+            return Ok(Err(OwnerFailure::domain(
+                "IDEMPOTENCY_CONFLICT",
+                ErrorCode::Aborted,
+            )));
         }
         let evidence = serde_json::from_str(&row.state).map_err(|_| sync_invalid())?;
         let original_request_id = row.original_request_id.ok_or_else(sync_invalid)?;
@@ -3062,11 +3129,20 @@ pub(super) async fn commit_inbound_sync(
     let tenant = actor.tenant.as_str();
     let source = input.source_id.as_str();
     let next = input.next_cursor.as_str();
-    let hash = digest(&json!([
-        "sync-inbound-v1", source, input.expected_sequence, input.previous_cursor, next,
-        input.import_job_id.as_str(), input.import_job_version, input.mapping_version.as_str(),
-        input.artifact_sha256.as_str()
-    ]).to_string());
+    let hash = digest(
+        &json!([
+            "sync-inbound-v1",
+            source,
+            input.expected_sequence,
+            input.previous_cursor,
+            next,
+            input.import_job_id.as_str(),
+            input.import_job_version,
+            input.mapping_version.as_str(),
+            input.artifact_sha256.as_str()
+        ])
+        .to_string(),
+    );
     if let Some(saved) = sync_replay(db, tenant, key, &hash).await? {
         return Ok(saved);
     }
@@ -3078,21 +3154,44 @@ pub(super) async fn commit_inbound_sync(
         || (input.expected_sequence > 0
             && ExternalPartyIdentifierDigest::try_from_sha256(&input.previous_cursor).is_err())
     {
-        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_CURSOR_INVALID", ErrorCode::InvalidArgument)));
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_CURSOR_INVALID",
+            ErrorCode::InvalidArgument,
+        )));
     }
     let Some(current) = inbound_checkpoint(db, tenant, source).await? else {
-        return Ok(Err(OwnerFailure::domain("IMPORT_SOURCE_NOT_FOUND", ErrorCode::NotFound)));
+        return Ok(Err(OwnerFailure::domain(
+            "IMPORT_SOURCE_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
     };
-    if current.sequence != input.expected_sequence || current.cursor_sha256 != input.previous_cursor {
-        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_CURSOR_CONFLICT", ErrorCode::Aborted)));
+    if current.sequence != input.expected_sequence || current.cursor_sha256 != input.previous_cursor
+    {
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_CURSOR_CONFLICT",
+            ErrorCode::Aborted,
+        )));
     }
-    let Some((job, _, indexed_source)) = get_import_job_details(db, tenant, input.import_job_id.as_str()).await? else {
-        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND", ErrorCode::NotFound)));
+    let Some((job, _, indexed_source)) =
+        get_import_job_details(db, tenant, input.import_job_id.as_str()).await?
+    else {
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
     };
-    if indexed_source != source || !job.can_checkpoint_sync(
-        &input.source_id, input.import_job_version, &input.mapping_version, input.artifact_sha256.as_str(),
-    ) {
-        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_IMPORT_INCOMPLETE_OR_CONFLICT", ErrorCode::FailedPrecondition)));
+    if indexed_source != source
+        || !job.can_checkpoint_sync(
+            &input.source_id,
+            input.import_job_version,
+            &input.mapping_version,
+            input.artifact_sha256.as_str(),
+        )
+    {
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_IMPORT_INCOMPLETE_OR_CONFLICT",
+            ErrorCode::FailedPrecondition,
+        )));
     }
     let evidence = InboundCheckpoint {
         source_id: source.to_owned(),
@@ -3122,10 +3221,18 @@ pub(super) async fn commit_inbound_sync(
         ],
     )?.run().await;
     match super::d1_write::confirm(
-        result, sync_replay(db, tenant, key, &hash),
-        "CUSTOMER_DATA_SYNC_CURSOR_CONFLICT", "CUSTOMER_DATA_SYNC_INBOUND_UNCONFIRMED",
-    ).await {
-        Ok(Confirmation::Applied) => Ok(Ok(SyncSaved { evidence, replayed: false, original_request_id: trace.to_owned() })),
+        result,
+        sync_replay(db, tenant, key, &hash),
+        "CUSTOMER_DATA_SYNC_CURSOR_CONFLICT",
+        "CUSTOMER_DATA_SYNC_INBOUND_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(Confirmation::Applied) => Ok(Ok(SyncSaved {
+            evidence,
+            replayed: false,
+            original_request_id: trace.to_owned(),
+        })),
         Ok(Confirmation::Replayed(saved)) => Ok(saved),
         Err(failure) => Ok(Err(OwnerFailure::Write(failure))),
     }
@@ -3139,17 +3246,22 @@ async fn outbound_envelope(
 ) -> Result<OutboundSyncRecord> {
     let external = ExternalPartyIdentifierDigest::try_from_sha256(&binding.external_id_sha256)
         .map_err(sdk_error)?;
-    let Some((party, version)) = parties::stored_versioned(db, tenant, &binding.party_id).await? else {
+    let Some((party, version)) = parties::stored_versioned(db, tenant, &binding.party_id).await?
+    else {
         return Err(sync_invalid());
     };
     if party.party_id().as_str() != binding.party_id
         || party.version() != version
         || version != binding.party_version
-        || parties::source_identity(db, tenant, source, external.as_str()).await?.as_deref() != Some(binding.party_id.as_str())
+        || parties::source_identity(db, tenant, source, external.as_str())
+            .await?
+            .as_deref()
+            != Some(binding.party_id.as_str())
     {
         return Err(sync_invalid());
     }
-    let blocked = super::identity_resolution::has_active_lineage(db, tenant, &binding.party_id).await?;
+    let blocked =
+        super::identity_resolution::has_active_lineage(db, tenant, &binding.party_id).await?;
     let kind = match party.kind() {
         DomainPartyKind::Person => "person",
         DomainPartyKind::Organization => "organization",
@@ -3157,7 +3269,19 @@ async fn outbound_envelope(
     let envelope_sha256 = if blocked {
         String::new()
     } else {
-        digest(&json!(["sync-outbound-v1", tenant, source, external.as_str(), binding.party_id, version, kind, party.display_name()]).to_string())
+        digest(
+            &json!([
+                "sync-outbound-v1",
+                tenant,
+                source,
+                external.as_str(),
+                binding.party_id,
+                version,
+                kind,
+                party.display_name()
+            ])
+            .to_string(),
+        )
     };
     Ok(OutboundSyncRecord {
         identity: OutboundAcknowledgement {
@@ -3168,7 +3292,11 @@ async fn outbound_envelope(
             envelope_sha256,
         },
         kind: party.kind(),
-        display_name: if blocked { String::new() } else { party.display_name().to_owned() },
+        display_name: if blocked {
+            String::new()
+        } else {
+            party.display_name().to_owned()
+        },
         blocked,
     })
 }
@@ -3197,7 +3325,9 @@ pub(super) async fn list_outbound_sync(
     )?.all().await?.results::<SyncBinding>()?;
     let next = if rows.len() > size {
         rows.truncate(size);
-        rows.last().map(|row| row.external_id_sha256.clone()).unwrap_or_default()
+        rows.last()
+            .map(|row| row.external_id_sha256.clone())
+            .unwrap_or_default()
     } else {
         String::new()
     };
@@ -3230,17 +3360,29 @@ pub(super) async fn acknowledge_outbound_sync(
         &[JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(external)],
     )?.first::<SyncBinding>(None).await?;
     let Some(row) = row else {
-        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_BINDING_NOT_FOUND", ErrorCode::NotFound)));
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_BINDING_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
     };
     if row.party_id != evidence.party_id || row.party_version != evidence.party_version {
-        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_OUTBOUND_VERSION_CONFLICT", ErrorCode::Aborted)));
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_OUTBOUND_VERSION_CONFLICT",
+            ErrorCode::Aborted,
+        )));
     }
     let live = outbound_envelope(db, tenant, source, row).await?;
     if live.blocked {
-        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_CANONICAL_REDIRECT_REQUIRED", ErrorCode::FailedPrecondition)));
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_CANONICAL_REDIRECT_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
     }
     if live.identity.envelope_sha256 != evidence.envelope_sha256 {
-        return Ok(Err(OwnerFailure::domain("CUSTOMER_DATA_SYNC_ENVELOPE_CONFLICT", ErrorCode::Aborted)));
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_ENVELOPE_CONFLICT",
+            ErrorCode::Aborted,
+        )));
     }
     let result = bind(
         db,
@@ -3261,10 +3403,18 @@ pub(super) async fn acknowledge_outbound_sync(
         ],
     )?.run().await;
     match super::d1_write::confirm(
-        result, sync_replay(db, tenant, key, &hash),
-        "CUSTOMER_DATA_SYNC_OUTBOUND_VERSION_CONFLICT", "CUSTOMER_DATA_SYNC_OUTBOUND_UNCONFIRMED",
-    ).await {
-        Ok(Confirmation::Applied) => Ok(Ok(SyncSaved { evidence, replayed: false, original_request_id: trace.to_owned() })),
+        result,
+        sync_replay(db, tenant, key, &hash),
+        "CUSTOMER_DATA_SYNC_OUTBOUND_VERSION_CONFLICT",
+        "CUSTOMER_DATA_SYNC_OUTBOUND_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(Confirmation::Applied) => Ok(Ok(SyncSaved {
+            evidence,
+            replayed: false,
+            original_request_id: trace.to_owned(),
+        })),
         Ok(Confirmation::Replayed(saved)) => Ok(saved),
         Err(failure) => Ok(Err(OwnerFailure::Write(failure))),
     }

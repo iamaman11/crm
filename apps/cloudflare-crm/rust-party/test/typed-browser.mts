@@ -503,6 +503,11 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("heading",{name:"Browser Other "+runId,exact:true}).waitFor();
    await reloadDocument();
    await page.getByRole("heading",{name:"Browser Other "+runId,exact:true}).waitFor();
+   const customer360=page.locator("section").filter({has:page.getByRole("heading",{name:"Customer 360 — исходные данные",exact:true})});
+   await customer360.getByRole("link",{name:"browser_relation_"+runId,exact:true}).waitFor();
+   await expect(customer360.getByRole("heading",{name:"Контакты",exact:true})).toBeVisible();
+   await expect(customer360.getByRole("heading",{name:"Согласия и предпочтения",exact:true})).toBeVisible();
+   checkpoint("W8 Customer 360 original owner Party permalink reload, subject-scoped relationship and separate owner sections");
    await page.getByRole("link",{name:"К списку участников",exact:true}).click();
    await page.getByRole("heading",{name:"Люди и организации",exact:true}).waitFor();
    checkpoint("S-M1-A relationship names and direct Party Get permalink/reload");

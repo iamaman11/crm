@@ -806,12 +806,22 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
     caseId,partyId:ownParty,contactPointId,
     precondition:{expectedVersion:2n,idempotencyKey:"privacy-data-case-verify"},
   });
+  const outbound=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records;
+  const ownOutbound=outbound.find(record=>record.partyId===ownParty);
+  const otherOutbound=outbound.find(record=>record.partyId===other.party_id);
+  assert.ok(ownOutbound&&otherOutbound);
+  for(const [index,record] of [ownOutbound,otherOutbound].entries()){
+    assert.equal((await fixtureRpc(dispatch,CustomerDataOperationsService.method.acknowledgeOutboundSyncRecord,admin,{
+      sourceId,externalIdSha256:record.externalIdSha256,partyId:record.partyId,partyVersion:record.partyVersion,
+      envelopeSha256:record.envelopeSha256,precondition:{idempotencyKey:"privacy-data-sync-ack-"+index}
+    })).body.acknowledgement?.partyId,record.partyId);
+  }
   const before=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant);
   const preview=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
   assert.equal(preview.complete,false);
   const owner=preview.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations");
   assert.ok(owner?.partial);
-  assert.equal(owner.resourceCount,3);
+  assert.equal(owner.resourceCount,4);
   assert.ok(!preview.missingOwnerModuleIds.includes("crm.customer-data-operations"));
   // Source evidence belongs to the original Parties owner, not the shared
   // CSV artifact. Independently derive opaque references from native D1 keys.
@@ -847,8 +857,14 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
     {type:"crm.customer-data-operations.export-selection-item",id:String(ownSelection.id),version:1},
     {type:"crm.customer-data-operations.import-row",id:String(own.row_id),version:Number(own.version)},
     {type:"crm.customer-data-operations.import-row",id:String(preparedOwn.row_id),version:Number(preparedOwn.version)},
+    {type:"crm.customer-data-operations.sync-outbound-acknowledgement",id:"sync-evidence-"+createHash("sha256").update(JSON.stringify([
+      "customer-data-sync-ack/v1",tenant,ownParty,sourceId,ownOutbound.externalIdSha256,Number(ownOutbound.partyVersion)
+    ])).digest("hex"),version:Number(ownOutbound.partyVersion)},
   ].sort(sortEvidence));
   assert.ok(!resources.some(row=>preparedRows.some(p=>p.party_id!==ownParty&&p.row_id===row.resourceId)));
+  assert.ok(!resources.some(row=>row.resourceId==="sync-evidence-"+createHash("sha256").update(JSON.stringify([
+    "customer-data-sync-ack/v1",tenant,other.party_id,sourceId,otherOutbound.externalIdSha256,Number(otherOutbound.partyVersion)
+  ])).digest("hex")));
   assert.ok(!preview.resources.some(row=>[preparedJob.importJobId,secondArtifact].includes(row.resourceId)));
   assert.ok(!preview.resources.some(row=>[other.row_id,otherSelection.id,artifactId,job.importJobId,
     exportJob.exportJobId,exportJob.artifactId,other.party_id].includes(row.resourceId)));
@@ -860,7 +876,7 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),before);
   console.log(JSON.stringify({event:"crm.native-w8-privacy-data-operations",result:"PASS",
     partial_owner:true,subject_bound_import:true,subject_bound_prepared_row:true,unresolved_prepared_excluded:true,
-    subject_bound_export_selection:true,
+    subject_bound_export_selection:true,subject_bound_sync_ack:true,
     mixed_artifact_excluded:true,counterparty_excluded:true,source_provenance_matches_d1:true,
     read_only_no_audit:true}));
 }
