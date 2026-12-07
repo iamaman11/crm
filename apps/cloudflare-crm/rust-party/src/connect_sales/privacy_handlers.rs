@@ -971,8 +971,24 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 )
                 .collect::<Vec<_>>()
         };
+        let contact_erasure_targets = review
+            .contact_erasure_targets(&self.d1()?)
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .into_iter()
+            .map(|target| {
+                Ok(privacy_wire::PrivacyContactErasureTarget {
+                    contact_point_id: target.contact_id,
+                    source_version: i64::try_from(target.source_version)
+                        .map_err(|_| ConnectError::internal("Privacy contact version overflow"))?,
+                    completed: target.completed,
+                    ..Default::default()
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
         RpcResponse::ok(privacy_wire::GetPrivacyPlanResponse {
             privacy_case: Some(Self::convert(&review.case)?).into(),
+            contact_erasure_targets,
             plan_digest: review.plan.digest().to_vec(),
             retention_digest: review.retention.digest().to_vec(),
             approval_retention_digest: review

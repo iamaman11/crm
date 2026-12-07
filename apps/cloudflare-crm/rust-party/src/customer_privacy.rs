@@ -1938,6 +1938,71 @@ pub(super) struct ReviewedPlan {
     capture: ScopeCapture,
 }
 
+pub(super) struct ContactErasureTarget {
+    pub(super) contact_id: String,
+    pub(super) source_version: u64,
+    pub(super) completed: bool,
+}
+
+impl ReviewedPlan {
+    pub(super) async fn contact_erasure_targets(
+        &self,
+        db: &D1Database,
+    ) -> Result<Vec<ContactErasureTarget>> {
+        use crm_customer_privacy::PlannedPrivacyAction;
+        let Some(retention) = self.approved_retention.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if self.case.kind() != PrivacyCaseKind::Erasure {
+            return Ok(Vec::new());
+        }
+        #[derive(Deserialize)]
+        struct CompletedRow {
+            contact_id: String,
+        }
+        let completed = bind(
+            db,
+            "SELECT e.contact_id FROM crm_privacy_contact_redactions e
+             JOIN crm_contact_point_records p ON p.tenant=e.tenant AND p.id=e.contact_id
+              AND p.version=e.result_version AND p.state=e.redacted_state
+             JOIN crm_contact_point_receipts r ON r.tenant=e.tenant AND r.key=e.idem_key
+              AND r.state=e.redacted_state AND r.digest=e.idem_digest
+              AND r.original_request_id=e.request_id
+             WHERE e.tenant=? AND e.case_id=? AND e.case_version=?",
+            &[
+                JsValue::from_str(self.case.tenant_id().as_str()),
+                JsValue::from_str(self.case.case_id().as_str()),
+                JsValue::from_str(&self.case.version().to_string()),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<CompletedRow>()?
+        .into_iter()
+        .map(|row| row.contact_id)
+        .collect::<std::collections::BTreeSet<_>>();
+        Ok(retention
+            .items()
+            .iter()
+            .filter(|item| {
+                item.owner_module_id().as_str() == crm_contact_points::MODULE_ID
+                    && item.resource_type() == "crm.contact-points.contact-point"
+                    && item.resource_id().as_str() != self.capture.preview.ownership_contact_id
+                    && matches!(
+                        item.final_action(),
+                        PlannedPrivacyAction::Delete | PlannedPrivacyAction::Anonymize
+                    )
+                    && item.legal_hold().is_none()
+            })
+            .map(|item| ContactErasureTarget {
+                contact_id: item.resource_id().as_str().to_owned(),
+                source_version: item.resource_version(),
+                completed: completed.contains(item.resource_id().as_str()),
+            })
+            .collect())
+    }
+}
+
 #[derive(Deserialize)]
 struct ReviewedPlanRow {
     id: String,

@@ -101,6 +101,13 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   });
   const [selected,setSelected]=useState<PrivacyCase>();
   const planReview=useReadAction<Awaited<ReturnType<typeof api.privacy.getPrivacyPlan>>>();
+  const contactErasure=useMutation({
+    storageKey:"crm.privacy.contact-erasure.pending.v1",
+    lookup:async({resourceId,key},signal)=>(await api.contacts.getContactPoint({
+      contactPointId:resourceId,receiptIdempotencyKey:key
+    },{signal})).confirmedMutation,
+    refresh:async()=>{if(selected)await planReview.run(signal=>api.privacy.getPrivacyPlan({caseId:selected.caseId},{signal}));}
+  });
   const member=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
   const [exportId,setExportId]=useState(newId);
   const [exportCursor,setExportCursor]=useState("");
@@ -291,6 +298,20 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
               <p>С учётом обязательного сохранения: {planReview.data.retentionActions.map(x=>(advisoryLabels[x.action]??"Неизвестно")+": "+x.resourceCount).join(" · ")}</p>
               <p>Под действующими Legal Hold: {planReview.data.heldResourceCount}</p>
               {planReview.data.approvedAtUnixNanos!==undefined&&<p>Квитанция утверждения и повторная проверка Retention сохранены.</p>}
+              {selected.kind===PrivacyCaseKind.ERASURE&&selected.status===PrivacyCaseStatus.PLANNED&&<>
+                <p>Удаление значений обычных контактов необратимо. Подтверждающий контакт и остальные владельцы обрабатываются отдельно.</p>
+                {planReview.data.contactErasureTargets.map(target=><article key={target.contactPointId}>
+                  <p>Контакт {target.contactPointId} · исходная версия {target.sourceVersion.toString()} · {target.completed?"Значения и исторические ответы минимизированы":"Ожидает исполнения"}</p>
+                  {!target.completed&&<Button disabled={contactErasure.busy||contactErasure.pending||planReview.busy||!!planReview.error}
+                    onClick={()=>{const plan=planReview.data;if(plan){
+                      contactErasure.changed();void contactErasure.runIntent(()=>prepareMutation(api.privacy.eraseApprovedContactPoint,{
+                        caseId:selected.caseId,contactPointId:target.contactPointId,planDigest:plan.planDigest,
+                        precondition:{expectedVersion:selected.version,idempotencyKey:contactErasure.key}
+                      },target.contactPointId),async()=>{await planReview.run(signal=>api.privacy.getPrivacyPlan({caseId:selected.caseId},{signal}));});
+                    }}}>Необратимо удалить значения</Button>}
+                </article>)}
+                <MutationNotice state={contactErasure}/>
+              </>}
               {selected.status===PrivacyCaseStatus.AWAITING_APPROVAL&&<Button
                 disabled={mutation.busy||mutation.pending||planReview.busy||!!planReview.error}
                 onClick={()=>{const plan=planReview.data;if(plan&&selected.actionPlanId){

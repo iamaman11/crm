@@ -629,6 +629,15 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  const verifiedCases=await listForSubject(pagingPersonId,viewer);
  assert.ok(verifiedCases.includes(ownCaseId)&&verifiedCases.includes(failProofId));
  assert.deepEqual(verifiedCases,[...verifiedCases].sort());
+ const eraseContactId="privacy-erase-contact-"+randomUUID();
+ const eraseCreateInput={contactPointId:eraseContactId,partyId:pagingPersonId,kind:2,
+   value:"+12025550123",preferred:false,precondition:{idempotencyKey:"create-"+eraseContactId}};
+ const eraseCreated=await fixtureRpc(dispatch,contact.createContactPoint,admin,eraseCreateInput);
+ assert.equal(eraseCreated.status,200,formatRpcFailure(eraseCreated));
+ const eraseUpdateInput={contactPointId:eraseContactId,value:"+12025550124",status:1,preferred:false,
+   precondition:{expectedVersion:1n,idempotencyKey:"update-"+eraseContactId}};
+ const eraseUpdated=await fixtureRpc(dispatch,contact.updateContactPoint,admin,eraseUpdateInput);
+ assert.equal(eraseUpdated.status,200,formatRpcFailure(eraseUpdated));
  const planCaseId="privacy-plan-case-"+randomUUID();
  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
    caseId:planCaseId,kind:4,precondition:{idempotencyKey:"create-"+planCaseId}});
@@ -894,6 +903,72 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    caseId:accessCaseId,precondition:{expectedVersion:7n,idempotencyKey:"cancel-"+accessCaseId}});
  assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{exportJobId:approvedExportId,chunkIndex:0})).body.code,"not_found");
  assert.equal((await fixtureRpcError(dispatch,exportMethods.startPartyExportExecution,admin,exportExecuteInput)).body.code,"aborted");
+ // The approved erasure contains a normal endpoint and the separate ownership proof.
+ const eraseTargets=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.contactErasureTargets;
+ assert.ok(eraseTargets.some(target=>target.contactPointId===eraseContactId&&target.sourceVersion===2n&&!target.completed));
+ assert.ok(!eraseTargets.some(target=>target.contactPointId===r4Contact));
+ const eraseInput={caseId:planCaseId,contactPointId:eraseContactId,planDigest:planRead.planDigest,
+   precondition:{expectedVersion:7n,idempotencyKey:"erase-"+eraseContactId}};
+ assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedContactPoint,viewer,eraseInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedContactPoint,tenantB,eraseInput)).body.code,"not_found");
+ assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedContactPoint,knownService,eraseInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedContactPoint,admin,{
+   ...eraseInput,contactPointId:r4Contact})).body.code,"failed_precondition");
+ assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedContactPoint,admin,{
+   ...eraseInput,planDigest:new Uint8Array(32)})).body.code,"aborted");
+ const redactHoldId="contact-erasure-hold-"+randomUUID();
+ await fixtureRpc(dispatch,privacy.placeLegalHold,admin,{...holdInput,holdId:redactHoldId,
+   precondition:{idempotencyKey:"place-"+redactHoldId}});
+ assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedContactPoint,admin,eraseInput)).body.code,"failed_precondition");
+ await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{holdId:redactHoldId,
+   precondition:{expectedVersion:1n,idempotencyKey:"release-"+redactHoldId}});
+ const oldReceipts=await sql("SELECT key,digest,state,original_request_id FROM crm_contact_point_receipts WHERE tenant=? AND json_extract(state,'$.contact_point_id')=? ORDER BY key","tenant-a",eraseContactId);
+ assert.equal(oldReceipts.length,2);
+ await sql("CREATE TRIGGER fixture_contact_redact_fail BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+eraseContactId+"' AND NEW.action='contact_points.privacy.redact' BEGIN SELECT RAISE(ABORT,'test audit failure'); END");
+ try{
+   assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedContactPoint,admin,eraseInput)).body.code,"unavailable");
+   assert.deepEqual(await sql("SELECT key,digest,state,original_request_id FROM crm_contact_point_receipts WHERE tenant=? AND json_extract(state,'$.contact_point_id')=? ORDER BY key","tenant-a",eraseContactId),oldReceipts);
+   assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:eraseContactId})).body.contactPoint?.version,2n);
+ }finally{await sql("DROP TRIGGER fixture_contact_redact_fail");}
+ const erased=await fixtureRpc(dispatch,privacy.eraseApprovedContactPoint,admin,eraseInput);
+ assert.equal(erased.status,200,formatRpcFailure(erased));
+ assert.equal(erased.body.receipt?.resourceVersion,3n);
+ assert.match(erased.body.attemptId,/^privacy-owner-attempt-/);
+ assert.match(erased.body.outcomeId,/^privacy-owner-outcome-/);
+ const erasedReplay=await fixtureRpc(dispatch,privacy.eraseApprovedContactPoint,admin,eraseInput);
+ assert.equal(erasedReplay.body.receipt?.replayed,true);
+ assert.equal(erasedReplay.body.outcomeId,erased.body.outcomeId);
+ const currentContact=(await fixtureRpc(dispatch,contact.getContactPoint,admin,{
+   contactPointId:eraseContactId,receiptIdempotencyKey:eraseCreateInput.precondition.idempotencyKey})).body;
+ assert.equal(currentContact.contactPoint?.displayValue,"");
+ assert.equal(currentContact.contactPoint?.normalizedValue,"");
+ assert.equal(currentContact.contactPoint?.status,2);
+ assert.equal(currentContact.contactPoint?.verified,false);
+ assert.equal(currentContact.confirmedMutation?.resourceVersion,1n);
+ assert.equal(currentContact.confirmedMutation?.originalRequestId,eraseCreated.body.receipt?.originalRequestId);
+ const historicalUpdate=(await fixtureRpc(dispatch,contact.getContactPoint,admin,{
+   contactPointId:eraseContactId,receiptIdempotencyKey:eraseUpdateInput.precondition.idempotencyKey})).body;
+ assert.equal(historicalUpdate.confirmedMutation?.resourceVersion,2n);
+ assert.equal(historicalUpdate.confirmedMutation?.originalRequestId,eraseUpdated.body.receipt?.originalRequestId);
+ const minimizedReceipts=await sql("SELECT key,digest,state,original_request_id FROM crm_contact_point_receipts WHERE tenant=? AND json_extract(state,'$.contact_point_id')=? ORDER BY key","tenant-a",eraseContactId);
+ assert.equal(minimizedReceipts.length,3);
+ for(const old of oldReceipts){
+   const minimized=minimizedReceipts.find(row=>row.key===old.key);
+   assert.equal(minimized?.digest,old.digest);
+   assert.equal(minimized?.original_request_id,old.original_request_id);
+   assert.equal(JSON.parse(String(minimized?.state)).receipt_kind,"privacy_minimized_v1");
+   assert.ok(!String(minimized?.state).includes("+1202555"));
+ }
+ assert.equal((await fixtureRpcError(dispatch,contact.createContactPoint,admin,eraseCreateInput)).body.code,"aborted");
+ assert.equal((await fixtureRpcError(dispatch,contact.updateContactPoint,admin,eraseUpdateInput)).body.code,"aborted");
+ assert.equal((await fixtureRpcError(dispatch,contact.updateContactPoint,admin,{
+   ...eraseUpdateInput,precondition:{expectedVersion:3n,idempotencyKey:"resurrect-"+eraseContactId}})).body.code,"invalid_argument");
+ const afterErasure=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body;
+ assert.ok(afterErasure.contactErasureTargets.some(target=>target.contactPointId===eraseContactId&&target.completed));
+ assert.equal(afterErasure.privacyCase?.status,6);
+ assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:r4Contact})).body.contactPoint?.verified,true);
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-contact-erasure",result:"PASS",historical_payload_minimized:true,
+   original_commit_versions:true,irreversible:true,atomic_audit:true,canonical_outcome:true,proof_contact_preserved:true,whole_case_completed:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-approved-party-disclosure",result:"PASS",
    original_csv_owner:true,plan_digest:true,exact_party_version:true,live_hold:true,download_revocation:true,whole_case_completed:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-approved-communication-effect",result:"PASS",
