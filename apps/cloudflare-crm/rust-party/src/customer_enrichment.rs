@@ -1180,7 +1180,10 @@ type RuntimeAdapter = for<'a> fn(
     &'a EnrichmentRequest,
     &'a ProviderProfileVersion,
     &'a MappingVersion,
-) -> crm_module_sdk::PortFuture<'a, std::result::Result<AdapterResult, crm_module_sdk::SdkError>>;
+) -> crm_module_sdk::PortFuture<
+    'a,
+    std::result::Result<AdapterResult, crm_module_sdk::SdkError>,
+>;
 
 fn runtime_adapter(profile: &ProviderProfileVersion) -> Option<RuntimeAdapter> {
     #[cfg(feature = "native-ci")]
@@ -1261,11 +1264,13 @@ pub(super) async fn runtime_available(
     tenant: &str,
     value: &EnrichmentRequest,
 ) -> Result<bool> {
-    Ok(profile(db, tenant, value.provider_profile_version_id().as_str())
-        .await?
-        .as_ref()
-        .and_then(runtime_adapter)
-        .is_some())
+    Ok(
+        profile(db, tenant, value.provider_profile_version_id().as_str())
+            .await?
+            .as_ref()
+            .and_then(runtime_adapter)
+            .is_some(),
+    )
 }
 
 // Execution recovery is a distinct immutable response receipt, not a
@@ -1287,8 +1292,7 @@ pub(super) async fn execution_by_receipt(
         return Ok(None);
     };
     let hash = row.digest.clone();
-    let saved = replay_request(row, &hash)?
-        .map_err(|_| invalid_response_evidence())?;
+    let saved = replay_request(row, &hash)?.map_err(|_| invalid_response_evidence())?;
     if saved.value.tenant_id().as_str() != tenant
         || latest_response_evidence(db, tenant, &saved.value, saved.version)
             .await?
@@ -1408,12 +1412,7 @@ pub(super) async fn execute_request(
         // Explicit resume of the currently dispatched generation or replay of
         // the original start command that durably reserved that generation.
         let dispatch = match recover_provider_dispatch_attempt(
-            &value,
-            generation,
-            &profile,
-            &snapshot,
-            actor_id,
-            now,
+            &value, generation, &profile, &snapshot, actor_id, now,
         ) {
             Ok(dispatch) => dispatch,
             Err(error) => {
@@ -1551,7 +1550,10 @@ pub(super) async fn execute_request(
     let membership = bind(
         db,
         "SELECT active FROM crm_users WHERE email=? AND tenant_id=? AND active=1 AND role='admin'",
-        &[JsValue::from_str(&actor.identity), JsValue::from_str(tenant)],
+        &[
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(tenant),
+        ],
     )?
     .first::<ActiveMembership>(None)
     .await?;
@@ -1580,13 +1582,7 @@ pub(super) async fn execute_request(
     }
     let now = super::now_nanos() as u64 / 1_000_000;
     let (receipt, suggestions) = match record_and_materialize_provider_response(
-        &mut value,
-        &dispatch,
-        &profile,
-        &mapping,
-        response,
-        candidates,
-        now,
+        &mut value, &dispatch, &profile, &mapping, response, candidates, now,
     ) {
         Ok(result) => result,
         Err(error) => {
