@@ -2803,7 +2803,10 @@ pub(super) async fn privacy_scope_inventory(
                 ImportRowStatus::Valid | ImportRowStatus::FailedRetryable => {
                     // Prepared target IDs alone are not verified identity.
                     // Re-enter the original source owner for exact evidence.
-                    let source_hash = row.source_external_id_sha256.as_deref().ok_or_else(invalid)?;
+                    let source_hash = row
+                        .source_external_id_sha256
+                        .as_deref()
+                        .ok_or_else(invalid)?;
                     let job = read_import_job(db, tenant, &row.job_id)
                         .await?
                         .ok_or_else(invalid)?;
