@@ -349,6 +349,21 @@ message GetPrivacyPlanResponse {
   PrivacyConsentDisclosure consent_disclosure = 19;
   PrivacyDisclosureBundle disclosure_bundle = 20;
 }
+// Create once, or download the exact saved authorized snapshot on retry.
+message SavePrivacyExportRequest {
+  string case_id = 1;
+  int64 expected_case_version = 2;
+  bytes plan_digest = 3;
+}
+message SavePrivacyExportResponse {
+  string export_job_id = 1;
+  string file_id = 2;
+  bytes content_sha256 = 3;
+  bytes json_bytes = 4;
+  bool replayed = 5;
+  uint32 disclosed_item_count = 6;
+  uint32 unresolved_item_count = 7;
+}
 message ApprovePrivacyPlanRequest {
   string case_id = 1;
   string plan_id = 2;
@@ -583,6 +598,9 @@ service PrivacyCaseService {
   }
   rpc GetPrivacyPlan(GetPrivacyPlanRequest) returns (GetPrivacyPlanResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SavePrivacyExport(SavePrivacyExportRequest) returns (SavePrivacyExportResponse) {
+    option idempotency_level = IDEMPOTENT;
   }
   rpc ApprovePrivacyPlan(ApprovePrivacyPlanRequest) returns (ApprovePrivacyPlanResponse) {
     option idempotency_level = IDEMPOTENT;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { PrivacyCaseKind, PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
+import { createHash, randomUUID } from "node:crypto";
+import { fromJson } from "@bufbuild/protobuf";
+import { PrivacyCaseKind, PrivacyCaseService, PrivacyDisclosureBundleSchema } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import { CustomerDataExportService, PartyExportKind, PartyExportJobStatus } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { PartyRelationshipService } from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
@@ -991,6 +992,28 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(selectedExportRows.length,1);
  assert.equal(selectedExportRows[0]?.party_id,pagingPersonId);
  assert.equal(Number(selectedExportRows[0]?.party_resource_version),Number((await sql("SELECT version FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",pagingPersonId))[0]?.version));
+ const saveInput={caseId:accessCaseId,expectedCaseVersion:7n,planDigest:accessReview.planDigest};
+ assert.equal((await fixtureRpcError(dispatch,privacy.savePrivacyExport,viewer,saveInput)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.savePrivacyExport,tenantB,saveInput)).body.code,"not_found");
+ assert.equal((await fixtureRpcError(dispatch,privacy.savePrivacyExport,knownService,saveInput)).body.code,"permission_denied");
+ const file=(await fixtureRpc(dispatch,privacy.savePrivacyExport,admin,saveInput)).body;
+ assert.equal(file.replayed,false);
+ assert.equal(file.disclosedItemCount,bundle.disclosedItemCount);
+ assert.equal(file.unresolvedItemCount,bundle.unresolvedItems.length);
+ assert.deepEqual(Buffer.from(file.contentSha256),createHash("sha256").update(file.jsonBytes).digest());
+ const payload=fromJson(PrivacyDisclosureBundleSchema,JSON.parse(Buffer.from(file.jsonBytes).toString("utf8")));
+ assert.deepEqual(payload,bundle);
+ const savedRows=await sql("SELECT id,file_id,payload,size_bytes,content_sha256 FROM crm_customer_data_privacy_exports WHERE tenant=? AND case_id=?","tenant-a",accessCaseId);
+ assert.equal(savedRows.length,1);
+ assert.equal(savedRows[0]?.file_id,file.fileId);
+ assert.equal(savedRows[0]?.payload,Buffer.from(file.jsonBytes).toString("utf8"));
+ assert.equal(Number(savedRows[0]?.size_bytes),file.jsonBytes.length);
+ const fileAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='customer_data.export.privacy.save'","tenant-a",file.exportJobId);
+ assert.equal(fileAudit[0]?.n,1);
+ const replayFile=(await fixtureRpc(dispatch,privacy.savePrivacyExport,admin,saveInput)).body;
+ assert.equal(replayFile.replayed,true);
+ assert.deepEqual(replayFile.jsonBytes,file.jsonBytes);
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='customer_data.export.privacy.save'","tenant-a",file.exportJobId),fileAudit);
  const accessBytes:Uint8Array[]=[];
  for(let index=0;index<(exportExecuted.body.exportJob?.chunkCount??0);index++){
    const chunk=await fixtureRpc(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{exportJobId:approvedExportId,chunkIndex:index});
@@ -1005,6 +1028,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{
    exportJobId:approvedExportId,chunkIndex:0})).body.code,"not_found");
  assert.equal((await fixtureRpcError(dispatch,exportMethods.startPartyExportExecution,admin,exportExecuteInput)).body.code,"failed_precondition");
+ assert.equal((await fixtureRpcError(dispatch,privacy.savePrivacyExport,admin,saveInput)).body.code,"failed_precondition");
  await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{holdId:lateExportHold,
    precondition:{expectedVersion:1n,idempotencyKey:"release-"+lateExportHold}});
  assert.equal((await fixtureRpc(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{
@@ -1020,6 +1044,8 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.ok(cancelledContactDisclosure.body.code==="failed_precondition"||cancelledContactDisclosure.body.code==="aborted");
  const cancelledConsentDisclosure=await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,consentDisclosureInput);
  assert.ok(cancelledConsentDisclosure.body.code==="failed_precondition"||cancelledConsentDisclosure.body.code==="aborted");
+ const cancelledFile=await fixtureRpcError(dispatch,privacy.savePrivacyExport,admin,saveInput);
+ assert.ok(cancelledFile.body.code==="failed_precondition"||cancelledFile.body.code==="aborted");
  const cancelledBundle=await fixtureRpcError(dispatch,privacy.getPrivacyPlan,admin,bundleInput);
  assert.ok(cancelledBundle.body.code==="failed_precondition"||cancelledBundle.body.code==="aborted");
  console.log(JSON.stringify({event:"crm.native-w8-approved-disclosure-bundle",result:"PASS",kind:disclosureKind,

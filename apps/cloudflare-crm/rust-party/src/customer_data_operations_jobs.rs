@@ -1867,6 +1867,149 @@ pub(super) struct ExportChunkSnapshot {
     pub content_sha256: String,
     pub total_size_bytes: u64,
 }
+// The existing PrivacyAccessExportReference identifies one immutable actual
+// disclosure file, not completion of every item in the Privacy case.
+pub(super) struct SavedPrivacyExport {
+    pub(super) reference: crm_customer_privacy::PrivacyAccessExportReference,
+    pub(super) payload: String,
+}
+
+#[derive(Deserialize)]
+struct PrivacyExportRow {
+    reference_state: String,
+    payload: String,
+}
+
+pub(super) async fn saved_privacy_export(
+    db: &D1Database,
+    actor: &access::Actor,
+    version: u64,
+    expected: &crm_customer_privacy::PrivacyAccessExportReference,
+) -> Result<Option<SavedPrivacyExport>> {
+    let Some(row) = bind(
+        db,
+        "SELECT e.reference_state,e.payload FROM crm_customer_data_privacy_exports e
+         JOIN crm_customer_data_privacy_export_current v
+          ON v.tenant=e.tenant AND v.id=e.id
+         WHERE e.tenant=? AND e.id=? AND e.case_version=?
+          AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=e.tenant
+           AND u.email=? AND u.active=1 AND u.role='admin')",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(expected.export_job_id().as_str()),
+            JsValue::from_str(&version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )?
+    .first::<PrivacyExportRow>(None)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let reference = crm_customer_privacy::decode_access_export_reference(
+        row.reference_state.as_bytes(),
+    )
+    .map_err(sdk_error)?;
+    let invalid = || worker::Error::RustError("PRIVACY_EXPORT_INTEGRITY_FAILED".into());
+    let artifact = reference.artifact().ok_or_else(invalid)?;
+    let hash: [u8; 32] = Sha256::digest(row.payload.as_bytes()).into();
+    if reference.manifest() != expected.manifest()
+        || reference.export_job_id() != expected.export_job_id()
+        || reference.target_idempotency_key() != expected.target_idempotency_key()
+        || artifact.content_sha256() != &hash
+        || artifact.size_bytes() != row.payload.len() as u64
+    {
+        return Err(invalid());
+    }
+    Ok(Some(SavedPrivacyExport {
+        reference,
+        payload: row.payload,
+    }))
+}
+
+pub(super) async fn persist_privacy_export(
+    db: &D1Database,
+    actor: &access::Actor,
+    version: u64,
+    mut reference: crm_customer_privacy::PrivacyAccessExportReference,
+    payload: &str,
+    trace: &str,
+) -> Result<std::result::Result<(SavedPrivacyExport, bool), parties::MutationFailure>> {
+    use crm_customer_privacy::{
+        ACCESS_EXPORT_MANIFEST_MEDIA_TYPE, encode_access_export_reference,
+    };
+    let job_id = reference.export_job_id().clone();
+    let file_id = crm_module_sdk::FileId::try_new(format!(
+        "privacy-export-artifact-{}",
+        hex(reference.manifest().digest())
+    ))
+    .map_err(|_| worker::Error::RustError("PRIVACY_EXPORT_FILE_ID_INVALID".into()))?;
+    let hash: [u8; 32] = Sha256::digest(payload.as_bytes()).into();
+    reference
+        .complete(
+            &job_id,
+            file_id,
+            ACCESS_EXPORT_MANIFEST_MEDIA_TYPE.to_owned(),
+            hash,
+            payload.len() as u64,
+            crm_module_sdk::RetentionPolicyId::try_new("customer_privacy_access_export")
+                .map_err(|_| worker::Error::RustError("PRIVACY_EXPORT_RETENTION_INVALID".into()))?,
+            now_nanos(),
+        )
+        .map_err(sdk_error)?;
+    let state = String::from_utf8(encode_access_export_reference(&reference).map_err(sdk_error)?)
+        .map_err(|_| worker::Error::RustError("PRIVACY_EXPORT_ENCODING_INVALID".into()))?;
+    // D1's row limit is 2 MB; reuse the current export byte limit and never
+    // silently truncate a disclosure. Metadata is bounded by the same domain.
+    if payload.is_empty()
+        || payload.len() > MAX_EXPORT_ARTIFACT_BYTES
+        || state.len().saturating_add(payload.len()) > 1_900_000
+    {
+        return Ok(Err(precondition("PRIVACY_EXPORT_ARTIFACT_TOO_LARGE")));
+    }
+    let artifact = reference.artifact().ok_or_else(|| {
+        worker::Error::RustError("PRIVACY_EXPORT_ARTIFACT_MISSING".into())
+    })?;
+    let result = bind(
+        db,
+        "INSERT INTO crm_customer_data_privacy_exports
+         (tenant,id,case_id,case_version,party_id,file_id,content_sha256,size_bytes,
+          reference_state,payload,request_id,actor)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(job_id.as_str()),
+            JsValue::from_str(reference.manifest().privacy_case_id().as_str()),
+            JsValue::from_str(&version.to_string()),
+            JsValue::from_str(reference.manifest().canonical_party_id().as_str()),
+            JsValue::from_str(artifact.file_id().as_str()),
+            JsValue::from_str(&hex(hash)),
+            JsValue::from_str(&payload.len().to_string()),
+            JsValue::from_str(&state),
+            JsValue::from_str(payload),
+            JsValue::from_str(trace),
+            JsValue::from_str(&actor.identity),
+        ],
+    )?
+    .run()
+    .await;
+    let applied = result
+        .as_ref()
+        .ok()
+        .and_then(|result| result.meta().ok().flatten())
+        .and_then(|meta| meta.changes)
+        == Some(1);
+    // Always read the committed file through the live authorization boundary;
+    // a lost response or competing identical request never creates a second file.
+    if let Some(saved) = saved_privacy_export(db, actor, version, &reference).await? {
+        return Ok(Ok((saved, !applied)));
+    }
+    if result.is_err() {
+        return Ok(Err(precondition("PRIVACY_EXPORT_WRITE_UNCONFIRMED_OR_REVOKED")));
+    }
+    Ok(Err(precondition("PRIVACY_EXPORT_AUTHORIZATION_CHANGED")))
+}
+
 fn export_job_status_text(status: PartyExportJobStatus) -> &'static str {
     match status {
         PartyExportJobStatus::Created => "created",
@@ -3456,6 +3599,7 @@ struct PrivacyDataCensus {
     inbound: u64,
     outbound: u64,
     sync_receipts: u64,
+    privacy_exports: u64,
 }
 
 async fn privacy_data_census(db: &D1Database, tenant: &str) -> Result<PrivacyDataCensus> {
@@ -3483,7 +3627,8 @@ async fn privacy_data_census(db: &D1Database, tenant: &str) -> Result<PrivacyDat
          (SELECT COUNT(*) FROM crm_customer_data_operation_receipts WHERE tenant=?1) AS receipts,
          (SELECT COUNT(*) FROM crm_customer_data_sync_inbound WHERE tenant=?1) AS inbound,
          (SELECT COUNT(*) FROM crm_customer_data_sync_outbound WHERE tenant=?1) AS outbound,
-         (SELECT COUNT(*) FROM crm_customer_data_sync_receipts WHERE tenant=?1) AS sync_receipts",
+         (SELECT COUNT(*) FROM crm_customer_data_sync_receipts WHERE tenant=?1) AS sync_receipts,
+         (SELECT COUNT(*) FROM crm_customer_data_privacy_exports WHERE tenant=?1) AS privacy_exports",
         &[JsValue::from_str(tenant)],
     )?
     .first::<PrivacyDataCensus>(None)
@@ -4087,6 +4232,64 @@ pub(super) async fn privacy_scope_inventory(
             break;
         }
     }
+    #[derive(Deserialize)]
+    struct SavedFile {
+        id: String,
+        file_id: String,
+        reference_state: String,
+        content_sha256: String,
+        size_bytes: u64,
+    }
+    let mut after_file = String::new();
+    loop {
+        let files = bind(
+            db,
+            "SELECT id,file_id,reference_state,content_sha256,size_bytes
+             FROM crm_customer_data_privacy_exports WHERE tenant=? AND party_id=?
+              AND id>? ORDER BY id LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after_file),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<SavedFile>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = files.len() < 100;
+        for file in files {
+            let reference = crm_customer_privacy::decode_access_export_reference(
+                file.reference_state.as_bytes(),
+            )
+            .map_err(sdk_error)?;
+            let artifact = reference.artifact().ok_or_else(invalid)?;
+            if reference.export_job_id().as_str() != file.id
+                || reference.manifest().tenant_id().as_str() != tenant
+                || reference.manifest().canonical_party_id().as_str() != party_id
+                || artifact.file_id().as_str() != file.file_id
+                || hex(artifact.content_sha256()) != file.content_sha256
+                || artifact.size_bytes() != file.size_bytes
+            {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    "crm.customer-data-operations.privacy-disclosure-artifact",
+                    RecordId::try_new(file.file_id).map_err(|_| invalid())?,
+                    1,
+                    DataClass::Personal,
+                    EvidenceClass::DestroyableSubjectData,
+                    artifact.retention_policy_id().clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after_file = file.id;
+        }
+        if terminal {
+            break;
+        }
+    }
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
     let census_after = privacy_data_census(db, tenant).await?;
     if census_before != census_after
@@ -4111,6 +4314,7 @@ pub(super) async fn privacy_scope_inventory(
             after_job,
             (inbound_after_source, inbound_after_sequence),
             (after_source, after_external, after_version),
+            after_file,
             pages,
             count,
         ))

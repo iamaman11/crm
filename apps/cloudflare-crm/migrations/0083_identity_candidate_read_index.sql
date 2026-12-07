@@ -1837,6 +1837,77 @@ CREATE VIEW crm_privacy_approved_party_export_target AS
     AND h.party_id=s.party_id AND h.status='active'
     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state));
 
+-- The original Customer Data owner stores one immutable JSON disclosure per
+-- approved manifest. No new queue or external storage. The existing
+-- PrivacyAccessExportReference is the durable metadata and content receipt.
+CREATE TABLE crm_customer_data_privacy_exports (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ id TEXT NOT NULL,
+ case_id TEXT NOT NULL,
+ case_version INTEGER NOT NULL,
+ party_id TEXT NOT NULL,
+ file_id TEXT NOT NULL,
+ content_sha256 TEXT NOT NULL CHECK(length(content_sha256)=64),
+ size_bytes INTEGER NOT NULL CHECK(size_bytes>0 AND size_bytes<=262144),
+ reference_state TEXT NOT NULL CHECK(json_valid(reference_state)),
+ payload TEXT NOT NULL CHECK(json_valid(payload) AND length(CAST(payload AS BLOB))=size_bytes),
+ request_id TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ PRIMARY KEY(tenant,id),
+ UNIQUE(tenant,case_id,case_version),
+ UNIQUE(tenant,file_id),
+ FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_records(tenant,id),
+ FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id)
+);
+CREATE INDEX crm_customer_data_privacy_exports_subject
+ ON crm_customer_data_privacy_exports(tenant,party_id,id);
+
+-- The exact approved live case, holds, proof contact, identity, and each
+-- disclosed owner version must remain current. Unresolved manifest entries
+-- never expand the actual disclosure authorization.
+CREATE VIEW crm_customer_data_privacy_export_current AS
+ SELECT e.tenant,e.id FROM crm_customer_data_privacy_exports e
+ JOIN crm_privacy_approved_party_export_target v
+ ON v.tenant=e.tenant AND v.case_id=e.case_id AND v.case_version=e.case_version AND v.party_id=e.party_id
+ WHERE NOT EXISTS(
+  SELECT 1 FROM json_each(e.reference_state,'$.manifest.items') i
+  WHERE CASE json_extract(i.value,'$.resource_type')
+   WHEN 'crm.parties.party' THEN NOT EXISTS(
+    SELECT 1 FROM crm_party_records o WHERE o.tenant=e.tenant
+     AND o.id=json_extract(i.value,'$.resource_id')
+     AND o.version=CAST(json_extract(i.value,'$.resource_version') AS INTEGER))
+   WHEN 'crm.contact-points.contact-point' THEN NOT EXISTS(
+    SELECT 1 FROM crm_contact_point_records o WHERE o.tenant=e.tenant
+     AND o.id=json_extract(i.value,'$.resource_id')
+     AND o.version=CAST(json_extract(i.value,'$.resource_version') AS INTEGER))
+   WHEN 'crm.consents.authorization' THEN NOT EXISTS(
+    SELECT 1 FROM crm_consent_records o WHERE o.tenant=e.tenant
+     AND o.id=json_extract(i.value,'$.resource_id')
+     AND o.version=CAST(json_extract(i.value,'$.resource_version') AS INTEGER))
+   WHEN 'crm.customer-accounts.account' THEN NOT EXISTS(
+    SELECT 1 FROM crm_account_records o WHERE o.tenant=e.tenant
+     AND o.id=json_extract(i.value,'$.resource_id')
+     AND o.version=CAST(json_extract(i.value,'$.resource_version') AS INTEGER))
+   WHEN 'crm.party-relationships.party-relationship' THEN NOT EXISTS(
+    SELECT 1 FROM crm_party_relationship_records o WHERE o.tenant=e.tenant
+     AND o.id=json_extract(i.value,'$.resource_id')
+     AND o.version=CAST(json_extract(i.value,'$.resource_version') AS INTEGER))
+   ELSE 0 END);
+CREATE TRIGGER crm_customer_data_privacy_export_commit
+ AFTER INSERT ON crm_customer_data_privacy_exports BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_customer_data_privacy_export_current v
+  WHERE v.tenant=NEW.tenant AND v.id=NEW.id)
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+  AND u.email=NEW.actor AND u.active=1 AND u.role='admin')
+ THEN RAISE(ABORT,'PRIVACY_EXPORT_AUTHORIZATION_CHANGED') END;
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.export.privacy.save',
+  NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_customer_data_privacy_export_no_update
+ BEFORE UPDATE ON crm_customer_data_privacy_exports
+ BEGIN SELECT RAISE(ABORT,'PRIVACY_EXPORT_IMMUTABLE'); END;
+
 -- Irreversible non-proof ContactPoint minimization. The original owner
 -- transition and prior payload minimization share one atomic D1 commit.
 CREATE INDEX crm_contact_point_receipt_resource

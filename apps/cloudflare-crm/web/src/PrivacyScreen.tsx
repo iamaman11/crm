@@ -5,7 +5,7 @@ import {partyHref} from "./routes";
 import {downloadCsv,downloadExportJob} from "./downloadCsv";
 import type {PrivacyCase} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
-import {PrivacyCaseKind,PrivacyCaseStatus,PartyExportKind,PartyExportJobStatus,MemberRole,PrivacyScopeAdvisoryAction,PrivacyRestrictionScope,serializePrivacyContactDisclosure,serializePrivacyConsentDisclosure,serializePrivacyDisclosureBundle} from "@ultimate-crm/client/cloudflare";
+import {PrivacyCaseKind,PrivacyCaseStatus,PartyExportKind,PartyExportJobStatus,MemberRole,PrivacyScopeAdvisoryAction,PrivacyRestrictionScope,serializePrivacyContactDisclosure,serializePrivacyConsentDisclosure} from "@ultimate-crm/client/cloudflare";
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,useReadAction,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 const kinds:Partial<Record<PrivacyCaseKind,string>>={
@@ -138,17 +138,13 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   const downloadDisclosureBundle=async(caseId:string,caseVersion:bigint,planDigest:Uint8Array)=>{
     setDisclosureBusy(true);setDisclosureError("");
     try{
-      const response=await api.privacy.getPrivacyPlan({caseId,disclosureBundle:{expectedCaseVersion:caseVersion,planDigest}});
-      const bundle=response.disclosureBundle;
-      if(!bundle||bundle.caseId!==caseId||bundle.caseVersion!==caseVersion||!bundle.party||
-        bundle.manifestDigest.length!==32||bundle.approvalRetentionDigest.length!==32||
-        bundle.planDigest.length!==planDigest.length||!bundle.planDigest.every((value,index)=>value===planDigest[index])||
-        bundle.disclosedItemCount!==1+bundle.contactPoints.length+bundle.authorizations.length+bundle.accountAssociations.length+bundle.relationships.length||
-        bundle.disclosedItemCount+bundle.unresolvedItems.length!==bundle.manifestItemCount||
-        bundle.manifestPayloadComplete!==(bundle.unresolvedItems.length===0))
-        throw Error("Полученный пакет не соответствует утверждённому составу.");
-      downloadCsv(new TextEncoder().encode(serializePrivacyDisclosureBundle(bundle)),
-        "crm-privacy-"+(bundle.manifestPayloadComplete?"manifest":"partial")+"-"+caseId+".json","application/json;charset=utf-8");
+      const file=await api.privacy.savePrivacyExport({caseId,expectedCaseVersion:caseVersion,planDigest});
+      if(!file.fileId||file.contentSha256.length!==32||file.jsonBytes.length===0)
+        throw Error("Сохранённый файл не подтверждён.");
+      const hash=new Uint8Array(await crypto.subtle.digest("SHA-256",new Uint8Array(file.jsonBytes)));
+      if(!hash.every((value,index)=>value===file.contentSha256[index]))
+        throw Error("Контрольная сумма файла не совпадает.");
+      downloadCsv(file.jsonBytes,"crm-privacy-"+(file.unresolvedItemCount?"partial-":"")+caseId+".json","application/json;charset=utf-8");
     }catch(error){setDisclosureError(api.describeError(error));}
     finally{setDisclosureBusy(false);}
   };
@@ -384,10 +380,10 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                 </>}
               {(selected.kind===PrivacyCaseKind.ACCESS||selected.kind===PrivacyCaseKind.PORTABILITY_EXPORT)&&selected.status===PrivacyCaseStatus.PLANNED&&
                 planReview.data.approvedAtUnixNanos!==undefined&&<>
-                  <p>Единый JSON содержит исходную запись клиента, контакты, согласия, собственные роли в счетах и связях (без данных других участников), а также перечень невыданных позиций. Скачивание не завершает обращение.</p>
+                  <p>Единый JSON содержит исходную запись клиента, контакты, согласия, собственные роли в счетах и связях (без данных других участников), а также перечень невыданных позиций. Файл сохраняется один раз; повторное скачивание возвращает те же байты. Невыданные позиции указаны в файле. Скачивание не завершает обращение.</p>
                   <Button disabled={disclosureBusy||planReview.busy||!!planReview.error}
                     onClick={()=>{const plan=planReview.data;if(plan)void downloadDisclosureBundle(selected.caseId,selected.version,plan.planDigest);}}>
-                    Скачать доступные данные (JSON)
+                    Сформировать и скачать сохранённый JSON
                   </Button>
                 </>}
               {disclosureError&&<p role="alert">{disclosureError}</p>}
