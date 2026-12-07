@@ -817,6 +817,13 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.ok(own&&other&&typeof own.party_id==="string"&&typeof other.party_id==="string");
   const ownParty=own.party_id;
   assert.notEqual(ownParty,other.party_id);
+  const inboundKey="privacy-data-inbound-checkpoint";
+  const inbound=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.commitInboundSyncCheckpoint,admin,{
+    sourceId,expectedSequence:0n,previousCursorSha256:"",nextCursorSha256:"d".repeat(64),
+    importJobId:job.importJobId,importJobVersion:job.version,mappingVersionId:job.mappingVersionId,
+    artifactSha256:job.sourceSha256Hex,precondition:{idempotencyKey:inboundKey},
+  })).body.checkpoint;
+  assert.equal(inbound?.sequence,1n);
   // A second validation-only job has the same authoritative source identity
   // for two existing subjects and a third as-yet-unresolved identifier.
   const secondBytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+
@@ -907,7 +914,7 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(preview.complete,false);
   const owner=preview.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations");
   assert.ok(owner?.partial);
-  assert.equal(owner.resourceCount,12);
+  assert.equal(owner.resourceCount,13);
   assert.ok(!preview.missingOwnerModuleIds.includes("crm.customer-data-operations"));
   // Source evidence belongs to the original Parties owner, not the shared
   // CSV artifact. Independently derive opaque references from native D1 keys.
@@ -968,6 +975,9 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
     {type:"crm.customer-data-operations.import-row",id:String(own.row_id),version:Number(own.version)},
     {type:"crm.customer-data-operations.import-row",id:String(preparedOwn.row_id),version:Number(preparedOwn.version)},
     {type:"crm.customer-data-operations.import-row",id:String(ownConflict.row_id),version:Number(ownConflict.version)},
+    {type:"crm.customer-data-operations.sync-inbound-subject-reference",id:"sync-evidence-"+createHash("sha256").update(JSON.stringify([
+      "customer-data-sync-inbound-subject/v1",tenant,ownParty,sourceId,1,job.importJobId
+    ])).digest("hex"),version:1},
     {type:"crm.customer-data-operations.sync-outbound-acknowledgement",id:"sync-evidence-"+createHash("sha256").update(JSON.stringify([
       "customer-data-sync-ack/v1",tenant,ownParty,sourceId,ownOutbound.externalIdSha256,Number(ownOutbound.partyVersion)
     ])).digest("hex"),version:Number(ownOutbound.partyVersion)},
@@ -978,7 +988,10 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.ok(!resources.some(row=>row.resourceId==="sync-evidence-"+createHash("sha256").update(JSON.stringify([
     "customer-data-sync-ack/v1",tenant,other.party_id,sourceId,otherOutbound.externalIdSha256,Number(otherOutbound.partyVersion)
   ])).digest("hex")));
-  assert.ok(!preview.resources.some(row=>[preparedJob.importJobId,secondArtifact].includes(row.resourceId)));
+  assert.ok(!resources.some(row=>row.resourceId==="sync-evidence-"+createHash("sha256").update(JSON.stringify([
+    "customer-data-sync-inbound-subject/v1",tenant,other.party_id,sourceId,1,job.importJobId
+  ])).digest("hex")));
+  assert.ok(!preview.resources.some(row=>[inboundKey,"d".repeat(64),preparedJob.importJobId,secondArtifact].includes(row.resourceId)));
   assert.ok(!preview.resources.some(row=>[other.row_id,otherSelection.id,artifactId,job.importJobId,
     exportJob.exportJobId,exportJob.artifactId,other.party_id].includes(row.resourceId)));
   const repeated=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;

@@ -3416,20 +3416,165 @@ pub(super) async fn privacy_scope_inventory(
             break;
         }
     }
-    // Outbound acknowledgement evidence has a single authoritative Party.
-    // Inbound checkpoints refer to shared jobs and are not subject records.
+    // Sync journals are immutable operational evidence. Inbound checkpoints
+    // are shared across a job: disclose only a subject-specific opaque
+    // reference, never the source cursor or the shared job/artifact itself.
     let sync_retention =
         RetentionPolicyId::try_new(SYNC_EVIDENCE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
-    let mut after_source = String::new();
-    let mut after_external = String::new();
-    let mut after_version = 0i64;
+    let mut inbound_after_source = String::new();
+    let mut inbound_after_sequence = 0i64;
+    #[derive(Deserialize)]
+    struct InventoryInbound {
+        source_id: String,
+        sequence: i64,
+        cursor_sha256: String,
+        previous_cursor_sha256: String,
+        import_job_id: String,
+        import_job_version: i64,
+        mapping_version_id: String,
+        artifact_sha256: String,
+        idem_digest: String,
+        request_id: String,
+        receipt_state: Option<String>,
+        receipt_digest: Option<String>,
+        receipt_trace: Option<String>,
+    }
     loop {
         let rows = bind(
             db,
-            "SELECT source_id,external_id_sha256,party_id,party_version,envelope_sha256
-             FROM crm_customer_data_sync_outbound WHERE tenant=? AND party_id=?
-              AND (source_id,external_id_sha256,party_version)>(?,?,?)
-             ORDER BY source_id,external_id_sha256,party_version LIMIT 100",
+            "SELECT i.source_id,i.sequence,i.cursor_sha256,i.previous_cursor_sha256,
+             i.import_job_id,i.import_job_version,i.mapping_version_id,i.artifact_sha256,
+             i.idem_digest,i.request_id,r.state AS receipt_state,r.digest AS receipt_digest,
+             r.original_request_id AS receipt_trace
+             FROM crm_customer_data_sync_inbound i
+             LEFT JOIN crm_customer_data_sync_receipts r ON r.tenant=i.tenant AND r.key=i.idem_key
+             WHERE i.tenant=? AND EXISTS(
+               SELECT 1 FROM crm_customer_data_import_rows p
+               WHERE p.tenant=i.tenant AND p.job_id=i.import_job_id AND p.status='succeeded'
+               AND json_extract(p.state,'$.target_party_id')=?)
+             AND (i.source_id,i.sequence)>(?,?)
+             ORDER BY i.source_id,i.sequence LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&inbound_after_source),
+                JsValue::from_f64(inbound_after_sequence as f64),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<InventoryInbound>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let evidence: InboundCheckpoint = serde_json::from_str(
+                row.receipt_state.as_deref().ok_or_else(invalid)?,
+            )
+            .map_err(|_| invalid())?;
+            let source = SourceSystemId::try_new(row.source_id.clone())
+                .map_err(|_| invalid())?;
+            let mapping = MappingVersionId::try_new(row.mapping_version_id.clone())
+                .map_err(|_| invalid())?;
+            let job = read_import_job(db, tenant, &row.import_job_id)
+                .await?
+                .ok_or_else(invalid)?;
+            let expected_digest = digest(
+                &json!([
+                    "sync-inbound-v1",
+                    row.source_id,
+                    row.sequence.checked_sub(1).ok_or_else(invalid)?,
+                    row.previous_cursor_sha256,
+                    row.cursor_sha256,
+                    row.import_job_id,
+                    row.import_job_version,
+                    row.mapping_version_id,
+                    row.artifact_sha256
+                ])
+                .to_string(),
+            );
+            if row.sequence <= 0
+                || (row.source_id.as_str(), row.sequence)
+                    <= (inbound_after_source.as_str(), inbound_after_sequence)
+                || ExternalPartyIdentifierDigest::try_from_sha256(&row.cursor_sha256).is_err()
+                || ExternalPartyIdentifierDigest::try_from_sha256(&row.artifact_sha256).is_err()
+                || row.idem_digest != expected_digest
+                || row.receipt_digest.as_deref() != Some(row.idem_digest.as_str())
+                || row.receipt_trace.as_deref() != Some(row.request_id.as_str())
+                || evidence.source_id != row.source_id
+                || evidence.sequence != row.sequence
+                || evidence.cursor_sha256 != row.cursor_sha256
+                || evidence.import_job_id != row.import_job_id
+                || evidence.import_job_version != row.import_job_version
+                || evidence.mapping_version_id != row.mapping_version_id
+                || evidence.artifact_sha256 != row.artifact_sha256
+                || !job.can_checkpoint_sync(
+                    &source,
+                    row.import_job_version,
+                    &mapping,
+                    &row.artifact_sha256,
+                )
+            {
+                return Err(invalid());
+            }
+            let opaque = format!(
+                "sync-evidence-{}",
+                digest(
+                    &json!([
+                        "customer-data-sync-inbound-subject/v1",
+                        tenant,
+                        party_id,
+                        row.source_id,
+                        row.sequence,
+                        row.import_job_id
+                    ])
+                    .to_string()
+                )
+            );
+            resources.push(
+                ScopeResource::new(
+                    "crm.customer-data-operations.sync-inbound-subject-reference",
+                    RecordId::try_new(opaque).map_err(|_| invalid())?,
+                    u64::try_from(row.sequence).map_err(|_| invalid())?,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    sync_retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            inbound_after_source = row.source_id;
+            inbound_after_sequence = row.sequence;
+        }
+        if terminal {
+            break;
+        }
+    }
+    let mut after_source = String::new();
+    let mut after_external = String::new();
+    let mut after_version = 0i64;
+    #[derive(Deserialize)]
+    struct InventoryOutbound {
+        source_id: String,
+        external_id_sha256: String,
+        party_id: String,
+        party_version: i64,
+        envelope_sha256: String,
+        idem_digest: String,
+        request_id: String,
+        receipt_state: Option<String>,
+        receipt_digest: Option<String>,
+        receipt_trace: Option<String>,
+    }
+    loop {
+        let rows = bind(
+            db,
+            "SELECT o.source_id,o.external_id_sha256,o.party_id,o.party_version,o.envelope_sha256,
+             o.idem_digest,o.request_id,r.state AS receipt_state,r.digest AS receipt_digest,
+             r.original_request_id AS receipt_trace
+             FROM crm_customer_data_sync_outbound o
+             LEFT JOIN crm_customer_data_sync_receipts r ON r.tenant=o.tenant AND r.key=o.idem_key
+             WHERE o.tenant=? AND o.party_id=?
+              AND (o.source_id,o.external_id_sha256,o.party_version)>(?,?,?)
+             ORDER BY o.source_id,o.external_id_sha256,o.party_version LIMIT 100",
             &[
                 JsValue::from_str(tenant),
                 JsValue::from_str(party_id),
@@ -3440,11 +3585,24 @@ pub(super) async fn privacy_scope_inventory(
         )?
         .all()
         .await?
-        .results::<OutboundAcknowledgement>()?;
+        .results::<InventoryOutbound>()?;
         pages = pages.checked_add(1).ok_or_else(invalid)?;
         let terminal = rows.len() < 100;
         for row in rows {
-            if row.party_id != party_id
+            let evidence: OutboundAcknowledgement = serde_json::from_str(
+                row.receipt_state.as_deref().ok_or_else(invalid)?,
+            )
+            .map_err(|_| invalid())?;
+            let expected_digest = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
+            if row.idem_digest != expected_digest
+                || row.receipt_digest.as_deref() != Some(row.idem_digest.as_str())
+                || row.receipt_trace.as_deref() != Some(row.request_id.as_str())
+                || evidence.source_id != row.source_id
+                || evidence.external_id_sha256 != row.external_id_sha256
+                || evidence.party_id != row.party_id
+                || evidence.party_version != row.party_version
+                || evidence.envelope_sha256 != row.envelope_sha256
+                || row.party_id != party_id
                 || row.party_version <= 0
                 || ExternalPartyIdentifierDigest::try_from_sha256(&row.external_id_sha256).is_err()
                 || ExternalPartyIdentifierDigest::try_from_sha256(&row.envelope_sha256).is_err()
@@ -3496,13 +3654,14 @@ pub(super) async fn privacy_scope_inventory(
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
     let digest: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
-            "customer-data-subject-reference-preview-v4",
+            "customer-data-subject-reference-preview-v5",
             tenant,
             party_id,
             import_cursor,
             source_digest,
             selection_cursor,
             after_job,
+            (inbound_after_source, inbound_after_sequence),
             (after_source, after_external, after_version),
             pages,
             count,
