@@ -2927,6 +2927,20 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    durableImportArticle=page.locator("article").filter({hasText:durableImportJobId});
    await expect(durableImportArticle).toContainText("Завершено");
    checkpoint("DataScreen durable import: chunked upload, reload, server validation, execution, D1 Party and signed-actor audit");
+   // Reuse the exact immutable mapping from the reloaded original job.
+   await page.getByLabel("Источник CSV (необязательно)",{exact:true}).selectOption(browserSourceId);
+   const savedMapping=string(record((await sql("SELECT json_extract(state,'$.mapping_version_id') AS mapping_id FROM crm_customer_data_import_jobs WHERE tenant=? AND id=?",tenantA,durableImportJobId))[0]).mapping_id);
+   const beforeMappingReuse=await sql("SELECT state,version FROM crm_customer_data_import_jobs WHERE tenant=? AND id=?",tenantA,durableImportJobId);
+   await durableImportArticle.getByText("Сохранённая спецификация импорта",{exact:true}).click();
+   await durableImportArticle.getByRole("button",{name:"Использовать эту версию маппинга",exact:true}).click();
+   await page.getByText("Настроить профиль и колонки CSV",{exact:true}).click();
+   await expect(page.getByText("Выбрана сохранённая версия маппинга:",{exact:false})).toContainText(savedMapping);
+   await expect(page.getByLabel("Колонка имени",{exact:true})).toBeDisabled();
+   await expect(page.getByLabel("Колонка имени",{exact:true})).toHaveValue("display_name");
+   await page.getByRole("button",{name:"Редактировать как новую версию",exact:true}).click();
+   await expect(page.getByLabel("Колонка имени",{exact:true})).toBeEnabled();
+   assert.deepEqual(await sql("SELECT state,version FROM crm_customer_data_import_jobs WHERE tenant=? AND id=?",tenantA,durableImportJobId),beforeMappingReuse);
+   checkpoint("W8 immutable import mapping reuse after reload, exact version selected, editable new draft leaves original D1 unchanged");
 
    // The DataScreen export is also a persisted job: resume bounded batches and
    // download only the immutable, checksum-verified artifact.

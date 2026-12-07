@@ -385,7 +385,7 @@ export function DataScreen() {
           mutation.changed();
           const refreshed=await api.csv.listPartyImportSources({});
           setSources(refreshed.sources);
-          if(registered.source?.sourceId)setSourceId(registered.source.sourceId);
+          if(registered.source?.sourceId){setSourceId(registered.source.sourceId);setMappingPin("");}
           setSourceName("");setPreview(undefined);mutation.changed();
         } catch(error) {
           setSourceError(api.describeError(error));

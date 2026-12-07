@@ -584,10 +584,8 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   };
   const pinAuditBefore=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
   assert.notEqual(job.mappingVersionId,remapJob.mappingVersionId);
-  for(const method of [CustomerDataOperationsSourceService.method.createPartyImportJobFromSourceArtifact,
-    CustomerDataOperationsService.method.createPartyImportJob] as const){
-    assert.equal((await fixtureRpcError(dispatch,method,admin,pinnedInput)).body.code,"failed_precondition");
-  }
+  assert.equal((await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.createPartyImportJobFromSourceArtifact,admin,pinnedInput)).body.code,"failed_precondition");
+  assert.equal((await fixtureRpcError(dispatch,CustomerDataOperationsService.method.createPartyImportJob,admin,pinnedInput)).body.code,"failed_precondition");
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_import_jobs WHERE tenant='tenant-a' AND id=?",pinnedInput.importJobId),0);
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),pinAuditBefore);
   const pinned=(await fixtureRpc(dispatch,CustomerDataOperationsSourceService.method.createPartyImportJobFromSourceArtifact,admin,
