@@ -3467,10 +3467,9 @@ pub(super) async fn privacy_scope_inventory(
         pages = pages.checked_add(1).ok_or_else(invalid)?;
         let terminal = rows.len() < 100;
         for row in rows {
-            let evidence: InboundCheckpoint = serde_json::from_str(
-                row.receipt_state.as_deref().ok_or_else(invalid)?,
-            )
-            .map_err(|_| invalid())?;
+            let evidence: InboundCheckpoint =
+                serde_json::from_str(row.receipt_state.as_deref().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
             let source = SourceSystemId::try_new(row.source_id.clone()).map_err(|_| invalid())?;
             let mapping =
                 MappingVersionId::try_new(row.mapping_version_id.clone()).map_err(|_| invalid())?;
@@ -3588,10 +3587,9 @@ pub(super) async fn privacy_scope_inventory(
         pages = pages.checked_add(1).ok_or_else(invalid)?;
         let terminal = rows.len() < 100;
         for row in rows {
-            let evidence: OutboundAcknowledgement = serde_json::from_str(
-                row.receipt_state.as_deref().ok_or_else(invalid)?,
-            )
-            .map_err(|_| invalid())?;
+            let evidence: OutboundAcknowledgement =
+                serde_json::from_str(row.receipt_state.as_deref().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
             let expected_digest = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
             if row.idem_digest != expected_digest
                 || row.receipt_digest.as_deref() != Some(row.idem_digest.as_str())

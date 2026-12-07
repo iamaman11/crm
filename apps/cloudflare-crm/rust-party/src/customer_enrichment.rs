@@ -2500,8 +2500,7 @@ pub(super) async fn privacy_scope_inventory(
         RetentionPolicyId::try_new(LIFECYCLE_STATE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
     let census_before = privacy_inventory_census(db, tenant, party_id).await?;
     let mut expected = std::collections::BTreeMap::new();
-    let mut observed =
-        std::collections::BTreeMap::<String, std::collections::BTreeSet<u64>>::new();
+    let mut observed = std::collections::BTreeMap::<String, std::collections::BTreeSet<u64>>::new();
     let mut external_evidence_unresolved = false;
     let mut resources = Vec::new();
     let mut after = String::new();
@@ -2613,8 +2612,7 @@ pub(super) async fn privacy_scope_inventory(
             {
                 return Err(invalid());
             }
-            let Some((expected_version, current_state)) =
-                expected.get(value.request_id().as_str())
+            let Some((expected_version, current_state)) = expected.get(value.request_id().as_str())
             else {
                 return Err(invalid());
             };
