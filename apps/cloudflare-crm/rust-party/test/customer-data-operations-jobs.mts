@@ -896,12 +896,18 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
       envelopeSha256:record.envelopeSha256,precondition:{idempotencyKey:"privacy-data-sync-ack-"+index}
     })).body.acknowledgement?.partyId,record.partyId);
   }
+  // Created but unvalidated: exact original source binding is sufficient
+  // for reference discovery; a same-name unresolved source remains excluded.
+  const unvalidatedArtifact=await uploadArtifact(dispatch,admin,secondBytes,"privacy-data-source-unvalidated");
+  const unvalidatedJob=await createImportJob(dispatch,admin,unvalidatedArtifact,sourceId,"Privacy scoped source",
+    "privacy-data-unvalidated","privacy-data-unvalidated-create");
+  assert.deepEqual(await sql("SELECT row_id FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=?",tenant,unvalidatedJob.importJobId),[]);
   const before=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant);
   const preview=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
   assert.equal(preview.complete,false);
   const owner=preview.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations");
   assert.ok(owner?.partial);
-  assert.equal(owner.resourceCount,8);
+  assert.equal(owner.resourceCount,12);
   assert.ok(!preview.missingOwnerModuleIds.includes("crm.customer-data-operations"));
   // Source evidence belongs to the original Parties owner, not the shared
   // CSV artifact. Independently derive opaque references from native D1 keys.
@@ -946,7 +952,15 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   const chunkRef=(row:typeof ownExecution)=>"export-row-chunk-"+createHash("sha256").update(JSON.stringify([
     "customer-data-export-row-chunk/v1",tenant,exportJob.exportJobId,row.manifest_position,row.chunk_index])).digest("hex");
   assert.ok(!resources.some(row=>[otherExecution.outcome_id,otherExecution.stage_id,chunkRef(otherExecution)].includes(row.resourceId)));
+  const sourceRowRef=(jobId:string,position:number)=>"import-source-row-"+createHash("sha256").update(JSON.stringify([
+    "customer-data-import-source-row/v1",tenant,jobId,position])).digest("hex");
+  const sourceJobs=[job.importJobId,preparedJob.importJobId,conflictJob.importJobId,unvalidatedJob.importJobId];
+  const rawRows=resources.filter(row=>row.resourceType==="crm.customer-data-operations.import-source-row");
+  assert.deepEqual(rawRows.map(row=>row.resourceId).sort(),sourceJobs.map(id=>sourceRowRef(id,1)).sort());
+  assert.ok(!rawRows.some(row=>sourceJobs.some(id=>[2,3].some(position=>sourceRowRef(id,position)===row.resourceId))));
+  assert.ok(!preview.resources.some(row=>[unvalidatedArtifact,unvalidatedJob.importJobId].includes(row.resourceId)));
   assert.deepEqual(resources.map(row=>({type:row.resourceType,id:row.resourceId,version:Number(row.resourceVersion)})).sort(sortEvidence),[
+    ...sourceJobs.map(id=>({type:"crm.customer-data-operations.import-source-row",id:sourceRowRef(id,1),version:1})),
     {type:"crm.customer-data-operations.export-execution-outcome",id:String(ownExecution.outcome_id),version:1},
     {type:"crm.customer-data-operations.export-execution-stage",id:String(ownExecution.stage_id),version:1},
     {type:"crm.customer-data-operations.export-row-chunk",id:chunkRef(ownExecution),version:1},
@@ -1007,7 +1021,7 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.ok(postResources.some(row=>row.resourceType==="crm.customer-data-operations.subject-export-job"&&row.resourceId===ownExport.exportJobId));
   assert.ok(postResources.some(row=>row.resourceType==="crm.customer-data-operations.subject-export-artifact"&&row.resourceId===ownExport.artifactId));
   assert.ok(!postResources.some(row=>[exportJob.exportJobId,exportJob.artifactId].includes(row.resourceId)));
-  assert.equal(postExport.complete,false,"Shared import bytes still prevent a complete scope");
+  assert.equal(postExport.complete,false,"Unbound uploads and unresolved source identities still prevent a complete scope");
   const filtered=(await fixtureRpc(dispatch,exportMethods.listPartyExportJobs,admin,{
     privacyCaseId:caseId,page:{pageSize:10}})).body.exportJobs;
   assert.deepEqual(filtered.map(j=>j.exportJobId),[ownExport.exportJobId]);

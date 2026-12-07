@@ -1072,10 +1072,37 @@ pub(super) async fn source_field_observations(
 }
 
 #[derive(Deserialize)]
-struct PrivacySourceBindingRow {
-    source_id: String,
-    external_id_sha256: String,
-    party_version: i64,
+pub(super) struct PrivacySourceBindingRow {
+    pub(super) source_id: String,
+    pub(super) external_id_sha256: String,
+    pub(super) party_version: i64,
+}
+
+pub(super) async fn privacy_source_binding_page(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    after_source: &str,
+    after_external: &str,
+) -> Result<Vec<PrivacySourceBindingRow>> {
+    bind(
+        db,
+        "SELECT source_id,external_id_sha256,party_version
+         FROM crm_party_source_identities
+         WHERE tenant=? AND party_id=?
+           AND (source_id>? OR (source_id=? AND external_id_sha256>?))
+         ORDER BY source_id,external_id_sha256 LIMIT 100",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(party_id),
+            JsValue::from_str(after_source),
+            JsValue::from_str(after_source),
+            JsValue::from_str(after_external),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<PrivacySourceBindingRow>()
 }
 
 #[derive(Deserialize)]
@@ -1114,25 +1141,9 @@ pub(super) async fn privacy_source_inventory(
     let mut after_source = String::new();
     let mut after_external = String::new();
     loop {
-        let rows = bind(
-            db,
-            "SELECT source_id,external_id_sha256,party_version
-             FROM crm_party_source_identities
-             WHERE tenant=? AND party_id=?
-               AND (source_id>? OR (source_id=? AND external_id_sha256>?))
-             ORDER BY source_id,external_id_sha256 LIMIT ?",
-            &[
-                JsValue::from_str(tenant),
-                JsValue::from_str(party_id),
-                JsValue::from_str(&after_source),
-                JsValue::from_str(&after_source),
-                JsValue::from_str(&after_external),
-                JsValue::from_f64(100.0),
-            ],
-        )?
-        .all()
-        .await?
-        .results::<PrivacySourceBindingRow>()?;
+        let rows =
+            privacy_source_binding_page(db, tenant, party_id, &after_source, &after_external)
+                .await?;
         pages = pages.checked_add(1).ok_or_else(invalid)?;
         let terminal = rows.len() < 100;
         for row in rows {

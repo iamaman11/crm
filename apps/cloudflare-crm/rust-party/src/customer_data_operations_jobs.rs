@@ -8,7 +8,7 @@ use crm_parties::PartyKind as DomainPartyKind;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
@@ -2959,12 +2959,173 @@ fn privacy_export_execution_inventory(
     Ok(resources)
 }
 
+/// Re-enter the original immutable CSV/parser/mapping boundary for every
+/// job belonging to a confirmed source identity. Includes rows before
+/// validation without assigning a Party from a name or a proposed target.
+/// Only opaque row references are returned; no shared source file is exposed.
+async fn privacy_source_row_inventory(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<(Vec<crm_customer_privacy::ScopeResource>, u32, [u8; 32])> {
+    use crm_customer_privacy::{EvidenceClass, ScopeResource};
+    use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
+
+    #[derive(Deserialize)]
+    struct JobRow {
+        id: String,
+        artifact_id: String,
+        source_id: String,
+        state: String,
+    }
+
+    let invalid =
+        || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_SOURCE_EVIDENCE_INVALID".into());
+    let mut bindings = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut pages = 0u32;
+    let mut after_source = String::new();
+    let mut after_external = String::new();
+    loop {
+        let page = parties::privacy_source_binding_page(
+            db,
+            tenant,
+            party_id,
+            &after_source,
+            &after_external,
+        )
+        .await?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = page.len() < 100;
+        for binding in page {
+            if binding.party_version <= 0
+                || SourceSystemId::try_new(binding.source_id.clone()).is_err()
+                || ExternalPartyIdentifierDigest::try_from_sha256(
+                    &binding.external_id_sha256,
+                )
+                .is_err()
+                || (binding.source_id.as_str(), binding.external_id_sha256.as_str())
+                    <= (after_source.as_str(), after_external.as_str())
+            {
+                return Err(invalid());
+            }
+            after_source = binding.source_id;
+            after_external = binding.external_id_sha256;
+            bindings
+                .entry(after_source.clone())
+                .or_default()
+                .insert(after_external.clone());
+        }
+        if terminal {
+            break;
+        }
+    }
+    let retention = RetentionPolicyId::try_new(IMPORT_ROW_STATE_RETENTION_POLICY_ID)
+        .map_err(|_| invalid())?;
+    let mut resources = Vec::new();
+    let mut evidence = Sha256::new();
+    evidence.update(b"customer-data-privacy-source-rows/v1");
+    for (source_id, digests) in bindings {
+        let mut after_job = String::new();
+        loop {
+            let jobs = bind(
+                db,
+                "SELECT id,artifact_id,source_id,state FROM crm_customer_data_import_jobs
+                 WHERE tenant=? AND source_id=? AND id>? ORDER BY id LIMIT 100",
+                &[
+                    JsValue::from_str(tenant),
+                    JsValue::from_str(&source_id),
+                    JsValue::from_str(&after_job),
+                ],
+            )?
+            .all()
+            .await?
+            .results::<JobRow>()?;
+            pages = pages.checked_add(1).ok_or_else(invalid)?;
+            let terminal = jobs.len() < 100;
+            for row in jobs {
+                let job = decode_import_job_state(row.state.as_bytes()).map_err(sdk_error)?;
+                if row.id <= after_job
+                    || row.source_id != source_id
+                    || job.job_id().as_str() != row.id
+                    || job.source().source_system_id().as_str() != source_id
+                    || job
+                        .source()
+                        .source_artifact_id()
+                        .is_none_or(|id| id.as_str() != row.artifact_id)
+                {
+                    return Err(invalid());
+                }
+                let bytes = source_bytes(db, tenant, &row.artifact_id, true).await?;
+                if hex(Sha256::digest(&bytes)) != job.source().content_sha256() {
+                    return Err(invalid());
+                }
+                let parsed = parse_import_source(&bytes, job.source().parser_profile())
+                    .map_err(sdk_error)?;
+                if parsed.row_count() != job.source().row_count() {
+                    return Err(invalid());
+                }
+                if let Some(column) = job.mapping().source_external_id_column() {
+                    for source_row in parsed.rows() {
+                        let Some(value) = source_row.columns.get(column) else {
+                            continue;
+                        };
+                        let Ok(external) = ExternalPartyIdentifierDigest::for_identifier(value)
+                        else {
+                            continue;
+                        };
+                        if !digests.contains(external.as_str()) {
+                            continue;
+                        }
+                        let opaque = format!(
+                            "import-source-row-{}",
+                            digest(
+                                &json!([
+                                    "customer-data-import-source-row/v1",
+                                    tenant,
+                                    job.job_id().as_str(),
+                                    source_row.row_position,
+                                ])
+                                .to_string()
+                            )
+                        );
+                        resources.push(
+                            ScopeResource::new(
+                                "crm.customer-data-operations.import-source-row",
+                                RecordId::try_new(opaque).map_err(|_| invalid())?,
+                                1,
+                                DataClass::Personal,
+                                EvidenceClass::RetainMinimizedEvidence,
+                                retention.clone(),
+                            )
+                            .map_err(|_| invalid())?,
+                        );
+                    }
+                }
+                evidence.update(
+                    serde_json::to_vec(&(
+                        &source_id,
+                        &row.id,
+                        job.source().content_sha256(),
+                        job.mapping_version_id().as_str(),
+                    ))
+                    .map_err(|_| invalid())?,
+                );
+                after_job = row.id;
+            }
+            if terminal {
+                break;
+            }
+        }
+    }
+    Ok((resources, pages, evidence.finalize().into()))
+}
+
 /// A deliberately partial, reference-only inventory. Completed import rows,
 /// prepared rows with existing exact source identity, invalid diagnostics
 /// addressing a known source identity, and export selection/execution items
-/// have subject references. Shared source bytes and unresolved identities
-/// remain outside scope. Only an explicitly subject-bound export job and its
-/// artifact may be emitted in their entirety.
+/// have subject references, as do exact confirmed source rows. Unbound
+/// uploads and unresolved identities remain outside scope. Only a
+/// subject-bound export job and artifact may be emitted in their entirety.
 
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
@@ -3099,6 +3260,10 @@ pub(super) async fn privacy_scope_inventory(
         }
     }
     let import_cursor = (after_job, after_position);
+    let (source_rows, source_pages, source_digest) =
+        privacy_source_row_inventory(db, tenant, party_id).await?;
+    resources.extend(source_rows);
+    pages = pages.checked_add(source_pages).ok_or_else(invalid)?;
     let mut after_job = String::new();
     loop {
         // Original export selection has UNIQUE(tenant,job_id,party_id).
@@ -3332,10 +3497,11 @@ pub(super) async fn privacy_scope_inventory(
     let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
     let digest: [u8; 32] = Sha256::digest(
         serde_json::to_vec(&(
-            "customer-data-subject-reference-preview-v3",
+            "customer-data-subject-reference-preview-v4",
             tenant,
             party_id,
             import_cursor,
+            source_digest,
             selection_cursor,
             after_job,
             (after_source, after_external, after_version),
