@@ -101,7 +101,7 @@ export {
   TelegramConversationStatus, TelegramConversationLinkSource,
   TelegramMessageDirection, TelegramMessageOrigin, TelegramMessageStatus, TelegramOutboxStatus,
 } from "../gen/crm/communications/v2/telegram_pb";
-export { PrivacyCaseKind, PrivacyCaseStatus } from "../gen/crm/customer_privacy/v2/case_pb";
+export { PrivacyCaseKind, PrivacyCaseStatus, PrivacyScopeAdvisoryAction } from "../gen/crm/customer_privacy/v2/case_pb";
 export { RawPayloadPolicy, EnrichmentDraftStatusFilter } from "../gen/crm/customer_enrichment/v2/config_pb";
 export { CatalogItemKind, CatalogLifecycle } from "../gen/crm/catalog/v2/catalog_pb";
 export { CasePriority, CaseStatus, CommercialTermsSource, ReportObservationState, ReportClockState, FeedbackEvidenceSource, FeedbackEvidenceOutcome, FeedbackMeasurement } from "../gen/crm/support/v2/case_pb";
