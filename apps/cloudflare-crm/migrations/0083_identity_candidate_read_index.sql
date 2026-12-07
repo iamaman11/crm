@@ -1179,6 +1179,16 @@ WHEN EXISTS(SELECT 1 FROM crm_enrichment_requests q JOIN crm_privacy_communicati
  AND json_extract(p.state,'$.scope')='processing_and_communication')
 BEGIN SELECT RAISE(ABORT,'PRIVACY_PROCESSING_RESTRICTED'); END;
 
+-- The original Parties source import always appends field observations in
+-- the same D1 batch as its source binding, receipt and audit. Guard that
+-- commit boundary so a restriction racing preflight rolls back the batch.
+CREATE TRIGGER crm_party_source_observation_privacy_guard
+BEFORE INSERT ON crm_party_source_field_observations
+WHEN EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions p
+ WHERE p.tenant=NEW.tenant AND p.party_id=NEW.party_id AND p.status='active'
+ AND json_extract(p.state,'$.scope')='processing_and_communication')
+BEGIN SELECT RAISE(ABORT,'PRIVACY_PROCESSING_RESTRICTED'); END;
+
 -- Search immutable import mapping versions within original source/tenant.
 CREATE INDEX crm_customer_data_import_job_source_mapping
  ON crm_customer_data_import_jobs(tenant,source_id,json_extract(state,'$.mapping_version_id'),id);

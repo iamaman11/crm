@@ -625,6 +625,14 @@ pub(super) async fn import_source_batch(
                 ErrorCode::InvalidArgument,
             )));
         }
+        if super::customer_privacy::active_processing_restriction(db, tenant, &row.party_id)
+            .await?
+        {
+            return Ok(Err(MutationFailure::domain(
+                "PRIVACY_PROCESSING_RESTRICTED",
+                ErrorCode::FailedPrecondition,
+            )));
+        }
         let mapped = source_identity(db, tenant, source_id, &row.external_id_sha256).await?;
         let observed = if let Some(mapped_party_id) = mapped {
             let Some(expected_version) = row.expected_version else {

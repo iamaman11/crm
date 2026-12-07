@@ -880,24 +880,6 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
     restrictionId,privacyCaseId:restrictionCase,expectedPrivacyCaseVersion:7n,
     approvedPlanId:restrictionPlan.privacyCase?.actionPlanId??"",approvedPlanDigest:restrictionPlan.planDigest,
     scope:PrivacyRestrictionScope.PROCESSING_AND_COMMUNICATION,precondition:{idempotencyKey:"place-"+restrictionId}});
-  const blockedAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant);
-  const blocked=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records;
-  const blockedSubject=blocked.find(row=>row.partyId===ownParty);
-  assert.equal(blockedSubject?.blockedReason,"PRIVACY_PROCESSING_RESTRICTED");
-  assert.equal(blockedSubject?.displayName,"");
-  assert.equal(blockedSubject?.envelopeSha256,"");
-  assert.equal(blockedSubject?.kind,0);
-  assert.deepEqual(blocked.find(row=>row.partyId===other.party_id),beforeRestriction.find(row=>row.partyId===other.party_id));
-  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{
-    sourceId,externalIdSha256:originalEnvelope.externalIdSha256,partyId:ownParty,partyVersion:originalEnvelope.partyVersion,
-    envelopeSha256:originalEnvelope.envelopeSha256,precondition:{idempotencyKey:"privacy-data-sync-restricted-ack"}
-  })).body.code,"failed_precondition");
-  assert.deepEqual(await sql("SELECT party_id FROM crm_customer_data_sync_outbound WHERE tenant=?",tenant),[]);
-  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),blockedAudit);
-  await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,{
-    restrictionId,precondition:{expectedVersion:1n,idempotencyKey:"release-"+restrictionId}});
-  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records,beforeRestriction);
-  console.log(JSON.stringify({event:"crm.native-w8-processing-restriction-outbound-sync",result:"PASS",subject_only:true,values_withheld:true,ack_denied:true,read_only:true,released:true,external_delivery:false}));
   // A second validation-only job has the same authoritative source identity
   // for two existing subjects and a third as-yet-unresolved identifier.
   const secondBytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+
@@ -916,6 +898,48 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.ok(preparedOwn);
   assert.equal(preparedRows.filter(row=>row.party_id===other.party_id).length,1);
   assert.equal(preparedRows.filter(row=>row.party_id!==ownParty&&row.party_id!==other.party_id).length,1);
+  preparedJob=(await fixtureRpc(dispatch,sync.finalizePartyImportValidation,admin,{
+    importJobId:preparedJob.importJobId,expectedVersion:preparedJob.version,
+    precondition:{idempotencyKey:"privacy-data-prepared-finalize"},
+  })).body.importJob!;
+  const restrictedExecution={importJobId:preparedJob.importJobId,expectedVersion:preparedJob.version,
+    precondition:{idempotencyKey:"privacy-data-restricted-import-execute"}};
+  const importBefore=await sql("SELECT version,status,state FROM crm_customer_data_import_jobs WHERE tenant=? AND id=?",
+    tenant,preparedJob.importJobId);
+  const rowsBefore=await sql("SELECT row_id,version,status FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? ORDER BY row_position",
+    tenant,preparedJob.importJobId);
+  const importReceiptsBefore=await sql("SELECT COUNT(*) AS n FROM crm_party_import_receipts WHERE tenant=?",tenant);
+  const observationsBefore=await sql("SELECT COUNT(*) AS n FROM crm_party_source_field_observations WHERE tenant=?",tenant);
+  const partiesBefore=await sql("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant=?",tenant);
+  const blockedAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant);
+  assert.equal((await fixtureRpcError(dispatch,sync.startPartyImportExecution,admin,restrictedExecution)).body.code,"failed_precondition");
+  assert.deepEqual(await sql("SELECT version,status,state FROM crm_customer_data_import_jobs WHERE tenant=? AND id=?",
+    tenant,preparedJob.importJobId),importBefore);
+  assert.deepEqual(await sql("SELECT row_id,version,status FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? ORDER BY row_position",
+    tenant,preparedJob.importJobId),rowsBefore);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_party_import_receipts WHERE tenant=?",tenant),importReceiptsBefore);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_party_source_field_observations WHERE tenant=?",tenant),observationsBefore);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_party_records WHERE tenant=?",tenant),partiesBefore);
+  assert.deepEqual(await sql("SELECT key FROM crm_customer_data_operation_receipts WHERE tenant=? AND key=?",
+    tenant,restrictedExecution.precondition.idempotencyKey),[]);
+
+  const blocked=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records;
+  const blockedSubject=blocked.find(row=>row.partyId===ownParty);
+  assert.equal(blockedSubject?.blockedReason,"PRIVACY_PROCESSING_RESTRICTED");
+  assert.equal(blockedSubject?.displayName,"");
+  assert.equal(blockedSubject?.envelopeSha256,"");
+  assert.equal(blockedSubject?.kind,0);
+  assert.deepEqual(blocked.find(row=>row.partyId===other.party_id),beforeRestriction.find(row=>row.partyId===other.party_id));
+  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{
+    sourceId,externalIdSha256:originalEnvelope.externalIdSha256,partyId:ownParty,partyVersion:originalEnvelope.partyVersion,
+    envelopeSha256:originalEnvelope.envelopeSha256,precondition:{idempotencyKey:"privacy-data-sync-restricted-ack"}
+  })).body.code,"failed_precondition");
+  assert.deepEqual(await sql("SELECT party_id FROM crm_customer_data_sync_outbound WHERE tenant=?",tenant),[]);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),blockedAudit);
+  await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,{
+    restrictionId,precondition:{expectedVersion:1n,idempotencyKey:"release-"+restrictionId}});
+  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records,beforeRestriction);
+  console.log(JSON.stringify({event:"crm.native-w8-processing-restriction-outbound-sync",result:"PASS",subject_only:true,values_withheld:true,ack_denied:true,read_only:true,released:true,external_delivery:false}));
   // Invalid values do not establish identity. Only the original source
   // binding addresses a diagnostic to a known subject; a similar name does not.
   const conflictBytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+
@@ -1164,6 +1188,14 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.deepEqual(await sql("SELECT chunk_index FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=?",tenant,staleExport.exportJobId),[]);
   console.log(JSON.stringify({event:"crm.native-w8-privacy-party-export",result:"PASS",exact_subject:true,
     case_version_pinned:true,creation_receipt:true,artifact_bytes:true,full_privacy_completed:false}));
+  // Only after the exact scope assertions: retry the same uncommitted
+  // request after release, and prove that the original owner can proceed.
+  const resumed=(await fixtureRpc(dispatch,sync.startPartyImportExecution,admin,restrictedExecution)).body.importJob!;
+  assert.equal(resumed.status,ImportJobStatus.COMPLETED);
+  assert.equal(resumed.succeededRows,3);
+  assert.equal(resumed.checkpointRowPosition,3);
+  console.log(JSON.stringify({event:"crm.native-w8-processing-restriction-import",result:"PASS",
+    blocked_batch:true,unchanged_job_rows_receipts_audit:true,released_retry:true}));
   console.log(JSON.stringify({event:"crm.native-w8-privacy-data-operations",result:"PASS",
     partial_owner:true,subject_bound_import:true,subject_bound_prepared_row:true,unresolved_prepared_excluded:true,
     subject_bound_export_selection:true,subject_bound_sync_ack:true,subject_bound_invalid_diagnostic:true,
