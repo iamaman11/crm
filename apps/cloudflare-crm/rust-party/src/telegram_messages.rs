@@ -2096,6 +2096,45 @@ async fn cancel_unsent_intent(
     Ok(())
 }
 
+/// Retire the next permanently stale local authorization, even while the
+/// provider is offline. The candidate selection and current authority check
+/// are part of the same D1 write, so no stale snapshot can cancel a newly
+/// authorized item. Never touch SENDING or UNKNOWN.
+async fn cancel_stale_pending(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+) -> Result<bool, OwnerConnectionError> {
+    let result = bind(
+        db,
+        "UPDATE crm_telegram_outbox SET state='cancelled',lease_expires_at=NULL,\
+         retry_after=NULL,error_code='reply_not_authorized',version=version+1,\
+         updated_at=MAX(updated_at+1,CAST(?3 AS INTEGER)) \
+         WHERE tenant=?1 AND account_id=?2 AND state IN ('queued','claimed','retry_scheduled') \
+         AND outbox_id=(SELECT o.outbox_id FROM crm_telegram_outbox o \
+           JOIN crm_telegram_accounts a ON a.tenant=o.tenant AND a.account_id=o.account_id \
+           AND a.session_generation=o.session_generation AND a.status='active' \
+           WHERE o.tenant=?1 AND o.account_id=?2 AND o.state IN ('queued','claimed','retry_scheduled') \
+           AND NOT EXISTS(SELECT 1 FROM crm_telegram_outbox_reply_authority v \
+             WHERE v.tenant=o.tenant AND v.outbox_id=o.outbox_id) \
+           ORDER BY o.created_at,o.outbox_id LIMIT 1)",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(account_id),
+            JsValue::from_str(&now_nanos().to_string()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .run()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    match result.meta().ok().flatten().and_then(|meta| meta.changes) {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(OwnerConnectionError::Storage),
+    }
+}
+
 #[derive(Deserialize)]
 struct UnsentPolicyCandidate {
     outbox_id: String,
@@ -2345,6 +2384,9 @@ async fn dispatch_outbox_account(
     if account.status != "active" || account.generation != expected_generation {
         return Ok(false);
     }
+    if cancel_stale_pending(&db, tenant, account_id).await? {
+        return Ok(true);
+    }
     if reclaim_accepted_replies(&db, &runtime, tenant, &account).await? {
         return Ok(true);
     }
@@ -2565,6 +2607,7 @@ pub(crate) async fn dispatch_scheduled(
         // This is a local cancellation only; the same DO alarm still owns
         // all provider work and rechecks authorization at the SENDING fence.
         let result = async {
+            cancel_stale_pending(&db, &account.tenant, &account.account_id).await?;
             cancel_denied_pending(&db, &account.tenant, &account.account_id).await?;
             let (snapshot, runtime, db) =
                 load_runtime(env, &account.tenant, &account.account_id).await?;

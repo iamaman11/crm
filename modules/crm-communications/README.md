@@ -194,3 +194,11 @@ the original Consent owner before contacting an unavailable runtime. A denied
 intent is cancelled with its exact version and audited; no SENDING attempt is
 created. Provider dispatch remains exclusively in the account alarm. This local
 preflight does not replace the live policy check and D1 fence before sending.
+
+The existing dispatcher and scheduled owner also retire the next unsent
+intention whose pinned membership/team/grant/permit authority is stale. An
+atomic D1 statement selects and cancels that item, using a read-only projection
+of the original owner records; the original claim/send triggers remain final.
+This prevents a stale authorization from indefinitely obstructing the queue,
+without treating an expired lease as revoked authorization or touching started
+and uncertain provider effects.

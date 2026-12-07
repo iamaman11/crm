@@ -480,3 +480,33 @@ BEGIN
     AND reply_grant_id=NEW.grant_id AND reply_grant_version=OLD.version
     AND state IN ('queued','claimed','retry_scheduled');
 END;
+
+-- Read-only projection of the durable authority pinned by an outbox intent.
+-- The original 0068 claim/send guards remain the final write boundary.
+-- A stale membership or team version cannot become valid again merely
+-- because the human obtains a fresh grant. This view does not authorize
+-- provider effects: the account lease and live Consent check are separate.
+CREATE VIEW crm_telegram_outbox_reply_authority AS
+SELECT o.tenant,o.outbox_id
+FROM crm_telegram_outbox o
+JOIN crm_telegram_accounts a ON a.tenant=o.tenant AND a.account_id=o.account_id
+JOIN crm_telegram_account_grants g ON g.tenant=o.tenant AND g.grant_id=o.reply_grant_id
+  AND g.account_id=o.account_id
+JOIN crm_telegram_reply_permits p ON p.tenant=o.tenant AND p.permit_id=o.reply_permit_id
+  AND p.conversation_id=o.conversation_id
+JOIN crm_telegram_conversations c ON c.tenant=o.tenant AND c.conversation_id=o.conversation_id
+  AND c.account_id=o.account_id
+JOIN crm_telegram_messages m ON m.tenant=p.tenant AND m.message_id=p.source_inbound_message_id
+  AND m.conversation_id=p.conversation_id
+JOIN crm_users u ON u.tenant_id=o.tenant AND u.email=o.actor_identity
+WHERE a.status='active' AND a.session_generation=o.session_generation
+  AND c.status='open' AND p.status='active' AND p.issued_at<=o.created_at
+  AND m.direction='inbound' AND m.origin='telegram'
+  AND g.status='active' AND g.permission='reply' AND g.version=o.reply_grant_version
+  AND (a.mode='shared' OR (g.subject_kind=a.assignment_kind AND g.subject_id=a.assignment_id))
+  AND u.active=1 AND u.version=o.actor_membership_version AND u.email NOT LIKE 'service:%'
+  AND ((g.subject_kind='employee' AND g.subject_id=u.email AND o.reply_team_version IS NULL)
+    OR (g.subject_kind='team' AND EXISTS (
+      SELECT 1 FROM crm_access_teams tm JOIN json_each(tm.state,'$.member_emails') member
+      WHERE tm.tenant=o.tenant AND tm.id=g.subject_id AND tm.version=o.reply_team_version
+        AND json_extract(tm.state,'$.active')=1 AND member.value=u.email)));
