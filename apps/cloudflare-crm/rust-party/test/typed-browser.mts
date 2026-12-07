@@ -1330,8 +1330,12 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await detailsFromBoard.getByRole("link",{
      name:"browser-"+runId+"@example.org",exact:true
    }).waitFor();
-   // SK-05 adds Account -> Deal history entries after the original board.
-   // Back must restore each visited card before returning to Kanban.
+   // SK-05 and Customer 360 add Account -> Party -> Deal history entries
+   // after the original board. Back restores every visited route.
+   await page.goBack();
+   await page.getByRole("heading",{name:"Люди и организации",exact:true}).waitFor();
+   assert.equal(new URL(page.url()).hash,"#parties?partyId="+encodeURIComponent(partyId));
+   await expect(partyAccount).toContainText("Основной участник");
    await page.goBack();
    await page.getByRole("heading",{name:"Карточка клиента",exact:true}).waitFor();
    assert.equal(new URL(page.url()).hash,"#accounts/"+accountId);
