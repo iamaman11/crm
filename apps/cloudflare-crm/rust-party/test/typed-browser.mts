@@ -39,6 +39,7 @@ import {IdentityResolutionService} from "../../../../packages/client/gen/crm/ide
 import {InteractionService} from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
+import {CustomerDataOperationsService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import {PrivacyCaseService} from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 
 type RpcMethod = Parameters<typeof fixtureRpcPath>[0];
