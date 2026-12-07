@@ -188,3 +188,9 @@ there is no additional configure round-trip; the command is consumed once.
 The DO and native journal still enforce session generation and replay fencing.
 This narrows the pre-effect race window without claiming distributed atomicity
 with the provider: a revoke after SENDING cannot guarantee no external effect.
+
+The existing scheduled recovery also checks the oldest unsent intention against
+the original Consent owner before contacting an unavailable runtime. A denied
+intent is cancelled with its exact version and audited; no SENDING attempt is
+created. Provider dispatch remains exclusively in the account alarm. This local
+preflight does not replace the live policy check and D1 fence before sending.

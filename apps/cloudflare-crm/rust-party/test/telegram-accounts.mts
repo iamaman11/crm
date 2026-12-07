@@ -31,6 +31,7 @@ type Fixture = {
   viewer: string;
   tenantB: string;
   jwt: (email: string) => string;
+  runScheduled: () => Promise<void>;
 };
 
 const receipt = (value: { requestId: string; resourceVersion: bigint } | undefined, response: { headers: Pick<Headers, "get"> }, version: bigint) => {
@@ -39,7 +40,7 @@ const receipt = (value: { requestId: string; resourceVersion: bigint } | undefin
   assert.equal(value.resourceVersion, version);
 };
 
-export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, tenantB, jwt }: Fixture) {
+export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, tenantB, jwt, runScheduled }: Fixture) {
   const rpc = TelegramAccountService.method;
   const ownerEmail = "telegram-owner-" + randomUUID() + "@example.test";
   await sql(
@@ -1269,6 +1270,21 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   })).status,403);
   assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_telegram_outbox WHERE tenant='tenant-a' AND conversation_id=?",conversationId))[0]?.n),outboxBeforeDeny);
   assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_telegram_mutation_receipts WHERE tenant='tenant-a' AND idempotency_key=?",deniedKey))[0]?.n),0);
+  // A real queued signed intent predates the Consent suppression. Execute
+  // the existing scheduled Worker, not a fixture UPDATE or mocked policy.
+  const pendingPolicy=(await sql("SELECT outbox_id,state FROM crm_telegram_outbox WHERE tenant='tenant-a' AND account_id=? "+
+    "AND state IN ('queued','claimed','retry_scheduled') ORDER BY created_at,outbox_id LIMIT 1",activeAccountId))[0];
+  assert.ok(pendingPolicy?.outbox_id);
+  const pendingId=String(pendingPolicy.outbox_id);
+  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_telegram_dispatch_attempts WHERE tenant='tenant-a' AND outbox_id=?",pendingId))[0]?.n),0);
+  await runScheduled();
+  const cancelledPolicy=(await sql("SELECT state,error_code FROM crm_telegram_outbox WHERE tenant='tenant-a' AND outbox_id=?",pendingId))[0];
+  assert.equal(cancelledPolicy?.state,"cancelled","the actual scheduled owner must cancel the already-queued denied reply");
+  assert.equal(cancelledPolicy?.error_code,"reply_not_authorized");
+  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_telegram_dispatch_attempts WHERE tenant='tenant-a' AND outbox_id=?",pendingId))[0]?.n),0);
+  assert.equal((await sql("SELECT state FROM crm_telegram_outbox WHERE tenant='tenant-a' AND outbox_id=?",revokeRaceIds[2]!))[0]?.state,"sending",
+    "local denial cannot cancel an already-crossed SENDING fence");
+  console.log(JSON.stringify({event:"crm.native-communications-consent-after-queue",result:"PASS",scheduled_owner:true,zero_send_attempts:true,started_preserved:true}));
 
   const revokeReplyKey="telegram-revoke-reply-"+randomUUID();
   const revokeReply = await fixtureRpc(dispatch, rpc.revokeAccountGrant, admin, {

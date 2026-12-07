@@ -108,7 +108,11 @@ registerNativeTests(async ({cwd,base,worker,testHarness,sql,statement,batch,part
 
  const {r3Contact}=await verifyConsent({dispatch:rpcFetch,sql,id,contactId,pagingPersonId,admin,viewer,tenantB,knownService});
  await verifyTelegramAccountStorage({sql,dispatch:rpcFetch,admin});
- await verifyTelegramAccountRpc({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});
+ await verifyTelegramAccountRpc({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,
+   runScheduled:async()=>{
+     const result=await worker.scheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
+     assert.equal(result.outcome,"ok");
+   }});
 
  // Original crm-sales v2: generated binary Connect, original Deal aggregate,
 // one tenant D1, exact money, CAS, receipt replay, and atomic stage->Activity.

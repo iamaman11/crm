@@ -2096,6 +2096,51 @@ async fn cancel_unsent_intent(
     Ok(())
 }
 
+#[derive(Deserialize)]
+struct UnsentPolicyCandidate {
+    outbox_id: String,
+    conversation_id: String,
+    peer_user_id: String,
+    version: String,
+}
+
+/// A denied queued intention must be cancellable even when the provider
+/// is offline or waiting. Inspect only the next unsent item for this
+/// account; never touch SENDING or UNKNOWN outcomes.
+async fn cancel_denied_pending(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+) -> Result<(), OwnerConnectionError> {
+    let candidate = bind(
+        db,
+        "SELECT o.outbox_id,o.conversation_id,CAST(c.peer_user_id AS TEXT) AS peer_user_id,\
+         CAST(o.version AS TEXT) AS version FROM crm_telegram_outbox o \
+         JOIN crm_telegram_conversations c ON c.tenant=o.tenant AND c.conversation_id=o.conversation_id \
+         JOIN crm_telegram_accounts a ON a.tenant=o.tenant AND a.account_id=o.account_id \
+         AND a.session_generation=o.session_generation AND a.status='active' \
+         WHERE o.tenant=? AND o.account_id=? AND o.state IN ('queued','claimed','retry_scheduled') \
+         ORDER BY o.created_at,o.outbox_id LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(account_id)],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<UnsentPolicyCandidate>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    if let Some(intent) = candidate {
+        match require_support_policy(db, tenant, &intent.peer_user_id, &intent.conversation_id)
+            .await
+        {
+            Ok(_) => {}
+            Err(OwnerConnectionError::NotAuthorized) => {
+                cancel_unsent_intent(db, tenant, &intent.outbox_id, &intent.version).await?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 struct DispatchLease<'a> {
     owner: &'a str,
     expires_at: i64,
@@ -2481,8 +2526,8 @@ struct ScheduledAccount {
     account_id: String,
 }
 
-/// Cron is only a recovery trigger for missed notifications or stopped
-/// containers. All provider recovery and sends run via the same account alarm.
+/// Cron recovers missed notifications and locally cancels denied unsent work.
+/// All provider recovery and sends run via the same account alarm.
 pub(crate) async fn dispatch_scheduled(
     env: &Env,
     scheduled_at: i64,
@@ -2516,7 +2561,11 @@ pub(crate) async fn dispatch_scheduled(
     .results::<ScheduledAccount>()
     .map_err(|_| OwnerConnectionError::Storage)?;
     for account in accounts {
+        // Apply the original Consent policy before any provider dependency.
+        // This is a local cancellation only; the same DO alarm still owns
+        // all provider work and rechecks authorization at the SENDING fence.
         let result = async {
+            cancel_denied_pending(&db, &account.tenant, &account.account_id).await?;
             let (snapshot, runtime, db) =
                 load_runtime(env, &account.tenant, &account.account_id).await?;
             if snapshot.status != "active" {
