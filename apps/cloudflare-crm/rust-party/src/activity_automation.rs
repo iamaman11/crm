@@ -175,6 +175,7 @@ pub(super) struct ApprovalGateRow {
     pub pinned_subject: String,
     pub pinned_assignee_email: String,
     pub pinned_due_at_unix_nanos: Option<i64>,
+    pub pinned_due_after_seconds: i64,
 }
 
 #[derive(Clone, Deserialize)]
@@ -222,6 +223,8 @@ pub(super) struct RunRow {
     pub last_error_code: Option<String>,
     pub task_id: String,
     pub task_intent: String,
+    task_due_delay_seconds: i64,
+    task_due_anchor_millis: i64,
     pub status: String,
     pub requested_by: String,
     pub original_request_id: String,
@@ -1005,7 +1008,7 @@ const RUN_SELECT: &str = concat!(
     "CASE WHEN a.source_schedule_millis>0 THEN 'schedule_due' WHEN a.source_task_assignment_id<>'' THEN 'task_assignment_changed' WHEN a.source_health_id<>'' THEN 'health_threshold_crossed' WHEN a.source_case_id<>'' THEN 'case_assignment_changed' WHEN a.source_deal_id<>'' THEN 'deal_changed' ELSE a.source_type END AS source_type,",
     "a.source_id,a.source_deal_id,a.source_deal_action,a.source_case_id,a.source_health_id,a.source_health_previous_id,a.source_task_assignment_id,",
     "a.source_overdue_task_id,a.source_overdue_episode,a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.manual_initiator_version,a.condition_evidence_json,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
-    "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.status,a.requested_by,",
+    "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.task_due_delay_seconds,a.task_due_anchor_millis,a.status,a.requested_by,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_id') FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),'') AS wait_calendar_id,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_version') FROM crm_activity_automation_rule_versions v",
@@ -1046,7 +1049,8 @@ const RUN_SELECT: &str = concat!(
     "'not_before_unix_millis',g.not_before_unix_millis,'expires_at_unix_millis',g.expires_at_unix_millis,",
     "'gate_status',g.gate_status,'pinned_subject',json_extract(a.task_intent,'$.subject'),",
     "'pinned_assignee_email',json_extract(a.task_intent,'$.assignee_email'),",
-    "'pinned_due_at_unix_nanos',json_extract(a.task_intent,'$.due_at_unix_nanos')) END AS approval_gate_json",
+    "'pinned_due_at_unix_nanos',json_extract(a.task_intent,'$.due_at_unix_nanos'),",
+    "'pinned_due_after_seconds',a.task_due_delay_seconds) END AS approval_gate_json",
     " FROM crm_activity_automation_runs a LEFT JOIN crm_activity_automation_approval_state g",
     " ON g.tenant=a.tenant AND g.run_seq=a.seq"
 );
@@ -1221,7 +1225,7 @@ pub(super) async fn execute_interaction(
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
             priority: activity_tasks::Priority::High,
-            due_at_unix_nanos: plan.due_at_unix_nanos,
+            due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
         let snapshot = serde_json::to_string(&input).map_err(|_| storage())?;
@@ -1232,9 +1236,9 @@ pub(super) async fn execute_interaction(
                 "INSERT INTO crm_activity_automation_runs",
                 "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,interaction_id,task_id,",
                 "task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
-                "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,manual_initiator_version)",
+                "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,manual_initiator_version,task_due_delay_seconds)",
                 " SELECT ?,r.id,r.version,s.event_id,'interaction_created',s.source_id,s.source_version,s.source_id,?,?,?,?,'pending',?,?,?,?,?,?,?,?,",
-                " CASE WHEN r.wait_after_seconds>0 OR r.approval_mode<>'none' THEN COALESCE(u.version,0) ELSE 0 END",
+                " CASE WHEN r.wait_after_seconds>0 OR r.approval_mode<>'none' THEN COALESCE(u.version,0) ELSE 0 END,r.due_after_seconds",
                 " FROM crm_activity_automation_rules r",
                 " JOIN crm_activity_automation_source_events s ON s.tenant=r.tenant",
                 " LEFT JOIN crm_users u ON u.tenant_id=r.tenant AND u.email=? AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'",
@@ -1443,7 +1447,7 @@ async fn execute_claimed(
         }
         RunDisposition::RetryReady | RunDisposition::ReconcileReceipt => {}
     }
-    let input: activity_tasks::CreateInput =
+    let mut input: activity_tasks::CreateInput =
         serde_json::from_str(&row.task_intent).map_err(|_| storage())?;
     if input.id != row.task_id {
         return Err(ConnectError::unavailable(
@@ -1463,6 +1467,7 @@ async fn execute_claimed(
     .await
     .map_err(|_| storage())?
     .is_some();
+    let mut due_anchor = row.task_due_anchor_millis;
     if !has_receipt {
         if row.source_type == "task_overdue" {
             // Preserve the full nanosecond timestamp and fence against a concurrent
@@ -1562,7 +1567,7 @@ async fn execute_claimed(
                 });
             }
         }
-        acquire_attempt(
+        due_anchor = acquire_attempt(
             db,
             context.tenant,
             &row,
@@ -1571,6 +1576,17 @@ async fn execute_claimed(
             context.now,
         )
         .await?;
+    }
+    if row.task_due_delay_seconds > 0 {
+        if due_anchor <= 0 {
+            return Err(storage());
+        }
+        input.due_at_unix_nanos = Some(
+            due_anchor
+                .checked_mul(1_000_000)
+                .and_then(|anchor| anchor.checked_add(row.task_due_delay_seconds * 1_000_000_000))
+                .ok_or_else(storage)?,
+        );
     }
     let result = if context.system_actor {
         activity_tasks::create_automation_typed(
@@ -1901,8 +1917,8 @@ async fn claim_scheduled_run(
             "INSERT INTO crm_activity_automation_runs",
             "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,",
             "source_deal_id,source_deal_action,source_case_id,source_health_id,source_health_previous_id,source_task_assignment_id,source_overdue_task_id,source_overdue_episode,source_schedule_millis,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
-            "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code)",
-            " SELECT ?,r.id,r.version,?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?,?",
+            "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,task_due_delay_seconds)",
+            " SELECT ?,r.id,r.version,?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?",
             " FROM crm_activity_automation_dispatch_versions r WHERE r.tenant=? AND r.id=?",
             " AND r.version=? AND r.trigger=? AND (",
             " (r.trigger='task_overdue' AND r.version=r.current_version)",
@@ -1948,6 +1964,7 @@ async fn claim_scheduled_run(
             scheduling_error
                 .map(JsValue::from_str)
                 .unwrap_or(JsValue::NULL),
+            JsValue::from_f64(rule.due_after_seconds as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(&rule.rule_id),
             JsValue::from_f64(rule.version as f64),
@@ -2274,7 +2291,9 @@ async fn dispatch_tenant(
     .results::<DueSchedule>()
     .map_err(|_| storage())?;
     for candidate in schedules {
-        let Some(rule) = scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await? else {
+        let Some(rule) =
+            scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await?
+        else {
             continue;
         };
         if rule.version != candidate.rule_version || rule.enabled != 1 {
@@ -2304,7 +2323,7 @@ async fn dispatch_tenant(
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
             priority: activity_tasks::Priority::High,
-            due_at_unix_nanos: plan.due_at_unix_nanos,
+            due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
         if let Some(row) = claim_scheduled_run(
@@ -2378,7 +2397,9 @@ async fn dispatch_tenant(
     .results::<ScheduledDealSource>()
     .map_err(|_| storage())?;
     for candidate in deals {
-        let Some(rule) = scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await? else {
+        let Some(rule) =
+            scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await?
+        else {
             continue;
         };
         let changed = candidate.action != "created";
@@ -2430,7 +2451,7 @@ async fn dispatch_tenant(
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
             priority: activity_tasks::Priority::High,
-            due_at_unix_nanos: plan.due_at_unix_nanos,
+            due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
         if let Some(row) = claim_scheduled_run(
@@ -2510,7 +2531,9 @@ async fn dispatch_tenant(
     .results::<ScheduledAssignmentSource>()
     .map_err(|_| storage())?;
     for candidate in cases {
-        let Some(rule) = scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await? else {
+        let Some(rule) =
+            scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await?
+        else {
             continue;
         };
         if rule.version != candidate.rule_version
@@ -2553,7 +2576,7 @@ async fn dispatch_tenant(
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
             priority: activity_tasks::Priority::High,
-            due_at_unix_nanos: plan.due_at_unix_nanos,
+            due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
         if let Some(row) = claim_scheduled_run(
@@ -2633,7 +2656,9 @@ async fn dispatch_tenant(
     .results::<ScheduledAssignmentSource>()
     .map_err(|_| storage())?;
     for candidate in task_assignments {
-        let Some(rule) = scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await? else {
+        let Some(rule) =
+            scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await?
+        else {
             continue;
         };
         if rule.version != candidate.rule_version
@@ -2676,7 +2701,7 @@ async fn dispatch_tenant(
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
             priority: activity_tasks::Priority::High,
-            due_at_unix_nanos: plan.due_at_unix_nanos,
+            due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
         if let Some(row) = claim_scheduled_run(
@@ -2755,7 +2780,9 @@ async fn dispatch_tenant(
     .results::<ScheduledHealthSource>()
     .map_err(|_| storage())?;
     for candidate in health {
-        let Some(rule) = scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await? else {
+        let Some(rule) =
+            scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await?
+        else {
             continue;
         };
         if rule.version != candidate.rule_version
@@ -2796,7 +2823,7 @@ async fn dispatch_tenant(
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
             priority: activity_tasks::Priority::High,
-            due_at_unix_nanos: plan.due_at_unix_nanos,
+            due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
         if let Some(row) = claim_scheduled_run(
@@ -2883,7 +2910,9 @@ async fn dispatch_tenant(
     .results::<ScheduledTaskSource>()
     .map_err(|_| storage())?;
     for candidate in overdue {
-        let Some(rule) = scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await? else {
+        let Some(rule) =
+            scheduled_rule(db, tenant, &candidate.rule_id, candidate.rule_version).await?
+        else {
             continue;
         };
         if rule.version != candidate.rule_version
@@ -2929,7 +2958,7 @@ async fn dispatch_tenant(
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
             priority: activity_tasks::Priority::High,
-            due_at_unix_nanos: plan.due_at_unix_nanos,
+            due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
         if let Some(row) = claim_scheduled_run(
@@ -2991,11 +3020,14 @@ async fn acquire_attempt(
     actor: &str,
     request_id: &str,
     now: i64,
-) -> Result<(), ConnectError> {
+) -> Result<i64, ConnectError> {
     let _write = bind(
         db,
         concat!(
             "UPDATE crm_activity_automation_runs SET attempt_count=attempt_count+1,",
+            "task_due_anchor_millis=CASE WHEN task_due_delay_seconds>0 AND task_due_anchor_millis=0",
+            " THEN CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)",
+            " ELSE task_due_anchor_millis END,",
             "wait_released_at_unix_millis=CASE WHEN wait_until_unix_millis>0 AND wait_released_at_unix_millis=0 THEN ? ELSE wait_released_at_unix_millis END,",
             "lease_request_id=?,lease_actor=?,lease_until_unix_millis=unixepoch('now')*1000+60000,",
             "next_attempt_at_unix_millis=unixepoch('now')*1000+60000+(?<<attempt_count)",
@@ -3042,7 +3074,7 @@ async fn acquire_attempt(
         && fresh.lease_active == 1
         && fresh.cancel_request_id.is_none()
     {
-        Ok(())
+        Ok(fresh.task_due_anchor_millis)
     } else {
         Err(ConnectError::aborted("AUTOMATION_ATTEMPT_NOT_ACQUIRED"))
     }

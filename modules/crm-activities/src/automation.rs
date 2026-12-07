@@ -540,8 +540,9 @@ impl AutomationRule {
         kind: AutomationTrigger,
         source_id: &str,
     ) -> Result<RecordId, SdkError> {
-        let identity = serde_json::to_vec(&(self.rule_id.as_str(), self.version, kind.code(), source_id))
-            .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
+        let identity =
+            serde_json::to_vec(&(self.rule_id.as_str(), self.version, kind.code(), source_id))
+                .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
         RecordId::try_new(format!("automation-{:x}", Sha256::digest(identity)))
             .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))
     }

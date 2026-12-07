@@ -376,7 +376,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         <p>ID: {rule.ruleId} · Версия: {rule.version.toString()} ·
           {rule.enabled?" Активно":" Отключено"}</p>
         <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
-          Срок после запуска: {rule.dueAfterSeconds.toString()} сек.</p>
+          Срок после начала создания задачи: {rule.dueAfterSeconds.toString()} сек.</p>
         {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
         {rule.waitAfterSeconds>0n&&<p>Ожидание до выполнения: {rule.waitAfterSeconds.toString()} сек.
           {rule.waitCalendarId?" · Рабочий календарь "+rule.waitCalendarId+" · Версия "+rule.waitCalendarVersion.toString():" · UTC"}</p>}
@@ -513,9 +513,10 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             {eligible.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
           </SelectField>
           <QueryNotice query={members}/>
-          <TextField label="Срок задачи от начала запуска (секунды; 0 — без срока)"
+          <TextField label="Срок после начала создания задачи (секунды; 0 — без срока)"
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
+          {trigger===AutomationTrigger.TASK_OVERDUE&&<p>Одна задача на каждый эпизод просрочки. Перенос срока или повторное открытие создаёт новый эпизод; редактирование правила само по себе не повторяет запуск.</p>}
           {trigger===AutomationTrigger.SCHEDULE_DUE&&<>
             <p>Такты до первой публикации версии не запускаются; пропущенные в период действия версии догоняются по очереди даже после редактирования. Календарная серия сохраняет время суток выбранного часового пояса и исходный день месяца.</p>
             <AccountPicker label="Клиент для расписания" value={scheduleAccount}
@@ -574,6 +575,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           <fieldset style={{minInlineSize:0}}>
             <legend>Условия выполнения</legend>
             <p>Группы объединяются через ИЛИ, условия внутри группы — через И. Неизвестный факт не разрешает действие.</p>
+            {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>Условия по числовому баллу проверяются только при изменении категории здоровья; изменение балла внутри одной категории не является событием.</p>}
             {conditions.map((group,groupIndex)=><fieldset key={groupIndex} style={{minInlineSize:0}}>
               <legend>Группа {groupIndex+1}</legend>
               {group.map((predicate,predicateIndex)=>{
@@ -640,7 +642,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           </fieldset>
           <fieldset style={{minInlineSize:0}}>
             <legend>Согласование запуска</legend>
-            <p>Срок задачи фиксируется при запуске и не переносится из-за ожидания или согласования. Если согласование затянулось, задача может быть создана уже просроченной. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока согласования.</p>
+            <p>Срок задачи отсчитывается от первой попытки создания после ожидания и согласования. Повтор не переносит уже зафиксированный срок. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока согласования.</p>
             <SelectField label="Режим согласования" value={String(approvalMode)}
               onChange={e=>{const next=Number(e.target.value) as AutomationApprovalMode;setApprovalMode(next);
                 if(next===AutomationApprovalMode.SINGLE){setSecondApprover("");if(escalationSlot==="2")setEscalationSlot("0");}if(next!==AutomationApprovalMode.PARALLEL)setJoinAny(false);ruleMutation.changed();}}>
@@ -745,6 +747,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         {gate&&<section aria-label="Согласование запуска">
           <h3>{approvalStatusLabel(gate.status)}</h3>
           <p>Согласуемая задача: {gate.pinnedSubject} · Исполнитель: {gate.pinnedAssigneeEmail}</p>
+          {gate.pinnedDueAfterSeconds>0n&&<p>Срок задачи после начала создания: {gate.pinnedDueAfterSeconds.toString()} сек.</p>}
           {gate.pinnedDueAtUnixNanos!==undefined&&<p>Срок задачи: {new Date(Number(gate.pinnedDueAtUnixNanos/1_000_000n)).toLocaleString("ru-RU")}</p>}
           {gate.mode===AutomationApprovalMode.PARALLEL&&<p>Объединение: {gate.joinAny?"достаточно одного одобрения":"требуются оба одобрения"}</p>}
           <p>{gate.firstApprover}{gate.firstDelegate&&" → "+gate.firstDelegate}: {decisionLabel(gate.firstDecision)}</p>

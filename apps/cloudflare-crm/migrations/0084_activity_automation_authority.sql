@@ -1130,3 +1130,32 @@ AFTER INSERT ON crm_activity_automation_runs WHEN NEW.source_overdue_episode>0
  AND a.source_type='task_overdue' AND a.source_overdue_episode=0 AND a.source_id=NEW.source_overdue_task_id
  AND a.source_version>=NEW.source_overdue_episode AND a.source_version<=NEW.source_version))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_OVERDUE_EPISODE_INVALID'); END;
+
+-- New runs pin a relative Task deadline, not the time spent waiting for
+-- orchestration. The first acquired effect attempt fixes the absolute anchor.
+-- Legacy Task intent and receipts retain their original absolute deadline.
+ALTER TABLE crm_activity_automation_runs ADD COLUMN task_due_delay_seconds INTEGER NOT NULL DEFAULT 0
+ CHECK(task_due_delay_seconds BETWEEN 0 AND 31536000);
+ALTER TABLE crm_activity_automation_runs ADD COLUMN task_due_anchor_millis INTEGER NOT NULL DEFAULT 0
+ CHECK(task_due_anchor_millis>=0 AND (task_due_anchor_millis=0 OR task_due_delay_seconds>0));
+CREATE TRIGGER crm_activity_automation_due_delay_guard
+ AFTER INSERT ON crm_activity_automation_runs WHEN NEW.task_due_delay_seconds>0
+ AND (json_extract(NEW.task_intent,'$.due_at_unix_nanos') IS NOT NULL OR NEW.task_due_anchor_millis<>0
+ OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_rule_versions v WHERE v.tenant=NEW.tenant
+ AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+ AND json_extract(v.state,'$.due_after_seconds')=NEW.task_due_delay_seconds))
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_DUE_POLICY_INVALID'); END;
+CREATE TRIGGER crm_activity_automation_due_anchor_guard
+ BEFORE UPDATE ON crm_activity_automation_runs
+ WHEN NEW.task_due_delay_seconds IS NOT OLD.task_due_delay_seconds OR
+ (NEW.task_due_anchor_millis IS NOT OLD.task_due_anchor_millis AND
+ (OLD.task_due_anchor_millis<>0 OR NEW.task_due_anchor_millis<=0
+ OR NEW.attempt_count<>OLD.attempt_count+1 OR OLD.task_due_delay_seconds=0))
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_DUE_ANCHOR_IMMUTABLE'); END;
+CREATE TRIGGER crm_activity_automation_due_effect_guard
+ BEFORE INSERT ON crm_activity_task_records
+ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id
+ AND a.task_due_delay_seconds>0 AND (a.task_due_anchor_millis<=0
+ OR json_extract(NEW.state,'$.due_at_unix_nanos') IS NOT
+ (a.task_due_anchor_millis*1000000+a.task_due_delay_seconds*1000000000)))
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_DUE_ANCHOR_MISMATCH'); END;

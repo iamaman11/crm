@@ -831,6 +831,7 @@ impl AutomationV2Service {
             pinned_subject: row.pinned_subject.clone(),
             pinned_assignee_email: row.pinned_assignee_email.clone(),
             pinned_due_at_unix_nanos: row.pinned_due_at_unix_nanos,
+            pinned_due_after_seconds: row.pinned_due_after_seconds,
             ..Default::default()
         })
     }

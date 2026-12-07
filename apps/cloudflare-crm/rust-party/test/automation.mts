@@ -1018,9 +1018,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await sql(
      "SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_type='task_overdue' AND source_id=?",
      "tenant-a",overdueRuleId,rescheduledSourceId))[0]?.n,0);
-   // A new published rule version is a distinct source identity. The same
-   // still-overdue Task may be consumed once by that new version, but repeated
-   // ticks of either version remain idempotent.
+   // An edit cannot re-arm a consumed overdue episode. A real deadline
+   // change can, even without publishing a new rule version.
    const revisedRule=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ruleId:overdueRuleId,trigger:2,enabled:true,
      taskSubject:"Overdue follow-up revision "+suffix,assigneeEmail:person,
@@ -1030,16 +1029,51 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(revisedRule.status,200,formatRpcFailure(revisedRule));
    await tick();
    await tick();
-   const versionedRuns=await sql(
-     "SELECT rule_version,task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_type='task_overdue' AND source_id=? ORDER BY rule_version",
+   const versionedRuns=()=>sql(
+     "SELECT rule_version,source_id,source_overdue_episode,task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_type='task_overdue' AND source_overdue_task_id=? ORDER BY seq",
      "tenant-a",overdueRuleId,overdueSourceId);
-   assert.equal(versionedRuns.length,2,"each published rule version may consume a Task source once");
-   assert.deepEqual(versionedRuns.map(row=>row.rule_version),[1,2]);
-   assert.equal(versionedRuns[1]?.status,"committed");
-   assert.notEqual(versionedRuns[0]?.task_id,versionedRuns[1]?.task_id);
-   assert.equal((await sql(
-     "SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",
-     "tenant-a",String(versionedRuns[1]?.task_id)))[0]?.n,1);
+   const initialEpisodes=await versionedRuns();
+   assert.equal(initialEpisodes.length,1,"editing a rule cannot duplicate a reminder for the same overdue episode");
+   assert.equal(initialEpisodes[0]?.rule_version,1);
+   const secondDue=BigInt(Math.floor((Date.now()+180_000)/1000));
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,knownService,{
+     taskId:overdueSourceId,dueAt:{operation:{case:"set",value:{seconds:secondDue,nanos:0}}},
+     precondition:{expectedVersion:1n,idempotencyKey:"automation-overdue-second-deadline-"+suffix}
+   })).status,200);
+   await tick();
+   assert.deepEqual(await versionedRuns(),initialEpisodes,"future deadline cannot trigger early");
+   const secondTick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Number(secondDue*1000n))})).outcome,"ok");
+   await Promise.all([secondTick(),secondTick()]);await secondTick();
+   const episodes=await versionedRuns();
+   assert.equal(episodes.length,2);
+   assert.deepEqual(episodes.map(row=>row.rule_version),[1,2]);
+   assert.deepEqual(episodes.map(row=>row.source_overdue_episode),[1,2]);
+   assert.equal(episodes[1]?.status,"committed");
+   assert.notEqual(episodes[0]?.task_id,episodes[1]?.task_id);
+   assert.notEqual(episodes[0]?.source_id,episodes[1]?.source_id);
+   const secondRead={ruleId:overdueRuleId,sourceType:2,sourceId:String(episodes[1]?.source_id),expectedRuleVersion:2n};
+   const secondRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,secondRead)).body.run;
+   assert.equal(secondRun?.sourceRecordId,overdueSourceId);
+   assert.equal(secondRun?.taskId,episodes[1]?.task_id);
+   await reloadAutomationWorker();await secondTick();
+   assert.deepEqual(await versionedRuns(),episodes);
+   for(const episode of episodes)assert.equal((await sql(
+     "SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(episode.task_id)))[0]?.n,1);
+   const thirdDue=secondDue+120n;
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,knownService,{
+     taskId:overdueSourceId,dueAt:{operation:{case:"set",value:{seconds:thirdDue,nanos:0}}},
+     precondition:{expectedVersion:2n,idempotencyKey:"automation-overdue-third-deadline-"+suffix}
+   })).status,200);
+   const thirdTick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Number(thirdDue*1000n))})).outcome,"ok");
+   await thirdTick();await thirdTick();
+   const thirdEpisodes=await versionedRuns();
+   assert.equal(thirdEpisodes.length,3);
+   assert.deepEqual(thirdEpisodes.map(row=>row.rule_version),[1,2,2]);
+   assert.deepEqual(thirdEpisodes.map(row=>row.source_overdue_episode),[1,2,3]);
+   assert.equal(thirdEpisodes[2]?.status,"committed");
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(thirdEpisodes[2]?.task_id)))[0]?.n,1);
+   console.log(JSON.stringify({event:"crm.native-w8-overdue-episodes",result:"PASS",rule_edit_no_duplicate:true,same_revision_rearms:true,
+     actual_reschedule_rearms:true,before_due_no_effect:true,replay_once:true,signed_source_readback:true,reload:true}));
 
    console.log(JSON.stringify({event:"crm.native-sk08a-autonomous-dispatch",result:"PASS",
      real_worker_scheduled:true,deal_created:true,task_overdue:true,closed_browser_independent:true,
@@ -1347,7 +1381,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,200);
    const ruleId="w8-wait-rule-"+suffix;
    const baseRule={ruleId,trigger:3,enabled:true,taskSubject:"Pinned wait "+suffix,
-     assigneeEmail:person,dueAfterSeconds:0n,waitAfterSeconds:120n};
+     assigneeEmail:person,dueAfterSeconds:60n,waitAfterSeconds:120n};
    const saved=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...baseRule,precondition:key("rule")});
    assert.equal(saved.status,200,formatRpcFailure(saved));
    const dealId="w8-wait-deal-"+suffix;
@@ -1393,6 +1427,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const readReceiptCount=()=>sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId);
    const persistedBefore=await readStoredRun();
    assert.equal(persistedBefore.length,1);
+   assert.equal(persistedBefore[0]?.task_due_delay_seconds,60);
+   assert.equal(persistedBefore[0]?.task_due_anchor_millis,0);
    assert.equal((await readReceiptCount())[0]?.n,0);
    await reloadAutomationWorker();
    assert.deepEqual(await readStoredRun(),persistedBefore,"native reload must preserve the exact durable run");
@@ -1412,6 +1448,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(completed?.waitReleasedAtUnixMillis,BigInt(due));
    assert.equal(completed?.attemptCount,1n);
    assert.deepEqual(completed?.stepHistory.map(step=>step.kind),[1,2,3,4,9]);
+   const deadline=(await sql("SELECT a.task_due_anchor_millis,a.task_due_delay_seconds,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) AS due_nanos FROM crm_activity_automation_runs a JOIN crm_activity_task_records t ON t.tenant=a.tenant AND t.id=a.task_id WHERE a.tenant=? AND a.task_id=?","tenant-a",pending.taskId))[0];
+   assert.ok(Number(deadline?.task_due_anchor_millis)>=Number(persistedBefore[0]?.created_at_unix_millis));
+   assert.equal(BigInt(String(deadline?.due_nanos)),BigInt(String(deadline?.task_due_anchor_millis))*1_000_000n+60_000_000_000n);
+   await reloadAutomationWorker();await tick(due+2);
+   assert.deepEqual((await sql("SELECT a.task_due_anchor_millis,a.task_due_delay_seconds,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) AS due_nanos FROM crm_activity_automation_runs a JOIN crm_activity_task_records t ON t.tenant=a.tenant AND t.id=a.task_id WHERE a.tenant=? AND a.task_id=?","tenant-a",pending.taskId))[0],deadline);
+   console.log(JSON.stringify({event:"crm.native-w8-relative-effect-deadline",result:"PASS",pinned_duration:true,not_anchored_while_waiting:true,exact_first_attempt_anchor:true,reload_replay:true}));
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId))[0]?.n,1);
    assert.equal((await sql("SELECT json_extract(task_intent,'$.subject') subject FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",pending.taskId))[0]?.subject,baseRule.taskSubject);
    // A new waiting v3 run is irrevocably fenced by explicit disable, unlike
@@ -1537,4 +1579,51 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w8-automation-business-calendar",result:"PASS",pinned_support_revision:true,
      iana_timezone:true,weekend_holiday:true,dst_transition:true,before_at_after:true,one_receipt:true,foreign_calendar_denied:true}));
  }
+ // No callback between committed source and enabled revision edit.
+ {
+   const suffix=randomUUID(),person="w8-window-"+suffix+"@example.test";
+   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w8-window-"+label+"-"+suffix,...(expectedVersion?{expectedVersion}:{})});
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{email:person,role:1,precondition:key("person")})).status,200);
+   const ruleId="w8-window-rule-"+suffix;
+   const put={ruleId,trigger:3,enabled:true,taskSubject:"Old revision "+suffix,assigneeEmail:person,dueAfterSeconds:0n};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...put,precondition:key("v1")})).status,200);
+   const before="w8-window-before-"+suffix,after="w8-window-after-"+suffix;
+   const create=async(id:string,label:string)=>assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(id,accountId,contactId),name:label,precondition:key(label)
+   })).status,200);
+   await create(before,"old-source");
+   const rows=()=>sql("SELECT source_id,rule_version,task_id,status,json_extract(task_intent,'$.subject') AS subject FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY rule_version,source_id","tenant-a",ruleId);
+   assert.deepEqual(await rows(),[]);
+   const next={...put,taskSubject:"New revision "+suffix};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...next,precondition:key("v2",1n)})).status,200);
+   await create(after,"new-source");
+   await reloadAutomationWorker();
+   const tick=async(at=Date.now())=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
+   await tick();await tick();
+   const observed=await rows();
+   assert.deepEqual(observed.map(x=>[x.source_id,x.rule_version,x.status,x.subject]),[[before,1,"committed",put.taskSubject],[after,2,"committed",next.taskSubject]]);
+   for(const row of observed)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
+   await reloadAutomationWorker();await tick();assert.deepEqual(await rows(),observed);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...next,enabled:false,precondition:key("disable",2n)})).status,200);
+   // A real due instant passes without calling the callback, then the rule
+   // is edited. Old due occurrence is claimed from the old publication.
+   const timerId="w8-window-timer-"+suffix,start=Date.now()+1500;
+   const timer={ruleId:timerId,trigger:8,enabled:true,taskSubject:"Old due "+suffix,assigneeEmail:person,dueAfterSeconds:0n,
+     scheduleAccountId:accountId,scheduleStartMillis:BigInt(start),scheduleIntervalSeconds:0n};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...timer,precondition:key("timer-v1")})).status,200);
+   await new Promise(resolve=>setTimeout(resolve,Math.max(0,start-Date.now()+30)));
+   const timerRows=()=>sql("SELECT rule_version,source_schedule_millis,task_id,status,json_extract(task_intent,'$.subject') AS subject FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY rule_version","tenant-a",timerId);
+   assert.deepEqual(await timerRows(),[]);
+   const newStart=Date.now()+120_000,newTimer={...timer,taskSubject:"New due "+suffix,scheduleStartMillis:BigInt(newStart)};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...newTimer,precondition:key("timer-v2",1n)})).status,200);
+   await reloadAutomationWorker();await tick();await tick();
+   assert.deepEqual((await timerRows()).map(x=>[x.rule_version,x.source_schedule_millis,x.status,x.subject]),[[1,start,"committed",timer.taskSubject]]);
+   await tick(newStart);await tick(newStart);
+   const timerObserved=await timerRows();
+   assert.deepEqual(timerObserved.map(x=>[x.rule_version,x.source_schedule_millis,x.status,x.subject]),[[1,start,"committed",timer.taskSubject],[2,newStart,"committed",newTimer.taskSubject]]);
+   for(const row of timerObserved)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...newTimer,enabled:false,precondition:key("timer-disable",2n)})).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-publication-windows",result:"PASS",unclaimed_event_kept:true,unclaimed_due_kept:true,old_new_boundaries:true,reload:true,one_receipt_per_source:true}));
+ }
+
 }

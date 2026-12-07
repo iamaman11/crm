@@ -53,7 +53,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const autoTitle="Browser SK08A follow-up "+runId;
    await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle);
    await page.getByLabel("Назначить активному сотруднику",{exact:true}).selectOption("native-viewer@example.test");
-   await page.getByLabel("Срок после выполнения (секунды; 0 — без срока)",{exact:true}).fill("3600");
+   await page.getByLabel("Срок после начала создания задачи (секунды; 0 — без срока)",{exact:true}).fill("3600");
    await page.getByLabel("Активировать правило",{exact:true}).check();
    await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
    const ruleRows=await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,autoTitle);
@@ -95,7 +95,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await page.getByLabel("Название новой задачи",{exact:true}).fill(dealFollowupTitle);
    await page.getByLabel("Назначить активному сотруднику",{exact:true})
      .selectOption("native-viewer@example.test");
-   await page.getByLabel("Срок после выполнения (секунды; 0 — без срока)",{exact:true}).fill("3600");
+   await page.getByLabel("Срок после начала создания задачи (секунды; 0 — без срока)",{exact:true}).fill("3600");
    await page.getByLabel("Активировать правило",{exact:true}).check();
    await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),
      AutomationService.method.putAutomationRule);
@@ -178,7 +178,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await page.getByLabel("Название новой задачи",{exact:true}).fill(overdueTitle);
    await page.getByLabel("Назначить активному сотруднику",{exact:true})
      .selectOption("native-viewer@example.test");
-   await page.getByLabel("Срок после выполнения (секунды; 0 — без срока)",{exact:true}).fill("0");
+   await page.getByLabel("Срок после начала создания задачи (секунды; 0 — без срока)",{exact:true}).fill("0");
    await page.getByLabel("Активировать правило",{exact:true}).check();
    await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),
      AutomationService.method.putAutomationRule);
