@@ -2368,7 +2368,8 @@ async fn contact_erasure_receipt(
     .first::<ContactErasureRow>(None)
     .await?;
     let Some(row) = row else { return Ok(None) };
-    if row.idem_digest != hash || row.case_id != input.case_id || row.contact_id != input.contact_id {
+    if row.idem_digest != hash || row.case_id != input.case_id || row.contact_id != input.contact_id
+    {
         return Ok(Some(Err(Failure::domain(
             "IDEMPOTENCY_CONFLICT",
             ErrorCode::Aborted,
@@ -2572,9 +2573,8 @@ pub(super) async fn erase_approved_contact(
         .map_err(|error| worker::Error::RustError(error.code))?;
     let outcome_bytes = encode_owner_action_outcome_state(&outcome)
         .map_err(|error| worker::Error::RustError(error.code))?;
-    let invalid_encoding = || {
-        worker::Error::RustError("PRIVACY_CONTACT_ERASURE_ENCODING_INVALID".into())
-    };
+    let invalid_encoding =
+        || worker::Error::RustError("PRIVACY_CONTACT_ERASURE_ENCODING_INVALID".into());
     let attempt_state = String::from_utf8(attempt_bytes).map_err(|_| invalid_encoding())?;
     let outcome_state = String::from_utf8(outcome_bytes).map_err(|_| invalid_encoding())?;
     // The trigger commits the original owner transition, all historical receipt

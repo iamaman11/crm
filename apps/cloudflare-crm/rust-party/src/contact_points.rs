@@ -173,7 +173,10 @@ pub(super) fn receipt_identity(state: &str) -> Result<(String, i64)> {
         return Ok((receipt.contact_point_id, receipt.version));
     }
     let point = decode(state)?;
-    Ok((point.contact_point_id().as_str().to_owned(), point.version()))
+    Ok((
+        point.contact_point_id().as_str().to_owned(),
+        point.version(),
+    ))
 }
 
 pub(super) fn redact_state(
