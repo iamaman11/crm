@@ -211,6 +211,7 @@ pub struct ChannelInboxRow {
     pub label: String,
     pub party_id: Option<String>,
     pub sort_at: String,
+    pub telegram_entry_key: Option<String>,
 }
 
 /// One D1 statement with current account ACL in all branches. Email observations
@@ -291,7 +292,7 @@ pub async fn list_channel_inbox(
              OR EXISTS(SELECT 1 FROM email_thread_members member \
                WHERE member.account_id=r.account_id AND member.thread_key=r.thread_key \
                  AND instr(member.message_key,lower(?4))>0)) \
-         ) SELECT kind,record_id,account_id,label,party_id,CAST(sort_at AS TEXT) AS sort_at \
+         ) SELECT kind,record_id,account_id,label,party_id,CAST(sort_at AS TEXT) AS sort_at,NULL AS telegram_entry_key \
            FROM candidates WHERE (?5 IS NULL OR candidates.sort_at<CAST(?5 AS INTEGER) \
              OR (candidates.sort_at=CAST(?5 AS INTEGER) AND sort_id<?6)) \
            ORDER BY candidates.sort_at DESC,sort_id DESC LIMIT ?7"
@@ -335,6 +336,9 @@ pub async fn list_channel_inbox(
         next_page_token,
     })
 }
+
+mod content_search;
+pub(crate) use content_search::search_channel_content;
 
 pub async fn get_conversation(
     env: &Env,
@@ -417,6 +421,7 @@ pub async fn list_messages(
     content_query: &str,
     page_token: &str,
     limit: u32,
+    exact_entry_key: &str,
 ) -> Result<Page<TimelineView>> {
     let cursor = Cursor::new(page_token, limit)?;
     let query = if content_query.is_empty() {
@@ -443,6 +448,15 @@ pub async fn list_messages(
             _ => return Err(OwnerConnectionError::InvalidInput),
         }
     }
+    let exact = if exact_entry_key.is_empty() {
+        None
+    } else {
+        if query.is_some() || !page_token.is_empty() {
+            return Err(OwnerConnectionError::InvalidInput);
+        }
+        content_search::validate_timeline_key(exact_entry_key)?;
+        Some(exact_entry_key)
+    };
     // Unknown and inaccessible direct URLs receive the same denial.
     get_conversation(env, actor, conversation_id).await?;
     let db = human_db(env, actor)?;
@@ -494,6 +508,7 @@ pub async fn list_messages(
          ) SELECT * FROM entries \
          WHERE (? IS NULL OR CAST(sort_at AS INTEGER)<CAST(? AS INTEGER) \
            OR (CAST(sort_at AS INTEGER)=CAST(? AS INTEGER) AND sort_id<?)) \
+           AND (? IS NULL OR sort_id=?) \
          ORDER BY CAST(sort_at AS INTEGER) DESC,sort_id DESC LIMIT ?"
     );
     let [time_present, time_before, time_equal, cursor_id] = cursor.bindings();
@@ -508,6 +523,8 @@ pub async fn list_messages(
             time_before,
             time_equal,
             cursor_id,
+            optional(exact),
+            optional(exact),
             JsValue::from_f64(f64::from(limit + 1)),
         ],
     )

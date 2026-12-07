@@ -388,12 +388,17 @@ message ChannelInboxEntry {
     string email_draft_id = 6;
     string email_observation_id = 7;
   }
+  // Exact scoped Telegram timeline entry for a content hit.
+  optional string telegram_entry_key = 8;
 }
 
 message ListChannelInboxRequest {
   crm.core.v2.PageRequest page = 1;
   string search = 2;
   optional string party_id = 3;
+  // Literal content search across all authorized channels, exclusive with search.
+  // Page size bounds inspected candidates; empty pages can have a continuation.
+  string content_query = 4;
 }
 
 message ListChannelInboxResponse {
@@ -434,6 +439,8 @@ message ListMessagesRequest {
   // Literal case-insensitive search of authorized message and local outbox text.
   // page_size bounds candidate inspection; an empty page may have a continuation.
   string content_query = 3;
+  // Exact message:<id> or outbox:<id>, exclusive with search and page token.
+  string exact_entry_key = 4;
 }
 
 message ListMessagesResponse {

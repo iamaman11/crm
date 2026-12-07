@@ -587,19 +587,19 @@ pub async fn create_draft(
 }
 
 #[derive(Deserialize)]
-struct DraftRow {
-    draft_id: String,
-    thread_id: String,
-    parent_draft_id: Option<String>,
-    parent_observation_id: Option<String>,
-    party_id: Option<String>,
-    contact_point_id: Option<String>,
-    customer_account_id: Option<String>,
-    actor_identity: String,
-    created_at: String,
-    ciphertext: Vec<u8>,
-    nonce: Vec<u8>,
-    key_version: u32,
+pub(super) struct DraftRow {
+    pub(super) draft_id: String,
+    pub(super) thread_id: String,
+    pub(super) parent_draft_id: Option<String>,
+    pub(super) parent_observation_id: Option<String>,
+    pub(super) party_id: Option<String>,
+    pub(super) contact_point_id: Option<String>,
+    pub(super) customer_account_id: Option<String>,
+    pub(super) actor_identity: String,
+    pub(super) created_at: String,
+    pub(super) ciphertext: Vec<u8>,
+    pub(super) nonce: Vec<u8>,
+    pub(super) key_version: u32,
 }
 
 pub struct DraftView {
@@ -617,7 +617,7 @@ pub struct DraftView {
 const DRAFT_COLUMNS: &str = "d.draft_id,d.thread_id,d.parent_draft_id,d.parent_observation_id,d.party_id,d.contact_point_id,d.customer_account_id,d.actor_identity,\
     CAST(d.created_at AS TEXT) AS created_at,d.ciphertext,d.nonce,d.key_version";
 
-async fn decode_draft(
+pub(super) async fn decode_draft(
     env: &Env,
     actor: &Actor,
     account: &EmailAccountId,
@@ -767,16 +767,16 @@ pub async fn list_drafts(
 }
 
 #[derive(Deserialize)]
-struct ObservationRow {
-    message_key: String,
-    source_key: String,
-    direction: MessageDirection,
-    occurred_at: String,
-    observed_at: String,
-    reference_keys: String,
-    ciphertext: Vec<u8>,
-    nonce: Vec<u8>,
-    key_version: u32,
+pub(super) struct ObservationRow {
+    pub(super) message_key: String,
+    pub(super) source_key: String,
+    pub(super) direction: MessageDirection,
+    pub(super) occurred_at: String,
+    pub(super) observed_at: String,
+    pub(super) reference_keys: String,
+    pub(super) ciphertext: Vec<u8>,
+    pub(super) nonce: Vec<u8>,
+    pub(super) key_version: u32,
 }
 
 #[derive(Deserialize)]
@@ -807,6 +807,15 @@ pub struct ObservationPayload {
     pub references: Vec<String>,
     // Absent means the adapter did not observe attachment metadata.
     attachments: Option<Vec<ObservationAttachmentPayload>>,
+}
+
+impl ObservationPayload {
+    pub(super) fn matches_content(&self, query: &crm_communications::ChannelContentQuery) -> bool {
+        query.matches(&self.subject)
+            || query.matches(&self.body)
+            || query.matches(&self.sender)
+            || self.recipients.iter().any(|value| query.matches(value))
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -891,7 +900,7 @@ fn observation_headers(
     Ok((key, headers))
 }
 
-async fn decode_observation(
+pub(super) async fn decode_observation(
     env: &Env,
     actor: &Actor,
     account: &EmailAccountId,
@@ -1602,16 +1611,10 @@ pub async fn list_observations(
     // Even an empty result page can have a continuation. No plaintext index.
     for row in rows {
         let item = decode_observation(env, actor, account, row).await?;
-        if query.as_ref().is_none_or(|query| {
-            query.matches(&item.payload.subject)
-                || query.matches(&item.payload.body)
-                || query.matches(&item.payload.sender)
-                || item
-                    .payload
-                    .recipients
-                    .iter()
-                    .any(|value| query.matches(value))
-        }) {
+        if query
+            .as_ref()
+            .is_none_or(|query| item.payload.matches_content(query))
+        {
             items.push(item);
         }
     }

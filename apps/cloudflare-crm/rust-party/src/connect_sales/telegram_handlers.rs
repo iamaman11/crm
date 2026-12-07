@@ -1209,15 +1209,30 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
         let limit = inbox_page_size(req.page.page_size)?;
         let token = req.page.page_token.to_owned();
         let input = req.to_owned_message();
-        let page = telegram_inbox::list_channel_inbox(
-            &self.env,
-            &self.actor,
-            &input.search,
-            input.party_id.as_deref(),
-            &token,
-            limit,
-        )
-        .await
+        let page = if input.content_query.is_empty() {
+            telegram_inbox::list_channel_inbox(
+                &self.env,
+                &self.actor,
+                &input.search,
+                input.party_id.as_deref(),
+                &token,
+                limit,
+            )
+            .await
+        } else {
+            if !input.search.is_empty() {
+                return Err(owner_error(telegram_accounts::OwnerConnectionError::InvalidInput));
+            }
+            telegram_inbox::search_channel_content(
+                &self.env,
+                &self.actor,
+                &input.content_query,
+                input.party_id.as_deref(),
+                &token,
+                limit,
+            )
+            .await
+        }
         .map_err(owner_error)?;
         let entries = page
             .items
@@ -1235,6 +1250,7 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
                     party_id: row.party_id,
                     sort_at: Some(required(timestamp_nanos(&row.sort_at))?).into(),
                     target: Some(target),
+                    telegram_entry_key: row.telegram_entry_key,
                     ..Default::default()
                 })
             })
@@ -1463,6 +1479,7 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
             req.content_query,
             req.page.page_token,
             inbox_page_size(req.page.page_size)?,
+            req.exact_entry_key,
         )
         .await
         .map_err(owner_error)?;
