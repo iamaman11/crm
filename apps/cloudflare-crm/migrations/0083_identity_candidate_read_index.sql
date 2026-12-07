@@ -954,6 +954,9 @@ CREATE TRIGGER crm_privacy_scope_capture_guard BEFORE INSERT ON crm_privacy_scop
    AND json_extract(c.state,'$.subject_binding.submitted_party_id')=NEW.party_id
    AND json_extract(c.state,'$.subject_binding.verified_by')=NEW.actor
    AND json_extract(c.state,'$.subject_binding.identity_resolution_generation')='1')
+  OR NOT EXISTS(SELECT 1 FROM crm_contact_point_records p WHERE p.tenant=NEW.tenant
+   AND p.id=json_extract(NEW.state,'$.ownership_contact_id') AND p.party_id=NEW.party_id
+   AND p.version=json_extract(NEW.state,'$.ownership_contact_version'))
   OR EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=NEW.tenant AND m.status='active'
    AND (m.source_party=NEW.party_id OR m.survivor_party=NEW.party_id))
   THEN RAISE(ABORT,'PRIVACY_SCOPE_CAPTURE_INVALID') END;

@@ -1027,6 +1027,7 @@ struct ScopeCaptureRow {
     id: String,
     case_id: String,
     case_version: u64,
+    party_id: String,
     state: String,
     idem_key: String,
     idem_digest: String,
@@ -1050,6 +1051,7 @@ impl ScopeCaptureRow {
             || preview.case.version() != self.case_version
             || preview.case.subject_binding().is_none_or(|subject| {
                 subject.verified_by.as_str() != self.actor
+                    || subject.canonical_party_id.as_str() != self.party_id
             })
             || self.idem_digest != digest(
                 "capture-scope-v1",
@@ -1079,7 +1081,7 @@ async fn scope_capture_replay(
 ) -> Result<Option<std::result::Result<ScopeCapture, Failure>>> {
     let row = bind(
         db,
-        "SELECT id,case_id,case_version,state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND idem_key=?",
+        "SELECT id,case_id,case_version,party_id,state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND idem_key=?",
         &[JsValue::from_str(tenant), JsValue::from_str(key)],
     )?
     .first::<ScopeCaptureRow>(None)
@@ -1210,11 +1212,11 @@ pub(super) async fn get_own_scope_capture(
     let tenant = actor.tenant.as_str();
     let (sql, target) = match (capture_id, case_id) {
         (Some(id), None) => (
-            "SELECT id,case_id,case_version,state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND id=?",
+            "SELECT id,case_id,case_version,party_id,state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND id=?",
             id,
         ),
         (None, Some(id)) => (
-            "SELECT id,case_id,case_version,state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND case_id=? ORDER BY rowid DESC LIMIT 1",
+            "SELECT id,case_id,case_version,party_id,state,idem_key,idem_digest,request_id,actor FROM crm_privacy_scope_captures WHERE tenant=? AND case_id=? ORDER BY rowid DESC LIMIT 1",
             id,
         ),
         _ => return Ok(Err(Failure::domain("PRIVACY_SCOPE_CAPTURE_TARGET_INVALID", ErrorCode::InvalidArgument))),

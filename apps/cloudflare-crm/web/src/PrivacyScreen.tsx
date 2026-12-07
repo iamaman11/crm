@@ -157,14 +157,19 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   const scope=useReadAction<Awaited<ReturnType<typeof api.privacy.previewOwnPrivacyScope>>>();
   const [captureId,setCaptureId]=useState(newId);
   const scopeCaseId=selected?.status===PrivacyCaseStatus.SUBJECT_VERIFIED?selected.caseId:"";
-  const capturedScope=useQuery(useCallback(async(signal:AbortSignal)=>scopeCaseId?
-    api.privacy.getOwnPrivacyScopeCapture({caseId:scopeCaseId},{signal}):undefined,[scopeCaseId]));
+  // Scope evidence is an explicit own-subject action, not an automatic
+  // request for every staff-visible case in the register.
+  const capturedScope=useReadAction<Awaited<ReturnType<typeof api.privacy.getOwnPrivacyScopeCapture>>>();
+  const loadCapture=async(resourceId:string)=>{
+    const result=await capturedScope.run(signal=>api.privacy.getOwnPrivacyScopeCapture({captureId:resourceId},{signal}));
+    if(!result?.capture)throw Error("Не удалось перечитать сохранённое наблюдение.");
+  };
   const captureMutation=useMutation({
     storageKey:"crm.privacy.scope-capture.pending.v1",
     lookup:async({resourceId,key},signal)=>(await api.privacy.getOwnPrivacyScopeCapture({
       captureId:resourceId,receiptIdempotencyKey:key
     },{signal})).confirmedMutation,
-    refresh:capturedScope.reload
+    refresh:async({resourceId})=>{await loadCapture(resourceId);}
   });
   const [showCaptured,setShowCaptured]=useState(false);
   const displayedScope=showCaptured?capturedScope.data?.capture?.preview:scope.data;
@@ -325,10 +330,12 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
           onClick={()=>void captureMutation.runIntent(()=>prepareMutation(api.privacy.captureOwnPrivacyScope,{
             captureId,caseId:selected.caseId,expectedCaseVersion:selected.version,
             precondition:{idempotencyKey:captureMutation.key}
-          },captureId),async()=>{setCaptureId(newId());await capturedScope.reload();setShowCaptured(true);})}>Сохранить состав и предварительный план</Button>
+          },captureId),async()=>{await loadCapture(captureId);setCaptureId(newId());setShowCaptured(true);})}>Сохранить состав и предварительный план</Button>
+        <Button variant="secondary" disabled={capturedScope.busy||captureMutation.busy}
+          onClick={()=>{setShowCaptured(true);void capturedScope.run(signal=>api.privacy.getOwnPrivacyScopeCapture({caseId:selected.caseId},{signal}));}}>Открыть последнее сохранённое наблюдение</Button>
         <QueryNotice query={capturedScope}/>
-        {capturedScope.data?.capture?.preview&&<p>Сохранённое наблюдение: {capturedScope.data.capture.captureId} · версия обращения {capturedScope.data.capture.preview.caseVersion.toString()}.
-          {" "}<Button variant="secondary" onClick={()=>setShowCaptured(true)}>Открыть сохранённое наблюдение</Button></p>}
+        {showCaptured&&!capturedScope.busy&&!capturedScope.error&&!capturedScope.data?.capture&&<p>Сохранённых наблюдений нет.</p>}
+        {capturedScope.data?.capture?.preview?.caseId===selected.caseId&&<p>Сохранённое наблюдение: {capturedScope.data.capture.captureId} · версия обращения {capturedScope.data.capture.preview.caseVersion.toString()}.</p>}
         <MutationNotice state={captureMutation}/>
         {scope.error&&<p role="alert">{scope.error}</p>}
         {displayedScope?.caseId===selected.caseId&&displayedScope.caseVersion===selected.version&&

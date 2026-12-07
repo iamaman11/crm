@@ -2537,6 +2537,12 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByText("Действует Legal Hold: уничтожение охваченных данных запрещено.",{exact:true})).toBeVisible();
    await expect(page.getByText(/Активных ограничений: 1\./)).toBeVisible();
    await expect(page.getByText("Действующих Legal Hold для записи: 1",{exact:true}).first()).toBeVisible();
+   await mutation(page.getByRole("button",{name:"Сохранить состав и предварительный план",exact:true}),PrivacyCaseService.method.captureOwnPrivacyScope);
+   await expect(page.getByText("Сохранённый неполный состав",{exact:true})).toBeVisible();
+   const scopeCaptureRows=await sql("SELECT id,case_version FROM crm_privacy_scope_captures WHERE tenant=? AND case_id=?",tenantA,r4CaseId);
+   assert.equal(scopeCaptureRows.length,1);
+   const scopeCaptureId=string(scopeCaptureRows[0]?.id);
+   assert.equal(scopeCaptureRows[0]?.case_version,3);
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
    await page.getByRole("dialog").waitFor({state:"hidden"});
    await mutation(browserHold.getByRole("button",{name:"Снять Legal Hold",exact:true}),PrivacyCaseService.method.releaseLegalHold);
@@ -2553,9 +2559,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("button",{name:"Посмотреть предварительный состав моих данных",exact:true}).click();
    await page.getByText("Неполный предварительный состав",{exact:true}).waitFor();
    await expect(page.getByText("Действует Legal Hold: уничтожение охваченных данных запрещено.",{exact:true})).toHaveCount(0);
+   await page.getByRole("button",{name:"Открыть последнее сохранённое наблюдение",exact:true}).click();
+   await expect(page.getByText("Сохранённый неполный состав",{exact:true})).toBeVisible();
+   await expect(page.getByText("Действует Legal Hold: уничтожение охваченных данных запрещено.",{exact:true})).toBeVisible();
+   assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?",tenantA,scopeCaptureId))[0]).n,1);
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
    await page.getByRole("dialog").waitFor({state:"hidden"});
-   checkpoint("W8 Legal Hold place/release, reload, live verified scope, D1 versions and audit, original Party unchanged");
+   checkpoint("W8 Legal Hold place/release, reload, live and immutable captured scope, D1 versions and audit, original Party unchanged");
 
    const beforePrivacyExports=new Set((await sql("SELECT id FROM crm_privacy_case_records WHERE tenant=?",tenantA)).map(x=>x.id));
    await page.getByRole("button",{name:"Новое обращение",exact:true}).click();
