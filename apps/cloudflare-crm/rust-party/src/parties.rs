@@ -342,6 +342,52 @@ pub(super) async fn source_identity(
     .await
     .map(|record| record.map(|record| record.party_id))
 }
+/// Resolve only exact registered source identifiers, without returning
+/// raw identifiers or inferring identity from a proposed name.
+pub(super) async fn source_identities_for_privacy(
+    db: &D1Database,
+    tenant: &str,
+    source_id: &str,
+    digests: &[String],
+) -> Result<std::collections::BTreeMap<String, String>> {
+    #[derive(Deserialize)]
+    struct IdentityRow {
+        external_id_sha256: String,
+        party_id: String,
+    }
+    let invalid = || worker::Error::RustError("PARTY_PRIVACY_SOURCE_IDENTITY_INVALID".into());
+    let mut identities = std::collections::BTreeMap::new();
+    for page in digests.chunks(100) {
+        let input = serde_json::to_string(page).map_err(|_| invalid())?;
+        let rows = bind(
+            db,
+            "SELECT external_id_sha256,party_id FROM crm_party_source_identities
+             WHERE tenant=? AND source_id=?
+             AND external_id_sha256 IN (SELECT value FROM json_each(?))
+             ORDER BY external_id_sha256",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(source_id),
+                JsValue::from_str(&input),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<IdentityRow>()?;
+        for row in rows {
+            if !page.contains(&row.external_id_sha256)
+                || row.party_id.is_empty()
+                || identities
+                    .insert(row.external_id_sha256, row.party_id)
+                    .is_some()
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(identities)
+}
+
 /// Only this Party adapter persists Party creation, including CSV import.
 /// D1 batch is atomic: all Party states, receipts and audits or none.
 pub(super) async fn import_receipt_matches(
