@@ -143,7 +143,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
       if(!bundle||bundle.caseId!==caseId||bundle.caseVersion!==caseVersion||!bundle.party||
         bundle.manifestDigest.length!==32||bundle.approvalRetentionDigest.length!==32||
         bundle.planDigest.length!==planDigest.length||!bundle.planDigest.every((value,index)=>value===planDigest[index])||
-        bundle.disclosedItemCount!==1+bundle.contactPoints.length+bundle.authorizations.length||
+        bundle.disclosedItemCount!==1+bundle.contactPoints.length+bundle.authorizations.length+bundle.accountAssociations.length+bundle.relationships.length||
         bundle.disclosedItemCount+bundle.unresolvedItems.length!==bundle.manifestItemCount||
         bundle.manifestPayloadComplete!==(bundle.unresolvedItems.length===0))
         throw Error("Полученный пакет не соответствует утверждённому составу.");
@@ -371,7 +371,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                 </>}
               {(selected.kind===PrivacyCaseKind.ACCESS||selected.kind===PrivacyCaseKind.PORTABILITY_EXPORT)&&selected.status===PrivacyCaseStatus.PLANNED&&
                 planReview.data.approvedAtUnixNanos!==undefined&&<>
-                  <p>Единый JSON содержит исходную запись клиента, контакты, согласия и перечень невыданных позиций. Скачивание не завершает обращение.</p>
+                  <p>Единый JSON содержит исходную запись клиента, контакты, согласия, собственные роли в счетах и связях (без данных других участников), а также перечень невыданных позиций. Скачивание не завершает обращение.</p>
                   <Button disabled={disclosureBusy||planReview.busy||!!planReview.error}
                     onClick={()=>{const plan=planReview.data;if(plan)void downloadDisclosureBundle(selected.caseId,selected.version,plan.planDigest);}}>
                     Скачать доступные данные (JSON)

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { PrivacyCaseKind, PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import { CustomerDataExportService, PartyExportKind, PartyExportJobStatus } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import { PartyRelationshipService } from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
 import { DataQualityDefinitionService, DataQualityEvaluationService } from "../../../../packages/client/gen/crm/data_quality/v3/quality_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { ConsentAuthorizationService } from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
@@ -146,6 +147,11 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  await fixtureRpc(dispatch,AccountService.method.updateAccount,admin,{
    accountId:ownAccountId,name:"Privacy retained account",status:2,
    precondition:{expectedVersion:1n,idempotencyKey:"privacy-account-update-"+randomUUID()}});
+ const ownRelationshipId="privacy-relationship-"+randomUUID();
+ await fixtureRpc(dispatch,PartyRelationshipService.method.createPartyRelationship,admin,{
+   relationshipId:ownRelationshipId,fromPartyId:id,toPartyId:pagingPersonId,
+   type:{code:"employment",directionality:1,fromRole:"employer",toRole:"employee"},
+   precondition:{idempotencyKey:"privacy-relationship-create-"+randomUUID()}});
  // Reuse the already published original-owner definitions to create real
  // evaluation records for this signed subject, without fixture SQL writes.
  const definition=DataQualityDefinitionService.method;
@@ -922,7 +928,27 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    disclosurePlan.contactDisclosureTargets.map(item=>item.contactPointId).sort());
  assert.deepEqual(bundle.authorizations.map(item=>item.authorizationId).sort(),
    disclosurePlan.consentDisclosureTargets.map(item=>item.authorizationId).sort());
- assert.equal(bundle.disclosedItemCount,1+bundle.contactPoints.length+bundle.authorizations.length);
+ const accountProjection=bundle.accountAssociations.find(item=>item.accountId===ownAccountId);
+ const originalAccount=(await fixtureRpc(dispatch,AccountService.method.getAccount,admin,{accountId:ownAccountId})).body.account;
+ assert.ok(accountProjection&&originalAccount);
+ assert.equal(accountProjection.sourceVersion,originalAccount.version);
+ assert.equal(accountProjection.status,originalAccount.status);
+ assert.deepEqual(accountProjection.association,originalAccount.parties.find(item=>item.partyId===pagingPersonId));
+ assert.ok(!JSON.stringify(accountProjection,(_,v)=>typeof v==="bigint"?v.toString():v).includes(originalAccount.name));
+ const relationshipProjection=bundle.relationships.find(item=>item.relationshipId===ownRelationshipId);
+ const originalRelationship=(await fixtureRpc(dispatch,PartyRelationshipService.method.getPartyRelationship,admin,{
+   relationshipId:ownRelationshipId})).body.relationship;
+ assert.ok(relationshipProjection&&originalRelationship);
+ assert.equal(relationshipProjection.sourceVersion,originalRelationship.version);
+ assert.equal(relationshipProjection.subjectIsFrom,false);
+ assert.equal(relationshipProjection.subjectRole,originalRelationship.type?.toRole);
+ assert.equal(relationshipProjection.relationshipTypeCode,originalRelationship.type?.code);
+ assert.equal(relationshipProjection.directionality,originalRelationship.type?.directionality);
+ assert.equal(relationshipProjection.status,originalRelationship.status);
+ assert.ok(!Object.hasOwn(relationshipProjection,"fromPartyId")&&!Object.hasOwn(relationshipProjection,"toPartyId"));
+ assert.ok(bundle.accountAssociations.every(item=>item.association?.partyId===pagingPersonId));
+ assert.equal(bundle.disclosedItemCount,1+bundle.contactPoints.length+bundle.authorizations.length+
+   bundle.accountAssociations.length+bundle.relationships.length);
  assert.equal(bundle.manifestItemCount,bundle.disclosedItemCount+bundle.unresolvedItems.length);
  assert.equal(bundle.manifestPayloadComplete,bundle.unresolvedItems.length===0);
  assert.ok(bundle.unresolvedItems.every(item=>item.planItemDigest.length===32));

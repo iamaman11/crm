@@ -2,10 +2,12 @@ syntax = "proto3";
 
 package crm.customer_privacy.v2;
 
+import "crm/accounts/v2/account.proto";
 import "crm/consents/v2/consent.proto";
 import "crm/contact_points/v2/contact_point.proto";
 import "crm/core/v2/operation.proto";
 import "crm/parties/v3/party.proto";
+import "crm/party_relationships/v2/relationship.proto";
 
 // CRM connects intake and signed-human own-subject verification.
 // Staff/document verification, complete owner discovery, exports and
@@ -289,6 +291,25 @@ message PrivacyDisclosureUnresolvedItem {
 }
 // One consistent, explicitly requested read of supported original owner
 // records. No persistent export job or completed Privacy case is implied.
+// Subject-only projection of an original shared Account. No name or other members.
+message PrivacyAccountAssociationDisclosure {
+  string account_id = 1;
+  int64 source_version = 2;
+  crm.accounts.v2.AccountStatus status = 3;
+  crm.accounts.v2.AccountPartyAssociation association = 4;
+}
+// Only the subject's own endpoint and role are disclosed, not the counterparty.
+message PrivacyRelationshipDisclosure {
+  string relationship_id = 1;
+  int64 source_version = 2;
+  bool subject_is_from = 3;
+  string subject_role = 4;
+  string relationship_type_code = 5;
+  crm.party_relationships.v2.RelationshipDirectionality directionality = 6;
+  crm.party_relationships.v2.RelationshipStatus status = 7;
+  optional int64 valid_from_unix_nanos = 8;
+  optional int64 valid_until_unix_nanos = 9;
+}
 message PrivacyDisclosureBundle {
   string case_id = 1;
   int64 case_version = 2;
@@ -303,6 +324,8 @@ message PrivacyDisclosureBundle {
   uint32 manifest_item_count = 11;
   uint32 disclosed_item_count = 12;
   bool manifest_payload_complete = 13;
+  repeated PrivacyAccountAssociationDisclosure account_associations = 14;
+  repeated PrivacyRelationshipDisclosure relationships = 15;
 }
 message GetPrivacyPlanResponse {
   PrivacyCase privacy_case = 1;

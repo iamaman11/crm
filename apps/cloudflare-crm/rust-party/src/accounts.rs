@@ -78,6 +78,44 @@ pub(super) async fn load(db: &D1Database, tenant: &str, id: &str) -> Result<Opti
     .transpose()
 }
 
+pub(super) fn prepare_approved_disclosure(
+    db: &D1Database,
+    actor: &super::access::Actor,
+    case_id: &str,
+    case_version: u64,
+    targets: &[(String, u64)],
+) -> Result<worker::d1::D1PreparedStatement> {
+    let targets = serde_json::to_string(targets)
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    bind(
+        db,
+        "SELECT a.state FROM crm_account_records a
+         JOIN crm_privacy_approved_party_export_target v
+           ON v.tenant=a.tenant AND (a.primary_party=v.party_id OR EXISTS(SELECT 1 FROM json_each(a.state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=v.party_id))
+         JOIN json_each(?) i ON a.id=json_extract(i.value,'$[0]')
+           AND a.version=json_extract(i.value,'$[1]')
+         WHERE a.tenant=? AND v.case_id=? AND v.case_version=?
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=a.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')
+         ORDER BY a.id",
+        &[
+            JsValue::from_str(&targets),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_disclosure(result: &worker::D1Result) -> Result<Vec<Account>> {
+    result
+        .results::<Stored>()?
+        .into_iter()
+        .map(|row| decoded(&row.state))
+        .collect()
+}
+
 /// Typed implementation of accounts.account.get for dependent modules.
 pub(super) async fn identity(
     db: &D1Database,

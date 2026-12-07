@@ -2625,6 +2625,8 @@ pub(super) struct ApprovedDisclosureBundle {
     pub(super) party: crm_parties::Party,
     pub(super) contacts: Vec<crm_contact_points::ContactPoint>,
     pub(super) authorizations: Vec<crm_consents::ConsentAuthorization>,
+    pub(super) accounts: Vec<crm_customer_accounts::Account>,
+    pub(super) relationships: Vec<crm_party_relationships::PartyRelationship>,
     pub(super) unresolved: Vec<crm_customer_privacy::PrivacyAccessExportManifestItem>,
 }
 
@@ -2670,6 +2672,8 @@ pub(super) async fn approved_disclosure_bundle(
     };
     let mut contact_targets = Vec::new();
     let mut consent_targets = Vec::new();
+    let mut account_targets = Vec::new();
+    let mut relationship_targets = Vec::new();
     let mut unresolved = Vec::new();
     let mut party_version = None;
     for item in manifest.items() {
@@ -2681,6 +2685,18 @@ pub(super) async fn approved_disclosure_bundle(
             contact_targets.push(selection);
         } else if review.consent_disclosure_item(item) {
             consent_targets.push(selection);
+        } else if review.disclosure_item(
+            item,
+            crm_customer_accounts::MODULE_ID,
+            "crm.customer-accounts.account",
+        ) {
+            account_targets.push(selection);
+        } else if review.disclosure_item(
+            item,
+            crm_party_relationships::MODULE_ID,
+            "crm.party-relationships.party-relationship",
+        ) {
+            relationship_targets.push(selection);
         } else if review.disclosure_item(item, crm_parties::MODULE_ID, "crm.parties.party")
             && item.resource_id() == &target
         {
@@ -2689,7 +2705,7 @@ pub(super) async fn approved_disclosure_bundle(
             unresolved.push(item.clone());
         }
     }
-    // Owner adapters supply the reads. D1 executes all three statements in
+    // Owner adapters supply the reads. D1 executes all five statements in
     // one read-only batch, with the same live case/hold and membership guard.
     // No N+1 owner requests or separately timed payload snapshots.
     let results = db
@@ -2709,9 +2725,23 @@ pub(super) async fn approved_disclosure_bundle(
                 expected_version,
                 &consent_targets,
             )?,
+            accounts::prepare_approved_disclosure(
+                db,
+                actor,
+                case_id,
+                expected_version,
+                &account_targets,
+            )?,
+            party_relationships::prepare_approved_disclosure(
+                db,
+                actor,
+                case_id,
+                expected_version,
+                &relationship_targets,
+            )?,
         ])
         .await?;
-    if results.len() != 3 || results.iter().any(|result| !result.success()) {
+    if results.len() != 5 || results.iter().any(|result| !result.success()) {
         return Err(worker::Error::RustError(
             "PRIVACY_DISCLOSURE_BUNDLE_READ_UNCONFIRMED".into(),
         ));
@@ -2758,9 +2788,47 @@ pub(super) async fn approved_disclosure_bundle(
             return Ok(Err(changed()));
         }
     }
+    let accounts = accounts::decode_approved_disclosure(&results[3])?;
+    let relationships = party_relationships::decode_approved_disclosure(&results[4])?;
+    let mut account_versions = account_targets
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for account in &accounts {
+        if account
+            .party_associations()
+            .iter()
+            .filter(|association| association.party().as_str() == target.as_str())
+            .count()
+            != 1
+            || account_versions.remove(account.account_id().as_str())
+                != u64::try_from(account.version()).ok()
+        {
+            return Ok(Err(changed()));
+        }
+    }
+    let mut relationship_versions = relationship_targets
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for relationship in &relationships {
+        let from = relationship.from_party_ref().as_str() == target.as_str();
+        let to = relationship.to_party_ref().as_str() == target.as_str();
+        if from == to
+            || relationship_versions.remove(relationship.party_relationship_id().as_str())
+                != u64::try_from(relationship.version()).ok()
+        {
+            return Ok(Err(changed()));
+        }
+    }
     if !contact_versions.is_empty()
         || !consent_versions.is_empty()
-        || 1 + contacts.len() + authorizations.len() + unresolved.len() != manifest.items().len()
+        || !account_versions.is_empty()
+        || !relationship_versions.is_empty()
+        || 1 + contacts.len()
+            + authorizations.len()
+            + accounts.len()
+            + relationships.len()
+            + unresolved.len()
+            != manifest.items().len()
     {
         return Ok(Err(changed()));
     }
@@ -2769,6 +2837,8 @@ pub(super) async fn approved_disclosure_bundle(
         party,
         contacts,
         authorizations,
+        accounts,
+        relationships,
         unresolved,
     }))
 }

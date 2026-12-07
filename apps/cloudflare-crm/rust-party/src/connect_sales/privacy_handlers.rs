@@ -1169,6 +1169,55 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 .approved_retention
                 .as_ref()
                 .ok_or_else(|| ConnectError::internal("Privacy bundle approval missing"))?;
+            let subject_id = saved.party.party_id().as_str();
+            let account_associations = saved
+                .accounts
+                .iter()
+                .map(|account| {
+                    let wire = AccountV2Service::convert(account)?;
+                    let association = wire
+                        .parties
+                        .into_iter()
+                        .find(|association| association.party_id == subject_id)
+                        .ok_or_else(|| {
+                            ConnectError::internal("Privacy account association missing")
+                        })?;
+                    Ok(privacy_wire::PrivacyAccountAssociationDisclosure {
+                        account_id: wire.account_id,
+                        source_version: wire.version,
+                        status: wire.status,
+                        association: Some(association).into(),
+                        ..Default::default()
+                    })
+                })
+                .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+            let relationships = saved
+                .relationships
+                .iter()
+                .map(|relationship| {
+                    let wire = RelationshipV2Service::convert(relationship)?;
+                    let subject_is_from = wire.from_party_id == subject_id;
+                    let kind = wire.r#type.as_option().ok_or_else(|| {
+                        ConnectError::internal("Privacy relationship type missing")
+                    })?;
+                    Ok(privacy_wire::PrivacyRelationshipDisclosure {
+                        relationship_id: wire.relationship_id,
+                        source_version: wire.version,
+                        subject_is_from,
+                        subject_role: if subject_is_from {
+                            kind.from_role.clone()
+                        } else {
+                            kind.to_role.clone()
+                        },
+                        relationship_type_code: kind.code.clone(),
+                        directionality: kind.directionality,
+                        status: wire.status,
+                        valid_from_unix_nanos: relationship.valid_from_unix_nanos(),
+                        valid_until_unix_nanos: relationship.valid_until_unix_nanos(),
+                        ..Default::default()
+                    })
+                })
+                .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
             Some(privacy_wire::PrivacyDisclosureBundle {
                 case_id: id.as_str().to_owned(),
                 case_version: selection.expected_case_version,
@@ -1188,7 +1237,14 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                     .map(ConsentV2Service::convert)
                     .collect(),
                 manifest_item_count: count(saved.manifest.items().len())?,
-                disclosed_item_count: count(1 + saved.contacts.len() + saved.authorizations.len())?,
+                disclosed_item_count: count(
+                    1 + saved.contacts.len()
+                        + saved.authorizations.len()
+                        + account_associations.len()
+                        + relationships.len(),
+                )?,
+                account_associations,
+                relationships,
                 manifest_payload_complete: unresolved_items.is_empty(),
                 unresolved_items,
                 ..Default::default()

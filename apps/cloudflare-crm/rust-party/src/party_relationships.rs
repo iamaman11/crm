@@ -144,6 +144,44 @@ pub(super) async fn load(
     .map(|row| decoded(&row.state))
     .transpose()
 }
+pub(super) fn prepare_approved_disclosure(
+    db: &D1Database,
+    actor: &super::access::Actor,
+    case_id: &str,
+    case_version: u64,
+    targets: &[(String, u64)],
+) -> Result<worker::d1::D1PreparedStatement> {
+    let targets = serde_json::to_string(targets)
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    bind(
+        db,
+        "SELECT r.state FROM crm_party_relationship_records r
+         JOIN crm_privacy_approved_party_export_target v
+           ON v.tenant=r.tenant AND (r.from_party=v.party_id OR r.to_party=v.party_id)
+         JOIN json_each(?) i ON r.id=json_extract(i.value,'$[0]')
+           AND r.version=json_extract(i.value,'$[1]')
+         WHERE r.tenant=? AND v.case_id=? AND v.case_version=?
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=r.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')
+         ORDER BY r.id",
+        &[
+            JsValue::from_str(&targets),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_disclosure(result: &worker::D1Result) -> Result<Vec<PartyRelationship>> {
+    result
+        .results::<Row>()?
+        .into_iter()
+        .map(|row| decoded(&row.state))
+        .collect()
+}
+
 async fn party_exists(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
     Ok(bind(
         db,
