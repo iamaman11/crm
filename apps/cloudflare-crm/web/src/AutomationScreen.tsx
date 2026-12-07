@@ -8,6 +8,7 @@ import {api,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {taskHref} from "./routes";
 import {allMembers,humanMember} from "./memberCatalog";
+import {AccountPicker} from "./Pickers";
 
 // Exhaustive presentation of the server's typed disposition, not a rule engine.
 function runDisposition(value:AutomationRunDisposition) {
@@ -88,7 +89,7 @@ function triggerLabel(trigger:AutomationTrigger) {
     case AutomationTrigger.HEALTH_THRESHOLD_CROSSED: return "Пересечён порог здоровья клиента";
     case AutomationTrigger.TASK_ASSIGNMENT_CHANGED: return "Владелец задачи изменён";
     case AutomationTrigger.TASK_OVERDUE: return "Задача просрочена";
-    case AutomationTrigger.SCHEDULE_DUE: return "Расписание UTC";
+    case AutomationTrigger.SCHEDULE_DUE: return "Расписание";
     default: return "Неизвестный источник";
   }
 }
@@ -365,8 +366,8 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
     });
   return <>
     <PageHeader title="Автоматизация"
-      description="Типизированные правила Activities. Создание сделки и просрочка задачи обрабатываются Cron в Rust/D1 даже при закрытом браузере; Interaction сохраняет ручной сценарий."/>
-    <p>Плановый запуск выполняется каждые пять минут. История, повторы, отмена и сверка подтверждений принадлежат одному серверному журналу.</p>
+      description="Настройте, когда создавать задачу, кому её назначить и нужно ли согласование. Автоматические правила работают даже при закрытом CRM."/>
+    <p>Автоматические правила проверяются каждые пять минут. Решения, попытки, отмены и результаты видны в истории запусков.</p>
     <QueryNotice query={me}/>
     <section aria-label="Правила автоматизации">
       <h2>Правила</h2>
@@ -454,7 +455,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             (localSeries?!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(scheduleLocalStart):
               (!scheduleStart.endsWith("Z")||!Number.isSafeInteger(scheduleMillis)||scheduleMillis<=0||scheduleMillis>8_000_000_000_000))||
             !Number.isSafeInteger(interval)||interval<0||interval>31_536_000)){
-            void ruleMutation.reportError(new Error("Укажите ID клиента, дату UTC с Z или местное время с секундами и интервал от 0 до 31536000 секунд."));
+            void ruleMutation.reportError(new Error("Выберите клиента, укажите дату UTC с Z или местное время с секундами и допустимый интервал повторения."));
             return;
           }
           if(scheduled&&calendarSeries&&(!Number.isSafeInteger(civilInterval)||civilInterval<1||civilInterval>120||
@@ -490,13 +491,13 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           });
         }}>
           <h3>{editing?"Изменить правило":"Создать правило"}</h3>
-          <p>Выберите источник и сотрудника. Действие всегда создаётся исходным Rust Task owner.
-            Деактивация правила запрещает новые исполнения; история сохраняется.</p>
+          <p>Выберите событие, название задачи и ответственного. При необходимости добавьте условия, ожидание и согласование.
+            Отключение правила запрещает новые исполнения; история сохраняется.</p>
           <SelectField label="Событие запуска" value={String(trigger)}
             onChange={e=>{const next=Number(e.target.value) as AutomationTrigger;setTrigger(next);
               ruleMutation.changed();}}>
             <option value={AutomationTrigger.INTERACTION_CREATED}>Взаимодействие создано (ручной запуск)</option>
-            <option value={AutomationTrigger.SCHEDULE_DUE}>Расписание UTC</option>
+            <option value={AutomationTrigger.SCHEDULE_DUE}>Расписание</option>
             <option value={AutomationTrigger.DEAL_CREATED}>Сделка создана (автоматически)</option>
             <option value={AutomationTrigger.DEAL_CHANGED}>Сделка изменена (событие истории Sales)</option>
             <option value={AutomationTrigger.CASE_ASSIGNMENT_CHANGED}>Ответственный, команда или очередь обращения изменены (связанное обращение)</option>
@@ -517,8 +518,8 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
           {trigger===AutomationTrigger.SCHEDULE_DUE&&<>
             <p>Такты до публикации версии не запускаются; пропущенные после публикации догоняются по очереди. Календарная серия сохраняет время суток выбранного часового пояса и исходный день месяца.</p>
-            <TextField label="ID клиента для расписания" value={scheduleAccount} required
-              onChange={event=>{setScheduleAccount(event.target.value);ruleMutation.changed();}}/>
+            <AccountPicker label="Клиент для расписания" value={scheduleAccount}
+              onSelect={id=>{setScheduleAccount(id);ruleMutation.changed();}}/>
             {(calendarFrequency===AutomationCalendarFrequency.UNSPECIFIED||!scheduleTimezone.trim())&&
               <TextField label="Первый срок UTC (ISO, с Z)" value={scheduleStart} required
                 onChange={event=>{setScheduleStart(event.target.value);ruleMutation.changed();}}/>}
@@ -583,7 +584,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
                 return <div key={predicateIndex}>
                   <SelectField label="Факт" value={String(predicate.field)} onChange={event=>
                     update({field:Number(event.target.value) as Field,operator:Op.EQUAL,value:""})}>
-                    <option value={Field.ACCOUNT_ID}>ID клиента</option>
+                    <option value={Field.ACCOUNT_ID}>Клиент</option>
                     <option value={Field.DEAL_ID}>ID сделки</option>
                     <option value={Field.SOURCE_VERSION}>Версия источника</option>
                     {trigger===AutomationTrigger.DEAL_CHANGED&&<>
@@ -618,8 +619,10 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
                     update({operator:Number(event.target.value) as Op,value:""})}>
                     {conditionOperators(predicate.field).map(option=><option key={option.value} value={option.value}>{option.label}</option>)}
                   </SelectField>
-                  {!presence(predicate.operator)&&<TextField label="Значение условия" value={predicate.value}
-                    onChange={event=>update({value:event.target.value})}/>}
+                  {!presence(predicate.operator)&&(predicate.field===Field.ACCOUNT_ID?
+                    <AccountPicker label="Клиент условия" value={predicate.value} onSelect={id=>update({value:id})}/>:
+                    <TextField label="Значение условия" value={predicate.value}
+                      onChange={event=>update({value:event.target.value})}/> )}
                   <label><input type="checkbox" checked={predicate.negate} onChange={event=>update({negate:event.target.checked})}/> НЕ</label>
                   <Button type="button" variant="secondary" onClick={()=>{
                     setConditions(old=>old.map((g,i)=>i===groupIndex?g.filter((_,j)=>j!==predicateIndex):g).filter(g=>g.length>0));
@@ -670,6 +673,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
                 {approvalMode!==AutomationApprovalMode.SINGLE&&<option value="2">Второй согласующий</option>}
               </SelectField>
               {escalationSlot!=="0"&&<>
+                <p>Если выбранный сотрудник не принял решение, оно будет передано резервному согласующему после указанного срока. Срок истечения не продлевается; одобрение по-прежнему необходимо.</p>
                 <SelectField label="Резервный согласующий" value={escalationApprover}
                   onChange={e=>{setEscalationApprover(e.target.value);ruleMutation.changed();}}>
                   <option value="">Выберите администратора</option>

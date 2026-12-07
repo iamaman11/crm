@@ -378,7 +378,10 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await page.getByLabel("Событие запуска",{exact:true}).selectOption("8");
      await page.getByLabel("Название новой задачи",{exact:true}).fill(timerTitle);
      await page.getByLabel("Назначить активному сотруднику",{exact:true}).selectOption("native-viewer@example.test");
-     await page.getByLabel("ID клиента для расписания",{exact:true}).fill(accountId);
+     await page.getByLabel("Поиск: Клиент для расписания",{exact:true}).fill(accountName);
+     await page.getByLabel("Поиск: Клиент для расписания",{exact:true}).press("Enter");
+     await page.getByLabel("Клиент для расписания",{exact:true}).locator('option[value="'+accountId+'"]').waitFor({state:"attached"});
+     await page.getByLabel("Клиент для расписания",{exact:true}).selectOption(accountId);
      await page.getByLabel("Первый срок UTC (ISO, с Z)",{exact:true}).fill(stamp);
      await page.getByLabel("Тип повторения",{exact:true}).selectOption("1");
      await page.getByLabel("Календарный интервал",{exact:true}).fill("1");
@@ -402,7 +405,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      const timerDefinition=page.getByText("Правило: "+timerRuleId+" · Версия: 1",{exact:true}).locator("..");
      await timerDefinition.getByRole("button",{name:"Показать версию правила",exact:true}).click();
      await timerDefinition.getByRole("region",{name:"Закреплённая версия правила"}).getByText(description,{exact:true}).waitFor();
-     checkpoint("W8C browser calendar schedule publish, closed UI timer, original receipt and pinned schedule after reload");
+     checkpoint("W8C browser named Account picker, calendar schedule publish, closed UI timer, original receipt and pinned schedule after reload");
      // The backup is enrolled through the existing signed Access UI, not
      // a synthetic permission row. The same Automation editor is used.
      const backup="browser-escalation-"+runId+"@example.test";
@@ -418,7 +421,10 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await page.getByLabel("Событие запуска",{exact:true}).selectOption("8");
      await page.getByLabel("Название новой задачи",{exact:true}).fill(escalationTitle);
      await page.getByLabel("Назначить активному сотруднику",{exact:true}).selectOption("native-viewer@example.test");
-     await page.getByLabel("ID клиента для расписания",{exact:true}).fill(accountId);
+     await page.getByLabel("Поиск: Клиент для расписания",{exact:true}).fill(accountName);
+     await page.getByLabel("Поиск: Клиент для расписания",{exact:true}).press("Enter");
+     await page.getByLabel("Клиент для расписания",{exact:true}).locator('option[value="'+accountId+'"]').waitFor({state:"attached"});
+     await page.getByLabel("Клиент для расписания",{exact:true}).selectOption(accountId);
      await page.getByLabel("Первый срок UTC (ISO, с Z)",{exact:true}).fill(new Date(escalationStart).toISOString());
      await page.getByLabel("Режим согласования",{exact:true}).selectOption("1");
      await page.getByLabel("Первый согласующий",{exact:true}).selectOption(adminIdentity);
