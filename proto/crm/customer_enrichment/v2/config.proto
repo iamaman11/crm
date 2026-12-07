@@ -188,9 +188,28 @@ message GetEnrichmentDraftRequest {
   string enrichment_request_id = 1;
   optional string receipt_idempotency_key = 2;
 }
+enum EnrichmentAuthorizationStatus {
+  ENRICHMENT_AUTHORIZATION_STATUS_UNSPECIFIED = 0;
+  ENRICHMENT_AUTHORIZATION_STATUS_NOT_RECORDED = 1;
+  ENRICHMENT_AUTHORIZATION_STATUS_CURRENT = 2;
+  ENRICHMENT_AUTHORIZATION_STATUS_REQUEST_CLOSED = 3;
+  ENRICHMENT_AUTHORIZATION_STATUS_WINDOW_ELAPSED = 4;
+  ENRICHMENT_AUTHORIZATION_STATUS_CONTACT_CHANGED = 5;
+  ENRICHMENT_AUTHORIZATION_STATUS_SUBJECT_PROOF_INVALID = 6;
+}
+
+// A read of current evidence, never a dispatch decision or external effect.
+message EnrichmentAuthorizationCheck {
+  EnrichmentAuthorizationStatus status = 1;
+  repeated string configuration_blockers = 2;
+  google.protobuf.Timestamp evaluated_at = 3;
+}
+
 message GetEnrichmentDraftResponse {
   EnrichmentRequestDraft draft = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  // Only for an explicit current request ID, not a historical receipt lookup.
+  EnrichmentAuthorizationCheck authorization_check = 3;
 }
 enum EnrichmentDraftStatusFilter {
   ENRICHMENT_DRAFT_STATUS_FILTER_UNSPECIFIED = 0;

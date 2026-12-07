@@ -330,6 +330,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         } else {
             None
         };
+        let mut authorization_check = None;
         let draft = if input.enrichment_request_id.is_empty() {
             let saved = saved
                 .as_ref()
@@ -341,14 +342,48 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                 .await
                 .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
                 .ok_or_else(|| ConnectError::not_found("ENRICHMENT_REQUEST_NOT_FOUND"))?;
-            Self::draft_wire(
-                &row.value()
-                    .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?,
-                row.version,
-            )?
+            let value = row
+                .value()
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+            let check = owner::check_request_authorization(&db, tenant, &row, &value)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+            use enrichment_wire::EnrichmentAuthorizationStatus as WireStatus;
+            let status = match check.status {
+                owner::AuthorizationStatus::NotRecorded => {
+                    WireStatus::ENRICHMENT_AUTHORIZATION_STATUS_NOT_RECORDED
+                }
+                owner::AuthorizationStatus::Current => {
+                    WireStatus::ENRICHMENT_AUTHORIZATION_STATUS_CURRENT
+                }
+                owner::AuthorizationStatus::RequestClosed => {
+                    WireStatus::ENRICHMENT_AUTHORIZATION_STATUS_REQUEST_CLOSED
+                }
+                owner::AuthorizationStatus::WindowElapsed => {
+                    WireStatus::ENRICHMENT_AUTHORIZATION_STATUS_WINDOW_ELAPSED
+                }
+                owner::AuthorizationStatus::ContactChanged => {
+                    WireStatus::ENRICHMENT_AUTHORIZATION_STATUS_CONTACT_CHANGED
+                }
+                owner::AuthorizationStatus::SubjectProofInvalid => {
+                    WireStatus::ENRICHMENT_AUTHORIZATION_STATUS_SUBJECT_PROOF_INVALID
+                }
+            };
+            authorization_check = Some(enrichment_wire::EnrichmentAuthorizationCheck {
+                status: status.into(),
+                configuration_blockers: check
+                    .configuration_blockers
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                evaluated_at: Some(Self::timestamp(check.evaluated_at_unix_ms)?).into(),
+                ..Default::default()
+            });
+            Self::draft_wire(&value, row.version)?
         };
         RpcResponse::ok(enrichment_wire::GetEnrichmentDraftResponse {
             draft: Some(draft).into(),
+            authorization_check: authorization_check.into(),
             confirmed_mutation: saved
                 .map(|saved| core_v2::MutationCommitEvidence {
                     request_id: self.request_id.clone(),

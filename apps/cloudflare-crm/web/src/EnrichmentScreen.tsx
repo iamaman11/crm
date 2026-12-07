@@ -1,11 +1,22 @@
 import {useCallback,useState} from "react";
 import {Button,Card,RecordPanel,RecordActions,FeedbackPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,field,timestamp,dateText} from "./api";
-import {RawPayloadPolicy,EnrichmentDraftStatusFilter} from "@ultimate-crm/client/cloudflare";
+import {RawPayloadPolicy,EnrichmentDraftStatusFilter,EnrichmentAuthorizationStatus} from "@ultimate-crm/client/cloudflare";
 import {enumValue,boundedInt} from "./enumFields";
 import {PartyPicker} from "./Pickers";
 import {partyHref} from "./routes";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
+function authorizationStatusText(status:EnrichmentAuthorizationStatus):string {
+  switch(status){
+    case EnrichmentAuthorizationStatus.NOT_RECORDED:return "Разрешение субъекта не зафиксировано.";
+    case EnrichmentAuthorizationStatus.CURRENT:return "Подтверждение субъекта актуально на момент проверки.";
+    case EnrichmentAuthorizationStatus.REQUEST_CLOSED:return "Задание закрыто; разрешение больше не действует для исполнения.";
+    case EnrichmentAuthorizationStatus.WINDOW_ELAPSED:return "Срок исполнения задания истёк.";
+    case EnrichmentAuthorizationStatus.CONTACT_CHANGED:return "Версия подтверждённого контакта изменилась; необходимо новое разрешение.";
+    case EnrichmentAuthorizationStatus.SUBJECT_PROOF_INVALID:return "Подтверждение принадлежности контакта больше не действует.";
+    default:return "Действительность разрешения не установлена.";
+  }
+}
 export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   const [profileCursor,setProfileCursor]=useState("");
   const [mappingCursor,setMappingCursor]=useState("");
@@ -17,7 +28,7 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
   const drafts=useQuery(useCallback((signal:AbortSignal)=>api.enrichment.listEnrichmentDrafts({
     partyId:draftParty,status:draftStatus,page:{pageSize:25,pageToken:draftCursor}
   },{signal}),[draftCursor,draftStatus,draftParty]));
-  const draftReview=useReadAction<{requestId:string;result:Awaited<ReturnType<typeof api.enrichment.previewEnrichment>>}>();
+  const draftReview=useReadAction<{requestId:string;result:Awaited<ReturnType<typeof api.enrichment.getEnrichmentDraft>>}>();
   const draftMutation=useMutation({
     storageKey:"crm.enrichment.draft.pending.v1",
     lookup:async(marker,signal)=>{
@@ -139,15 +150,15 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
         {d.ownAuthorizationRecorded&&<p>Зафиксировано разрешение субъекта на это задание. Это не подтверждение передачи или получения ответа провайдера.</p>}
         {(d.status==="created"||d.status==="queued")&&<>
           <Button variant="secondary" disabled={draftReview.busy} onClick={()=>void draftReview.run(async signal=>({
-            requestId:d.requestId,result:await api.enrichment.previewEnrichment({
-              partyId:d.partyId,expectedPartyVersion:BigInt(d.partyVersion),
-              providerProfileVersionId:d.providerProfileVersionId,mappingVersionId:d.mappingVersionId,purposeCode:d.purposeCode
+            requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({
+              enrichmentRequestId:d.requestId
             },{signal})
           }))}>Перепроверить исходные данные</Button>
-          {draftReview.data?.requestId===d.requestId&&<div>
-            <p>{draftReview.data.result.configurationReady?"Исходные версии актуальны.":"Исходные версии или настройки изменились."}</p>
-            <p>Проверено: {dateText(draftReview.data.result.evaluatedAt)}. Это не разрешение на отправку провайдеру.</p>
-            <ul>{draftReview.data.result.configurationBlockers.map(code=><li key={code}>{code==="party_version_changed"?"Изменилась версия участника":code==="provider_profile_not_effective"?"Профиль не действует":code}</li>)}</ul>
+          {draftReview.data?.requestId===d.requestId&&draftReview.data.result.authorizationCheck&&<div>
+            <p>{draftReview.data.result.authorizationCheck.configurationBlockers.length===0?"Исходные версии актуальны.":"Исходные версии или настройки изменились."}</p>
+            <p>{authorizationStatusText(draftReview.data.result.authorizationCheck.status)}</p>
+            <p>Проверено: {dateText(draftReview.data.result.authorizationCheck.evaluatedAt)}. Это не разрешение на отправку провайдеру.</p>
+            <ul>{draftReview.data.result.authorizationCheck.configurationBlockers.map(code=><li key={code}>{code==="party_version_changed"?"Изменилась версия участника":code==="provider_profile_not_effective"?"Профиль не действует":code}</li>)}</ul>
           </div>}
           <Button variant="secondary" disabled={draftMutation.busy||draftMutation.pending}
             onClick={()=>{draftMutation.changed();void draftMutation.runIntent(()=>prepareMutation(api.enrichment.cancelEnrichmentDraft,{

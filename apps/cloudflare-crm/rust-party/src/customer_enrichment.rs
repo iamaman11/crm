@@ -521,6 +521,8 @@ use crm_module_sdk::{ActorId, IdempotencyKey, TenantId};
 pub(super) struct RequestRow {
     state: String,
     pub(super) version: i64,
+    authorization_contact_id: Option<String>,
+    authorization_contact_version: Option<i64>,
 }
 
 impl RequestRow {
@@ -608,7 +610,7 @@ pub(super) async fn stored_request(
 ) -> Result<Option<RequestRow>> {
     bind(
         db,
-        "SELECT state,version,request_id FROM crm_enrichment_requests WHERE tenant=? AND id=?",
+        "SELECT state,version,authorization_contact_id,authorization_contact_version FROM crm_enrichment_requests WHERE tenant=? AND id=?",
         &[JsValue::from_str(tenant), JsValue::from_str(id)],
     )?
     .first::<RequestRow>(None)
@@ -801,6 +803,84 @@ pub(super) async fn create_request(
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum AuthorizationStatus {
+    NotRecorded,
+    Current,
+    RequestClosed,
+    WindowElapsed,
+    ContactChanged,
+    SubjectProofInvalid,
+}
+
+pub(super) struct AuthorizationCheck {
+    pub(super) status: AuthorizationStatus,
+    pub(super) configuration_blockers: Vec<&'static str>,
+    pub(super) evaluated_at_unix_ms: u64,
+}
+
+// A historical authorization receipt is not a current authorization decision.
+// This read never grants dispatch or records any external effect.
+pub(super) async fn check_request_authorization(
+    db: &D1Database,
+    tenant: &str,
+    row: &RequestRow,
+    value: &EnrichmentRequest,
+) -> Result<AuthorizationCheck> {
+    let now_nanos = super::now_nanos();
+    let now = now_nanos as u64 / 1_000_000;
+    let status = if value.policy_evidence().legal_basis_code != "consent.affirmative" {
+        AuthorizationStatus::NotRecorded
+    } else if value.status() != EnrichmentRequestStatus::Queued {
+        AuthorizationStatus::RequestClosed
+    } else if now >= value.deadline_at_unix_ms() || now >= value.expires_at_unix_ms() {
+        AuthorizationStatus::WindowElapsed
+    } else if let (Some(contact_id), Some(expected)) = (
+        row.authorization_contact_id.as_deref(),
+        row.authorization_contact_version,
+    ) {
+        match super::contact_points::load(db, tenant, contact_id).await? {
+            Some(point) if point.version() != expected => AuthorizationStatus::ContactChanged,
+            Some(point)
+                if super::contact_points::has_signed_human_email_proof(
+                    &point,
+                    &value.target().resource_id,
+                    value.requested_by().as_str(),
+                    now_nanos,
+                ) =>
+            {
+                AuthorizationStatus::Current
+            }
+            _ => AuthorizationStatus::SubjectProofInvalid,
+        }
+    } else {
+        AuthorizationStatus::SubjectProofInvalid
+    };
+    let configuration_blockers = match request_preflight(
+        db,
+        tenant,
+        RequestPreflightInput {
+            party_id: &value.target().resource_id,
+            party_version: i64::try_from(value.target().resource_version).map_err(|_| {
+                worker::Error::RustError("ENRICHMENT_TARGET_VERSION_INVALID".into())
+            })?,
+            profile_id: value.provider_profile_version_id().as_str(),
+            mapping_id: value.mapping_version_id().as_str(),
+            purpose: &value.policy_evidence().purpose_code,
+        },
+    )
+    .await?
+    {
+        Ok(preflight) => preflight.blockers,
+        Err(_) => vec!["configuration_unavailable"],
+    };
+    Ok(AuthorizationCheck {
+        status,
+        configuration_blockers,
+        evaluated_at_unix_ms: now,
+    })
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum DraftCompletion {
     Cancel,
     Expire,
@@ -903,7 +983,7 @@ pub(super) async fn list_request_drafts(
     size: usize,
 ) -> Result<(Vec<RequestRow>, Option<String>)> {
     let mut query =
-        "SELECT state,version,request_id FROM crm_enrichment_requests WHERE tenant=? AND id>?"
+        "SELECT state,version,authorization_contact_id,authorization_contact_version FROM crm_enrichment_requests WHERE tenant=? AND id>?"
             .to_owned();
     let mut params = vec![JsValue::from_str(tenant), JsValue::from_str(after)];
     if !party_id.is_empty() {

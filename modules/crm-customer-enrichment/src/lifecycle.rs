@@ -509,6 +509,14 @@ impl EnrichmentRequest {
         &self.request_id
     }
 
+    pub fn requested_by(&self) -> &ActorId {
+        &self.requested_by
+    }
+
+    pub const fn deadline_at_unix_ms(&self) -> u64 {
+        self.deadline_at_unix_ms
+    }
+
     pub fn policy_evidence(&self) -> &RequestPolicyEvidence {
         &self.policy_evidence
     }

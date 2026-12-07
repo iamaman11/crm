@@ -533,6 +533,17 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
    enrichmentRequestId:ownId,receiptIdempotencyKey:authorizedInput.precondition.idempotencyKey})).body;
  assert.equal(ownRecovery.confirmedMutation?.originalRequestId,ownRequest.receipt?.originalRequestId);
  assert.equal(ownRecovery.confirmedMutation?.resourceVersion,1n);
+ assert.equal(ownRecovery.authorizationCheck?.status,2);
+ assert.deepEqual(ownRecovery.authorizationCheck?.configurationBlockers,[]);
+ const beforeAuthorizationRead=await draftCounts();
+ const viewerCheck=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:ownId})).body;
+ assert.equal(viewerCheck.authorizationCheck?.status,2);
+ assert.deepEqual(viewerCheck.authorizationCheck?.configurationBlockers,[]);
+ await sendFixtureRpc(dispatch,methods.getEnrichmentDraft,tenantB,{enrichmentRequestId:ownId},404);
+ const historyOnly=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,admin,{
+   receiptIdempotencyKey:authorizedInput.precondition.idempotencyKey})).body;
+ assert.equal(historyOnly.authorizationCheck,undefined);
+ assert.deepEqual(await draftCounts(),beforeAuthorizationRead);
  assert.equal((await fixtureRpc(dispatch,methods.listEnrichmentDrafts,viewer,{
    partyId:draftParty,status:EnrichmentDraftStatusFilter.QUEUED,page:{pageSize:1}})).body.drafts[0]?.requestId,ownId);
  const ownScope=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
@@ -544,6 +555,22 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal(cancelledOwn.draft?.ownAuthorizationRecorded,true);
  assert.equal(cancelledOwn.draft?.providerExecutionAvailable,false);
  assert.equal((await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:draftParty})).body.party?.version,1n);
+ const closedCheck=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{enrichmentRequestId:ownId})).body;
+ assert.equal(closedCheck.authorizationCheck?.status,3);
+ const secondOwn=(await fixtureRpc(dispatch,methods.createOwnEnrichmentRequest,admin,{
+   ...authorizedInput,precondition:{idempotencyKey:"enrichment-own-authorization-recheck"}
+ })).body.draft;
+ assert.ok(secondOwn);
+ await fixtureRpc(dispatch,contact.updateContactPoint,admin,{
+   contactPointId:ownEmail,value:"native-a@example.test",status:2,preferred:false,
+   precondition:{expectedVersion:2n,idempotencyKey:"enrichment-own-contact-inactivated"}
+ });
+ const beforeChangedCheck=await draftCounts();
+ const changedCheck=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+   enrichmentRequestId:secondOwn.requestId})).body;
+ assert.equal(changedCheck.authorizationCheck?.status,5);
+ assert.equal(changedCheck.draft?.providerExecutionAvailable,false);
+ assert.deepEqual(await draftCounts(),beforeChangedCheck);
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-own-authorization",result:"PASS",
    signed_subject:true,exact_target:true,local_queue:true,receipt_recovery:true,withdrawal:true,
    external_dispatch:false,party_unchanged:true}));
