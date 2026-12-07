@@ -426,10 +426,10 @@ impl PartyExportSpecificationStateV1 {
                 }
                 PartyExportScope::for_privacy_case(
                     RecordId::try_new(subject.case_id.clone())
-                        .map_err(|error| persisted_domain_error("privacy case", error))?,
+                        .map_err(|error| persisted_error(format!("privacy case ID: {error}")))?,
                     subject.case_version,
                     RecordId::try_new(subject.party_id.clone())
-                        .map_err(|error| persisted_domain_error("privacy subject", error))?,
+                        .map_err(|error| persisted_error(format!("privacy subject ID: {error}")))?,
                 )
             }
         }
