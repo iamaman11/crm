@@ -187,6 +187,7 @@ message ExpireEnrichmentDraftResponse {
 message GetEnrichmentDraftRequest {
   string enrichment_request_id = 1;
   optional string receipt_idempotency_key = 2;
+  optional string review_receipt_idempotency_key = 3;
 }
 enum EnrichmentAuthorizationStatus {
   ENRICHMENT_AUTHORIZATION_STATUS_UNSPECIFIED = 0;
@@ -213,6 +214,36 @@ enum EnrichmentResponseClass {
   ENRICHMENT_RESPONSE_CLASS_TERMINAL_FAILURE = 4;
 }
 
+enum EnrichmentReviewKind {
+  ENRICHMENT_REVIEW_KIND_UNSPECIFIED = 0;
+  ENRICHMENT_REVIEW_KIND_ACCEPTED = 1;
+  ENRICHMENT_REVIEW_KIND_REJECTED = 2;
+}
+
+message EnrichmentReviewEvidence {
+  string decision_id = 1;
+  string suggestion_id = 2;
+  int64 version = 3;
+  EnrichmentReviewKind kind = 4;
+  string safe_reason_code = 5;
+  google.protobuf.Timestamp decided_at = 6;
+  bool effective = 7;
+}
+
+message ReviewEnrichmentSuggestionRequest {
+  string enrichment_request_id = 1;
+  string suggestion_id = 2;
+  EnrichmentReviewKind kind = 3;
+  // Zero means no previous decision; subsequent decisions append history.
+  int64 expected_review_version = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+
+message ReviewEnrichmentSuggestionResponse {
+  EnrichmentReviewEvidence review = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
 message EnrichmentSuggestionComparison {
   string suggestion_id = 1;
   string proposed_display_name = 2;
@@ -221,6 +252,7 @@ message EnrichmentSuggestionComparison {
   google.protobuf.Timestamp fresh_until = 5;
   google.protobuf.Timestamp expires_at = 6;
   bool fresh = 7;
+  EnrichmentReviewEvidence review = 8;
 }
 
 message EnrichmentResponseEvidence {
@@ -241,6 +273,8 @@ message GetEnrichmentDraftResponse {
   EnrichmentAuthorizationCheck authorization_check = 3;
   // Canonical committed evidence only; never synthesized from a queued request.
   EnrichmentResponseEvidence response_evidence = 4;
+  crm.core.v2.MutationCommitEvidence confirmed_review_mutation = 5;
+  EnrichmentReviewEvidence confirmed_review = 6;
 }
 enum EnrichmentDraftStatusFilter {
   ENRICHMENT_DRAFT_STATUS_FILTER_UNSPECIFIED = 0;
@@ -264,6 +298,9 @@ message ListEnrichmentDraftsResponse {
 }
 
 service EnrichmentConfigurationService {
+  rpc ReviewEnrichmentSuggestion(ReviewEnrichmentSuggestionRequest) returns (ReviewEnrichmentSuggestionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc CreateOwnEnrichment(CreateOwnEnrichmentRequest) returns (CreateOwnEnrichmentResponse) {
     option idempotency_level = IDEMPOTENT;
   }

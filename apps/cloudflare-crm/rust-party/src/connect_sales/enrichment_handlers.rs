@@ -125,6 +125,28 @@ impl EnrichmentV2Service {
             ..Default::default()
         })
     }
+    fn review_wire(
+        saved: &owner::ReviewSaved,
+        now: u64,
+    ) -> std::result::Result<enrichment_wire::EnrichmentReviewEvidence, ConnectError> {
+        use crm_customer_enrichment::ReviewDecisionKind;
+        use enrichment_wire::EnrichmentReviewKind as WireKind;
+        let kind = match saved.decision.kind() {
+            ReviewDecisionKind::Accepted => WireKind::ENRICHMENT_REVIEW_KIND_ACCEPTED,
+            ReviewDecisionKind::Rejected => WireKind::ENRICHMENT_REVIEW_KIND_REJECTED,
+        };
+        Ok(enrichment_wire::EnrichmentReviewEvidence {
+            decision_id: saved.decision.decision_id().as_str().to_owned(),
+            suggestion_id: saved.decision.suggestion_id().as_str().to_owned(),
+            version: saved.version,
+            kind: kind.into(),
+            safe_reason_code: saved.decision.safe_reason_code().to_owned(),
+            decided_at: Some(Self::timestamp(saved.decision.decided_at_unix_ms())?).into(),
+            effective: saved.decision.is_effective_at(now),
+            ..Default::default()
+        })
+    }
+
     fn draft_receipt(&self, saved: &owner::RequestSaved) -> core_v2::MutationReceipt {
         core_v2::MutationReceipt {
             request_id: self.request_id.clone(),
@@ -146,6 +168,61 @@ impl EnrichmentV2Service {
     }
 }
 impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
+    #[worker::send]
+    async fn review_enrichment_suggestion(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, enrichment_wire::ReviewEnrichmentSuggestionRequest>,
+    ) -> ServiceResult<enrichment_wire::ReviewEnrichmentSuggestionResponse> {
+        let input = req.to_owned_message();
+        Self::id(&input.enrichment_request_id)?;
+        Self::id(&input.suggestion_id)?;
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        if input.expected_review_version < 0 || input.expected_review_version >= i64::MAX - 1 {
+            return Err(ConnectError::invalid_argument("ENRICHMENT_REVIEW_VERSION_INVALID"));
+        }
+        use crm_customer_enrichment::ReviewDecisionKind;
+        use enrichment_wire::EnrichmentReviewKind as WireKind;
+        let kind = match input.kind {
+            buffa::EnumValue::Known(WireKind::ENRICHMENT_REVIEW_KIND_ACCEPTED) => {
+                ReviewDecisionKind::Accepted
+            }
+            buffa::EnumValue::Known(WireKind::ENRICHMENT_REVIEW_KIND_REJECTED) => {
+                ReviewDecisionKind::Rejected
+            }
+            _ => return Err(ConnectError::invalid_argument("ENRICHMENT_REVIEW_KIND_INVALID")),
+        };
+        let saved = owner::review_suggestion(
+            &self.d1()?,
+            &self.actor,
+            owner::ReviewInput {
+                request_id: &input.enrichment_request_id,
+                suggestion_id: &input.suggestion_id,
+                request_version: expected.expect("validated version"),
+                expected_review_version: input.expected_review_version,
+                kind,
+            },
+            &key,
+            &self.request_id,
+        )
+        .await
+        .map_err(|_| ConnectError::unavailable("ENRICHMENT_REVIEW_WRITE_UNAVAILABLE"))?
+        .map_err(|failure| failure.connect("ReviewEnrichmentSuggestion", &self.request_id))?;
+        let now = super::super::now_nanos() as u64 / 1_000_000;
+        RpcResponse::ok(enrichment_wire::ReviewEnrichmentSuggestionResponse {
+            review: Some(Self::review_wire(&saved, now)?).into(),
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: saved.version,
+                replayed: saved.replayed,
+                original_request_id: Some(saved.original_request_id),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn create_enrichment_draft(
         &self,
@@ -323,6 +400,23 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
         } else {
             None
         };
+        let review_key = receipt_key(input.review_receipt_idempotency_key.as_deref())?;
+        let confirmed_review = if let Some(key) = review_key {
+            if input.enrichment_request_id.is_empty() {
+                return Err(ConnectError::invalid_argument("ENRICHMENT_REVIEW_REQUEST_REQUIRED"));
+            }
+            owner::review_by_receipt(&db, tenant, key)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                .filter(|review| review.request_id == input.enrichment_request_id)
+        } else {
+            None
+        };
+        let now = super::super::now_nanos() as u64 / 1_000_000;
+        let confirmed_review_wire = confirmed_review
+            .as_ref()
+            .map(|saved| Self::review_wire(saved, now))
+            .transpose()?;
         let mut authorization_check = None;
         let mut response_evidence = None;
         let draft = if input.enrichment_request_id.is_empty() {
@@ -396,7 +490,14 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                 let now = super::super::now_nanos() as u64 / 1_000_000;
                 let mut suggestions = Vec::with_capacity(evidence.suggestions.len());
                 for suggestion in evidence.suggestions {
+                    let review = owner::latest_review(&db, tenant, &suggestion)
+                        .await
+                        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                        .as_ref()
+                        .map(|saved| Self::review_wire(saved, now))
+                        .transpose()?;
                     suggestions.push(enrichment_wire::EnrichmentSuggestionComparison {
+                        review: review.into(),
                         suggestion_id: suggestion.suggestion_id().as_str().to_owned(),
                         proposed_display_name: suggestion.proposed_value().to_owned(),
                         license_id: suggestion.license_id().to_owned(),
@@ -427,6 +528,15 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
             draft: Some(draft).into(),
             authorization_check: authorization_check.into(),
             response_evidence: response_evidence.into(),
+            confirmed_review: confirmed_review_wire.into(),
+            confirmed_review_mutation: confirmed_review
+                .map(|saved| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    original_request_id: saved.original_request_id,
+                    resource_version: saved.version,
+                    ..Default::default()
+                })
+                .into(),
             confirmed_mutation: saved
                 .map(|saved| core_v2::MutationCommitEvidence {
                     request_id: self.request_id.clone(),
