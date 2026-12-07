@@ -1251,11 +1251,12 @@ mod tests {
         let effects = Cell::new(0);
         let mut gate = SendGate::Ready;
         let first = ReplyIntent::new(20, 17, 91, Zeroizing::new("first reply".into())).unwrap();
-        let accepted = invoke_fenced_reply(&mut gate, &mut journal, 10, inbound, &first, || async {
-            effects.set(effects.get() + 1);
-            SendOutcome::Accepted { message_id: 18 }
-        })
-        .await;
+        let accepted =
+            invoke_fenced_reply(&mut gate, &mut journal, 10, inbound, &first, || async {
+                effects.set(effects.get() + 1);
+                SendOutcome::Accepted { message_id: 18 }
+            })
+            .await;
         assert_eq!(accepted, Ok(SendOutcome::Accepted { message_id: 18 }));
         assert_eq!(gate, SendGate::Ready);
         let next = ReplyIntent::new(20, 17, 92, Zeroizing::new("second reply".into())).unwrap();
