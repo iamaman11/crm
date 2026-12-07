@@ -2972,7 +2972,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    // download only the immutable, checksum-verified artifact.
    const exportIdsBefore=new Set(records(await sql(
      "SELECT id FROM crm_customer_data_export_jobs WHERE tenant=?",tenantA)).map(row=>string(row.id)));
-   await page.getByLabel("Тип экспорта",{exact:true}).selectOption({label:"Организации"});
+   await page.getByLabel("Тип пакетного экспорта",{exact:true}).selectOption({label:"Организации"});
+   await expect(page.getByLabel("Тип экспорта",{exact:true})).toHaveValue("");
    await page.getByLabel("Тип участника",{exact:true}).uncheck();
    await page.getByLabel("Версия записи",{exact:true}).uncheck();
    await page.getByRole("button",{name:"Создать пакетный экспорт участников",exact:true}).click();
@@ -3016,7 +3017,17 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByLabel("Тип участника",{exact:true})).not.toBeChecked();
    await expect(page.getByLabel("Версия записи",{exact:true})).not.toBeChecked();
    await expect(page.getByLabel("Имя или название",{exact:true})).toBeDisabled();
+   const batchKind=page.getByLabel("Тип пакетного экспорта",{exact:true});
+   const quickKind=page.getByLabel("Тип экспорта",{exact:true});
+   await expect(batchKind).toBeDisabled();
+   await expect(batchKind.locator("option:checked")).toHaveText("Организации");
+   await expect(quickKind).toHaveValue("");
+   await quickKind.selectOption({label:"Люди"});
+   await expect(batchKind).toBeDisabled();
+   await expect(batchKind.locator("option:checked")).toHaveText("Организации");
+   await quickKind.selectOption({label:"Все"});
    await page.getByRole("button",{name:"Изменить спецификацию",exact:true}).click();
+   await expect(batchKind).toBeEnabled();
    const durableExportAudit=records(await sql(
      "SELECT action,subject_id,request_id,actor FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid",
      tenantA,durableExportJobId));

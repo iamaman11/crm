@@ -87,6 +87,7 @@ export function DataScreen() {
   const [fileName,setFileName]=useState("");
   const [fileError,setFileError]=useState("");
   const [kind,setKind]=useState("");
+  const [exportKind,setExportKind]=useState<PartyExportKind>(PartyExportKind.ALL);
   const [exportFields,setExportFields]=useState<PartyExportField[]>(allExportFields);
   const [exportPin,setExportPin]=useState("");
   const [exportMaximum,setExportMaximum]=useState(100);
@@ -300,7 +301,7 @@ export function DataScreen() {
   };
   const createExportJob=async()=>{
     const created=await api.dataExport.createPartyExportJob({
-      exportJobId:newId(),kindFilter:kind===String(PartyKind.PERSON)?PartyExportKind.PERSON:kind===String(PartyKind.ORGANIZATION)?PartyExportKind.ORGANIZATION:PartyExportKind.ALL,maximumResources:exportMaximum,
+      exportJobId:newId(),kindFilter:exportKind,maximumResources:exportMaximum,
       fields:exportFields,...(exportPin?{expectedSpecificationVersionId:exportPin}:{}),
       precondition:{idempotencyKey:newId()}
     });
@@ -370,7 +371,7 @@ export function DataScreen() {
   return <>
     <PageHeader title="Импорт и экспорт" description="Доступно администратору. CSV-импорт создаёт новых участников; ID исходной системы не заменяют ID CRM."/>
     <Card title="Экспорт участников">
-      <SelectField label="Тип экспорта" value={kind} onChange={e=>{setExportPin("");setKind(e.target.value===""?"":String(enumValue(e.target.value,[PartyKind.PERSON,PartyKind.ORGANIZATION],"Тип экспорта")));}}>
+      <SelectField label="Тип экспорта" value={kind} onChange={e=>{setKind(e.target.value===""?"":String(enumValue(e.target.value,[PartyKind.PERSON,PartyKind.ORGANIZATION],"Тип экспорта")));}}>
         <option value="">Все</option><option value={PartyKind.PERSON}>Люди</option><option value={PartyKind.ORGANIZATION}>Организации</option>
       </SelectField>
       <p><Button disabled={exported.busy} onClick={()=>void exported.run(async signal=>{
@@ -616,6 +617,11 @@ export function DataScreen() {
       </section>
       <section aria-label="Задания экспорта">
         <h3>Экспорт</h3>
+        <SelectField label="Тип пакетного экспорта" value={exportKind}
+          disabled={!!exportPin||!!durableAction||durableBusy}
+          onChange={e=>setExportKind(enumValue(e.target.value,[PartyExportKind.ALL,PartyExportKind.PERSON,PartyExportKind.ORGANIZATION],"Тип пакетного экспорта"))}>
+          <option value={PartyExportKind.ALL}>Все</option><option value={PartyExportKind.PERSON}>Люди</option><option value={PartyExportKind.ORGANIZATION}>Организации</option>
+        </SelectField>
         <p>Поля CSV пакетного экспорта (порядок определён сервером; идентификатор обязателен).</p>
         {allExportFields.map(field=><TextField key={field} type="checkbox" label={exportFieldLabels[field]??""}
           checked={exportFields.includes(field)} disabled={field===PartyExportField.PARTY_ID||!!exportPin||!!durableAction||durableBusy}
@@ -630,7 +636,7 @@ export function DataScreen() {
           <p>Версия спецификации: <code>{job.specificationVersionId}</code></p>
           <p>Поля: {job.fields.map(field=>exportFieldLabels[field]??"Неизвестно").join(", ")}</p>
           <Button variant="secondary" disabled={!job.specificationVersionId||!job.fields.length||!!durableAction||durableBusy}
-            onClick={()=>{setKind(job.kindFilter===PartyExportKind.PERSON?String(PartyKind.PERSON):job.kindFilter===PartyExportKind.ORGANIZATION?String(PartyKind.ORGANIZATION):"");
+            onClick={()=>{setExportKind(job.kindFilter);
               setExportMaximum(job.maximumResources);setExportFields(job.fields);setExportPin(job.specificationVersionId);}}>Использовать спецификацию экспорта</Button>
           <p>Выбрано: {job.selectedResources}; checkpoint: {job.checkpointManifestPosition}; попыток: {job.executionAttempts}; частей: {job.chunkCount}; размер: {job.sizeBytes.toString()} байт.</p>
           {job.status!==PartyExportJobStatus.COMPLETED&&job.status!==PartyExportJobStatus.CANCELLED&&
