@@ -1727,16 +1727,31 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read)).body.run,run);
    const full=await create("full",["w8-full-"+suffix+",person,Complete import"]);
    assert.equal((await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,{importJobId:full.importJobId,expectedVersion:full.version,precondition:key("full-execute")})).status,200);
-   const cancelled=await create("cancel",["w8-cancel-"+suffix+",person,Cancel import"]);
-   assert.equal((await fixtureRpc(dispatch,jobs.cancelPartyImportJob,admin,{importJobId:cancelled.importJobId,expectedVersion:cancelled.version,precondition:key("cancel-execute")})).status,200);
+   const rejected=await create("rejected",["w8-rejected-"+suffix+",unsupported-kind,Rejected import"]);
+   assert.equal(rejected.invalidRows,1);assert.equal(rejected.validRows,0);
+   assert.equal((await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,{importJobId:rejected.importJobId,expectedVersion:rejected.version,precondition:key("rejected-execute")})).status,200);
+   const cancelled=await create("cancel",Array.from({length:21},(_,i)=>"w8-cancel-"+suffix+"-"+i+",person,Cancel import "+i));
+   const cancelBatch=await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,{importJobId:cancelled.importJobId,expectedVersion:cancelled.version,precondition:key("cancel-batch")});
+   assert.equal(cancelBatch.status,200,formatRpcFailure(cancelBatch));assert.ok(cancelBatch.body.importJob);
+   assert.equal(cancelBatch.body.importJob.checkpointRowPosition,20);
+   await tick();
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_import_results WHERE tenant=? AND job_id=?","tenant-a",cancelled.importJobId))[0]?.n,0);
+   assert.equal((await fixtureRpc(dispatch,jobs.cancelPartyImportJob,admin,{importJobId:cancelled.importJobId,expectedVersion:cancelBatch.body.importJob.version,precondition:key("cancel-execute")})).status,200);
    await tick();await tick();
    const fullRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,sourceId:full.importJobId,expectedRuleVersion:2n})).body.run;
-   assert.equal(fullRun?.importResult?.outcome,"completed");assert.equal(fullRun?.status,2);
+   assert.equal(fullRun?.importResult?.outcome,"completed");assert.equal(fullRun?.status,2);assert.ok(fullRun);
+   assert.equal((await sql("SELECT account_id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",fullRun.taskId))[0]?.account_id,importAccountId);
+   const rejectedRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,sourceId:rejected.importJobId,expectedRuleVersion:2n})).body.run;
+   assert.ok(rejectedRun);assert.equal(rejectedRun.importResult?.outcome,"rejected");
+   assert.equal(rejectedRun.importResult?.invalidRows,1n);assert.equal(rejectedRun.importResult?.succeededRows,0n);
+   assert.equal(rejectedRun.attemptCount,0n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",rejectedRun.taskId))[0]?.n,0);
    const cancelledRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,sourceId:cancelled.importJobId,expectedRuleVersion:2n})).body.run;
    assert.equal(cancelledRun?.importResult?.outcome,"cancelled");assert.equal(cancelledRun?.attemptCount,0n);
+   assert.equal(cancelledRun?.importResult?.succeededRows,20n);assert.equal(cancelledRun?.importResult?.checkpoint,20n);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",cancelledRun!.taskId))[0]?.n,0);
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...next,enabled:false,precondition:key("disable",2n)})).status,200);
-   console.log(JSON.stringify({event:"crm.native-w8-import-terminal-result",result:"PASS",signed_original_import:true,nonterminal_no_event:true,partial_counts:true,terminal_receipt_atomic:true,fault_recovery:true,original_rule_revision:true,full_and_cancelled_distinct:true,condition_no_action:true,tenant_isolation:true,duplicate_tick_once:true,reload:true}));
+   console.log(JSON.stringify({event:"crm.native-w8-import-terminal-result",result:"PASS",signed_original_import:true,nonterminal_no_event:true,partial_counts:true,terminal_receipt_atomic:true,fault_recovery:true,original_rule_revision:true,full_and_cancelled_distinct:true,rejected_distinct:true,cancelled_partial_counts:true,destination_readback:true,condition_no_action:true,tenant_isolation:true,duplicate_tick_once:true,reload:true}));
  }
 
 }
