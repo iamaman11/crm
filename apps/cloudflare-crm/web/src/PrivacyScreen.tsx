@@ -314,7 +314,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
           onClick={()=>void caseExportMutation.runIntent(()=>prepareMutation(api.dataExport.createPartyExportJob,{
             exportJobId:exportId,kindFilter:PartyExportKind.PERSON,maximumResources:1,
             privacyCaseId:selected.caseId,expectedPrivacyCaseVersion:selected.version,
-            ...(selected.status===PrivacyCaseStatus.PLANNED?{approvedPrivacyPlanDigest:planReview.data?.planDigest}:{}),
+            ...(selected.status===PrivacyCaseStatus.PLANNED&&planReview.data?{approvedPrivacyPlanDigest:planReview.data.planDigest}:{}),
             precondition:{idempotencyKey:caseExportMutation.key}
           },exportId),async()=>{setExportId(newId());await caseExports.reload();})}>{selected.status===PrivacyCaseStatus.PLANNED?
           "Создать утверждённый экспорт исходной записи":"Создать экспорт исходной записи"}</Button>}
@@ -346,7 +346,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
           disabled={caseRestrictions.busy||!!caseRestrictions.error||caseRestrictionMutation.busy||caseRestrictionMutation.pending||!!caseRestrictions.data?.restrictions.some(r=>r.status==="active")}
           onClick={()=>void caseRestrictionMutation.runIntent(()=>prepareMutation(api.privacy.placeCommunicationRestriction,{
             restrictionId:caseRestrictionId,privacyCaseId:selected.caseId,expectedPrivacyCaseVersion:selected.version,
-            ...(selected.status===PrivacyCaseStatus.PLANNED?{approvedPlanId:selected.actionPlanId,approvedPlanDigest:planReview.data?.planDigest}:{}),
+            ...(selected.status===PrivacyCaseStatus.PLANNED&&selected.actionPlanId&&planReview.data?{approvedPlanId:selected.actionPlanId,approvedPlanDigest:planReview.data.planDigest}:{}),
             precondition:{idempotencyKey:caseRestrictionMutation.key}
           },caseRestrictionId),async()=>{setCaseRestrictionId(newId());await Promise.all([caseRestrictions.reload(),restrictions.reload()]);})}>{selected.status===PrivacyCaseStatus.PLANNED?"Исполнить утверждённое ограничение коммуникаций":"Исполнить ограничение коммуникаций по обращению"}</Button>}
         {caseRestrictions.data?.restrictions.map(r=><article key={r.restrictionId} aria-label={"Исполнение "+r.restrictionId}>

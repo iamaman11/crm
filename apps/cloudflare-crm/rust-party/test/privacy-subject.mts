@@ -773,7 +773,8 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,{
    ...effectInput,approvedPlanDigest:new Uint8Array(32)})).body.code,"aborted");
  assert.equal((await fixtureRpcError(dispatch,privacy.placeCommunicationRestriction,admin,{
-   ...effectInput,approvedPlanId:undefined,approvedPlanDigest:undefined})).body.code,"failed_precondition");
+   restrictionId:effectInput.restrictionId,privacyCaseId:effectInput.privacyCaseId,
+   expectedPrivacyCaseVersion:effectInput.expectedPrivacyCaseVersion,precondition:effectInput.precondition})).body.code,"failed_precondition");
  const effectHoldId="privacy-effect-hold-"+randomUUID();
  await fixtureRpc(dispatch,privacy.placeLegalHold,admin,{...holdInput,holdId:effectHoldId,
    precondition:{idempotencyKey:"place-"+effectHoldId}});
@@ -841,7 +842,10 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,admin,{
    ...accessExportInput,approvedPrivacyPlanDigest:new Uint8Array(32)})).body.code,"aborted");
  assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,admin,{
-   ...accessExportInput,approvedPrivacyPlanDigest:undefined})).body.code,"invalid_argument");
+   exportJobId:accessExportInput.exportJobId,kindFilter:accessExportInput.kindFilter,
+   maximumResources:accessExportInput.maximumResources,privacyCaseId:accessExportInput.privacyCaseId,
+   expectedPrivacyCaseVersion:accessExportInput.expectedPrivacyCaseVersion,
+   precondition:accessExportInput.precondition})).body.code,"invalid_argument");
  assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,viewer,accessExportInput)).body.code,"permission_denied");
  assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,tenantB,accessExportInput)).body.code,"not_found");
  assert.equal((await fixtureRpcError(dispatch,exportMethods.createPartyExportJob,knownService,accessExportInput)).body.code,"permission_denied");
