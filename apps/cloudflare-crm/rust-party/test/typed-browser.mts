@@ -2183,6 +2183,27 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
      repairedAudit,"Repeated evaluation and reload must remain read-only");
    checkpoint("N-04 existing DataQuality + typed Party repair + exact review URL/reload, no read audit");
+   // C34: Social is a distinct contact category, not identity verification.
+   await navigate("contacts","Контакты");
+   await page.getByRole("button",{name:"Создать контакт",exact:true}).click();
+   await selectPagedPicker(page,"Участник",otherPartyId);
+   await page.getByLabel("Тип контакта",{exact:true}).selectOption("6");
+   const browserSocial="https://example.test/profile-"+runId;
+   await page.getByLabel("Значение контакта",{exact:true}).fill(browserSocial);
+   await page.getByLabel("Предпочтительный",{exact:true}).check();
+   await mutation(page.getByRole("button",{name:"Сохранить контакт",exact:true}),ContactPointService.method.createContactPoint);
+   const socialAudit=record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n;
+   await navigate("parties?partyId="+encodeURIComponent(otherPartyId),"Люди и организации");
+   const socialLink=page.getByRole("link",{name:browserSocial,exact:true});
+   await socialLink.waitFor();
+   await expect(socialLink.locator("..")).toContainText("Профиль соцсети · Не подтверждён");
+   await page.getByRole("button",{name:"Оценки и замечания",exact:true}).click();
+   await page.getByText("Профили соцсетей: Не подтверждено. Записано 1, действующих 1, подтверждено 0.",{exact:true}).waitFor();
+   await reloadDocument();
+   await page.getByText("Профили соцсетей: Не подтверждено. Записано 1, действующих 1, подтверждено 0.",{exact:true}).waitFor();
+   assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
+     socialAudit,"Social coverage and reload must remain read-only");
+   checkpoint("W8 distinct Social contact, original Party 360 and quality readback/reload without verification or audit writes");
    // N-06 human and service-agent proofs are separate original Rust paths.
    // An enrolled service: identity is NOT an email and must not be self-attested
    // as a human. The dev test agent verifies a distinct valid test Email.

@@ -1273,7 +1273,7 @@ async fn customer_coverage(
     use crm_contact_points::{ContactPointKind, ContactPointStatus};
 
     let now = super::now_nanos();
-    let mut contacts: Vec<_> = ["email", "phone", "postal", "web", "messaging"]
+    let mut contacts: Vec<_> = ["email", "phone", "postal", "web", "messaging", "social"]
         .into_iter()
         .map(|kind| ContactCoverage {
             kind,
@@ -1303,6 +1303,7 @@ async fn customer_coverage(
                 ContactPointKind::Postal => 2,
                 ContactPointKind::Web => 3,
                 ContactPointKind::Messaging => 4,
+                ContactPointKind::Social => 5,
             };
             let count = &mut contacts[index];
             count.recorded += 1;

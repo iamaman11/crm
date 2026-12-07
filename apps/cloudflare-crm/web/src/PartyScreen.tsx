@@ -6,6 +6,7 @@ import {PartyKind,AccountStatus,ContactPointStatus,RelationshipStatus,ConsentSta
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {SearchField} from "./SearchField";
+import {contactKindLabel} from "./contactLabels";
 import {openAccountFromParty,openQualityFromParty,savedPartyListScroll} from "./navigation";
 import {accountHref,contactHref,partyHref,relationshipHref,reviewHref,scopeHref,serviceHref,telegramHref} from "./routes";
 
@@ -60,7 +61,7 @@ function PartyCustomer360({partyId}:{partyId:string}) {
     <h3>Контакты</h3><QueryNotice query={contacts}/>
     {contacts.data?.contactPoints.length===0&&<p>Контактов нет.</p>}
     {contacts.data?.contactPoints.map(contact=><p key={contact.contactPointId}>
-      <a href={contactHref(contact.contactPointId,partyId)}>{contact.normalizedValue}</a> · {contact.verified?"Подтверждён":"Не подтверждён"}
+      <a href={contactHref(contact.contactPointId,partyId)}>{contact.normalizedValue}</a> · {contactKindLabel(contact.kind)} · {contact.verified?"Подтверждён":"Не подтверждён"}
       {" · "}{contact.status===ContactPointStatus.ACTIVE?"Активен":"Неактивен"}{" · версия "}{contact.version.toString()}
     </p>)}
     <a href={scopeHref("contacts",partyId)}>Все контакты участника</a>

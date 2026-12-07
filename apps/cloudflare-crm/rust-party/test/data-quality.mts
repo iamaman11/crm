@@ -38,7 +38,7 @@ export async function verifyPartyNameQuality(
   assert.equal(poorQuality.failedCount, 1);
   assert.equal(poorQuality.checks.filter(check => !check.passed).length, 1);
   assert.equal(poorQuality.coverage?.nameProvenance,"unknown");
-  assert.equal(poorQuality.coverage?.contacts.length,5);
+  assert.deepEqual(poorQuality.coverage?.contacts.map(c=>c.kind),["email","phone","postal","web","messaging","social"]);
   assert.ok(poorQuality.coverage?.contacts.every(c=>c.status==="missing"&&c.recordedCount===0n));
   const contact=ContactPointService.method;
   const emailId=shortPartyId+"-email";
@@ -53,7 +53,19 @@ export async function verifyPartyNameQuality(
     value:"+12025550102",preferred:false,validUntil:{seconds:1700000000n},
     precondition:{idempotencyKey:"quality-coverage-phone"}
   });
+  await fixtureRpc(dispatch,contact.createContactPoint,admin,{
+    contactPointId:shortPartyId+"-social",partyId:shortPartyId,kind:ContactPointKind.SOCIAL,
+    value:"https://example.test/social-profile",preferred:true,
+    precondition:{idempotencyKey:"quality-coverage-social"}
+  });
   const unverified=(await fixtureRpc(dispatch,method,viewer,{partyId:shortPartyId})).body;
+  const social=unverified.coverage?.contacts.find(c=>c.kind==="social");
+  assert.equal(social?.status,"unverified");
+  assert.equal(social?.recordedCount,1n);
+  assert.equal(social?.usableCount,1n);
+  assert.equal(social?.verifiedCount,0n);
+  assert.equal(unverified.coverage?.contacts.find(c=>c.kind==="web")?.recordedCount,0n);
+  assert.equal(unverified.coverage?.contacts.find(c=>c.kind==="messaging")?.recordedCount,0n);
   assert.equal(unverified.coverage?.contacts.find(c=>c.kind==="email")?.status,"unverified");
   assert.equal(unverified.coverage?.contacts.find(c=>c.kind==="phone")?.status,"not_current");
   await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
@@ -80,6 +92,7 @@ export async function verifyPartyNameQuality(
     viewer_read: true,
     no_duplicate_rules: true,
     source_coverage: true,
+    distinct_social_not_verified: true,
     missing_unverified_expired_verified: true,
     no_writes: true,
     published_active: true,

@@ -298,7 +298,7 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
           {" "}<a href={partyHref(initialPartyId)}>Исходная карточка</a></p>
         {coverage.data.coverage.nameSourceIds.length>0&&<p>Источники: {coverage.data.coverage.nameSourceIds.join(", ")}</p>}
         <ul>{coverage.data.coverage.contacts.map(c=><li key={c.kind}>
-          {({email:"Email",phone:"Телефон",postal:"Адрес",web:"Сайт",messaging:"Мессенджеры"} as Record<string,string>)[c.kind]??c.kind}:
+          {({email:"Email",phone:"Телефон",postal:"Адрес",web:"Сайт",messaging:"Мессенджеры",social:"Профили соцсетей"} as Record<string,string>)[c.kind]??c.kind}:
           {" "}{({missing:"Нет записей",not_current:"Нет действующих контактов",unverified:"Не подтверждено",verified_available:"Есть подтверждённый контакт"} as Record<string,string>)[c.status]??"Неизвестно"}.
           {" "}Записано {c.recordedCount.toString()}, действующих {c.usableCount.toString()}, подтверждено {c.verifiedCount.toString()}.
         </li>)}</ul>
