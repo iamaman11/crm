@@ -253,12 +253,12 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
                   onClick={()=>{suggestionMutation.changed();void suggestionMutation.runIntent(()=>prepareMutation(api.enrichment.reviewEnrichmentSuggestion,{
                     enrichmentRequestId:d.requestId,suggestionId:s.suggestionId,kind:EnrichmentReviewKind.ACCEPTED,
                     expectedRequestVersion:d.version,precondition:{expectedVersion:s.review?.version,idempotencyKey:suggestionMutation.key}
-                  },d.requestId),()=>void draftReview.run(async signal=>({requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({enrichmentRequestId:d.requestId},{signal})})));}}>Принять предложение</Button>
+                  },d.requestId),()=>draftReview.run(async signal=>({requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({enrichmentRequestId:d.requestId},{signal})})));}}>Принять предложение</Button>
                 <Button variant="secondary" disabled={applicationMutation.busy||applicationMutation.pending||suggestionMutation.busy||suggestionMutation.pending||!s.expiresAt||Number(s.expiresAt.seconds)*1000+s.expiresAt.nanos/1000000<=Date.now()}
                   onClick={()=>{suggestionMutation.changed();void suggestionMutation.runIntent(()=>prepareMutation(api.enrichment.reviewEnrichmentSuggestion,{
                     enrichmentRequestId:d.requestId,suggestionId:s.suggestionId,kind:EnrichmentReviewKind.REJECTED,
                     expectedRequestVersion:d.version,precondition:{expectedVersion:s.review?.version,idempotencyKey:suggestionMutation.key}
-                  },d.requestId),()=>void draftReview.run(async signal=>({requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({enrichmentRequestId:d.requestId},{signal})})));}}>Отклонить предложение</Button>
+                  },d.requestId),()=>draftReview.run(async signal=>({requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({enrichmentRequestId:d.requestId},{signal})})));}}>Отклонить предложение</Button>
                 {s.review?.kind===EnrichmentReviewKind.ACCEPTED&&<Button disabled={applicationMutation.busy||applicationMutation.pending||suggestionMutation.busy||suggestionMutation.pending||
                   !s.review.effective||!s.fresh||!evidence.targetVersionMatches||
                   draftReview.data?.result.authorizationCheck?.status!==EnrichmentAuthorizationStatus.CURRENT||
@@ -268,7 +268,7 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
                     applicationMutation.changed();void applicationMutation.runIntent(()=>prepareMutation(api.enrichment.applyEnrichmentSuggestion,{
                       enrichmentRequestId:d.requestId,suggestionId:s.suggestionId,decisionId:review.decisionId,
                       expectedRequestVersion:d.version,expectedReviewVersion:review.version,precondition:{idempotencyKey:applicationMutation.key}
-                    },d.requestId),()=>void draftReview.run(async signal=>({requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({enrichmentRequestId:d.requestId},{signal})})));
+                    },d.requestId),()=>draftReview.run(async signal=>({requestId:d.requestId,result:await api.enrichment.getEnrichmentDraft({enrichmentRequestId:d.requestId},{signal})})));
                   }}>Применить к участнику</Button>}
               </RecordActions>}
             </div>)}
