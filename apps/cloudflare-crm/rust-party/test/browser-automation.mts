@@ -372,6 +372,12 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      checkpoint("W8C immutable published rule inspection after reload");
      checkpoint("W8C typed condition, signed approval, pinned Support calendar, durable independent wait, reload, closed browser Cron and exactly one original Task receipt");
      await navigate("automation","Автоматизация");
+     const desktopViewport=page.viewportSize();
+     assert.ok(desktopViewport);
+     await page.setViewportSize({width:390,height:844});
+     const assertMobileLayout=async()=>{
+       await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
+     };
      const timerTitle="Browser W8 calendar timer "+runId;
      const start=Date.now()+180_000;
      const stamp=new Date(start).toISOString();
@@ -386,6 +392,17 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await page.getByLabel("Тип повторения",{exact:true}).selectOption("1");
      await page.getByLabel("Календарный интервал",{exact:true}).fill("1");
      await page.getByLabel("Количество дат",{exact:true}).fill("2");
+     await page.getByRole("button",{name:"Добавить группу ИЛИ",exact:true}).click();
+     const accountCondition=page.getByLabel("Клиент условия",{exact:true});
+     await page.getByLabel("Поиск: Клиент условия",{exact:true}).fill(accountName);
+     await page.getByLabel("Поиск: Клиент условия",{exact:true}).press("Enter");
+     await accountCondition.locator('option[value="'+accountId+'"]').waitFor({state:"attached"});
+     await accountCondition.selectOption(accountId);
+     await expect(accountCondition.locator("option:checked")).toHaveText(accountName);
+     await expect(page.getByLabel("Клиент для расписания",{exact:true}).locator("option:checked")).toHaveText(accountName);
+     await assertMobileLayout();
+     const mobileForm=page.getByRole("form",{name:"Новое правило"});
+     assert.ok(await mobileForm.evaluate(element=>element.getBoundingClientRect().width<=window.innerWidth+1));
      await page.getByLabel("Активировать правило",{exact:true}).check();
      await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
      const timerRuleId=string((await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,timerTitle))[0]?.id);
@@ -396,8 +413,8 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?",tenantA,timerRuleId))[0]?.n,0);
      await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(start)});
      await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(start)});
-     const timerRun=(await sql("SELECT task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?",tenantA,timerRuleId))[0];
-     assert.ok(timerRun);assert.equal(timerRun.status,"committed");
+     const timerRun=(await sql("SELECT task_id,status,condition_outcome FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?",tenantA,timerRuleId))[0];
+     assert.ok(timerRun);assert.equal(timerRun.status,"committed");assert.equal(timerRun.condition_outcome,"matched");
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,string(timerRun.task_id)))[0]?.n,1);
      await page.goto(dealReturnUrl.toString());
      await page.getByText("Такт UTC: "+stamp,{exact:true}).waitFor();
@@ -405,7 +422,11 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      const timerDefinition=page.getByText("Правило: "+timerRuleId+" · Версия: 1",{exact:true}).locator("..");
      await timerDefinition.getByRole("button",{name:"Показать версию правила",exact:true}).click();
      await timerDefinition.getByRole("region",{name:"Закреплённая версия правила"}).getByText(description,{exact:true}).waitFor();
-     checkpoint("W8C browser named Account picker, calendar schedule publish, closed UI timer, original receipt and pinned schedule after reload");
+     await timerDefinition.getByText("Результаты проверки условий",{exact:true}).click();
+     await timerDefinition.getByText("Условие 1: Выполнено",{exact:true}).waitFor();
+     await assertMobileLayout();
+     checkpoint("W8C mobile Automation 390px: named Account destination and condition, published rule, closed UI timer, one receipt and immutable history after reload; no viewport overflow");
+     await page.setViewportSize(desktopViewport);
      // The backup is enrolled through the existing signed Access UI, not
      // a synthetic permission row. The same Automation editor is used.
      const backup="browser-escalation-"+runId+"@example.test";
@@ -460,6 +481,12 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await escalationDefinition.getByRole("region",{name:"Закреплённая версия правила"}).getByText(escalationDescription,{exact:true}).waitFor();
      await escalationDefinition.getByText("История шагов и попыток",{exact:true}).click();
      await escalationDefinition.getByText(/Эскалация согласования ·/).waitFor();
+     await page.setViewportSize({width:390,height:844});
+     await assertMobileLayout();
+     await expect(escalationDefinition.getByRole("button",{name:"Одобрить запуск",exact:true})).toHaveCount(0);
+     await expect(escalationDefinition.getByText(/Эскалация согласования ·/)).toBeVisible();
+     checkpoint("W8C mobile Automation 390px: escalation and immutable step history, old approver fenced; no viewport overflow");
+     await page.setViewportSize(desktopViewport);
      checkpoint("W8C browser escalation policy, native closed UI transfer, old approver fenced and immutable history reload");
    }
 }

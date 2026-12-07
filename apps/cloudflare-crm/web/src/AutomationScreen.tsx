@@ -364,7 +364,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
       if(runFilter===ruleId&&runCursor==="")await runs.reload();
       else {setRunFilter(ruleId);setRunCursor("");}
     });
-  return <>
+  return <div style={{minWidth:0,overflowWrap:"anywhere"}}>
     <PageHeader title="Автоматизация"
       description="Настройте, когда создавать задачу, кому её назначить и нужно ли согласование. Автоматические правила работают даже при закрытом CRM."/>
     <p>Автоматические правила проверяются каждые пять минут. Решения, попытки, отмены и результаты видны в истории запусков.</p>
@@ -571,10 +571,10 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             onChange={e=>{setAttemptLimit(e.target.value);ruleMutation.changed();}}/>
           <TextField label="Начальная задержка повтора (секунды, 0 — стандартные 5)" type="number" value={retryDelay} required
             onChange={e=>{setRetryDelay(e.target.value);ruleMutation.changed();}}/>
-          <fieldset>
+          <fieldset style={{minInlineSize:0}}>
             <legend>Условия выполнения</legend>
             <p>Группы объединяются через ИЛИ, условия внутри группы — через И. Неизвестный факт не разрешает действие.</p>
-            {conditions.map((group,groupIndex)=><fieldset key={groupIndex}>
+            {conditions.map((group,groupIndex)=><fieldset key={groupIndex} style={{minInlineSize:0}}>
               <legend>Группа {groupIndex+1}</legend>
               {group.map((predicate,predicateIndex)=>{
                 const update=(patch:Partial<ConditionDraft>)=>{
@@ -620,7 +620,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
                     {conditionOperators(predicate.field).map(option=><option key={option.value} value={option.value}>{option.label}</option>)}
                   </SelectField>
                   {!presence(predicate.operator)&&(predicate.field===Field.ACCOUNT_ID?
-                    <AccountPicker label="Клиент условия" value={predicate.value} onSelect={id=>update({value:id})}/>:
+                    <AccountPicker label="Клиент условия" required={false} value={predicate.value} onSelect={id=>update({value:id})}/>:
                     <TextField label="Значение условия" value={predicate.value}
                       onChange={event=>update({value:event.target.value})}/> )}
                   <label><input type="checkbox" checked={predicate.negate} onChange={event=>update({negate:event.target.checked})}/> НЕ</label>
@@ -638,7 +638,7 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
               setConditions(old=>[...old,[newPredicate()]]);ruleMutation.changed();
             }}>Добавить группу ИЛИ</Button>
           </fieldset>
-          <fieldset>
+          <fieldset style={{minInlineSize:0}}>
             <legend>Согласование запуска</legend>
             <p>Срок задачи фиксируется при запуске. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока.</p>
             <SelectField label="Режим согласования" value={String(approvalMode)}
@@ -816,5 +816,5 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         onFirst={()=>setRunCursor("")}
         onNext={()=>setRunCursor(runs.data?.pageInfo?.nextPageToken??"")}/>
     </section>
-  </>;
+  </div>;
 }
