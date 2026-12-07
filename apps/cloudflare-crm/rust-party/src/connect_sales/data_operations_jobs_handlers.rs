@@ -1114,7 +1114,7 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         .flatten()
         {
             crm_module_sdk::RecordId::try_new(value)
-                .map_err(|error| ConnectError::invalid_argument(error.code))?;
+                .map_err(|_| ConnectError::invalid_argument("invalid import job filter"))?;
         }
         let page_size = if input.page.page_size == 0 {
             50
