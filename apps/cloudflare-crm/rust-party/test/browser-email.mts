@@ -118,7 +118,11 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   await page.getByRole("button",{name:"Сбросить",exact:true}).click();
   checkpoint("W8A bounded Email content search opens the original thread");
   await page.getByRole("textbox",{name:"Поиск писем",exact:true}).fill(childMessageId);
+  // A new filter may replace an in-flight reset query. The shared useQuery
+  // cancels the previous read and never renders its results under the new key.
+  const exactResponse=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(methods.listEmailObservations))&&r.request().method()==="POST");
   await page.getByRole("textbox",{name:"Поиск писем",exact:true}).press("Enter");
+  assert.equal((await exactResponse).status(),200);
   await expect(page.getByRole("button",{name:/Browser RFC thread.*Точное совпадение по Message-ID/})).toHaveCount(1);
   await page.getByRole("button",{name:"Сбросить",exact:true}).click();
   checkpoint("W8A one search field supports exact Message-ID and ordinary content");

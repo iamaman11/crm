@@ -230,10 +230,10 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
   };
   return <><Card title="Почтовые цепочки и наблюдения">
     <p>Только сохранённые наблюдения. Внешний транспорт не подключён; доставка не подтверждается.</p>
-    <form className={styles.search} onSubmit={event=>{event.preventDefault();if(!validSearch)return;setSearch(draft);setCursor("");}}>
+    <form className={styles.search} onSubmit={event=>{event.preventDefault();if(!draft||!validSearch)return;setSearch(draft);setCursor("");}}>
       <input aria-label="Поиск писем" placeholder="Тема, текст, участник или Message-ID" maxLength={998} value={searchDraft}
         onChange={event=>setSearchDraft(event.target.value)}/>
-      <Button type="submit" disabled={list.busy||!draft||!validSearch}>Найти</Button>
+      <Button type="submit" disabled={!draft||!validSearch}>Найти</Button>
       <Button type="button" variant="secondary" onClick={()=>{setSearchDraft("");setSearch("");setCursor("");}}>Сбросить</Button>
     </form>
     {!validSearch&&<p>Для поиска по тексту введите до 120 символов.</p>}
