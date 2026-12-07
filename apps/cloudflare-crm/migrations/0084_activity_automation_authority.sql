@@ -53,6 +53,13 @@ ALTER TABLE crm_activity_automation_rules
  ADD COLUMN schedule_calendar_count INTEGER NOT NULL DEFAULT 0
  CHECK(schedule_calendar_count BETWEEN 0 AND 256);
 ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN schedule_timezone TEXT NOT NULL DEFAULT '';
+ALTER TABLE crm_activity_automation_rules
+ ADD COLUMN schedule_local_start TEXT NOT NULL DEFAULT ''
+ CHECK((schedule_timezone='' AND schedule_local_start='') OR
+ (length(schedule_timezone) BETWEEN 1 AND 128 AND length(schedule_local_start)=19
+ AND schedule_calendar_frequency BETWEEN 1 AND 3));
+ALTER TABLE crm_activity_automation_rules
  ADD COLUMN schedule_occurrences_json TEXT NOT NULL DEFAULT '[]'
  CHECK(json_valid(schedule_occurrences_json) AND json_type(schedule_occurrences_json)='array'
  AND ((schedule_calendar_frequency=0 AND schedule_calendar_interval=0 AND schedule_calendar_count=0
@@ -386,7 +393,8 @@ BEGIN
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
    'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
-   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_occurrences_json',NEW.schedule_occurrences_json,
+   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_timezone',NEW.schedule_timezone,
+   'schedule_local_start',NEW.schedule_local_start,'schedule_occurrences_json',NEW.schedule_occurrences_json,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
@@ -404,7 +412,8 @@ BEGIN
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
    'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
-   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_occurrences_json',NEW.schedule_occurrences_json,
+   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_timezone',NEW.schedule_timezone,
+   'schedule_local_start',NEW.schedule_local_start,'schedule_occurrences_json',NEW.schedule_occurrences_json,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
@@ -430,7 +439,8 @@ BEGIN
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
    'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
-   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_occurrences_json',NEW.schedule_occurrences_json,
+   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_timezone',NEW.schedule_timezone,
+   'schedule_local_start',NEW.schedule_local_start,'schedule_occurrences_json',NEW.schedule_occurrences_json,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,
@@ -448,7 +458,8 @@ BEGIN
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
    'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
-   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_occurrences_json',NEW.schedule_occurrences_json,
+   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_timezone',NEW.schedule_timezone,
+   'schedule_local_start',NEW.schedule_local_start,'schedule_occurrences_json',NEW.schedule_occurrences_json,
     'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
     'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
     'published_after_health_rowid',NEW.published_after_health_rowid,

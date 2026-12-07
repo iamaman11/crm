@@ -162,6 +162,11 @@ message AutomationRule {
   AutomationCalendarFrequency schedule_calendar_frequency = 18;
   int64 schedule_calendar_interval = 19;
   int64 schedule_calendar_count = 20;
+  // Optional IANA zone and local ISO date/time (YYYY-MM-DDTHH:mm:ss).
+  // Finite calendar series only. Ambiguous or skipped local times are rejected.
+  // The server resolves and pins all UTC occurrences at publication.
+  string schedule_timezone = 21;
+  string schedule_local_start = 22;
 }
 
 message PutAutomationRuleRequest {
@@ -193,6 +198,11 @@ message PutAutomationRuleRequest {
   AutomationCalendarFrequency schedule_calendar_frequency = 18;
   int64 schedule_calendar_interval = 19;
   int64 schedule_calendar_count = 20;
+  // Optional IANA zone and local ISO date/time (YYYY-MM-DDTHH:mm:ss).
+  // Finite calendar series only. Ambiguous or skipped local times are rejected.
+  // The server resolves and pins all UTC occurrences at publication.
+  string schedule_timezone = 21;
+  string schedule_local_start = 22;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;

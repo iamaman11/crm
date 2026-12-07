@@ -108,6 +108,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
             },
             schedule_calendar_interval: input.schedule_calendar_interval,
             schedule_calendar_count: input.schedule_calendar_count,
+            schedule_timezone: input.schedule_timezone,
+            schedule_local_start: input.schedule_local_start,
         };
         let saved = automation::put(
             &self.d1()?,
@@ -874,6 +876,8 @@ impl AutomationV2Service {
             .into(),
             schedule_calendar_interval: row.schedule_calendar_interval,
             schedule_calendar_count: row.schedule_calendar_count,
+            schedule_timezone: row.schedule_timezone.clone(),
+            schedule_local_start: row.schedule_local_start.clone(),
             approval_policy: if row.approval_mode == "none" {
                 None
             } else {

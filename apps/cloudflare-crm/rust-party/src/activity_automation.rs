@@ -77,6 +77,10 @@ pub(super) struct RuleRow {
     pub schedule_calendar_interval: i64,
     #[serde(default)]
     pub schedule_calendar_count: i64,
+    #[serde(default)]
+    pub schedule_timezone: String,
+    #[serde(default)]
+    pub schedule_local_start: String,
 }
 #[derive(Clone, Serialize)]
 pub(super) struct RuleInput {
@@ -123,6 +127,10 @@ pub(super) struct RuleInput {
     pub schedule_calendar_interval: i64,
     #[serde(skip_serializing_if = "zero")]
     pub schedule_calendar_count: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub schedule_timezone: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub schedule_local_start: String,
 }
 pub(super) struct RuleSaved {
     pub rule: RuleRow,
@@ -337,14 +345,50 @@ pub(super) fn rule_id(value: &str) -> Result<RecordId, ConnectError> {
         .map_err(|_| invalid("ACTIVITIES_AUTOMATION_RULE_ID_INVALID"))
 }
 
-// The existing finite civil-date policy is the sole date calculator. Convert
-// its dates back to the original UTC time of day without a host timezone.
+// Use the original lockfile-pinned IANA resolver. No host timezone, browser
+// resolution, or new date library. Reject ambiguous and nonexistent times.
+fn resolve_schedule_local(local: &str, zone: &str) -> Result<i64, ConnectError> {
+    use crm_core_contracts::{LocalTimeResolution, UtcInstant};
+    let invalid_local = || invalid("AUTOMATION_SCHEDULE_LOCAL_TIME_INVALID");
+    if local.len() != 19
+        || !local.is_ascii()
+        || local.as_bytes().iter().enumerate().any(|(index, byte)| {
+            match index {
+                4 | 7 => *byte != b'-',
+                10 => *byte != b'T',
+                13 | 16 => *byte != b':',
+                _ => !byte.is_ascii_digit(),
+            }
+        })
+        || zone.is_empty()
+        || zone.len() > 128
+        || zone.trim() != zone
+        || zone.chars().any(char::is_control)
+    {
+        return Err(invalid_local());
+    }
+    let instant = UtcInstant::resolve_local(
+        local.parse().map_err(|_| invalid_local())?,
+        zone,
+        LocalTimeResolution::Reject,
+    )
+    .map_err(|_| invalid_local())?;
+    let millis = instant.unix_nanos() / 1_000_000;
+    if !(1..=8_000_000_000_000).contains(&millis) {
+        return Err(invalid_local());
+    }
+    Ok(millis)
+}
+
+// The original Activities finite civil-date policy is the sole date calculator.
+// Resolve each local date separately so the wall clock remains stable over DST.
 fn calendar_occurrences(input: &RuleInput) -> Result<Vec<i64>, ConnectError> {
     use crm_activities::{TaskRecurrence, TaskRecurrenceFrequency};
     use crm_core_contracts::CalendarDate;
     let invalid_series = || invalid("AUTOMATION_SCHEDULE_CALENDAR_INVALID");
+    let local = !input.schedule_timezone.is_empty() || !input.schedule_local_start.is_empty();
     let frequency = match input.schedule_calendar_frequency {
-        0 if input.schedule_calendar_interval == 0 && input.schedule_calendar_count == 0 => {
+        0 if input.schedule_calendar_interval == 0 && input.schedule_calendar_count == 0 && !local => {
             return Ok(Vec::new());
         }
         1 => TaskRecurrenceFrequency::Daily,
@@ -361,18 +405,43 @@ fn calendar_occurrences(input: &RuleInput) -> Result<Vec<i64>, ConnectError> {
         u16::try_from(input.schedule_calendar_count).map_err(|_| invalid_series())?,
     )
     .map_err(|_| invalid_series())?;
-    let anchor = CalendarDate::from_utc_unix_nanos(
-        input
-            .schedule_start_millis
-            .checked_mul(1_000_000)
-            .ok_or_else(invalid_series)?,
-    )
-    .map_err(|_| invalid_series())?;
+    let anchor = if local {
+        if resolve_schedule_local(&input.schedule_local_start, &input.schedule_timezone)?
+            != input.schedule_start_millis
+        {
+            return Err(invalid_series());
+        }
+        let start = &input.schedule_local_start;
+        CalendarDate::try_new(
+            start[..4].parse().map_err(|_| invalid_series())?,
+            start[5..7].parse().map_err(|_| invalid_series())?,
+            start[8..10].parse().map_err(|_| invalid_series())?,
+        )
+        .map_err(|_| invalid_series())?
+    } else {
+        CalendarDate::from_utc_unix_nanos(
+            input
+                .schedule_start_millis
+                .checked_mul(1_000_000)
+                .ok_or_else(invalid_series)?,
+        )
+        .map_err(|_| invalid_series())?
+    };
     recurrence
         .dates(anchor)
         .map_err(|_| invalid_series())?
         .into_iter()
         .map(|date| {
+            if local {
+                let date_time = format!(
+                    "{:04}-{:02}-{:02}T{}",
+                    date.year(),
+                    date.month(),
+                    date.day(),
+                    &input.schedule_local_start[11..]
+                );
+                return resolve_schedule_local(&date_time, &input.schedule_timezone);
+            }
             anchor
                 .days_until(date)
                 .checked_mul(86_400_000)
@@ -485,6 +554,8 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         schedule_calendar_frequency: row.schedule_calendar_frequency,
         schedule_calendar_interval: row.schedule_calendar_interval,
         schedule_calendar_count: row.schedule_calendar_count,
+        schedule_timezone: row.schedule_timezone.clone(),
+        schedule_local_start: row.schedule_local_start.clone(),
     }
 }
 fn digest(input: &RuleInput, version: Option<i64>) -> Result<String, ConnectError> {
@@ -531,7 +602,7 @@ pub(super) async fn get(
         concat!(
             "SELECT id AS rule_id,version,CASE WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count FROM crm_activity_automation_rules",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
         ),
         &[JsValue::from_str(tenant), JsValue::from_str(id)],
@@ -588,7 +659,7 @@ pub(super) async fn get_receipt(
 pub(super) async fn put(
     db: &D1Database,
     principal: &access::Actor,
-    input: RuleInput,
+    mut input: RuleInput,
     key: &str,
     expected: Option<i64>,
     request_id: &str,
@@ -600,6 +671,13 @@ pub(super) async fn put(
     }
     .filter(|version| *version > 0)
     .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_RULE_VERSION_INVALID"))?;
+    if !input.schedule_timezone.is_empty() || !input.schedule_local_start.is_empty() {
+        let start = resolve_schedule_local(&input.schedule_local_start, &input.schedule_timezone)?;
+        if input.schedule_start_millis != 0 && input.schedule_start_millis != start {
+            return Err(invalid("AUTOMATION_SCHEDULE_LOCAL_TIME_INVALID"));
+        }
+        input.schedule_start_millis = start;
+    }
     let _checked = check(&input, next_version)?;
     let hash = digest(&input, expected)?;
     let schedule_occurrences_json =
@@ -682,9 +760,9 @@ pub(super) async fn put(
             "INSERT INTO crm_activity_automation_rules",
             "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,is_task_assignment_changed,enabled,task_subject,assignee_email,",
             "due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_occurrences_json,published_at_unix_nanos,published_after_deal_event_rowid,published_after_case_event_rowid,published_after_health_rowid,published_after_task_receipt_rowid,",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,schedule_occurrences_json,published_at_unix_nanos,published_after_deal_event_rowid,published_after_case_event_rowid,published_after_health_rowid,published_after_task_receipt_rowid,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -698,7 +776,7 @@ pub(super) async fn put(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
             "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,task_subject=?,assignee_email=?,",
             "due_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
-            "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,schedule_account_id=?,schedule_start_millis=?,schedule_interval_seconds=?,schedule_calendar_frequency=?,schedule_calendar_interval=?,schedule_calendar_count=?,schedule_occurrences_json=?,published_at_unix_nanos=",
+            "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,schedule_account_id=?,schedule_start_millis=?,schedule_interval_seconds=?,schedule_calendar_frequency=?,schedule_calendar_interval=?,schedule_calendar_count=?,schedule_timezone=?,schedule_local_start=?,schedule_occurrences_json=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             "published_after_deal_event_rowid=COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -744,6 +822,8 @@ pub(super) async fn put(
             JsValue::from_f64(input.schedule_calendar_frequency as f64),
             JsValue::from_f64(input.schedule_calendar_interval as f64),
             JsValue::from_f64(input.schedule_calendar_count as f64),
+            JsValue::from_str(&input.schedule_timezone),
+            JsValue::from_str(&input.schedule_local_start),
             JsValue::from_str(&schedule_occurrences_json),
             JsValue::from_str(tenant),
             JsValue::from_str(tenant),
@@ -787,6 +867,8 @@ pub(super) async fn put(
             JsValue::from_f64(input.schedule_calendar_frequency as f64),
             JsValue::from_f64(input.schedule_calendar_interval as f64),
             JsValue::from_f64(input.schedule_calendar_count as f64),
+            JsValue::from_str(&input.schedule_timezone),
+            JsValue::from_str(&input.schedule_local_start),
             JsValue::from_str(&schedule_occurrences_json),
             JsValue::from_str(tenant),
             JsValue::from_str(tenant),
@@ -836,7 +918,7 @@ pub(super) async fn list_rules(
         concat!(
             "SELECT id AS rule_id,version,CASE WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
-            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count FROM crm_activity_automation_rules",
+            "approval_delay_seconds,approval_expiry_seconds,approval_join_any,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
         ),
         &[

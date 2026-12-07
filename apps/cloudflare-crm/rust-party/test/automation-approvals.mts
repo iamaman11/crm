@@ -447,6 +447,67 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
       clamped_february:true,original_time_of_day:true,finite_count:true,invalid_series_denied:true,
       native_reload:true,one_receipt_per_date:true}));
   }
+  // Local calendar time is resolved by the original bundled IANA authority,
+  // not by the browser or a fixed UTC offset. Reject DST gap and fold series.
+  {
+    const ruleId="w8-local-dst-"+suffix;
+    const year=new Date().getUTCFullYear()+1;
+    const spring=new Date(Date.UTC(year,2,31));
+    while(spring.getUTCDay()!==0)spring.setUTCDate(spring.getUTCDate()-1);
+    const autumn=new Date(Date.UTC(year,9,31));
+    while(autumn.getUTCDay()!==0)autumn.setUTCDate(autumn.getUTCDate()-1);
+    const dayBefore=new Date(spring.getTime()-86_400_000);
+    const localDate=(date:Date)=>date.toISOString().slice(0,10);
+    const localStart=localDate(dayBefore)+"T09:00:00";
+    const start=dayBefore.getTime()+8*3_600_000;
+    const next=spring.getTime()+7*3_600_000;
+    const third=next+86_400_000;
+    const put={ruleId,trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,
+      taskSubject:"W8 IANA local series",assigneeEmail:first,dueAfterSeconds:0n,
+      scheduleAccountId:accountId,scheduleCalendarFrequency:AutomationCalendarFrequency.DAILY,
+      scheduleCalendarInterval:1n,scheduleCalendarCount:3n,
+      scheduleTimezone:"Europe/Warsaw",scheduleLocalStart:localStart};
+    for(const [label,patch] of [
+      ["unknown-zone",{scheduleTimezone:"Invalid/Zone"}],
+      ["gap",{scheduleLocalStart:localDate(dayBefore)+"T02:30:00"}],
+      ["fold",{scheduleLocalStart:localDate(autumn)+"T02:30:00"}],
+      ["mismatch",{scheduleStartMillis:BigInt(start+1)}],
+      ["elapsed",{scheduleCalendarFrequency:AutomationCalendarFrequency.UNSPECIFIED,
+        scheduleCalendarInterval:0n,scheduleCalendarCount:0n}]
+    ] as const){
+      assert.equal((await fixtureRpcError(dispatch,methods.putAutomationRule,admin,{
+        ...put,...patch,precondition:key("dst-"+label)
+      })).status,400);
+    }
+    const published=await fixtureRpc(dispatch,methods.putAutomationRule,admin,{
+      ...put,precondition:key("dst-publish")
+    });
+    assert.equal(published.status,200);
+    assert.equal(published.body.rule?.scheduleStartMillis,BigInt(start));
+    assert.equal(published.body.rule?.scheduleTimezone,"Europe/Warsaw");
+    assert.equal(published.body.rule?.scheduleLocalStart,localStart);
+    assert.deepEqual((await fixtureRpc(dispatch,methods.getAutomationRule,viewer,{ruleId,version:1n})).body.rule,published.body.rule);
+    assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{
+      ...put,precondition:key("dst-publish")
+    })).body.receipt?.replayed,true);
+    const rows=()=>sql("SELECT source_schedule_millis,task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_schedule_millis","tenant-a",ruleId);
+    await tickAt(start-1);assert.deepEqual(await rows(),[]);
+    await tickAt(start);await reloadAutomationWorker();
+    await tickAt(next-1);assert.deepEqual((await rows()).map(row=>row.source_schedule_millis),[start]);
+    await tickAt(next);await tickAt(next);await tickAt(third);
+    const runs=await rows();
+    assert.deepEqual(runs.map(row=>row.source_schedule_millis),[start,next,third]);
+    assert.equal(next-start,23*3_600_000);
+    for(const row of runs){
+      assert.equal(row.status,"committed");assert.equal(await count(String(row.task_id)),1);
+    }
+    assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{
+      ...put,enabled:false,precondition:key("dst-disable",1n)
+    })).status,200);
+    console.log(JSON.stringify({event:"crm.native-w8-local-schedule",result:"PASS",iana_authority:true,
+      dst_wall_clock:true,skipped_and_repeated_rejected:true,normalized_anchor:true,
+      immutable_readback:true,receipt_replay:true,one_receipt_per_date:true}));
+  }
   console.log(JSON.stringify({event:"crm.native-f2-durable-approvals",result:"PASS",serial:true,parallel:true,
     native_worker_reload_join:true,partial_decision_persisted:true,approval_receipt_replayed:true,
     signed_authority:true,receipt_recovery:true,expiry:true,cancellation:true,revocation_fenced:true,
