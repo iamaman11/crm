@@ -674,7 +674,8 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   const inboundProof=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,proofInput)).body.confirmedMutation;
   assert.equal(inboundProof?.resourceVersion,1n);
   assert.equal(inboundProof?.originalRequestId,committedSync.body.receipt?.originalRequestId);
-  assert.ok(inboundProof?.replayed);
+  assert.ok(inboundProof?.requestId);
+  assert.notEqual(inboundProof.requestId,inboundProof.originalRequestId);
   assert.equal((await fixtureRpcError(dispatch,sync.getSyncMutationReceipt,viewer,proofInput)).body.code,"permission_denied");
   assert.equal((await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{...proofInput,sourceId:"missing-source"})).body.confirmedMutation,undefined);
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeProofAudit);

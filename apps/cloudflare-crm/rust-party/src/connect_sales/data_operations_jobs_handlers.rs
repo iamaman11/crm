@@ -704,13 +704,11 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         RpcResponse::ok(csv_wire::GetSyncMutationReceiptResponse {
             confirmed_mutation: proof
-                .map(|item| {
-                    Self::receipt(
-                        &self.request_id,
-                        item.resource_version,
-                        true,
-                        item.original_request_id,
-                    )
+                .map(|item| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    resource_version: item.resource_version,
+                    original_request_id: item.original_request_id,
+                    ..Default::default()
                 })
                 .into(),
             ..Default::default()
