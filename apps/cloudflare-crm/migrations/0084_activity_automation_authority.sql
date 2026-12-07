@@ -7,6 +7,61 @@
 -- historical run ledger or rewriting any previous migration. The existing
 -- deal_created storage tag is a compatibility sentinel; the canonical kind
 -- is projected from the immutable change marker and exact owner event.
+-- Observe the original import owner's terminal receipt inside the same D1
+-- transaction. No backfill: legacy jobs retain their existing history.
+CREATE TABLE crm_activity_automation_import_results (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ tenant TEXT NOT NULL,
+ job_id TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version>0),
+ outcome TEXT NOT NULL CHECK(outcome IN ('completed','partial','cancelled')),
+ total_rows INTEGER NOT NULL CHECK(total_rows BETWEEN 1 AND 100000),
+ succeeded_rows INTEGER NOT NULL CHECK(succeeded_rows BETWEEN 0 AND total_rows),
+ invalid_rows INTEGER NOT NULL CHECK(invalid_rows BETWEEN 0 AND total_rows-succeeded_rows),
+ checkpoint INTEGER NOT NULL CHECK(checkpoint BETWEEN succeeded_rows AND total_rows),
+ original_request_id TEXT NOT NULL,
+ receipt_key TEXT NOT NULL,
+ UNIQUE(tenant,job_id),
+ FOREIGN KEY(tenant,job_id) REFERENCES crm_customer_data_import_jobs(tenant,id),
+ FOREIGN KEY(tenant,receipt_key) REFERENCES crm_customer_data_operation_receipts(tenant,key),
+ CHECK(outcome='cancelled' OR (checkpoint=total_rows AND succeeded_rows+invalid_rows=total_rows
+ AND ((outcome='completed' AND invalid_rows=0) OR (outcome='partial' AND invalid_rows>0))))
+);
+CREATE INDEX crm_automation_import_result_tenant ON crm_activity_automation_import_results(tenant,seq);
+CREATE TRIGGER crm_activity_automation_import_result_receipt
+ AFTER INSERT ON crm_customer_data_operation_receipts
+ WHEN NEW.operation IN ('import.execution.start','import.job.cancel')
+ BEGIN
+ INSERT INTO crm_activity_automation_import_results
+ (tenant,job_id,version,outcome,total_rows,succeeded_rows,invalid_rows,checkpoint,original_request_id,receipt_key)
+ SELECT j.tenant,j.id,j.version,
+ CASE WHEN j.status='cancelled' THEN 'cancelled'
+ WHEN json_extract(j.state,'$.invalid_rows')>0 THEN 'partial' ELSE 'completed' END,
+ json_extract(j.state,'$.total_rows'),json_extract(j.state,'$.succeeded_rows'),
+ json_extract(j.state,'$.invalid_rows'),json_extract(j.state,'$.checkpoint_row_position'),
+ NEW.original_request_id,NEW.key
+ FROM crm_customer_data_import_jobs j
+ WHERE j.tenant=NEW.tenant AND j.id=json_extract(NEW.result_state,'$.job_id')
+ AND j.request_id=NEW.original_request_id
+ AND ((NEW.operation='import.execution.start' AND j.status='completed'
+ AND json_extract(NEW.result_state,'$.checkpoint')=json_extract(j.state,'$.checkpoint_row_position'))
+ OR (NEW.operation='import.job.cancel' AND j.status='cancelled'));
+ END;
+CREATE TRIGGER crm_activity_automation_import_result_no_update
+ BEFORE UPDATE ON crm_activity_automation_import_results
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_IMPORT_RESULT_IMMUTABLE'); END;
+CREATE TRIGGER crm_activity_automation_import_result_no_delete
+ BEFORE DELETE ON crm_activity_automation_import_results
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_IMPORT_RESULT_IMMUTABLE'); END;
+ALTER TABLE crm_activity_automation_rules ADD COLUMN import_account_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE crm_activity_automation_rules ADD COLUMN published_after_import_result_seq INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE crm_activity_automation_runs ADD COLUMN source_import_job_id TEXT NOT NULL DEFAULT '';
+CREATE TRIGGER crm_activity_automation_import_source_immutable
+ BEFORE UPDATE ON crm_activity_automation_runs WHEN NEW.source_import_job_id IS NOT OLD.source_import_job_id
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_SOURCE_EVENT_IMMUTABLE'); END;
+CREATE UNIQUE INDEX crm_automation_import_once
+ ON crm_activity_automation_runs(tenant,rule_id,source_import_job_id) WHERE source_import_job_id<>'';
+
 ALTER TABLE crm_activity_automation_rules
  ADD COLUMN is_deal_changed INTEGER NOT NULL DEFAULT 0
  CHECK(is_deal_changed IN (0,1) AND (is_deal_changed=0 OR trigger_kind='deal_created'));
@@ -262,7 +317,7 @@ BEFORE INSERT ON crm_activity_task_records
 WHEN EXISTS(
  SELECT 1 FROM crm_activity_automation_runs a
  WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_type='deal_created'
- AND a.source_case_id='' AND a.source_health_id='' AND a.source_task_assignment_id='' AND a.source_schedule_millis=0 AND NOT EXISTS(
+ AND a.source_case_id='' AND a.source_health_id='' AND a.source_task_assignment_id='' AND a.source_import_job_id='' AND a.source_schedule_millis=0 AND NOT EXISTS(
   SELECT 1 FROM crm_sales_deal_events e
   WHERE e.tenant=a.tenant AND e.deal_id=COALESCE(NULLIF(a.source_deal_id,''),a.source_id)
    AND e.deal_version=a.source_version AND e.action=COALESCE(NULLIF(a.source_deal_action,''),'created')
@@ -410,10 +465,11 @@ AFTER INSERT ON crm_activity_automation_rules
 BEGIN
  INSERT INTO crm_activity_automation_rule_versions(tenant,rule_id,version,state,actor,request_id,publisher_member_version)
  VALUES(NEW.tenant,NEW.id,NEW.version,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
+   'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
    'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
    'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_timezone',NEW.schedule_timezone,
@@ -431,10 +487,11 @@ BEGIN
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
+   'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
    'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
    'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_timezone',NEW.schedule_timezone,
@@ -460,10 +517,11 @@ BEGIN
  THEN RAISE(ABORT,'AUTOMATION_RULE_VERSION_GAP') END;
  INSERT INTO crm_activity_automation_rule_versions(tenant,rule_id,version,state,actor,request_id,publisher_member_version)
  VALUES(NEW.tenant,NEW.id,NEW.version,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
+   'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
    'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
    'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_timezone',NEW.schedule_timezone,
@@ -481,10 +539,11 @@ BEGIN
    WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
-  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
+   'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
    'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
    'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_timezone',NEW.schedule_timezone,
@@ -1066,7 +1125,9 @@ CREATE VIEW crm_activity_automation_dispatch_versions AS
  json_extract(n.state,'$.published_after_deal_event_rowid') AS next_published_after_deal_event_rowid,
  json_extract(n.state,'$.published_after_case_event_rowid') AS next_published_after_case_event_rowid,
  json_extract(n.state,'$.published_after_health_rowid') AS next_published_after_health_rowid,
- json_extract(n.state,'$.published_after_task_receipt_rowid') AS next_published_after_task_receipt_rowid
+ json_extract(n.state,'$.published_after_task_receipt_rowid') AS next_published_after_task_receipt_rowid,
+ json_extract(v.state,'$.published_after_import_result_seq') AS published_after_import_result_seq,
+ json_extract(n.state,'$.published_after_import_result_seq') AS next_published_after_import_result_seq
  FROM crm_activity_automation_rule_versions v
  JOIN crm_activity_automation_rules c ON c.tenant=v.tenant AND c.id=v.rule_id
  JOIN crm_activity_automation_execution_version x ON x.tenant=v.tenant AND x.rule_id=v.rule_id AND x.version=v.version
@@ -1078,12 +1139,14 @@ CREATE VIEW crm_activity_automation_dispatch_versions AS
  WHEN 'deal_created' THEN published_after_deal_event_rowid WHEN 'deal_changed' THEN published_after_deal_event_rowid
  WHEN 'case_assignment_changed' THEN published_after_case_event_rowid
  WHEN 'health_threshold_crossed' THEN published_after_health_rowid
- WHEN 'task_assignment_changed' THEN published_after_task_receipt_rowid ELSE 0 END AS start_position,
+ WHEN 'task_assignment_changed' THEN published_after_task_receipt_rowid
+ WHEN 'import_finished' THEN published_after_import_result_seq ELSE 0 END AS start_position,
  CASE trigger WHEN 'schedule_due' THEN (next_published_at_unix_nanos+999999)/1000000
  WHEN 'deal_created' THEN next_published_after_deal_event_rowid WHEN 'deal_changed' THEN next_published_after_deal_event_rowid
  WHEN 'case_assignment_changed' THEN next_published_after_case_event_rowid
  WHEN 'health_threshold_crossed' THEN next_published_after_health_rowid
- WHEN 'task_assignment_changed' THEN next_published_after_task_receipt_rowid ELSE 0 END AS end_position
+ WHEN 'task_assignment_changed' THEN next_published_after_task_receipt_rowid
+ WHEN 'import_finished' THEN next_published_after_import_result_seq ELSE 0 END AS end_position
  FROM revisions;
 
 -- An overdue episode begins at the first contiguous open Task revision with
@@ -1160,3 +1223,30 @@ CREATE TRIGGER crm_activity_automation_due_effect_guard
  OR json_extract(NEW.state,'$.due_at_unix_nanos') IS NOT
  (a.task_due_anchor_millis*1000000+a.task_due_delay_seconds*1000000000)))
  BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_DUE_ANCHOR_MISMATCH'); END;
+
+CREATE VIEW crm_activity_automation_import_authority AS
+ SELECT a.tenant,a.seq AS run_seq,a.task_id,json_extract(v.state,'$.import_account_id') AS account_id
+ FROM crm_activity_automation_runs a
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ JOIN crm_activity_automation_import_results e ON e.tenant=a.tenant AND e.job_id=a.source_import_job_id AND e.version=a.source_version
+ WHERE a.source_type='deal_created' AND a.source_id=e.job_id
+ AND json_extract(v.state,'$.trigger')='import_finished'
+ AND e.seq>json_extract(v.state,'$.published_after_import_result_seq')
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_rule_versions n WHERE n.tenant=v.tenant
+ AND n.rule_id=v.rule_id AND n.version=v.version+1 AND e.seq>json_extract(n.state,'$.published_after_import_result_seq'));
+CREATE TRIGGER crm_activity_automation_import_claim_guard
+ AFTER INSERT ON crm_activity_automation_runs WHEN
+ (NEW.source_import_job_id<>'' AND (NEW.source_schedule_millis<>0 OR NEW.source_deal_id<>'' OR NEW.source_case_id<>''
+ OR NEW.source_health_id<>'' OR NEW.source_task_assignment_id<>''
+ OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_import_authority v WHERE v.tenant=NEW.tenant
+ AND v.run_seq=NEW.seq AND v.account_id=json_extract(NEW.task_intent,'$.account_id'))))
+ OR (NEW.source_import_job_id='' AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+ AND json_extract(v.state,'$.trigger')='import_finished'))
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_IMPORT_SOURCE_INVALID'); END;
+CREATE TRIGGER crm_activity_automation_import_task_guard
+ BEFORE INSERT ON crm_activity_task_records WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.source_import_job_id<>''
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_import_authority v
+ WHERE v.tenant=a.tenant AND v.run_seq=a.seq AND v.account_id=NEW.account_id))
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_IMPORT_SOURCE_INVALID'); END;

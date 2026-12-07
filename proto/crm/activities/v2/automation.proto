@@ -22,6 +22,7 @@ enum AutomationTrigger {
   AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED = 7;
   // Distinct UTC occurrence of a published one-off or fixed-interval schedule.
   AUTOMATION_TRIGGER_SCHEDULE_DUE = 8;
+  AUTOMATION_TRIGGER_IMPORT_FINISHED = 9;
 }
 
 // A bounded, immutable approval policy for Deal-created follow-up.
@@ -113,6 +114,11 @@ enum AutomationConditionField {
   AUTOMATION_CONDITION_FIELD_CURRENT_ASSIGNEE_ID = 18;
   AUTOMATION_CONDITION_FIELD_PREVIOUS_TEAM_ID = 19;
   AUTOMATION_CONDITION_FIELD_CURRENT_TEAM_ID = 20;
+  AUTOMATION_CONDITION_FIELD_IMPORT_OUTCOME = 21;
+  AUTOMATION_CONDITION_FIELD_IMPORT_SUCCEEDED_ROWS = 22;
+  AUTOMATION_CONDITION_FIELD_IMPORT_INVALID_ROWS = 23;
+  AUTOMATION_CONDITION_FIELD_IMPORT_TOTAL_ROWS = 24;
+  AUTOMATION_CONDITION_FIELD_IMPORT_CHECKPOINT = 25;
 }
 enum AutomationConditionOperator {
   AUTOMATION_CONDITION_OPERATOR_UNSPECIFIED = 0;
@@ -177,6 +183,8 @@ message AutomationRule {
   // The server resolves and pins all UTC occurrences at publication.
   string schedule_timezone = 21;
   string schedule_local_start = 22;
+  // Explicit Account destination for a tenant-wide terminal import event.
+  string import_account_id = 23;
 }
 
 message PutAutomationRuleRequest {
@@ -213,6 +221,8 @@ message PutAutomationRuleRequest {
   // The server resolves and pins all UTC occurrences at publication.
   string schedule_timezone = 21;
   string schedule_local_start = 22;
+  // Explicit Account destination for a tenant-wide terminal import event.
+  string import_account_id = 23;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;
@@ -318,6 +328,13 @@ message AutomationConditionGroupEvidence {
   // Same order as the pinned published rule; no raw source values.
   repeated AutomationConditionOutcome predicate_outcomes = 1;
 }
+message AutomationImportResult {
+  string outcome = 1;
+  int64 total_rows = 2;
+  int64 succeeded_rows = 3;
+  int64 invalid_rows = 4;
+  int64 checkpoint = 5;
+}
 message AutomationRun {
   string rule_id = 1;
   int64 rule_version = 2;
@@ -360,6 +377,7 @@ message AutomationRun {
   string source_previous_record_id = 33;
   bool condition_evidence_available = 34;
   repeated AutomationConditionGroupEvidence condition_evidence = 35;
+  AutomationImportResult import_result = 36;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;

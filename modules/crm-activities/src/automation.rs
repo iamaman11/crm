@@ -18,6 +18,7 @@ pub enum AutomationTrigger {
     HealthThresholdCrossed,
     TaskAssignmentChanged,
     ScheduleDue,
+    ImportFinished,
 }
 
 impl AutomationTrigger {
@@ -31,6 +32,7 @@ impl AutomationTrigger {
             Self::HealthThresholdCrossed => "health_threshold_crossed",
             Self::TaskAssignmentChanged => "task_assignment_changed",
             Self::ScheduleDue => "schedule_due",
+            Self::ImportFinished => "import_finished",
         }
     }
 }
@@ -60,6 +62,11 @@ pub enum ConditionField {
     CurrentAssigneeId,
     PreviousTeamId,
     CurrentTeamId,
+    ImportOutcome,
+    ImportSucceededRows,
+    ImportInvalidRows,
+    ImportTotalRows,
+    ImportCheckpoint,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -146,6 +153,7 @@ enum SourceChangeFacts<'a> {
     Health(HealthChangeFacts<'a>),
     CaseQueue(AssignmentChangeFacts<'a>),
     TaskOwner(AssignmentChangeFacts<'a>),
+    Import(ImportResultFacts<'a>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -156,6 +164,15 @@ pub struct AssignmentChangeFacts<'a> {
     pub current_assignee: Option<&'a str>,
     pub previous_team: Option<&'a str>,
     pub current_team: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ImportResultFacts<'a> {
+    pub outcome: &'a str,
+    pub total_rows: i64,
+    pub succeeded_rows: i64,
+    pub invalid_rows: i64,
+    pub checkpoint: i64,
 }
 
 impl ConditionPredicate {
@@ -216,6 +233,25 @@ impl ConditionPredicate {
                         .integer_operand
                         .is_some_and(|value| (0..=100).contains(&value))
             }
+            (Field::ImportOutcome, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && matches!(
+                        self.text_operand.as_deref(),
+                        Some("completed" | "partial" | "cancelled")
+                    )
+            }
+            (
+                Field::ImportSucceededRows
+                | Field::ImportInvalidRows
+                | Field::ImportTotalRows
+                | Field::ImportCheckpoint,
+                Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost,
+            ) => {
+                self.text_operand.is_none()
+                    && self
+                        .integer_operand
+                        .is_some_and(|value| (0..=100_000).contains(&value))
+            }
             (Field::DealId, Op::IsMissing | Op::IsPresent) => {
                 self.text_operand.is_none() && self.integer_operand.is_none()
             }
@@ -256,19 +292,31 @@ impl ConditionPredicate {
             Some(SourceChangeFacts::TaskOwner(facts)) => Some(facts),
             _ => None,
         };
+        let import = match change {
+            Some(SourceChangeFacts::Import(facts)) => Some(facts),
+            _ => None,
+        };
         let result = match (self.field, self.operator) {
             (Field::DealId, Op::IsMissing) => Some(deal_id.is_none()),
             (Field::DealId, Op::IsPresent) => Some(deal_id.is_some()),
             (
                 field @ (Field::SourceVersion
                 | Field::PreviousHealthScore
-                | Field::CurrentHealthScore),
+                | Field::CurrentHealthScore
+                | Field::ImportSucceededRows
+                | Field::ImportInvalidRows
+                | Field::ImportTotalRows
+                | Field::ImportCheckpoint),
                 operator,
             ) => {
                 let fact = match field {
                     Field::SourceVersion => Some(version),
                     Field::PreviousHealthScore => health_change.map(|f| f.previous_score),
                     Field::CurrentHealthScore => health_change.map(|f| f.current_score),
+                    Field::ImportSucceededRows => import.map(|f| f.succeeded_rows),
+                    Field::ImportInvalidRows => import.map(|f| f.invalid_rows),
+                    Field::ImportTotalRows => import.map(|f| f.total_rows),
+                    Field::ImportCheckpoint => import.map(|f| f.checkpoint),
                     _ => None,
                 };
                 fact.zip(self.integer_operand)
@@ -305,9 +353,14 @@ impl ConditionPredicate {
                         case_queue.or(task_owner).and_then(|f| f.previous_team)
                     }
                     Field::CurrentTeamId => case_queue.or(task_owner).and_then(|f| f.current_team),
+                    Field::ImportOutcome => import.map(|f| f.outcome),
                     Field::SourceVersion
                     | Field::PreviousHealthScore
-                    | Field::CurrentHealthScore => None,
+                    | Field::CurrentHealthScore
+                    | Field::ImportSucceededRows
+                    | Field::ImportInvalidRows
+                    | Field::ImportTotalRows
+                    | Field::ImportCheckpoint => None,
                 };
                 fact.zip(self.text_operand.as_deref())
                     .and_then(|(actual, expected)| match operator {
@@ -412,6 +465,12 @@ pub struct AutomationRule {
 
 pub enum AutomationSource<'a> {
     InteractionCreated(&'a Interaction),
+    ImportFinished {
+        job_id: &'a str,
+        account_id: &'a str,
+        source_version: i64,
+        facts: ImportResultFacts<'a>,
+    },
     ScheduleDue {
         occurrence_id: &'a str,
         account_id: &'a str,
@@ -509,6 +568,13 @@ impl AutomationRule {
                     use ConditionField as Field;
                     match p.field {
                         Field::AccountId | Field::DealId | Field::SourceVersion => false,
+                        Field::ImportOutcome
+                        | Field::ImportSucceededRows
+                        | Field::ImportInvalidRows
+                        | Field::ImportTotalRows
+                        | Field::ImportCheckpoint => {
+                            self.trigger != AutomationTrigger::ImportFinished
+                        }
                         Field::DealEventAction
                         | Field::PreviousStageId
                         | Field::CurrentStageId
@@ -705,6 +771,51 @@ impl AutomationRule {
                     account_id.to_owned(),
                     None,
                     Some(SourceChangeFacts::TaskOwner(facts)),
+                )
+            }
+            AutomationSource::ImportFinished {
+                job_id,
+                account_id,
+                source_version,
+                facts,
+            } => {
+                if self.trigger != AutomationTrigger::ImportFinished || source_version <= 0 {
+                    return Ok(None);
+                }
+                RecordId::try_new(job_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+                RecordId::try_new(account_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ACCOUNT_REQUIRED"))?;
+                let valid_outcome = match facts.outcome {
+                    "completed" => {
+                        facts.checkpoint == facts.total_rows
+                            && facts.succeeded_rows == facts.total_rows
+                            && facts.invalid_rows == 0
+                    }
+                    "partial" => {
+                        facts.checkpoint == facts.total_rows
+                            && facts.invalid_rows > 0
+                            && facts.succeeded_rows.checked_add(facts.invalid_rows)
+                                == Some(facts.total_rows)
+                    }
+                    "cancelled" => true,
+                    _ => false,
+                };
+                if !(1..=100_000).contains(&facts.total_rows)
+                    || !(0..=facts.total_rows).contains(&facts.checkpoint)
+                    || !(0..=facts.checkpoint).contains(&facts.succeeded_rows)
+                    || !(0..=facts.total_rows - facts.succeeded_rows).contains(&facts.invalid_rows)
+                    || !valid_outcome
+                {
+                    return Err(invalid("AUTOMATION_IMPORT_RESULT_INVALID"));
+                }
+                (
+                    AutomationTrigger::ImportFinished,
+                    job_id,
+                    source_version,
+                    account_id.to_owned(),
+                    None,
+                    Some(SourceChangeFacts::Import(facts)),
                 )
             }
             AutomationSource::ScheduleDue {
