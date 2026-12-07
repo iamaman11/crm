@@ -183,7 +183,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 "interaction_created"
             }
             buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_SCHEDULE_DUE) => "schedule_due",
-            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_IMPORT_FINISHED) => "import_finished",
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_IMPORT_FINISHED) => {
+                "import_finished"
+            }
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "AUTOMATION_APPROVAL_SOURCE_INVALID",
@@ -552,18 +554,18 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_IMPORT_OUTCOME) => {
                         ConditionField::ImportOutcome
                     }
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_IMPORT_SUCCEEDED_ROWS) => {
-                        ConditionField::ImportSucceededRows
-                    }
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_IMPORT_INVALID_ROWS) => {
-                        ConditionField::ImportInvalidRows
-                    }
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_IMPORT_TOTAL_ROWS) => {
-                        ConditionField::ImportTotalRows
-                    }
-                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_IMPORT_CHECKPOINT) => {
-                        ConditionField::ImportCheckpoint
-                    }
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_SUCCEEDED_ROWS,
+                    ) => ConditionField::ImportSucceededRows,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_INVALID_ROWS,
+                    ) => ConditionField::ImportInvalidRows,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_TOTAL_ROWS,
+                    ) => ConditionField::ImportTotalRows,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_CHECKPOINT,
+                    ) => ConditionField::ImportCheckpoint,
                     _ => return Err(invalid()),
                 };
                 let operator = match predicate.operator {
