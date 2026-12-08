@@ -187,7 +187,6 @@ pub(crate) async fn evidence_for_grant(
     .map(|row| row.map(|value| (value.version, value.request_id)))
 }
 
-
 /// Resolve an exact mutation receipt for a registration without projecting
 /// or mutating the registration. The tenant, resource and idempotency key
 /// must all match the same append-only event.
