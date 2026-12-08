@@ -80,6 +80,146 @@ pub(super) async fn stored(db: &D1Database, tenant: &str, id: &str) -> Result<Op
     .transpose()
 }
 
+// Privacy minimization retains exact original commit identity without the
+// historical name. All consumers of Party receipts use this same decoder.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MinimizedPartyReceipt {
+    receipt_kind: String,
+    party_id: String,
+    kind: String,
+    version: i64,
+}
+
+pub(super) struct PartyReceiptSnapshot {
+    pub(super) id: String,
+    pub(super) kind: PartyKind,
+    pub(super) version: i64,
+    pub(super) display_name: Option<String>,
+}
+
+pub(super) fn receipt_snapshot(state: &str) -> Result<PartyReceiptSnapshot> {
+    if let Ok(receipt) = serde_json::from_str::<MinimizedPartyReceipt>(state) {
+        let invalid = || worker::Error::RustError("PARTY_PRIVACY_RECEIPT_INVALID".into());
+        if receipt.receipt_kind != "privacy_minimized_v1"
+            || receipt.version <= 0
+            || PartyId::try_new(receipt.party_id.clone()).is_err()
+        {
+            return Err(invalid());
+        }
+        let kind = match receipt.kind.as_str() {
+            "person" => PartyKind::Person,
+            "organization" => PartyKind::Organization,
+            _ => return Err(invalid()),
+        };
+        return Ok(PartyReceiptSnapshot {
+            id: receipt.party_id,
+            kind,
+            version: receipt.version,
+            display_name: None,
+        });
+    }
+    let party = decode_party_state(state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    Ok(PartyReceiptSnapshot {
+        id: party.party_id().as_str().to_owned(),
+        kind: party.kind(),
+        version: party.version(),
+        display_name: Some(party.display_name().to_owned()),
+    })
+}
+
+pub(super) fn receipt_identity(state: &str) -> Result<(String, i64)> {
+    let saved = receipt_snapshot(state)?;
+    Ok((saved.id, saved.version))
+}
+
+pub(super) async fn privacy_minimized(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Evidence {
+        version: i64,
+    }
+    let row = bind(
+        db,
+        "SELECT CAST(json_extract(party_state,'$.result_version') AS INTEGER) AS version
+         FROM crm_privacy_case_completions WHERE tenant=? AND party_state IS NOT NULL
+          AND json_extract(party_state,'$.party_id')=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(id)],
+    )?
+    .first::<Evidence>(None)
+    .await?;
+    Ok(row.is_some_and(|evidence| evidence.version > 0))
+}
+
+// Prepare the original domain transition; the exact guarded D1 completion
+// transaction commits it with the original owner receipt and audit.
+pub(super) fn prepare_privacy_minimization(
+    mut party: Party,
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    key: &str,
+    at: i64,
+) -> Result<Value> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    let invalid = || worker::Error::RustError("PARTY_PRIVACY_MINIMIZATION_INVALID".into());
+    let source_version = party.version();
+    if party.kind() != PartyKind::Person
+        || party.party_id().as_str() != attempt.resource_id().as_str()
+        || u64::try_from(source_version).ok() != Some(attempt.resource_version())
+        || attempt.owner_module_id().as_str() != crm_parties::MODULE_ID
+        || attempt.resource_type() != "crm.parties.party"
+        || attempt.action_code() != "anonymize"
+    {
+        return Err(invalid());
+    }
+    let suffix = format!("{:x}", Sha256::digest(attempt.item_digest()));
+    let mut name = format!("minimized person {}", &suffix[..24]);
+    if name == party.display_name() {
+        name.push_str("-v");
+    }
+    party
+        .apply_update(UpdateParty {
+            expected_version: source_version,
+            display_name: name,
+            occurred_at_unix_nanos: at,
+        })
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let state = String::from_utf8(
+        encode_party_state(&party).map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid())?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(|error| worker::Error::RustError(error.code))?;
+    let attempt_state = String::from_utf8(
+        encode_owner_action_attempt_state(attempt)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid())?;
+    let outcome_state = String::from_utf8(
+        encode_owner_action_outcome_state(&outcome)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid())?;
+    Ok(json!({
+        "party_id": party.party_id().as_str(),
+        "source_version": source_version,
+        "result_version": party.version(),
+        "state": state,
+        "search_name": crm_core_contracts::nfc_text_key(party.display_name()),
+        "attempt_state": attempt_state,
+        "outcome_state": outcome_state,
+        "idem_key": key,
+        "idem_digest": digest("privacy-minimize", party.party_id().as_str(), party.display_name(), source_version)
+    }))
+}
+
 /// Original Party payload read at the approved disclosure boundary.
 pub(super) fn prepare_approved_disclosure(
     db: &D1Database,
@@ -439,9 +579,8 @@ pub(super) async fn import_receipt_matches(
     if old.digest != digest("create", id, name, 0) {
         return Ok(false);
     }
-    let party =
-        decode_party_state(old.state.as_bytes()).map_err(|e| worker::Error::RustError(e.code))?;
-    Ok(party.party_id().as_str() == id && party.kind() == kind)
+    let party = receipt_snapshot(&old.state)?;
+    Ok(party.id == id && party.kind == kind)
 }
 
 pub(super) struct ImportSaved {
@@ -526,9 +665,8 @@ pub(super) async fn import_batch(
                     ErrorCode::Aborted,
                 )));
             }
-            let party = decode_party_state(old.state.as_bytes())
-                .map_err(|e| worker::Error::RustError(e.code))?;
-            if party.party_id().as_str() != id || party.kind() != *kind {
+            let party = receipt_snapshot(&old.state)?;
+            if party.id != *id || party.kind != *kind {
                 return Ok(Err(MutationFailure::domain(
                     "IMPORT_RECEIPT_ID_CONFLICT",
                     ErrorCode::Aborted,
@@ -893,14 +1031,21 @@ pub(super) async fn create_typed(
                 ErrorCode::Aborted,
             )));
         }
-        let party = decode_party_state(old.state.as_bytes())
-            .map_err(|e| worker::Error::RustError(e.code))?;
-        if party.party_id().as_str() != id || party.kind() != kind {
+        let identity = receipt_snapshot(&old.state)?;
+        if identity.id != id || identity.kind != kind {
             return Ok(Err(MutationFailure::domain(
                 "IDEMPOTENCY_CONFLICT",
                 ErrorCode::Aborted,
             )));
         }
+        if identity.display_name.is_none() {
+            return Ok(Err(MutationFailure::domain(
+                "PARTIES_RECEIPT_MINIMIZED",
+                ErrorCode::Aborted,
+            )));
+        }
+        let party = decode_party_state(old.state.as_bytes())
+            .map_err(|error| worker::Error::RustError(error.code))?;
         Ok(Ok(MutationOutcome {
             party,
             replayed: true,
@@ -986,14 +1131,21 @@ pub(super) async fn update_typed(
                 ErrorCode::Aborted,
             )));
         }
-        let party = decode_party_state(old.state.as_bytes())
-            .map_err(|e| worker::Error::RustError(e.code))?;
-        if party.party_id().as_str() != id {
+        let identity = receipt_snapshot(&old.state)?;
+        if identity.id != id {
             return Ok(Err(MutationFailure::domain(
                 "IDEMPOTENCY_CONFLICT",
                 ErrorCode::Aborted,
             )));
         }
+        if identity.display_name.is_none() {
+            return Ok(Err(MutationFailure::domain(
+                "PARTIES_RECEIPT_MINIMIZED",
+                ErrorCode::Aborted,
+            )));
+        }
+        let party = decode_party_state(old.state.as_bytes())
+            .map_err(|error| worker::Error::RustError(error.code))?;
         Ok(Ok(MutationOutcome {
             party,
             replayed: true,
@@ -1010,6 +1162,12 @@ pub(super) async fn update_typed(
             ErrorCode::NotFound,
         )));
     };
+    if privacy_minimized(db, tenant, id).await? {
+        return Ok(Err(MutationFailure::domain(
+            "PARTIES_PRIVACY_MINIMIZED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
     let (party, statement) = match prepare_update(
         db,
         actor,

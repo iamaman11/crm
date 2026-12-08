@@ -366,11 +366,14 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
       </form>}
       {completion&&<Card title="Итог обработки">
         <p>Разрешённые исходы: {completion.settledCount} из {completion.totalCount}. Неисполнено: {completion.unresolved.length}.</p>
-        {selected.kind===PrivacyCaseKind.ERASURE&&<p>Подтверждающий контакт: {completion.proofErased?"значение удалено":"сохранён"}.</p>}
+        {selected.kind===PrivacyCaseKind.ERASURE&&<>
+          <p>Исходная карточка: {completion.partyMinimized?"обезличена":"сохранена"}.</p>
+          <p>Подтверждающий контакт: {completion.proofErased?"значение удалено":"сохранён"}.</p>
+        </>}
         {completion.effectId&&<p>Подтверждённый результат: {completion.effectId}</p>}
         {completion.unresolved.map(item=><article key={item.sequence}>
           <p>{item.ownerModuleId} · {item.resourceType} · {item.resourceId}</p>
-          <p>{item.action} · {item.reason==="active_legal_hold"?"Legal Hold":item.reason==="proof_required_by_open_case"?"Подтверждающий контакт нужен другому открытому обращению":item.reason==="owner_payload_not_disclosed"?"Содержимое не выдано":item.reason==="partial_processing_boundary"?"Полное ограничение владельца не подтверждено":"Операция владельца не подключена"}</p>
+          <p>{item.action} · {item.reason==="active_legal_hold"?"Legal Hold":item.reason==="proof_required_by_open_case"?"Подтверждающий контакт нужен другому открытому обращению":item.reason==="party_required_by_open_case"?"Исходная карточка нужна другому открытому обращению":item.reason==="owner_payload_not_disclosed"?"Содержимое не выдано":item.reason==="partial_processing_boundary"?"Полное ограничение владельца не подтверждено":"Операция владельца не подключена"}</p>
         </article>)}
       </Card>}
       {selected.actionPlanId&&!completion&&<Card title="План обработки">

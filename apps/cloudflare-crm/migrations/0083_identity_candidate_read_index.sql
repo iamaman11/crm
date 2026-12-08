@@ -2016,6 +2016,7 @@ CREATE TABLE crm_privacy_case_completions (
  prior_state TEXT NOT NULL CHECK(json_valid(prior_state)),
  final_state TEXT NOT NULL CHECK(json_valid(final_state)),
  report_state TEXT NOT NULL CHECK(json_valid(report_state)),
+ party_state TEXT CHECK(party_state IS NULL OR json_valid(party_state)),
  proof_state TEXT CHECK(proof_state IS NULL OR json_valid(proof_state)),
  idem_key TEXT NOT NULL,
  idem_digest TEXT NOT NULL,
@@ -2025,6 +2026,11 @@ CREATE TABLE crm_privacy_case_completions (
  UNIQUE(tenant,idem_key),
  FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_records(tenant,id)
 );
+CREATE UNIQUE INDEX crm_privacy_completed_party_minimization
+ ON crm_privacy_case_completions(tenant,json_extract(party_state,'$.party_id'))
+ WHERE party_state IS NOT NULL;
+CREATE INDEX crm_party_receipt_resource
+ ON crm_party_receipts(tenant,json_extract(state,'$.party_id'));
 CREATE TRIGGER crm_privacy_case_completion_guard
  BEFORE INSERT ON crm_privacy_case_completions BEGIN
  SELECT CASE WHEN NOT EXISTS(
@@ -2060,6 +2066,42 @@ CREATE TRIGGER crm_privacy_case_completion_guard
    AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
     AND h.party_id=s.party_id AND h.status='active'
     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state))
+   AND (NEW.party_state IS NULL OR (
+    json_extract(c.state,'$.kind')='erasure'
+    AND json_extract(NEW.party_state,'$.party_id')=s.party_id
+    AND EXISTS(SELECT 1 FROM crm_party_records p2 WHERE p2.tenant=c.tenant AND p2.id=s.party_id
+     AND p2.version=json_extract(NEW.party_state,'$.source_version')
+     AND json_extract(p2.state,'$.kind')='person'
+     AND json_extract(json_extract(NEW.party_state,'$.state'),'$.party_id')=p2.id
+     AND json_extract(json_extract(NEW.party_state,'$.state'),'$.kind')='person'
+     AND json_extract(json_extract(NEW.party_state,'$.state'),'$.created_at_unix_nanos')=json_extract(p2.state,'$.created_at_unix_nanos')
+     AND json_extract(json_extract(NEW.party_state,'$.state'),'$.display_name') LIKE 'minimized person %'
+     AND json_extract(json_extract(NEW.party_state,'$.state'),'$.version')=p2.version+1
+     AND json_extract(NEW.party_state,'$.result_version')=p2.version+1)
+    AND EXISTS(SELECT 1 FROM json_each(v.retention_state,'$.items') i
+     WHERE json_extract(i.value,'$.owner_module_id')='crm.parties'
+      AND json_extract(i.value,'$.resource_type')='crm.parties.party'
+      AND json_extract(i.value,'$.resource_id')=s.party_id
+      AND CAST(json_extract(i.value,'$.resource_version') AS INTEGER)=json_extract(NEW.party_state,'$.source_version')
+      AND json_extract(i.value,'$.final_action')='anonymize'
+      AND json_extract(i.value,'$.legal_hold') IS NULL
+      AND json_extract(i.value,'$.item_digest')=json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.item_digest')
+      AND json_extract(i.value,'$.sequence')=json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.item_sequence'))
+    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.tenant_id')=c.tenant
+    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.privacy_case_id')=c.id
+    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.resource_id')=s.party_id
+    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.owner_module_id')='crm.parties'
+    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.resource_type')='crm.parties.party'
+    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.action_code')='anonymize'
+    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.action_plan_id')=a.id
+    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
+    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
+    AND json_extract(json_extract(NEW.party_state,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.attempt_id')
+    AND json_extract(json_extract(NEW.party_state,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.attempt_digest')
+    AND json_extract(json_extract(NEW.party_state,'$.outcome_state'),'$.status')='succeeded'
+    AND NOT EXISTS(SELECT 1 FROM crm_privacy_case_records o WHERE o.tenant=c.tenant AND o.id<>c.id
+     AND json_extract(o.state,'$.subject_binding.canonical_party_id')=s.party_id
+     AND json_extract(o.state,'$.status.code') NOT IN ('completed','partially_completed','denied','cancelled','failed_terminal'))))
    AND (NEW.proof_state IS NULL OR (
     json_extract(c.state,'$.kind')='erasure'
     AND json_extract(NEW.proof_state,'$.contact_id')=p.id
@@ -2080,12 +2122,34 @@ CREATE TRIGGER crm_privacy_case_completion_guard
  OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
  THEN RAISE(ABORT,'PRIVACY_COMPLETION_SOURCE_INVALID') END;
  SELECT CASE WHEN (NEW.proof_state IS NOT NULL) IS NOT json_extract(NEW.report_state,'$.proof_erased')
+  OR (NEW.party_state IS NOT NULL) IS NOT json_extract(NEW.report_state,'$.party_minimized')
  THEN RAISE(ABORT,'PRIVACY_COMPLETION_PROOF_INVALID') END;
 END;
 CREATE TRIGGER crm_privacy_case_completion_no_update BEFORE UPDATE ON crm_privacy_case_completions
  BEGIN SELECT RAISE(ABORT,'PRIVACY_COMPLETION_IMMUTABLE'); END;
 CREATE TRIGGER crm_privacy_case_completion_no_delete BEFORE DELETE ON crm_privacy_case_completions
  BEGIN SELECT RAISE(ABORT,'PRIVACY_COMPLETION_IMMUTABLE'); END;
+
+-- An anonymized Party remains an original reference for its business
+-- relationships. Prevent later writes from resurrecting the personal name.
+CREATE TRIGGER crm_party_privacy_minimized_guard
+ BEFORE UPDATE ON crm_party_records
+ WHEN EXISTS(SELECT 1 FROM crm_privacy_case_completions f
+  WHERE f.tenant=OLD.tenant AND f.party_state IS NOT NULL
+   AND json_extract(f.party_state,'$.party_id')=OLD.id)
+ BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_privacy_case_completions f
+  WHERE f.tenant=OLD.tenant AND f.party_state IS NOT NULL
+   AND json_extract(f.party_state,'$.party_id')=OLD.id
+   AND OLD.version=json_extract(f.party_state,'$.source_version')
+   AND NEW.version=json_extract(f.party_state,'$.result_version')
+   AND NEW.state=json_extract(f.party_state,'$.state')
+   AND NEW.search_name=json_extract(f.party_state,'$.search_name')
+   AND NEW.idem_key=json_extract(f.party_state,'$.idem_key')
+   AND NEW.idem_digest=json_extract(f.party_state,'$.idem_digest')
+   AND NEW.request_id=f.request_id AND NEW.actor=f.actor)
+ THEN RAISE(ABORT,'PARTIES_PRIVACY_MINIMIZED') END;
+END;
 
 -- Irreversible ContactPoint minimization. The original owner
 -- transition and prior payload minimization share one atomic D1 commit.
@@ -2231,6 +2295,21 @@ END;
 -- authorization. All effects, original receipts and audit roll back together.
 CREATE TRIGGER crm_privacy_case_completion_apply
  AFTER INSERT ON crm_privacy_case_completions BEGIN
+ UPDATE crm_party_records SET state=json_extract(NEW.party_state,'$.state'),
+  version=json_extract(NEW.party_state,'$.result_version'),
+  search_name=json_extract(NEW.party_state,'$.search_name'),
+  idem_key=json_extract(NEW.party_state,'$.idem_key'),idem_digest=json_extract(NEW.party_state,'$.idem_digest'),
+  request_id=NEW.request_id,actor=NEW.actor
+ WHERE NEW.party_state IS NOT NULL AND tenant=NEW.tenant
+  AND id=json_extract(NEW.party_state,'$.party_id') AND version=json_extract(NEW.party_state,'$.source_version');
+ SELECT CASE WHEN NEW.party_state IS NOT NULL AND changes()<>1
+ THEN RAISE(ABORT,'PRIVACY_COMPLETION_PARTY_UNCONFIRMED') END;
+ UPDATE crm_party_receipts
+ SET state=json_object('receipt_kind','privacy_minimized_v1','party_id',json_extract(state,'$.party_id'),
+  'kind',json_extract(state,'$.kind'),'version',json_extract(state,'$.version'))
+ WHERE NEW.party_state IS NOT NULL AND tenant=NEW.tenant
+  AND json_extract(state,'$.party_id')=json_extract(NEW.party_state,'$.party_id')
+  AND key<>json_extract(NEW.party_state,'$.idem_key');
  INSERT INTO crm_privacy_contact_redactions(tenant,case_id,case_version,contact_id,source_version,
   result_version,attempt_state,outcome_state,redacted_state,idem_key,idem_digest,request_id,actor)
  SELECT NEW.tenant,NEW.case_id,NEW.source_version,json_extract(NEW.proof_state,'$.contact_id'),

@@ -2070,8 +2070,7 @@ fn decode_application(
     use crm_customer_enrichment::{ApplicationOutcome, decode_application_attempt_state};
     let attempt = decode_application_attempt_state(row.state.as_bytes())
         .map_err(|error| worker::Error::RustError(error.code))?;
-    let owner = crm_parties::decode_party_state(row.owner_state.as_bytes())
-        .map_err(|error| worker::Error::RustError(error.code))?;
+    let owner = super::parties::receipt_snapshot(&row.owner_state)?;
     let suggestion =
         crm_customer_enrichment::decode_suggestion_state(row.suggestion_state.as_bytes())
             .map_err(|_| invalid_response_evidence())?;
@@ -2095,12 +2094,12 @@ fn decode_application(
         || attempt.target_idempotency_key().as_str() != row.target_key
         || business_transaction_id.as_str() != row.trace
         || row.owner_trace != row.trace
-        || owner.party_id().as_str() != attempt.target().resource_id
+        || owner.id != attempt.target().resource_id
         || row.request_id != suggestion.request_id().as_str()
         || !attempt.matches_review(&suggestion, &decision)
         || decision.kind() != crm_customer_enrichment::ReviewDecisionKind::Accepted
-        || owner.display_name() != suggestion.proposed_value()
-        || u64::try_from(owner.version()).ok() != Some(*resulting_target_version)
+        || owner.display_name.as_deref().is_some_and(|name| name != suggestion.proposed_value())
+        || u64::try_from(owner.version).ok() != Some(*resulting_target_version)
         || attempt.target().resource_version.checked_add(1) != Some(*resulting_target_version)
     {
         return Err(invalid_response_evidence());
@@ -2108,7 +2107,7 @@ fn decode_application(
     Ok(ApplicationSaved {
         request_id: row.request_id,
         attempt,
-        resulting_party_version: owner.version(),
+        resulting_party_version: owner.version,
         replayed,
         original_request_id: row.trace,
     })

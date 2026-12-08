@@ -423,6 +423,7 @@ message PrivacyCompletionReport {
   repeated PrivacyUnresolvedAction unresolved = 3;
   bool proof_erased = 4;
   optional string effect_id = 5;
+  bool party_minimized = 6;
 }
 message FinishPrivacyCaseRequest {
   string case_id = 1;

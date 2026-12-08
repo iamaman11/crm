@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { PrivacyCaseKind, PrivacyCaseService, PrivacyDisclosureBundleSchema } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
+import { PrivacyCaseKind, PrivacyCaseStatus, PrivacyCaseService, PrivacyDisclosureBundleSchema } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import { CustomerDataExportService, PartyExportKind, PartyExportJobStatus } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { PartyRelationshipService } from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
@@ -1289,6 +1289,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.ok(closed.completion&&closed.completion.unresolved.length>0);
  assert.equal(closed.completion.settledCount+closed.completion.unresolved.length,closed.completion.totalCount);
  assert.equal(closed.completion.proofErased,false,"Other verified cases still need their proof");
+ assert.equal(closed.completion.partyMinimized,false);
  assert.ok(closed.completion.unresolved.some(item=>item.resourceId===r4Contact&&item.reason==="proof_required_by_open_case"));
  const reread=(await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{
    caseId:planCaseId,receiptIdempotencyKey:finish.precondition.idempotencyKey})).body;
@@ -1299,6 +1300,98 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(closedRetry.receipt?.originalRequestId,closed.receipt?.originalRequestId);
  assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,viewer,{caseId:planCaseId})).body.completion,undefined);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='customer_privacy.case.finish'","tenant-a",planCaseId))[0]?.n,1);
+ // Isolated subject: exercise the complete lifecycle without borrowing
+ // another case's proof, including a prior saved disclosure and final erasure.
+ const isolatedParty="privacy-terminal-party-"+randomUUID();
+ const isolatedContact="privacy-terminal-contact-"+randomUUID();
+ const isolatedName="Terminal private fixture "+randomUUID();
+ const isolatedPartyInput={partyId:isolatedParty,kind:PartyKind.PERSON,displayName:isolatedName,
+   precondition:{idempotencyKey:"create-"+isolatedParty}};
+ await fixtureRpc(dispatch,PartyService.method.createParty,admin,isolatedPartyInput);
+ const isolatedContactInput={contactPointId:isolatedContact,partyId:isolatedParty,kind:1,
+   value:"native-a@example.test",preferred:false,precondition:{idempotencyKey:"create-"+isolatedContact}};
+ await fixtureRpc(dispatch,contact.createContactPoint,admin,isolatedContactInput);
+ await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
+   contactPointId:isolatedContact,precondition:{expectedVersion:1n,idempotencyKey:"verify-"+isolatedContact}});
+ const approveIsolated=async(kind:PrivacyCaseKind)=>{
+   const caseId="privacy-terminal-case-"+randomUUID();
+   await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+     caseId,kind,precondition:{idempotencyKey:"create-"+caseId}});
+   await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+     caseId,precondition:{expectedVersion:1n,idempotencyKey:"submit-"+caseId}});
+   await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+     caseId,partyId:isolatedParty,contactPointId:isolatedContact,
+     precondition:{expectedVersion:2n,idempotencyKey:"verify-"+caseId}});
+   const capture="terminal-capture-"+randomUUID(),snapshot="terminal-snapshot-"+randomUUID();
+   await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+     captureId:capture,caseId,expectedCaseVersion:3n,precondition:{idempotencyKey:"capture-"+capture}});
+   await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+     captureId:snapshot,caseId,expectedCaseVersion:3n,finalizeFromCaptureId:capture,
+     precondition:{idempotencyKey:"finalize-"+snapshot}});
+   const plan=(await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+     caseId,discoveryCaptureId:snapshot,jurisdictionCode:"EU",policyAuthorityReference:"fixture-policy-authority",
+     precondition:{expectedVersion:3n,idempotencyKey:"plan-"+caseId}})).body;
+   const review=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId})).body;
+   await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,{
+     caseId,planId:plan.privacyCase?.actionPlanId??"",planDigest:review.planDigest,
+     precondition:{expectedVersion:6n,idempotencyKey:"approve-"+caseId}});
+   return {caseId,planDigest:review.planDigest,planId:plan.privacyCase?.actionPlanId??""};
+ };
+ const isolatedAccess=await approveIsolated(PrivacyCaseKind.ACCESS);
+ const isolatedFinishAccess={caseId:isolatedAccess.caseId,planDigest:isolatedAccess.planDigest,acceptPartial:true,
+   precondition:{expectedVersion:7n,idempotencyKey:"finish-"+isolatedAccess.caseId}};
+ assert.equal((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,isolatedFinishAccess)).body.code,"failed_precondition");
+ const isolatedFileInput={caseId:isolatedAccess.caseId,planDigest:isolatedAccess.planDigest,
+   precondition:{expectedVersion:7n,idempotencyKey:"file-"+isolatedAccess.caseId}};
+ const isolatedFile=(await fixtureRpc(dispatch,privacy.savePrivacyExport,admin,isolatedFileInput)).body;
+ const isolatedAccessClosed=(await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,isolatedFinishAccess)).body;
+ assert.equal(isolatedAccessClosed.completion?.effectId,isolatedFile.fileId);
+ assert.equal(isolatedAccessClosed.privacyCase?.version,10n);
+ assert.equal(isolatedAccessClosed.privacyCase?.status,isolatedFile.unresolvedItemCount===0?PrivacyCaseStatus.COMPLETED:PrivacyCaseStatus.PARTIALLY_COMPLETED);
+ assert.deepEqual((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:isolatedAccess.caseId})).body.completion,isolatedAccessClosed.completion);
+ assert.equal((await fixtureRpcError(dispatch,privacy.savePrivacyExport,admin,isolatedFileInput)).body.code,"failed_precondition");
+ const isolatedErase=await approveIsolated(PrivacyCaseKind.ERASURE);
+ const isolatedFinish={caseId:isolatedErase.caseId,planDigest:isolatedErase.planDigest,acceptPartial:true,
+   precondition:{expectedVersion:7n,idempotencyKey:"finish-"+isolatedErase.caseId}};
+ const isolatedTargets=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:isolatedErase.caseId})).body;
+ assert.ok(isolatedTargets.exportErasureTargets.some(target=>target.fileId===isolatedFile.fileId&&!target.completed));
+ assert.equal((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,isolatedFinish)).body.code,"failed_precondition");
+ for(const target of isolatedTargets.exportErasureTargets){
+   await fixtureRpc(dispatch,privacy.eraseApprovedPrivacyExport,admin,{
+     caseId:isolatedErase.caseId,fileId:target.fileId,planDigest:isolatedErase.planDigest,
+     precondition:{expectedVersion:7n,idempotencyKey:"erase-file-"+target.fileId}});
+ }
+ const priorPartyRows=await sql("SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",isolatedParty);
+ const priorContactRows=await sql("SELECT state,version FROM crm_contact_point_records WHERE tenant=? AND id=?","tenant-a",isolatedContact);
+ await sql("CREATE TRIGGER fixture_final_proof_rollback BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+isolatedErase.caseId+"' AND NEW.action='customer_privacy.case.finish' BEGIN SELECT RAISE(ABORT,'test final rollback'); END");
+ try{
+   assert.equal((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,isolatedFinish)).body.code,"unavailable");
+   assert.deepEqual(await sql("SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",isolatedParty),priorPartyRows);
+   assert.deepEqual(await sql("SELECT state,version FROM crm_contact_point_records WHERE tenant=? AND id=?","tenant-a",isolatedContact),priorContactRows);
+ }finally{await sql("DROP TRIGGER fixture_final_proof_rollback");}
+ const finalIsolated=(await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,isolatedFinish)).body;
+ assert.equal(finalIsolated.completion?.proofErased,true);
+ assert.equal(finalIsolated.completion?.partyMinimized,true);
+ assert.equal(finalIsolated.privacyCase?.version,10n);
+ const finalParty=(await fixtureRpc(dispatch,PartyService.method.getParty,admin,{
+   partyId:isolatedParty,receiptIdempotencyKey:isolatedPartyInput.precondition.idempotencyKey})).body;
+ assert.equal(finalParty.party?.version,2n);
+ assert.ok(finalParty.party?.displayName.startsWith("minimized person "));
+ assert.equal(finalParty.confirmedMutation?.resourceVersion,1n);
+ assert.equal((await fixtureRpcError(dispatch,PartyService.method.createParty,admin,isolatedPartyInput)).body.code,"aborted");
+ assert.equal((await fixtureRpcError(dispatch,PartyService.method.updateParty,admin,{
+   partyId:isolatedParty,displayName:isolatedName,precondition:{expectedVersion:2n,idempotencyKey:"resurrect-"+isolatedParty}})).body.code,"failed_precondition");
+ const finalContact=(await fixtureRpc(dispatch,contact.getContactPoint,admin,{
+   contactPointId:isolatedContact,receiptIdempotencyKey:isolatedContactInput.precondition.idempotencyKey})).body;
+ assert.equal(finalContact.contactPoint?.verified,false);
+ assert.equal(finalContact.confirmedMutation?.resourceVersion,1n);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_party_receipts WHERE tenant=? AND json_extract(state,'$.party_id')=? AND instr(state,?)>0","tenant-a",isolatedParty,isolatedName))[0]?.n,0);
+ const proofReread=(await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:isolatedErase.caseId})).body;
+ assert.deepEqual(proofReread.completion,finalIsolated.completion);
+ assert.equal((await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,isolatedFinish)).body.receipt?.replayed,true);
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-final-proof-party",result:"PASS",saved_export_required:true,
+   terminal_readback_after_proof:true,party_receipt_minimized:true,proof_erased:true,atomic_rollback:true,
+   no_resurrection:true,exact_original_versions:true}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-terminal-report",result:"PASS",explicit_partial:true,
    exact_plan:true,proof_required_by_open_case:true,atomic_audit:true,replay:true,viewer_no_report:true}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-contact-erasure-batch",result:"PASS",resumed:true,original_outcomes:true,no_duplicate_audit:true,whole_case_completed:false}));

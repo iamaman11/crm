@@ -141,6 +141,7 @@ impl PrivacyV2Service {
             total_count: report.total_count,
             settled_count: report.settled_count,
             proof_erased: report.proof_erased,
+            party_minimized: report.party_minimized,
             effect_id: report.effect_id,
             unresolved: report
                 .unresolved

@@ -614,7 +614,11 @@ async fn preview_scope_at_stage(
             id_as_record(id)?,
             version(party.version())?,
             DataClass::Personal,
-            EvidenceClass::RetainMinimizedEvidence,
+            if parties::privacy_minimized(db, tenant, id).await? {
+                EvidenceClass::ImmutableRequiredEvidence
+            } else {
+                EvidenceClass::RetainMinimizedEvidence
+            },
             retention(PARTY_STATE_RETENTION_POLICY_ID)?,
         )
         .map_err(as_scope_error)?,
@@ -3370,6 +3374,7 @@ pub(super) struct PrivacyCompletionReport {
     pub(super) settled_count: u32,
     pub(super) unresolved: Vec<UnresolvedPrivacyAction>,
     pub(super) proof_erased: bool,
+    pub(super) party_minimized: bool,
     pub(super) effect_id: Option<String>,
 }
 
@@ -3497,6 +3502,33 @@ fn unresolved_action(
     }
 }
 
+async fn other_open_subject_case(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    target: &str,
+) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct ActiveCase {
+        present: i64,
+    }
+    let other = bind(
+        db,
+        "SELECT 1 AS present FROM crm_privacy_case_records
+         WHERE tenant=? AND id<>? AND json_extract(state,'$.subject_binding.canonical_party_id')=?
+         AND json_extract(state,'$.status.code') NOT IN
+          ('completed','partially_completed','denied','cancelled','failed_terminal') LIMIT 1",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(target),
+        ],
+    )?
+    .first::<ActiveCase>(None)
+    .await?;
+    Ok(other.is_some_and(|row| row.present == 1))
+}
+
 async fn final_proof_redaction(
     db: &D1Database,
     actor: &access::Actor,
@@ -3511,25 +3543,7 @@ async fn final_proof_redaction(
     };
     let tenant = &actor.tenant;
     let target = retention.canonical_party_id().as_str();
-    #[derive(Deserialize)]
-    struct ActiveCase {
-        present: i64,
-    }
-    let other = bind(
-        db,
-        "SELECT 1 AS present FROM crm_privacy_case_records
-         WHERE tenant=? AND id<>? AND json_extract(state,'$.subject_binding.canonical_party_id')=?
-         AND json_extract(state,'$.status.code') NOT IN
-          ('completed','partially_completed','denied','cancelled','failed_terminal') LIMIT 1",
-        &[
-            JsValue::from_str(tenant),
-            JsValue::from_str(input.case_id),
-            JsValue::from_str(target),
-        ],
-    )?
-    .first::<ActiveCase>(None)
-    .await?;
-    if other.is_some_and(|row| row.present == 1) {
+    if other_open_subject_case(db, tenant, input.case_id, target).await? {
         return Ok(None);
     }
     let contact_id = item.resource_id().as_str();
@@ -3654,9 +3668,11 @@ pub(super) async fn finish_privacy_case(
         settled_count: 0,
         unresolved: Vec::new(),
         proof_erased: false,
+        party_minimized: false,
         effect_id: None,
     };
     let mut proof = None;
+    let mut party_state = None;
     match review.case.kind() {
         PrivacyCaseKind::Access | PrivacyCaseKind::PortabilityExport => {
             use crm_connect_contracts::proto::crm::customer_privacy::v2::PrivacyDisclosureBundle;
@@ -3768,6 +3784,46 @@ pub(super) async fn finish_privacy_case(
                 {
                     // Retention and validated owner receipts are distinct
                     // settled dispositions, never invented deletion effects.
+                } else if item.owner_module_id().as_str() == crm_parties::MODULE_ID
+                    && item.resource_type() == "crm.parties.party"
+                    && item.resource_id().as_str() == target
+                    && item.final_action() == PlannedPrivacyAction::Anonymize
+                {
+                    if other_open_subject_case(db, tenant, input.case_id, target).await? {
+                        report.unresolved.push(unresolved_action(item, "party_required_by_open_case"));
+                    } else {
+                        let party = parties::stored(db, tenant, target).await?.ok_or_else(invalid)?;
+                        if u64::try_from(party.version()).ok() != Some(item.resource_version())
+                            || parties::privacy_minimized(db, tenant, target).await?
+                        {
+                            return Ok(Err(Failure::domain(
+                                "PRIVACY_PARTY_VERSION_CHANGED",
+                                ErrorCode::Aborted,
+                            )));
+                        }
+                        let attempt = crm_customer_privacy::PrivacyOwnerActionAttempt::build(
+                            retention.tenant_id().clone(),
+                            review.case.case_id().clone(),
+                            review.plan.plan_id().clone(),
+                            *review.plan.digest(),
+                            retention.decision_id().clone(),
+                            *retention.digest(),
+                            item,
+                            1,
+                            retention.evaluated_at_unix_nanos(),
+                        )
+                        .map_err(|error| worker::Error::RustError(error.code))?;
+                        let key = format!(
+                            "privacy-final-party-{}",
+                            digest("party", input.case_id, &json!(input.key))
+                        );
+                        party_state = Some(parties::prepare_privacy_minimization(
+                            party,
+                            &attempt,
+                            &key,
+                            now_nanos(),
+                        )?);
+                    }
                 } else if item.owner_module_id().as_str() == crm_contact_points::MODULE_ID
                     && item.resource_type() == "crm.contact-points.contact-point"
                     && item.resource_id().as_str() == review.capture.preview.ownership_contact_id
@@ -3782,6 +3838,7 @@ pub(super) async fn finish_privacy_case(
                 }
             }
             report.proof_erased = proof.is_some();
+            report.party_minimized = party_state.is_some();
         }
     }
     report.settled_count = report.total_count
@@ -3807,12 +3864,17 @@ pub(super) async fn finish_privacy_case(
     case.complete(case.version(), outcome, at).map_err(domain_error)?;
     let final_state = encode(&case)?;
     let report_state = serde_json::to_string(&report).map_err(|_| invalid())?;
-    let proof_state = proof.as_ref().map_or(JsValue::NULL, |value| JsValue::from_str(&value.to_string()));
+    let proof_state = proof
+        .as_ref()
+        .map_or(JsValue::NULL, |value| JsValue::from_str(&value.to_string()));
+    let party_state = party_state
+        .as_ref()
+        .map_or(JsValue::NULL, |value| JsValue::from_str(&value.to_string()));
     let write = bind(
         db,
         "INSERT INTO crm_privacy_case_completions(tenant,case_id,source_version,prior_state,
-         final_state,report_state,proof_state,idem_key,idem_digest,request_id,actor)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+         final_state,report_state,party_state,proof_state,idem_key,idem_digest,request_id,actor)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(input.case_id),
@@ -3820,6 +3882,7 @@ pub(super) async fn finish_privacy_case(
             JsValue::from_str(&prior_state),
             JsValue::from_str(&final_state),
             JsValue::from_str(&report_state),
+            party_state,
             proof_state,
             JsValue::from_str(input.key),
             JsValue::from_str(&hash),
