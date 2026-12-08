@@ -1,11 +1,11 @@
-import {useCallback,useState} from "react";
+import {useCallback,useState,type ReactNode} from "react";
 import {Button,Card} from "@ultimate-crm/ui";
 import {ContactPointKind,SmsReplyState as S,type SmsReply,type SmsReplyGrant,type PhoneThread} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {PartyPicker,ContactPointPicker,PartyName} from "./Pickers";
-import {contactHref} from "./routes";
+import {contactHref,serviceHref} from "./routes";
 import styles from "./TelegramScreen.module.css";
 
 type Refresh=()=>Promise<unknown>;
@@ -111,7 +111,7 @@ const labels:Partial<Record<S,string>>={
   [S.REJECTED]:"Источник подтвердил отказ",
   [S.CANCELLED]:"Ответ отменён до отправки",
 };
-function ReplyItem({item,identity,admin,refresh}:{item:SmsReply;identity:string;admin:boolean;refresh:Refresh}){
+export function SmsReplyItem({item,identity,admin,refresh,children}:{item:SmsReply;identity:string;admin:boolean;refresh:Refresh;children?:ReactNode}){
   const mutation=useMutation({storageKey:"crm.phone.reply.transition.v1:"+item.replyId,readOnlyRecovery:true,lookup,refresh});
   const cancel=item.state===S.QUEUED,unknown=item.state===S.STARTED;
   return <div className={styles.bubble}>
@@ -126,36 +126,87 @@ function ReplyItem({item,identity,admin,refresh}:{item:SmsReply;identity:string;
         precondition:{idempotencyKey:mutation.key,expectedVersion:item.version},
       },item.replyId),refresh);
     }}>{cancel?"Отменить ответ":"Отметить неизвестный результат"}</Button>}
+    {children}
     <MutationNotice state={mutation}/>
   </div>;
 }
-export function SmsReplies({thread,identity,admin,refresh}:{thread:PhoneThread;identity:string;admin:boolean;refresh:Refresh}){
-  const [cursor,setCursor]=useState("");
+export function SmsReplyComposer({thread,refresh}:{thread:PhoneThread;refresh:Refresh}){
   const [body,setBody]=useState("");
   const [replyId,setReplyId]=useState(newId);
-  const query=useQuery(useCallback((signal:AbortSignal)=>api.phoneChannels.listSmsReplies({threadId:thread.threadId,page:{pageSize:25,pageToken:cursor}},{signal}),[thread.threadId,cursor]));
-  const reload=useCallback(async()=>{await Promise.all([query.reload(),refresh()]);},[query.reload,refresh]);
-  const mutation=useMutation({storageKey:"crm.phone.reply.queue.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh:reload});
-  const disabled=mutation.busy||mutation.pending||query.busy||query.stale||!!query.error||!thread.canQueueSmsReply;
-  return <section aria-label="Ответы сотрудников SMS">
-    <h3>Ответы сотрудников SMS</h3>
-    <p>Локальные намерения и результат отправки. Статусы доставки берутся из наблюдений источника выше.</p>
-    <QueryNotice query={query}/>
-    {!query.error&&!query.busy&&!query.stale&&query.data?.replies.map(item=><ReplyItem key={item.replyId} item={item} identity={identity} admin={admin} refresh={reload}/>)}
-    {!query.error&&!query.busy&&query.data?.replies.length===0&&<p>Ответов сотрудников ещё нет.</p>}
-    <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
-    <Button variant="secondary" onClick={()=>{void reload().catch(()=>{});}}>Сверить ответы SMS</Button>
+  const mutation=useMutation({storageKey:"crm.phone.reply.queue.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
+  const disabled=mutation.busy||mutation.pending||!thread.canQueueSmsReply;
+  return <section aria-label="Ответ на SMS">
     {thread.canQueueSmsReply?<form className={styles.settingsForm} onSubmit={event=>{
       event.preventDefault();if(disabled||!body.trim())return;
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.phoneChannels.queueSmsReply>[0])=>api.phoneChannels.queueSmsReply(input),{
         replyId,threadId:thread.threadId,threadVersion:thread.version,body:body.trim(),precondition:{idempotencyKey:mutation.key},
-      },replyId),async()=>{setBody("");setReplyId(newId());await reload();});
+      },replyId),async()=>{setBody("");setReplyId(newId());await refresh();});
     }}>
       <label>Ответ на SMS<textarea rows={4} maxLength={1600} value={body} disabled={disabled}
         onChange={event=>{setBody(event.target.value);mutation.changed();}}/></label>
       <p>Постановка в очередь не подтверждает отправку.</p>
       <Button type="submit" disabled={disabled||!body.trim()}>Поставить SMS в очередь</Button>
     </form>:<p>Новый ответ недоступен: проверьте входящее обращение, подтверждённый контакт, назначение, разрешение и коммуникационные ограничения.</p>}
+    <MutationNotice state={mutation}/>
+  </section>;
+}
+
+export function PhoneCaseLink({thread,admin,refresh}:{thread:PhoneThread;admin:boolean;refresh:Refresh}){
+  const [open,setOpen]=useState(false);
+  const [cursor,setCursor]=useState("");
+  const [selected,setSelected]=useState("");
+  const partyId=thread.partyId??"";
+  const query=useQuery(useCallback((signal:AbortSignal)=>admin&&open&&partyId?
+    api.support.listCases({partyId,page:{pageSize:50,pageToken:cursor}},{signal}):Promise.resolve(undefined),
+  [admin,open,partyId,cursor]));
+  const linked=useQuery(useCallback((signal:AbortSignal)=>thread.caseId?
+    api.support.getCase({caseId:thread.caseId},{signal}):Promise.resolve(undefined),[thread.caseId]));
+  const mutation=useMutation({storageKey:"crm.phone.case.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
+  const pending=mutation.busy||mutation.pending;
+  const setLink=(caseId:string)=>{
+    if(pending)return;
+    void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.phoneChannels.setPhoneCaseLink>[0])=>api.phoneChannels.setPhoneCaseLink(input),{
+      threadId:thread.threadId,target:caseId?{case:"caseId",value:caseId}:{case:"clear",value:{}},
+      precondition:{idempotencyKey:mutation.key,expectedVersion:thread.version},
+    },thread.threadId),async()=>{setSelected("");setOpen(false);await refresh();});
+  };
+  return <section aria-label="Обращение клиента">
+    {thread.caseId?<><p>Обращение: <a href={serviceHref({caseId:thread.caseId})}>
+      {!linked.busy&&!linked.error&&!linked.stale?linked.data?.case?.subject??"Открыть обращение":"Открыть обращение"}
+    </a></p><QueryNotice query={linked}/></>:<p>Обращение не связано.</p>}
+    {admin&&partyId&&<>
+      <Button variant="secondary" disabled={pending} onClick={()=>{setOpen(v=>!v);setSelected("");setCursor("");}}>
+        {open?"Закрыть выбор обращения":thread.caseId?"Изменить обращение":"Связать с обращением"}
+      </Button>
+      {thread.caseId&&<Button variant="secondary" disabled={pending} onClick={()=>setLink("")}>Убрать связь с обращением</Button>}
+      {open&&<>
+        <QueryNotice query={query}/>
+        <label>Обращение клиента<select value={selected} disabled={pending||query.busy||query.stale||!!query.error}
+          onChange={e=>{setSelected(e.target.value);mutation.changed();}}>
+          <option value="">Выберите обращение</option>
+          {!query.busy&&!query.error&&!query.stale&&query.data?.cases.filter(item=>item.caseId!==thread.caseId)
+            .map(item=><option value={item.caseId} key={item.caseId}>{item.subject}</option>)}
+        </select></label>
+        <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>{setCursor("");setSelected("");}}
+          onNext={()=>{setCursor(query.data?.pageInfo?.nextPageToken??"");setSelected("");}}/>
+        <Button disabled={!selected||pending||query.busy||query.stale||!!query.error} onClick={()=>setLink(selected)}>Сохранить связь с обращением</Button>
+        <p>Связывается только существующее обращение того же подтверждённого клиента. Его статус и история не изменяются.</p>
+      </>}
+    </>}
+    {!partyId&&admin&&<p>Для связи с обращением сначала подтвердите участника CRM.</p>}
+    <MutationNotice state={mutation}/>
+  </section>;
+}
+
+export function PhoneReadMarker({thread,refresh}:{thread:PhoneThread;refresh:Refresh}){
+  const mutation=useMutation({storageKey:"crm.phone.read.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
+  return <section aria-label="Моя отметка прочтения">
+    <p>{thread.unread?"Есть новые входящие записи":"Нет новых входящих записей"}</p>
+    {thread.unread&&<Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>{
+      void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.phoneChannels.markPhoneThreadRead>[0])=>api.phoneChannels.markPhoneThreadRead(input),{
+        threadId:thread.threadId,precondition:{idempotencyKey:mutation.key,expectedVersion:thread.version},
+      },thread.threadId),refresh);
+    }}>Отметить прочитанным</Button>}
     <MutationNotice state={mutation}/>
   </section>;
 }

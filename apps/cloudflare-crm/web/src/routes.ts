@@ -267,7 +267,7 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
          [sources,threads,records,settings].some(values=>values.length>1)||
          (sources.length>0&&!validTeamId(sourceId))||
          (threads.length>0&&(!sourceId||!/^phone-thread-[a-f0-9]{64}$/.test(threadId)))||
-         (records.length>0&&(!threadId||!/^phone-record-[a-f0-9]{64}$/.test(recordId)))||
+         (records.length>0&&(!threadId||!(/^phone-record-[a-f0-9]{64}$/.test(recordId)||(recordId.startsWith("reply:")&&validTeamId(recordId.slice(6))))))||
          settings.some(value=>value!=="1")||(settings.length>0&&!!threadId))
         return {kind:"not-found",path:source};
       return {kind:"section",screen:"telegram",partyId:"",accountId:"",phoneSelection:{sourceId,threadId,recordId,manage:settings.length>0}};

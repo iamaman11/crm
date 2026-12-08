@@ -1,14 +1,14 @@
 import {useCallback,useState} from "react";
 import {Button,Card,FeedbackPanel,PageHeader} from "@ultimate-crm/ui";
 import {PhoneChannel as C,PhoneDirection as D,SmsProviderStatus as S,CallProviderStatus as K,PhoneObservationDisposition as E,MemberRole,
-  type PhoneSource,type PhoneRecord} from "@ultimate-crm/client/cloudflare";
+  type PhoneSource,type PhoneRecord,type PhoneTimelineEntry} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {telegramHref,phoneHref,type PhoneSelection} from "./routes";
 import {navigateTo} from "./navigation";
 import styles from "./TelegramScreen.module.css";
-import {SmsGrants,PhoneThreadControls,SmsReplies} from "./SmsReplies";
+import {SmsGrants,PhoneThreadControls,SmsReplyItem,SmsReplyComposer,PhoneCaseLink,PhoneReadMarker} from "./SmsReplies";
 
 const smsLabels:Partial<Record<S,string>>={
   [S.ACCEPTED]:"Принято провайдером",[S.DELIVERED]:"Доставлено",[S.READ]:"Прочитано",
@@ -107,12 +107,35 @@ function RecordItem({record}:{record:PhoneRecord}){
   </div>;
 }
 
+function CorrelatedObservation({record,originalBody}:{record:PhoneRecord;originalBody:string|undefined}){
+  const [open,setOpen]=useState(false);
+  const value=record.value;
+  if(value.case!=="sms")return <p>Неподходящий тип наблюдения источника.</p>;
+  const differs=value.value.body!==undefined&&originalBody!==undefined&&value.value.body!==originalBody;
+  return <section aria-label="Подтверждённое наблюдение SMS">
+    <p>Статус провайдера: {smsLabels[value.value.status]??"Неизвестный статус"}</p>
+    <small>Наблюдение: {time(record.occurredAtUnixNanos)}</small>
+    {differs&&<><p role="status">Текст провайдера отличается от исходного ответа.</p><p>{value.value.body}</p></>}
+    {record.hasConflict&&<p role="status">Есть противоречивые события источника — требуется сверка.</p>}
+    <Button variant="secondary" onClick={()=>setOpen(v=>!v)}>{open?"Скрыть события":"История статусов"}</Button>
+    {open&&<Evidence threadId={record.threadId} recordId={record.recordId}/>}
+  </section>;
+}
+function TimelineItem({entry,identity,admin,refresh}:{entry:PhoneTimelineEntry;identity:string;admin:boolean;refresh:Refresh}){
+  const value=entry.value;
+  if(value.case==="observation")return <RecordItem record={value.value}/>;
+  if(value.case==="smsReply"&&value.value.reply)return <SmsReplyItem item={value.value.reply} identity={identity} admin={admin} refresh={refresh}>
+    {value.value.providerObservation&&<CorrelatedObservation record={value.value.providerObservation} originalBody={value.value.reply.body}/>}
+  </SmsReplyItem>;
+  return <p>Неизвестная запись.</p>;
+}
+
 function ThreadDetail({sourceId,threadId,recordId,refresh,identity,admin}:{sourceId:string;threadId:string;recordId:string;refresh:Refresh;identity:string;admin:boolean}){
   const [cursor,setCursor]=useState("");
   const detail=useQuery(useCallback((signal:AbortSignal)=>api.phoneChannels.getPhoneThread({threadId},{signal}),[threadId]));
-  const query=useQuery(useCallback((signal:AbortSignal)=>api.phoneChannels.listPhoneRecords({threadId,page:{pageSize:25,pageToken:cursor}},{signal}),[threadId,cursor]));
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.phoneChannels.listPhoneTimeline({threadId,page:{pageSize:25,pageToken:cursor}},{signal}),[threadId,cursor]));
   const hit=useQuery(useCallback((signal:AbortSignal)=>recordId?
-    api.phoneChannels.listPhoneRecords({threadId,recordId,page:{pageSize:1}},{signal}):Promise.resolve(undefined),
+    api.phoneChannels.listPhoneTimeline({threadId,entryId:recordId,page:{pageSize:1}},{signal}):Promise.resolve(undefined),
   [threadId,recordId]));
   const thread=!detail.busy&&!detail.error&&!detail.stale&&detail.data?.thread?.sourceId===sourceId?detail.data.thread:undefined;
   const reload=useCallback(async()=>{await Promise.all([detail.reload(),query.reload(),hit.reload(),refresh()]);},[detail.reload,query.reload,hit.reload,refresh]);
@@ -122,16 +145,18 @@ function ThreadDetail({sourceId,threadId,recordId,refresh,identity,admin}:{sourc
       <p>{channel(thread.channel)} · Участник источника: {thread.participantSourceId}</p>
       {!thread.sourceEnabled&&<p>Приём событий остановлен. История сохранена.</p>}
       <PhoneThreadControls thread={thread} admin={admin} refresh={reload}/>
+      <PhoneCaseLink thread={thread} admin={admin} refresh={reload}/>
+      <PhoneReadMarker thread={thread} refresh={reload}/>
       <Button variant="secondary" onClick={()=>{void reload().catch(()=>{});}}>Обновить историю</Button>
       {recordId&&<><h3>Найденное сообщение</h3><QueryNotice query={hit}/>
-        {!hit.busy&&!hit.error&&!hit.stale&&hit.data?.records.map(item=><RecordItem key={item.recordId} record={item}/>)}
-        {!hit.busy&&!hit.error&&hit.data?.records.length===0&&<p>Сообщение недоступно.</p>}</>}
-      <h3>Записи диалога</h3><p>По времени последнего принятого события.</p><QueryNotice query={query}/>
-      {!query.busy&&!query.error&&!query.stale&&query.data?.records.filter(item=>item.recordId!==recordId).map(item=><RecordItem key={item.recordId} record={item}/>)}
-      {!query.busy&&!query.error&&query.data?.records.length===0&&<p>Нет наблюдаемых записей.</p>}
+        {!hit.busy&&!hit.error&&!hit.stale&&hit.data?.entries.map(item=><TimelineItem key={item.entryId} entry={item} identity={identity} admin={admin} refresh={reload}/>)}
+        {!hit.busy&&!hit.error&&hit.data?.entries.length===0&&<p>Сообщение недоступно.</p>}</>}
+      <h3>Записи диалога</h3><p>По времени события или постановки ответа в очередь.</p><QueryNotice query={query}/>
+      {!query.busy&&!query.error&&!query.stale&&query.data?.entries.filter(item=>!hit.data?.entries.some(found=>found.entryId===item.entryId)).map(item=><TimelineItem key={item.entryId} entry={item} identity={identity} admin={admin} refresh={reload}/>)}
+      {!query.busy&&!query.error&&query.data?.entries.length===0&&<p>Нет наблюдаемых записей.</p>}
       <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")}
         onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
-      {thread.channel===C.SMS&&<SmsReplies thread={thread} identity={identity} admin={admin} refresh={reload}/>}
+      {thread.channel===C.SMS&&<SmsReplyComposer thread={thread} refresh={reload}/>}
     </>}
     {!detail.busy&&!thread&&<p>Диалог недоступен по текущим правам.</p>}
   </Card>;
@@ -145,7 +170,7 @@ function ThreadList({selection,admin,identity}:{selection:PhoneSelection;admin:b
       <QueryNotice query={query}/>
       <ul className={styles.dialogs}>{!query.busy&&!query.error&&!query.stale&&query.data?.threads.map(item=><li key={item.threadId}>
         <a href={phoneHref({sourceId,threadId:item.threadId})} aria-current={threadId===item.threadId?"page":undefined}>
-          <strong>Участник {item.participantSourceId}</strong><small>{channel(item.channel)} · {time(item.lastActivityUnixNanos)}</small>
+          <strong>Участник {item.participantSourceId}</strong><small>{channel(item.channel)} · {time(item.lastActivityUnixNanos)}{item.unread?" · Новые входящие":""}</small>
         </a>
       </li>)}</ul>
       {!query.busy&&!query.error&&query.data?.threads.length===0&&<p>Нет наблюдаемых диалогов.</p>}
