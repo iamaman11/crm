@@ -612,7 +612,110 @@ message SearchPortalKnowledgeResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+// Direct customer outcome facts never masquerade as staff evidence or
+// provider delivery. No-response here means an explicit customer decline.
+message PortalFeedback {
+  string survey_id = 1;
+  int64 survey_version = 2;
+  int64 case_version = 3;
+  FeedbackMeasurement measurement = 4;
+  FeedbackEvidenceOutcome outcome = 5;
+  optional int32 score = 6;
+  string comment = 7;
+  google.protobuf.Timestamp occurred_at = 8;
+  string request_id = 9;
+  string respondent_identity = 10;
+}
+message PortalSurvey {
+  string survey_id = 1;
+  int64 version = 2;
+  string question = 3;
+  FeedbackMeasurement measurement = 4;
+  PortalFeedback answer = 5;
+}
+message ListPortalSurveysRequest {
+  PortalCaseScope scope = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListPortalSurveysResponse {
+  repeated PortalSurvey surveys = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_answer = 3;
+}
+message SubmitPortalFeedbackRequest {
+  PortalCaseScope scope = 1;
+  int64 expected_case_version = 2;
+  string survey_id = 3;
+  int64 survey_version = 4;
+  FeedbackEvidenceOutcome outcome = 5;
+  optional int32 score = 6;
+  string comment = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message SubmitPortalFeedbackResponse {
+  PortalFeedback feedback = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+enum PortalKnowledgeOutcomeKind {
+  PORTAL_KNOWLEDGE_OUTCOME_KIND_UNSPECIFIED = 0;
+  PORTAL_KNOWLEDGE_OUTCOME_KIND_SOLVED_WITHOUT_NEW_CASE = 1;
+  PORTAL_KNOWLEDGE_OUTCOME_KIND_NEW_CASE_OPENED = 2;
+}
+message PortalKnowledgeOutcome {
+  string article_id = 1;
+  string revision_id = 2;
+  string locale = 3;
+  int64 revision_version = 4;
+  string article_title = 5;
+  PortalKnowledgeOutcomeKind outcome = 6;
+  optional string opened_case_id = 7;
+  google.protobuf.Timestamp occurred_at = 8;
+  string request_id = 9;
+  string respondent_identity = 10;
+}
+message RecordPortalKnowledgeOutcomeRequest {
+  PortalCaseScope scope = 1;
+  string article_id = 2;
+  string revision_id = 3;
+  string locale = 4;
+  int64 revision_version = 5;
+  PortalKnowledgeOutcomeKind outcome = 6;
+  optional string opened_case_id = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message RecordPortalKnowledgeOutcomeResponse {
+  PortalKnowledgeOutcome outcome = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListCaseCustomerOutcomesRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest feedback_page = 2;
+  crm.core.v2.PageRequest knowledge_page = 3;
+}
+message ListCaseCustomerOutcomesResponse {
+  repeated PortalFeedback feedback = 1;
+  repeated PortalKnowledgeOutcome knowledge = 2;
+  crm.core.v2.PageInfo feedback_page_info = 3;
+  crm.core.v2.PageInfo knowledge_page_info = 4;
+  repeated FeedbackMeasurementSummary feedback_summary = 5;
+  bool feedback_complete_scope = 6;
+  uint32 solved_without_new_case = 7;
+  uint32 new_case_opened = 8;
+}
+
 service CaseService {
+  rpc ListPortalSurveys(ListPortalSurveysRequest) returns (ListPortalSurveysResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SubmitPortalFeedback(SubmitPortalFeedbackRequest) returns (SubmitPortalFeedbackResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RecordPortalKnowledgeOutcome(RecordPortalKnowledgeOutcomeRequest) returns (RecordPortalKnowledgeOutcomeResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCaseCustomerOutcomes(ListCaseCustomerOutcomesRequest) returns (ListCaseCustomerOutcomesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc ListPortalCases(ListPortalCasesRequest) returns (ListPortalCasesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

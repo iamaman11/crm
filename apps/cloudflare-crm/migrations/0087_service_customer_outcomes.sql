@@ -237,3 +237,68 @@ CREATE TRIGGER crm_support_case_sla_event_guard BEFORE INSERT ON crm_support_cas
         ))
  THEN RAISE(ABORT,'SUPPORT_SLA_BREACH_HISTORY_CONFLICT') END;
 END;
+
+-- Direct signed customer feedback and explicit Knowledge outcomes are
+-- immutable facts, not staff attestations or external delivery evidence.
+CREATE TABLE crm_support_portal_feedback (
+ tenant TEXT NOT NULL, case_id TEXT NOT NULL, grant_id TEXT NOT NULL,
+ survey_id TEXT NOT NULL, survey_version INTEGER NOT NULL, case_version INTEGER NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('csat','nps','ces')),
+ outcome TEXT NOT NULL CHECK(outcome IN ('answer','no_response')),
+ score INTEGER, comment TEXT NOT NULL CHECK(length(comment)<=4000),
+ actor TEXT NOT NULL, occurred_at INTEGER NOT NULL,
+ idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120), idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
+ request_id TEXT NOT NULL CHECK(length(request_id)>0),
+ PRIMARY KEY(tenant,case_id,survey_id,actor), UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,case_id,case_version) REFERENCES crm_support_case_events(tenant,case_id,version),
+ FOREIGN KEY(tenant,survey_id,survey_version) REFERENCES crm_support_survey_versions(tenant,survey_id,version),
+ CHECK((outcome='no_response' AND score IS NULL) OR
+       (outcome='answer' AND score IS NOT NULL AND typeof(score)='integer' AND
+        ((kind='csat' AND score BETWEEN 1 AND 5) OR (kind='nps' AND score BETWEEN 0 AND 10) OR (kind='ces' AND score BETWEEN 1 AND 7))))
+);
+CREATE TABLE crm_support_portal_knowledge_outcomes (
+ tenant TEXT NOT NULL, case_id TEXT NOT NULL, grant_id TEXT NOT NULL,
+ article_id TEXT NOT NULL, revision_id TEXT NOT NULL, locale TEXT NOT NULL, revision_version INTEGER NOT NULL,
+ article_title TEXT NOT NULL, outcome TEXT NOT NULL CHECK(outcome IN ('solved_without_new_case','new_case_opened')),
+ opened_case_id TEXT, actor TEXT NOT NULL, occurred_at INTEGER NOT NULL,
+ idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120), idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
+ request_id TEXT NOT NULL CHECK(length(request_id)>0),
+ PRIMARY KEY(tenant,case_id,revision_id,actor), UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,case_id) REFERENCES crm_support_cases(tenant,id),
+ FOREIGN KEY(tenant,opened_case_id) REFERENCES crm_support_cases(tenant,id),
+ CHECK((outcome='solved_without_new_case' AND opened_case_id IS NULL) OR
+       (outcome='new_case_opened' AND opened_case_id IS NOT NULL AND opened_case_id<>case_id))
+);
+CREATE UNIQUE INDEX crm_support_portal_knowledge_opened_once ON crm_support_portal_knowledge_outcomes(tenant,opened_case_id) WHERE opened_case_id IS NOT NULL;
+CREATE TRIGGER crm_support_portal_feedback_guard BEFORE INSERT ON crm_support_portal_feedback BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_support_portal_case_authority g
+ WHERE g.tenant=NEW.tenant AND g.grant_id=NEW.grant_id AND g.case_id=NEW.case_id AND g.subject=NEW.actor
+ AND g.expires_at>NEW.occurred_at AND (g.valid_from IS NULL OR g.valid_from<=NEW.occurred_at*1000000000)
+ AND (g.valid_until IS NULL OR g.valid_until>NEW.occurred_at*1000000000)
+ AND EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.active=1))
+ OR NOT EXISTS(SELECT 1 FROM crm_support_cases c WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.case_version AND c.status='resolved')
+ OR NOT EXISTS(SELECT 1 FROM crm_support_survey_current s WHERE s.tenant=NEW.tenant AND s.survey_id=NEW.survey_id AND s.version=NEW.survey_version AND s.kind=NEW.kind AND s.active=1)
+ THEN RAISE(ABORT,'SUPPORT_PORTAL_OUTCOME_CONFLICT') END;
+END;
+CREATE TRIGGER crm_support_portal_feedback_audit AFTER INSERT ON crm_support_portal_feedback BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'support.portal.feedback',NEW.case_id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_support_portal_feedback_immutable_update BEFORE UPDATE ON crm_support_portal_feedback BEGIN SELECT RAISE(ABORT,'SUPPORT_IMMUTABLE'); END;
+CREATE TRIGGER crm_support_portal_feedback_immutable_delete BEFORE DELETE ON crm_support_portal_feedback BEGIN SELECT RAISE(ABORT,'SUPPORT_IMMUTABLE'); END;
+CREATE TRIGGER crm_support_portal_knowledge_outcomes_guard BEFORE INSERT ON crm_support_portal_knowledge_outcomes BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_support_portal_case_authority g
+ WHERE g.tenant=NEW.tenant AND g.grant_id=NEW.grant_id AND g.case_id=NEW.case_id AND g.subject=NEW.actor
+ AND g.expires_at>NEW.occurred_at AND (g.valid_from IS NULL OR g.valid_from<=NEW.occurred_at*1000000000)
+ AND (g.valid_until IS NULL OR g.valid_until>NEW.occurred_at*1000000000)
+ AND EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.active=1))
+ OR NOT EXISTS(SELECT 1 FROM crm_knowledge_revisions k WHERE k.tenant=NEW.tenant AND k.article_id=NEW.article_id AND k.revision_id=NEW.revision_id AND k.locale=NEW.locale AND k.version=NEW.revision_version AND k.status='published' AND json_extract(k.state,'$.content.title')=NEW.article_title AND (json_extract(k.state,'$.content.expires_at') IS NULL OR json_extract(k.state,'$.content.expires_at')>NEW.occurred_at*1000))
+ OR (NEW.opened_case_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_support_cases c JOIN crm_support_case_events e ON e.tenant=c.tenant AND e.case_id=c.id AND e.version=1 WHERE c.tenant=NEW.tenant AND c.id=NEW.opened_case_id AND c.portal_intake_grant_id=NEW.grant_id AND e.actor=NEW.actor))
+ THEN RAISE(ABORT,'SUPPORT_PORTAL_OUTCOME_CONFLICT') END;
+END;
+CREATE TRIGGER crm_support_portal_knowledge_outcomes_audit AFTER INSERT ON crm_support_portal_knowledge_outcomes BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'support.portal.knowledge_outcome',NEW.case_id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_support_portal_knowledge_outcomes_immutable_update BEFORE UPDATE ON crm_support_portal_knowledge_outcomes BEGIN SELECT RAISE(ABORT,'SUPPORT_IMMUTABLE'); END;
+CREATE TRIGGER crm_support_portal_knowledge_outcomes_immutable_delete BEFORE DELETE ON crm_support_portal_knowledge_outcomes BEGIN SELECT RAISE(ABORT,'SUPPORT_IMMUTABLE'); END;

@@ -99,6 +99,26 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.support.v2.CaseService.ListCasePublicReplies
+    - id: support.list.portal.surveys
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListPortalSurveys
+    - id: support.submit.portal.feedback
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.SubmitPortalFeedback
+    - id: support.record.portal.knowledge_outcome
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.RecordPortalKnowledgeOutcome
+    - id: support.list.case.customer_outcomes
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListCaseCustomerOutcomes
     - id: support.list.portal.cases
       version: 2.0.0
       binding:

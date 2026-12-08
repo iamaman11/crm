@@ -90,7 +90,7 @@ impl CustomerSuccessV2Service {
                 };
                 sub = typed_call!(request, subscription_wire::GetSubscriptionRequest, |req| {
                     service.get_subscription(RequestContext::new(Default::default()), req)
-                })?.body.subscription.into_option().ok_or_else(invalid)?;
+                })?.body.subscription.as_option().cloned().ok_or_else(invalid)?;
             }
             let source = sub.source.as_option().ok_or_else(invalid)?;
             if source.account_id != account_id {

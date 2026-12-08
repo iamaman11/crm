@@ -11,6 +11,7 @@ import styles from "./ServiceScreen.module.css";
 import {ServiceRouting} from "./ServiceRouting";
 import {CasePortalGrants} from "./ServicePortalScreen";
 import {ReplyTemplatePanel} from "./ReplyTemplatePanel";
+import {CaseCustomerOutcomes} from "./CaseCustomerOutcomes";
 import type {CaseReplyTemplate} from "@ultimate-crm/client/cloudflare";
 import {CaseCoveragePanel} from "./CaseCoveragePanel";
 import {AccountPicker,PartyPicker,PartyName,AccountName} from "./Pickers";
@@ -208,6 +209,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           parentLocked={locked} refreshCase={refresh}/>
         <CaseDepthPanel key={"depth:"+record.caseId} record={record} teams={catalog.teams} members={catalog.members} parentLocked={locked||detail.stale}/>
         <CasePublicReplies key={"replies:"+record.caseId} record={record} canWrite={canWrite&&!detail.stale} parentLocked={locked||detail.stale}/>
+        <CaseCustomerOutcomes key={"outcomes:"+record.caseId} caseId={record.caseId}/>
         {canWrite&&<CasePortalGrants key={"portal:"+record.caseId} record={record} parentLocked={locked||detail.stale}/>}
         <h3>История обращения</h3>
         <ol>{detail.data?.history.events.map(e=><li key={e.version.toString()}>

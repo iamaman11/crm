@@ -405,7 +405,7 @@ pub(super) async fn create_portal_case(ctx: &Context<'_>, grant_id: &str, source
         return Ok(Err(not_found("SUPPORT_PORTAL_NOT_FOUND")));
     }
     let Some(scope)=portal::intake_scope(ctx,grant_id).await? else {
-        return Ok(Err(rejected("SUPPORT_PORTAL_INTAKE_NOT_ALLOWED",ErrorCategory::PermissionDenied)));
+        return Ok(Err(rejected("SUPPORT_PORTAL_INTAKE_NOT_ALLOWED",ErrorCategory::Authorization)));
     };
     let fingerprint=digest(ctx,("portal_intake",grant_id,source_case_id,new_case_id,subject,description))?;
     let input=CreateInput {
@@ -866,6 +866,7 @@ pub(super) async fn list_events(
 }
 
 pub(super) mod portal;
+pub(super) mod portal_outcomes;
 pub(super) mod reply_templates;
 
 #[derive(Deserialize)]

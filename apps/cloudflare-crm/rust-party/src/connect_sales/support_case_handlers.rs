@@ -211,6 +211,17 @@ fn portal_grant_wire(grant: owner::portal::Grant, effective: bool) -> wire::Case
     }
 }
 
+fn portal_measurement(kind:&str)->std::result::Result<wire::FeedbackMeasurement,ConnectError>{
+    match kind {"csat"=>Ok(wire::FeedbackMeasurement::FEEDBACK_MEASUREMENT_CSAT),"nps"=>Ok(wire::FeedbackMeasurement::FEEDBACK_MEASUREMENT_NPS),"ces"=>Ok(wire::FeedbackMeasurement::FEEDBACK_MEASUREMENT_CES),_=>Err(ConnectError::internal("SUPPORT_PORTAL_FEEDBACK_KIND_INVALID"))}
+}
+fn portal_feedback_wire(row:owner::portal_outcomes::Feedback,staff:bool)->std::result::Result<wire::PortalFeedback,ConnectError>{
+    let outcome=match row.outcome.as_str() {"answer"=>wire::FeedbackEvidenceOutcome::FEEDBACK_EVIDENCE_OUTCOME_ANSWER,"no_response"=>wire::FeedbackEvidenceOutcome::FEEDBACK_EVIDENCE_OUTCOME_NO_RESPONSE,_=>return Err(ConnectError::internal("SUPPORT_PORTAL_FEEDBACK_INVALID"))};
+    Ok(wire::PortalFeedback {survey_id:row.survey_id,survey_version:row.survey_version,case_version:row.case_version,measurement:portal_measurement(&row.kind)?.into(),outcome:outcome.into(),score:row.score,comment:row.comment,occurred_at:time(row.occurred_at).into(),request_id:row.request_id,respondent_identity:if staff {row.actor}else{String::new()},..Default::default()})
+}
+fn portal_knowledge_wire(row:owner::portal_outcomes::KnowledgeOutcome,staff:bool)->std::result::Result<wire::PortalKnowledgeOutcome,ConnectError>{
+    let outcome=match row.outcome.as_str() {"solved_without_new_case"=>wire::PortalKnowledgeOutcomeKind::PORTAL_KNOWLEDGE_OUTCOME_KIND_SOLVED_WITHOUT_NEW_CASE,"new_case_opened"=>wire::PortalKnowledgeOutcomeKind::PORTAL_KNOWLEDGE_OUTCOME_KIND_NEW_CASE_OPENED,_=>return Err(ConnectError::internal("SUPPORT_PORTAL_KNOWLEDGE_INVALID"))};
+    Ok(wire::PortalKnowledgeOutcome {article_id:row.article_id,revision_id:row.revision_id,locale:row.locale,revision_version:row.revision_version,article_title:row.article_title,outcome:outcome.into(),opened_case_id:row.opened_case_id,occurred_at:time(row.occurred_at).into(),request_id:row.request_id,respondent_identity:if staff {row.actor}else{String::new()},..Default::default()})
+}
 fn portal_reply_wire(reply: owner::PublicReply) -> wire::PortalReply {
     wire::PortalReply {
         version: reply.version,
@@ -1175,6 +1186,92 @@ impl wire::CaseService for SupportV2Service {
     }
 
     #[worker::send]
+    async fn list_portal_surveys(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListPortalSurveysRequest>)->ServiceResult<wire::ListPortalSurveysResponse>{
+        let input=req.to_owned_message();
+        let scope=portal_scope(input.scope.as_option())?;
+        let (cursor,size)=page(input.page.as_option())?;
+        if !cursor.is_empty(){checked_id(cursor)?;}
+        let db=self.0.d1()?;
+        let tenant=self.require_portal(&db,scope).await?;
+        let case=owner::get_case(&db,&tenant,&scope.case_id).await.map_err(|e|self.read_error(e))?.ok_or_else(||ConnectError::not_found("SUPPORT_PORTAL_NOT_FOUND"))?;
+        let context=owner::Context{db:&db,tenant:&tenant,actor:&self.0.actor,request_id:&self.0.request_id,key:""};
+        let (rows,next)=owner::portal_outcomes::surveys(&context,cursor,size).await.map_err(|e|self.read_error(e))?;
+        let mut surveys=Vec::with_capacity(rows.len());
+        for row in rows {
+            let answer=owner::portal_outcomes::own_feedback(&context,&scope.case_id,&row.survey_id).await.map_err(|e|self.read_error(e))?.map(|answer|portal_feedback_wire(answer,false)).transpose()?;
+            surveys.push(wire::PortalSurvey {survey_id:row.survey_id,version:row.version,question:row.question,measurement:portal_measurement(&row.kind)?.into(),answer:answer.into(),..Default::default()});
+        }
+        self.require_portal(&db,scope).await?;
+        RpcResponse::ok(wire::ListPortalSurveysResponse{surveys,page_info:page_info(next).into(),can_answer:case.status==CaseStatus::Resolved,..Default::default()})
+    }
+
+    #[worker::send]
+    async fn submit_portal_feedback(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::SubmitPortalFeedbackRequest>)->ServiceResult<wire::SubmitPortalFeedbackResponse>{
+        let input=req.to_owned_message();
+        let scope=portal_scope(input.scope.as_option())?;
+        checked_id(&input.survey_id)?;
+        let outcome=match input.outcome {
+            x if x==wire::FeedbackEvidenceOutcome::FEEDBACK_EVIDENCE_OUTCOME_ANSWER=>"answer",
+            x if x==wire::FeedbackEvidenceOutcome::FEEDBACK_EVIDENCE_OUTCOME_NO_RESPONSE=>"no_response",
+            _=>return Err(ConnectError::invalid_argument("SUPPORT_PORTAL_FEEDBACK_INVALID"))
+        };
+        let (key,_)=wire_precondition(input.precondition.as_option(),true)?;
+        let db=self.0.d1()?;
+        let tenant=self.require_portal(&db,scope).await?;
+        let context=owner::Context{db:&db,tenant:&tenant,actor:&self.0.actor,request_id:&self.0.request_id,key:&key};
+        let (row,receipt)=self.write_result("SubmitPortalFeedback",
+            owner::portal_outcomes::save_feedback(&context,&scope.grant_id,&scope.case_id,owner::portal_outcomes::FeedbackInput{case_version:input.expected_case_version,survey_id:&input.survey_id,survey_version:input.survey_version,outcome,score:input.score,comment:&input.comment}).await,|_|1)?;
+        RpcResponse::ok(wire::SubmitPortalFeedbackResponse{feedback:Some(portal_feedback_wire(row,false)?).into(),receipt:Some(receipt).into(),..Default::default()})
+    }
+
+    #[worker::send]
+    async fn record_portal_knowledge_outcome(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RecordPortalKnowledgeOutcomeRequest>)->ServiceResult<wire::RecordPortalKnowledgeOutcomeResponse>{
+        let input=req.to_owned_message();
+        let scope=portal_scope(input.scope.as_option())?;
+        crate::knowledge::identity(&input.article_id,&input.locale,Some(&input.revision_id))?;
+        if let Some(id)=input.opened_case_id.as_deref(){checked_id(id)?;}
+        let outcome=match input.outcome {
+            x if x==wire::PortalKnowledgeOutcomeKind::PORTAL_KNOWLEDGE_OUTCOME_KIND_SOLVED_WITHOUT_NEW_CASE=>"solved_without_new_case",
+            x if x==wire::PortalKnowledgeOutcomeKind::PORTAL_KNOWLEDGE_OUTCOME_KIND_NEW_CASE_OPENED=>"new_case_opened",
+            _=>return Err(ConnectError::invalid_argument("SUPPORT_PORTAL_KNOWLEDGE_OUTCOME_INVALID"))
+        };
+        let (key,_)=wire_precondition(input.precondition.as_option(),true)?;
+        let db=self.0.d1()?;
+        let tenant=self.require_portal(&db,scope).await?;
+        let context=owner::Context{db:&db,tenant:&tenant,actor:&self.0.actor,request_id:&self.0.request_id,key:&key};
+        let command=owner::portal_outcomes::KnowledgeInput{article_id:&input.article_id,revision_id:&input.revision_id,locale:&input.locale,revision_version:input.revision_version,outcome,opened_case_id:input.opened_case_id.as_deref()};
+        let replay=owner::portal_outcomes::replay_knowledge_command(&context,&scope.grant_id,&scope.case_id,&command).await;
+        let result=match replay {
+            Ok(Ok(Some(row)))=>Ok(Ok(row)),
+            Ok(Ok(None))=>{
+                let revisions=crate::knowledge::list_published_for_scope(&db,&tenant,crate::knowledge::Filter{article:&input.article_id,locale:&input.locale,category:"",tag:"",status:Some(crm_knowledge::Status::Published),history:false,search:Some(""),request_id:&self.0.request_id,after:"",size:1}).await?;
+                let revision=revisions.into_iter().find(|r|r.revision_id==input.revision_id&&r.version==input.revision_version).ok_or_else(||ConnectError::not_found("SUPPORT_PORTAL_KNOWLEDGE_REVISION_NOT_FOUND"))?;
+                owner::portal_outcomes::save_knowledge(&context,&scope.grant_id,&scope.case_id,command,&revision.content.title).await
+            },
+            Ok(Err(e))=>Ok(Err(e)),Err(e)=>Err(e),
+        };
+        let (row,receipt)=self.write_result("RecordPortalKnowledgeOutcome",result,|_|1)?;
+        RpcResponse::ok(wire::RecordPortalKnowledgeOutcomeResponse{outcome:Some(portal_knowledge_wire(row,false)?).into(),receipt:Some(receipt).into(),..Default::default()})
+    }
+
+    #[worker::send]
+    async fn list_case_customer_outcomes(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListCaseCustomerOutcomesRequest>)->ServiceResult<wire::ListCaseCustomerOutcomesResponse>{
+        let input=req.to_owned_message();
+        checked_id(&input.case_id)?;
+        let (fc,fs)=page(input.feedback_page.as_option())?;
+        let (kc,ks)=page(input.knowledge_page.as_option())?;
+        let offset=|cursor:&str|if cursor.is_empty(){Ok(0)}else{cursor.parse::<i64>().ok().filter(|v|*v>0&&*v<=i64::MAX-100).ok_or_else(||ConnectError::invalid_argument("SUPPORT_PORTAL_OUTCOME_CURSOR_INVALID"))};
+        let db=self.0.d1()?;
+        if owner::get_case(&db,&self.0.tenant,&input.case_id).await.map_err(|e|self.read_error(e))?.is_none(){return Err(ConnectError::not_found("SUPPORT_CASE_NOT_FOUND"));}
+        let (feedback,fnx,summary)=owner::portal_outcomes::list_feedback(&db,&self.0.tenant,&input.case_id,offset(fc)?,fs).await.map_err(|e|self.read_error(e))?;
+        let (knowledge,knx)=owner::portal_outcomes::list_knowledge(&db,&self.0.tenant,&input.case_id,offset(kc)?,ks).await.map_err(|e|self.read_error(e))?;
+        let solved=knowledge.iter().filter(|r|r.outcome=="solved_without_new_case").count() as u32;
+        let opened=knowledge.iter().filter(|r|r.outcome=="new_case_opened").count() as u32;
+        let summary=super::support_depth_handlers::feedback_summary(summary);
+        RpcResponse::ok(wire::ListCaseCustomerOutcomesResponse {feedback:feedback.into_iter().map(|r|portal_feedback_wire(r,true)).collect::<std::result::Result<Vec<_>,_>>()?,knowledge:knowledge.into_iter().map(|r|portal_knowledge_wire(r,true)).collect::<std::result::Result<Vec<_>,_>>()?,feedback_complete_scope:fc.is_empty()&&fnx.is_none(),feedback_page_info:page_info(fnx).into(),knowledge_page_info:page_info(knx).into(),feedback_summary:summary,solved_without_new_case:solved,new_case_opened:opened,..Default::default()})
+    }
+
+    #[worker::send]
     async fn list_portal_cases(
         &self,
         _ctx: RequestContext,
@@ -1249,7 +1346,8 @@ impl wire::CaseService for SupportV2Service {
             let reply=owner::portal_reply_evidence(&db,&tenant,&scope.case_id,&scope.grant_id,&self.0.actor,key).await.map_err(|e|self.read_error(e))?;
             let proof=if reply.is_some() {reply} else {
                 let context=owner::Context {db:&db,tenant:&tenant,actor:&self.0.actor,request_id:&self.0.request_id,key};
-                owner::portal::intake_evidence(&context,&scope.grant_id,&scope.case_id,key).await.map_err(|e|self.read_error(e))?
+                let intake=owner::portal::intake_evidence(&context,&scope.grant_id,&scope.case_id,key).await.map_err(|e|self.read_error(e))?;
+                if intake.is_some(){intake}else{owner::portal_outcomes::evidence(&context,&scope.grant_id,&scope.case_id,key).await.map_err(|e|self.read_error(e))?}
             };
             proof.map(|(version,original_request_id)|core_v2::MutationCommitEvidence {request_id:self.0.request_id.clone(),resource_version:version,original_request_id,..Default::default()})
         } else {None};

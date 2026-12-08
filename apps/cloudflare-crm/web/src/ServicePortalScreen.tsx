@@ -1,6 +1,7 @@
 import {useCallback,useState} from "react";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import type {Case} from "@ultimate-crm/client/cloudflare";
+import {CaseStatus,FeedbackMeasurement,FeedbackEvidenceOutcome,PortalKnowledgeOutcomeKind} from "@ultimate-crm/client/cloudflare";
+import type {Case,PortalSurvey,PortalKnowledgeArticle} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId} from "./api";
 import {navigateTo} from "./navigation";
 import {MutationNotice,Paging,QueryNotice,prepareMutation,useMutation,useQuery} from "./hooks";
@@ -107,6 +108,7 @@ export function ServicePortalScreen({scope}:{scope:Scope}){
       </form>
       <MutationNotice state={mutation}/>
     </Card>}
+    {data&&data.status===CaseStatus.RESOLVED&&<PortalSurveys scope={scope} caseVersion={data.caseVersion}/>}
     {data&&<PortalKnowledge scope={scope}/>}
     {!data&&!query.busy&&!query.error&&<p>Обращение недоступно.</p>}
   </main>;
@@ -134,6 +136,7 @@ function PortalKnowledge({scope}:{scope:Scope}){
     {!query.error&&!query.stale&&query.data?.articles.map(article=><details key={article.revisionId}>
       <summary>{article.title} · {article.locale} · редакция {article.revisionNumber.toString()}</summary>
       <p>{article.summary}</p><p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{article.body}</p>
+      <PortalArticleOutcome scope={scope} article={article}/>
     </details>)}
     {!query.busy&&!query.error&&query.data?.articles.length===0&&<p>Опубликованных статей не найдено.</p>}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy}
@@ -174,4 +177,66 @@ function PortalIntake({scope}:{scope:Scope}){
     </form>}
     <MutationNotice state={mutation}/>
   </Card>;
+}
+
+const measurementLabels:Readonly<Record<number,string>>={[FeedbackMeasurement.CSAT]:"CSAT (1–5)",[FeedbackMeasurement.NPS]:"NPS (0–10)",[FeedbackMeasurement.CES]:"CES (1–7)"};
+function PortalSurveys({scope,caseVersion}:{scope:Scope;caseVersion:bigint}){
+  const [cursor,setCursor]=useState("");
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.support.listPortalSurveys({scope,page:{pageSize:10,pageToken:cursor}},{signal}),[scope.grantId,scope.caseId,cursor]));
+  return <Card title="Оцените поддержку">
+    <QueryNotice query={query}/>
+    {!query.error&&!query.stale&&query.data?.surveys.map(survey=><PortalSurveyForm key={survey.surveyId} scope={scope} caseVersion={caseVersion} survey={survey} canAnswer={query.data?.canAnswer===true} reload={query.reload}/>)}
+    {!query.busy&&!query.error&&!query.data?.surveys.length&&<p>Опросов пока нет.</p>}
+    <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+  </Card>;
+}
+function PortalSurveyForm({scope,caseVersion,survey,canAnswer,reload}:{scope:Scope;caseVersion:bigint;survey:PortalSurvey;canAnswer:boolean;reload:()=>Promise<unknown>}){
+  const [score,setScore]=useState("");
+  const [comment,setComment]=useState("");
+  const [decline,setDecline]=useState(false);
+  const mutation=useMutation({storageKey:"crm.service.portal-survey.pending.v1."+scope.grantId+"."+scope.caseId+"."+survey.surveyId,
+    lookup:async({key},signal)=>(await api.support.getPortalCase({scope,receiptIdempotencyKey:key},{signal})).confirmedMutation,
+    refresh:reload,
+  });
+  const min=survey.measurement===FeedbackMeasurement.NPS?0:1,max=survey.measurement===FeedbackMeasurement.NPS?10:survey.measurement===FeedbackMeasurement.CES?7:5;
+  return <section><h4>{survey.question} · {measurementLabels[survey.measurement]}</h4>
+    {survey.answer?<p>{survey.answer.outcome===FeedbackEvidenceOutcome.NO_RESPONSE?"Вы отказались отвечать":"Ваша оценка: "+survey.answer.score} · {dateText(survey.answer.occurredAt)}</p>:canAnswer&&<form onSubmit={event=>{
+      event.preventDefault();
+      void mutation.runIntent(()=>prepareMutation(api.support.submitPortalFeedback,{
+        scope,expectedCaseVersion:caseVersion,surveyId:survey.surveyId,surveyVersion:survey.version,
+        outcome:decline?FeedbackEvidenceOutcome.NO_RESPONSE:FeedbackEvidenceOutcome.ANSWER,
+        ...(decline?{}:{score:Number(score)}),comment,precondition:{idempotencyKey:mutation.key},
+      },scope.caseId),reload);
+    }}>
+      <label><input type="checkbox" checked={decline} onChange={event=>{mutation.changed();setDecline(event.target.checked);}}/>Предпочитаю не отвечать</label>
+      {!decline&&<SelectField label="Оценка" value={score} required onChange={event=>{mutation.changed();setScore(event.target.value);}}><option value="">Выберите оценку</option>{Array.from({length:max-min+1},(_,i)=>min+i).map(value=><option key={value} value={value}>{value}</option>)}</SelectField>}
+      <TextField label="Комментарий (необязательно)" value={comment} maxLength={4000} onChange={event=>{mutation.changed();setComment(event.target.value);}}/>
+      <Button type="submit" disabled={mutation.busy||mutation.pending||(!decline&&score==="")}>Сохранить оценку</Button>
+    </form>}
+    <MutationNotice state={mutation}/>
+  </section>;
+}
+function PortalArticleOutcome({scope,article}:{scope:Scope;article:PortalKnowledgeArticle}){
+  const [done,setDone]=useState(false);
+  const [opened,setOpened]=useState("");
+  const [cursor,setCursor]=useState("");
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.support.listPortalCases({scope,page:{pageSize:25,pageToken:cursor}},{signal}),[scope.grantId,scope.caseId,cursor]));
+  const mutation=useMutation({storageKey:"crm.service.portal-knowledge.pending.v1."+scope.grantId+"."+scope.caseId+"."+article.revisionId,
+    lookup:async({key},signal)=>(await api.support.getPortalCase({scope,receiptIdempotencyKey:key},{signal})).confirmedMutation,
+    refresh:async()=>{setDone(true);},
+  });
+  const save=(outcome:PortalKnowledgeOutcomeKind)=>void mutation.runIntent(()=>prepareMutation(api.support.recordPortalKnowledgeOutcome,{
+    scope,articleId:article.articleId,revisionId:article.revisionId,locale:article.locale,revisionVersion:article.version,outcome,
+    ...(outcome===PortalKnowledgeOutcomeKind.NEW_CASE_OPENED?{openedCaseId:opened}:{}),precondition:{idempotencyKey:mutation.key},
+  },scope.caseId),async()=>{setDone(true);});
+  return <div><p>Помогла ли именно эта редакция статьи решить новый вопрос?</p>
+    {!done&&<><Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>save(PortalKnowledgeOutcomeKind.SOLVED_WITHOUT_NEW_CASE)}>Решено без нового обращения</Button>
+      <QueryNotice query={query}/>
+      <SelectField label="Или выберите созданное вами обращение" value={opened} disabled={query.busy||mutation.busy||mutation.pending} onChange={event=>{mutation.changed();setOpened(event.target.value);}}>
+        <option value="">Выберите обращение</option>{query.data?.cases.filter(c=>c.caseId!==scope.caseId).map(c=><option key={c.caseId} value={c.caseId}>{c.subject}</option>)}
+      </SelectField>
+      <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+      <Button variant="secondary" disabled={!opened||mutation.busy||mutation.pending} onClick={()=>save(PortalKnowledgeOutcomeKind.NEW_CASE_OPENED)}>Подтвердить созданное обращение</Button></>}
+    {done&&<p>Результат сохранён.</p>}<MutationNotice state={mutation}/>
+  </div>;
 }
