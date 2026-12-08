@@ -190,8 +190,12 @@ impl EnrichmentV2Service {
         match receipt.response_class() {
             ProviderResponseClass::Success => WireClass::ENRICHMENT_RESPONSE_CLASS_SUCCESS,
             ProviderResponseClass::NoMatch => WireClass::ENRICHMENT_RESPONSE_CLASS_NO_MATCH,
-            ProviderResponseClass::RetryableFailure => WireClass::ENRICHMENT_RESPONSE_CLASS_RETRYABLE_FAILURE,
-            ProviderResponseClass::TerminalFailure => WireClass::ENRICHMENT_RESPONSE_CLASS_TERMINAL_FAILURE,
+            ProviderResponseClass::RetryableFailure => {
+                WireClass::ENRICHMENT_RESPONSE_CLASS_RETRYABLE_FAILURE
+            }
+            ProviderResponseClass::TerminalFailure => {
+                WireClass::ENRICHMENT_RESPONSE_CLASS_TERMINAL_FAILURE
+            }
         }
     }
 

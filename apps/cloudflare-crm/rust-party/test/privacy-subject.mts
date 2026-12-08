@@ -1519,6 +1519,8 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(minimizedFinding.finding?.finding?.resourceVersion,(waived?.resourceVersion??0n)+1n);
  assert.equal(minimizedFinding.confirmedMutation?.resourceVersion,waived?.resourceVersion);
  assert.deepEqual(minimizedFinding.finding?.finding?.currentObservationRef,waived?.currentObservationRef);
+ const [waiverStored]=await sql("SELECT json_type(state,'$.state') AS nested_type FROM crm_data_quality_receipts WHERE tenant=? AND key=?","tenant-a",waiveInput.precondition.idempotencyKey);
+ assert.equal(waiverStored?.nested_type,"text","Privacy minimization preserves the original receipt codec");
  const waiverReplay=(await fixtureRpc(dispatch,findingService.waiveDataQualityFinding,admin,waiveInput)).body;
  assert.equal(waiverReplay.receipt?.replayed,true);
  assert.equal(waiverReplay.finding?.waiverReason,"privacy_minimized");

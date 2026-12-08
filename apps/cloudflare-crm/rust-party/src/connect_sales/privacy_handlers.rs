@@ -196,20 +196,31 @@ impl PrivacyV2Service {
                 })
             })
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
-        let now = super::super::now_nanos() as u64 / 1_000_000;
-        let enrichment_responses = saved.enrichment_evidence.responses.iter()
+        let now = u64::try_from(approval.evaluated_at_unix_nanos())
+            .map_err(|_| ConnectError::internal("Privacy approval time invalid"))?
+            / 1_000_000;
+        let enrichment_responses = saved
+            .enrichment_evidence
+            .responses
+            .iter()
             .map(|(receipt, generation)| {
                 Ok(privacy_wire::PrivacyEnrichmentResponseDisclosure {
                     request_id: receipt.request_id().as_str().to_owned(),
                     provider_receipt_id: receipt.receipt_id().as_str().to_owned(),
                     retry_generation: *generation,
                     response_class: EnrichmentV2Service::response_class_wire(receipt).into(),
-                    retrieved_at: Some(EnrichmentV2Service::timestamp(receipt.retrieved_at_unix_ms())?).into(),
+                    retrieved_at: Some(EnrichmentV2Service::timestamp(
+                        receipt.retrieved_at_unix_ms(),
+                    )?)
+                    .into(),
                     ..Default::default()
                 })
             })
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
-        let enrichment_suggestions = saved.enrichment_evidence.suggestions.iter()
+        let enrichment_suggestions = saved
+            .enrichment_evidence
+            .suggestions
+            .iter()
             .map(|suggestion| {
                 Ok(privacy_wire::PrivacyEnrichmentSuggestionDisclosure {
                     request_id: suggestion.request_id().as_str().to_owned(),
@@ -220,10 +231,16 @@ impl PrivacyV2Service {
                 })
             })
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
-        let enrichment_reviews = saved.enrichment_evidence.reviews.iter()
+        let enrichment_reviews = saved
+            .enrichment_evidence
+            .reviews
+            .iter()
             .map(|review| EnrichmentV2Service::review_wire(review, now))
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
-        let enrichment_applications = saved.enrichment_evidence.applications.iter()
+        let enrichment_applications = saved
+            .enrichment_evidence
+            .applications
+            .iter()
             .map(EnrichmentV2Service::application_wire)
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
         let import_rows = saved

@@ -8,10 +8,10 @@ import "crm/contact_points/v2/contact_point.proto";
 import "crm/core/v2/operation.proto";
 import "crm/customer_data_operations/v2/customer_data_operations_jobs.proto";
 import "crm/customer_enrichment/v2/config.proto";
-import "google/protobuf/timestamp.proto";
 import "crm/data_quality/v3/quality.proto";
 import "crm/parties/v3/party.proto";
 import "crm/party_relationships/v2/relationship.proto";
+import "google/protobuf/timestamp.proto";
 
 // CRM connects intake and signed-human own-subject verification.
 // Staff/document verification, complete owner discovery, exports and

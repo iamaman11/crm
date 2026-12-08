@@ -2834,7 +2834,7 @@ CREATE TRIGGER crm_data_quality_receipt_immutable_update
   SELECT 1 FROM crm_privacy_quality_finding_minimizations m
    WHERE m.tenant=OLD.tenant AND m.finding_id=json_extract(OLD.state,'$.finding_id')
     AND json_extract(json_extract(OLD.state,'$.state'),'$.waiver_reason') IS NOT NULL
-    AND NEW.state=json_set(OLD.state,'$.state',json_set(json_extract(OLD.state,'$.state'),'$.waiver_reason','privacy_minimized'))
+    AND NEW.state=json_set(OLD.state,'$.state',''||json_set(json_extract(OLD.state,'$.state'),'$.waiver_reason','privacy_minimized'))
  )
  OR NEW.tenant IS NOT OLD.tenant OR NEW.key IS NOT OLD.key OR NEW.operation IS NOT OLD.operation
  OR NEW.digest IS NOT OLD.digest OR NEW.original_request_id IS NOT OLD.original_request_id
@@ -2881,7 +2881,7 @@ CREATE TRIGGER crm_privacy_quality_finding_minimization_apply
  WHERE tenant=NEW.tenant AND id=NEW.finding_id AND version=json_extract(NEW.state,'$.source_version');
  SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'QUALITY_FINDING_PRIVACY_UNCONFIRMED') END;
  UPDATE crm_data_quality_receipts
- SET state=json_set(state,'$.state',json_set(json_extract(state,'$.state'),'$.waiver_reason','privacy_minimized'))
+ SET state=json_set(state,'$.state',''||json_set(json_extract(state,'$.state'),'$.waiver_reason','privacy_minimized'))
  WHERE tenant=NEW.tenant AND json_extract(state,'$.finding_id')=NEW.finding_id
   AND json_extract(json_extract(state,'$.state'),'$.waiver_reason') IS NOT NULL;
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)

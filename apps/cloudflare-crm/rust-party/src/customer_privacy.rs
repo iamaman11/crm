@@ -2959,7 +2959,11 @@ pub(super) async fn approved_disclosure_bundle(
             crm_customer_enrichment::MODULE_ID,
             item.resource_type(),
         ) {
-            enrichment_evidence_targets.push((item.resource_type().to_owned(), selection.0, selection.1));
+            enrichment_evidence_targets.push((
+                item.resource_type().to_owned(),
+                selection.0,
+                selection.1,
+            ));
         } else if review.disclosure_item(
             item,
             crm_customer_data_operations::MODULE_ID,
@@ -2978,78 +2982,80 @@ pub(super) async fn approved_disclosure_bundle(
     // one read-only batch, with the same live case/hold and membership guard.
     // No N+1 owner requests or separately timed payload snapshots.
     let mut statements = vec![
-            parties::prepare_approved_disclosure(db, actor, case_id, expected_version)?,
-            contact_points::prepare_approved_disclosure(
-                db,
-                actor,
-                case_id,
-                expected_version,
-                &contact_targets,
-            )?,
-            consents::prepare_approved_disclosure(
-                db,
-                actor,
-                case_id,
-                expected_version,
-                &consent_targets,
-            )?,
-            accounts::prepare_approved_disclosure(
-                db,
-                actor,
-                case_id,
-                expected_version,
-                &account_targets,
-            )?,
-            party_relationships::prepare_approved_disclosure(
-                db,
-                actor,
-                case_id,
-                expected_version,
-                &relationship_targets,
-            )?,
-            super::identity_resolution::prepare_approved_disclosure(
-                db,
-                actor,
-                case_id,
-                expected_version,
-                &identity_targets,
-            )?,
-            super::data_quality::prepare_approved_disclosure(
-                db,
-                actor,
-                case_id,
-                expected_version,
-                &quality_targets,
-            )?,
-            super::customer_enrichment::prepare_approved_disclosure(
-                db,
-                actor,
-                case_id,
-                expected_version,
-                &enrichment_targets,
-            )?,
-            super::customer_enrichment::prepare_approved_history_disclosure(
-                db,
-                actor,
-                case_id,
-                expected_version,
-                !enrichment_history_targets.is_empty(),
-            )?,
-            super::customer_data_operations_jobs::prepare_approved_import_disclosure(
-                db,
-                actor,
-                case_id,
-                expected_version,
-                &import_targets,
-            )?,
-        ];
-    statements.extend(super::customer_enrichment::prepare_approved_evidence_disclosure(
-        db,
-        actor,
-        case_id,
-        expected_version,
-        &enrichment_evidence_targets,
-    )?);
+        parties::prepare_approved_disclosure(db, actor, case_id, expected_version)?,
+        contact_points::prepare_approved_disclosure(
+            db,
+            actor,
+            case_id,
+            expected_version,
+            &contact_targets,
+        )?,
+        consents::prepare_approved_disclosure(
+            db,
+            actor,
+            case_id,
+            expected_version,
+            &consent_targets,
+        )?,
+        accounts::prepare_approved_disclosure(
+            db,
+            actor,
+            case_id,
+            expected_version,
+            &account_targets,
+        )?,
+        party_relationships::prepare_approved_disclosure(
+            db,
+            actor,
+            case_id,
+            expected_version,
+            &relationship_targets,
+        )?,
+        super::identity_resolution::prepare_approved_disclosure(
+            db,
+            actor,
+            case_id,
+            expected_version,
+            &identity_targets,
+        )?,
+        super::data_quality::prepare_approved_disclosure(
+            db,
+            actor,
+            case_id,
+            expected_version,
+            &quality_targets,
+        )?,
+        super::customer_enrichment::prepare_approved_disclosure(
+            db,
+            actor,
+            case_id,
+            expected_version,
+            &enrichment_targets,
+        )?,
+        super::customer_enrichment::prepare_approved_history_disclosure(
+            db,
+            actor,
+            case_id,
+            expected_version,
+            !enrichment_history_targets.is_empty(),
+        )?,
+        super::customer_data_operations_jobs::prepare_approved_import_disclosure(
+            db,
+            actor,
+            case_id,
+            expected_version,
+            &import_targets,
+        )?,
+    ];
+    statements.extend(
+        super::customer_enrichment::prepare_approved_evidence_disclosure(
+            db,
+            actor,
+            case_id,
+            expected_version,
+            &enrichment_evidence_targets,
+        )?,
+    );
     let results = db.batch(statements).await?;
     if results.len() != 13 || results.iter().any(|result| !result.success()) {
         return Err(worker::Error::RustError(
@@ -3183,12 +3189,13 @@ pub(super) async fn approved_disclosure_bundle(
         target.as_str(),
         &import_targets,
     )?;
-    let enrichment_evidence = super::customer_enrichment::decode_approved_evidence_disclosure(
-        &results[10..],
-        &actor.tenant,
-        target.as_str(),
-        &enrichment_evidence_targets,
-    )?;
+    let enrichment_evidence =
+        super::customer_enrichment::decode_approved_evidence_disclosure(
+            &results[10..],
+            &actor.tenant,
+            target.as_str(),
+            &enrichment_evidence_targets,
+        )?;
     if !contact_versions.is_empty()
         || !consent_versions.is_empty()
         || !account_versions.is_empty()

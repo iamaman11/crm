@@ -1070,9 +1070,7 @@ fn decode_response_evidence(
     row: StoredProviderResponse,
     current: &EnrichmentRequest,
 ) -> Result<ResponseEvidence> {
-    use crm_customer_enrichment::{
-        ProviderResponseClass, decode_provider_response_receipt_state,
-    };
+    use crm_customer_enrichment::{ProviderResponseClass, decode_provider_response_receipt_state};
     let transition = decode_enrichment_request_state(row.state.as_bytes())
         .map_err(|_| invalid_response_evidence())?;
     let receipt = decode_provider_response_receipt_state(row.provider_response_state.as_bytes())
@@ -2665,7 +2663,7 @@ pub(super) fn prepare_approved_evidence_disclosure(
         JsValue::from_str(&actor.identity),
     ];
     let guard = " WHERE v.tenant=? AND v.case_id=? AND v.case_version=?
-           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant=v.tenant
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=v.tenant
             AND u.email=? AND u.active=1 AND u.role='admin')";
     let response = format!(
         "WITH wanted AS (SELECT value FROM json_each(?))
@@ -2733,13 +2731,17 @@ pub(super) fn decode_approved_evidence_disclosure(
     };
     let mut selected = PrivacyEnrichmentDisclosure::default();
     for row in results[0].results::<StoredProviderResponse>()? {
-        let request = decode_enrichment_request_state(row.state.as_bytes())
-            .map_err(|_| invalid())?;
+        let request =
+            decode_enrichment_request_state(row.state.as_bytes()).map_err(|_| invalid())?;
         if request.tenant_id().as_str() != tenant || request.target().resource_id != party_id {
             return Err(invalid());
         }
         let evidence = decode_response_evidence(row, &request)?;
-        if take(PROVIDER_RESPONSE_RECEIPT_RECORD_TYPE, evidence.receipt.receipt_id().as_str(), 1)? {
+        if take(
+            PROVIDER_RESPONSE_RECEIPT_RECORD_TYPE,
+            evidence.receipt.receipt_id().as_str(),
+            1,
+        )? {
             selected.responses.push((evidence.receipt, evidence.generation));
         }
         for suggestion in evidence.suggestions {
