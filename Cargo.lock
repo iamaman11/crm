@@ -388,6 +388,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crm-projects"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde",
+]
+
+[[package]]
 name = "crm-proto-contracts"
 version = "0.1.0"
 dependencies = [

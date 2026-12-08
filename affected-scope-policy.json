@@ -16,7 +16,8 @@
         "scripts/contract_release_evidence.py",
         "scripts/contract_retirement_evidence.py",
         "scripts/generate_contract_lifecycle.py",
-        "scripts/generate_contract_telemetry_catalog.py"
+        "scripts/generate_contract_telemetry_catalog.py",
+        "modules/crm-projects/**"
       ],
       "required_workflows": [
         "Cloudflare CRM Spike CI"
@@ -73,7 +74,8 @@
         "modules/crm-customer-success/**",
         "modules/crm-contracts/**",
         "modules/crm-support/**",
-        "modules/crm-documents/**"
+        "modules/crm-documents/**",
+        "modules/crm-projects/**"
       ],
       "required_workflows": [
         "Cloudflare CRM Spike CI"
@@ -100,7 +102,8 @@
         "tests/test_crm_active_rust_surface.py",
         ".oxlintrc.json",
         "modules/crm-contracts/**",
-        "modules/crm-documents/**"
+        "modules/crm-documents/**",
+        "modules/crm-projects/**"
       ],
       "required_workflows": [
         "Cloudflare CRM Spike CI"

@@ -95,6 +95,7 @@ mod privacy_handlers;
 use privacy_handlers::PrivacyV2Service;
 mod document_handlers;
 mod knowledge_handlers;
+mod projects_handlers;
 use proto::crm::customer_privacy::v2 as privacy_wire;
 mod support_case_handlers;
 use support_case_handlers::SupportV2Service;
@@ -2157,6 +2158,18 @@ pub(super) fn router(
         actor: verified.clone(),
         request_id: request_id.to_owned(),
     }))
+    .add_service(Arc::new(projects_handlers::ProjectsV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(projects_handlers::FieldWorkV2Service(
+        projects_handlers::ProjectsV2Service {
+            env: Arc::clone(&env),
+            actor: verified.clone(),
+            request_id: request_id.to_owned(),
+        },
+    )))
     .add_service(Arc::new(KnowledgeV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),

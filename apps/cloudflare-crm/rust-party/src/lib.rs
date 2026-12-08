@@ -61,6 +61,8 @@ mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
 #[cfg(feature = "native")]
+mod projects;
+#[cfg(feature = "native")]
 mod orders;
 #[cfg(feature = "native-ci")]
 mod original_domain_probe;
@@ -434,6 +436,162 @@ impl RpcPolicy {
 
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
+    (
+        "/crm.projects.v2.ProjectService/CreateProject",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/ChangeProject",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/GetProject",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/ListProjects",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/ListProjectHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/GetProjectPortfolio",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/PublishWorkTemplate",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/GetWorkTemplate",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/ListWorkTemplates",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/ChangeProjectGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/GetProjectGrant",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/ListProjectGrants",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/GetCustomerProject",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/SaveResourceProfile",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/GetResourceProfile",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ListResourceProfiles",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ReserveAppointment",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ChangeAppointment",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/GetAppointment",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ListAppointments",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ListAppointmentHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/CreateWorkOrder",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/PerformWorkOrder",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/GetWorkOrder",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ListWorkOrders",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ListWorkOrderHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
     (
         "/crm.documents.v2.DocumentService/PublishDocumentTemplate",
         RpcPolicy {

@@ -15,6 +15,7 @@ import { AutomationService } from "../gen/crm/activities/v2/automation_pb.js";
 import { DataQualityService } from "../gen/crm/data_quality/v2/quality_pb.js";
 import { DataQualityDefinitionService, DataQualityEvaluationService, DataQualityFindingService } from "../gen/crm/data_quality/v3/quality_pb.js";
 import { KnowledgeService } from "../gen/crm/knowledge/v2/article_pb.js";
+import { ProjectService, FieldWorkService } from "../gen/crm/projects/v2/project_pb.js";
 import { DocumentService } from "../gen/crm/documents/v2/document_pb.js";
 import { IdentityResolutionService } from "../gen/crm/identity_resolution/v2/identity_pb.js";
 import { ConsentAuthorizationService } from "../gen/crm/consents/v2/consent_pb.js";
@@ -84,6 +85,8 @@ export { SubscriptionState, SubscriptionTransition, EntitlementStatus } from "..
 export { OrderStatus, OrderOperationKind, OrderOperationStatus, OrderOperationOutcome, OrderSettlementAction, OrderSettlementSource, OrderSettlementMatch, OrderSettlementDirection, OrderReturnKind } from "../gen/crm/orders/v2/order_pb.js";
 export type { PrivacyCase } from "../gen/crm/customer_privacy/v2/case_pb.js";
 export type { ArticleContent, ArticleRevision } from "../gen/crm/knowledge/v2/article_pb.js";
+export type { Project, ProjectDetails, Workstream, Milestone, ChecklistItem, ProjectTaskLink, ProjectRecord, ProjectObservation, WorkTemplate, TemplateMilestone, ProjectGrant, CustomerProject, Appointment, AppointmentWindow, LocalTime, ResourceProfile, Reservation, WorkOrder, WorkSource, PartRequest, WorkResult, ChangeProjectRequest, ChangeAppointmentRequest, PerformWorkOrderRequest } from "../gen/crm/projects/v2/project_pb.js";
+export { ProjectKind, ProjectStatus, ProjectRecordKind, AppointmentStatus, WorkStatus, PartOutcome } from "../gen/crm/projects/v2/project_pb.js";
 export type { ProviderProfileVersion, MappingVersion } from "../gen/crm/customer_enrichment/v2/config_pb.js";
 export type { ConsentAuthorization } from "../gen/crm/consents/v2/consent_pb.js";
 export type {
@@ -302,6 +305,8 @@ export function createCloudflareCrmClient(baseUrl: string) {
     supportRouting: createClient(SupportRoutingService, transport),
     supportDepth: createClient(CaseDepthService, transport),
     knowledge: createClient(KnowledgeService, transport),
+    projects: createClient(ProjectService, transport),
+    fieldWork: createClient(FieldWorkService, transport),
     documents: createClient(DocumentService, transport),
     describeError: (error: unknown): string => decodeCrmError(error).text,
     decodeError: decodeCrmError,

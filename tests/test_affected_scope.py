@@ -517,6 +517,7 @@ class AffectedScopeTests(unittest.TestCase):
             "d1_runtime_acceptance": (
                 "apps/cloudflare-crm/rust-party/src/lib.rs",
                 "modules/crm-knowledge/src/lib.rs",
+                "modules/crm-projects/src/lib.rs",
                 "modules/crm-sales/src/forecast_governance.rs",
                 "modules/crm-contracts/src/lib.rs",
                 "modules/crm-documents/src/lib.rs",
@@ -527,6 +528,7 @@ class AffectedScopeTests(unittest.TestCase):
                 "package.json",
                 "apps/cloudflare-crm/web/src/app.tsx",
                 "packages/ui/src/Forms.tsx",
+                "modules/crm-projects/src/lib.rs",
                 "modules/crm-contracts/src/lib.rs",
                 "modules/crm-documents/src/lib.rs",
             ),

@@ -563,6 +563,7 @@ dependencies = [
  "crm-orders",
  "crm-parties",
  "crm-party-relationships",
+ "crm-projects",
  "crm-proto-contracts",
  "crm-sales",
  "crm-sales-activities-link",
@@ -612,6 +613,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "crm-projects"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde",
 ]
 
 [[package]]
