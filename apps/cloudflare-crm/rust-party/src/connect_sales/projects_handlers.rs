@@ -272,7 +272,7 @@ impl wire::ProjectService for ProjectsV2Service {
     async fn list_project_grants(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListProjectGrantsRequest>)->ServiceResult<wire::ListProjectGrantsResponse> {
         let v=req.to_owned_message();let db=self.db()?;owner::admin(&db,&self.actor).await?;
         let (cursor,size)=page(v.page.as_option())?;
-        id_filter(Some(&v.project_id))?;
+        let _ = id_filter(Some(&v.project_id))?;
         let (rows,next)=owner::list::<g::Grant>(&db,&self.actor.tenant,cursor,size,owner::Filter::Grant{project:&v.project_id}).await?;
         RpcResponse::ok(wire::ListProjectGrantsResponse{grants:rows.into_iter().map(to_grant).collect(),page_info:Some(page_info(next)).into(),..Default::default()})
     }

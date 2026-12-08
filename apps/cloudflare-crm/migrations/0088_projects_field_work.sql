@@ -84,7 +84,10 @@ CREATE TRIGGER crm_projects_project_versions_guard BEFORE INSERT ON crm_projects
   WHERE NOT EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=NEW.tenant
      AND t.id=json_extract(link.value,'$.task_id')
      AND t.account_id=json_extract(NEW.state,'$.account_id')
-     AND t.version>=json_extract(link.value,'$.linked_version'))
+     AND t.version>=json_extract(link.value,'$.linked_version')
+     AND (t.version=json_extract(link.value,'$.linked_version') OR EXISTS(
+       SELECT 1 FROM crm_projects_project_current old,json_each(old.state,'$.tasks') existing
+       WHERE old.tenant=NEW.tenant AND old.id=NEW.id AND existing.value=link.value)))
   OR NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=NEW.tenant
      AND r.original_request_id=json_extract(link.value,'$.original_request_id')
      AND json_extract(r.state,'$.task_id')=json_extract(link.value,'$.task_id')

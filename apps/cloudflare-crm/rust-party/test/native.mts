@@ -21,6 +21,7 @@ import {verifyPrivacyIntake} from "./privacy-intake.mts";
 import {verifyPrivacySubject} from "./privacy-subject.mts";
 import {verifyServiceCases} from "./service-cases.mts";
 import {verifyServiceRouting} from "./service-routing.mts";
+import {verifyProjectsFieldWork} from "./projects-field-work.mts";
 import {verifyServiceSla} from "./service-sla.mts";
 import {verifyServiceDepth} from "./service-depth.mts";
 import {verifyServiceAnalytics} from "./service-analytics.mts";
@@ -293,6 +294,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyWorkforce({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB,knownService});
  const {foreignAccount}=await verifyServiceCases({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
  await verifyServiceRouting({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
+ await verifyProjectsFieldWork({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,base,sourceSha});
  const customerSuccessContext=await verifyCustomerSuccess({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
  await verifyCustomerSuccessRenewals({dispatch:rpcFetch,sql,accountId,dealId,admin,viewer,tenantB,...customerSuccessContext});
  await verifyServiceSla({dispatch:rpcFetch,sql,admin,viewer,tenantB});

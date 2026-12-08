@@ -372,7 +372,7 @@ impl Mutation<'_> {
         Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
-    fn from_receipt<T: Versioned>(&self, row: ReceiptRow, digest: &str, replayed: bool) -> Result<Saved<T>> {
+    fn saved_from_receipt<T: Versioned>(&self, row: ReceiptRow, digest: &str, replayed: bool) -> Result<Saved<T>> {
         if row.digest != digest || row.resource_kind != T::KIND || row.resource_id != self.id
             || row.version != self.expected + 1
         {
@@ -388,7 +388,7 @@ impl Mutation<'_> {
     pub(super) async fn prior<T: Versioned>(&self, intent: &impl Serialize) -> Result<Option<Saved<T>>> {
         let digest = self.fingerprint::<T>(intent)?;
         receipt(self.db, &self.actor.tenant, self.key).await.map_err(|_| storage())?
-            .map(|row| self.from_receipt(row, &digest, true)).transpose()
+            .map(|row| self.saved_from_receipt(row, &digest, true)).transpose()
     }
 
     pub(super) async fn current<T: Versioned>(&self) -> Result<T> {
@@ -427,13 +427,13 @@ impl Mutation<'_> {
                 let row = d1_write::require_receipt(
                     receipt(self.db, &self.actor.tenant, self.key), "PROJECTS_COMMIT_UNCONFIRMED",
                 ).await.map_err(|failure| failure.connect(self.action, self.request_id))?;
-                let saved = self.from_receipt(row, &digest, false)?;
+                let saved = self.saved_from_receipt(row, &digest, false)?;
                 if saved.value != value {
                     return Err(diagnostics::mutation_adapter_error(self.action, self.request_id, "PROJECTS_COMMIT_UNCONFIRMED"));
                 }
                 Ok(saved)
             }
-            d1_write::Confirmation::Replayed(row) => self.from_receipt(row, &digest, true),
+            d1_write::Confirmation::Replayed(row) => self.saved_from_receipt(row, &digest, true),
         }
     }
 }
@@ -600,7 +600,7 @@ pub(super) async fn portfolio(
        'observed_seconds',(SELECT SUM(json_extract(state,'$.seconds')) FROM o),
        'unknown_duration_count',(SELECT COUNT(*) FROM o WHERE json_extract(state,'$.seconds') IS NULL),
        'unknown_cost_count',(SELECT COUNT(*) FROM o WHERE json_extract(state,'$.cost') IS NULL),
-       'costs',(SELECT json_group_object(currency,json_array(amount,count)) FROM costs)
+       'costs',json((SELECT json_group_object(currency,json_array(amount,count)) FROM costs))
      ) AS state", &[s(tenant),optional(account),n(at)])
       .map_err(|_|storage())?.first::<StateRow>(None).await.map_err(|_|storage())?.ok_or_else(storage)?;
     decode(&row.state)
