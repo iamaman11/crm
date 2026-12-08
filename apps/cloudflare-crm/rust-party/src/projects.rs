@@ -349,6 +349,7 @@ pub(super) struct Mutation<'a> {
     pub expected: i64,
     pub id: &'a str,
     pub action: &'static str,
+    pub at: i64,
 }
 
 impl Mutation<'_> {
@@ -405,7 +406,7 @@ impl Mutation<'_> {
         );
         let write = bind(self.db, &sql, &[
             s(&self.actor.tenant), s(self.id), n(value.version()), s(&state), s(self.action),
-            s(&self.actor.identity), n(now()), s(self.key), s(&digest), s(self.request_id),
+            s(&self.actor.identity), n(self.at), s(self.key), s(&digest), s(self.request_id),
         ]).map_err(|_| storage())?.run().await;
         let result = d1_write::confirm(
             write,
@@ -530,4 +531,69 @@ pub(super) async fn customer_project(
     let grant: Grant = decode(&row.grant_state)?;
     let project: Project = decode(&row.project_state)?;
     grant.project(&project, signed_subject, at).map_err(domain)
+}
+
+pub(super) async fn check_reservation(
+    db: &D1Database, tenant: &str, appointment_id: &str,
+    reservation: &crm_projects::scheduling::Reservation,
+) -> Result<()> {
+    use crm_projects::scheduling::SkillRef;
+    let profile: ResourceProfile = get(db, tenant, &reservation.member, None).await?;
+    if profile.version != reservation.profile_version {
+        return Err(conflict("PROJECTS_PROFILE_VERSION_CONFLICT"));
+    }
+    let period = profile.availability.iter().find(|w| w.contains(&reservation.window))
+        .ok_or_else(|| conflict("PROJECTS_RESOURCE_UNAVAILABLE"))?;
+    let rows = bind(db,
+        "SELECT state FROM crm_projects_appointment_current WHERE tenant=? AND id<>?
+         AND json_extract(state,'$.reservation.member')=?
+         AND json_extract(state,'$.status')='reserved'
+         AND json_extract(state,'$.reservation.window.start')<?
+         AND json_extract(state,'$.reservation.window.end')>?",
+        &[s(tenant),s(appointment_id),s(&reservation.member),n(period.end),n(period.start)])
+        .map_err(|_|storage())?.all().await.map_err(|_|storage())?
+        .results::<StateRow>().map_err(|_|storage())?;
+    let existing = rows.into_iter().map(|r| decode::<Appointment>(&r.state).map(|a| a.reservation.window))
+        .collect::<Result<Vec<_>>>()?;
+    let skills = bind(db,
+        "SELECT k.skill_id AS id,k.version AS version FROM crm_support_member_routing_profiles_current p,
+         json_each(p.skill_assignments_json) a JOIN crm_support_skills_current k
+         ON k.tenant=p.tenant AND k.skill_id=json_extract(a.value,'$.skill_id')
+         AND k.version=json_extract(a.value,'$.skill_version') AND k.active=1
+         WHERE p.tenant=? AND p.member_email=? AND p.active=1",
+        &[s(tenant),s(&reservation.member)]).map_err(|_|storage())?
+        .all().await.map_err(|_|storage())?.results::<SkillRef>().map_err(|_|storage())?;
+    profile.check_assignment(&reservation.window,&reservation.territory,&reservation.skills,&skills,&existing)
+        .map_err(domain)
+}
+
+pub(super) async fn portfolio(
+    db: &D1Database, tenant: &str, account: Option<&str>, at: i64,
+) -> Result<crm_projects::portfolio::Portfolio> {
+    // All metrics use the same SQLite snapshot; integer money sums remain
+    // inside JSON text until decoded by Rust, never via JavaScript doubles.
+    let row = bind(db, "WITH p AS (
+       SELECT state FROM crm_projects_project_current WHERE tenant=?1
+       AND (?2 IS NULL OR json_extract(state,'$.account_id')=?2)
+     ), o AS (SELECT j.value AS state FROM p,json_each(p.state,'$.observations') j),
+     m AS (SELECT j.value AS state FROM p,json_each(p.state,'$.milestones') j),
+     costs AS (SELECT json_extract(state,'$.cost.currency_code') AS currency,
+       SUM(json_extract(state,'$.cost.minor_units')) AS amount,COUNT(*) AS count
+       FROM o WHERE json_extract(state,'$.cost') IS NOT NULL GROUP BY currency)
+     SELECT json_object(
+       'project_count',(SELECT COUNT(*) FROM p),
+       'active_count',(SELECT COUNT(*) FROM p WHERE json_extract(state,'$.status')='active'),
+       'completed_count',(SELECT COUNT(*) FROM p WHERE json_extract(state,'$.status')='completed'),
+       'overdue_count',(SELECT COUNT(*) FROM p WHERE json_extract(state,'$.status') NOT IN ('completed','cancelled')
+         AND json_extract(state,'$.details.deadline')<?3),
+       'milestone_count',(SELECT COUNT(*) FROM m),
+       'completed_milestone_count',(SELECT COUNT(*) FROM m WHERE json_extract(state,'$.completed_at') IS NOT NULL),
+       'observation_count',(SELECT COUNT(*) FROM o),
+       'observed_seconds',(SELECT SUM(json_extract(state,'$.seconds')) FROM o),
+       'unknown_duration_count',(SELECT COUNT(*) FROM o WHERE json_extract(state,'$.seconds') IS NULL),
+       'unknown_cost_count',(SELECT COUNT(*) FROM o WHERE json_extract(state,'$.cost') IS NULL),
+       'costs',(SELECT json_group_object(currency,json_array(amount,count)) FROM costs)
+     ) AS state", &[s(tenant),optional(account),n(at)])
+      .map_err(|_|storage())?.first::<StateRow>(None).await.map_err(|_|storage())?.ok_or_else(storage)?;
+    decode(&row.state)
 }

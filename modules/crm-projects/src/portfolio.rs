@@ -3,7 +3,7 @@ use crate::{DomainResult, instant};
 use crate::project::{Project, ProjectStatus};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct Portfolio {
     pub project_count: i64,
     pub active_count: i64,
