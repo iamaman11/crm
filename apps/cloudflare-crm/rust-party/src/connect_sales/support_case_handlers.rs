@@ -200,9 +200,15 @@ fn public_reply_wire(reply: owner::PublicReply) -> wire::CasePublicReply {
 
 fn exception_wire(row: owner::service_exceptions::Exception) -> wire::CaseServiceException {
     let kind = match row.kind.as_str() {
-        "continue_service" => wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_CONTINUE_SERVICE,
-        "review_entitlement" => wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_REVIEW_ENTITLEMENT,
-        "review_warranty" => wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_REVIEW_WARRANTY,
+        "continue_service" => {
+            wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_CONTINUE_SERVICE
+        }
+        "review_entitlement" => {
+            wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_REVIEW_ENTITLEMENT
+        }
+        "review_warranty" => {
+            wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_REVIEW_WARRANTY
+        }
         _ => wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_UNSPECIFIED,
     };
     wire::CaseServiceException {
@@ -1013,7 +1019,9 @@ impl wire::CaseService for SupportV2Service {
         let input = req.to_owned_message();
         checked_id(&input.case_id)?;
         if input.expected_case_version <= 0 {
-            return Err(ConnectError::invalid_argument("SUPPORT_CASE_VERSION_REQUIRED"));
+            return Err(ConnectError::invalid_argument(
+                "SUPPORT_CASE_VERSION_REQUIRED",
+            ));
         }
         let kind = match input.kind {
             value if value == wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_CONTINUE_SERVICE => "continue_service",
@@ -1057,26 +1065,38 @@ impl wire::CaseService for SupportV2Service {
         let cursor = if cursor.is_empty() {
             0
         } else {
-            cursor.parse::<i64>().ok().filter(|v| *v > 0)
-                .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_SERVICE_EXCEPTION_CURSOR_INVALID"))?
+            cursor
+                .parse::<i64>()
+                .ok()
+                .filter(|v| *v > 0)
+                .ok_or_else(|| {
+                    ConnectError::invalid_argument("SUPPORT_SERVICE_EXCEPTION_CURSOR_INVALID")
+                })?
         };
         let db = self.0.d1()?;
         if owner::get_case(&db, &self.0.tenant, &input.case_id)
-            .await.map_err(|e| self.read_error(e))?.is_none() {
+            .await
+            .map_err(|e| self.read_error(e))?
+            .is_none()
+        {
             return Err(ConnectError::not_found("SUPPORT_CASE_NOT_FOUND"));
         }
-        let (rows, version, next) = owner::service_exceptions::list(
-            &db, &self.0.tenant, &input.case_id, cursor, size,
-        ).await.map_err(|e| self.read_error(e))?;
+        let (rows, version, next) =
+            owner::service_exceptions::list(&db, &self.0.tenant, &input.case_id, cursor, size)
+                .await
+                .map_err(|e| self.read_error(e))?;
         let confirmed = if let Some(key) = receipt_key(input.receipt_idempotency_key.as_deref())? {
             owner::service_exceptions::evidence(&db, &self.0.tenant, &input.case_id, key)
-                .await.map_err(|e| self.read_error(e))?
-                .map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
-                    request_id: self.0.request_id.clone(),
-                    resource_version: version,
-                    original_request_id,
-                    ..Default::default()
-                })
+                .await
+                .map_err(|e| self.read_error(e))?
+                .map(
+                    |(version, original_request_id)| core_v2::MutationCommitEvidence {
+                        request_id: self.0.request_id.clone(),
+                        resource_version: version,
+                        original_request_id,
+                        ..Default::default()
+                    },
+                )
         } else {
             None
         };
