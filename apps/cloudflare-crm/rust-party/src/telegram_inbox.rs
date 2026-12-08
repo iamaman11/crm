@@ -305,10 +305,11 @@ pub async fn list_channel_inbox(
                WHERE member.account_id=r.account_id AND member.thread_key=r.thread_key \
                  AND instr(member.message_key,lower(?4))>0)) \
          UNION ALL \
-         SELECT 'web_chat',t.thread_id,t.source_id,s.label,NULL,t.last_activity,'web_chat:'||t.thread_id \
+         SELECT 'web_chat',t.thread_id,t.source_id,s.label,l.party_id,t.last_activity,'web_chat:'||t.thread_id \
          FROM crm_web_chat_threads t JOIN crm_web_chat_sources s ON s.tenant=t.tenant AND s.source_id=t.source_id \
          JOIN crm_web_chat_source_readers a ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2 \
-         WHERE t.tenant=?1 AND ?3 IS NULL AND (?4='' OR instr(lower(s.label),lower(?4))>0 \
+         LEFT JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
+         WHERE t.tenant=?1 AND (?3 IS NULL OR l.party_id=?3) AND (?4='' OR instr(lower(s.label),lower(?4))>0 \
            OR instr(lower(s.site_origin),lower(?4))>0 OR instr(lower(t.provider_thread_id),lower(?4))>0 \
            OR instr(lower(t.thread_id),lower(?4))>0) \
          ) SELECT kind,record_id,account_id,label,party_id,CAST(sort_at AS TEXT) AS sort_at,NULL AS telegram_entry_key,NULL AS web_chat_entry_id \

@@ -455,6 +455,10 @@ CREATE TRIGGER crm_web_chat_event_guard BEFORE INSERT ON crm_web_chat_events BEG
  THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_THREAD_CONFLICT') END;
  -- A delayed bot message preceding handoff is historical; a new bot
  -- message after handoff cannot restart the bot or override assignment.
+ SELECT CASE WHEN NEW.provider_message_id IS NOT NULL AND EXISTS(
+   SELECT 1 FROM crm_web_chat_replies r WHERE r.tenant=NEW.tenant AND r.thread_id=NEW.thread_id
+   AND r.provider_message_id=NEW.provider_message_id)
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_PROVIDER_MESSAGE_CONFLICT') END;
  SELECT CASE WHEN NEW.kind='bot' AND EXISTS(
    SELECT 1 FROM crm_web_chat_events e WHERE e.tenant=NEW.tenant AND e.thread_id=NEW.thread_id
    AND e.kind='handoff' AND e.provider_sequence<=NEW.provider_sequence)
@@ -727,6 +731,10 @@ CREATE TRIGGER crm_web_chat_reply_update_guard BEFORE UPDATE ON crm_web_chat_rep
    WHERE s.tenant=NEW.tenant AND s.source_id=NEW.source_id AND s.adapter_identity=NEW.actor_identity
    AND u.active=1 AND u.role='admin' AND (NEW.state IN ('unknown','confirmed','rejected') OR (s.enabled=1 AND NEW.state='started')))
  ) THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_REPLY_AUTHORITY') END;
+ SELECT CASE WHEN NEW.state='confirmed' AND EXISTS(
+   SELECT 1 FROM crm_web_chat_events e WHERE e.tenant=NEW.tenant AND e.thread_id=NEW.thread_id
+   AND e.provider_message_id=NEW.provider_message_id)
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_PROVIDER_MESSAGE_CONFLICT') END;
  SELECT CASE WHEN NEW.state='started' AND NOT EXISTS(
    SELECT 1 FROM crm_web_chat_threads t JOIN crm_web_chat_sources s ON s.tenant=t.tenant AND s.source_id=t.source_id
    JOIN crm_web_chat_reply_grants g ON g.tenant=t.tenant AND g.source_id=t.source_id AND g.employee_identity=NEW.employee_identity

@@ -50,11 +50,13 @@ const CANDIDATES: &str = "WITH candidates AS (\
     WHERE e.tenant=?1 AND ?3 IS NULL AND EXISTS(SELECT 1 FROM crm_email_account_access x \
       WHERE x.tenant=e.tenant AND x.account_id=e.account_id AND x.identity=?2) \
     UNION ALL \
-    SELECT 'web_chat',w.entry_id,w.source_id,w.thread_id,s.label,NULL,w.occurred_at, \
-      'web_chat:'||w.entry_id,'1' \
+    SELECT 'web_chat',w.entry_id,w.source_id,w.thread_id,s.label,l.party_id,w.occurred_at, \
+      'web_chat:'||w.entry_id,CAST(t.version AS TEXT) \
     FROM crm_web_chat_events w JOIN crm_web_chat_sources s ON s.tenant=w.tenant AND s.source_id=w.source_id \
     JOIN crm_web_chat_source_readers a ON a.tenant=w.tenant AND a.source_id=w.source_id AND a.identity=?2 \
-    WHERE w.tenant=?1 AND ?3 IS NULL AND w.body_ciphertext IS NOT NULL)";
+    JOIN crm_web_chat_threads t ON t.tenant=w.tenant AND t.thread_id=w.thread_id \
+    LEFT JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
+    WHERE w.tenant=?1 AND (?3 IS NULL OR l.party_id=?3) AND w.body_ciphertext IS NOT NULL)";
 
 #[derive(Deserialize)]
 struct SearchRow {

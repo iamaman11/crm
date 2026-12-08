@@ -143,6 +143,11 @@ pub(crate) async fn can_queue(env:&Env,actor:&Actor,selected:&Thread)->Result<bo
         Err(Error::Forbidden)=>return Ok(false),
         Err(e)=>return Err(e),
     }
+    if statement(&db,"SELECT reply_id FROM crm_web_chat_replies WHERE tenant=? AND thread_id=? \
+        AND state IN ('queued','started','unknown') LIMIT 1",&[j(&actor.tenant),j(&selected.thread_id)])?
+        .first::<String>(Some("reply_id")).await.map_err(|_|Error::Storage)?.is_some(){
+        return Ok(false);
+    }
     match support_policy(&db,&actor.tenant,selected).await{
         Ok(_)=>Ok(true),
         Err(Error::Forbidden|Error::NotFound|Error::Conflict)=>Ok(false),
