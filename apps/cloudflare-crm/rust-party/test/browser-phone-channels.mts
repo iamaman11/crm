@@ -72,5 +72,22 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   await expect(viewerPage.getByText("Ответ отменён до отправки",{exact:true})).toBeVisible();
   await expect(viewerPage.getByRole("button",{name:"Поставить SMS в очередь",exact:true})).toBeVisible();
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_sms_replies WHERE tenant=? AND thread_id=? AND state='cancelled'",tenantA,String(browserThread.thread_id)),[{n:1}]);
-  checkpoint("W9D signed SMS and call lifecycle, common Inbox, verified support reply queue/cancel and mobile exact target");
+  const correlated=(await sql("SELECT thread_id,reply_id FROM crm_sms_replies WHERE tenant=? AND reply_id='w9-sms-confirmed'",tenantA))[0];
+  assert.ok(correlated?.thread_id&&correlated.reply_id);
+  const correlatedHash="telegram?channel=phone&source="+encodeURIComponent(phoneReplySource)+"&thread="+encodeURIComponent(String(correlated.thread_id))+"&record="+encodeURIComponent("reply:"+String(correlated.reply_id));
+  await navigate(correlatedHash,"SMS и звонки");
+  await expect(page.getByText("W9D one-shot SMS fixture body",{exact:true})).toHaveCount(1);
+  await expect(page.getByText("Статус провайдера: Доставлено",{exact:true})).toBeVisible();
+  await expect(page.getByText("Текст провайдера отличается от исходного ответа.",{exact:true})).toBeVisible();
+  await expect(page.getByRole("link",{name:/Manual Support /})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Отметить прочитанным",exact:true})).toBeVisible();
+  const readMethod=PhoneChannelsService.method.markPhoneThreadRead;
+  const read=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(readMethod))&&r.request().method()==="POST");
+  await page.getByRole("button",{name:"Отметить прочитанным",exact:true}).click();
+  await assertMutation(await read,readMethod.name);
+  await expect(page.getByText("Нет новых входящих записей",{exact:true})).toBeVisible();
+  await reloadDocument();
+  await expect(page.getByText("W9D one-shot SMS fixture body",{exact:true})).toHaveCount(1);
+  await expect(page.getByText("Нет новых входящих записей",{exact:true})).toBeVisible();
+  checkpoint("W9D unified SMS and call timeline, correlated provider evidence, per-human read, original Support link and mobile reply queue/cancel");
 }
