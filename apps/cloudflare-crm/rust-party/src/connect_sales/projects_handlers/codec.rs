@@ -17,7 +17,10 @@ pub(super) fn optional_time(value: Option<&Timestamp>) -> Checked<Option<i64>> {
     value.map(seconds).transpose()
 }
 pub(super) fn time(seconds: i64) -> Timestamp {
-    Timestamp { seconds, ..Default::default() }
+    Timestamp {
+        seconds,
+        ..Default::default()
+    }
 }
 pub(super) fn from_owner(value: &core_v2::ActorOrTeamOwner) -> Checked<Owner> {
     use core_v2::actor_or_team_owner::Owner as WireOwner;
@@ -37,11 +40,19 @@ pub(super) fn to_owner(value: Owner) -> core_v2::ActorOrTeamOwner {
     })
 }
 
-pub(super) fn from_project_kind(value: buffa::EnumValue<wire::ProjectKind>) -> Checked<p::ProjectKind> {
+pub(super) fn from_project_kind(
+    value: buffa::EnumValue<wire::ProjectKind>,
+) -> Checked<p::ProjectKind> {
     match value {
-        buffa::EnumValue::Known(wire::ProjectKind::PROJECT_KIND_CUSTOMER_DELIVERY) => Ok(p::ProjectKind::CustomerDelivery),
-        buffa::EnumValue::Known(wire::ProjectKind::PROJECT_KIND_INTERNAL_OPERATIONS) => Ok(p::ProjectKind::InternalOperations),
-        buffa::EnumValue::Known(wire::ProjectKind::PROJECT_KIND_IMPLEMENTATION) => Ok(p::ProjectKind::Implementation),
+        buffa::EnumValue::Known(wire::ProjectKind::PROJECT_KIND_CUSTOMER_DELIVERY) => {
+            Ok(p::ProjectKind::CustomerDelivery)
+        }
+        buffa::EnumValue::Known(wire::ProjectKind::PROJECT_KIND_INTERNAL_OPERATIONS) => {
+            Ok(p::ProjectKind::InternalOperations)
+        }
+        buffa::EnumValue::Known(wire::ProjectKind::PROJECT_KIND_IMPLEMENTATION) => {
+            Ok(p::ProjectKind::Implementation)
+        }
         _ => Err(owner::invalid("PROJECTS_ENUM_INVALID")),
     }
 }
@@ -50,16 +61,29 @@ pub(super) fn to_project_kind(value: p::ProjectKind) -> buffa::EnumValue<wire::P
         p::ProjectKind::CustomerDelivery => wire::ProjectKind::PROJECT_KIND_CUSTOMER_DELIVERY,
         p::ProjectKind::InternalOperations => wire::ProjectKind::PROJECT_KIND_INTERNAL_OPERATIONS,
         p::ProjectKind::Implementation => wire::ProjectKind::PROJECT_KIND_IMPLEMENTATION,
-    }.into()
+    }
+    .into()
 }
 
-pub(super) fn from_project_status(value: buffa::EnumValue<wire::ProjectStatus>) -> Checked<p::ProjectStatus> {
+pub(super) fn from_project_status(
+    value: buffa::EnumValue<wire::ProjectStatus>,
+) -> Checked<p::ProjectStatus> {
     match value {
-        buffa::EnumValue::Known(wire::ProjectStatus::PROJECT_STATUS_PLANNED) => Ok(p::ProjectStatus::Planned),
-        buffa::EnumValue::Known(wire::ProjectStatus::PROJECT_STATUS_ACTIVE) => Ok(p::ProjectStatus::Active),
-        buffa::EnumValue::Known(wire::ProjectStatus::PROJECT_STATUS_PAUSED) => Ok(p::ProjectStatus::Paused),
-        buffa::EnumValue::Known(wire::ProjectStatus::PROJECT_STATUS_COMPLETED) => Ok(p::ProjectStatus::Completed),
-        buffa::EnumValue::Known(wire::ProjectStatus::PROJECT_STATUS_CANCELLED) => Ok(p::ProjectStatus::Cancelled),
+        buffa::EnumValue::Known(wire::ProjectStatus::PROJECT_STATUS_PLANNED) => {
+            Ok(p::ProjectStatus::Planned)
+        }
+        buffa::EnumValue::Known(wire::ProjectStatus::PROJECT_STATUS_ACTIVE) => {
+            Ok(p::ProjectStatus::Active)
+        }
+        buffa::EnumValue::Known(wire::ProjectStatus::PROJECT_STATUS_PAUSED) => {
+            Ok(p::ProjectStatus::Paused)
+        }
+        buffa::EnumValue::Known(wire::ProjectStatus::PROJECT_STATUS_COMPLETED) => {
+            Ok(p::ProjectStatus::Completed)
+        }
+        buffa::EnumValue::Known(wire::ProjectStatus::PROJECT_STATUS_CANCELLED) => {
+            Ok(p::ProjectStatus::Cancelled)
+        }
         _ => Err(owner::invalid("PROJECTS_ENUM_INVALID")),
     }
 }
@@ -70,7 +94,8 @@ pub(super) fn to_project_status(value: p::ProjectStatus) -> buffa::EnumValue<wir
         p::ProjectStatus::Paused => wire::ProjectStatus::PROJECT_STATUS_PAUSED,
         p::ProjectStatus::Completed => wire::ProjectStatus::PROJECT_STATUS_COMPLETED,
         p::ProjectStatus::Cancelled => wire::ProjectStatus::PROJECT_STATUS_CANCELLED,
-    }.into()
+    }
+    .into()
 }
 
 pub(super) fn project_status_name(value: p::ProjectStatus) -> &'static str {
@@ -83,11 +108,19 @@ pub(super) fn project_status_name(value: p::ProjectStatus) -> &'static str {
     }
 }
 
-pub(super) fn from_record_kind(value: buffa::EnumValue<wire::ProjectRecordKind>) -> Checked<p::RecordKind> {
+pub(super) fn from_record_kind(
+    value: buffa::EnumValue<wire::ProjectRecordKind>,
+) -> Checked<p::RecordKind> {
     match value {
-        buffa::EnumValue::Known(wire::ProjectRecordKind::PROJECT_RECORD_KIND_RISK) => Ok(p::RecordKind::Risk),
-        buffa::EnumValue::Known(wire::ProjectRecordKind::PROJECT_RECORD_KIND_ISSUE) => Ok(p::RecordKind::Issue),
-        buffa::EnumValue::Known(wire::ProjectRecordKind::PROJECT_RECORD_KIND_DECISION) => Ok(p::RecordKind::Decision),
+        buffa::EnumValue::Known(wire::ProjectRecordKind::PROJECT_RECORD_KIND_RISK) => {
+            Ok(p::RecordKind::Risk)
+        }
+        buffa::EnumValue::Known(wire::ProjectRecordKind::PROJECT_RECORD_KIND_ISSUE) => {
+            Ok(p::RecordKind::Issue)
+        }
+        buffa::EnumValue::Known(wire::ProjectRecordKind::PROJECT_RECORD_KIND_DECISION) => {
+            Ok(p::RecordKind::Decision)
+        }
         _ => Err(owner::invalid("PROJECTS_ENUM_INVALID")),
     }
 }
@@ -96,23 +129,35 @@ pub(super) fn to_record_kind(value: p::RecordKind) -> buffa::EnumValue<wire::Pro
         p::RecordKind::Risk => wire::ProjectRecordKind::PROJECT_RECORD_KIND_RISK,
         p::RecordKind::Issue => wire::ProjectRecordKind::PROJECT_RECORD_KIND_ISSUE,
         p::RecordKind::Decision => wire::ProjectRecordKind::PROJECT_RECORD_KIND_DECISION,
-    }.into()
+    }
+    .into()
 }
 
-pub(super) fn from_appointment_status(value: buffa::EnumValue<wire::AppointmentStatus>) -> Checked<s::AppointmentStatus> {
+pub(super) fn from_appointment_status(
+    value: buffa::EnumValue<wire::AppointmentStatus>,
+) -> Checked<s::AppointmentStatus> {
     match value {
-        buffa::EnumValue::Known(wire::AppointmentStatus::APPOINTMENT_STATUS_RESERVED) => Ok(s::AppointmentStatus::Reserved),
-        buffa::EnumValue::Known(wire::AppointmentStatus::APPOINTMENT_STATUS_CANCELLED) => Ok(s::AppointmentStatus::Cancelled),
-        buffa::EnumValue::Known(wire::AppointmentStatus::APPOINTMENT_STATUS_FINISHED) => Ok(s::AppointmentStatus::Finished),
+        buffa::EnumValue::Known(wire::AppointmentStatus::APPOINTMENT_STATUS_RESERVED) => {
+            Ok(s::AppointmentStatus::Reserved)
+        }
+        buffa::EnumValue::Known(wire::AppointmentStatus::APPOINTMENT_STATUS_CANCELLED) => {
+            Ok(s::AppointmentStatus::Cancelled)
+        }
+        buffa::EnumValue::Known(wire::AppointmentStatus::APPOINTMENT_STATUS_FINISHED) => {
+            Ok(s::AppointmentStatus::Finished)
+        }
         _ => Err(owner::invalid("PROJECTS_ENUM_INVALID")),
     }
 }
-pub(super) fn to_appointment_status(value: s::AppointmentStatus) -> buffa::EnumValue<wire::AppointmentStatus> {
+pub(super) fn to_appointment_status(
+    value: s::AppointmentStatus,
+) -> buffa::EnumValue<wire::AppointmentStatus> {
     match value {
         s::AppointmentStatus::Reserved => wire::AppointmentStatus::APPOINTMENT_STATUS_RESERVED,
         s::AppointmentStatus::Cancelled => wire::AppointmentStatus::APPOINTMENT_STATUS_CANCELLED,
         s::AppointmentStatus::Finished => wire::AppointmentStatus::APPOINTMENT_STATUS_FINISHED,
-    }.into()
+    }
+    .into()
 }
 
 pub(super) fn appointment_status_name(value: s::AppointmentStatus) -> &'static str {
@@ -123,12 +168,20 @@ pub(super) fn appointment_status_name(value: s::AppointmentStatus) -> &'static s
     }
 }
 
-pub(super) fn from_work_status(value: buffa::EnumValue<wire::WorkStatus>) -> Checked<f::WorkStatus> {
+pub(super) fn from_work_status(
+    value: buffa::EnumValue<wire::WorkStatus>,
+) -> Checked<f::WorkStatus> {
     match value {
         buffa::EnumValue::Known(wire::WorkStatus::WORK_STATUS_READY) => Ok(f::WorkStatus::Ready),
-        buffa::EnumValue::Known(wire::WorkStatus::WORK_STATUS_IN_PROGRESS) => Ok(f::WorkStatus::InProgress),
-        buffa::EnumValue::Known(wire::WorkStatus::WORK_STATUS_COMPLETED) => Ok(f::WorkStatus::Completed),
-        buffa::EnumValue::Known(wire::WorkStatus::WORK_STATUS_CANCELLED) => Ok(f::WorkStatus::Cancelled),
+        buffa::EnumValue::Known(wire::WorkStatus::WORK_STATUS_IN_PROGRESS) => {
+            Ok(f::WorkStatus::InProgress)
+        }
+        buffa::EnumValue::Known(wire::WorkStatus::WORK_STATUS_COMPLETED) => {
+            Ok(f::WorkStatus::Completed)
+        }
+        buffa::EnumValue::Known(wire::WorkStatus::WORK_STATUS_CANCELLED) => {
+            Ok(f::WorkStatus::Cancelled)
+        }
         _ => Err(owner::invalid("PROJECTS_ENUM_INVALID")),
     }
 }
@@ -138,7 +191,8 @@ pub(super) fn to_work_status(value: f::WorkStatus) -> buffa::EnumValue<wire::Wor
         f::WorkStatus::InProgress => wire::WorkStatus::WORK_STATUS_IN_PROGRESS,
         f::WorkStatus::Completed => wire::WorkStatus::WORK_STATUS_COMPLETED,
         f::WorkStatus::Cancelled => wire::WorkStatus::WORK_STATUS_CANCELLED,
-    }.into()
+    }
+    .into()
 }
 
 pub(super) fn work_status_name(value: f::WorkStatus) -> &'static str {
@@ -150,11 +204,19 @@ pub(super) fn work_status_name(value: f::WorkStatus) -> &'static str {
     }
 }
 
-pub(super) fn from_part_outcome(value: buffa::EnumValue<wire::PartOutcome>) -> Checked<f::PartOutcome> {
+pub(super) fn from_part_outcome(
+    value: buffa::EnumValue<wire::PartOutcome>,
+) -> Checked<f::PartOutcome> {
     match value {
-        buffa::EnumValue::Known(wire::PartOutcome::PART_OUTCOME_UNKNOWN) => Ok(f::PartOutcome::Unknown),
-        buffa::EnumValue::Known(wire::PartOutcome::PART_OUTCOME_CONFIRMED) => Ok(f::PartOutcome::Confirmed),
-        buffa::EnumValue::Known(wire::PartOutcome::PART_OUTCOME_REJECTED) => Ok(f::PartOutcome::Rejected),
+        buffa::EnumValue::Known(wire::PartOutcome::PART_OUTCOME_UNKNOWN) => {
+            Ok(f::PartOutcome::Unknown)
+        }
+        buffa::EnumValue::Known(wire::PartOutcome::PART_OUTCOME_CONFIRMED) => {
+            Ok(f::PartOutcome::Confirmed)
+        }
+        buffa::EnumValue::Known(wire::PartOutcome::PART_OUTCOME_REJECTED) => {
+            Ok(f::PartOutcome::Rejected)
+        }
         _ => Err(owner::invalid("PROJECTS_ENUM_INVALID")),
     }
 }
@@ -163,7 +225,8 @@ pub(super) fn to_part_outcome(value: f::PartOutcome) -> buffa::EnumValue<wire::P
         f::PartOutcome::Unknown => wire::PartOutcome::PART_OUTCOME_UNKNOWN,
         f::PartOutcome::Confirmed => wire::PartOutcome::PART_OUTCOME_CONFIRMED,
         f::PartOutcome::Rejected => wire::PartOutcome::PART_OUTCOME_REJECTED,
-    }.into()
+    }
+    .into()
 }
 
 pub(super) fn from_details(v: &wire::ProjectDetails) -> Checked<p::ProjectDetails> {
@@ -227,7 +290,11 @@ pub(super) fn from_milestone(v: &wire::Milestone) -> Checked<p::Milestone> {
         owner: from_owner(required(v.owner.as_option())?)?,
         deadline: optional_time(v.deadline.as_option())?,
         dependencies: v.dependency_ids.clone(),
-        checklist: v.checklist.iter().map(from_checklist).collect::<Checked<Vec<_>>>()?,
+        checklist: v
+            .checklist
+            .iter()
+            .map(from_checklist)
+            .collect::<Checked<Vec<_>>>()?,
         completed_at: optional_time(v.completed_at.as_option())?,
         customer_visible: v.customer_visible,
     })
@@ -290,7 +357,10 @@ pub(super) fn to_record(v: p::ProjectRecord) -> wire::ProjectRecord {
 pub(super) fn from_cost(v: &core_v2::ExactMoney) -> Checked<p::Cost> {
     Ok(p::Cost {
         minor_units: v.minor_units,
-        currency_code: crm_core_contracts::CurrencyCode::try_new(v.currency_code.clone()).map_err(|_| owner::invalid("PROJECTS_CURRENCY_INVALID"))?.as_str().to_owned(),
+        currency_code: crm_core_contracts::CurrencyCode::try_new(v.currency_code.clone())
+            .map_err(|_| owner::invalid("PROJECTS_CURRENCY_INVALID"))?
+            .as_str()
+            .to_owned(),
     })
 }
 
@@ -325,13 +395,19 @@ pub(super) fn to_observation(v: p::Observation) -> wire::ProjectObservation {
     }
 }
 
-pub(super) fn from_template_milestone(v: &wire::TemplateMilestone) -> Checked<p::TemplateMilestone> {
+pub(super) fn from_template_milestone(
+    v: &wire::TemplateMilestone,
+) -> Checked<p::TemplateMilestone> {
     Ok(p::TemplateMilestone {
         id: v.milestone_id.clone(),
         workstream_id: v.workstream_id.clone(),
         title: v.title.clone(),
         dependencies: v.dependency_ids.clone(),
-        checklist: v.checklist.iter().map(from_checklist).collect::<Checked<Vec<_>>>()?,
+        checklist: v
+            .checklist
+            .iter()
+            .map(from_checklist)
+            .collect::<Checked<Vec<_>>>()?,
     })
 }
 
@@ -352,7 +428,11 @@ pub(super) fn to_template(v: p::WorkTemplate) -> wire::WorkTemplate {
         version: v.version,
         title: v.title,
         workstreams: v.workstreams.into_iter().map(to_workstream).collect(),
-        milestones: v.milestones.into_iter().map(to_template_milestone).collect(),
+        milestones: v
+            .milestones
+            .into_iter()
+            .map(to_template_milestone)
+            .collect(),
         ..Default::default()
     }
 }
@@ -414,7 +494,11 @@ pub(super) fn to_customer_project(v: g::CustomerProject) -> wire::CustomerProjec
         title: v.title,
         status: to_project_status(v.status),
         deadline: v.deadline.map(time).into(),
-        milestones: v.milestones.into_iter().map(to_customer_milestone).collect(),
+        milestones: v
+            .milestones
+            .into_iter()
+            .map(to_customer_milestone)
+            .collect(),
         ..Default::default()
     }
 }
@@ -422,7 +506,9 @@ pub(super) fn to_customer_project(v: g::CustomerProject) -> wire::CustomerProjec
 pub(super) fn from_local_time(v: &wire::LocalTime) -> Checked<s::LocalTime> {
     Ok(s::LocalTime {
         civil: v.civil.clone(),
-        offset_seconds: v.offset_seconds.ok_or_else(|| owner::invalid("PROJECTS_OFFSET_REQUIRED"))?,
+        offset_seconds: v
+            .offset_seconds
+            .ok_or_else(|| owner::invalid("PROJECTS_OFFSET_REQUIRED"))?,
     })
 }
 
@@ -466,7 +552,11 @@ pub(super) fn from_reservation(v: &wire::Reservation) -> Checked<s::Reservation>
         member: v.member_identity.clone(),
         profile_version: v.profile_version,
         territory: v.territory.clone(),
-        skills: v.skills.iter().map(from_skill).collect::<Checked<Vec<_>>>()?,
+        skills: v
+            .skills
+            .iter()
+            .map(from_skill)
+            .collect::<Checked<Vec<_>>>()?,
         window: from_window(required(v.window.as_option())?)?,
     })
 }
@@ -514,8 +604,16 @@ pub(super) fn from_source(v: &wire::WorkSource) -> Checked<f::WorkSource> {
     Ok(f::WorkSource {
         account_id: v.account_id.clone(),
         account_version: v.account_version,
-        case: v.support_case.as_option().map(from_version_ref).transpose()?,
-        service_instance: v.service_instance.as_option().map(from_version_ref).transpose()?,
+        case: v
+            .support_case
+            .as_option()
+            .map(from_version_ref)
+            .transpose()?,
+        service_instance: v
+            .service_instance
+            .as_option()
+            .map(from_version_ref)
+            .transpose()?,
         product_revision_id: v.product_revision_id.clone(),
         order: v.order.as_option().map(from_version_ref).transpose()?,
     })
@@ -597,7 +695,8 @@ pub(super) fn from_window(v: &wire::AppointmentWindow) -> Checked<s::Window> {
         v.timezone.clone(),
         from_local_time(required(v.local_start.as_option())?)?,
         from_local_time(required(v.local_end.as_option())?)?,
-    ).map_err(owner::domain)?;
+    )
+    .map_err(owner::domain)?;
     if optional_time(v.start.as_option())?.is_some_and(|t| t != w.start)
         || optional_time(v.end.as_option())?.is_some_and(|t| t != w.end)
     {

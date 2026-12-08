@@ -61,13 +61,13 @@ mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
 #[cfg(feature = "native")]
-mod projects;
-#[cfg(feature = "native")]
 mod orders;
 #[cfg(feature = "native-ci")]
 mod original_domain_probe;
 #[cfg(feature = "native")]
 mod party_relationships;
+#[cfg(feature = "native")]
+mod projects;
 #[cfg(feature = "native")]
 mod sales_activities_link;
 #[cfg(feature = "native")]

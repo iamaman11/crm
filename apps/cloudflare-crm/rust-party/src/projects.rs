@@ -35,9 +35,13 @@ pub(super) fn domain(code: &'static str) -> ConnectError {
             ConnectError::permission_denied(code)
         }
         "PROJECTS_CUSTOMER_NOT_FOUND" => missing(),
-        "PROJECTS_TASK_OPEN" | "PROJECTS_PREREQUISITE_OPEN" | "PROJECTS_WORK_OPEN"
-        | "PROJECTS_CHECKLIST_OPEN" | "PROJECTS_SLOT_CONFLICT"
-        | "PROJECTS_CAPACITY_EXCEEDED" | "PROJECTS_WORK_ASSIGNMENT_CHANGED" => conflict(code),
+        "PROJECTS_TASK_OPEN"
+        | "PROJECTS_PREREQUISITE_OPEN"
+        | "PROJECTS_WORK_OPEN"
+        | "PROJECTS_CHECKLIST_OPEN"
+        | "PROJECTS_SLOT_CONFLICT"
+        | "PROJECTS_CAPACITY_EXCEEDED"
+        | "PROJECTS_WORK_ASSIGNMENT_CHANGED" => conflict(code),
         _ => invalid(code),
     }
 }
@@ -169,7 +173,10 @@ pub(super) async fn get<T: Versioned>(
     }
     let (sql, args) = if let Some(version) = version {
         (
-            format!("SELECT state FROM {} WHERE tenant=? AND id=? AND version=?", T::HISTORY),
+            format!(
+                "SELECT state FROM {} WHERE tenant=? AND id=? AND version=?",
+                T::HISTORY
+            ),
             vec![s(tenant), s(id), n(version)],
         )
     } else {
@@ -293,8 +300,11 @@ pub(super) async fn list<T: Versioned>(
         .results::<StateRow>()
         .map_err(|_| storage())?;
     let more = rows.len() > size as usize;
-    let items = rows.into_iter().take(size as usize)
-        .map(|r| decode::<T>(&r.state)).collect::<Result<Vec<_>>>()?;
+    let items = rows
+        .into_iter()
+        .take(size as usize)
+        .map(|r| decode::<T>(&r.state))
+        .collect::<Result<Vec<_>>>()?;
     let next = if more {
         items.last().map(|r| r.id().to_owned()).unwrap_or_default()
     } else {
@@ -314,7 +324,10 @@ pub(super) async fn history<T: Versioned>(
     let cursor = if after.is_empty() {
         0
     } else {
-        after.parse::<i64>().ok().filter(|v| *v > 0 && v.to_string() == after)
+        after
+            .parse::<i64>()
+            .ok()
+            .filter(|v| *v > 0 && v.to_string() == after)
             .ok_or_else(|| invalid("PROJECTS_CURSOR_INVALID"))?
     };
     if !(1..=100).contains(&size) {
@@ -324,13 +337,23 @@ pub(super) async fn history<T: Versioned>(
         "SELECT version,action,actor,occurred_at,request_id,state FROM {} WHERE tenant=? AND id=? AND version>? ORDER BY version LIMIT ?",
         T::HISTORY
     );
-    let mut rows = bind(db, &sql, &[s(tenant), s(id), n(cursor), n(i64::from(size) + 1)])
-        .map_err(|_| storage())?.all().await.map_err(|_| storage())?
-        .results::<HistoryRow>().map_err(|_| storage())?;
+    let mut rows = bind(
+        db,
+        &sql,
+        &[s(tenant), s(id), n(cursor), n(i64::from(size) + 1)],
+    )
+    .map_err(|_| storage())?
+    .all()
+    .await
+    .map_err(|_| storage())?
+    .results::<HistoryRow>()
+    .map_err(|_| storage())?;
     let more = rows.len() > size as usize;
     rows.truncate(size as usize);
     let next = if more {
-        rows.last().map(|r| r.version.to_string()).unwrap_or_default()
+        rows.last()
+            .map(|r| r.version.to_string())
+            .unwrap_or_default()
     } else {
         String::new()
     };
@@ -363,32 +386,61 @@ pub(super) struct Mutation<'a> {
 impl Mutation<'_> {
     fn fingerprint<T: Versioned>(&self, intent: &impl Serialize) -> Result<String> {
         validate_id::<T>(self.id)?;
-        if !(8..=120).contains(&self.key.len()) || !(0..9_000_000_000_000_000).contains(&self.expected) {
+        if !(8..=120).contains(&self.key.len())
+            || !(0..9_000_000_000_000_000).contains(&self.expected)
+        {
             return Err(invalid("PROJECTS_PRECONDITION_INVALID"));
         }
         let bytes = serde_json::to_vec(&(
-            T::KIND, self.action, &self.actor.tenant, &self.actor.identity, self.id, self.expected, intent,
-        )).map_err(|_| storage())?;
+            T::KIND,
+            self.action,
+            &self.actor.tenant,
+            &self.actor.identity,
+            self.id,
+            self.expected,
+            intent,
+        ))
+        .map_err(|_| storage())?;
         Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
-    fn saved_from_receipt<T: Versioned>(&self, row: ReceiptRow, digest: &str, replayed: bool) -> Result<Saved<T>> {
-        if row.digest != digest || row.resource_kind != T::KIND || row.resource_id != self.id
+    fn saved_from_receipt<T: Versioned>(
+        &self,
+        row: ReceiptRow,
+        digest: &str,
+        replayed: bool,
+    ) -> Result<Saved<T>> {
+        if row.digest != digest
+            || row.resource_kind != T::KIND
+            || row.resource_id != self.id
             || row.version != self.expected + 1
         {
             return Err(conflict("PROJECTS_IDEMPOTENCY_CONFLICT"));
         }
         let value: T = decode(&row.state)?;
-        if value.id() != self.id || value.version() != row.version || row.original_request_id.is_empty() {
+        if value.id() != self.id
+            || value.version() != row.version
+            || row.original_request_id.is_empty()
+        {
             return Err(storage());
         }
-        Ok(Saved { value, original_request_id: row.original_request_id, replayed })
+        Ok(Saved {
+            value,
+            original_request_id: row.original_request_id,
+            replayed,
+        })
     }
 
-    pub(super) async fn prior<T: Versioned>(&self, intent: &impl Serialize) -> Result<Option<Saved<T>>> {
+    pub(super) async fn prior<T: Versioned>(
+        &self,
+        intent: &impl Serialize,
+    ) -> Result<Option<Saved<T>>> {
         let digest = self.fingerprint::<T>(intent)?;
-        receipt(self.db, &self.actor.tenant, self.key).await.map_err(|_| storage())?
-            .map(|row| self.saved_from_receipt(row, &digest, true)).transpose()
+        receipt(self.db, &self.actor.tenant, self.key)
+            .await
+            .map_err(|_| storage())?
+            .map(|row| self.saved_from_receipt(row, &digest, true))
+            .transpose()
     }
 
     pub(super) async fn current<T: Versioned>(&self) -> Result<T> {
@@ -400,7 +452,9 @@ impl Mutation<'_> {
     }
 
     pub(super) async fn append<T: Versioned>(
-        &self, value: T, intent: &impl Serialize,
+        &self,
+        value: T,
+        intent: &impl Serialize,
     ) -> Result<Saved<T>> {
         let digest = self.fingerprint::<T>(intent)?;
         if value.id() != self.id || value.version() != self.expected + 1 {
@@ -412,24 +466,48 @@ impl Mutation<'_> {
              VALUES(?,?,?,?,?,?,?,?,?,?)",
             T::HISTORY,
         );
-        let write = bind(self.db, &sql, &[
-            s(&self.actor.tenant), s(self.id), n(value.version()), s(&state), s(self.action),
-            s(&self.actor.identity), n(self.at), s(self.key), s(&digest), s(self.request_id),
-        ]).map_err(|_| storage())?.run().await;
+        let write = bind(
+            self.db,
+            &sql,
+            &[
+                s(&self.actor.tenant),
+                s(self.id),
+                n(value.version()),
+                s(&state),
+                s(self.action),
+                s(&self.actor.identity),
+                n(self.at),
+                s(self.key),
+                s(&digest),
+                s(self.request_id),
+            ],
+        )
+        .map_err(|_| storage())?
+        .run()
+        .await;
         let result = d1_write::confirm(
             write,
             receipt(self.db, &self.actor.tenant, self.key),
             "PROJECTS_VERSION_OR_SOURCE_CONFLICT",
             "PROJECTS_COMMIT_UNCONFIRMED",
-        ).await.map_err(|failure| diagnostics::mutation_error(self.action, self.request_id, failure))?;
+        )
+        .await
+        .map_err(|failure| diagnostics::mutation_error(self.action, self.request_id, failure))?;
         match result {
             d1_write::Confirmation::Applied => {
                 let row = d1_write::require_receipt(
-                    receipt(self.db, &self.actor.tenant, self.key), "PROJECTS_COMMIT_UNCONFIRMED",
-                ).await.map_err(|failure| failure.connect(self.action, self.request_id))?;
+                    receipt(self.db, &self.actor.tenant, self.key),
+                    "PROJECTS_COMMIT_UNCONFIRMED",
+                )
+                .await
+                .map_err(|failure| failure.connect(self.action, self.request_id))?;
                 let saved = self.saved_from_receipt(row, &digest, false)?;
                 if saved.value != value {
-                    return Err(diagnostics::mutation_adapter_error(self.action, self.request_id, "PROJECTS_COMMIT_UNCONFIRMED"));
+                    return Err(diagnostics::mutation_adapter_error(
+                        self.action,
+                        self.request_id,
+                        "PROJECTS_COMMIT_UNCONFIRMED",
+                    ));
                 }
                 Ok(saved)
             }
@@ -439,7 +517,10 @@ impl Mutation<'_> {
 }
 
 pub(super) async fn evidence<T: Versioned>(
-    db: &D1Database, actor: &access::Actor, id: &str, key: &str,
+    db: &D1Database,
+    actor: &access::Actor,
+    id: &str,
+    key: &str,
 ) -> Result<Option<(i64, String)>> {
     validate_id::<T>(id)?;
     let sql = format!(
@@ -454,16 +535,33 @@ pub(super) async fn evidence<T: Versioned>(
         version: i64,
         original_request_id: String,
     }
-    let row = bind(db, &sql, &[
-        s(&actor.tenant), s(key), s(T::KIND), s(id), n(i64::from(actor.role == "admin")), s(&actor.identity),
-    ]).map_err(|_| storage())?.first::<Evidence>(None).await.map_err(|_| storage())?;
+    let row = bind(
+        db,
+        &sql,
+        &[
+            s(&actor.tenant),
+            s(key),
+            s(T::KIND),
+            s(id),
+            n(i64::from(actor.role == "admin")),
+            s(&actor.identity),
+        ],
+    )
+    .map_err(|_| storage())?
+    .first::<Evidence>(None)
+    .await
+    .map_err(|_| storage())?;
     Ok(row.map(|r| (r.version, r.original_request_id)))
 }
 
 // Original Task receipt and live account are resolved inside the signed tenant.
 pub(super) async fn task_link(
-    db: &D1Database, tenant: &str, account: &str, milestone: String,
-    task: String, expected: i64,
+    db: &D1Database,
+    tenant: &str,
+    account: &str,
+    milestone: String,
+    task: String,
+    expected: i64,
 ) -> Result<TaskLink> {
     if !crm_projects::valid_id(&task) || expected <= 0 {
         return Err(invalid("PROJECTS_TASK_LINK_INVALID"));
@@ -483,27 +581,39 @@ pub(super) async fn task_link(
         map_err(|_| storage())?.first::<TaskReceipt>(None).await.map_err(|_| storage())?
         .ok_or_else(|| conflict("PROJECTS_TASK_SOURCE_CONFLICT"))?;
     Ok(TaskLink {
-        milestone_id: milestone, task_id: task, linked_version: expected,
+        milestone_id: milestone,
+        task_id: task,
+        linked_version: expected,
         original_request_id: row.original_request_id,
     })
 }
 
 pub(super) async fn completed_tasks(
-    db: &D1Database, tenant: &str, project: &Project,
+    db: &D1Database,
+    tenant: &str,
+    project: &Project,
 ) -> Result<BTreeSet<String>> {
     let ids = serde_json::to_string(&project.tasks.iter().map(|t| &t.task_id).collect::<Vec<_>>())
         .map_err(|_| storage())?;
-    let rows = bind(db,
+    let rows = bind(
+        db,
         "SELECT id FROM crm_activity_task_records WHERE tenant=? AND account_id=?
          AND id IN (SELECT value FROM json_each(?)) AND json_extract(state,'$.status')='completed'",
-        &[s(tenant),s(&project.account_id),s(&ids)]).
-        map_err(|_| storage())?.all().await.map_err(|_| storage())?
-        .results::<IdRow>().map_err(|_| storage())?;
+        &[s(tenant), s(&project.account_id), s(&ids)],
+    )
+    .map_err(|_| storage())?
+    .all()
+    .await
+    .map_err(|_| storage())?
+    .results::<IdRow>()
+    .map_err(|_| storage())?;
     Ok(rows.into_iter().map(|r| r.id).collect())
 }
 
 pub(super) async fn assigned_appointment(
-    db: &D1Database, tenant: &str, work_order: &str,
+    db: &D1Database,
+    tenant: &str,
+    work_order: &str,
 ) -> Result<Option<Appointment>> {
     let row = bind(db,
         "SELECT state FROM crm_projects_appointment_current WHERE tenant=?
@@ -516,7 +626,9 @@ pub(super) async fn assigned_appointment(
 // A single query checks current grant/project and exact signed human subject.
 // No client-selected tenant, no internal data in the returned projection.
 pub(super) async fn customer_project(
-    db: &D1Database, signed_subject: &str, id: &str,
+    db: &D1Database,
+    signed_subject: &str,
+    id: &str,
 ) -> Result<CustomerProject> {
     if !crm_projects::identity(signed_subject) || !crm_projects::valid_id(id) {
         return Err(missing());
@@ -542,7 +654,9 @@ pub(super) async fn customer_project(
 }
 
 pub(super) async fn check_reservation(
-    db: &D1Database, tenant: &str, appointment_id: &str,
+    db: &D1Database,
+    tenant: &str,
+    appointment_id: &str,
     reservation: &crm_projects::scheduling::Reservation,
 ) -> Result<()> {
     use crm_projects::scheduling::SkillRef;
@@ -550,18 +664,35 @@ pub(super) async fn check_reservation(
     if profile.version != reservation.profile_version {
         return Err(conflict("PROJECTS_PROFILE_VERSION_CONFLICT"));
     }
-    let period = profile.availability.iter().find(|w| w.contains(&reservation.window))
+    let period = profile
+        .availability
+        .iter()
+        .find(|w| w.contains(&reservation.window))
         .ok_or_else(|| conflict("PROJECTS_RESOURCE_UNAVAILABLE"))?;
-    let rows = bind(db,
+    let rows = bind(
+        db,
         "SELECT state FROM crm_projects_appointment_current WHERE tenant=? AND id<>?
          AND json_extract(state,'$.reservation.member')=?
          AND json_extract(state,'$.status')='reserved'
          AND json_extract(state,'$.reservation.window.start')<?
          AND json_extract(state,'$.reservation.window.end')>?",
-        &[s(tenant),s(appointment_id),s(&reservation.member),n(period.end),n(period.start)])
-        .map_err(|_|storage())?.all().await.map_err(|_|storage())?
-        .results::<StateRow>().map_err(|_|storage())?;
-    let existing = rows.into_iter().map(|r| decode::<Appointment>(&r.state).map(|a| a.reservation.window))
+        &[
+            s(tenant),
+            s(appointment_id),
+            s(&reservation.member),
+            n(period.end),
+            n(period.start),
+        ],
+    )
+    .map_err(|_| storage())?
+    .all()
+    .await
+    .map_err(|_| storage())?
+    .results::<StateRow>()
+    .map_err(|_| storage())?;
+    let existing = rows
+        .into_iter()
+        .map(|r| decode::<Appointment>(&r.state).map(|a| a.reservation.window))
         .collect::<Result<Vec<_>>>()?;
     let skills = bind(db,
         "SELECT k.skill_id AS id,k.version AS version FROM crm_support_member_routing_profiles_current p,
@@ -571,12 +702,22 @@ pub(super) async fn check_reservation(
          WHERE p.tenant=? AND p.member_email=? AND p.active=1",
         &[s(tenant),s(&reservation.member)]).map_err(|_|storage())?
         .all().await.map_err(|_|storage())?.results::<SkillRef>().map_err(|_|storage())?;
-    profile.check_assignment(&reservation.window,&reservation.territory,&reservation.skills,&skills,&existing)
+    profile
+        .check_assignment(
+            &reservation.window,
+            &reservation.territory,
+            &reservation.skills,
+            &skills,
+            &existing,
+        )
         .map_err(domain)
 }
 
 pub(super) async fn portfolio(
-    db: &D1Database, tenant: &str, account: Option<&str>, at: i64,
+    db: &D1Database,
+    tenant: &str,
+    account: Option<&str>,
+    at: i64,
 ) -> Result<crm_projects::portfolio::Portfolio> {
     // All metrics use the same SQLite snapshot; integer money sums remain
     // inside JSON text until decoded by Rust, never via JavaScript doubles.
