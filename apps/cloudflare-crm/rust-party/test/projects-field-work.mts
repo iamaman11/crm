@@ -5,8 +5,7 @@ import {CaseService,CasePriority} from "../../../../packages/client/gen/crm/supp
 import {chromium} from "playwright";
 import {expect} from "playwright/test";
 import {ProjectService,FieldWorkService,ProjectKind,ProjectStatus,ProjectRecordKind,AppointmentStatus,WorkStatus,PartOutcome} from "../../../../packages/client/gen/crm/projects/v2/project_pb.js";
-import type {MessageInitShape} from "@bufbuild/protobuf";
-import {ChangeProjectRequestSchema,PerformWorkOrderRequestSchema} from "../../../../packages/client/gen/crm/projects/v2/project_pb.js";
+import type {ChangeProjectRequestSchema,ChangeProjectResponseSchema,PerformWorkOrderRequestSchema,PerformWorkOrderResponseSchema} from "../../../../packages/client/gen/crm/projects/v2/project_pb.js";
 import {PartyService,PartyKind} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
@@ -40,7 +39,7 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  assert.deepEqual((await fixtureRpc(dispatch,p.getProject,viewer,{projectId})).body.project,created.body.project);
  assert.ok((await fixtureRpc(dispatch,p.getProject,admin,{projectId,receiptIdempotencyKey:create.precondition.idempotencyKey})).body.confirmedMutation);
  let v=1n;
- const change=async(change:NonNullable<MessageInitShape<typeof ChangeProjectRequestSchema>["change"]>)=>{
+ const change=async(change:NonNullable<Parameters<typeof fixtureRpc<typeof ChangeProjectRequestSchema,typeof ChangeProjectResponseSchema>>[3]["change"]>)=>{
    const r=await fixtureRpc(dispatch,p.changeProject,admin,{projectId,change,precondition:pre(v)});
    v++;assert.equal(r.body.project?.version,v);return r.body.project!;
  };
@@ -127,7 +126,7 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  await fixtureRpc(dispatch,f.performWorkOrder,viewer,start);
  assert.equal((await fixtureRpc(dispatch,f.performWorkOrder,viewer,start)).body.receipt?.replayed,true);
  const part={partRequestId:randomUUID(),catalogRevisionId:versionId,quantityCoefficient:125n,quantityScale:2,unit:"each",outcome:PartOutcome.UNKNOWN};
- const perform=async(action:NonNullable<MessageInitShape<typeof PerformWorkOrderRequestSchema>["action"]>,version:bigint,actor=viewer)=>fixtureRpc(dispatch,f.performWorkOrder,actor,{workOrderId,expectedAppointmentVersion:1n,action,precondition:pre(version)});
+ const perform=async(action:NonNullable<Parameters<typeof fixtureRpc<typeof PerformWorkOrderRequestSchema,typeof PerformWorkOrderResponseSchema>>[3]["action"]>,version:bigint,actor=viewer)=>fixtureRpc(dispatch,f.performWorkOrder,actor,{workOrderId,expectedAppointmentVersion:1n,action,precondition:pre(version)});
  assert.equal((await fixtureRpcError(dispatch,f.performWorkOrder,viewer,{workOrderId,expectedAppointmentVersion:1n,action:{case:"requestPart",value:{...part,outcome:PartOutcome.CONFIRMED,externalReference:"unproven"}},precondition:pre(2n)})).status,400);
  await perform({case:"requestPart",value:part},2n);
  await perform({case:"rejectPart",value:{partRequestId:part.partRequestId,reason:"Unavailable"}},3n,admin);
@@ -159,10 +158,11 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await page.reload();await expect(page.getByText("Equipment inspected",{exact:true})).toBeVisible();
    const customer=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":tenantB}});
    const cp=await customer.newPage();await cp.goto(base+"/#customer-project?grantId="+grantId);
-   await expect(cp.getByText("Public milestone",{exact:true})).toBeVisible();
+   await expect(cp.getByRole("listitem").filter({hasText:"Public milestone"})).toBeVisible();
    await expect(cp.getByText("Private W9C fixture",{exact:true})).toHaveCount(0);
    await fixtureRpc(dispatch,p.changeProjectGrant,admin,{grantId,change:{case:"revoke",value:true},precondition:pre(1n)});
-   await cp.reload();await expect(cp.getByText("Public milestone",{exact:true})).toHaveCount(0);
+   await cp.reload();await expect(cp.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+   await expect(cp.getByRole("listitem").filter({hasText:"Public milestone"})).toHaveCount(0);
    assert.equal((await fixtureRpcError(dispatch,p.getCustomerProject,tenantB,{grantId})).status,404);
  }finally{await browser.close();}
  const proof=await sql("SELECT count(*) AS n FROM crm_projects_receipts r LEFT JOIN crm_audit a ON a.tenant_id=r.tenant AND a.request_id=r.original_request_id WHERE a.id IS NULL");
