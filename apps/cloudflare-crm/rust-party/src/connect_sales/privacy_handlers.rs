@@ -185,6 +185,17 @@ impl PrivacyV2Service {
             .iter()
             .map(|(value, version)| EnrichmentV2Service::draft_wire(value, *version))
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        let enrichment_request_history = saved
+            .enrichment_request_history
+            .iter()
+            .map(|(reference, value, version)| {
+                Ok(privacy_wire::PrivacyEnrichmentRequestHistory {
+                    receipt_ref: reference.clone(),
+                    request: Some(EnrichmentV2Service::draft_wire(value, *version)?).into(),
+                    ..Default::default()
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
         Ok(privacy_wire::PrivacyDisclosureBundle {
             case_id: review.case.case_id().as_str().to_owned(),
             case_version: i64::try_from(review.case.version())
@@ -212,7 +223,8 @@ impl PrivacyV2Service {
                     + relationships.len()
                     + identity_merges.len()
                     + saved.quality.len()
-                    + enrichment_requests.len(),
+                    + enrichment_requests.len()
+                    + enrichment_request_history.len(),
             )?,
             account_associations,
             relationships,
@@ -224,6 +236,7 @@ impl PrivacyV2Service {
             quality_findings,
             quality_observations,
             enrichment_requests,
+            enrichment_request_history,
             manifest_payload_complete: unresolved_items.is_empty(),
             unresolved_items,
             ..Default::default()

@@ -341,6 +341,11 @@ message PrivacyQualityRuleOutcomeDisclosure {
   string reason_code = 7;
   int64 evaluated_at_unix_nanos = 8;
 }
+// Original historical request, without idempotency keys or authorization tokens.
+message PrivacyEnrichmentRequestHistory {
+  string receipt_ref = 1;
+  crm.customer_enrichment.v2.EnrichmentRequestDraft request = 2;
+}
 message PrivacyDisclosureBundle {
   string case_id = 1;
   int64 case_version = 2;
@@ -365,6 +370,7 @@ message PrivacyDisclosureBundle {
   repeated crm.data_quality.v3.DataQualityFinding quality_findings = 21;
   repeated crm.data_quality.v3.DataQualityFindingObservation quality_observations = 22;
   repeated crm.customer_enrichment.v2.EnrichmentRequestDraft enrichment_requests = 23;
+  repeated PrivacyEnrichmentRequestHistory enrichment_request_history = 24;
 }
 message GetPrivacyPlanResponse {
   PrivacyCase privacy_case = 1;

@@ -952,7 +952,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    bundle.accountAssociations.length+bundle.relationships.length+bundle.identityMerges.length+
    bundle.qualityJobs.length+bundle.qualityInputs.length+bundle.qualityOutcomes.length+
    bundle.qualityResults.length+bundle.qualityFindings.length+bundle.qualityObservations.length+
-   bundle.enrichmentRequests.length);
+   bundle.enrichmentRequests.length+bundle.enrichmentRequestHistory.length);
  assert.ok(bundle.identityMerges.every(item=>!Object.hasOwn(item,"sourcePartyId")&&!Object.hasOwn(item,"survivorPartyId")));
  assert.ok(bundle.qualityJobs.every(item=>item.partyId===pagingPersonId));
  assert.ok(bundle.qualityResults.every(item=>item.partyId===pagingPersonId));
@@ -1481,9 +1481,14 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    precondition:{expectedVersion:followFinding.resourceVersion,idempotencyKey:"assign-"+followParty}
  })).body.finding;
  assert.ok(assigned?.findingRef&&assigned.currentObservationRef);
+ const acknowledged=(await fixtureRpc(dispatch,findingService.acknowledgeDataQualityFinding,admin,{
+   findingRef:assigned.findingRef,expectedCurrentObservationRef:assigned.currentObservationRef,
+   precondition:{expectedVersion:assigned.resourceVersion,idempotencyKey:"acknowledge-"+followParty}
+ })).body.finding;
+ assert.ok(acknowledged?.findingRef&&acknowledged.currentObservationRef);
  const privateWaiver="Personal waiver text "+randomUUID();
- const waiveInput={findingRef:assigned.findingRef,expectedCurrentObservationRef:assigned.currentObservationRef,
-   reason:privateWaiver,precondition:{expectedVersion:assigned.resourceVersion,idempotencyKey:"waive-"+followParty}};
+ const waiveInput={findingRef:acknowledged.findingRef,expectedCurrentObservationRef:acknowledged.currentObservationRef,
+   reason:privateWaiver,precondition:{expectedVersion:acknowledged.resourceVersion,idempotencyKey:"waive-"+followParty}};
  const waived=(await fixtureRpc(dispatch,findingService.waiveDataQualityFinding,admin,waiveInput)).body.finding;
  assert.equal(waived?.waiverReason,privateWaiver);
  const waiverFindingId=assigned.findingRef.findingId;

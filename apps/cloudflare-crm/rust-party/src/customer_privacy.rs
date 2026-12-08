@@ -2836,6 +2836,8 @@ pub(super) struct ApprovedDisclosureBundle {
     pub(super) identity_merges: Vec<crm_identity_resolution::MergeOperation>,
     pub(super) quality: Vec<super::data_quality::PrivacyQualityDisclosure>,
     pub(super) enrichment_requests: Vec<(crm_customer_enrichment::EnrichmentRequest, i64)>,
+    pub(super) enrichment_request_history:
+        Vec<(String, crm_customer_enrichment::EnrichmentRequest, i64)>,
     pub(super) unresolved: Vec<crm_customer_privacy::PrivacyAccessExportManifestItem>,
 }
 
@@ -2886,6 +2888,7 @@ pub(super) async fn approved_disclosure_bundle(
     let mut identity_targets = Vec::new();
     let mut quality_targets = Vec::new();
     let mut enrichment_targets = Vec::new();
+    let mut enrichment_history_targets = Vec::new();
     let mut unresolved = Vec::new();
     let mut party_version = None;
     for item in manifest.items() {
@@ -2935,6 +2938,12 @@ pub(super) async fn approved_disclosure_bundle(
             crm_customer_enrichment::ENRICHMENT_REQUEST_RECORD_TYPE,
         ) {
             enrichment_targets.push(selection);
+        } else if review.disclosure_item(
+            item,
+            crm_customer_enrichment::MODULE_ID,
+            "customer_enrichment.request-receipt",
+        ) {
+            enrichment_history_targets.push(selection);
         } else if review.disclosure_item(item, crm_parties::MODULE_ID, "crm.parties.party")
             && item.resource_id() == &target
         {
@@ -2943,7 +2952,7 @@ pub(super) async fn approved_disclosure_bundle(
             unresolved.push(item.clone());
         }
     }
-    // Owner adapters supply the reads. D1 executes all eight statements in
+    // Owner adapters supply the reads. D1 executes the statements in
     // one read-only batch, with the same live case/hold and membership guard.
     // No N+1 owner requests or separately timed payload snapshots.
     let results = db
@@ -2998,9 +3007,16 @@ pub(super) async fn approved_disclosure_bundle(
                 expected_version,
                 &enrichment_targets,
             )?,
+            super::customer_enrichment::prepare_approved_history_disclosure(
+                db,
+                actor,
+                case_id,
+                expected_version,
+                !enrichment_history_targets.is_empty(),
+            )?,
         ])
         .await?;
-    if results.len() != 8 || results.iter().any(|result| !result.success()) {
+    if results.len() != 9 || results.iter().any(|result| !result.success()) {
         return Err(worker::Error::RustError(
             "PRIVACY_DISCLOSURE_BUNDLE_READ_UNCONFIRMED".into(),
         ));
@@ -3120,6 +3136,12 @@ pub(super) async fn approved_disclosure_bundle(
             return Ok(Err(changed()));
         }
     }
+    let enrichment_request_history = super::customer_enrichment::decode_approved_history_disclosure(
+        &results[8],
+        &actor.tenant,
+        target.as_str(),
+        &enrichment_history_targets,
+    )?;
     if !contact_versions.is_empty()
         || !consent_versions.is_empty()
         || !account_versions.is_empty()
@@ -3134,6 +3156,7 @@ pub(super) async fn approved_disclosure_bundle(
             + identity_merges.len()
             + quality.len()
             + enrichment_requests.len()
+            + enrichment_request_history.len()
             + unresolved.len()
             != manifest.items().len()
     {
@@ -3149,6 +3172,7 @@ pub(super) async fn approved_disclosure_bundle(
         identity_merges,
         quality,
         enrichment_requests,
+        enrichment_request_history,
         unresolved,
     }))
 }

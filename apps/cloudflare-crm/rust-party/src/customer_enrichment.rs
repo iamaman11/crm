@@ -2515,6 +2515,110 @@ pub(super) fn decode_approved_disclosure(
         .collect()
 }
 
+fn privacy_receipt_reference(
+    tenant: &str,
+    party_id: &str,
+    request_id: &str,
+    key: &str,
+    version: u64,
+) -> Result<String> {
+    Ok(format!(
+        "enrichment-receipt-{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&(
+                "crm.customer-enrichment.request-receipt/v1",
+                tenant,
+                party_id,
+                request_id,
+                key,
+                version,
+            ))
+            .map_err(|_| invalid_response_evidence())?
+        )
+    ))
+}
+
+pub(super) fn prepare_approved_history_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+    requested: bool,
+) -> Result<worker::d1::D1PreparedStatement> {
+    bind(
+        db,
+        "SELECT r.key,r.state,CAST(r.version AS TEXT) AS version,q.id AS request_id
+         FROM crm_enrichment_request_receipts r
+         JOIN crm_enrichment_requests q ON q.tenant=r.tenant AND q.id=json_extract(r.state,'$.request_id')
+         JOIN crm_privacy_approved_party_export_target v ON v.tenant=q.tenant AND v.party_id=q.party_id
+         WHERE r.tenant=? AND v.case_id=? AND v.case_version=?
+           AND json_extract(r.state,'$.target.resource_id')=v.party_id
+           AND r.version<=q.version AND ?='1'
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=q.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')
+         ORDER BY r.key",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(if requested { "1" } else { "0" }),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_history_disclosure(
+    result: &worker::D1Result,
+    tenant: &str,
+    party_id: &str,
+    targets: &[(String, u64)],
+) -> Result<Vec<(String, EnrichmentRequest, i64)>> {
+    #[derive(Deserialize)]
+    struct HistoryRow {
+        key: String,
+        state: String,
+        version: String,
+        request_id: String,
+    }
+    let mut expected = targets
+        .iter()
+        .cloned()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut selected = Vec::new();
+    for row in result.results::<HistoryRow>()? {
+        let version = row
+            .version
+            .parse::<u64>()
+            .map_err(|_| invalid_response_evidence())?;
+        let reference =
+            privacy_receipt_reference(tenant, party_id, &row.request_id, &row.key, version)?;
+        let Some(expected_version) = expected.remove(&reference) else {
+            continue;
+        };
+        let request = decode_enrichment_request_state(row.state.as_bytes())
+            .map_err(|_| invalid_response_evidence())?;
+        if expected_version != version
+            || version == 0
+            || request.request_id().as_str() != row.request_id
+            || request.tenant_id().as_str() != tenant
+            || request.target().resource_id != party_id
+            || !local_request_policy_valid(&request)
+        {
+            return Err(invalid_response_evidence());
+        }
+        selected.push((
+            reference,
+            request,
+            i64::try_from(version).map_err(|_| invalid_response_evidence())?,
+        ));
+    }
+    if !expected.is_empty() {
+        return Err(invalid_response_evidence());
+    }
+    selected.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(selected)
+}
+
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
     tenant: &str,
@@ -2670,20 +2774,13 @@ pub(super) async fn privacy_scope_inventory(
                 return Err(invalid());
             }
             // Never disclose the mutation key or its original request ID.
-            let opaque = format!(
-                "enrichment-receipt-{:x}",
-                Sha256::digest(
-                    serde_json::to_vec(&(
-                        "crm.customer-enrichment.request-receipt/v1",
-                        tenant,
-                        party_id,
-                        value.request_id().as_str(),
-                        &row.key,
-                        version,
-                    ))
-                    .map_err(|_| invalid())?
-                )
-            );
+            let opaque = privacy_receipt_reference(
+                tenant,
+                party_id,
+                value.request_id().as_str(),
+                &row.key,
+                version,
+            )?;
             resources.push(
                 ScopeResource::new(
                     "customer_enrichment.request-receipt",
