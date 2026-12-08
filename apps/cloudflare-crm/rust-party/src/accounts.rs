@@ -78,11 +78,7 @@ pub(super) async fn load(db: &D1Database, tenant: &str, id: &str) -> Result<Opti
     .transpose()
 }
 
-pub(super) async fn privacy_minimized(
-    db: &D1Database,
-    tenant: &str,
-    id: &str,
-) -> Result<bool> {
+pub(super) async fn privacy_minimized(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
     Ok(bind(
         db,
         "SELECT account_id AS id FROM crm_privacy_account_minimizations WHERE tenant=? AND account_id=?",
@@ -404,7 +400,9 @@ pub(super) async fn update_typed(
     let Some(mut account) = current.map_err(storage_failure)? else {
         return Err(rejected("NOT_FOUND", ErrorCategory::NotFound));
     };
-    if privacy_minimized(db, tenant, id).await.map_err(storage_failure)?
+    if privacy_minimized(db, tenant, id)
+        .await
+        .map_err(storage_failure)?
         && input.name != account.name()
     {
         return Err(rejected(

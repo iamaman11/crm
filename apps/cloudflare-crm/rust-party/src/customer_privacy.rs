@@ -746,7 +746,9 @@ async fn preview_scope_at_stage(
                     id_as_record(account.account_id().as_str())?,
                     version(account.version())?,
                     DataClass::Personal,
-                    if accounts::privacy_minimized(db, tenant, account.account_id().as_str()).await? {
+                    if accounts::privacy_minimized(db, tenant, account.account_id().as_str())
+                        .await?
+                    {
                         EvidenceClass::ImmutableRequiredEvidence
                     } else {
                         EvidenceClass::RetainMinimizedEvidence
@@ -3984,7 +3986,11 @@ pub(super) async fn finish_privacy_case(
                         .map_err(|error| worker::Error::RustError(error.code))?;
                         let key = format!(
                             "privacy-account-{}",
-                            digest("account", input.case_id, &json!(item.resource_id().as_str()))
+                            digest(
+                                "account",
+                                input.case_id,
+                                &json!(item.resource_id().as_str())
+                            )
                         );
                         if let Some(state) = accounts::prepare_privacy_minimization(
                             db,
