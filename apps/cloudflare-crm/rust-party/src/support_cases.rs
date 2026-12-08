@@ -880,8 +880,15 @@ pub(super) struct PublicReply {
     pub customer_grant_id: Option<String>,
     pub template_id: Option<String>,
     pub template_version: Option<i64>,
-    pub template_steps: Option<String>,
+    #[serde(deserialize_with = "decode_optional_steps")]
+    pub template_steps: Option<Vec<String>>,
     idem_digest: String,
+}
+
+fn decode_optional_steps<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<Vec<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|json| serde_json::from_str(&json).map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 #[derive(Deserialize)]

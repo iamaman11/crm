@@ -170,6 +170,9 @@ pub(crate) async fn list_feedback(db:&D1Database,tenant:&str,case_id:&str,cursor
     }
     Ok((rows,next,summary))
 }
+pub(crate) async fn own_knowledge(db: &D1Database, tenant: &str, case_id: &str, actor: &str, revision_id: &str) -> Result<Option<KnowledgeOutcome>> {
+    bind(db, &format!("SELECT {KNOWLEDGE} FROM crm_support_portal_knowledge_outcomes WHERE tenant=? AND case_id=? AND actor=? AND revision_id=?"), &[text(tenant),text(case_id),text(actor),text(revision_id)])?.first(None).await
+}
 pub(crate) async fn list_knowledge(db:&D1Database,tenant:&str,case_id:&str,cursor:i64,size:usize)->Result<(Vec<KnowledgeOutcome>,Option<String>)> {
     let mut rows=bind(db,&format!("SELECT {KNOWLEDGE} FROM crm_support_portal_knowledge_outcomes WHERE tenant=? AND case_id=? ORDER BY revision_id,actor LIMIT ? OFFSET ?"),
         &[text(tenant),text(case_id),number((size+1) as i64),number(cursor)])?.all().await?.results::<KnowledgeOutcome>()?;

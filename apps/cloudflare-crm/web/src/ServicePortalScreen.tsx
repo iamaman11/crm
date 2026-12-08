@@ -217,7 +217,8 @@ function PortalSurveyForm({scope,caseVersion,survey,canAnswer,reload}:{scope:Sco
   </section>;
 }
 function PortalArticleOutcome({scope,article}:{scope:Scope;article:PortalKnowledgeArticle}){
-  const [done,setDone]=useState(false);
+  const [saved,setDone]=useState(false);
+  const done=saved||!!article.ownOutcome;
   const [opened,setOpened]=useState("");
   const [cursor,setCursor]=useState("");
   const query=useQuery(useCallback((signal:AbortSignal)=>api.support.listPortalCases({scope,page:{pageSize:25,pageToken:cursor}},{signal}),[scope.grantId,scope.caseId,cursor]));
@@ -233,7 +234,7 @@ function PortalArticleOutcome({scope,article}:{scope:Scope;article:PortalKnowled
     {!done&&<><Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>save(PortalKnowledgeOutcomeKind.SOLVED_WITHOUT_NEW_CASE)}>Решено без нового обращения</Button>
       <QueryNotice query={query}/>
       <SelectField label="Или выберите созданное вами обращение" value={opened} disabled={query.busy||mutation.busy||mutation.pending} onChange={event=>{mutation.changed();setOpened(event.target.value);}}>
-        <option value="">Выберите обращение</option>{query.data?.cases.filter(c=>c.caseId!==scope.caseId).map(c=><option key={c.caseId} value={c.caseId}>{c.subject}</option>)}
+        <option value="">Выберите обращение</option>{query.data?.cases.filter(c=>c.submittedUnderGrant&&c.caseId!==scope.caseId).map(c=><option key={c.caseId} value={c.caseId}>{c.subject}</option>)}
       </SelectField>
       <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
       <Button variant="secondary" disabled={!opened||mutation.busy||mutation.pending} onClick={()=>save(PortalKnowledgeOutcomeKind.NEW_CASE_OPENED)}>Подтвердить созданное обращение</Button></>}

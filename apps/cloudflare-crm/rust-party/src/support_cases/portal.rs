@@ -250,11 +250,12 @@ pub(crate) struct CaseSummary {
     pub status: CaseStatus,
     pub version: i64,
     pub created_at: i64,
+    pub submitted_under_grant: i64,
 }
 
 pub(crate) async fn list_cases(ctx: &Context<'_>, grant: &str, cursor: &str, size: usize) -> Result<(Vec<CaseSummary>,Option<String>)> {
     let now=now_nanos();
-    let mut rows=bind(ctx.db,"SELECT c.id,c.subject,c.status,c.version,c.created_at FROM crm_support_portal_case_authority g JOIN crm_support_cases c ON c.tenant=g.tenant AND c.id=g.case_id WHERE g.tenant=? AND g.grant_id=? AND g.subject=? AND c.id>? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER)) ORDER BY c.id LIMIT ?",
+    let mut rows=bind(ctx.db,"SELECT c.id,c.subject,c.status,c.version,c.created_at,CASE WHEN c.portal_intake_grant_id=g.grant_id THEN 1 ELSE 0 END AS submitted_under_grant FROM crm_support_portal_case_authority g JOIN crm_support_cases c ON c.tenant=g.tenant AND c.id=g.case_id WHERE g.tenant=? AND g.grant_id=? AND g.subject=? AND c.id>? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER)) ORDER BY c.id LIMIT ?",
         &[text(ctx.tenant),text(grant),text(ctx.actor),text(cursor),number(now/1_000_000_000),number(now),number(now),number((size+1) as i64)])?.all().await?.results::<CaseSummary>()?;
     let next=if rows.len()>size {rows.pop();rows.last().map(|row|row.id.clone())} else {None};
     Ok((rows,next))

@@ -173,7 +173,7 @@ fn public_reply_wire(reply: owner::PublicReply) -> wire::CasePublicReply {
     let template_use = match (reply.template_id, reply.template_version, reply.template_steps) {
         (Some(template_id), Some(template_version), Some(steps)) => Some(wire::CaseReplyTemplateUse {
             template_id, template_version,
-            completed_steps: serde_json::from_str(&steps).unwrap_or_default(),
+            completed_steps: steps,
             ..Default::default()
         }),
         _ => None,
@@ -1288,7 +1288,7 @@ impl wire::CaseService for SupportV2Service {
         let can_submit=owner::portal::intake_scope(&context,&scope.grant_id).await.map_err(|e|self.read_error(e))?.is_some();
         self.require_portal(&db,scope).await?;
         RpcResponse::ok(wire::ListPortalCasesResponse {
-            cases: rows.into_iter().map(|row|wire::PortalCaseSummary {case_id:row.id,subject:row.subject,status:wire_status(row.status).into(),case_version:row.version,created_at:time(row.created_at).into(),..Default::default()}).collect(),
+            cases: rows.into_iter().map(|row|wire::PortalCaseSummary {case_id:row.id,subject:row.subject,status:wire_status(row.status).into(),case_version:row.version,created_at:time(row.created_at).into(),submitted_under_grant:row.submitted_under_grant==1,..Default::default()}).collect(),
             can_submit,page_info:page_info(next).into(),..Default::default()
         })
     }
@@ -1309,7 +1309,7 @@ impl wire::CaseService for SupportV2Service {
         let (record,receipt)=self.write_result("SubmitPortalCase",
             owner::create_portal_case(&context,&scope.grant_id,&scope.case_id,&input.new_case_id,&input.subject,&input.description).await,|row|row.version)?;
         RpcResponse::ok(wire::SubmitPortalCaseResponse {
-            case:Some(wire::PortalCaseSummary {case_id:record.id,subject:record.subject,status:wire_status(record.status).into(),case_version:record.version,created_at:time(record.created_at).into(),..Default::default()}).into(),
+            case:Some(wire::PortalCaseSummary {case_id:record.id,subject:record.subject,status:wire_status(record.status).into(),case_version:record.version,created_at:time(record.created_at).into(),submitted_under_grant:true,..Default::default()}).into(),
             receipt:Some(receipt).into(),..Default::default()
         })
     }
@@ -1446,21 +1446,26 @@ impl wire::CaseService for SupportV2Service {
             None
         };
         self.require_portal(&db, scope).await?;
+        let mut articles = Vec::with_capacity(rows.len());
+        for row in rows {
+            let own_outcome = owner::portal_outcomes::own_knowledge(&db, &tenant, &scope.case_id, &self.0.actor, &row.revision_id).await.map_err(|e| self.read_error(e))?
+                .map(|record| portal_knowledge_wire(record, false)).transpose()?;
+            articles.push(wire::PortalKnowledgeArticle {
+                article_id: row.article_id,
+                revision_id: row.revision_id,
+                locale: row.locale,
+                revision_number: row.revision_number,
+                version: row.version,
+                title: row.content.title,
+                summary: row.content.summary,
+                body: row.content.body,
+                own_outcome: own_outcome.into(),
+                ..Default::default()
+            });
+        }
+        self.require_portal(&db, scope).await?;
         RpcResponse::ok(wire::SearchPortalKnowledgeResponse {
-            articles: rows
-                .into_iter()
-                .map(|row| wire::PortalKnowledgeArticle {
-                    article_id: row.article_id,
-                    revision_id: row.revision_id,
-                    locale: row.locale,
-                    revision_number: row.revision_number,
-                    version: row.version,
-                    title: row.content.title,
-                    summary: row.content.summary,
-                    body: row.content.body,
-                    ..Default::default()
-                })
-                .collect(),
+            articles,
             page_info: page_info(next).into(),
             ..Default::default()
         })

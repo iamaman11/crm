@@ -266,6 +266,8 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.equal((await fixtureRpcError(dispatch,c.updateQueue,admin,{queueId:otherQueue,name:"Inactive team",active:true,teamId:teamB,precondition:pre(1n)})).status,400);
   assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.teamId,teamB);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  // Restore the active queue for subsequent customer intake acceptance.
+  assert.equal((await fixtureRpc(dispatch,m.updateTeam,admin,{teamId:teamB,active:true,precondition:pre(2n)})).status,200);
   // Public replies are immutable, separately projected and never transport effects.
   const replyInput={caseId,expectedCaseVersion:11n,text:"Public answer",precondition:pre()};
   assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,viewer,replyInput)).status,403);
@@ -340,10 +342,6 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.deepEqual([...firstOwnPage.cases,...secondOwnPage.cases].map(item=>item.caseId).sort(),[caseId,intake.newCaseId].sort());
   assert.equal((await fixtureRpc(dispatch,c.getCase,admin,{caseId:intake.newCaseId})).body.case?.accountId,account);
   assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId:intake.newCaseId})).status,404);
-  await fixtureRpc(dispatch,c.revokeCasePortalGrant,admin,{caseId,grantId:intakeGrantId,precondition:pre(1n)});
-  assert.equal((await fixtureRpcError(dispatch,c.getPortalCase,tenantB,{scope:childScope})).status,404);
-  assert.equal((await fixtureRpcError(dispatch,c.listPortalCases,tenantB,{scope:intakeScope})).status,404);
-  console.log(JSON.stringify({event:"crm.service.portal-intake.native",result:"PASS",explicit_permission:true,canonical_case:true,own_scope:true,original_receipt:true,revocation:true,pagination:true}));
   assert.equal((await fixtureRpcError(dispatch,c.issueCasePortalGrant,admin,{...grantInput,expiresAt:{seconds:grantInput.expiresAt.seconds+1n,nanos:0}})).status,409);
   const grants=(await fixtureRpc(dispatch,c.listCasePortalGrants,admin,{caseId,receiptIdempotencyKey:grantInput.precondition.idempotencyKey})).body;
   assert.equal(grants.grants.length,2);
@@ -394,6 +392,19 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.equal((await fixtureRpcError(dispatch,c.recordPortalKnowledgeOutcome,tenantB,{...knowledgeOutcome,precondition:pre()})).status,404);
   assert.equal((await fixtureRpc(dispatch,c.recordPortalKnowledgeOutcome,tenantB,knowledgeOutcome)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId})).body.articles.length,0);
+  const openedArticle=randomUUID(),openedRevision=randomUUID();
+  await fixtureRpc(dispatch,KnowledgeService.method.createArticleRevision,admin,{articleId:openedArticle,revisionId:openedRevision,locale,content:{title:"Follow-up "+openedArticle,body:"Contact support",summary:"Follow-up",category:"Help",tags:[],source:"Internal"},expectedPreviousRevision:0n,precondition:pre()});
+  await fixtureRpc(dispatch,KnowledgeService.method.submitArticleReview,admin,{articleId:openedArticle,revisionId:openedRevision,locale,precondition:pre(1n)});
+  await fixtureRpc(dispatch,KnowledgeService.method.publishArticleRevision,reviewer,{articleId:openedArticle,revisionId:openedRevision,locale,precondition:pre(2n)});
+  const openedOutcome={scope:intakeScope,articleId:openedArticle,revisionId:openedRevision,locale,revisionVersion:3n,outcome:PortalKnowledgeOutcomeKind.NEW_CASE_OPENED,openedCaseId:intake.newCaseId,precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,c.recordPortalKnowledgeOutcome,tenantB,{...openedOutcome,openedCaseId:accountCase})).status,404);
+  assert.equal((await fixtureRpc(dispatch,c.recordPortalKnowledgeOutcome,tenantB,openedOutcome)).body.outcome?.openedCaseId,intake.newCaseId);
+  assert.equal((await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope:intakeScope,query:openedArticle})).body.articles[0]?.ownOutcome?.openedCaseId,intake.newCaseId);
+  assert.equal((await fixtureRpc(dispatch,c.listCaseCustomerOutcomes,viewer,{caseId})).body.newCaseOpened,1);
+  await fixtureRpc(dispatch,c.revokeCasePortalGrant,admin,{caseId,grantId:intakeGrantId,precondition:pre(1n)});
+  assert.equal((await fixtureRpcError(dispatch,c.getPortalCase,tenantB,{scope:childScope})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.listPortalCases,tenantB,{scope:intakeScope})).status,404);
+  console.log(JSON.stringify({event:"crm.service.portal-intake.native",result:"PASS",explicit_permission:true,canonical_case:true,own_scope:true,original_receipt:true,revocation:true,pagination:true}));
   const revoke={caseId,grantId,precondition:pre(1n)};
   assert.equal((await fixtureRpcError(dispatch,c.revokeCasePortalGrant,viewer,revoke)).status,403);
   assert.equal((await fixtureRpc(dispatch,c.revokeCasePortalGrant,admin,revoke)).body.grant?.revoked,true);
@@ -441,13 +452,13 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   console.log(JSON.stringify({event:"crm.service.reply-templates.native",result:"PASS",cas:true,immutable:true,guide_confirmation:true,retired_template_denied:true,original_reply_replay:true,first_public_response:true,tenant:true}));
   // Use a fresh active contact and a resolved case; feedback is signed, not
   // a staff claim. CSAT and explicit decline are distinct facts.
-  const feedbackContact=randomUUID(),feedbackGrant=randomUUID(),feedbackScope={grantId:feedbackGrant,caseId};
-  await fixtureRpc(dispatch,contact.createContactPoint,admin,{contactPointId:feedbackContact,partyId:party,kind:ContactPointKind.EMAIL,value:foreignIdentity,preferred:false,precondition:pre()});
+  const feedbackContact=contactId,feedbackGrant=randomUUID(),feedbackScope={grantId:feedbackGrant,caseId};
+  await fixtureRpc(dispatch,contact.updateContactPoint,admin,{contactPointId:feedbackContact,value:foreignIdentity,status:ContactPointStatus.ACTIVE,preferred:false,precondition:pre(2n)});
   await fixtureRpc(dispatch,c.resolveCase,admin,{caseId,resolutionReason:"Customer feedback fixture",precondition:pre(11n)});
   await fixtureRpc(dispatch,c.issueCasePortalGrant,admin,{...grantInput,grantId:feedbackGrant,contactPointId:feedbackContact,expectedCaseVersion:12n,precondition:pre()});
   const surveyId=randomUUID(),declineSurveyId=randomUUID();
-  await fixtureRpc(dispatch,CaseDepthService.method.saveFeedbackSurvey,admin,{surveyId,kind:1,question:"Satisfied?",active:true,precondition:pre()});
-  await fixtureRpc(dispatch,CaseDepthService.method.saveFeedbackSurvey,admin,{surveyId:declineSurveyId,kind:2,question:"Recommend?",active:true,precondition:pre()});
+  await fixtureRpc(dispatch,CaseDepthService.method.saveFeedbackSurvey,admin,{surveyId,kind:"csat",question:"Satisfied?",active:true,precondition:pre()});
+  await fixtureRpc(dispatch,CaseDepthService.method.saveFeedbackSurvey,admin,{surveyId:declineSurveyId,kind:"nps",question:"Recommend?",active:true,precondition:pre()});
   const feedback={scope:feedbackScope,expectedCaseVersion:12n,surveyId,surveyVersion:1n,outcome:FeedbackEvidenceOutcome.ANSWER,score:5,comment:"Actual fixture response",precondition:pre()};
   assert.equal((await fixtureRpcError(dispatch,c.submitPortalFeedback,viewer,feedback)).status,404);
   assert.equal((await fixtureRpcError(dispatch,c.submitPortalFeedback,tenantB,{...feedback,score:0})).status,400);
