@@ -3189,13 +3189,12 @@ pub(super) async fn approved_disclosure_bundle(
         target.as_str(),
         &import_targets,
     )?;
-    let enrichment_evidence =
-        super::customer_enrichment::decode_approved_evidence_disclosure(
-            &results[10..],
-            &actor.tenant,
-            target.as_str(),
-            &enrichment_evidence_targets,
-        )?;
+    let enrichment_evidence = super::customer_enrichment::decode_approved_evidence_disclosure(
+        &results[10..],
+        &actor.tenant,
+        target.as_str(),
+        &enrichment_evidence_targets,
+    )?;
     if !contact_versions.is_empty()
         || !consent_versions.is_empty()
         || !account_versions.is_empty()

@@ -2742,7 +2742,9 @@ pub(super) fn decode_approved_evidence_disclosure(
             evidence.receipt.receipt_id().as_str(),
             1,
         )? {
-            selected.responses.push((evidence.receipt, evidence.generation));
+            selected
+                .responses
+                .push((evidence.receipt, evidence.generation));
         }
         for suggestion in evidence.suggestions {
             if take(
@@ -2767,7 +2769,11 @@ pub(super) fn decode_approved_evidence_disclosure(
             || suggestion.request_id().as_str() != saved.request_id
             || suggestion.response_receipt_id().as_str() != saved.response_receipt_id
             || !saved.decision.matches_suggestion(&suggestion)
-            || !take(REVIEW_DECISION_RECORD_TYPE, saved.decision.decision_id().as_str(), 1)?
+            || !take(
+                REVIEW_DECISION_RECORD_TYPE,
+                saved.decision.decision_id().as_str(),
+                1,
+            )?
         {
             return Err(invalid());
         }
@@ -2776,7 +2782,11 @@ pub(super) fn decode_approved_evidence_disclosure(
     for row in results[2].results::<StoredApplication>()? {
         let saved = decode_application(row, tenant, false)?;
         if saved.attempt.target().resource_id != party_id
-            || !take(APPLICATION_ATTEMPT_RECORD_TYPE, saved.attempt.attempt_id().as_str(), 1)?
+            || !take(
+                APPLICATION_ATTEMPT_RECORD_TYPE,
+                saved.attempt.attempt_id().as_str(),
+                1,
+            )?
         {
             return Err(invalid());
         }
