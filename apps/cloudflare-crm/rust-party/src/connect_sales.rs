@@ -996,6 +996,8 @@ struct SalesV2Service {
     env: Arc<Env>,
     tenant: String,
     actor: String,
+    role: String,
+    scope_grant_id: Option<String>,
     admin: bool,
     request_id: String,
 }
@@ -2003,6 +2005,8 @@ pub(super) fn router(
         env: Arc::clone(&env),
         tenant: tenant.to_owned(),
         actor: actor.to_owned(),
+        role: verified.role.clone(),
+        scope_grant_id: verified.scope_grant_id.clone(),
         admin: verified.role == "admin",
         request_id: request_id.to_owned(),
     };

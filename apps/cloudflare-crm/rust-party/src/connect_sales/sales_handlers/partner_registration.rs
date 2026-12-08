@@ -115,9 +115,9 @@ impl SalesV2Service {
         input: sale_wire::RegisterDealPartnerRequest,
     ) -> ServiceResult<sale_wire::RegisterDealPartnerResponse> {
         Self::id(&input.partner_account_id)?;
-        if self.actor.role == "partner"
+        if self.role == "partner"
             && input.grant.as_option().is_none_or(|grant| {
-                self.actor.scope_grant_id.as_deref() != Some(grant.grant_id.as_str())
+                self.scope_grant_id.as_deref() != Some(grant.grant_id.as_str())
             })
         {
             return Err(ConnectError::permission_denied(
@@ -204,17 +204,23 @@ impl SalesV2Service {
         input: sale_wire::GetPartnerPortalRequest,
     ) -> ServiceResult<sale_wire::GetPartnerPortalResponse> {
         Self::id(&input.grant_id)?;
-        if self.actor.role != "partner"
-            || self.actor.scope_grant_id.as_deref() != Some(input.grant_id.as_str())
+        if self.role != "partner"
+            || self.scope_grant_id.as_deref() != Some(input.grant_id.as_str())
         {
             return Err(ConnectError::permission_denied(
                 "SALES_PARTNER_GRANT_DENIED",
             ));
         }
         let db = self.d1()?;
+        let actor = crate::access::Actor {
+            tenant: self.tenant.clone(),
+            role: self.role.clone(),
+            identity: self.actor.clone(),
+            scope_grant_id: self.scope_grant_id.clone(),
+        };
         let portal = owner::portal(
             &db,
-            &self.actor,
+            &actor,
             &input.grant_id,
             input.expected_grant_version,
         )
