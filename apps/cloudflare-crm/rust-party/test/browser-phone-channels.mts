@@ -5,7 +5,7 @@ import type {BrowserSql} from "./browser-boundaries.mts";
 import {matchesRpcPath} from "./browser-boundaries.mts";
 import {PhoneChannelsService} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
 import {fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
-import {phoneSmsSource,phoneCallSource,phoneSmsLabel,phoneBody} from "./phone-channels.mts";
+import {phoneSmsSource,phoneCallSource,phoneSmsLabel,phoneBody,phoneReplySource,phoneReplyBrowserThread} from "./phone-channels.mts";
 type Options={
   page:Page;viewerPage:Page;foreignPage:Page;base:string;tenantA:string;sql:BrowserSql;
   navigate:(hash:string,title:string)=>Promise<unknown>;reloadDocument:()=>Promise<unknown>;
@@ -51,5 +51,26 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   await foreignPage.goto(base+"/#"+smsHash);
   await expect(foreignPage.getByText("Диалог недоступен по текущим правам.",{exact:true})).toBeVisible();
   await expect(foreignPage.getByText(phoneBody,{exact:true})).toHaveCount(0);
-  checkpoint("W9D signed SMS and call lifecycle, common Inbox and mobile exact target");
+  const browserThread=(await sql("SELECT thread_id FROM crm_phone_threads WHERE tenant=? AND source_id=? AND provider_thread_id=?",tenantA,phoneReplySource,phoneReplyBrowserThread))[0];
+  assert.ok(browserThread?.thread_id);
+  const replyHash="telegram?channel=phone&source="+encodeURIComponent(phoneReplySource)+"&thread="+encodeURIComponent(String(browserThread.thread_id));
+  await viewerPage.goto(base+"/#"+replyHash);
+  await expect(viewerPage.getByRole("link",{name:"Подтверждённый контакт",exact:true})).toBeVisible();
+  await expect(viewerPage.getByLabel("Ответ на SMS",{exact:true})).toBeVisible();
+  await viewerPage.getByLabel("Ответ на SMS",{exact:true}).fill("W9D browser isolated reply");
+  const queueMethod=PhoneChannelsService.method.queueSmsReply;
+  const queue=viewerPage.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(queueMethod))&&r.request().method()==="POST");
+  await viewerPage.getByRole("button",{name:"Поставить SMS в очередь",exact:true}).click();
+  await assertMutation(await queue,queueMethod.name);
+  await expect(viewerPage.getByText("Ожидает отправки",{exact:true})).toBeVisible();
+  await viewerPage.reload();
+  await expect(viewerPage.getByText("W9D browser isolated reply",{exact:true})).toBeVisible();
+  const transition=PhoneChannelsService.method.transitionSmsReply;
+  const cancelled=viewerPage.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(transition))&&r.request().method()==="POST");
+  await viewerPage.getByRole("button",{name:"Отменить ответ",exact:true}).click();
+  await assertMutation(await cancelled,transition.name);
+  await expect(viewerPage.getByText("Ответ отменён до отправки",{exact:true})).toBeVisible();
+  await expect(viewerPage.getByRole("button",{name:"Поставить SMS в очередь",exact:true})).toBeVisible();
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_sms_replies WHERE tenant=? AND thread_id=? AND state='cancelled'",tenantA,String(browserThread.thread_id)),[{n:1}]);
+  checkpoint("W9D signed SMS and call lifecycle, common Inbox, verified support reply queue/cancel and mobile exact target");
 }

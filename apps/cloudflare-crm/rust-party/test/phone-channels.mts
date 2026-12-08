@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {PhoneChannelsService,PhoneChannel as C,PhoneDirection as D,SmsProviderStatus as S,CallProviderStatus as K,PhoneObservationDisposition as O} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
+import {PhoneChannelsService,PhoneChannel as C,PhoneDirection as D,SmsProviderStatus as S,CallProviderStatus as K,PhoneObservationDisposition as O,SmsReplyState as R} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
+import {ContactPointService,ContactPointKind} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import {ConsentAuthorizationService,CommunicationChannel,EvaluationReason} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {TelegramInboxService} from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
 import {dispatchFixtureRpc,fixtureRpc,fixtureRpcError,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -9,14 +11,16 @@ export const phoneCallSource="w9-call-fixture";
 export const phoneSmsLabel="W9D SMS fixture";
 export const phoneCallLabel="W9D call fixture";
 export const phoneBody="W9D isolated SMS searchable phrase";
+export const phoneReplySource="w9-sms-reply-fixture";
+export const phoneReplyBrowserThread="browser-reply-thread";
 
 type Fixture={
   dispatch:RpcDispatch;sql:(query:string,...params:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;knownService:string;unknownService:string;
+  admin:string;viewer:string;tenantB:string;knownService:string;unknownService:string;partyId:string;
 };
 const pre=(expectedVersion?:bigint)=>expectedVersion===undefined?{idempotencyKey:randomUUID()}:{idempotencyKey:randomUUID(),expectedVersion};
 
-export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,knownService,unknownService}:Fixture){
+export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,knownService,unknownService,partyId}:Fixture){
   const rpc=PhoneChannelsService.method;
   const register={sourceId:phoneSmsSource,channel:C.SMS,label:phoneSmsLabel,adapterIdentity:"service:ci-fixture.access",precondition:pre()};
   assert.equal((await fixtureRpcError(dispatch,rpc.registerPhoneSource,viewer,register)).status,403);
@@ -164,6 +168,134 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
   assert.ok([403,404].includes((await fixtureRpcError(dispatch,rpc.observePhoneEvent,knownService,{...first,providerEventId:"sms-revoked",precondition:pre()})).status));
   assert.equal((await fixtureRpc(dispatch,rpc.getPhoneThread,viewer,{threadId})).body.thread?.sourceEnabled,false);
   assert.equal((await records()).length,2);
+  // Isolated fixture: the original ContactPoint production verification is
+  // email-only. This test seeds the original persisted verified Phone state;
+  // no API manufactures proof, no real provider or number is contacted.
+  const replySource={...register,sourceId:phoneReplySource,label:"W9D support SMS reply fixture",precondition:pre()};
+  await fixtureRpc(dispatch,rpc.registerPhoneSource,admin,replySource);
+  const employeeIdentity="native-viewer@example.test";
+  const grant={sourceId:phoneReplySource,employeeIdentity,enabled:true,precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.setSmsReplyGrant,viewer,grant)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.setSmsReplyGrant,knownService,grant)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.setSmsReplyGrant,admin,{...grant,sourceId:phoneCallSource})).status,400);
+  const granted=await fixtureRpc(dispatch,rpc.setSmsReplyGrant,admin,grant);
+  assert.equal(granted.body.receipt?.resourceVersion,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.setSmsReplyGrant,admin,grant)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpc(dispatch,rpc.listSmsReplyGrants,admin,{sourceId:phoneReplySource,page:{pageSize:25}})).body.grants[0]?.employeeIdentity,employeeIdentity);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listSmsReplyGrants,viewer,{sourceId:phoneReplySource,page:{pageSize:25}})).status,403);
+  const toggle=(enabled:boolean,version:bigint)=>({...grant,enabled,precondition:pre(version)});
+  const participant="+12025550123";
+  const support=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,{
+    ...first,sourceId:phoneReplySource,providerThreadId:"reply-thread",participantSourceId:participant,
+    providerEventId:"inbound-reply-thread",direction:D.INBOUND,observation:sms(S.DELIVERED,"Isolated inbound support request"),precondition:pre(),
+  });
+  const replyThreadId=support.body.threadId;
+  const detail=async(id=replyThreadId)=>(await fixtureRpc(dispatch,rpc.getPhoneThread,viewer,{threadId:id})).body.thread;
+  const version=async(id=replyThreadId)=>{const thread=await detail(id);assert.ok(thread);return thread.version;};
+  const assign={threadId:replyThreadId,employeeIdentity,precondition:pre(await version())};
+  assert.equal((await fixtureRpcError(dispatch,rpc.assignPhoneThread,viewer,assign)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.assignPhoneThread,admin,{...assign,employeeIdentity:"service:ci-fixture.access"})).status,400);
+  const assigned=await fixtureRpc(dispatch,rpc.assignPhoneThread,admin,assign);
+  assert.equal(assigned.body.receipt?.resourceVersion,2n);
+  assert.equal((await fixtureRpc(dispatch,rpc.assignPhoneThread,admin,assign)).body.receipt?.replayed,true);
+  assert.equal((await detail())?.assignedIdentity,employeeIdentity);
+  assert.equal((await detail())?.canQueueSmsReply,false);
+
+  const seedVerified=async(contactPointId:string)=>{
+    // Use original JSON schema and original version/receipt/audit triggers.
+    await sql("UPDATE crm_contact_point_records SET state=json_set(state,'$.verification',json_object('state','verified','evidence_ref','fixture:phone-contact-proof','verified_at_unix_nanos',json_extract(state,'$.updated_at_unix_nanos')),'$.version',2),version=2,idem_key=?,idem_digest=?,request_id=?,last_action='contact_points.verify' WHERE tenant='tenant-a' AND id=?",
+      randomUUID(),randomUUID(),"fixture-phone-contact-proof-"+randomUUID(),contactPointId);
+  };
+  const makeContact=async(number:string)=>{
+    const contactPointId="w9-phone-contact-"+randomUUID();
+    await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{contactPointId,partyId,
+      kind:ContactPointKind.PHONE,value:number,preferred:false,precondition:pre()});
+    return contactPointId;
+  };
+  const contactPointId=await makeContact(participant);
+  const wrongContact=await makeContact("+12025550124");await seedVerified(wrongContact);
+  const link={threadId:replyThreadId,partyId,contactPointId,precondition:pre(await version())};
+  assert.equal((await fixtureRpcError(dispatch,rpc.linkPhoneParticipant,viewer,link)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.linkPhoneParticipant,admin,link)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.linkPhoneParticipant,admin,{...link,contactPointId:wrongContact})).status,403);
+  await seedVerified(contactPointId);
+  const contactBefore=await sql("SELECT state,version FROM crm_contact_point_records WHERE tenant='tenant-a' AND id=?",contactPointId);
+  await fixtureRpc(dispatch,rpc.linkPhoneParticipant,admin,link);
+  assert.equal((await fixtureRpc(dispatch,rpc.linkPhoneParticipant,admin,link)).body.receipt?.replayed,true);
+  assert.deepEqual(await sql("SELECT state,version FROM crm_contact_point_records WHERE tenant='tenant-a' AND id=?",contactPointId),contactBefore);
+  assert.equal((await detail())?.partyId,partyId);
+  assert.equal((await detail())?.contactPointId,contactPointId);
+  assert.equal((await detail())?.canQueueSmsReply,true);
+  const createReply=async(id:string,body="W9D isolated SMS support reply")=>({replyId:id,threadId:replyThreadId,threadVersion:await version(),body,precondition:pre()});
+  const replyList=async(actor=viewer)=>(await fixtureRpc(dispatch,rpc.listSmsReplies,actor,{threadId:replyThreadId,page:{pageSize:25}})).body.replies;
+  const replyState=async(id:string)=>(await replyList()).find(item=>item.replyId===id);
+  const begin=(replyId:string,expected=1n)=>({replyId,transition:{case:"begin" as const,value:{}},precondition:pre(expected)});
+  const cancel=(replyId:string,expected=1n)=>({replyId,transition:{case:"cancel" as const,value:{}},precondition:pre(expected)});
+  const blocked=await createReply("w9-sms-grant-revoked");
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,admin,blocked)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,knownService,blocked)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,tenantB,blocked)).status,404);
+  await fixtureRpc(dispatch,rpc.queueSmsReply,viewer,blocked);
+  assert.equal((await fixtureRpc(dispatch,rpc.queueSmsReply,viewer,blocked)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,viewer,{...blocked,body:"changed"})).status,409);
+  assert.equal((await replyState(blocked.replyId))?.state,R.QUEUED);
+  assert.equal((await replyList(knownService)).find(item=>item.replyId===blocked.replyId)?.body,undefined);
+  assert.equal((await detail())?.canQueueSmsReply,false);
+  await fixtureRpc(dispatch,rpc.setSmsReplyGrant,admin,toggle(false,1n));
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionSmsReply,knownService,begin(blocked.replyId))).status,403);
+  assert.equal((await replyState(blocked.replyId))?.state,R.QUEUED);
+  await fixtureRpc(dispatch,rpc.transitionSmsReply,viewer,cancel(blocked.replyId));
+  await fixtureRpc(dispatch,rpc.setSmsReplyGrant,admin,toggle(true,2n));
+  const pending=await createReply("w9-sms-confirmed","W9D one-shot SMS fixture body");
+  await fixtureRpc(dispatch,rpc.queueSmsReply,viewer,pending);
+  const start=begin(pending.replyId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionSmsReply,viewer,start)).status,403);
+  const firstPermit=await fixtureRpc(dispatch,rpc.transitionSmsReply,knownService,start);
+  assert.deepEqual({id:firstPermit.body.permit?.replyId,recipient:firstPermit.body.permit?.recipientE164,body:firstPermit.body.permit?.body},
+    {id:pending.replyId,recipient:participant,body:pending.body});
+  assert.equal((await fixtureRpc(dispatch,rpc.transitionSmsReply,knownService,start)).body.permit,undefined);
+  assert.equal((await fixtureRpc(dispatch,rpc.getPhoneMutationReceipt,knownService,{idempotencyKey:start.precondition.idempotencyKey})).body.confirmedMutation?.originalRequestId,firstPermit.body.receipt?.requestId);
+  await fixtureRpc(dispatch,rpc.transitionSmsReply,viewer,{replyId:pending.replyId,transition:{case:"markUnknown",value:{}},precondition:pre(2n)});
+  assert.equal((await replyState(pending.replyId))?.state,R.UNKNOWN);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionSmsReply,knownService,begin(pending.replyId,3n))).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionSmsReply,viewer,cancel(pending.replyId,3n))).status,409);
+  await fixtureRpc(dispatch,rpc.setPhoneSourceEnabled,admin,{sourceId:phoneReplySource,enabled:false,precondition:pre(1n)});
+  const confirm={replyId:pending.replyId,transition:{case:"confirm" as const,value:{
+    providerReceiptId:"fixture-original-sms-receipt",providerMessageId:"fixture-original-sms-message",
+  }},precondition:pre(3n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionSmsReply,viewer,confirm)).status,403);
+  const confirmed=await fixtureRpc(dispatch,rpc.transitionSmsReply,knownService,confirm);
+  assert.equal(confirmed.body.permit,undefined);
+  assert.equal((await replyState(pending.replyId))?.state,R.CONFIRMED);
+  assert.equal((await replyState(pending.replyId))?.employeeIdentity,employeeIdentity);
+  assert.equal((await fixtureRpc(dispatch,rpc.transitionSmsReply,knownService,confirm)).body.receipt?.replayed,true);
+  await fixtureRpc(dispatch,rpc.setPhoneSourceEnabled,admin,{sourceId:phoneReplySource,enabled:true,precondition:pre(2n)});
+
+  const deniedReply=await createReply("w9-sms-consent-denied");
+  await fixtureRpc(dispatch,rpc.queueSmsReply,viewer,deniedReply);
+  const scope={partyId,contactPointId,purpose:"customer_support",channel:CommunicationChannel.SMS};
+  await fixtureRpc(dispatch,ConsentAuthorizationService.method.suppressCommunication,admin,{...scope,
+    authorizationId:"w9-sms-deny-"+randomUUID(),jurisdiction:"eu",precondition:pre()});
+  assert.equal((await fixtureRpc(dispatch,ConsentAuthorizationService.method.evaluateConsent,viewer,scope)).body.reason,EvaluationReason.ACTIVE_DENY);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionSmsReply,knownService,begin(deniedReply.replyId))).status,403);
+  assert.equal((await replyState(deniedReply.replyId))?.state,R.QUEUED);
+  await fixtureRpc(dispatch,rpc.transitionSmsReply,viewer,cancel(deniedReply.replyId));
+  assert.equal((await detail())?.canQueueSmsReply,false);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,viewer,await createReply("w9-sms-suppressed"))).status,403);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND action='communications.sms.reply.started' AND subject_id IN ('w9-sms-grant-revoked','w9-sms-consent-denied')"),[{n:0}]);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listSmsReplies,tenantB,{threadId:replyThreadId,page:{pageSize:25}})).status,404);
+  const byParty=await fixtureRpc(dispatch,inbox,viewer,{partyId,search:replySource.label,page:{pageSize:25}});
+  assert.equal(byParty.body.entries.filter(e=>e.target.case==="smsThreadId").length,1);
+  // Separate verified contact for a positive browser queue/cancel without
+  // removing the original deny or weakening the original Consent owner.
+  const browserThread=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,{
+    ...first,sourceId:phoneReplySource,sourceVersion:3n,providerThreadId:phoneReplyBrowserThread,participantSourceId:"+12025550124",
+    providerEventId:"inbound-browser-reply-thread",direction:D.INBOUND,observation:sms(S.DELIVERED,"Browser fixture inbound request"),precondition:pre(),
+  });
+  await fixtureRpc(dispatch,rpc.linkPhoneParticipant,admin,{threadId:browserThread.body.threadId,partyId,contactPointId:wrongContact,precondition:pre(await version(browserThread.body.threadId))});
+  await fixtureRpc(dispatch,rpc.assignPhoneThread,admin,{threadId:browserThread.body.threadId,employeeIdentity,precondition:pre(await version(browserThread.body.threadId))});
+  assert.equal((await detail(browserThread.body.threadId))?.canQueueSmsReply,true);
+  console.log(JSON.stringify({event:"crm.native-sms-reply",result:"PASS",verified_contact_fixture:true,grant_revoke_zero_begin:true,consent_after_queue_zero_begin:true,one_shot_payload:true,disabled_source_recovery:true,physical_provider:false}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.native-phone-channel-observations",result:"PASS",signed_source:true,sms_status:true,call_lifecycle:true,out_of_order:true,replay_receipt:true,encrypted_sms:true,atomic_rollback:true,common_inbox:true,physical_provider:false}));
 }
