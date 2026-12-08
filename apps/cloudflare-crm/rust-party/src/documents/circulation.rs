@@ -22,9 +22,7 @@ async fn event_receipt(
     } else {
         "SELECT state,version,digest,request_id FROM crm_document_artifact_policy_events WHERE tenant=? AND idem_key=?"
     };
-    bind(db, sql, &[text(tenant), text(key)])?
-        .first(None)
-        .await
+    bind(db, sql, &[text(tenant), text(key)])?.first(None).await
 }
 
 fn replay_event<T: DeserializeOwned>(event: Event, digest: &str) -> Result<Saved<T>> {
@@ -54,7 +52,9 @@ async fn confirm_event<T: DeserializeOwned + PartialEq>(
         "DOCUMENT_CIRCULATION_UNCONFIRMED",
     )
     .await
-    .map_err(|failure| crate::diagnostics::mutation_error("documents.circulation", ctx.trace, failure))?;
+    .map_err(|failure| {
+        crate::diagnostics::mutation_error("documents.circulation", ctx.trace, failure)
+    })?;
     match status {
         d1_write::Confirmation::Replayed(event) => replay_event(event, digest),
         d1_write::Confirmation::Applied => {
@@ -69,15 +69,18 @@ async fn confirm_event<T: DeserializeOwned + PartialEq>(
     }
 }
 
-pub(crate) async fn delivery(
-    db: &D1Database,
-    tenant: &str,
-    delivery_id: &str,
-) -> Result<Delivery> {
+pub(crate) async fn delivery(db: &D1Database, tenant: &str, delivery_id: &str) -> Result<Delivery> {
     id(delivery_id)?;
-    let row = bind(db, "SELECT state FROM crm_document_delivery_heads WHERE tenant=? AND delivery_id=?",
-        &[text(tenant),text(delivery_id)])
-        .map_err(|_| storage())?.first::<Row>(None).await.map_err(|_| storage())?.ok_or_else(missing)?;
+    let row = bind(
+        db,
+        "SELECT state FROM crm_document_delivery_heads WHERE tenant=? AND delivery_id=?",
+        &[text(tenant), text(delivery_id)],
+    )
+    .map_err(|_| storage())?
+    .first::<Row>(None)
+    .await
+    .map_err(|_| storage())?
+    .ok_or_else(missing)?;
     decode(&row.state)
 }
 
@@ -102,9 +105,15 @@ pub(crate) async fn policy(
     document_id: &str,
 ) -> Result<Option<ArtifactPolicy>> {
     id(document_id)?;
-    let row = bind(db, "SELECT state FROM crm_document_artifact_policy_heads WHERE tenant=? AND document_id=?",
-        &[text(tenant),text(document_id)])
-        .map_err(|_| storage())?.first::<Row>(None).await.map_err(|_| storage())?;
+    let row = bind(
+        db,
+        "SELECT state FROM crm_document_artifact_policy_heads WHERE tenant=? AND document_id=?",
+        &[text(tenant), text(document_id)],
+    )
+    .map_err(|_| storage())?
+    .first::<Row>(None)
+    .await
+    .map_err(|_| storage())?;
     row.map(|r| decode(&r.state)).transpose()
 }
 
@@ -115,7 +124,10 @@ pub(crate) async fn receipt_evidence(
     key: &str,
     is_delivery: bool,
 ) -> Result<Option<(i64, String)>> {
-    let Some(event) = event_receipt(db, tenant, key, is_delivery).await.map_err(|_| storage())? else {
+    let Some(event) = event_receipt(db, tenant, key, is_delivery)
+        .await
+        .map_err(|_| storage())?
+    else {
         return Ok(None);
     };
     let matches = if is_delivery {
@@ -136,16 +148,22 @@ pub(crate) struct RequestDelivery {
     pub request_signature: bool,
 }
 
-pub(crate) async fn request(
-    ctx: &Context<'_>,
-    input: RequestDelivery,
-) -> Result<Saved<Delivery>> {
+pub(crate) async fn request(ctx: &Context<'_>, input: RequestDelivery) -> Result<Saved<Delivery>> {
     ctx.admin().await?;
     let digest = hash(&("request", &ctx.actor.identity, &input))?;
-    if let Some(event) = event_receipt(ctx.db, &ctx.actor.tenant, ctx.key, true).await.map_err(|_| storage())? {
+    if let Some(event) = event_receipt(ctx.db, &ctx.actor.tenant, ctx.key, true)
+        .await
+        .map_err(|_| storage())?
+    {
         return replay_event(event, &digest);
     }
-    let doc = get(ctx.db, &ctx.actor.tenant, &input.document_id, Some(input.document_version)).await?;
+    let doc = get(
+        ctx.db,
+        &ctx.actor.tenant,
+        &input.document_id,
+        Some(input.document_version),
+    )
+    .await?;
     if doc.status != Status::Issued {
         return Err(conflict("DOCUMENT_DELIVERY_NOT_ISSUED"));
     }
@@ -159,7 +177,11 @@ pub(crate) async fn request(
         expires_at_ms: input.expires_at_ms,
         version: 1,
         revoked: false,
-        signature_state: if input.request_signature { SignatureState::Requested } else { SignatureState::NotRequested },
+        signature_state: if input.request_signature {
+            SignatureState::Requested
+        } else {
+            SignatureState::NotRequested
+        },
         observation: None,
     };
     next.validate_new(now()).map_err(invalid)?;
@@ -173,8 +195,17 @@ pub(crate) async fn change(
     command: Change,
 ) -> Result<Saved<Delivery>> {
     ctx.admin().await?;
-    let digest = hash(&("change", &ctx.actor.identity, delivery_id, expected, &command))?;
-    if let Some(event) = event_receipt(ctx.db, &ctx.actor.tenant, ctx.key, true).await.map_err(|_| storage())? {
+    let digest = hash(&(
+        "change",
+        &ctx.actor.identity,
+        delivery_id,
+        expected,
+        &command,
+    ))?;
+    if let Some(event) = event_receipt(ctx.db, &ctx.actor.tenant, ctx.key, true)
+        .await
+        .map_err(|_| storage())?
+    {
         return replay_event(event, &digest);
     }
     if let Change::Observe(observation) = &command {
@@ -232,14 +263,23 @@ pub(crate) async fn set_policy(
 ) -> Result<Saved<ArtifactPolicy>> {
     ctx.admin().await?;
     let digest = hash(&("policy", &ctx.actor.identity, expected, &input))?;
-    if let Some(event) = event_receipt(ctx.db, &ctx.actor.tenant, ctx.key, false).await.map_err(|_| storage())? {
+    if let Some(event) = event_receipt(ctx.db, &ctx.actor.tenant, ctx.key, false)
+        .await
+        .map_err(|_| storage())?
+    {
         return replay_event(event, &digest);
     }
     let current = policy(ctx.db, &ctx.actor.tenant, &input.document_id).await?;
     if current.as_ref().map(|p| p.version) != expected {
         return Err(conflict("DOCUMENT_ARTIFACT_POLICY_CONFLICT"));
     }
-    let doc = get(ctx.db, &ctx.actor.tenant, &input.document_id, Some(input.document_version)).await?;
+    let doc = get(
+        ctx.db,
+        &ctx.actor.tenant,
+        &input.document_id,
+        Some(input.document_version),
+    )
+    .await?;
     if doc.status != Status::Issued {
         return Err(conflict("DOCUMENT_ARTIFACT_NOT_ISSUED"));
     }
@@ -248,7 +288,10 @@ pub(crate) async fn set_policy(
         document_id: input.document_id,
         document_version: input.document_version,
         artifact_sha256: file.digest,
-        version: expected.unwrap_or(0).checked_add(1).ok_or_else(|| conflict("DOCUMENT_ARTIFACT_POLICY_CONFLICT"))?,
+        version: expected
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| conflict("DOCUMENT_ARTIFACT_POLICY_CONFLICT"))?,
         retain_until_ms: input.retain_until_ms,
         legal_hold: input.legal_hold,
         quarantined: input.quarantined,

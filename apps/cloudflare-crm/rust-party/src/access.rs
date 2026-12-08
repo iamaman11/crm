@@ -463,7 +463,8 @@ pub async fn actor(req: &Request, env: &Env) -> Result<Option<Actor>> {
     // The signed identity and the exact grant resolve the buyer tenant.
     // The header is only a selector and never creates a CRM membership.
     let scoped = match req.path().as_str() {
-        "/crm.sales.v2.QuoteService/GetBuyerQuote" | "/crm.sales.v2.QuoteService/DecideBuyerQuote" => Some((
+        "/crm.sales.v2.QuoteService/GetBuyerQuote"
+        | "/crm.sales.v2.QuoteService/DecideBuyerQuote" => Some((
             "x-crm-buyer-grant",
             "SELECT DISTINCT tenant FROM crm_sales_quote_grant_events WHERE grant_id=? AND json_extract(state,'$.subject')=? LIMIT 2",
         )),
