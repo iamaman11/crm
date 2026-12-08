@@ -125,7 +125,7 @@ function ThreadDetail({sourceId,threadId,recordId,refresh}:{sourceId:string;thre
       {recordId&&<><h3>Найденное сообщение</h3><QueryNotice query={hit}/>
         {!hit.busy&&!hit.error&&!hit.stale&&hit.data?.records.map(item=><RecordItem key={item.recordId} record={item}/>)}
         {!hit.busy&&!hit.error&&hit.data?.records.length===0&&<p>Сообщение недоступно.</p>}</>}
-      <h3>Записи диалога</h3><QueryNotice query={query}/>
+      <h3>Записи диалога</h3><p>По времени последнего принятого события.</p><QueryNotice query={query}/>
       {!query.busy&&!query.error&&!query.stale&&query.data?.records.filter(item=>item.recordId!==recordId).map(item=><RecordItem key={item.recordId} record={item}/>)}
       {!query.busy&&!query.error&&query.data?.records.length===0&&<p>Нет наблюдаемых записей.</p>}
       <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")}

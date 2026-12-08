@@ -298,8 +298,10 @@ pub(super) async fn observe(env:&Env,op:&Mutation<'_>,input:Observation)->Result
             ||Channel::parse(&prior.channel)?!=channel{return Err(Error::Conflict);}
         let prior_revision=parse(&prior.revision)?;
         let classified=input.status.classify(prior_revision,Status::parse(channel,&prior.status)?,input.revision)?;
-        if input.revision>=prior_revision&&body_digest.is_some()&&prior.body_digest.is_some()&&body_digest!=prior.body_digest
-            ||input.revision==prior_revision&&body_digest.is_some()&&prior.body_digest.is_none(){
+        let body_conflict = body_digest.is_some()
+            && ((input.revision>=prior_revision && prior.body_digest.is_some() && body_digest!=prior.body_digest)
+                || (input.revision==prior_revision && prior.body_digest.is_none()));
+        if body_conflict {
             ObservationDisposition::Conflict
         }else{classified}
     }else{ObservationDisposition::Advance};
@@ -371,18 +373,26 @@ pub(super) struct Record{
 }
 pub(super) async fn list_records(env:&Env,actor:&Actor,thread_id:&str,cursor:&str,size:u32,key:Option<&str>)->Result<Page<Record>>{
     let size=limit(size)?;
-    let after=scoped_cursor(thread_id,cursor)?;
+    let (after_time,after_id)=if cursor.is_empty(){(-1,"")}else{
+        let (scope,rest)=cursor.split_once(':').ok_or(Error::Invalid)?;
+        let (time,key)=rest.split_once(':').ok_or(Error::Invalid)?;
+        if scope!=thread_id{return Err(Error::Invalid);}
+        id(key)?;
+        let time=time.parse::<i64>().ok().filter(|v|*v>=0&&v.to_string()==time).ok_or(Error::Invalid)?;
+        (time,key)
+    };
     if let Some(key)=key{id(key)?;if !cursor.is_empty(){return Err(Error::Invalid);}}
     let db=db(env)?;
     let selected=thread(&db,actor,thread_id).await?.ok_or(Error::NotFound)?;
     let rows=statement(&db,"SELECT r.record_id,r.provider_record_id,r.direction,r.channel,r.status,CAST(r.provider_revision AS TEXT) revision,\
         CAST(r.occurred_at AS TEXT) occurred_at,CAST(r.has_conflict AS INTEGER) has_conflict,b.body_ciphertext,b.nonce,b.key_version \
         FROM crm_phone_records r JOIN crm_phone_source_readers a ON a.tenant=r.tenant AND a.source_id=r.source_id AND a.identity=?2 \
-        LEFT JOIN crm_phone_record_bodies b ON b.tenant=r.tenant AND b.record_id=r.record_id WHERE r.tenant=?1 AND r.thread_id=?3 AND r.record_id>?4 \
-        AND (?6 IS NULL OR r.record_id=?6) ORDER BY r.record_id LIMIT ?5",
-        &[j(&actor.tenant),j(&actor.identity),j(thread_id),j(after),JsValue::from_f64(f64::from(size+1)),optional(key)])?
+        LEFT JOIN crm_phone_record_bodies b ON b.tenant=r.tenant AND b.record_id=r.record_id WHERE r.tenant=?1 AND r.thread_id=?3 \
+        AND (r.occurred_at>CAST(?4 AS INTEGER) OR (r.occurred_at=CAST(?4 AS INTEGER) AND r.record_id>?5)) \
+        AND (?7 IS NULL OR r.record_id=?7) ORDER BY r.occurred_at,r.record_id LIMIT ?6",
+        &[j(&actor.tenant),j(&actor.identity),j(thread_id),number(after_time),j(after_id),JsValue::from_f64(f64::from(size+1)),optional(key)])?
         .all().await.map_err(|_|Error::Storage)?.results::<RecordRow>().map_err(|_|Error::Storage)?;
-    let paged=page(rows,size,|r|format!("{thread_id}:{}",r.record_id));
+    let paged=page(rows,size,|r|format!("{thread_id}:{}:{}",r.occurred_at,r.record_id));
     let mut items=Vec::with_capacity(paged.items.len());
     for r in paged.items{
         let body=match (&r.body_ciphertext,&r.nonce,r.key_version){

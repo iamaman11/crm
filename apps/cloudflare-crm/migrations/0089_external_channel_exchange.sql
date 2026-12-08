@@ -967,11 +967,13 @@ CREATE TABLE crm_phone_events (
  CHECK((channel='sms' AND status IN ('accepted','delivered','read','bounced','failed'))
  OR (channel='telephony' AND status IN ('ringing','answered','ended','no_answer'))),
  CHECK((body_ciphertext IS NULL AND nonce IS NULL AND key_version IS NULL AND body_digest IS NULL)
- OR (channel='sms' AND length(body_ciphertext)>=16 AND length(nonce)=12 AND key_version>0 AND body_digest IS NOT NULL))
+ OR (channel='sms' AND body_ciphertext IS NOT NULL AND nonce IS NOT NULL AND key_version IS NOT NULL
+ AND length(body_ciphertext)>=16 AND length(nonce)=12 AND key_version>0 AND body_digest IS NOT NULL))
 );
 CREATE UNIQUE INDEX crm_phone_event_accepted_revision ON crm_phone_events(tenant,record_id,provider_revision) WHERE disposition='advance';
 CREATE INDEX crm_phone_record_history ON crm_phone_events(tenant,record_id,provider_revision,provider_event_id);
 CREATE INDEX crm_phone_thread_events ON crm_phone_events(tenant,thread_id,record_id);
+CREATE INDEX crm_phone_thread_chronology ON crm_phone_events(tenant,thread_id,occurred_at,record_id) WHERE disposition='advance';
 CREATE VIEW crm_phone_records AS
  SELECT e.*,
  EXISTS(SELECT 1 FROM crm_phone_events c WHERE c.tenant=e.tenant AND c.record_id=e.record_id
