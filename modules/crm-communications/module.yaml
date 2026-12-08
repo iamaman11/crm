@@ -354,6 +354,51 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.WebChatService.SetWebChatCaseLink
+    - id: communications.phone.register-source
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.RegisterPhoneSource
+    - id: communications.phone.set-source-enabled
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.SetPhoneSourceEnabled
+    - id: communications.phone.list-sources
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListPhoneSources
+    - id: communications.phone.observe
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ObservePhoneEvent
+    - id: communications.phone.get-thread
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.GetPhoneThread
+    - id: communications.phone.list-threads
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListPhoneThreads
+    - id: communications.phone.list-records
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListPhoneRecords
+    - id: communications.phone.list-event-evidence
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListPhoneEventEvidence
+    - id: communications.phone.get-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.GetPhoneMutationReceipt
   events: []
   objects:
     - communications.telegram_account
@@ -379,6 +424,9 @@ provides:
     - communications.web_chat_participant_link
     - communications.web_chat_reply
     - communications.web_chat_case_link
+    - communications.phone_source
+    - communications.phone_thread
+    - communications.phone_event
   ui_extensions: []
 consumes:
   capabilities: []
@@ -408,6 +456,9 @@ storage:
     - communications.web_chat_participant_link
     - communications.web_chat_reply
     - communications.web_chat_case_link
+    - communications.phone_source
+    - communications.phone_thread
+    - communications.phone_event
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -447,3 +498,6 @@ lifecycle:
     - communications.web_chat_participant_link
     - communications.web_chat_reply
     - communications.web_chat_case_link
+    - communications.phone_source
+    - communications.phone_thread
+    - communications.phone_event

@@ -1,0 +1,217 @@
+//! Generated typed boundary of the original Communications phone-channel owner.
+use super::*;
+use crate::phone_channels as owner;
+use crm_communications::{ProviderCallState as C,ProviderMessageState as M};
+use proto::crm::communications::v2 as wire;
+
+pub(super) struct PhoneChannelsV2Service {
+    pub env: Arc<Env>,
+    pub actor: access::Actor,
+    pub request_id: String,
+}
+impl OwnedService for PhoneChannelsV2Service {
+    const OWNER: &'static str = crm_communications::MODULE_ID;
+}
+fn error(e: owner::Error)->ConnectError{
+    use owner::Error as E;
+    match e{
+        E::Invalid=>ConnectError::invalid_argument("COMMUNICATIONS_PHONE_INPUT_INVALID"),
+        E::Forbidden=>ConnectError::permission_denied("COMMUNICATIONS_PHONE_NOT_AUTHORIZED"),
+        E::Conflict=>ConnectError::new(connectrpc::ErrorCode::Aborted,"COMMUNICATIONS_PHONE_CONFLICT"),
+        E::NotFound=>ConnectError::not_found("COMMUNICATIONS_PHONE_NOT_FOUND"),
+        E::Unconfirmed=>ConnectError::unavailable("COMMUNICATIONS_PHONE_WRITE_UNCONFIRMED"),
+        E::Storage=>ConnectError::unavailable("COMMUNICATIONS_PHONE_STORAGE_UNAVAILABLE"),
+    }
+}
+fn page(input:Option<&core_v2::PageRequest>)->(&str,u32){
+    input.map_or(("",50),|p|(p.page_token.as_str(),if p.page_size==0{50}else{p.page_size}))
+}
+fn page_info(next:String)->core_v2::PageInfo{
+    core_v2::PageInfo{next_page_token:next,..Default::default()}
+}
+fn read_channel(channel:buffa::EnumValue<wire::PhoneChannel>)->std::result::Result<owner::Channel,ConnectError>{
+    use wire::PhoneChannel as W;
+    if channel==W::PHONE_CHANNEL_SMS{Ok(owner::Channel::Sms)}
+    else if channel==W::PHONE_CHANNEL_TELEPHONY{Ok(owner::Channel::Telephony)}
+    else{Err(error(owner::Error::Invalid))}
+}
+fn write_channel(channel:owner::Channel)->wire::PhoneChannel{
+    use wire::PhoneChannel as W;
+    match channel{owner::Channel::Sms=>W::PHONE_CHANNEL_SMS,owner::Channel::Telephony=>W::PHONE_CHANNEL_TELEPHONY}
+}
+fn read_direction(direction:buffa::EnumValue<wire::PhoneDirection>)->std::result::Result<owner::Direction,ConnectError>{
+    use wire::PhoneDirection as W;
+    if direction==W::PHONE_DIRECTION_INBOUND{Ok(owner::Direction::Inbound)}
+    else if direction==W::PHONE_DIRECTION_OUTBOUND{Ok(owner::Direction::Outbound)}
+    else{Err(error(owner::Error::Invalid))}
+}
+fn write_direction(direction:owner::Direction)->wire::PhoneDirection{
+    use wire::PhoneDirection as W;
+    match direction{owner::Direction::Inbound=>W::PHONE_DIRECTION_INBOUND,owner::Direction::Outbound=>W::PHONE_DIRECTION_OUTBOUND}
+}
+fn read_sms(status:buffa::EnumValue<wire::SmsProviderStatus>)->std::result::Result<M,ConnectError>{
+    use wire::SmsProviderStatus as W;
+    if status==W::SMS_PROVIDER_STATUS_ACCEPTED{Ok(M::Accepted)}
+    else if status==W::SMS_PROVIDER_STATUS_DELIVERED{Ok(M::Delivered)}
+    else if status==W::SMS_PROVIDER_STATUS_READ{Ok(M::Read)}
+    else if status==W::SMS_PROVIDER_STATUS_BOUNCED{Ok(M::Bounced)}
+    else if status==W::SMS_PROVIDER_STATUS_FAILED{Ok(M::Failed)}
+    else{Err(error(owner::Error::Invalid))}
+}
+fn write_sms(status:M)->wire::SmsProviderStatus{
+    use wire::SmsProviderStatus as W;
+    match status{M::Accepted=>W::SMS_PROVIDER_STATUS_ACCEPTED,M::Delivered=>W::SMS_PROVIDER_STATUS_DELIVERED,
+        M::Read=>W::SMS_PROVIDER_STATUS_READ,M::Bounced=>W::SMS_PROVIDER_STATUS_BOUNCED,M::Failed=>W::SMS_PROVIDER_STATUS_FAILED}
+}
+fn read_call(status:buffa::EnumValue<wire::CallProviderStatus>)->std::result::Result<C,ConnectError>{
+    use wire::CallProviderStatus as W;
+    if status==W::CALL_PROVIDER_STATUS_RINGING{Ok(C::Ringing)}
+    else if status==W::CALL_PROVIDER_STATUS_ANSWERED{Ok(C::Answered)}
+    else if status==W::CALL_PROVIDER_STATUS_ENDED{Ok(C::Ended)}
+    else if status==W::CALL_PROVIDER_STATUS_NO_ANSWER{Ok(C::NoAnswer)}
+    else{Err(error(owner::Error::Invalid))}
+}
+fn write_call(status:C)->wire::CallProviderStatus{
+    use wire::CallProviderStatus as W;
+    match status{C::Ringing=>W::CALL_PROVIDER_STATUS_RINGING,C::Answered=>W::CALL_PROVIDER_STATUS_ANSWERED,
+        C::Ended=>W::CALL_PROVIDER_STATUS_ENDED,C::NoAnswer=>W::CALL_PROVIDER_STATUS_NO_ANSWER}
+}
+fn disposition(raw:&str)->std::result::Result<wire::PhoneObservationDisposition,ConnectError>{
+    use wire::PhoneObservationDisposition as W;
+    match raw{
+        "advance"=>Ok(W::PHONE_OBSERVATION_DISPOSITION_ADVANCE),
+        "replay"=>Ok(W::PHONE_OBSERVATION_DISPOSITION_REPLAY),
+        "older"=>Ok(W::PHONE_OBSERVATION_DISPOSITION_OLDER),
+        "conflict"=>Ok(W::PHONE_OBSERVATION_DISPOSITION_CONFLICT),
+        _=>Err(error(owner::Error::Storage)),
+    }
+}
+fn write_source(row:owner::Source)->std::result::Result<wire::PhoneSource,ConnectError>{
+    let channel=write_channel(row.channel().map_err(error)?);
+    let version=row.version().map_err(error)?;
+    let enabled=row.enabled();
+    Ok(wire::PhoneSource{source_id:row.source_id,label:row.label,adapter_identity:row.adapter_identity,
+        channel:channel.into(),version,enabled,..Default::default()})
+}
+fn write_thread(row:owner::Thread)->std::result::Result<wire::PhoneThread,ConnectError>{
+    let channel=write_channel(row.channel().map_err(error)?);
+    let version=row.version().map_err(error)?;
+    let last_activity_unix_nanos=row.last_activity().map_err(error)?;
+    let source_enabled=row.source_enabled();
+    Ok(wire::PhoneThread{thread_id:row.thread_id,source_id:row.source_id,provider_thread_id:row.provider_thread_id,
+        participant_source_id:row.participant_source_id,channel:channel.into(),version,last_activity_unix_nanos,source_enabled,..Default::default()})
+}
+fn write_record(row:owner::Record)->wire::PhoneRecord{
+    use wire::phone_record::Value;
+    let value=match row.status{
+        owner::Status::Sms(status)=>Value::Sms(wire::SmsObservation{provider_message_id:row.provider_record_id,
+            status:write_sms(status).into(),body:row.body.map(|b|b.to_string()),..Default::default()}.into()),
+        owner::Status::Call(status)=>Value::Call(wire::CallObservation{provider_call_id:row.provider_record_id,status:write_call(status).into(),..Default::default()}.into()),
+    };
+    wire::PhoneRecord{record_id:row.record_id,thread_id:row.thread_id,direction:write_direction(row.direction).into(),
+        provider_revision:row.revision,occurred_at_unix_nanos:row.occurred_at,value:Some(value),has_conflict:row.has_conflict,..Default::default()}
+}
+fn write_evidence(row:owner::Evidence)->std::result::Result<wire::PhoneEventEvidence,ConnectError>{
+    use wire::phone_event_evidence::Status;
+    let status=match row.status().map_err(error)?{
+        owner::Status::Sms(s)=>Status::Sms(write_sms(s).into()),
+        owner::Status::Call(s)=>Status::Call(write_call(s).into()),
+    };
+    let provider_revision=row.revision().map_err(error)?;
+    let occurred_at_unix_nanos=row.occurred_at().map_err(error)?;
+    let disposition=disposition(&row.disposition)?.into();
+    Ok(wire::PhoneEventEvidence{provider_event_id:row.provider_event_id,provider_revision,occurred_at_unix_nanos,disposition,status:Some(status),..Default::default()})
+}
+impl PhoneChannelsV2Service{
+    fn op<'a>(&'a self,key:&'a str)->owner::Mutation<'a>{
+        owner::Mutation{actor:&self.actor,key,request_id:&self.request_id}
+    }
+    fn receipt(&self,saved:&owner::Receipt)->std::result::Result<core_v2::MutationReceipt,ConnectError>{
+        Ok(core_v2::MutationReceipt{request_id:self.request_id.clone(),resource_version:saved.version().map_err(error)?,
+            replayed:saved.original_request_id!=self.request_id,original_request_id:Some(saved.original_request_id.clone()),..Default::default()})
+    }
+}
+impl wire::PhoneChannelsService for PhoneChannelsV2Service{
+    #[worker::send]
+    async fn register_phone_source(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RegisterPhoneSourceRequest>)->ServiceResult<wire::RegisterPhoneSourceResponse>{
+        let input=req.to_owned_message();
+        let(key,_)=wire_precondition(input.precondition.as_option(),true)?;
+        let saved=owner::register_source(&self.env,&self.op(&key),&input.source_id,read_channel(input.channel)?,&input.label,&input.adapter_identity).await.map_err(error)?;
+        RpcResponse::ok(wire::RegisterPhoneSourceResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn set_phone_source_enabled(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::SetPhoneSourceEnabledRequest>)->ServiceResult<wire::SetPhoneSourceEnabledResponse>{
+        let input=req.to_owned_message();
+        let(key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let saved=owner::set_enabled(&self.env,&self.op(&key),&input.source_id,input.enabled,expected.ok_or_else(||error(owner::Error::Invalid))?).await.map_err(error)?;
+        RpcResponse::ok(wire::SetPhoneSourceEnabledResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn list_phone_sources(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListPhoneSourcesRequest>)->ServiceResult<wire::ListPhoneSourcesResponse>{
+        let input=req.to_owned_message();
+        let(cursor,size)=page(input.page.as_option());
+        let result=owner::list_sources(&self.env,&self.actor,cursor,size,input.source_id.as_deref()).await.map_err(error)?;
+        RpcResponse::ok(wire::ListPhoneSourcesResponse{sources:result.items.into_iter().map(write_source).collect::<std::result::Result<Vec<_>,ConnectError>>()?,
+            page_info:Some(page_info(result.next)).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn observe_phone_event(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ObservePhoneEventRequest>)->ServiceResult<wire::ObservePhoneEventResponse>{
+        use wire::observe_phone_event_request::Observation;
+        let input=req.to_owned_message();
+        let pre=input.precondition.as_option();
+        let(key,expected)=wire_precondition(pre,pre.and_then(|p|p.expected_version).is_none())?;
+        let (provider_record_id,status,body)=match input.observation.as_ref(){
+            Some(Observation::Sms(s))=>(s.provider_message_id.clone(),owner::Status::Sms(read_sms(s.status)?),s.body.clone().map(zeroize::Zeroizing::new)),
+            Some(Observation::Call(s))=>(s.provider_call_id.clone(),owner::Status::Call(read_call(s.status)?),None),
+            None=>return Err(error(owner::Error::Invalid)),
+        };
+        let saved=owner::observe(&self.env,&self.op(&key),owner::Observation{
+            source_id:input.source_id,source_version:input.source_version,provider_thread_id:input.provider_thread_id,
+            participant_source_id:input.participant_source_id,provider_event_id:input.provider_event_id,provider_record_id,
+            revision:input.provider_revision,direction:read_direction(input.direction)?,occurred_at:input.occurred_at_unix_nanos,status,body,expected,
+        }).await.map_err(error)?;
+        RpcResponse::ok(wire::ObservePhoneEventResponse{thread_id:saved.thread_id.clone().ok_or_else(||error(owner::Error::Storage))?,
+            record_id:saved.resource_id.clone(),disposition:disposition(saved.disposition.as_deref().ok_or_else(||error(owner::Error::Storage))?)?.into(),
+            receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn get_phone_thread(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::GetPhoneThreadRequest>)->ServiceResult<wire::GetPhoneThreadResponse>{
+        let input=req.to_owned_message();
+        let row=owner::get_thread(&self.env,&self.actor,&input.thread_id).await.map_err(error)?;
+        RpcResponse::ok(wire::GetPhoneThreadResponse{thread:Some(write_thread(row)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn list_phone_threads(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListPhoneThreadsRequest>)->ServiceResult<wire::ListPhoneThreadsResponse>{
+        let input=req.to_owned_message();
+        let(cursor,size)=page(input.page.as_option());
+        let result=owner::list_threads(&self.env,&self.actor,&input.source_id,cursor,size).await.map_err(error)?;
+        RpcResponse::ok(wire::ListPhoneThreadsResponse{threads:result.items.into_iter().map(write_thread).collect::<std::result::Result<Vec<_>,ConnectError>>()?,
+            page_info:Some(page_info(result.next)).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn list_phone_records(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListPhoneRecordsRequest>)->ServiceResult<wire::ListPhoneRecordsResponse>{
+        let input=req.to_owned_message();
+        let(cursor,size)=page(input.page.as_option());
+        let result=owner::list_records(&self.env,&self.actor,&input.thread_id,cursor,size,input.record_id.as_deref()).await.map_err(error)?;
+        RpcResponse::ok(wire::ListPhoneRecordsResponse{records:result.items.into_iter().map(write_record).collect(),
+            page_info:Some(page_info(result.next)).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn list_phone_event_evidence(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListPhoneEventEvidenceRequest>)->ServiceResult<wire::ListPhoneEventEvidenceResponse>{
+        let input=req.to_owned_message();
+        let(cursor,size)=page(input.page.as_option());
+        let result=owner::list_evidence(&self.env,&self.actor,&input.thread_id,&input.record_id,cursor,size).await.map_err(error)?;
+        RpcResponse::ok(wire::ListPhoneEventEvidenceResponse{events:result.items.into_iter().map(write_evidence).collect::<std::result::Result<Vec<_>,ConnectError>>()?,
+            page_info:Some(page_info(result.next)).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn get_phone_mutation_receipt(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::GetPhoneMutationReceiptRequest>)->ServiceResult<wire::GetPhoneMutationReceiptResponse>{
+        let input=req.to_owned_message();
+        let saved=owner::recover(&self.env,&self.actor,&input.idempotency_key).await.map_err(error)?;
+        let Some(saved)=saved else{return RpcResponse::ok(wire::GetPhoneMutationReceiptResponse::default());};
+        let version=saved.version().map_err(error)?;
+        RpcResponse::ok(wire::GetPhoneMutationReceiptResponse{resource_id:saved.resource_id,
+            confirmed_mutation:Some(core_v2::MutationCommitEvidence{request_id:self.request_id.clone(),resource_version:version,
+                original_request_id:saved.original_request_id,..Default::default()}).into(),..Default::default()})
+    }
+}

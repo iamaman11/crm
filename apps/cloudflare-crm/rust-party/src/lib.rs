@@ -61,6 +61,8 @@ mod external_calendar;
 #[cfg(feature = "native")]
 mod web_chat;
 #[cfg(feature = "native")]
+mod phone_channels;
+#[cfg(feature = "native")]
 mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
@@ -438,6 +440,60 @@ impl RpcPolicy {
 
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
+    (
+        "/crm.communications.v2.PhoneChannelsService/RegisterPhoneSource",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/SetPhoneSourceEnabled",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListPhoneSources",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ObservePhoneEvent",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/GetPhoneThread",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListPhoneThreads",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListPhoneRecords",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListPhoneEventEvidence",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/GetPhoneMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
     (
         "/crm.communications.v2.WebChatService/SetWebChatCaseLink",
         RpcPolicy {
