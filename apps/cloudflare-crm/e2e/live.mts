@@ -49,7 +49,12 @@ try{
  await withBrowserCleanup(async()=>{
  await waitForExactSourceSha(base+"/api/version?browser-preflight="+Date.now(),sha,{
    headers:{...access("A"),"Cloudflare-Workers-Version-Key":versionKey,
-     "cache-control":"no-cache",connection:"close"}
+     "cache-control":"no-cache",connection:"close"},
+   // A single short burst of successful reads is not enough after workers.dev
+   // reopens: real browser RPCs have still returned edge-owned 404s or the
+   // predecessor SHA. Require a minute of consecutive exact-source reads.
+   // A transient failure resets the sequence; authorization failures remain fatal.
+   stableReads:16,intervalMs:4000,maxAttempts:60,deadlineMs:240000
  });
  smokeStarted=true;
  await publishedSmoke({base,sourceSha:sha,versionKey,adminHeaders:access("A"),

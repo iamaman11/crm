@@ -102,12 +102,22 @@ jobs:
           set -euo pipefail
           cargo fmt --all -- --check
           cargo fmt --manifest-path apps/cloudflare-crm/rust-party/Cargo.toml --all -- --check
-      - name: Install pinned shared contract toolchain
+      - name: Install pinned pnpm
+        id: pnpm_store
         shell: bash
         run: |
           set -euo pipefail
           npm install --global pnpm@12.21.0
           pnpm --version | grep -Fx '12.21.0'
+          echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm package store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm_store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-crm-pnpm-12.21.0-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install pinned shared contract toolchain
+        shell: bash
+        run: |
           pnpm install --frozen-lockfile
       # Reject contract and frontend changes before restoring the large Cargo cache.
       - name: Validate typed schema and frontend
@@ -294,6 +304,8 @@ jobs:
           bash scripts/prepare-chromium.sh || status=$?
           wait "$owners_pid" || status=$?
           wait "$worker_pid" || status=$?
+          echo "CRM_SCCACHE_STATS_STAGE=owner-tests"
+          "$SCCACHE_PATH" --show-stats || echo "CRM_SCCACHE_STATS_UNAVAILABLE"
           exit "$status"
       - name: Preserve committed Telegram proof Cargo.lock for diagnosis
         if: ${{ always() }}
@@ -331,6 +343,8 @@ jobs:
           rm -f "$CRM_RPC_RUNTIME_PROOF"
           node --test rust-party/test/native.mts || status=$?
           wait "$release_pid" || status=$?
+          echo "CRM_SCCACHE_STATS_STAGE=release-worker"
+          "$SCCACHE_PATH" --show-stats || echo "CRM_SCCACHE_STATS_UNAVAILABLE"
           exit "$status"
       - name: Preserve Cargo build timing reports
         if: ${{ always() && steps.crm_native_workerd.outcome != 'skipped' }}
@@ -526,9 +540,22 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26.13.1'
-      - name: Install pinned CRM dependencies
+      - name: Install pinned pnpm
+        id: pnpm_store
+        shell: bash
         run: |
+          set -euo pipefail
           npm install --global pnpm@12.21.0
+          pnpm --version | grep -Fx '12.21.0'
+          echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm package store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm_store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-crm-pnpm-12.21.0-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install pinned CRM dependencies
+        shell: bash
+        run: |
           pnpm install --frozen-lockfile
       # Generated Protobuf-ES files are ignored build outputs, not checkout files.
       # Recreate them from this exact source and frozen Buf toolchain for the
