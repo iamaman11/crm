@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {verifyProjectsUpgrade} from "./projects-upgrade.mts";
+import {CaseService,CasePriority} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {chromium} from "playwright";
 import {expect} from "playwright/test";
 import {ProjectService,FieldWorkService,ProjectKind,ProjectStatus,ProjectRecordKind,AppointmentStatus,WorkStatus,PartOutcome} from "../../../../packages/client/gen/crm/projects/v2/project_pb.js";
@@ -51,6 +53,11 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,{projectId,change:{case:"completeMilestoneId",value:"second"},precondition:pre(v)})).status,409);
  const taskId=randomUUID(),taskCreate={taskId,accountId,subject:"W9C linked original",priority:2,precondition:pre()};
  const task=(await fixtureRpc(dispatch,TaskService.method.createTask,admin,taskCreate)).body;
+ const teamId=randomUUID(),queueId=randomUUID(),caseId=randomUUID();
+ await fixtureRpc(dispatch,m.createTeam,admin,{teamId,name:"W9C upgrade team",description:"Migration fixture",roster:{memberEmails:[identity]},precondition:pre()});
+ await fixtureRpc(dispatch,CaseService.method.createQueue,admin,{queueId,teamId,name:"W9C upgrade queue",precondition:pre()});
+ await fixtureRpc(dispatch,CaseService.method.createCase,admin,{caseId,accountId,partyId,queueId,subject:"W9C upgrade case",description:"Migration fixture",priority:CasePriority.NORMAL,precondition:pre()});
+ await verifyProjectsUpgrade(sql,{actor:identity,partyId,accountId,taskId,teamId,queueId,caseId,projectId});
  const linked=await change({case:"linkTask",value:{milestoneId:"first",taskId,expectedTaskVersion:1n}});
  assert.equal(linked.tasks[0]?.originalTaskRequestId,task.receipt?.originalRequestId);
  await change({case:"setChecklist",value:{milestoneId:"first",itemId:"check",completed:true}});
@@ -107,7 +114,7 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  await fixtureRpc(dispatch,CatalogService.method.createCatalogItem,admin,{itemId,versionId,kind:CatalogItemKind.PRODUCT,sku:"W9C-"+itemId.slice(0,8),name:"Part",description:"Fixture",category:"parts",family:"parts",unit:"each",lifecycle:CatalogLifecycle.ACTIVE,precondition:pre()});
  await fixtureRpc(dispatch,CatalogService.method.publishCatalogItem,admin,{itemId,versionId,precondition:pre(1n)});
  const workOrderId=randomUUID(),appointmentId=randomUUID(),workTitle="W9C mobile "+workOrderId;
- const order={workOrderId,source:{accountId,accountVersion:account.version,productRevisionId:versionId},title:workTitle,instructions:"Inspect equipment",territory:"north",checklist:[{itemId:"inspect",title:"Inspection"}],precondition:pre()};
+ const order={workOrderId,source:{accountId,accountVersion:account.version,productRevisionId:versionId,supportCase:{sourceId:caseId,version:1n}},title:workTitle,instructions:"Inspect equipment",territory:"north",checklist:[{itemId:"inspect",title:"Inspection"}],precondition:pre()};
  await fixtureRpc(dispatch,f.createWorkOrder,admin,order);
  assert.equal((await fixtureRpc(dispatch,f.createWorkOrder,admin,order)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpcError(dispatch,f.createWorkOrder,viewer,order)).status,403);
