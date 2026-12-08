@@ -2041,6 +2041,13 @@ async fn claim_scheduled_run(
     Ok(Some(row))
 }
 
+// Include pending runs even if their rule was disabled: expiry, escalation
+// and lost-ack receipt recovery still belong to the original scheduler.
+// Current enabled rules also cover all eligible immutable rule revisions.
+const SCHEDULED_TENANTS_WITH_WORK: &str = "SELECT t.id FROM crm_tenants t WHERE (\
+    EXISTS(SELECT 1 FROM crm_activity_automation_rules r WHERE r.tenant=t.id AND r.enabled=1) OR \
+    EXISTS(SELECT 1 FROM crm_activity_automation_runs a WHERE a.tenant=t.id AND a.status='pending' AND a.cancel_request_id IS NULL))";
+
 pub(super) async fn dispatch_scheduled(
     db: &D1Database,
     now: i64,
@@ -2109,7 +2116,7 @@ pub(super) async fn dispatch_scheduled(
         after = tenant.id;
     }
     if !after.is_empty() {
-        let _ = bind(db, "DELETE FROM crm_activity_automation_schedule_cursor WHERE id=1 AND tenant=? AND NOT EXISTS(SELECT 1 FROM crm_tenants WHERE id>?)", &[JsValue::from_str(&after), JsValue::from_str(&after)])
+        let _ = bind(db, &format!("DELETE FROM crm_activity_automation_schedule_cursor WHERE id=1 AND tenant=? AND NOT EXISTS({SCHEDULED_TENANTS_WITH_WORK} AND t.id>?)"), &[JsValue::from_str(&after), JsValue::from_str(&after)])
             .map_err(|_| storage())?
             .run()
             .await;
@@ -2120,7 +2127,7 @@ pub(super) async fn dispatch_scheduled(
 async fn scheduled_tenants(db: &D1Database, after: &str) -> Result<Vec<TenantRef>, ConnectError> {
     bind(
         db,
-        "SELECT id FROM crm_tenants WHERE id>? ORDER BY id LIMIT ?",
+        &format!("{SCHEDULED_TENANTS_WITH_WORK} AND t.id>? ORDER BY t.id LIMIT ?"),
         &[
             JsValue::from_str(after),
             JsValue::from_f64(MAX_SCHEDULED_BATCH as f64),

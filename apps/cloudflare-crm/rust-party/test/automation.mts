@@ -1182,8 +1182,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w8-automation-conditions",result:"PASS",predicate_evidence:true,all_predicates_evaluated:true,evidence_reload:true,typed_operands:true,
      durable_no_action:true,unknown_negation:true,source_replay:true,viewer_readback:true}));
 
-   // Cross a real scheduler tenant-page boundary. All extra tenants are empty
-   // isolated fixtures; the effect in tenant-a still uses its signed Deal/Task owners.
+   // Empty tenants must not delay a signed Deal/Task effect. Then turn
+   // these local-only fixtures into active-rule tenants to cross a real page.
    const prefix="000-w8-cursor-"+suffix+"-";
    const dummyTenants=Array.from({length:51},(_,index)=>prefix+String(index).padStart(3,"0"));
    const cursor=async()=>String((await sql("SELECT tenant FROM crm_activity_automation_schedule_cursor WHERE id=1"))[0]?.tenant??"");
@@ -1191,7 +1191,25 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    await sql("INSERT INTO crm_tenants(id,name) VALUES "+dummyTenants.map(()=>"(?, 'W8 scheduler cursor fixture')").join(","),...dummyTenants);
    const elapsed:number[]=[];
    try {
-     const ordered=(await sql("SELECT id FROM crm_tenants ORDER BY id")).map(row=>String(row.id));
+     const sparseDeal="w8-sparse-deal-"+suffix;
+     assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+       ...dealCreationInput(sparseDeal,accountId,contactId),name:"W8 sparse tenant source",precondition:key("sparse-deal")
+     })).status,200);
+     const sparseRows=()=>sql("SELECT task_id,status,attempt_count FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",yes,sparseDeal);
+     await tick();
+     const sparse=(await sparseRows())[0];
+     assert.ok(sparse,"empty tenants must not consume a scheduler page");
+     assert.equal(sparse.status,"committed");
+     assert.equal(sparse.attempt_count,1);
+     assert.equal(await cursor(),"");
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(sparse.task_id)))[0]?.n,1);
+     // Seed isolated, authorized active rules with no source events. The D1
+     // owner triggers create their immutable versions and receipts as usual.
+     const placeholders=dummyTenants.map(()=>"?").join(",");
+     await sql("INSERT INTO crm_users(email,tenant_id,role,active) SELECT id||'@example.test',id,'admin',1 FROM crm_tenants WHERE id IN ("+placeholders+")",...dummyTenants);
+     await sql("INSERT INTO crm_activity_automation_rules(tenant,id,version,trigger,trigger_kind,enabled,task_subject,assignee_email,due_after_seconds,idem_key,idem_digest,request_id,actor) SELECT id,'cursor-fixture',1,'interaction_created','deal_created',1,'Cursor fixture',id||'@example.test',0,'cursor-fixture',lower(hex(zeroblob(32))),'cursor-fixture',id||'@example.test' FROM crm_tenants WHERE id IN ("+placeholders+")",...dummyTenants);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_rule_authority WHERE tenant IN ("+placeholders+")",...dummyTenants))[0]?.n,51);
+     const ordered=(await sql("SELECT t.id FROM crm_tenants t WHERE EXISTS(SELECT 1 FROM crm_activity_automation_rules r WHERE r.tenant=t.id AND r.enabled=1) OR EXISTS(SELECT 1 FROM crm_activity_automation_runs a WHERE a.tenant=t.id AND a.status='pending' AND a.cancel_request_id IS NULL) ORDER BY t.id")).map(row=>String(row.id));
      const targetIndex=ordered.indexOf("tenant-a");
      assert.ok(targetIndex>=51,"target must be beyond the first scheduler page");
      const scaledDeal="w8-cursor-deal-"+suffix;
@@ -1224,18 +1242,25 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
        const {body}=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:yes,page:{pageSize:1,pageToken}});
        return {items:body.runs,nextPageToken:body.pageInfo?.nextPageToken};
      });
-     assert.equal(paged.length,2);
-     assert.equal(new Set(paged.map(run=>run.sourceEventId)).size,2);
+     assert.equal(paged.length,3);
+     assert.equal(new Set(paged.map(run=>run.sourceEventId)).size,3);
+     assert.deepEqual(await sparseRows(),[sparse]);
      assert.ok(paged.some(run=>run.taskId===persisted.task_id));
      assert.equal((await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,{ruleId:yes,page:{pageSize:1}})).body.runs.length,0);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",String(persisted.task_id)))[0]?.n,auditBefore);
      console.log(JSON.stringify({event:"crm.native-w8-automation-tenant-continuation",result:"PASS",
        tenants:ordered.length,batch:pageSize,ticks:elapsed.length,elapsed_ms:elapsed,
-       later_tenant_effect_once:true,filtered_pagination:true,read_only:true,tenant_isolation:true}));
+       empty_tenants_skipped:true,sparse_effect_once:true,later_tenant_effect_once:true,filtered_pagination:true,read_only:true,tenant_isolation:true}));
    } finally {
      // Exact fixture identities avoid D1's short LIKE-pattern limit and
      // cannot delete any other tenant.
-     await sql("DELETE FROM crm_tenants WHERE id IN ("+dummyTenants.map(()=>"?").join(",")+")",...dummyTenants);
+     const placeholders=dummyTenants.map(()=>"?").join(",");
+     await sql("DELETE FROM crm_activity_automation_rule_receipts WHERE tenant IN ("+placeholders+")",...dummyTenants);
+     await sql("DELETE FROM crm_activity_automation_rule_versions WHERE tenant IN ("+placeholders+")",...dummyTenants);
+     await sql("DELETE FROM crm_activity_automation_rules WHERE tenant IN ("+placeholders+")",...dummyTenants);
+     await sql("DELETE FROM crm_audit WHERE tenant_id IN ("+placeholders+")",...dummyTenants);
+     await sql("DELETE FROM crm_users WHERE tenant_id IN ("+placeholders+")",...dummyTenants);
+     await sql("DELETE FROM crm_tenants WHERE id IN ("+placeholders+")",...dummyTenants);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_tenants WHERE id IN ("+dummyTenants.map(()=>"?").join(",")+")",...dummyTenants))[0]?.n,0);
    }
    // The next actual Cron wraps the cursor even after the disposable page is removed.
