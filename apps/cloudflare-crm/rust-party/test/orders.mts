@@ -10,7 +10,7 @@ type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
   admin:string;viewer:string;tenantB:string;accountId:string;
-  acceptedQuoteId:string;draftQuoteId:string;approvedUnacceptedQuoteId:string;cancellationQuoteId:string;browserQuoteId:string;
+  acceptedQuoteId:string;draftQuoteId:string;approvedUnacceptedQuoteId:string;cancellationQuoteId:string;browserQuoteId:string;buyerGrantId:string;
   base:string;sourceSha:string;
 };
 const key=()=>({idempotencyKey:"orders-"+randomUUID()});
@@ -25,7 +25,7 @@ export async function verifyOrders(f:Fixture){
   assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,viewer,create)).status,403,
     "Viewer cannot create an Order");
   assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,admin,{
-    ...create,orderId:"order-draft-"+randomUUID(),quoteId:f.draftQuoteId,acceptedRevision:2n,precondition:key()
+    ...create,orderId:"order-draft-"+randomUUID(),quoteId:f.draftQuoteId,acceptedRevision:1n,precondition:key()
   })).status,409,"Draft Quote revision is not a customer Order");
   assert.equal((await fixtureRpcError(dispatch,rpc.createOrder,admin,{
     ...create,orderId:"order-approved-unaccepted-"+randomUUID(),
@@ -38,9 +38,13 @@ export async function verifyOrders(f:Fixture){
   assert.equal(created.body.order?.quoteId,f.acceptedQuoteId);
   assert.equal(created.body.order?.quoteRevision,1n);
   assert.equal(created.body.order?.accountId,accountId);
-  assert.equal(created.body.order?.quoteAcceptance?.recordedBy,"native-a@example.test");
+  assert.equal(created.body.order?.quoteAcceptance?.source,"scoped_buyer");
+  assert.equal(created.body.order?.quoteAcceptance?.recordedBy,"native-buyer@example.test");
+  assert.equal(created.body.order?.quoteAcceptance?.evidenceRef,f.buyerGrantId);
   const orderCalculation=created.body.order?.quoteCalculation;
   const accepted=await fixtureRpc(dispatch,QuoteService.method.getQuote,admin,{quoteId:f.acceptedQuoteId,revision:1n});
+  assert.equal(accepted.body.quote?.acceptance?.source,"scoped_buyer");
+  assert.equal(accepted.body.quote?.acceptance?.recordedBy,"native-buyer@example.test");
   assert.deepEqual(orderCalculation?.lines[0]?.configuration,accepted.body.quote?.calculation?.lines[0]?.configuration,
     "Order exposes the complete configuration of the accepted Quote revision");
   assert.equal(orderCalculation?.lines[0]?.promotion?.sourceReference,"fixture-approved-campaign");

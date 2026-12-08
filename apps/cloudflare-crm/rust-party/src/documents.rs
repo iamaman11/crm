@@ -486,7 +486,7 @@ async fn source(
                 let origin = op.outcome_source.as_deref().ok_or_else(storage)?;
                 let evidence = op.outcome_reference.as_deref().ok_or_else(storage)?;
                 format!(
-                    "{terms}\nИсполнение зарегистрировано: {} (UTC). Операция: {}. Источник: {}. Подтверждение: {}.",
+                    "{terms}\nИсполнение зарегистрировано в CRM оператором: {} (UTC). Операция: {}. Источник (указан оператором): {}. Подтверждение (указано оператором): {}. CRM не проверяет внешний источник и не подтверждает независимую приёмку покупателем.",
                     crm_documents::utc_date(at),
                     op.operation_id,
                     origin,

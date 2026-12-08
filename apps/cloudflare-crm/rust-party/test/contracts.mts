@@ -12,7 +12,7 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;accountId:string;base:string;sourceSha:string;
+  admin:string;viewer:string;tenantB:string;buyer:string;buyerOrderId:string;buyerGrantId:string;accountId:string;base:string;sourceSha:string;
 };
 const key=()=>({idempotencyKey:"contracts-"+randomUUID()});
 const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
@@ -26,9 +26,13 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
     return {items:body.orders,nextPageToken:body.pageInfo?.nextPageToken};
   },20);
   const eligible=orders.filter(order=>order.status===OrderStatus.FULFILLED&&order.accountId===accountId);
-  const source=eligible[0],browserSource=eligible[1];
+  const browserSource=eligible.find(order=>order.orderId===f.buyerOrderId)??eligible[1];
+  const source=eligible.find(order=>order.orderId!==browserSource?.orderId)??eligible[0];
   const cancelled=orders.find(order=>order.status===OrderStatus.CANCELLED&&order.accountId===accountId);
   assert.ok(source&&browserSource&&cancelled,"existing accepted Orders fixture is required");
+  assert.equal(browserSource.quoteAcceptance?.source,"scoped_buyer");
+  assert.equal(browserSource.quoteAcceptance?.recordedBy,"native-buyer@example.test");
+  assert.equal(browserSource.quoteAcceptance?.evidenceRef,f.buyerGrantId);
   const contractId="contract-"+randomUUID();
   const start=Date.now()+60_000,end=start+86_400_000,amendAt=start+3_600_000,renewEnd=end+86_400_000,stop=end-7_200_000;
   const terms={effectiveFrom:ts(start),expiresAt:ts(end),terms:"Initial terms",obligations:["Delivery"],renewalReference:"renewal-1"};
@@ -139,10 +143,15 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   await assert.rejects(sql("UPDATE crm_contract_events SET action='create' WHERE tenant=? AND contract_id=?","tenant-a",contractId));
   await assert.rejects(sql("DELETE FROM crm_contract_receipts WHERE tenant=? AND contract_id=?","tenant-a",contractId));
   const subscriptionContractId=await verifyBrowser(f,browserSource.orderId,browserSource.version,contractId);
+  const buyerContract=(await fixtureRpc(dispatch,rpc.getContract,viewer,{contractId:subscriptionContractId})).body.contract;
+  assert.equal(buyerContract?.source?.orderId,browserSource.orderId);
+  assert.equal(buyerContract?.source?.orderVersion,browserSource.version);
+  assert.equal(buyerContract?.source?.quoteId,browserSource.quoteId);
+  assert.equal(buyerContract?.source?.quoteRevision,browserSource.quoteRevision);
   const documentProof=await verifyDocuments(f,subscriptionContractId,browserSource,proposalQuoteId);
   await verifySubscriptions(f,subscriptionContractId);
   await verifyDocumentSourceChange(f,documentProof);
-  console.log(JSON.stringify({event:"crm.contracts.native",result:"PASS",source_sha:f.sourceSha,versions:5,explicit_renewal:true,receipt_and_audit:true,as_of:true,concurrency:true,tenant_and_role:true,browser_reload:true}));
+  console.log(JSON.stringify({event:"crm.contracts.native",result:"PASS",source_sha:f.sourceSha,versions:5,explicit_renewal:true,receipt_and_audit:true,as_of:true,concurrency:true,tenant_and_role:true,browser_reload:true,buyer_quote_order_contract_document_lineage:true}));
   return contractId;
 }
 

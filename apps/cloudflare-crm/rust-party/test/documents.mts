@@ -15,7 +15,7 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;accountId:string;base:string;sourceSha:string;
+  admin:string;viewer:string;tenantB:string;buyer:string;accountId:string;base:string;sourceSha:string;
 };
 const key=()=>({idempotencyKey:"documents-"+randomUUID()});
 const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
@@ -89,18 +89,25 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal(initialFile.currentStatus,DocumentStatus.ISSUED);
   const html=new TextDecoder().decode(initialFile.content);
   assert.ok(html.includes("Счёт на оплату")&&html.includes(issued.number)&&html.includes("TEST BANK"));
+  assert.ok(html.includes("Не подтверждает оплату")&&!/Оплачено|Оплата подтверждена/.test(html),
+    "A Payment Request must not imply that payment has been received or verified");
   assert.ok(!html.includes(issued.note),"Internal CRM notes must never enter the buyer-visible issued artifact");
   const contentSearch=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
     discoveryQuery:contentMarker,page:{pageSize:10}
   });
   assert.deepEqual(contentSearch.body.documents.map(document=>document.documentId),[winner.documentId],
     "Issued HTML is searchable; the other draft using the same template is excluded");
+  const privateNoteSearch=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
+    discoveryQuery:issued.note,page:{pageSize:10}
+  });
+  assert.ok(!privateNoteSearch.body.documents.some(document=>document.documentId===winner.documentId),
+    "Internal notes are neither issued content nor buyer-searchable content");
   assert.ok(html.includes("&lt;script&gt;untrusted text&lt;/script&gt;")&&!html.includes("<script>"));
   assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,tenantB,{documentId:winner.documentId,version:issued.version})).status,404);
   // A delivery binds the actual issued bytes, signed identity and exact version.
   const deliveryId="delivery-"+randomUUID();
   const requestDelivery={deliveryId,documentId:winner.documentId,documentVersion:issued.version,
-    recipient:"native-viewer@example.test",expiresAtUnixMillis:BigInt(Date.now()+3600000),requestSignature:true,precondition:key()};
+    recipient:"native-buyer@example.test",expiresAtUnixMillis:BigInt(Date.now()+3600000),requestSignature:true,precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,rpc.requestDocumentDelivery,viewer,requestDelivery)).status,403);
   const delivery=(await fixtureRpc(dispatch,rpc.requestDocumentDelivery,admin,requestDelivery)).body.delivery;
   assert.ok(delivery);
@@ -114,8 +121,8 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const scoped={"x-crm-document-delivery":deliveryId};
   const scopedDispatch:RpcDispatch=(path,options)=>dispatch(path,{...options,headers:{...options.headers,...scoped}});
   assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,tenantB,buyerRequest)).status,401);
-  assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,viewer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
-  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,viewer,{...buyerRequest,documentVersion:issued.version+1n})).status,403);
+  assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
+  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,{...buyerRequest,documentVersion:issued.version+1n})).status,403);
   const observation={state:SignatureState.UNKNOWN,origin:SignatureEvidenceOrigin.FIXTURE,signer:requestDelivery.recipient,artifactSha256:initialFile.sha256,
     envelopeReference:"fixture:"+randomUUID(),eventReference:"signature-"+randomUUID(),sequence:1n};
   const observe={deliveryId,action:DocumentDeliveryAction.OBSERVE,observation,precondition:pre(1n)};
@@ -127,16 +134,42 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal(confirmed?.signatureState,SignatureState.CONFIRMED);
   assert.equal(confirmed?.observation?.origin,SignatureEvidenceOrigin.FIXTURE);
   assert.equal((await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,confirmedInput)).body.receipt?.replayed,true);
-  const policyInput={documentId:winner.documentId,documentVersion:issued.version,retainUntilUnixMillis:BigInt(Date.now()+86400000),
-    legalHold:true,quarantined:true,reason:"Synthetic quarantine",precondition:key()};
-  const policy=(await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).body.policy;
-  assert.ok(policy?.quarantined&&policy.legalHold);
-  assert.equal((await fixtureRpc(dispatch,rpc.getDocumentArtifactPolicy,admin,{documentId:winner.documentId,receiptIdempotencyKey:policyInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
-  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,viewer,buyerRequest)).status,403);
-  await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{...policyInput,quarantined:false,reason:"Synthetic review",precondition:pre(1n)});
-  assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,viewer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
-  await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,{deliveryId,action:DocumentDeliveryAction.REVOKE,precondition:pre(3n)});
-  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,viewer,buyerRequest)).status,403);
+  const buyerBrowser=await openBuyerDocumentBrowser(f,deliveryId,issued.version,initialFile.sha256,initialFile.filename,contentMarker,issued.note);
+  try{
+    const policyInput={documentId:winner.documentId,documentVersion:issued.version,retainUntilUnixMillis:BigInt(Date.now()+86400000),
+      legalHold:true,quarantined:true,reason:"Synthetic quarantine",precondition:key()};
+    const policy=(await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).body.policy;
+    assert.ok(policy?.quarantined&&policy.legalHold);
+    assert.equal((await fixtureRpc(dispatch,rpc.getDocumentArtifactPolicy,admin,{documentId:winner.documentId,receiptIdempotencyKey:policyInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
+    assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,buyerRequest)).status,403);
+    await buyerBrowser.reload(403);
+    await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{...policyInput,quarantined:false,reason:"Synthetic review",precondition:pre(1n)});
+    assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
+    await buyerBrowser.reload(200);
+    assert.equal((await fixtureRpcError(dispatch,rpc.setDocumentArtifactPolicy,admin,{
+      ...policyInput,retainUntilUnixMillis:BigInt(Date.now()+3600000),quarantined:false,
+      reason:"Attempt to shorten legal-hold retention",precondition:pre(2n)
+    })).status,400,"An active legal hold prevents retention from being shortened");
+    await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{
+      ...policyInput,retainUntilUnixMillis:BigInt(Date.now()-1000),legalHold:false,quarantined:false,
+      reason:"Retention window expired",precondition:pre(2n)
+    });
+    assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,buyerRequest)).status,403);
+    await buyerBrowser.reload(403);
+    await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{
+      ...policyInput,retainUntilUnixMillis:BigInt(Date.now()+86400000),legalHold:false,quarantined:false,
+      reason:"Retention extended after review",precondition:pre(3n)
+    });
+    assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
+    await buyerBrowser.reload(200);
+    await assert.rejects(sql("UPDATE crm_document_artifact_policy_events SET action='set' WHERE tenant=? AND document_id=?","tenant-a",winner.documentId));
+    await assert.rejects(sql("DELETE FROM crm_document_artifact_policy_events WHERE tenant=? AND document_id=?","tenant-a",winner.documentId));
+    await assert.rejects(sql("UPDATE crm_document_delivery_events SET action='request' WHERE tenant=? AND delivery_id=?","tenant-a",deliveryId));
+    await assert.rejects(sql("DELETE FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=?","tenant-a",deliveryId));
+    await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,{deliveryId,action:DocumentDeliveryAction.REVOKE,precondition:pre(3n)});
+    assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,buyerRequest)).status,403);
+    await buyerBrowser.reload(403);
+  }finally{await buyerBrowser.close();}
   console.log(JSON.stringify({event:"crm.document.circulation.native",result:"PASS",source_sha:f.sourceSha,exact_hash:true,wrong_subject:true,fixture_evidence:true,quarantine:true,revocation:true}));
   // A new template revision must not alter any issued byte.
   const publish2={template:{...template,revision:2n,title:marker+" v2",footer:"New footer"},precondition:pre(1n)};
@@ -263,9 +296,11 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     {kind:DocumentKind.FULFILLMENT_ACT,source:orderSource},
   ];
   const issuedIds:string[]=[];
+  const printContent=Array.from({length:85},(_,i)=>"Строка для проверки печати "+String(i+1)).join("\n");
   let staleContractDraft: string|undefined;
   for(const item of cases){
-    const t={...template,templateId:"tpl-"+randomUUID(),kind:item.kind,title:marker+" "+String(item.kind),...(item.kind===DocumentKind.FULFILLMENT_ACT?branding:{})};
+    const t={...template,templateId:"tpl-"+randomUUID(),kind:item.kind,title:marker+" "+String(item.kind),
+      ...(item.kind===DocumentKind.FULFILLMENT_ACT?{...branding,introduction:printContent}:{})};
     await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,{template:t,precondition:key()});
     if(item.kind===DocumentKind.FULFILLMENT_ACT){
       const orders=await fixtureRpc(dispatch,OrderService.method.listOrders,viewer,{status:OrderStatus.CANCELLED,page:{pageSize:20}});
@@ -274,7 +309,8 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
       assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,admin,{documentId:"doc-"+randomUUID(),templateId:t.templateId,templateRevision:1n,source:{...orderSource,sourceId:rejected.orderId,sourceVersion:rejected.version},precondition:key()})).status,409);
     }
     const documentId="doc-"+randomUUID();
-    await fixtureRpc(dispatch,rpc.createDocument,admin,{documentId,templateId:t.templateId,templateRevision:1n,source:item.source,...(item.kind===DocumentKind.FULFILLMENT_ACT?{note:Array.from({length:85},(_,i)=>"Строка для проверки печати "+String(i+1)).join("\n")} :{}),precondition:key()});
+    const internalNote=item.kind===DocumentKind.FULFILLMENT_ACT?"INTERNAL-ONLY-NOTE-"+randomUUID():"";
+    await fixtureRpc(dispatch,rpc.createDocument,admin,{documentId,templateId:t.templateId,templateRevision:1n,source:item.source,...(item.kind===DocumentKind.FULFILLMENT_ACT?{note:internalNote}:{}),precondition:key()});
     issuedIds.push(documentId);
     if(item.kind===DocumentKind.CONTRACT){
       staleContractDraft="doc-"+randomUUID();
@@ -296,8 +332,12 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     assert.equal(downloaded.sha256,hash(downloaded.content));
     if(current.template?.kind===DocumentKind.FULFILLMENT_ACT){
       assert.ok(current.number.startsWith("ACT-"));
-      assert.ok(current.sourceTerms.includes("Исполнение зарегистрировано"));
-      assert.ok(Buffer.from(downloaded.content).toString("utf8").includes("Не подтверждает подпись"));
+      assert.ok(current.sourceTerms.includes("Исполнение зарегистрировано в CRM оператором"));
+      assert.ok(current.sourceTerms.includes("Источник (указан оператором)"));
+      assert.ok(current.sourceTerms.includes("CRM не проверяет внешний источник"));
+      const actHtml=Buffer.from(downloaded.content).toString("utf8");
+      assert.ok(actHtml.includes("Не подтверждает внешнюю проверку"));
+      assert.ok(!actHtml.includes(current.note),"Internal CRM notes must not enter a buyer-visible Fulfillment Act");
       const browser=await chromium.launch({headless:true});
       try{
         const page=await browser.newPage();
@@ -400,6 +440,51 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     historical_version_current_cancellation:true}));
   console.log(JSON.stringify({event:"crm.documents.native",result:"PASS",source_sha:f.sourceSha,five_source_documents:true,template_history:true,atomic_audit_fault:true,number_race:true,receipt_recovery:true,viewer_and_tenant:true,immutable_html:true,browser_download:true,draft_cancellation:true,archive_restore:true,number_date_search:true,multipage_browser_pdf:true,direct_pdf_text_parity:true,template_preview:true}));
   return {contractId,sourceVersion:contract.version,contractDocId,documentVersion:contractDoc.version,sha256:contractOriginal.sha256,staleContractDraft};
+}
+
+async function openBuyerDocumentBrowser(
+  f:Fixture,deliveryId:string,documentVersion:bigint,sha256:string,filename:string,contentMarker:string,internalNote:string
+):Promise<{reload:(status:number)=>Promise<void>;close:()=>Promise<void>}>{
+  const browser=await chromium.launch({headless:true});
+  try{
+    const context=await browser.newContext({
+      extraHTTPHeaders:{"cf-access-jwt-assertion":f.buyer},timezoneId:"UTC",viewport:{width:390,height:844}
+    });
+    const page=await context.newPage();
+    const route=f.base+"#buyer-document/"+encodeURIComponent(deliveryId)+"/"+documentVersion.toString();
+    const waitRead=()=>page.waitForResponse(response=>
+      response.url().endsWith(fixtureRpcPath(DocumentService.method.getBuyerDocument))&&response.request().method()==="POST");
+    const initial=waitRead();
+    await page.goto(route);
+    const response=await initial;
+    assert.equal(response.status(),200);
+    assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+    await page.getByRole("heading",{name:"Коммерческий документ",exact:true}).waitFor();
+    await page.getByText("SHA-256: "+sha256,{exact:true}).waitFor();
+    await page.getByText("Тестовое свидетельство, не реальная подпись.",{exact:true}).waitFor();
+    const preview=await page.frameLocator('iframe[title="Предпросмотр документа"]').locator("body").innerText();
+    assert.ok(preview.includes(contentMarker));
+    assert.ok(!preview.includes(internalNote));
+    const pendingRead=waitRead();
+    const pendingDownload=page.waitForEvent("download");
+    await page.getByRole("button",{name:"Скачать оригинал HTML",exact:true}).click();
+    assert.equal((await pendingRead).status(),200);
+    const download=await pendingDownload;
+    assert.equal(download.suggestedFilename(),filename);
+    const reload=async(status:number)=>{
+      const pending=waitRead();
+      await page.reload();
+      const result=await pending;
+      assert.equal(result.status(),status);
+      if(status===200){
+        assert.equal(result.headers()["x-crm-source-sha"],f.sourceSha);
+        await page.getByText("SHA-256: "+sha256,{exact:true}).waitFor();
+      }else{
+        assert.equal(await page.getByText("SHA-256: "+sha256,{exact:true}).count(),0);
+      }
+    };
+    return {reload,close:async()=>{await context.close();await browser.close();}};
+  }catch(error){await browser.close();throw error;}
 }
 
 export async function verifyDocumentAddendum(f:Fixture,contractId:string){

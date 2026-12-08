@@ -351,7 +351,11 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    party:commercialUpgradeSeed.party,account:commercialUpgradeSeed.account,pipeline:commercialUpgradeSeed.pipeline,
    deal:commercialUpgradeSeed.deal,catalogItem:commercialUpgradeSeed.catalogItem
  });
- const contractFixtureId=await verifyContracts({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha},orderQuoteFixture.approvedUnacceptedQuoteId);
+ const contractFixtureId=await verifyContracts({
+   dispatch:rpcFetch,sql,admin,viewer,tenantB,buyer:jwt("native-buyer@example.test"),
+   buyerOrderId:settlementOrderId,buyerGrantId:orderQuoteFixture.buyerGrantId,
+   accountId:quoteAccountId,base,sourceSha
+ },orderQuoteFixture.buyerQuoteId);
  const contractSeed=(await sql("SELECT tenant,contract_id,version,order_id,order_version,account_id,quote_id,quote_revision,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,idempotency_key,idempotency_digest FROM crm_contract_events WHERE tenant=? AND contract_id=? AND version=1","tenant-a",contractFixtureId))[0];
  assert.ok(contractSeed&&typeof contractSeed.order_id==="string");
  const orderSeed=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",contractSeed.order_id);

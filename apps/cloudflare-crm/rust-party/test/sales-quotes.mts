@@ -286,16 +286,23 @@ export async function verifySalesQuotes(f:Fixture) {
   const buyerDecision={...getBuyer,quoteRevision:buyerView.quoteRevision,termsSha256:buyerView.termsSha256,
     outcome:BuyerQuoteOutcome.ACCEPTED,precondition:pre(3n)};
   assert.equal((await fixtureRpcError(scoped,rpc.decideBuyerQuote,f.buyer,{...buyerDecision,termsSha256:"0".repeat(64)})).status,409);
-  const buyerAccepted=await fixtureRpc(scoped,rpc.decideBuyerQuote,f.buyer,buyerDecision);
+  const buyerBrowser=await verifyBuyerBrowser(f,buyerGrantId,buyerQuoteId,1n,buyerView.termsSha256);
+  const buyerAccepted=await fixtureRpc(scoped,rpc.decideBuyerQuote,f.buyer,buyerBrowser.input);
   assert.equal(buyerAccepted.body.outcome,BuyerQuoteOutcome.ACCEPTED);
-  assert.equal((await fixtureRpc(scoped,rpc.decideBuyerQuote,f.buyer,buyerDecision)).body.receipt?.replayed,true);
-  const buyerProof=(await fixtureRpc(scoped,rpc.getBuyerQuote,f.buyer,{...getBuyer,receiptIdempotencyKey:buyerDecision.precondition.idempotencyKey})).body;
-  assert.equal(buyerProof.confirmedMutation?.originalRequestId,buyerAccepted.body.receipt?.requestId);
+  assert.equal(buyerAccepted.body.receipt?.replayed,true);
+  const buyerProof=(await fixtureRpc(scoped,rpc.getBuyerQuote,f.buyer,{
+    ...getBuyer,receiptIdempotencyKey:buyerBrowser.input.precondition.idempotencyKey
+  })).body;
+  assert.equal(buyerProof.confirmedMutation?.originalRequestId,buyerBrowser.requestId);
   assert.equal(buyerProof.quote?.outcome,BuyerQuoteOutcome.ACCEPTED);
-  assert.equal((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:buyerQuoteId})).body.quote?.acceptance?.source,"scoped_buyer");
+  const buyerAcceptedRead=(await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:buyerQuoteId})).body.quote;
+  assert.equal(buyerAcceptedRead?.acceptance?.source,"scoped_buyer");
+  assert.equal(buyerAcceptedRead?.acceptance?.recordedBy,"native-buyer@example.test");
+  assert.equal(buyerAcceptedRead?.acceptance?.evidenceRef,buyerGrantId);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? AND action='accept'","tenant-a",buyerQuoteId))[0]?.n,1);
   await fixtureRpc(dispatch,rpc.revokeQuoteGrant,admin,{grantId:buyerGrantId,quoteId:buyerQuoteId,precondition:pre(1n)});
   assert.equal((await fixtureRpcError(scoped,rpc.getBuyerQuote,f.buyer,getBuyer)).status,403);
+  await verifyBuyerBrowserRevoked(f,buyerGrantId,1n);
   const declineQuoteId="quote-buyer-decline-"+randomUUID();
   await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:declineQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
   await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:declineQuoteId,precondition:pre(1n)});
@@ -523,7 +530,12 @@ export async function verifySalesQuotes(f:Fixture) {
   });
   assert.equal(downstreamApproved.body.quote?.status,QuoteStatus.APPROVED);
   assert.equal(downstreamApproved.body.quote?.calculation?.economics?.assessment,MarginAssessment.BELOW_THRESHOLD);
-  return {acceptedQuoteId:quoteId,draftQuoteId:quoteId,approvedUnacceptedQuoteId:downstreamQuoteId,cancellationQuoteId,browserQuoteId};
+  const draftOnlyQuoteId="quote-draft-only-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.createQuote,admin,{quoteId:draftOnlyQuoteId,dealId,draft:newDraft,precondition:key()});
+  return {
+    acceptedQuoteId:buyerQuoteId,draftQuoteId:draftOnlyQuoteId,approvedUnacceptedQuoteId:downstreamQuoteId,
+    cancellationQuoteId,browserQuoteId,buyerQuoteId,buyerGrantId
+  };
 }
 
 async function verifyBrowser(f:Fixture,quoteId:string) {
@@ -557,6 +569,83 @@ async function verifyBrowser(f:Fixture,quoteId:string) {
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }
+}
+
+async function verifyBuyerBrowser(
+  f:Fixture,grantId:string,quoteId:string,grantVersion:bigint,termsSha256:string
+):Promise<{input:{grantId:string;expectedGrantVersion:bigint;quoteRevision:bigint;termsSha256:string;outcome:BuyerQuoteOutcome;precondition:{idempotencyKey:string;expectedVersion:bigint}};requestId:string}>{
+  const browser=await chromium.launch({headless:true});
+  try{
+    const context=await browser.newContext({
+      extraHTTPHeaders:{"cf-access-jwt-assertion":f.buyer},timezoneId:"UTC",viewport:{width:390,height:844}
+    });
+    try{
+      const page=await context.newPage();
+      const route=f.base+"#buyer/"+encodeURIComponent(grantId)+"/"+grantVersion.toString();
+      const read=page.waitForResponse(response=>
+        response.url().endsWith("/crm.sales.v2.QuoteService/GetBuyerQuote")&&response.request().method()==="POST");
+      await page.goto(route);
+      const response=await read;
+      assert.equal(response.status(),200);
+      assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+      await page.getByRole("heading",{name:"Коммерческое предложение",exact:true}).waitFor();
+      await page.getByText(/Редакция 1/).waitFor();
+      assert.equal(await page.getByText(/Маржа|Себестоимость|Margin|Cost/i).count(),0,
+        "Buyer quote projection must not expose internal economics");
+      assert.equal(await page.getByText("Итого: 0.14 USD",{exact:true}).count(),1);
+      await page.getByLabel("Я ознакомился с этой редакцией и суммой.").check();
+      const decision=page.waitForResponse(result=>
+        result.url().endsWith("/crm.sales.v2.QuoteService/DecideBuyerQuote")&&result.request().method()==="POST");
+      await page.getByRole("button",{name:"Принять предложение",exact:true}).click();
+      const committed=await decision;
+      assert.equal(committed.status(),200);
+      assert.equal(committed.headers()["x-crm-source-sha"],f.sourceSha);
+      const raw=committed.request().postDataJSON() as {
+        grantId?:string;expectedGrantVersion?:string|number;quoteRevision?:string|number;termsSha256?:string;
+        precondition?:{idempotencyKey?:string;expectedVersion?:string|number};
+      };
+      const input={
+        grantId:raw.grantId??grantId,
+        expectedGrantVersion:BigInt(raw.expectedGrantVersion??grantVersion),
+        quoteRevision:BigInt(raw.quoteRevision??1),
+        termsSha256:raw.termsSha256??"",
+        outcome:BuyerQuoteOutcome.ACCEPTED,
+        precondition:{
+          idempotencyKey:raw.precondition?.idempotencyKey??"",
+          expectedVersion:BigInt(raw.precondition?.expectedVersion??3)
+        }
+      };
+      assert.equal(input.expectedGrantVersion,grantVersion);
+      assert.equal(input.quoteRevision,1n);
+      assert.equal(input.termsSha256,termsSha256);
+      assert.ok(input.precondition.idempotencyKey.length>=8);
+      const requestId=committed.headers()["x-request-id"];
+      assert.ok(requestId);
+      await page.getByText("Предложение принято",{exact:true}).waitFor();
+      const reload=page.waitForResponse(result=>
+        result.url().endsWith("/crm.sales.v2.QuoteService/GetBuyerQuote")&&result.request().method()==="POST");
+      await page.reload();
+      assert.equal((await reload).status(),200);
+      await page.getByText("Предложение принято",{exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Принять предложение",exact:true}).count(),0);
+      return {input,requestId};
+    }finally{await context.close();}
+  }finally{await browser.close();}
+}
+
+async function verifyBuyerBrowserRevoked(f:Fixture,grantId:string,grantVersion:bigint){
+  const browser=await chromium.launch({headless:true});
+  try{
+    const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":f.buyer},timezoneId:"UTC"});
+    try{
+      const page=await context.newPage();
+      const pending=page.waitForResponse(response=>
+        response.url().endsWith("/crm.sales.v2.QuoteService/GetBuyerQuote")&&response.request().method()==="POST");
+      await page.goto(f.base+"#buyer/"+encodeURIComponent(grantId)+"/"+grantVersion.toString());
+      assert.equal((await pending).status(),403);
+      assert.equal(await page.getByText(/Итого:/).count(),0);
+    }finally{await context.close();}
+  }finally{await browser.close();}
 }
 
 async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId:string;itemVersion:string;itemSku:string;configurationId:string;configurationVersionId:string}) {
