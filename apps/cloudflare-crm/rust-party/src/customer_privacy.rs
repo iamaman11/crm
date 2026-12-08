@@ -746,7 +746,11 @@ async fn preview_scope_at_stage(
                     id_as_record(account.account_id().as_str())?,
                     version(account.version())?,
                     DataClass::Personal,
-                    EvidenceClass::RetainMinimizedEvidence,
+                    if accounts::privacy_minimized(db, tenant, account.account_id().as_str()).await? {
+                        EvidenceClass::ImmutableRequiredEvidence
+                    } else {
+                        EvidenceClass::RetainMinimizedEvidence
+                    },
                     retention(ACCOUNT_STATE_RETENTION_POLICY_ID)?,
                 )
                 .map_err(as_scope_error)?,
@@ -3792,6 +3796,7 @@ pub(super) async fn finish_privacy_case(
     let mut proof = None;
     let mut party_state = None;
     let mut quality_inputs_state = Vec::new();
+    let mut accounts_state = Vec::new();
     match review.case.kind() {
         PrivacyCaseKind::Access | PrivacyCaseKind::PortabilityExport => {
             use crm_connect_contracts::proto::crm::customer_privacy::v2::PrivacyDisclosureBundle;
@@ -3956,6 +3961,48 @@ pub(super) async fn finish_privacy_case(
                         )
                         .await?,
                     );
+                } else if item.owner_module_id().as_str() == crm_customer_accounts::MODULE_ID
+                    && item.resource_type() == "crm.customer-accounts.account"
+                    && item.final_action() == PlannedPrivacyAction::Anonymize
+                {
+                    if other_open_subject_case(db, tenant, input.case_id, target).await? {
+                        report
+                            .unresolved
+                            .push(unresolved_action(item, "account_required_by_open_case"));
+                    } else {
+                        let attempt = crm_customer_privacy::PrivacyOwnerActionAttempt::build(
+                            retention.tenant_id().clone(),
+                            review.case.case_id().clone(),
+                            review.plan.plan_id().clone(),
+                            *review.plan.digest(),
+                            retention.decision_id().clone(),
+                            *retention.digest(),
+                            item,
+                            1,
+                            retention.evaluated_at_unix_nanos(),
+                        )
+                        .map_err(|error| worker::Error::RustError(error.code))?;
+                        let key = format!(
+                            "privacy-account-{}",
+                            digest("account", input.case_id, &json!(item.resource_id().as_str()))
+                        );
+                        if let Some(state) = accounts::prepare_privacy_minimization(
+                            db,
+                            tenant,
+                            target,
+                            &attempt,
+                            &key,
+                            now_nanos(),
+                        )
+                        .await?
+                        {
+                            accounts_state.push(state);
+                        } else {
+                            report
+                                .unresolved
+                                .push(unresolved_action(item, "account_shared_business_record"));
+                        }
+                    }
                 } else if item.owner_module_id().as_str() == crm_parties::MODULE_ID
                     && item.resource_type() == "crm.parties.party"
                     && item.resource_id().as_str() == target
@@ -4074,6 +4121,7 @@ pub(super) async fn finish_privacy_case(
     let report_state = serde_json::to_string(&report).map_err(|_| invalid())?;
     let quality_inputs_state =
         serde_json::to_string(&quality_inputs_state).map_err(|_| invalid())?;
+    let accounts_state = serde_json::to_string(&accounts_state).map_err(|_| invalid())?;
     let proof_state = proof
         .as_ref()
         .map_or(JsValue::NULL, |value| JsValue::from_str(&value.to_string()));
@@ -4083,8 +4131,8 @@ pub(super) async fn finish_privacy_case(
     let write = bind(
         db,
         "INSERT INTO crm_privacy_case_completions(tenant,case_id,source_version,prior_state,
-         final_state,report_state,quality_inputs_state,party_state,proof_state,idem_key,idem_digest,request_id,actor)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+         final_state,report_state,quality_inputs_state,accounts_state,party_state,proof_state,idem_key,idem_digest,request_id,actor)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(input.case_id),
@@ -4093,6 +4141,7 @@ pub(super) async fn finish_privacy_case(
             JsValue::from_str(&final_state),
             JsValue::from_str(&report_state),
             JsValue::from_str(&quality_inputs_state),
+            JsValue::from_str(&accounts_state),
             party_state,
             proof_state,
             JsValue::from_str(input.key),

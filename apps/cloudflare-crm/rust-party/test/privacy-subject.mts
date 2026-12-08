@@ -1407,8 +1407,9 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  console.log(JSON.stringify({event:"crm.native-w8-privacy-final-proof-party",result:"PASS",saved_export_required:true,
    terminal_readback_after_proof:true,party_receipt_minimized:true,proof_erased:true,atomic_rollback:true,
    no_resurrection:true,exact_original_versions:true}));
- // A separate subject with an unresolved Account minimization has no
- // other open case. The sole proof must survive the partial terminal result.
+ // A separate subject with an unresolved shared relationship has no
+ // other open case. Its exclusive Account can be minimized but the sole
+ // proof must survive the partial terminal result.
  const followParty="privacy-followup-party-"+randomUUID();
  const followContact="privacy-followup-contact-"+randomUUID();
  await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
@@ -1420,9 +1421,14 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
    contactPointId:followContact,precondition:{expectedVersion:1n,idempotencyKey:"verify-"+followContact}});
  const followAccount="privacy-followup-account-"+randomUUID();
- await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{
-   accountId:followAccount,primaryPartyId:followParty,name:"Retained follow-up account",
-   precondition:{idempotencyKey:"create-"+followAccount}});
+ const followAccountInput={accountId:followAccount,primaryPartyId:followParty,name:"Private follow-up account",
+   precondition:{idempotencyKey:"create-"+followAccount}};
+ await fixtureRpc(dispatch,AccountService.method.createAccount,admin,followAccountInput);
+ const followRelationship="privacy-followup-relationship-"+randomUUID();
+ await fixtureRpc(dispatch,PartyRelationshipService.method.createPartyRelationship,admin,{
+   relationshipId:followRelationship,fromPartyId:id,toPartyId:followParty,
+   type:{code:"employment",directionality:1,fromRole:"employer",toRole:"employee"},
+   precondition:{idempotencyKey:"create-"+followRelationship}});
  const followQuality=(await fixtureRpc(dispatch,DataQualityEvaluationService.method.requestPartyEvaluation,admin,{
    partyId:followParty,ruleSetVersionRef:rules,completenessProfileVersionRef:profile,
    expectedPartyResourceVersion:1n,precondition:{idempotencyKey:"quality-"+followParty}
@@ -1448,7 +1454,27 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.ok(!firstPartial.completion?.unresolved.some(item=>item.resourceId===followQuality&&item.resourceType==="crm.data-quality.evaluation-input"));
  assert.deepEqual(await sql("SELECT state FROM crm_data_quality_rule_outcomes WHERE tenant=? AND job_id=? ORDER BY outcome_id","tenant-a",followQuality),outcomesBefore);
  await assert.rejects(sql("UPDATE crm_data_quality_evaluation_inputs SET state=?,privacy_version=1 WHERE tenant=? AND job_id=?",string(originalInput?.state),"tenant-a",followQuality));
- assert.ok(firstPartial.completion?.unresolved.some(item=>item.resourceId===followAccount&&item.reason==="owner_action_not_connected"));
+ assert.ok(!firstPartial.completion?.unresolved.some(item=>item.resourceId===followAccount));
+ assert.ok(firstPartial.completion?.unresolved.some(item=>item.resourceId===followRelationship&&item.reason==="owner_action_not_connected"));
+ const accountAfter=(await fixtureRpc(dispatch,AccountService.method.getAccount,admin,{
+   accountId:followAccount,receiptIdempotencyKey:followAccountInput.precondition.idempotencyKey})).body;
+ assert.equal(accountAfter.account?.version,2n);
+ assert.equal(accountAfter.confirmedMutation?.resourceVersion,1n);
+ assert.ok(accountAfter.account?.name.startsWith("minimized account "));
+ assert.deepEqual(accountAfter.account?.parties.map(item=>item.partyId),[followParty]);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_account_receipts WHERE tenant=? AND json_extract(state,'$.account_id')=? AND instr(state,?)>0",
+   "tenant-a",followAccount,followAccountInput.name))[0]?.n,0);
+ const minimizedReplay=(await fixtureRpc(dispatch,AccountService.method.createAccount,admin,followAccountInput)).body;
+ assert.equal(minimizedReplay.receipt?.replayed,true);
+ assert.equal(minimizedReplay.account?.name,accountAfter.account?.name);
+ assert.equal(minimizedReplay.account?.version,1n);
+ assert.equal((await fixtureRpcError(dispatch,AccountService.method.updateAccount,admin,{
+   accountId:followAccount,name:followAccountInput.name,status:1,
+   precondition:{expectedVersion:2n,idempotencyKey:"resurrect-"+followAccount}})).body.code,"aborted");
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_account_minimizations WHERE tenant=? AND account_id=?",
+   "tenant-a",followAccount))[0]?.n,1);
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-account-minimization",result:"PASS",
+   original_association:true,receipt_version:true,historical_name_removed:true,no_resurrection:true}));
  assert.ok(firstPartial.completion?.unresolved.some(item=>item.resourceId===followContact&&item.reason==="proof_required_for_followup"));
  assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:followContact})).body.contactPoint?.verified,true);
  const nextFollow=await approveIsolated(PrivacyCaseKind.ERASURE,followParty,followContact);

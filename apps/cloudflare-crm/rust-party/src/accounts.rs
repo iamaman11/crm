@@ -78,6 +78,109 @@ pub(super) async fn load(db: &D1Database, tenant: &str, id: &str) -> Result<Opti
     .transpose()
 }
 
+pub(super) async fn privacy_minimized(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT account_id AS id FROM crm_privacy_account_minimizations WHERE tenant=? AND account_id=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(id)],
+    )?
+    .first::<Value>(None)
+    .await?
+    .is_some())
+}
+
+// Only a subject-exclusive account and exclusive historical snapshots may
+// have their personal label replaced. Preserve every business reference.
+pub(super) async fn prepare_privacy_minimization(
+    db: &D1Database,
+    tenant: &str,
+    subject: &str,
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    key: &str,
+    at: i64,
+) -> Result<Option<Value>> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    let invalid = || worker::Error::RustError("ACCOUNT_PRIVACY_MINIMIZATION_INVALID".into());
+    let id = attempt.resource_id().as_str();
+    let mut account = load(db, tenant, id).await?.ok_or_else(invalid)?;
+    let source_version = account.version();
+    if u64::try_from(source_version).ok() != Some(attempt.resource_version())
+        || attempt.owner_module_id().as_str() != crm_customer_accounts::MODULE_ID
+        || attempt.resource_type() != "crm.customer-accounts.account"
+        || attempt.action_code() != "anonymize"
+        || privacy_minimized(db, tenant, id).await?
+    {
+        return Err(invalid());
+    }
+    if account.party_associations().len() != 1
+        || account.party_associations()[0].party().as_str() != subject
+    {
+        return Ok(None);
+    }
+    let shared = bind(
+        db,
+        "SELECT 1 AS present FROM crm_account_receipts WHERE tenant=?
+         AND json_extract(state,'$.account_id')=?
+         AND (json_array_length(state,'$.party_associations') IS NOT 1
+          OR json_extract(state,'$.party_associations[0].party_id') IS NOT ?) LIMIT 1",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_str(subject),
+        ],
+    )?
+    .first::<Value>(None)
+    .await?;
+    if shared.is_some() {
+        return Ok(None);
+    }
+    let suffix = format!("{:x}", Sha256::digest(attempt.item_digest()));
+    let mut name = format!("minimized account {}", &suffix[..24]);
+    if name == account.name() {
+        name.push_str("-v");
+    }
+    account
+        .apply_update(UpdateAccount {
+            expected_version: source_version,
+            name,
+            status: account.status(),
+            party_associations: account.party_associations().to_vec(),
+            occurred_at_unix_nanos: at,
+        })
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(|error| worker::Error::RustError(error.code))?;
+    let attempt_state = String::from_utf8(
+        encode_owner_action_attempt_state(attempt)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid())?;
+    let outcome_state = String::from_utf8(
+        encode_owner_action_outcome_state(&outcome)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid())?;
+    Ok(Some(json!({
+        "account_id": id,
+        "source_version": source_version,
+        "result_version": account.version(),
+        "state": state(&account)?,
+        "search_name": crm_core_contracts::nfc_text_key(account.name()),
+        "attempt_state": attempt_state,
+        "outcome_state": outcome_state,
+        "idem_key": key,
+        "idem_digest": hash_input("privacy-minimize", id, &(source_version, account.name()))?
+    })))
+}
+
 pub(super) fn prepare_approved_disclosure(
     db: &D1Database,
     actor: &super::access::Actor,
@@ -301,6 +404,14 @@ pub(super) async fn update_typed(
     let Some(mut account) = current.map_err(storage_failure)? else {
         return Err(rejected("NOT_FOUND", ErrorCategory::NotFound));
     };
+    if privacy_minimized(db, tenant, id).await.map_err(storage_failure)?
+        && input.name != account.name()
+    {
+        return Err(rejected(
+            "CUSTOMER_ACCOUNTS_PRIVACY_MINIMIZED",
+            ErrorCategory::Conflict,
+        ));
+    }
     let status = match input.status {
         AccountStatusInput::Active => AccountStatus::Active,
         AccountStatusInput::Inactive => AccountStatus::Inactive,
