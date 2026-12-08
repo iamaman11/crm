@@ -22,8 +22,13 @@ const SELECT: &str = "SELECT tenant,grant_id,case_id,contact_point_id,party_id,s
 const DENIED: &str = "SUPPORT_PORTAL_NOT_FOUND";
 
 async fn prior(ctx: &Context<'_>) -> Result<Option<Grant>> {
-    bind(ctx.db,&format!("{SELECT} FROM crm_support_portal_grant_events WHERE tenant=? AND idem_key=?"),
-        &[text(ctx.tenant),text(ctx.key)])?.first(None).await
+    bind(
+        ctx.db,
+        &format!("{SELECT} FROM crm_support_portal_grant_events WHERE tenant=? AND idem_key=?"),
+        &[text(ctx.tenant), text(ctx.key)],
+    )?
+    .first(None)
+    .await
 }
 
 fn replay(ctx: &Context<'_>, row: Grant, fingerprint: &str) -> WriteResult<Saved<Grant>> {
@@ -56,13 +61,14 @@ pub(crate) async fn authorized(
         &[text(tenant),text(grant),text(case_id),text(actor),number(now/1_000_000_000),number(now),number(now)])?.first::<Found>(None).await?.is_some_and(|row|row.version==1))
 }
 
-pub(crate) async fn current(
-    db: &D1Database,
-    tenant: &str,
-    grant: &str,
-) -> Result<Option<Grant>> {
-    bind(db,&format!("{SELECT} FROM crm_support_portal_grant_heads WHERE tenant=? AND grant_id=?"),
-        &[text(tenant),text(grant)])?.first(None).await
+pub(crate) async fn current(db: &D1Database, tenant: &str, grant: &str) -> Result<Option<Grant>> {
+    bind(
+        db,
+        &format!("{SELECT} FROM crm_support_portal_grant_heads WHERE tenant=? AND grant_id=?"),
+        &[text(tenant), text(grant)],
+    )?
+    .first(None)
+    .await
 }
 
 pub(crate) async fn list(
@@ -80,7 +86,7 @@ pub(crate) async fn list(
     } else {
         None
     };
-    Ok((rows,next))
+    Ok((rows, next))
 }
 
 pub(crate) async fn evidence(
@@ -91,7 +97,7 @@ pub(crate) async fn evidence(
 ) -> Result<Option<(i64, String)>> {
     let row = bind(db,&format!("{SELECT} FROM crm_support_portal_grant_events WHERE tenant=? AND case_id=? AND idem_key=?"),
         &[text(tenant),text(case_id),text(key)])?.first::<Grant>(None).await?;
-    Ok(row.map(|row| (row.version,row.request_id)))
+    Ok(row.map(|row| (row.version, row.request_id)))
 }
 
 #[derive(Serialize)]
@@ -120,9 +126,17 @@ pub(crate) async fn mutate(
     let now = now_nanos();
     let seconds = now / 1_000_000_000;
     let write = match command {
-        Command::Issue { contact_id, case_version, expires_at } => {
-            if expected != 0 || !id(contact_id) || case_version <= 0 || expires_at <= seconds
-                || expires_at > seconds.saturating_add(366 * 86400) {
+        Command::Issue {
+            contact_id,
+            case_version,
+            expires_at,
+        } => {
+            if expected != 0
+                || !id(contact_id)
+                || case_version <= 0
+                || expires_at <= seconds
+                || expires_at > seconds.saturating_add(366 * 86400)
+            {
                 return Ok(Err(invalid("SUPPORT_PORTAL_GRANT_INVALID")));
             }
             let Some(case) = get_case(ctx.db, ctx.tenant, case_id).await? else {
@@ -131,22 +145,31 @@ pub(crate) async fn mutate(
             if case.version != case_version {
                 return Ok(Err(conflict("SUPPORT_CASE_VERSION_CONFLICT")));
             }
-            let Some(point) = crate::contact_points::load(ctx.db, ctx.tenant, contact_id).await? else {
+            let Some(point) = crate::contact_points::load(ctx.db, ctx.tenant, contact_id).await?
+            else {
                 return Ok(Err(not_found("SUPPORT_CONTACT_NOT_FOUND")));
             };
             let party = point.party_ref().as_str();
             let subject = point.normalized_value();
-            if point.kind()!=ContactPointKind::Email || point.status()!=ContactPointStatus::Active
-                || !point.is_valid_at(now) || crate::contact_points::signed_human_email(subject).is_none()
-                || case.party_id.as_deref().is_some_and(|id| id!=party)
-                || crate::identity_resolution::has_active_lineage(ctx.db,ctx.tenant,party).await? {
+            if point.kind() != ContactPointKind::Email
+                || point.status() != ContactPointStatus::Active
+                || !point.is_valid_at(now)
+                || crate::contact_points::signed_human_email(subject).is_none()
+                || case.party_id.as_deref().is_some_and(|id| id != party)
+                || crate::identity_resolution::has_active_lineage(ctx.db, ctx.tenant, party).await?
+            {
                 return Ok(Err(invalid("SUPPORT_PORTAL_CONTACT_INVALID")));
             }
             if let Some(account_id) = &case.account_id {
-                let Some(account) = accounts::load(ctx.db,ctx.tenant,account_id).await? else {
+                let Some(account) = accounts::load(ctx.db, ctx.tenant, account_id).await? else {
                     return Ok(Err(not_found("SUPPORT_ACCOUNT_NOT_FOUND")));
                 };
-                if account.status()!=AccountStatus::Active || !account.party_associations().iter().any(|a| a.party().as_str()==party) {
+                if account.status() != AccountStatus::Active
+                    || !account
+                        .party_associations()
+                        .iter()
+                        .any(|a| a.party().as_str() == party)
+                {
                     return Ok(Err(invalid("SUPPORT_PORTAL_CONTACT_INVALID")));
                 }
             }
@@ -154,24 +177,33 @@ pub(crate) async fn mutate(
                 &[text(ctx.tenant),text(grant_id),text(case_id),text(contact_id),text(party),text(subject),number(point.version()),number(expires_at),text(ctx.actor),text(ctx.key),text(&fingerprint),text(ctx.request_id),text(ctx.tenant),text(grant_id),text(ctx.key),text(contact_id),text(party),number(point.version()),text(ctx.tenant),text(case_id),number(case_version)])?.run().await
         }
         Command::Revoke => {
-            let Some(row) = current(ctx.db,ctx.tenant,grant_id).await?.filter(|row| row.case_id==case_id) else {
+            let Some(row) = current(ctx.db, ctx.tenant, grant_id)
+                .await?
+                .filter(|row| row.case_id == case_id)
+            else {
                 return Ok(Err(not_found(DENIED)));
             };
-            if expected!=1 || row.version!=expected {
+            if expected != 1 || row.version != expected {
                 return Ok(Err(conflict("SUPPORT_PORTAL_GRANT_VERSION_CONFLICT")));
             }
             bind(ctx.db,"INSERT INTO crm_support_portal_grant_events(tenant,grant_id,case_id,contact_point_id,party_id,subject,contact_version,version,expires_at,action,actor,idem_key,idem_digest,request_id) SELECT tenant,grant_id,case_id,contact_point_id,party_id,subject,contact_version,2,expires_at,'revoke',?,?,?,? FROM crm_support_portal_grant_heads WHERE tenant=? AND grant_id=? AND case_id=? AND version=1 AND NOT EXISTS(SELECT 1 FROM crm_support_portal_grant_events WHERE tenant=? AND idem_key=?)",
                 &[text(ctx.actor),text(ctx.key),text(&fingerprint),text(ctx.request_id),text(ctx.tenant),text(grant_id),text(case_id),text(ctx.tenant),text(ctx.key)])?.run().await
         }
     };
-    let confirmed = d1_write::confirm(write,prior(ctx),"SUPPORT_PORTAL_GRANT_VERSION_CONFLICT",UNCONFIRMED).await;
+    let confirmed = d1_write::confirm(
+        write,
+        prior(ctx),
+        "SUPPORT_PORTAL_GRANT_VERSION_CONFLICT",
+        UNCONFIRMED,
+    )
+    .await;
     Ok(match confirmed {
         Ok(Confirmation::Applied) => match prior(ctx).await {
-            Ok(Some(row)) => replay(ctx,row,&fingerprint),
+            Ok(Some(row)) => replay(ctx, row, &fingerprint),
             Ok(None) => Err(uncertain(ReceiptUncertainty::NotFound)),
             Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
         },
-        Ok(Confirmation::Replayed(row)) => replay(ctx,row,&fingerprint),
+        Ok(Confirmation::Replayed(row)) => replay(ctx, row, &fingerprint),
         Err(error) => Err(error),
     })
 }

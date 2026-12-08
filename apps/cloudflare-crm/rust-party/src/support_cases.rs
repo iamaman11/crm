@@ -993,5 +993,5 @@ pub(super) async fn portal_reply_evidence(
     let row = bind(db,
         "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest,customer_grant_id FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND customer_grant_id=? AND actor=? AND idem_key=?",
         &[text(tenant),text(case_id),text(grant_id),text(actor),text(key)])?.first::<PublicReply>(None).await?;
-    Ok(row.map(|row| (row.version,row.request_id)))
+    Ok(row.map(|row| (row.version, row.request_id)))
 }

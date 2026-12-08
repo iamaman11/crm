@@ -208,8 +208,11 @@ fn portal_reply_wire(reply: owner::PublicReply) -> wire::PortalReply {
     }
 }
 
-fn portal_scope(scope: Option<&wire::PortalCaseScope>) -> std::result::Result<&wire::PortalCaseScope, ConnectError> {
-    let scope = scope.ok_or_else(|| ConnectError::invalid_argument("SUPPORT_PORTAL_SCOPE_REQUIRED"))?;
+fn portal_scope(
+    scope: Option<&wire::PortalCaseScope>,
+) -> std::result::Result<&wire::PortalCaseScope, ConnectError> {
+    let scope =
+        scope.ok_or_else(|| ConnectError::invalid_argument("SUPPORT_PORTAL_SCOPE_REQUIRED"))?;
     checked_id(&scope.tenant_id)?;
     checked_id(&scope.grant_id)?;
     checked_id(&scope.case_id)?;
@@ -265,9 +268,15 @@ impl SupportV2Service {
         db: &D1Database,
         scope: &wire::PortalCaseScope,
     ) -> std::result::Result<(), ConnectError> {
-        if !owner::portal::authorized(db, &scope.tenant_id, &scope.grant_id, &scope.case_id, &self.0.actor)
-            .await
-            .map_err(|e| self.read_error(e))?
+        if !owner::portal::authorized(
+            db,
+            &scope.tenant_id,
+            &scope.grant_id,
+            &scope.case_id,
+            &self.0.actor,
+        )
+        .await
+        .map_err(|e| self.read_error(e))?
         {
             return Err(ConnectError::not_found("SUPPORT_PORTAL_NOT_FOUND"));
         }
@@ -279,9 +288,15 @@ impl SupportV2Service {
         db: &D1Database,
         grant: owner::portal::Grant,
     ) -> std::result::Result<wire::CasePortalGrant, ConnectError> {
-        let effective = owner::portal::authorized(db, &grant.tenant, &grant.grant_id, &grant.case_id, &grant.subject)
-            .await
-            .map_err(|e| self.read_error(e))?;
+        let effective = owner::portal::authorized(
+            db,
+            &grant.tenant,
+            &grant.grant_id,
+            &grant.case_id,
+            &grant.subject,
+        )
+        .await
+        .map_err(|e| self.read_error(e))?;
         Ok(portal_grant_wire(grant, effective))
     }
 
@@ -991,15 +1006,28 @@ impl wire::CaseService for SupportV2Service {
         checked_id(&input.case_id)?;
         checked_id(&input.grant_id)?;
         checked_id(&input.contact_point_id)?;
-        let expires_at = input.expires_at.as_option()
+        let expires_at = input
+            .expires_at
+            .as_option()
             .filter(|value| value.nanos == 0)
-            .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_PORTAL_EXPIRY_REQUIRED"))?.seconds;
+            .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_PORTAL_EXPIRY_REQUIRED"))?
+            .seconds;
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         let db = self.0.d1()?;
         let (grant, receipt) = self.write_result(
             "IssueCasePortalGrant",
-            owner::portal::mutate(&self.context(&db, &key), &input.grant_id, &input.case_id, 0,
-                owner::portal::Command::Issue { contact_id: &input.contact_point_id, case_version: input.expected_case_version, expires_at }).await,
+            owner::portal::mutate(
+                &self.context(&db, &key),
+                &input.grant_id,
+                &input.case_id,
+                0,
+                owner::portal::Command::Issue {
+                    contact_id: &input.contact_point_id,
+                    case_version: input.expected_case_version,
+                    expires_at,
+                },
+            )
+            .await,
             |row| row.version,
         )?;
         let grant = self.portal_grant_view(&db, grant).await?;
@@ -1023,8 +1051,14 @@ impl wire::CaseService for SupportV2Service {
         let db = self.0.d1()?;
         let (grant, receipt) = self.write_result(
             "RevokeCasePortalGrant",
-            owner::portal::mutate(&self.context(&db, &key), &input.grant_id, &input.case_id, expected.unwrap_or_default(),
-                owner::portal::Command::Revoke).await,
+            owner::portal::mutate(
+                &self.context(&db, &key),
+                &input.grant_id,
+                &input.case_id,
+                expected.unwrap_or_default(),
+                owner::portal::Command::Revoke,
+            )
+            .await,
             |row| row.version,
         )?;
         let grant = self.portal_grant_view(&db, grant).await?;
@@ -1048,22 +1082,32 @@ impl wire::CaseService for SupportV2Service {
             checked_id(cursor)?;
         }
         let db = self.0.d1()?;
-        if owner::get_case(&db, &self.0.tenant, &input.case_id).await.map_err(|e| self.read_error(e))?.is_none() {
+        if owner::get_case(&db, &self.0.tenant, &input.case_id)
+            .await
+            .map_err(|e| self.read_error(e))?
+            .is_none()
+        {
             return Err(ConnectError::not_found("SUPPORT_CASE_NOT_FOUND"));
         }
-        let (rows, next) = owner::portal::list(&db, &self.0.tenant, &input.case_id, cursor, size).await.map_err(|e| self.read_error(e))?;
+        let (rows, next) = owner::portal::list(&db, &self.0.tenant, &input.case_id, cursor, size)
+            .await
+            .map_err(|e| self.read_error(e))?;
         let mut grants = Vec::with_capacity(rows.len());
         for row in rows {
             grants.push(self.portal_grant_view(&db, row).await?);
         }
         let confirmed = if let Some(key) = receipt_key(input.receipt_idempotency_key.as_deref())? {
-            owner::portal::evidence(&db, &self.0.tenant, &input.case_id, key).await.map_err(|e| self.read_error(e))?
-                .map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
-                    request_id: self.0.request_id.clone(),
-                    resource_version: version,
-                    original_request_id,
-                    ..Default::default()
-                })
+            owner::portal::evidence(&db, &self.0.tenant, &input.case_id, key)
+                .await
+                .map_err(|e| self.read_error(e))?
+                .map(
+                    |(version, original_request_id)| core_v2::MutationCommitEvidence {
+                        request_id: self.0.request_id.clone(),
+                        resource_version: version,
+                        original_request_id,
+                        ..Default::default()
+                    },
+                )
         } else {
             None
         };
@@ -1087,23 +1131,41 @@ impl wire::CaseService for SupportV2Service {
         let cursor = if cursor.is_empty() {
             0
         } else {
-            cursor.parse::<i64>().ok().filter(|v| *v > 0)
+            cursor
+                .parse::<i64>()
+                .ok()
+                .filter(|v| *v > 0)
                 .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_REPLY_CURSOR_INVALID"))?
         };
         let db = self.0.d1()?;
         self.require_portal(&db, scope).await?;
-        let case = owner::get_case(&db, &scope.tenant_id, &scope.case_id).await.map_err(|e| self.read_error(e))?
+        let case = owner::get_case(&db, &scope.tenant_id, &scope.case_id)
+            .await
+            .map_err(|e| self.read_error(e))?
             .ok_or_else(|| ConnectError::not_found("SUPPORT_PORTAL_NOT_FOUND"))?;
-        let (replies, version, next) = owner::list_public_replies(&db, &scope.tenant_id, &scope.case_id, cursor, size).await.map_err(|e| self.read_error(e))?;
+        let (replies, version, next) =
+            owner::list_public_replies(&db, &scope.tenant_id, &scope.case_id, cursor, size)
+                .await
+                .map_err(|e| self.read_error(e))?;
         let confirmed = if let Some(key) = receipt_key(input.receipt_idempotency_key.as_deref())? {
-            owner::portal_reply_evidence(&db, &scope.tenant_id, &scope.case_id, &scope.grant_id, &self.0.actor, key)
-                .await.map_err(|e| self.read_error(e))?
-                .map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
+            owner::portal_reply_evidence(
+                &db,
+                &scope.tenant_id,
+                &scope.case_id,
+                &scope.grant_id,
+                &self.0.actor,
+                key,
+            )
+            .await
+            .map_err(|e| self.read_error(e))?
+            .map(
+                |(version, original_request_id)| core_v2::MutationCommitEvidence {
                     request_id: self.0.request_id.clone(),
                     resource_version: version,
                     original_request_id,
                     ..Default::default()
-                })
+                },
+            )
         } else {
             None
         };
@@ -1130,7 +1192,9 @@ impl wire::CaseService for SupportV2Service {
         let input = req.to_owned_message();
         let scope = portal_scope(input.scope.as_option())?;
         if input.expected_case_version <= 0 {
-            return Err(ConnectError::invalid_argument("SUPPORT_CASE_VERSION_REQUIRED"));
+            return Err(ConnectError::invalid_argument(
+                "SUPPORT_CASE_VERSION_REQUIRED",
+            ));
         }
         let db = self.0.d1()?;
         self.require_portal(&db, scope).await?;
@@ -1144,9 +1208,19 @@ impl wire::CaseService for SupportV2Service {
             request_id: &self.0.request_id,
             key: &key,
         };
-        let (reply, receipt) = self.write_result("ReplyPortalCase",
-            owner::add_public_reply(&context, &scope.case_id, input.expected_case_version, expected.unwrap_or_default(), &input.text, Some(&scope.grant_id)).await,
-            |row| row.version)?;
+        let (reply, receipt) = self.write_result(
+            "ReplyPortalCase",
+            owner::add_public_reply(
+                &context,
+                &scope.case_id,
+                input.expected_case_version,
+                expected.unwrap_or_default(),
+                &input.text,
+                Some(&scope.grant_id),
+            )
+            .await,
+            |row| row.version,
+        )?;
         RpcResponse::ok(wire::ReplyPortalCaseResponse {
             reply: Some(portal_reply_wire(reply)).into(),
             receipt: Some(receipt).into(),
@@ -1165,18 +1239,23 @@ impl wire::CaseService for SupportV2Service {
         let (cursor, size) = page(input.page.as_option())?;
         let db = self.0.d1()?;
         self.require_portal(&db, scope).await?;
-        let mut rows = crate::knowledge::list_published_for_scope(&db, &scope.tenant_id, crate::knowledge::Filter {
-            article: "",
-            locale: &input.locale,
-            category: "",
-            tag: "",
-            status: Some(crm_knowledge::Status::Published),
-            history: false,
-            search: Some(&input.query),
-            request_id: &self.0.request_id,
-            after: cursor,
-            size: size as u32,
-        }).await?;
+        let mut rows = crate::knowledge::list_published_for_scope(
+            &db,
+            &scope.tenant_id,
+            crate::knowledge::Filter {
+                article: "",
+                locale: &input.locale,
+                category: "",
+                tag: "",
+                status: Some(crm_knowledge::Status::Published),
+                history: false,
+                search: Some(&input.query),
+                request_id: &self.0.request_id,
+                after: cursor,
+                size: size as u32,
+            },
+        )
+        .await?;
         let next = if rows.len() > size {
             rows.pop();
             rows.last().map(|row| row.revision_id.clone())
@@ -1185,17 +1264,20 @@ impl wire::CaseService for SupportV2Service {
         };
         self.require_portal(&db, scope).await?;
         RpcResponse::ok(wire::SearchPortalKnowledgeResponse {
-            articles: rows.into_iter().map(|row| wire::PortalKnowledgeArticle {
-                article_id: row.article_id,
-                revision_id: row.revision_id,
-                locale: row.locale,
-                revision_number: row.revision_number,
-                version: row.version,
-                title: row.content.title,
-                summary: row.content.summary,
-                body: row.content.body,
-                ..Default::default()
-            }).collect(),
+            articles: rows
+                .into_iter()
+                .map(|row| wire::PortalKnowledgeArticle {
+                    article_id: row.article_id,
+                    revision_id: row.revision_id,
+                    locale: row.locale,
+                    revision_number: row.revision_number,
+                    version: row.version,
+                    title: row.content.title,
+                    summary: row.content.summary,
+                    body: row.content.body,
+                    ..Default::default()
+                })
+                .collect(),
             page_info: page_info(next).into(),
             ..Default::default()
         })
