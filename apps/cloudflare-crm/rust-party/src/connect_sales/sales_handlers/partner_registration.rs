@@ -212,23 +212,22 @@ impl SalesV2Service {
             ));
         }
         let db = self.d1()?;
-        if let Some(key) = receipt_key(input.receipt_idempotency_key.as_deref())? {
-            if let Some((version, original_request_id)) =
-                owner::evidence_for_grant(&db, &self.tenant, &self.actor, &input.grant_id, &key)
+        if let Some(key) = receipt_key(input.receipt_idempotency_key.as_deref())?
+            && let Some((version, original_request_id)) =
+                owner::evidence_for_grant(&db, &self.tenant, &self.actor, &input.grant_id, key)
                     .await
                     .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
-            {
-                return RpcResponse::ok(sale_wire::GetPartnerPortalResponse {
-                    confirmed_mutation: Some(core_v2::MutationCommitEvidence {
-                        request_id: self.request_id.clone(),
-                        resource_version: version,
-                        original_request_id,
-                        ..Default::default()
-                    })
-                    .into(),
+        {
+            return RpcResponse::ok(sale_wire::GetPartnerPortalResponse {
+                confirmed_mutation: Some(core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    resource_version: version,
+                    original_request_id,
                     ..Default::default()
-                });
-            }
+                })
+                .into(),
+                ..Default::default()
+            });
         }
         let actor = crate::access::Actor {
             tenant: self.tenant.clone(),
