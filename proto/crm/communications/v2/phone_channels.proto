@@ -115,6 +115,10 @@ message PhoneThread {
   int64 version = 6;
   int64 last_activity_unix_nanos = 7;
   bool source_enabled = 8;
+  optional string party_id = 9;
+  optional string contact_point_id = 10;
+  optional string assigned_identity = 11;
+  bool can_queue_sms_reply = 12;
 }
 message GetPhoneThreadRequest {
   string thread_id = 1;
@@ -178,7 +182,141 @@ message GetPhoneMutationReceiptResponse {
   string resource_id = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
+// Explicit per-source SMS reply authority. Telephony does not initiate calls.
+message SmsReplyGrant {
+  string employee_identity = 1;
+  bool enabled = 2;
+  int64 version = 3;
+}
+message SetSmsReplyGrantRequest {
+  string source_id = 1;
+  string employee_identity = 2;
+  bool enabled = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message SetSmsReplyGrantResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message ListSmsReplyGrantsRequest {
+  string source_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListSmsReplyGrantsResponse {
+  repeated SmsReplyGrant grants = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message LinkPhoneParticipantRequest {
+  string thread_id = 1;
+  string party_id = 2;
+  string contact_point_id = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message LinkPhoneParticipantResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message AssignPhoneThreadRequest {
+  string thread_id = 1;
+  string employee_identity = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message AssignPhoneThreadResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+enum SmsReplyState {
+  SMS_REPLY_STATE_UNSPECIFIED = 0;
+  SMS_REPLY_STATE_QUEUED = 1;
+  SMS_REPLY_STATE_STARTED = 2;
+  SMS_REPLY_STATE_UNKNOWN = 3;
+  SMS_REPLY_STATE_CONFIRMED = 4;
+  SMS_REPLY_STATE_REJECTED = 5;
+  SMS_REPLY_STATE_CANCELLED = 6;
+}
+message SmsReply {
+  string reply_id = 1;
+  string thread_id = 2;
+  string employee_identity = 3;
+  // Human readers see the body. An adapter receives it only with a fresh
+  // Begin permit, not by polling or replaying a previous result.
+  optional string body = 4;
+  SmsReplyState state = 5;
+  int64 version = 6;
+  int64 queued_at_unix_nanos = 7;
+  optional string provider_receipt_id = 8;
+  optional string provider_message_id = 9;
+}
+message QueueSmsReplyRequest {
+  string reply_id = 1;
+  string thread_id = 2;
+  int64 thread_version = 3;
+  string body = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message QueueSmsReplyResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message SmsBeginReply {}
+message SmsMarkReplyUnknown {}
+message SmsCancelReply {}
+message SmsConfirmReply {
+  string provider_receipt_id = 1;
+  string provider_message_id = 2;
+}
+message SmsRejectReply {
+  string provider_receipt_id = 1;
+}
+message TransitionSmsReplyRequest {
+  string reply_id = 1;
+  oneof transition {
+    SmsBeginReply begin = 2;
+    SmsMarkReplyUnknown mark_unknown = 3;
+    SmsCancelReply cancel = 4;
+    SmsConfirmReply confirm = 5;
+    SmsRejectReply reject = 6;
+  }
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message SmsReplyPermit {
+  string reply_id = 1;
+  string recipient_e164 = 2;
+  string body = 3;
+}
+message TransitionSmsReplyResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+  // Present exclusively on an acknowledged first successful Begin. Lost
+  // response, replay and unknown are not authorization to send again.
+  SmsReplyPermit permit = 2;
+}
+message ListSmsRepliesRequest {
+  string thread_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListSmsRepliesResponse {
+  repeated SmsReply replies = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 service PhoneChannelsService {
+  rpc SetSmsReplyGrant(SetSmsReplyGrantRequest) returns (SetSmsReplyGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListSmsReplyGrants(ListSmsReplyGrantsRequest) returns (ListSmsReplyGrantsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc LinkPhoneParticipant(LinkPhoneParticipantRequest) returns (LinkPhoneParticipantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc AssignPhoneThread(AssignPhoneThreadRequest) returns (AssignPhoneThreadResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc QueueSmsReply(QueueSmsReplyRequest) returns (QueueSmsReplyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc TransitionSmsReply(TransitionSmsReplyRequest) returns (TransitionSmsReplyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListSmsReplies(ListSmsRepliesRequest) returns (ListSmsRepliesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc RegisterPhoneSource(RegisterPhoneSourceRequest) returns (RegisterPhoneSourceResponse) {
     option idempotency_level = IDEMPOTENT;
   }
