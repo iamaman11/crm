@@ -186,6 +186,9 @@ export async function verifySalesQuotes(f:Fixture) {
   const grantId="quote-grant-"+randomUUID();
   const grantInput={grantId,quoteId,quoteRevision:1n,quoteVersion:3n,subject:"native-viewer@example.test",
     action:QuoteGrantAction.VIEW_QUOTE,expiresAt:ts(Date.now()+60_000),precondition:key()};
+  const internalAcceptGrantId="quote-internal-accept-"+randomUUID();
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueQuoteGrant,admin,{...grantInput,grantId:internalAcceptGrantId,
+    action:QuoteGrantAction.ACCEPT_QUOTE,precondition:key()})).status,400);
   assert.equal((await fixtureRpcError(dispatch,rpc.issueQuoteGrant,viewer,grantInput)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.issueQuoteGrant,admin,{...grantInput,expiresAt:ts(Date.now()-1000)})).status,400);
   const issued=await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,grantInput);
@@ -267,6 +270,9 @@ export async function verifySalesQuotes(f:Fixture) {
   const buyerGrantInput={grantId:buyerGrantId,quoteId:buyerQuoteId,quoteRevision:1n,quoteVersion:3n,
     subject:"native-buyer@example.test",action:QuoteGrantAction.ACCEPT_QUOTE,externalRecipient:true,
     expiresAt:ts(Date.now()+60_000),precondition:key()};
+  const externalMemberGrantId="buyer-grant-"+randomUUID();
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueQuoteGrant,admin,{...buyerGrantInput,
+    grantId:externalMemberGrantId,subject:"native-viewer@example.test",precondition:key()})).status,403);
   assert.equal((await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,buyerGrantInput)).body.grant?.memberVersion,0n);
   const scoped:RpcDispatch=(path,options)=>dispatch(path,{...options,headers:{...options.headers,"x-crm-buyer-grant":buyerGrantId}});
   const getBuyer={grantId:buyerGrantId,expectedGrantVersion:1n};

@@ -46,14 +46,14 @@ export function QuoteGrantPanel({quote,choices}:{quote:Quote;choices:ReturnType<
           precondition:{idempotencyKey:mutation.key}},grantId);
       },async()=>{setSubject("");setExpiry("");await grants.reload();});
     }}>
-      <label><input type="checkbox" checked={external} onChange={event=>{setExternal(event.target.checked);setSubject("");mutation.changed();}}/>Внешний получатель без членства в CRM</label>
+      <label><input type="checkbox" checked={external} onChange={event=>{const enabled=event.target.checked;setExternal(enabled);setSubject("");if(!enabled)setAction(QuoteGrantAction.VIEW_QUOTE);mutation.changed();}}/>Внешний получатель без членства в CRM</label>
       {external?<TextField label="Email покупателя" type="email" value={subject} onChange={event=>{setSubject(event.target.value);mutation.changed();}} required/>:<SelectField label="Подтверждённый получатель права" value={subject} onChange={event=>{setSubject(event.target.value);mutation.changed();}} required>
         <option value="">Выберите человека</option>
         {choices.filter(choice=>choice.eligible&&choice.value.startsWith("actor:")).map(choice=><option key={choice.value} value={choice.value.slice(6)}>{choice.label}</option>)}
       </SelectField>}
       <SelectField label="Разрешённое действие" value={action} onChange={event=>{setAction(event.target.value===String(QuoteGrantAction.ACCEPT_QUOTE)?QuoteGrantAction.ACCEPT_QUOTE:QuoteGrantAction.VIEW_QUOTE);mutation.changed();}}>
         <option value={QuoteGrantAction.VIEW_QUOTE}>Просмотр</option>
-        <option value={QuoteGrantAction.ACCEPT_QUOTE}>Принятие</option>
+        <option value={QuoteGrantAction.ACCEPT_QUOTE} disabled={!external}>Принятие (только внешнему покупателю)</option>
       </SelectField>
       <TextField label="Срок действия права" type="datetime-local" value={expiry} onChange={event=>{setExpiry(event.target.value);mutation.changed();}} required/>
       <Button type="submit" disabled={busy||!subject||!expiry}>Выдать ограниченное право</Button>

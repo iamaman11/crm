@@ -89,6 +89,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal(initialFile.currentStatus,DocumentStatus.ISSUED);
   const html=new TextDecoder().decode(initialFile.content);
   assert.ok(html.includes("Счёт на оплату")&&html.includes(issued.number)&&html.includes("TEST BANK"));
+  assert.ok(!html.includes(issued.note),"Internal CRM notes must never enter the buyer-visible issued artifact");
   const contentSearch=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
     discoveryQuery:contentMarker,page:{pageSize:10}
   });
@@ -493,13 +494,13 @@ async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateT
       assert.equal(rows.length,1);
       replacementId=String(rows[0]?.document_id??"");assert.ok(replacementId);
       await page.getByRole("heading",{name:"Карточка документа "+replacementId,exact:true}).waitFor();
-      await page.getByLabel("Изменить примечание",{exact:true}).fill("Unsaved browser revision");
+      await page.getByLabel("Изменить внутреннее примечание",{exact:true}).fill("Unsaved browser revision");
       assert.equal(await page.getByRole("button",{name:"Выпустить документ",exact:true}).isEnabled(),false);
       assert.equal(await page.getByRole("button",{name:"Подготовить документ к скачиванию",exact:true}).isEnabled(),false);
-      await page.getByLabel("Изменить примечание",{exact:true}).fill("Initial note");
+      await page.getByLabel("Изменить внутреннее примечание",{exact:true}).fill("Initial note");
       // Restore the exact persisted note, which may have been edited in the race.
       const savedNote=(await fixtureRpc(f.dispatch,rpc.getDocument,f.viewer,{documentId:replacementId})).body.document?.note??"";
-      await page.getByLabel("Изменить примечание",{exact:true}).fill(savedNote);
+      await page.getByLabel("Изменить внутреннее примечание",{exact:true}).fill(savedNote);
       const issuePath="**"+fixtureRpcPath(rpc.issueDocument);
       const requests:string[]=[];
       await page.route(issuePath,async intercepted=>{

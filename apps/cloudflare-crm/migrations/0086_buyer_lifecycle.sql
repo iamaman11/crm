@@ -25,6 +25,9 @@ BEFORE INSERT ON crm_sales_quote_grant_events BEGIN
     OR (json_extract(NEW.state,'$.member_version')>0 AND NOT EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=NEW.tenant
        AND m.email=json_extract(NEW.state,'$.subject') AND m.active=1 AND m.email NOT LIKE 'service:%'
        AND m.version=json_extract(NEW.state,'$.member_version')))
+    OR (json_extract(NEW.state,'$.member_version')=0 AND EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=NEW.tenant
+       AND m.email=json_extract(NEW.state,'$.subject') AND m.active=1))
+    OR (json_extract(NEW.state,'$.action')='accept_quote' AND json_extract(NEW.state,'$.member_version')<>0)
   ) THEN RAISE(ABORT,'SALES_QUOTE_GRANT_AUTHORITY_CHANGED') END;
   SELECT CASE WHEN NEW.version>1 AND (
     NEW.action<>'revoke'
@@ -48,9 +51,11 @@ SELECT g.tenant,g.grant_id,g.quote_id,g.version,g.state,
   json_extract(g.state,'$.expires_at_unix_nanos') expires_at
 FROM crm_sales_quote_grant_events g
 WHERE g.action='issue' AND g.version=(SELECT MAX(n.version) FROM crm_sales_quote_grant_events n WHERE n.tenant=g.tenant AND n.grant_id=g.grant_id)
-  AND (json_extract(g.state,'$.member_version')=0 OR EXISTS(
+  AND ((json_extract(g.state,'$.member_version')=0 AND NOT EXISTS(
+    SELECT 1 FROM crm_users m WHERE m.tenant_id=g.tenant AND m.email=json_extract(g.state,'$.subject') AND m.active=1))
+    OR (json_extract(g.state,'$.member_version')>0 AND EXISTS(
     SELECT 1 FROM crm_users m WHERE m.tenant_id=g.tenant AND m.email=json_extract(g.state,'$.subject')
-      AND m.active=1 AND m.version=json_extract(g.state,'$.member_version')));
+      AND m.active=1 AND m.version=json_extract(g.state,'$.member_version'))));
 -- A buyer decline is distinct from a staff review rejection. Accepted quotes
 -- still use the original immutable quote event and the original Orders owner.
 CREATE TABLE crm_sales_buyer_declines (

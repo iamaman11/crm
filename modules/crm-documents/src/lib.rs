@@ -277,6 +277,7 @@ pub struct Document {
     pub status: Status,
     pub template: Template,
     pub facts: Facts,
+    /// Internal CRM-only note. Never included in the immutable issued artifact.
     pub note: String,
     pub replaces_id: Option<String>,
     pub sequence: Option<i64>,
@@ -473,7 +474,7 @@ impl Document {
         for l in &f.lines {
             html.push_str(&format!("<tr><td>{}<p>{}</p></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",escape(&l.name),escape(&l.details),escape(&l.quantity),format_minor(l.unit_minor,f.precision),format_minor(l.discount_minor,f.precision),format_minor(l.charges_minor,f.precision),format_minor(l.total_minor,f.precision)));
         }
-        html.push_str(&format!("</tbody></table><h2>Итого: {} {}</h2><p>До скидок: {} · скидки: {} · начисления: {}</p><p>{}</p><p>{}</p><p>{}</p><p>Источник: {} · версия {}. Шаблон: {} · редакция {}.</p></body></html>", format_minor(f.total_minor,f.precision),escape(&f.currency),format_minor(f.gross_minor,f.precision),format_minor(f.discount_minor,f.precision),format_minor(f.charges_minor,f.precision),escape(&f.source_terms),escape(&self.note),escape(&t.footer),escape(&f.source.id),f.source.version,escape(&t.id),t.revision));
+        html.push_str(&format!("</tbody></table><h2>Итого: {} {}</h2><p>До скидок: {} · скидки: {} · начисления: {}</p><p>{}</p><p>{}</p><p>Источник: {} · версия {}. Шаблон: {} · редакция {}.</p></body></html>", format_minor(f.total_minor,f.precision),escape(&f.currency),format_minor(f.gross_minor,f.precision),format_minor(f.discount_minor,f.precision),format_minor(f.charges_minor,f.precision),escape(&f.source_terms),escape(&t.footer),escape(&f.source.id),f.source.version,escape(&t.id),t.revision));
         html
     }
 }

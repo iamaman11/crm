@@ -178,6 +178,16 @@ pub(crate) async fn mutate(
                     d1_write::rejected("SALES_QUOTE_NOT_FOUND", ErrorCategory::NotFound)
                 })?;
             let member_version = if external {
+                if access_members::member_version(ctx.db, &ctx.actor.tenant, &input.subject)
+                    .await
+                    .map_err(read_failed)?
+                    .is_some()
+                {
+                    return Err(d1_write::rejected(
+                        "SALES_QUOTE_GRANT_EXTERNAL_SUBJECT_IS_MEMBER",
+                        ErrorCategory::Authorization,
+                    ));
+                }
                 0
             } else {
                 access_members::member_version(ctx.db, &ctx.actor.tenant, &input.subject)
@@ -340,6 +350,7 @@ impl BuyerQuoteRead {
     pub fn can_decide(&self, grant: &QuoteGrant) -> bool {
         self.event.status == QuoteStatus::Approved
             && self.decline_request_id.is_none()
+            && grant.member_version == 0
             && grant.action == QuoteGrantAction::AcceptQuote
             && grant.subject != grant.issued_by
             && grant.subject != self.event.author
@@ -456,6 +467,7 @@ pub(crate) async fn decide(
         .ok_or_else(deny)?;
     let grant = row.grant().map_err(read_failed)?;
     if grant.action != QuoteGrantAction::AcceptQuote
+        || grant.member_version != 0
         || grant.subject == grant.issued_by
         || grant.subject == row.event.author
     {

@@ -281,7 +281,7 @@ export function DocumentsScreen({initialAccountId="",initialSource,initialDocume
           <Button variant="secondary" disabled={busy||!sourceId.trim()||source.busy} onClick={()=>{setSourceLookup(sourceId.trim());setLookupVersion(v=>v+1);documentMutation.changed();}}>Получить источник</Button>
           <TextField label="Адрес покупателя" value={buyerAddress} onChange={e=>{setBuyerAddress(e.target.value);documentMutation.changed();}}/>
           <TextField label="Регистрационные реквизиты покупателя" value={buyerRegistration} onChange={e=>{setBuyerRegistration(e.target.value);documentMutation.changed();}}/>
-          <div><label htmlFor="document-new-note">Примечание к документу</label><textarea id="document-new-note" rows={4} maxLength={8000} value={note} onChange={e=>{setNote(e.target.value);documentMutation.changed();}}/></div>
+          <div><label htmlFor="document-new-note">Внутреннее примечание (не включается в оригинал)</label><textarea id="document-new-note" rows={4} maxLength={8000} value={note} onChange={e=>{setNote(e.target.value);documentMutation.changed();}}/></div>
         </FormGrid>
         <QueryNotice query={source}/>
         {read&&<p>Клиент: {read.accountId?<a href={accountHref(read.accountId)}>{read.accountId}</a>:"не указан"} · Версия источника: {read.sourceVersion.toString()} · {read.eligible?"допустим":"недоступен для выпуска"}</p>}
@@ -326,7 +326,7 @@ export function DocumentsScreen({initialAccountId="",initialSource,initialDocume
       {display.cancelReason&&<p>Отменён: {display.cancelReason}</p>}
       {display.replacesDocumentId&&<p>Заменяет <Button variant="secondary" disabled={busy} onClick={()=>void open(display.replacesDocumentId??"")}>{display.replacesDocumentId}</Button></p>}
       <p>{display.sourceTerms}</p>
-      <p>{display.note}</p>
+      <p><strong>Внутреннее примечание (только для сотрудников):</strong> {display.note}</p>
       {display.lines.map((l,i)=><div key={i}><p>{l.name} · {l.quantity} × {money(display,l.unitMinor)} · скидка {money(display,l.discountMinor)} · начисления {money(display,l.chargesMinor)} · итог {money(display,l.totalMinor)}</p>{l.details&&<p style={{whiteSpace:"pre-wrap"}}>{l.details}</p>}</div>)}
       <p>Итого: {money(display,display.totalMinor)}</p>
       <Button variant="secondary" disabled={busy||display.status===Status.CANCELLED||(!historical&&draftDirty)||(!!exportTarget&&file.busy)} onClick={()=>{clearFile();setExportTarget({id:display.documentId,version:display.version});}}>Подготовить документ к скачиванию</Button>
@@ -343,7 +343,7 @@ export function DocumentsScreen({initialAccountId="",initialSource,initialDocume
       {historical&&<Button variant="secondary" onClick={()=>{setHistorical(undefined);clearFile();}}>Текущая версия</Button>}
       {admin&&!historical&&selected&&<>
         {selected.status===Status.DRAFT&&<>
-          <div><label htmlFor="document-edit-note">Изменить примечание</label><textarea id="document-edit-note" rows={4} maxLength={8000} value={editNote} onChange={e=>{setEditNote(e.target.value);documentMutation.changed();}}/></div>
+          <div><label htmlFor="document-edit-note">Изменить внутреннее примечание</label><textarea id="document-edit-note" rows={4} maxLength={8000} value={editNote} onChange={e=>{setEditNote(e.target.value);documentMutation.changed();}}/></div>
           <TextField label="Изменить адрес покупателя" value={editAddress} onChange={e=>{setEditAddress(e.target.value);documentMutation.changed();}}/>
           <TextField label="Изменить регистрационные реквизиты покупателя" value={editRegistration} onChange={e=>{setEditRegistration(e.target.value);documentMutation.changed();}}/>
           <SelectField label="Редакция шаблона черновика" value={editTemplate?sourceKey(editTemplate):""} disabled={busy} onChange={e=>{
