@@ -268,6 +268,26 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   // Restore the active queue for subsequent customer intake acceptance.
   assert.equal((await fixtureRpc(dispatch,m.updateTeam,admin,{teamId:teamB,active:true,precondition:pre(2n)})).status,200);
+  // A staff exception records a decision, not a financial or SLA effect.
+  const exceptionInput={caseId,expectedCaseVersion:11n,kind:1,reason:"Continue support without confirmed entitlement",precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,c.recordCaseServiceException,viewer,exceptionInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,c.recordCaseServiceException,tenantB,exceptionInput)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.recordCaseServiceException,admin,{...exceptionInput,reason:" "})).status,400);
+  const exception=(await fixtureRpc(dispatch,c.recordCaseServiceException,admin,exceptionInput)).body;
+  assert.equal(exception.exception?.version,1n);
+  assert.equal(exception.exception?.caseVersion,11n);
+  assert.equal(exception.exception?.contractId,undefined);
+  assert.equal((await fixtureRpc(dispatch,c.recordCaseServiceException,admin,exceptionInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,c.recordCaseServiceException,admin,{...exceptionInput,reason:"Changed"})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,c.recordCaseServiceException,admin,{...exceptionInput,expectedCaseVersion:10n,precondition:pre(1n)})).status,409);
+  const exceptionRead=(await fixtureRpc(dispatch,c.listCaseServiceExceptions,viewer,{caseId,receiptIdempotencyKey:exceptionInput.precondition.idempotencyKey})).body;
+  assert.equal(exceptionRead.exceptionVersion,1n);
+  assert.equal(exceptionRead.canWrite,false);
+  assert.equal(exceptionRead.confirmedMutation?.originalRequestId,exception.receipt?.originalRequestId);
+  assert.equal((await fixtureRpcError(dispatch,c.listCaseServiceExceptions,tenantB,{caseId})).status,404);
+  assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.version,11n);
+  await assert.rejects(sql("UPDATE crm_support_service_exceptions SET reason='tampered' WHERE tenant=? AND case_id=?",tenantId,caseId));
+  console.log(JSON.stringify({event:"crm.service.manual-exception.native",result:"PASS",signed_staff:true,case_version:true,immutable:true,replay:true,case_unchanged:true}));
   // Public replies are immutable, separately projected and never transport effects.
   const replyInput={caseId,expectedCaseVersion:11n,text:"Public answer",precondition:pre()};
   assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,viewer,replyInput)).status,403);

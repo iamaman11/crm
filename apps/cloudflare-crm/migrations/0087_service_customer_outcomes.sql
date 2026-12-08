@@ -302,3 +302,31 @@ CREATE TRIGGER crm_support_portal_knowledge_outcomes_audit AFTER INSERT ON crm_s
 END;
 CREATE TRIGGER crm_support_portal_knowledge_outcomes_immutable_update BEFORE UPDATE ON crm_support_portal_knowledge_outcomes BEGIN SELECT RAISE(ABORT,'SUPPORT_IMMUTABLE'); END;
 CREATE TRIGGER crm_support_portal_knowledge_outcomes_immutable_delete BEFORE DELETE ON crm_support_portal_knowledge_outcomes BEGIN SELECT RAISE(ABORT,'SUPPORT_IMMUTABLE'); END;
+
+-- Staff exception decisions are append-only, anchored to the exact case
+-- commercial snapshot. They are NOT entitlement grants or financial effects.
+CREATE TABLE crm_support_service_exceptions (
+ tenant TEXT NOT NULL, case_id TEXT NOT NULL, version INTEGER NOT NULL CHECK(version>0),
+ case_version INTEGER NOT NULL CHECK(case_version>0),
+ kind TEXT NOT NULL CHECK(kind IN ('continue_service','review_entitlement','review_warranty')),
+ reason TEXT NOT NULL CHECK(length(trim(reason)) BETWEEN 1 AND 4000),
+ contract_id TEXT, contract_version INTEGER,
+ actor TEXT NOT NULL, occurred_at INTEGER NOT NULL,
+ idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120), idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
+ request_id TEXT NOT NULL CHECK(length(request_id)>0),
+ PRIMARY KEY(tenant,case_id,version), UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,case_id,case_version) REFERENCES crm_support_case_events(tenant,case_id,version),
+ CHECK((contract_id IS NULL AND contract_version IS NULL) OR (contract_id IS NOT NULL AND contract_version>0))
+);
+CREATE TRIGGER crm_support_service_exception_guard BEFORE INSERT ON crm_support_service_exceptions BEGIN
+ SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version) FROM crm_support_service_exceptions WHERE tenant=NEW.tenant AND case_id=NEW.case_id),0)+1
+ OR NOT EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=NEW.tenant AND email=NEW.actor AND active=1 AND role='admin')
+ OR NOT EXISTS(SELECT 1 FROM crm_support_cases c WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.case_version AND json_extract(c.commercial_scope,'$.contract_id') IS NEW.contract_id AND json_extract(c.commercial_scope,'$.contract_version') IS NEW.contract_version)
+ THEN RAISE(ABORT,'SUPPORT_SERVICE_EXCEPTION_CONFLICT') END;
+END;
+CREATE TRIGGER crm_support_service_exception_audit AFTER INSERT ON crm_support_service_exceptions BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'support.case.service_exception',NEW.case_id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_support_service_exception_immutable_update BEFORE UPDATE ON crm_support_service_exceptions BEGIN SELECT RAISE(ABORT,'SUPPORT_IMMUTABLE'); END;
+CREATE TRIGGER crm_support_service_exception_immutable_delete BEFORE DELETE ON crm_support_service_exceptions BEGIN SELECT RAISE(ABORT,'SUPPORT_IMMUTABLE'); END;

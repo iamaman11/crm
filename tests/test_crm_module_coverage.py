@@ -129,6 +129,8 @@ lifecycle:
             "/crm.support.v2.CaseService/ResolveCase",
             "/crm.support.v2.CaseService/ReopenCase",
             "/crm.support.v2.CaseService/AddInternalNote",
+            "/crm.support.v2.CaseService/RecordCaseServiceException",
+            "/crm.support.v2.CaseService/ListCaseServiceExceptions",
             "/crm.support.v2.CaseService/SaveCaseReplyTemplate",
             "/crm.support.v2.CaseService/ListCaseReplyTemplates",
             "/crm.support.v2.CaseService/AddCasePublicReply",

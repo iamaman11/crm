@@ -84,6 +84,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.support.v2.CaseService.SaveCaseReplyTemplate
+    - id: support.record.case.service_exception
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.RecordCaseServiceException
+    - id: support.list.case.service_exceptions
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListCaseServiceExceptions
     - id: support.list.case.reply_templates
       version: 2.0.0
       binding:

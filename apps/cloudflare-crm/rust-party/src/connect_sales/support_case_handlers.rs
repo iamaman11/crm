@@ -198,6 +198,27 @@ fn public_reply_wire(reply: owner::PublicReply) -> wire::CasePublicReply {
     }
 }
 
+fn exception_wire(row: owner::service_exceptions::Exception) -> wire::CaseServiceException {
+    let kind = match row.kind.as_str() {
+        "continue_service" => wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_CONTINUE_SERVICE,
+        "review_entitlement" => wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_REVIEW_ENTITLEMENT,
+        "review_warranty" => wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_REVIEW_WARRANTY,
+        _ => wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_UNSPECIFIED,
+    };
+    wire::CaseServiceException {
+        version: row.version,
+        case_version: row.case_version,
+        kind: kind.into(),
+        reason: row.reason,
+        contract_id: row.contract_id,
+        contract_version: row.contract_version,
+        actor: row.actor,
+        occurred_at: time(row.occurred_at).into(),
+        request_id: row.request_id,
+        ..Default::default()
+    }
+}
+
 fn template_wire(row: owner::reply_templates::Template) -> wire::CaseReplyTemplate {
     wire::CaseReplyTemplate {
         template_id: row.template_id,
@@ -979,6 +1000,92 @@ impl wire::CaseService for SupportV2Service {
         RpcResponse::ok(wire::AddInternalNoteResponse {
             case: case.into(),
             receipt: receipt.into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn record_case_service_exception(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::RecordCaseServiceExceptionRequest>,
+    ) -> ServiceResult<wire::RecordCaseServiceExceptionResponse> {
+        let input = req.to_owned_message();
+        checked_id(&input.case_id)?;
+        if input.expected_case_version <= 0 {
+            return Err(ConnectError::invalid_argument("SUPPORT_CASE_VERSION_REQUIRED"));
+        }
+        let kind = match input.kind {
+            value if value == wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_CONTINUE_SERVICE => "continue_service",
+            value if value == wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_REVIEW_ENTITLEMENT => "review_entitlement",
+            value if value == wire::CaseServiceExceptionKind::CASE_SERVICE_EXCEPTION_KIND_REVIEW_WARRANTY => "review_warranty",
+            _ => return Err(ConnectError::invalid_argument("SUPPORT_SERVICE_EXCEPTION_KIND_INVALID")),
+        };
+        let pre = input.precondition.as_option();
+        let create = pre.is_some_and(|p| p.expected_version.is_none());
+        let (key, expected) = wire_precondition(pre, create)?;
+        let db = self.0.d1()?;
+        let (row, receipt) = self.write_result(
+            "RecordCaseServiceException",
+            owner::service_exceptions::record(
+                &self.context(&db, &key),
+                &input.case_id,
+                input.expected_case_version,
+                expected.unwrap_or_default(),
+                kind,
+                &input.reason,
+            )
+            .await,
+            |row| row.version,
+        )?;
+        RpcResponse::ok(wire::RecordCaseServiceExceptionResponse {
+            exception: Some(exception_wire(row)).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_case_service_exceptions(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListCaseServiceExceptionsRequest>,
+    ) -> ServiceResult<wire::ListCaseServiceExceptionsResponse> {
+        let input = req.to_owned_message();
+        checked_id(&input.case_id)?;
+        let (cursor, size) = page(input.page.as_option())?;
+        let cursor = if cursor.is_empty() {
+            0
+        } else {
+            cursor.parse::<i64>().ok().filter(|v| *v > 0)
+                .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_SERVICE_EXCEPTION_CURSOR_INVALID"))?
+        };
+        let db = self.0.d1()?;
+        if owner::get_case(&db, &self.0.tenant, &input.case_id)
+            .await.map_err(|e| self.read_error(e))?.is_none() {
+            return Err(ConnectError::not_found("SUPPORT_CASE_NOT_FOUND"));
+        }
+        let (rows, version, next) = owner::service_exceptions::list(
+            &db, &self.0.tenant, &input.case_id, cursor, size,
+        ).await.map_err(|e| self.read_error(e))?;
+        let confirmed = if let Some(key) = receipt_key(input.receipt_idempotency_key.as_deref())? {
+            owner::service_exceptions::evidence(&db, &self.0.tenant, &input.case_id, key)
+                .await.map_err(|e| self.read_error(e))?
+                .map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
+                    request_id: self.0.request_id.clone(),
+                    resource_version: version,
+                    original_request_id,
+                    ..Default::default()
+                })
+        } else {
+            None
+        };
+        RpcResponse::ok(wire::ListCaseServiceExceptionsResponse {
+            exceptions: rows.into_iter().map(exception_wire).collect(),
+            exception_version: version,
+            page_info: page_info(next).into(),
+            confirmed_mutation: confirmed.into(),
+            can_write: self.0.admin,
             ..Default::default()
         })
     }

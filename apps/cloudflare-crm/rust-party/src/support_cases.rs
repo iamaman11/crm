@@ -893,6 +893,7 @@ pub(super) async fn list_events(
 pub(super) mod portal;
 pub(super) mod portal_outcomes;
 pub(super) mod reply_templates;
+pub(super) mod service_exceptions;
 
 #[derive(Deserialize)]
 pub(super) struct PublicReply {

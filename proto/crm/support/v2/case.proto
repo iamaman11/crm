@@ -704,7 +704,56 @@ message ListCaseCustomerOutcomesResponse {
   uint32 new_case_opened = 8;
 }
 
+// A staff decision is evidence only: it never changes an entitlement,
+// subscription usage, warranty state, contract or SLA deadline.
+enum CaseServiceExceptionKind {
+  CASE_SERVICE_EXCEPTION_KIND_UNSPECIFIED = 0;
+  CASE_SERVICE_EXCEPTION_KIND_CONTINUE_SERVICE = 1;
+  CASE_SERVICE_EXCEPTION_KIND_REVIEW_ENTITLEMENT = 2;
+  CASE_SERVICE_EXCEPTION_KIND_REVIEW_WARRANTY = 3;
+}
+message CaseServiceException {
+  int64 version = 1;
+  int64 case_version = 2;
+  CaseServiceExceptionKind kind = 3;
+  string reason = 4;
+  optional string contract_id = 5;
+  optional int64 contract_version = 6;
+  string actor = 7;
+  google.protobuf.Timestamp occurred_at = 8;
+  string request_id = 9;
+}
+message RecordCaseServiceExceptionRequest {
+  string case_id = 1;
+  int64 expected_case_version = 2;
+  CaseServiceExceptionKind kind = 3;
+  string reason = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message RecordCaseServiceExceptionResponse {
+  CaseServiceException exception = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListCaseServiceExceptionsRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest page = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message ListCaseServiceExceptionsResponse {
+  repeated CaseServiceException exceptions = 1;
+  int64 exception_version = 2;
+  crm.core.v2.PageInfo page_info = 3;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 4;
+  bool can_write = 5;
+}
+
 service CaseService {
+  rpc RecordCaseServiceException(RecordCaseServiceExceptionRequest) returns (RecordCaseServiceExceptionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCaseServiceExceptions(ListCaseServiceExceptionsRequest) returns (ListCaseServiceExceptionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc ListPortalSurveys(ListPortalSurveysRequest) returns (ListPortalSurveysResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
