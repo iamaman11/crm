@@ -167,14 +167,15 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
      await route.abort("failed");
    };
    await page.route(routePath,lose);
-   await check.check();
+   await check.click();
    const retry=page.getByRole("button",{name:"Повторить исходную операцию",exact:true});
-   await expect(retry).toBeVisible();
+   await expect(retry).toBeEnabled();
    assert.equal((await fixtureRpc(dispatch,f.getWorkOrder,viewer,{workOrderId})).body.workOrder?.version,4n);
    await retry.click();
    await expect(retry).toBeVisible();
    await expect.poll(()=>calls).toBe(2);
    await expect.poll(()=>originalRequestId).toBeTruthy();
+   await expect(retry).toBeEnabled();
    const marker=await page.evaluate(()=>JSON.parse(sessionStorage.getItem("crm.field-work.pending.v1")??"null") as {resourceId:string;key:string;expectedVersion:string}|null);
    assert.ok(marker);assert.deepEqual(Object.keys(marker).sort(),["expectedVersion","key","resourceId"]);
    assert.equal(marker.resourceId,"order/"+workOrderId);assert.equal(marker.expectedVersion,"4");
