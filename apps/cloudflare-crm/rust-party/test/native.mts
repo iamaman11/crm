@@ -9,6 +9,7 @@ import {verifyTelegramAccountStorage} from "./communications-migration.mts";
 import {verifyTelegramAccountRpc} from "./telegram-accounts.mts";
 import {verifyExternalCalendar} from "./external-calendar.mts";
 import {verifyWebChat} from "./web-chat.mts";
+import {verifyPhoneChannels} from "./phone-channels.mts";
 import {verifyExternalCalendarUpgrade} from "./external-calendar-upgrade.mts";
 import {verifySavedViews} from "./saved-views.mts";
 import {verifyPipeline} from "./pipeline.mts";
@@ -313,6 +314,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",forecastReviewerEmail,"tenant-a","admin");
  const forecastReviewer=jwt(forecastReviewerEmail);
  await verifyWebChat({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService,...webChatCaseFixture});
+ await verifyPhoneChannels({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService});
  await typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runScheduled,adminIdentity:"native-a@example.test",foreignAccount,forecastReviewer});
  const salesAuditBeforeFilter=number((await sql("SELECT COUNT(*) AS n FROM crm_audit"))[0]?.n);
  const collectDeals=(pageSize:number,filter:{accountId?:string}={})=>collectFixturePages(async pageToken=>{

@@ -18,6 +18,7 @@ import {verifyBrowserMobile} from "./browser-mobile.mts";
 import {verifyBrowserEmail} from "./browser-email.mts";
 import {verifyBrowserExternalCalendar} from "./browser-external-calendar.mts";
 import {verifyBrowserWebChat} from "./browser-web-chat.mts";
+import {verifyBrowserPhoneChannels} from "./browser-phone-channels.mts";
 import {verifyBrowserAutomation} from "./browser-automation.mts";
 import {verifyBrowserServiceCases,verifyBrowserServiceCasesViewer} from "./service-cases.mts";
 import {verifyBrowserServiceSla,verifyBrowserServiceSlaViewer} from "./service-sla.mts";
@@ -4312,6 +4313,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await verifyBrowserExternalCalendar({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
          base,tenantA,sql,navigate,reloadDocument,assertMutation,checkpoint});
        await verifyBrowserWebChat({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
+         base,tenantA,sql,navigate,reloadDocument,assertMutation,checkpoint});
+       await verifyBrowserPhoneChannels({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
          base,tenantA,sql,navigate,reloadDocument,assertMutation,checkpoint});
      }finally{await emailViewer.close();await emailForeign.close();}
    }
