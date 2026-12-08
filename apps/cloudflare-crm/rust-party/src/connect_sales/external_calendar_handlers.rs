@@ -149,7 +149,192 @@ impl ExternalCalendarV2Service {
     }
 }
 
+fn write_change(row: owner::ChangeRow) -> std::result::Result<wire::ExternalCalendarChangeIntent, ConnectError> {
+    use wire::ExternalCalendarIntentState as S;
+    let state = match row.state.as_str() {
+        "queued" => S::EXTERNAL_CALENDAR_INTENT_STATE_QUEUED,
+        "started" => S::EXTERNAL_CALENDAR_INTENT_STATE_STARTED,
+        "unknown" => S::EXTERNAL_CALENDAR_INTENT_STATE_UNKNOWN,
+        "confirmed" => S::EXTERNAL_CALENDAR_INTENT_STATE_CONFIRMED,
+        "rejected" => S::EXTERNAL_CALENDAR_INTENT_STATE_REJECTED,
+        "cancelled" => S::EXTERNAL_CALENDAR_INTENT_STATE_CANCELLED,
+        _ => return Err(error(owner::Error::Storage)),
+    };
+    let version = row.version().map_err(error)?;
+    let base_provider_revision = row.base_revision().map_err(error)?;
+    let source_version = row.source_version().map_err(error)?;
+    let desired = write_snapshot(row.desired().map_err(error)?);
+    Ok(wire::ExternalCalendarChangeIntent {
+        intent_id: row.intent_id,
+        source_id: row.source_id,
+        external_event_id: row.external_event_id,
+        base_provider_revision,
+        source_version,
+        version,
+        desired: Some(desired).into(),
+        state: state.into(),
+        provider_receipt_id: row.provider_receipt_id,
+        result_observation_id: row.result_observation_id,
+        ..Default::default()
+    })
+}
+
+fn read_activity_link(input: Option<&wire::ExternalCalendarActivityLink>) -> std::result::Result<Option<crm_communications::ExternalCalendarLink>, ConnectError> {
+    use wire::external_calendar_activity_link::Target;
+    let Some(input) = input else {
+        return Ok(None);
+    };
+    let link = match input.target.as_ref() {
+        Some(Target::TaskId(id)) => crm_communications::ExternalCalendarLink::task(id),
+        Some(Target::InteractionId(id)) => crm_communications::ExternalCalendarLink::interaction(id),
+        None => return Err(error(owner::Error::Invalid)),
+    };
+    link.map(Some).map_err(|_| error(owner::Error::Invalid))
+}
+
+fn write_activity_link(link: crm_communications::ExternalCalendarLink) -> wire::ExternalCalendarActivityLink {
+    use crm_communications::ExternalCalendarLinkKind as K;
+    use wire::external_calendar_activity_link::Target;
+    let target = match link.kind() {
+        K::Task => Target::TaskId(link.id().to_owned()),
+        K::Interaction => Target::InteractionId(link.id().to_owned()),
+    };
+    wire::ExternalCalendarActivityLink {
+        target: Some(target),
+        ..Default::default()
+    }
+}
+
 impl wire::ExternalCalendarService for ExternalCalendarV2Service {
+    #[worker::send]
+    async fn queue_external_calendar_change(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::QueueExternalCalendarChangeRequest>,
+    ) -> ServiceResult<wire::QueueExternalCalendarChangeResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let desired = read_snapshot(input.desired.as_option())?;
+        let saved = owner::queue_change(
+            &self.env,
+            &self.op(&key),
+            owner::QueueChange {
+                source_id: input.source_id,
+                event_id: input.external_event_id,
+                intent_id: input.intent_id,
+                base_revision: input.base_provider_revision,
+                source_version: input.source_version,
+                desired,
+            },
+        )
+        .await
+        .map_err(error)?;
+        RpcResponse::ok(wire::QueueExternalCalendarChangeResponse {
+            receipt: Some(self.receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn transition_external_calendar_change(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::TransitionExternalCalendarChangeRequest>,
+    ) -> ServiceResult<wire::TransitionExternalCalendarChangeResponse> {
+        use wire::transition_external_calendar_change_request::Transition as W;
+        let input = req.to_owned_message();
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let transition = match input.transition.as_ref() {
+            Some(W::Begin(_)) => owner::Transition::Begin,
+            Some(W::MarkUnknown(_)) => owner::Transition::Unknown,
+            Some(W::Cancel(_)) => owner::Transition::Cancel,
+            Some(W::Confirm(value)) => owner::Transition::Confirm {
+                receipt_id: value.provider_receipt_id.clone(),
+                observation_id: value.observation_id.clone(),
+            },
+            Some(W::Reject(value)) => owner::Transition::Reject {
+                receipt_id: value.provider_receipt_id.clone(),
+            },
+            None => return Err(error(owner::Error::Invalid)),
+        };
+        let saved = owner::transition_change(
+            &self.env,
+            &self.op(&key),
+            &input.source_id,
+            &input.intent_id,
+            expected.ok_or_else(|| error(owner::Error::Invalid))?,
+            transition,
+        )
+        .await
+        .map_err(error)?;
+        RpcResponse::ok(wire::TransitionExternalCalendarChangeResponse {
+            receipt: Some(self.receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_external_calendar_changes(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListExternalCalendarChangesRequest>,
+    ) -> ServiceResult<wire::ListExternalCalendarChangesResponse> {
+        let input = req.to_owned_message();
+        let (cursor, size) = page(input.page.as_option());
+        let result = owner::list_changes(
+            &self.env, &self.actor, &input.source_id, input.external_event_id.as_deref(), cursor, size,
+        )
+        .await
+        .map_err(error)?;
+        RpcResponse::ok(wire::ListExternalCalendarChangesResponse {
+            intents: result.items.into_iter().map(write_change).collect::<std::result::Result<Vec<_>, _>>()?,
+            page_info: Some(page_info(result.next)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn set_external_calendar_activity_link(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::SetExternalCalendarActivityLinkRequest>,
+    ) -> ServiceResult<wire::SetExternalCalendarActivityLinkResponse> {
+        let input = req.to_owned_message();
+        let pre = input.precondition.as_option();
+        let (key, expected) = wire_precondition(pre, pre.and_then(|p| p.expected_version).is_none())?;
+        let link = read_activity_link(input.link.as_option())?;
+        let saved = owner::set_activity_link(
+            &self.env, &self.op(&key), &input.source_id, &input.external_event_id, link, expected,
+        )
+        .await
+        .map_err(error)?;
+        RpcResponse::ok(wire::SetExternalCalendarActivityLinkResponse {
+            receipt: Some(self.receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_external_calendar_activity_link(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetExternalCalendarActivityLinkRequest>,
+    ) -> ServiceResult<wire::GetExternalCalendarActivityLinkResponse> {
+        let input = req.to_owned_message();
+        let row = owner::get_activity_link(&self.env, &self.actor, &input.source_id, &input.external_event_id)
+            .await
+            .map_err(error)?;
+        let Some(row) = row else {
+            return RpcResponse::ok(wire::GetExternalCalendarActivityLinkResponse::default());
+        };
+        RpcResponse::ok(wire::GetExternalCalendarActivityLinkResponse {
+            version: row.version().map_err(error)?,
+            link: row.link().map_err(error)?.map(write_activity_link).into(),
+            ..Default::default()
+        })
+    }
+
+
     #[worker::send]
     async fn register_external_calendar_source(
         &self,

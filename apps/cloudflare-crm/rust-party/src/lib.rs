@@ -437,6 +437,36 @@ impl RpcPolicy {
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     (
+        "/crm.communications.v2.ExternalCalendarService/QueueExternalCalendarChange",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/TransitionExternalCalendarChange",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/ListExternalCalendarChanges",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/SetExternalCalendarActivityLink",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/GetExternalCalendarActivityLink",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.communications.v2.ExternalCalendarService/RegisterExternalCalendarSource",
         RpcPolicy {
             permission: RpcPermission::Write,

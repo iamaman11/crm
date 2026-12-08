@@ -244,6 +244,31 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.ExternalCalendarService.GetExternalCalendarMutationReceipt
+    - id: communications.calendar.queue-change
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.QueueExternalCalendarChange
+    - id: communications.calendar.transition-change
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.TransitionExternalCalendarChange
+    - id: communications.calendar.list-changes
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.ListExternalCalendarChanges
+    - id: communications.calendar.set-activity-link
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.SetExternalCalendarActivityLink
+    - id: communications.calendar.get-activity-link
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.GetExternalCalendarActivityLink
   events: []
   objects:
     - communications.telegram_account
@@ -259,6 +284,8 @@ provides:
     - communications.email_observation
     - communications.external_calendar_source
     - communications.external_calendar_observation
+    - communications.external_calendar_change
+    - communications.external_calendar_activity_link
   ui_extensions: []
 consumes:
   capabilities: []
@@ -278,6 +305,8 @@ storage:
     - communications.email_observation
     - communications.external_calendar_source
     - communications.external_calendar_observation
+    - communications.external_calendar_change
+    - communications.external_calendar_activity_link
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -307,3 +336,5 @@ lifecycle:
     - communications.email_observation
     - communications.external_calendar_source
     - communications.external_calendar_observation
+    - communications.external_calendar_change
+    - communications.external_calendar_activity_link
