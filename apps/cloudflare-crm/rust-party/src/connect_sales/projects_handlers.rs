@@ -173,8 +173,11 @@ impl wire::ProjectService for ProjectsV2Service {
             None=>(None,None),
         };
         let status=v.status.map(from_project_status).transpose()?.map(project_status_name);
+        let deadline_before=optional_time(v.deadline_before.as_option())?;
+        let deadline_after=optional_time(v.deadline_after.as_option())?;
+        if deadline_before.zip(deadline_after).is_some_and(|(b,a)|a>=b) {return Err(owner::invalid("PROJECTS_FILTER_INVALID"));}
         let (rows,next)=owner::list::<p::Project>(&self.db()?,&self.actor.tenant,cursor,size,owner::Filter::Project{
-            account:id_filter(v.account_id.as_deref())?,status,owner_kind:kind,owner_id:id,search:search_filter(v.search.as_deref())?
+            account:id_filter(v.account_id.as_deref())?,status,owner_kind:kind,owner_id:id,search:search_filter(v.search.as_deref())?,deadline_before,deadline_after
         }).await?;
         RpcResponse::ok(wire::ListProjectsResponse{projects:rows.into_iter().map(to_project).collect(),page_info:Some(page_info(next)).into(),..Default::default()})
     }

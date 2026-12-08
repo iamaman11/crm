@@ -196,6 +196,8 @@ pub(super) enum Filter<'a> {
         owner_kind: Option<&'a str>,
         owner_id: Option<&'a str>,
         search: Option<&'a str>,
+        deadline_before: Option<i64>,
+        deadline_after: Option<i64>,
     },
     Grant {
         project: &'a str,
@@ -219,12 +221,18 @@ impl Filter<'_> {
     fn sql(self) -> (&'static str, Vec<JsValue>) {
         match self {
             Self::All => ("", Vec::new()),
-            Self::Project { account, status, owner_kind, owner_id, search } => (
+            Self::Project { account, status, owner_kind, owner_id, search, deadline_before, deadline_after } => (
                 " AND (?3 IS NULL OR json_extract(v.state,'$.account_id')=?3)
                  AND (?4 IS NULL OR json_extract(v.state,'$.status')=?4)
                  AND (?5 IS NULL OR (json_extract(v.state,'$.details.owner.kind')=?5 AND json_extract(v.state,'$.details.owner.id')=?6))
-                 AND (?7 IS NULL OR instr(lower(json_extract(v.state,'$.details.title')),lower(?7))>0)",
-                vec![optional(account), optional(status), optional(owner_kind), optional(owner_id), optional(search)],
+                 AND (?7 IS NULL OR instr(lower(json_extract(v.state,'$.details.title')),lower(?7))>0)
+                 AND ((?8 IS NULL AND ?9 IS NULL)
+                 OR (json_extract(v.state,'$.details.deadline') IS NOT NULL AND (?8 IS NULL OR json_extract(v.state,'$.details.deadline')<CAST(?8 AS INTEGER))
+                   AND (?9 IS NULL OR json_extract(v.state,'$.details.deadline')>=CAST(?9 AS INTEGER)))
+                 OR EXISTS(SELECT 1 FROM json_each(v.state,'$.milestones') m WHERE json_extract(m.value,'$.deadline') IS NOT NULL
+                   AND (?8 IS NULL OR json_extract(m.value,'$.deadline')<CAST(?8 AS INTEGER))
+                   AND (?9 IS NULL OR json_extract(m.value,'$.deadline')>=CAST(?9 AS INTEGER))))",
+                vec![optional(account), optional(status), optional(owner_kind), optional(owner_id), optional(search), optional_number(deadline_before), optional_number(deadline_after)],
             ),
             Self::Grant { project } => (
                 " AND json_extract(v.state,'$.project_id')=?3",

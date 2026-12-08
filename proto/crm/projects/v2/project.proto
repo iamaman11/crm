@@ -204,6 +204,8 @@ message ListProjectsRequest {
   optional ProjectStatus status = 3;
   crm.core.v2.ActorOrTeamOwner owner = 4;
   optional string search = 5;
+  google.protobuf.Timestamp deadline_before = 6;
+  google.protobuf.Timestamp deadline_after = 7;
 }
 message ListProjectsResponse {
   repeated Project projects = 1;

@@ -26,6 +26,8 @@ export const sectionLabels={
   contracts:"Договоры",
   documents:"Документы",
   knowledge:"База знаний",
+  projects:"Проекты",
+  "field-service":"Выездные работы",
   "customer-success":"Успех клиентов",
   quality:"Качество данных",
   service:"Обращения",
@@ -41,7 +43,11 @@ export function isSearchSource(value:string):value is SearchSource {return searc
 export function isDiscoveryQuery(value:string):boolean {return [...value].length<=200&&!/\p{Cc}/u.test(value);}
 export type AccountFilterStatus = AccountStatus.ACTIVE | AccountStatus.INACTIVE;
 export type AccountFilters = {search:string;status:AccountFilterStatus|null;cursor:string};
+export type ProjectView = "list"|"kanban"|"calendar"|"timeline";
+export type ProjectSelection = {projectId:string;view:ProjectView;accountId:string;owner:string;search:string;day:string;status:string};
+export type FieldSelection = {workOrderId:string;appointmentId:string;tab:"orders"|"schedule"|"resources";accountId:string;day:string;mine:boolean};
 export type Route =
+  | {kind:"customer-project";grantId:string}
   | {kind:"insights";start:string;end:string;pipelineId:string;includeArchived:boolean;compare:boolean;owner?:string;historyZone?:string}
   | {kind:"workday";day:string;mine:boolean;teamId?:string}
   | ({kind:"accounts"} & AccountFilters)
@@ -49,7 +55,7 @@ export type Route =
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string;quoteId?:string}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -265,6 +271,33 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       (entries.length>0&&(!id||!validTeamId(entryId))))
       return {kind:"not-found",path:source};
     return {kind:"section",screen:"telegram",partyId,accountId:"",...(id?{conversationId:id}:{}),...(entryKey?{telegramEntryKey:entryKey}:{})};
+  }
+  if(path==="customer-project"){
+    const id=params.get("grantId")??"";
+    if([...params.keys()].length!==1||!validTeamId(id))return {kind:"not-found",path:source};
+    return {kind:"customer-project",grantId:id};
+  }
+  if(path==="projects"){
+    const allowed=["projectId","view","accountId","owner","search","day","status"];
+    const projectId=params.get("projectId")??"",accountId=params.get("accountId")??"";
+    const view=([ "list","kanban","calendar","timeline"] as const).find(v=>v===(params.get("view")??"list"));
+    const owner=params.get("owner")??"",search=params.get("search")??"",day=params.get("day")??"",status=params.get("status")??"";
+    if([...params.keys()].some(k=>!allowed.includes(k)||params.getAll(k).length!==1)||
+       !view||(projectId&&!validTeamId(projectId))||(accountId&&!validTeamId(accountId))||
+       !validSalesOwner(owner)||!isDiscoveryQuery(search)||(day&&!parseDate(day))||
+       !["","1","2","3","4","5"].includes(status))return {kind:"not-found",path:source};
+    return {kind:"section",screen:"projects",partyId:"",accountId,projectSelection:{projectId,view,accountId,owner,search,day,status}};
+  }
+  if(path==="field-service"){
+    const allowed=["workOrderId","appointmentId","tab","accountId","day","mine"];
+    const workOrderId=params.get("workOrderId")??"",appointmentId=params.get("appointmentId")??"",accountId=params.get("accountId")??"",day=params.get("day")??"";
+    const tab=(["orders","schedule","resources"] as const).find(v=>v===(params.get("tab")??"orders"));
+    const mine=params.get("mine");
+    if([...params.keys()].some(k=>!allowed.includes(k)||params.getAll(k).length!==1)||!tab||
+       [workOrderId,appointmentId,accountId].some(id=>id&&!validTeamId(id))||(workOrderId&&appointmentId)||
+       (workOrderId&&tab!=="orders")||(appointmentId&&tab!=="schedule")||(day&&!parseDate(day))||
+       (mine!==null&&mine!=="1"))return {kind:"not-found",path:source};
+    return {kind:"section",screen:"field-service",partyId:"",accountId,fieldSelection:{workOrderId,appointmentId,tab,accountId,day,mine:mine==="1"}};
   }
   if(isSection(path)){
     const assignees=path==="tasks"?params.getAll("assigneeEmail"):[];
@@ -525,4 +558,18 @@ export function contractsHref(accountId:string,contractId=""):string {
 }
 export function customerSuccessHref(accountId:string):string {
   return "#customer-success"+(accountId?"?"+new URLSearchParams({accountId}).toString():"");
+}
+
+export function projectHref(selection:Partial<ProjectSelection>={}) {
+  const params=new URLSearchParams();
+  for(const [key,value] of Object.entries(selection))if(value)params.set(key,value);
+  return "#projects"+(params.size?"?"+params.toString():"");
+}
+export function fieldWorkHref(selection:Partial<FieldSelection>={}) {
+  const params=new URLSearchParams();
+  for(const [key,value] of Object.entries(selection))if(value)params.set(key,key==="mine"?"1":String(value));
+  return "#field-service"+(params.size?"?"+params.toString():"");
+}
+export function customerProjectHref(grantId:string) {
+  return "#customer-project?"+new URLSearchParams({grantId}).toString();
 }
