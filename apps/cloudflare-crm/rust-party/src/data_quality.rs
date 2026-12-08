@@ -1617,6 +1617,8 @@ pub(super) fn prepare_approved_disclosure(
 ) -> Result<D1PreparedStatement> {
     let targets =
         serde_json::to_string(targets).map_err(|_| error("DATA_QUALITY_PRIVACY_TARGET_INVALID"))?;
+    // D1 permits at most five SELECT terms per compound statement.
+    // Keep both owner projections in the same authorized read statement.
     bind(
         db,
         "WITH wanted AS (
@@ -1625,7 +1627,8 @@ pub(super) fn prepare_approved_disclosure(
           FROM crm_privacy_approved_party_export_target v JOIN json_each(?) i
           WHERE v.tenant=? AND v.case_id=? AND v.case_version=?
            AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=v.tenant
-            AND u.email=? AND u.active=1 AND u.role='admin'))
+            AND u.email=? AND u.active=1 AND u.role='admin')),
+         evaluations AS (
          SELECT w.kind,w.id,w.version,j.state FROM wanted w
           JOIN crm_data_quality_evaluation_jobs j ON j.tenant=w.tenant AND j.party_id=w.party_id
            AND j.id=w.id AND j.version=w.version WHERE w.kind='crm.data-quality.evaluation-job'
@@ -1636,8 +1639,9 @@ pub(super) fn prepare_approved_disclosure(
          UNION ALL SELECT w.kind,w.id,w.version,o.state FROM wanted w
           JOIN crm_data_quality_rule_outcomes o ON o.tenant=w.tenant AND o.outcome_id=w.id
           JOIN crm_data_quality_evaluation_jobs j ON j.tenant=o.tenant AND j.id=o.job_id AND j.party_id=w.party_id
-          WHERE w.kind='crm.data-quality.rule-outcome' AND w.version=1
-         UNION ALL SELECT w.kind,w.id,w.version,c.state FROM wanted w
+          WHERE w.kind='crm.data-quality.rule-outcome' AND w.version=1),
+         stewardship AS (
+         SELECT w.kind,w.id,w.version,c.state FROM wanted w
           JOIN crm_data_quality_completeness_results c ON c.tenant=w.tenant AND c.id=w.id
           JOIN crm_data_quality_evaluation_jobs j ON j.tenant=c.tenant AND j.id=c.job_id AND j.party_id=w.party_id
           WHERE w.kind='crm.data-quality.completeness-result' AND w.version=1
@@ -1647,7 +1651,9 @@ pub(super) fn prepare_approved_disclosure(
          UNION ALL SELECT w.kind,w.id,w.version,o.state FROM wanted w
           JOIN crm_data_quality_finding_observations o ON o.tenant=w.tenant AND o.id=w.id
           JOIN crm_data_quality_findings f ON f.tenant=o.tenant AND f.id=o.finding_id AND f.party_id=w.party_id
-          WHERE w.kind='crm.data-quality.finding-observation' AND w.version=1
+          WHERE w.kind='crm.data-quality.finding-observation' AND w.version=1)
+         SELECT kind,id,version,state FROM evaluations
+         UNION ALL SELECT kind,id,version,state FROM stewardship
          ORDER BY kind,id",
         &[
             JsValue::from_str(&targets),
