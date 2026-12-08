@@ -1353,7 +1353,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   await assert.rejects(sql("UPDATE crm_customer_data_import_rows SET state=json_set(state,'$.prepared_party.display_name','Personal import name','$.version',version+1),version=version+1 WHERE tenant=? AND job_id=? AND row_id=?",tenant,job.importJobId,own.row_id));
   const read=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportRows,viewer,{
     importJobId:job.importJobId,page:{pageSize:10}})).body;
-  assert.ok(read.rows.some(row=>row.importRowId===own.row_id&&row.displayName==="privacy_minimized"));
-  assert.ok(read.rows.some(row=>row.importRowId===other.row_id&&row.displayName==="Other customer name"));
+  assert.ok(read.importRows.some(row=>row.importRowId===own.row_id&&row.displayName==="privacy_minimized"));
+  assert.ok(read.importRows.some(row=>row.importRowId===other.row_id&&row.displayName==="Other customer name"));
   console.log(JSON.stringify({event:"crm.native-w8-privacy-import-minimization",result:"PASS",original_result_preserved:true,atomic_rollback:true,other_subject_unchanged:true,shared_source_unresolved:true,no_resurrection:true}));
 }
