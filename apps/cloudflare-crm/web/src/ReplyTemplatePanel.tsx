@@ -8,7 +8,7 @@ export function ReplyTemplatePanel({disabled,onSelect}:{disabled:boolean;onSelec
   const [cursor,setCursor]=useState("");
   const [editing,setEditing]=useState<CaseReplyTemplate>();
   const [editor,setEditor]=useState(false);
-  const [id,setId]=useState(newId);
+  const [id,setId]=useState<string>(newId);
   const [name,setName]=useState("");
   const [body,setBody]=useState("");
   const [steps,setSteps]=useState("");
