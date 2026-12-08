@@ -1850,16 +1850,32 @@ CREATE TABLE crm_customer_data_privacy_exports (
  content_sha256 TEXT NOT NULL CHECK(length(content_sha256)=64),
  size_bytes INTEGER NOT NULL CHECK(size_bytes>0 AND size_bytes<=262144),
  reference_state TEXT NOT NULL CHECK(json_valid(reference_state)),
- payload TEXT NOT NULL CHECK(json_valid(payload) AND length(CAST(payload AS BLOB))=size_bytes),
+ payload TEXT CHECK(payload IS NULL OR (json_valid(payload) AND length(CAST(payload AS BLOB))=size_bytes)),
  idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
  request_id TEXT NOT NULL,
  actor TEXT NOT NULL,
+ erase_case_id TEXT,
+ erase_case_version INTEGER,
+ erase_attempt_state TEXT CHECK(erase_attempt_state IS NULL OR json_valid(erase_attempt_state)),
+ erase_outcome_state TEXT CHECK(erase_outcome_state IS NULL OR json_valid(erase_outcome_state)),
+ erase_key TEXT CHECK(erase_key IS NULL OR length(erase_key) BETWEEN 8 AND 120),
+ erase_digest TEXT,
+ erase_request_id TEXT,
+ erase_actor TEXT,
  PRIMARY KEY(tenant,id),
  UNIQUE(tenant,case_id,case_version),
  UNIQUE(tenant,file_id),
  UNIQUE(tenant,idem_key),
+ UNIQUE(tenant,erase_key),
  FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_records(tenant,id),
- FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id)
+ FOREIGN KEY(tenant,erase_case_id) REFERENCES crm_privacy_case_records(tenant,id),
+ FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id),
+ CHECK((payload IS NOT NULL AND erase_case_id IS NULL AND erase_case_version IS NULL
+  AND erase_attempt_state IS NULL AND erase_outcome_state IS NULL AND erase_key IS NULL
+  AND erase_digest IS NULL AND erase_request_id IS NULL AND erase_actor IS NULL)
+ OR (payload IS NULL AND erase_case_id IS NOT NULL AND erase_case_version IS NOT NULL
+  AND erase_attempt_state IS NOT NULL AND erase_outcome_state IS NOT NULL AND erase_key IS NOT NULL
+  AND erase_digest IS NOT NULL AND erase_request_id IS NOT NULL AND erase_actor IS NOT NULL))
 );
 CREATE INDEX crm_customer_data_privacy_exports_subject
  ON crm_customer_data_privacy_exports(tenant,party_id,id);
@@ -1871,7 +1887,7 @@ CREATE VIEW crm_customer_data_privacy_export_current AS
  SELECT e.tenant,e.id FROM crm_customer_data_privacy_exports e
  JOIN crm_privacy_approved_party_export_target v
  ON v.tenant=e.tenant AND v.case_id=e.case_id AND v.case_version=e.case_version AND v.party_id=e.party_id
- WHERE NOT EXISTS(
+ WHERE e.payload IS NOT NULL AND NOT EXISTS(
   SELECT 1 FROM json_each(e.reference_state,'$.manifest.items') i
   WHERE CASE json_extract(i.value,'$.resource_type')
    WHEN 'crm.parties.party' THEN NOT EXISTS(
@@ -1906,9 +1922,82 @@ CREATE TRIGGER crm_customer_data_privacy_export_commit
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.export.privacy.save',
   NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;
-CREATE TRIGGER crm_customer_data_privacy_export_no_update
- BEFORE UPDATE ON crm_customer_data_privacy_exports
- BEGIN SELECT RAISE(ABORT,'PRIVACY_EXPORT_IMMUTABLE'); END;
+-- The original file owner clears bytes exactly once, with its approved
+-- outcome and audit in the same commit. Original metadata remains immutable.
+CREATE INDEX crm_customer_data_privacy_export_erase_case
+ ON crm_customer_data_privacy_exports(tenant,erase_case_id,erase_case_version,file_id)
+ WHERE erase_case_id IS NOT NULL;
+CREATE TRIGGER crm_customer_data_privacy_export_erase_guard
+ BEFORE UPDATE ON crm_customer_data_privacy_exports BEGIN
+ SELECT CASE WHEN OLD.payload IS NULL OR NEW.payload IS NOT NULL
+  OR NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id OR NEW.case_id IS NOT OLD.case_id
+  OR NEW.case_version IS NOT OLD.case_version OR NEW.party_id IS NOT OLD.party_id
+  OR NEW.file_id IS NOT OLD.file_id OR NEW.content_sha256 IS NOT OLD.content_sha256
+  OR NEW.size_bytes IS NOT OLD.size_bytes OR NEW.reference_state IS NOT OLD.reference_state
+  OR NEW.idem_key IS NOT OLD.idem_key OR NEW.request_id IS NOT OLD.request_id OR NEW.actor IS NOT OLD.actor
+ THEN RAISE(ABORT,'PRIVACY_EXPORT_IMMUTABLE') END;
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_case_records c
+  JOIN crm_privacy_action_plans a ON a.tenant=c.tenant AND a.case_id=c.id
+   AND a.id=json_extract(c.state,'$.action_plan_id')
+  JOIN crm_privacy_plan_approvals v ON v.tenant=a.tenant AND v.case_id=a.case_id AND v.plan_id=a.id
+  JOIN crm_privacy_scope_captures s ON s.tenant=a.tenant AND s.id=a.capture_id
+  JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id
+   AND p.id=json_extract(s.state,'$.ownership_contact_id') AND p.version=json_extract(s.state,'$.ownership_contact_version')
+  WHERE c.tenant=OLD.tenant AND c.id=NEW.erase_case_id AND c.version=NEW.erase_case_version
+   AND c.state=v.case_state AND c.version=v.source_version+1
+   AND json_extract(c.state,'$.status.code')='planned'
+   AND json_extract(c.state,'$.kind')='erasure'
+   AND s.party_id=OLD.party_id
+   AND json_extract(c.state,'$.subject_binding.canonical_party_id')=OLD.party_id
+   AND json_extract(c.state,'$.subject_binding.submitted_party_id')=OLD.party_id
+   AND json_extract(NEW.erase_attempt_state,'$.action_plan_id')=a.id
+   AND json_extract(NEW.erase_attempt_state,'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
+   AND json_extract(NEW.erase_attempt_state,'$.retention_decision_id')=json_extract(v.retention_state,'$.decision_id')
+   AND json_extract(NEW.erase_attempt_state,'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
+   AND EXISTS(SELECT 1 FROM json_each(v.retention_state,'$.items') i
+    WHERE json_extract(i.value,'$.owner_module_id')='crm.customer-data-operations'
+     AND json_extract(i.value,'$.resource_type')='crm.customer-data-operations.privacy-disclosure-artifact'
+     AND json_extract(i.value,'$.resource_id')=OLD.file_id
+     AND CAST(json_extract(i.value,'$.resource_version') AS INTEGER)=1
+     AND json_extract(i.value,'$.final_action')='delete'
+     AND json_extract(i.value,'$.legal_hold') IS NULL
+     AND json_extract(i.value,'$.item_digest')=json_extract(NEW.erase_attempt_state,'$.item_digest')
+     AND json_extract(i.value,'$.sequence')=json_extract(NEW.erase_attempt_state,'$.item_sequence'))
+   AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
+    AND i.status='active' AND (i.source_party=s.party_id OR i.survivor_party=s.party_id))
+   AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+    AND h.party_id=s.party_id AND h.status='active')=json_array_length(s.state,'$.active_holds')
+   AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+    AND h.party_id=s.party_id AND h.status='active'
+    AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state)))
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.erase_actor AND u.tenant_id=OLD.tenant AND u.active=1 AND u.role='admin')
+ THEN RAISE(ABORT,'PRIVACY_EXPORT_ERASURE_SOURCE_INVALID') END;
+ SELECT CASE WHEN json_extract(NEW.erase_attempt_state,'$.tenant_id') IS NOT OLD.tenant
+  OR json_extract(NEW.erase_attempt_state,'$.privacy_case_id') IS NOT NEW.erase_case_id
+  OR json_extract(NEW.erase_attempt_state,'$.owner_module_id') IS NOT 'crm.customer-data-operations'
+  OR json_extract(NEW.erase_attempt_state,'$.resource_type') IS NOT 'crm.customer-data-operations.privacy-disclosure-artifact'
+  OR json_extract(NEW.erase_attempt_state,'$.resource_id') IS NOT OLD.file_id
+  OR CAST(json_extract(NEW.erase_attempt_state,'$.resource_version') AS INTEGER) IS NOT 1
+  OR json_extract(NEW.erase_attempt_state,'$.action_code') IS NOT 'delete'
+  OR json_extract(NEW.erase_outcome_state,'$.tenant_id') IS NOT OLD.tenant
+  OR json_extract(NEW.erase_outcome_state,'$.privacy_case_id') IS NOT NEW.erase_case_id
+  OR json_extract(NEW.erase_outcome_state,'$.attempt_id') IS NOT json_extract(NEW.erase_attempt_state,'$.attempt_id')
+  OR json_extract(NEW.erase_outcome_state,'$.attempt_digest') IS NOT json_extract(NEW.erase_attempt_state,'$.attempt_digest')
+  OR json_extract(NEW.erase_outcome_state,'$.status') IS NOT 'succeeded'
+  OR json_extract(NEW.erase_outcome_state,'$.safe_failure_code') IS NOT NULL
+  OR length(NEW.erase_digest)<>64 OR length(NEW.erase_request_id)=0
+ THEN RAISE(ABORT,'PRIVACY_EXPORT_ERASURE_EVIDENCE_INVALID') END;
+END;
+CREATE TRIGGER crm_customer_data_privacy_export_erase_audit
+ AFTER UPDATE ON crm_customer_data_privacy_exports BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.export.privacy.erase',
+  NEW.file_id,datetime('now'),NEW.erase_request_id,NEW.erase_actor);
+END;
+CREATE TRIGGER crm_customer_data_privacy_export_no_delete
+ BEFORE DELETE ON crm_customer_data_privacy_exports
+ BEGIN SELECT RAISE(ABORT,'PRIVACY_EXPORT_EVIDENCE_IMMUTABLE'); END;
 
 -- Irreversible non-proof ContactPoint minimization. The original owner
 -- transition and prior payload minimization share one atomic D1 commit.

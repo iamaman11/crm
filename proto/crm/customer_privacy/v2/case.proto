@@ -228,6 +228,7 @@ message GetPrivacyPlanRequest {
   PrivacyContactDisclosureSelection contact_disclosure = 3;
   PrivacyConsentDisclosureSelection consent_disclosure = 4;
   PrivacyDisclosureBundleSelection disclosure_bundle = 5;
+  optional string export_erasure_receipt_idempotency_key = 6;
 }
 message PrivacyPlanActionCount {
   PrivacyScopeAdvisoryAction action = 1;
@@ -348,6 +349,8 @@ message GetPrivacyPlanResponse {
   repeated PrivacyConsentDisclosureTarget consent_disclosure_targets = 18;
   PrivacyConsentDisclosure consent_disclosure = 19;
   PrivacyDisclosureBundle disclosure_bundle = 20;
+  repeated PrivacyExportErasureTarget export_erasure_targets = 21;
+  crm.core.v2.MutationCommitEvidence confirmed_export_erasure = 22;
 }
 // Create once, or download the exact saved authorized snapshot on retry.
 message SavePrivacyExportRequest {
@@ -384,6 +387,24 @@ message EraseApprovedContactPointRequest {
   crm.core.v2.MutationPrecondition precondition = 4;
 }
 message EraseApprovedContactPointResponse {
+  string attempt_id = 1;
+  string outcome_id = 2;
+  crm.core.v2.MutationReceipt receipt = 3;
+}
+// An original saved JSON artifact, not erasure of every related data owner.
+message PrivacyExportErasureTarget {
+  string file_id = 1;
+  int64 source_version = 2;
+  bool completed = 3;
+  optional string outcome_id = 4;
+}
+message EraseApprovedPrivacyExportRequest {
+  string case_id = 1;
+  string file_id = 2;
+  bytes plan_digest = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message EraseApprovedPrivacyExportResponse {
   string attempt_id = 1;
   string outcome_id = 2;
   crm.core.v2.MutationReceipt receipt = 3;
@@ -595,6 +616,9 @@ service PrivacyCaseService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc EraseApprovedContactPoint(EraseApprovedContactPointRequest) returns (EraseApprovedContactPointResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc EraseApprovedPrivacyExport(EraseApprovedPrivacyExportRequest) returns (EraseApprovedPrivacyExportResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetOwnPrivacyScopeCapture(GetOwnPrivacyScopeCaptureRequest) returns (GetOwnPrivacyScopeCaptureResponse) {

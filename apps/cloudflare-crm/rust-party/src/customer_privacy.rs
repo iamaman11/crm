@@ -313,7 +313,8 @@ pub(super) async fn transition_typed(
         }
         let committed = bind(
             db,
-            "SELECT 1 AS present FROM crm_privacy_contact_redactions WHERE tenant=? AND case_id=? LIMIT 1",
+            "SELECT 1 AS present FROM crm_privacy_contact_redactions WHERE tenant=?1 AND case_id=?2
+             UNION ALL SELECT 1 FROM crm_customer_data_privacy_exports WHERE tenant=?1 AND erase_case_id=?2 LIMIT 1",
             &[JsValue::from_str(tenant), JsValue::from_str(id)],
         )?
         .first::<CommittedEffect>(None)
@@ -354,7 +355,7 @@ pub(super) async fn transition_typed(
     } else if cancelling {
         // Cancellation and an irreversible owner effect are mutually exclusive
         // in D1 even if both requests passed their earlier reads.
-        "UPDATE crm_privacy_case_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? AND NOT EXISTS (SELECT 1 FROM crm_privacy_contact_redactions e WHERE e.tenant=crm_privacy_case_records.tenant AND e.case_id=crm_privacy_case_records.id)"
+        "UPDATE crm_privacy_case_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? AND NOT EXISTS (SELECT 1 FROM crm_privacy_contact_redactions e WHERE e.tenant=crm_privacy_case_records.tenant AND e.case_id=crm_privacy_case_records.id) AND NOT EXISTS (SELECT 1 FROM crm_customer_data_privacy_exports e WHERE e.tenant=crm_privacy_case_records.tenant AND e.erase_case_id=crm_privacy_case_records.id)"
     } else {
         "UPDATE crm_privacy_case_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=?"
     };
@@ -2072,6 +2073,184 @@ impl ReviewedPlan {
         }
         Ok(targets)
     }
+}
+
+pub(super) struct ExportErasureTarget {
+    pub(super) file_id: String,
+    pub(super) evidence: Option<super::customer_data_operations_jobs::PrivacyExportErasureEvidence>,
+    pub(super) recovery_match: bool,
+}
+
+impl ReviewedPlan {
+    fn export_erasure_item(item: &crm_customer_privacy::PrivacyRetentionDecisionItem) -> bool {
+        use super::customer_data_operations_jobs::PRIVACY_DISCLOSURE_ARTIFACT;
+        item.owner_module_id().as_str() == "crm.customer-data-operations"
+            && item.resource_type() == PRIVACY_DISCLOSURE_ARTIFACT
+            && item.resource_version() == 1
+            && item.final_action() == crm_customer_privacy::PlannedPrivacyAction::Delete
+            && item.legal_hold().is_none()
+    }
+
+    fn export_erasure_attempt(
+        &self,
+        item: &crm_customer_privacy::PrivacyRetentionDecisionItem,
+        retention: &crm_customer_privacy::PrivacyRetentionDecisionSet,
+    ) -> Result<crm_customer_privacy::PrivacyOwnerActionAttempt> {
+        crm_customer_privacy::PrivacyOwnerActionAttempt::build(
+            retention.tenant_id().clone(),
+            self.case.case_id().clone(),
+            self.plan.plan_id().clone(),
+            *self.plan.digest(),
+            retention.decision_id().clone(),
+            *retention.digest(),
+            item,
+            1,
+            retention.evaluated_at_unix_nanos(),
+        )
+        .map_err(|error| worker::Error::RustError(error.code))
+    }
+
+    pub(super) async fn export_erasure_targets(
+        &self,
+        db: &D1Database,
+        recovery_key: Option<&str>,
+    ) -> Result<Vec<ExportErasureTarget>> {
+        let Some(retention) = self.approved_retention.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if self.case.kind() != PrivacyCaseKind::Erasure {
+            return Ok(Vec::new());
+        }
+        let mut completed = super::customer_data_operations_jobs::privacy_export_erasure_rows(
+            db,
+            self.case.tenant_id().as_str(),
+            self.case.case_id().as_str(),
+            self.case.version(),
+        )
+        .await?
+        .into_iter()
+        .map(|row| (row.file_id.clone(), row))
+        .collect::<std::collections::BTreeMap<_, _>>();
+        let mut targets = Vec::new();
+        for item in retention
+            .items()
+            .iter()
+            .filter(|item| Self::export_erasure_item(item))
+        {
+            let file_id = item.resource_id().as_str();
+            let row = completed.remove(file_id);
+            let recovery_match = row
+                .as_ref()
+                .is_some_and(|row| recovery_key == Some(row.erase_key.as_str()));
+            let evidence = row
+                .map(|row| {
+                    let attempt = self.export_erasure_attempt(item, retention)?;
+                    row.evidence(
+                        &attempt,
+                        self.case.version(),
+                        retention.canonical_party_id().as_str(),
+                    )
+                })
+                .transpose()?;
+            targets.push(ExportErasureTarget {
+                file_id: file_id.to_owned(),
+                evidence,
+                recovery_match,
+            });
+        }
+        if !completed.is_empty() {
+            return Err(worker::Error::RustError(
+                "PRIVACY_EXPORT_ERASURE_RECEIPT_INVALID".into(),
+            ));
+        }
+        Ok(targets)
+    }
+}
+
+pub(super) struct ExportErasureInput<'a> {
+    pub(super) case_id: &'a str,
+    pub(super) file_id: &'a str,
+    pub(super) plan_digest: &'a [u8],
+    pub(super) expected_version: u64,
+    pub(super) key: &'a str,
+    pub(super) trace: &'a str,
+}
+
+pub(super) async fn erase_approved_privacy_export(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: ExportErasureInput<'_>,
+) -> Result<
+    std::result::Result<super::customer_data_operations_jobs::PrivacyExportErasureEvidence, Failure>,
+> {
+    if !(8..=120).contains(&input.key.len()) || input.plan_digest.len() != 32 {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_ERASURE_INPUT_INVALID",
+            ErrorCode::InvalidArgument,
+        )));
+    }
+    let review = match reviewed_plan(db, actor, input.case_id).await? {
+        Ok(review) => review,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    if review.case.version() != input.expected_version
+        || review.plan.digest().as_slice() != input.plan_digest
+    {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_ERASURE_PLAN_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let Some(retention) = review.approved_retention.as_ref() else {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_ERASURE_APPROVAL_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    if review.case.kind() != PrivacyCaseKind::Erasure {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_ERASURE_KIND_INVALID",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let Some(item) = retention.items().iter().find(|item| {
+        ReviewedPlan::export_erasure_item(item) && item.resource_id().as_str() == input.file_id
+    }) else {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_ERASURE_NOT_AUTHORIZED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    let target = retention.canonical_party_id().as_str();
+    let holds = active_holds_for_preview(db, &actor.tenant, target).await?;
+    if holds != review.capture.preview.active_holds {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_EXPORT_ERASURE_HOLDS_CHANGED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let live =
+        crm_customer_privacy::PrivacyRetentionDecisionSet::build(&review.plan, &holds, now_nanos())
+            .map_err(|error| worker::Error::RustError(error.code().into()))?;
+    if live.items() != retention.items() {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_RETENTION_DECISION_CHANGED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let attempt = review.export_erasure_attempt(item, retention)?;
+    super::customer_data_operations_jobs::erase_privacy_export(
+        db,
+        actor,
+        super::customer_data_operations_jobs::PrivacyExportErasureInput {
+            attempt: &attempt,
+            case_version: input.expected_version,
+            party_id: target,
+            key: input.key,
+            trace: input.trace,
+        },
+    )
+    .await
 }
 
 #[derive(Deserialize)]

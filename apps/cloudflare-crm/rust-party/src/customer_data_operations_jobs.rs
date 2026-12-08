@@ -2034,6 +2034,271 @@ pub(super) async fn persist_privacy_export(
     Ok(Err(precondition("PRIVACY_EXPORT_AUTHORIZATION_CHANGED")))
 }
 
+pub(super) const PRIVACY_DISCLOSURE_ARTIFACT: &str =
+    "crm.customer-data-operations.privacy-disclosure-artifact";
+
+pub(super) struct PrivacyExportErasureInput<'a> {
+    pub(super) attempt: &'a crm_customer_privacy::PrivacyOwnerActionAttempt,
+    pub(super) case_version: u64,
+    pub(super) party_id: &'a str,
+    pub(super) key: &'a str,
+    pub(super) trace: &'a str,
+}
+
+pub(super) struct PrivacyExportErasureEvidence {
+    pub(super) attempt: crm_customer_privacy::PrivacyOwnerActionAttempt,
+    pub(super) outcome: crm_customer_privacy::PrivacyOwnerActionOutcome,
+    pub(super) request_id: String,
+    pub(super) replayed: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct PrivacyExportErasureRow {
+    pub(super) file_id: String,
+    party_id: String,
+    erase_case_id: String,
+    erase_case_version: u64,
+    pub(super) erase_key: String,
+    erase_digest: String,
+    erase_request_id: String,
+    erase_actor: String,
+    erase_attempt_state: String,
+    erase_outcome_state: String,
+    erased: i64,
+}
+
+fn privacy_export_erasure_digest(
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    version: u64,
+    actor: &str,
+) -> String {
+    hex(Sha256::digest(
+        serde_json::to_vec(&(attempt.digest(), version, actor))
+            .expect("static privacy erasure coordinates"),
+    ))
+}
+
+impl PrivacyExportErasureRow {
+    pub(super) fn evidence(
+        &self,
+        expected: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+        version: u64,
+        party_id: &str,
+    ) -> Result<PrivacyExportErasureEvidence> {
+        use crm_customer_privacy::{
+            PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, decode_owner_action_attempt_state,
+            decode_owner_action_outcome_state,
+        };
+        let invalid = || worker::Error::RustError("PRIVACY_EXPORT_ERASURE_RECEIPT_INVALID".into());
+        let attempt = decode_owner_action_attempt_state(self.erase_attempt_state.as_bytes())
+            .map_err(sdk_error)?;
+        let outcome = decode_owner_action_outcome_state(self.erase_outcome_state.as_bytes())
+            .map_err(sdk_error)?;
+        if &attempt != expected
+            || self.file_id != attempt.resource_id().as_str()
+            || self.party_id != party_id
+            || self.erase_case_id != attempt.privacy_case_id().as_str()
+            || self.erase_case_version != version
+            || self.erased != 1
+            || self.erase_request_id.is_empty()
+            || self.erase_digest != privacy_export_erasure_digest(expected, version, &self.erase_actor)
+            || outcome
+                != PrivacyOwnerActionOutcome::record(
+                    &attempt,
+                    PrivacyOwnerOutcomeStatus::Succeeded,
+                    None,
+                    outcome.recorded_at_unix_nanos(),
+                )
+                .map_err(sdk_error)?
+        {
+            return Err(invalid());
+        }
+        Ok(PrivacyExportErasureEvidence {
+            attempt,
+            outcome,
+            request_id: self.erase_request_id.clone(),
+            replayed: true,
+        })
+    }
+}
+
+pub(super) async fn privacy_export_erasure_rows(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    version: u64,
+) -> Result<Vec<PrivacyExportErasureRow>> {
+    bind(
+        db,
+        "SELECT file_id,party_id,erase_case_id,erase_case_version,erase_key,erase_digest,
+          erase_request_id,erase_actor,erase_attempt_state,erase_outcome_state,payload IS NULL AS erased
+         FROM crm_customer_data_privacy_exports WHERE tenant=? AND erase_case_id=? AND erase_case_version=?
+         ORDER BY file_id",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&version.to_string()),
+        ],
+    )?
+    .all()
+    .await?
+    .results()
+}
+
+type ExportErasureResult =
+    std::result::Result<PrivacyExportErasureEvidence, super::d1_write::OwnerFailure>;
+
+async fn privacy_export_erasure_receipt(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: &PrivacyExportErasureInput<'_>,
+) -> Result<Option<ExportErasureResult>> {
+    use super::d1_write::OwnerFailure;
+    let row = bind(
+        db,
+        "SELECT file_id,party_id,erase_case_id,erase_case_version,erase_key,erase_digest,
+          erase_request_id,erase_actor,erase_attempt_state,erase_outcome_state,payload IS NULL AS erased
+         FROM crm_customer_data_privacy_exports WHERE tenant=? AND erase_key=?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.key),
+        ],
+    )?
+    .first::<PrivacyExportErasureRow>(None)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    if row.erase_digest
+        != privacy_export_erasure_digest(input.attempt, input.case_version, &actor.identity)
+    {
+        return Ok(Some(Err(OwnerFailure::domain(
+            "IDEMPOTENCY_CONFLICT",
+            ErrorCode::Aborted,
+        ))));
+    }
+    Ok(Some(Ok(row.evidence(
+        input.attempt,
+        input.case_version,
+        input.party_id,
+    )?)))
+}
+
+pub(super) async fn erase_privacy_export(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: PrivacyExportErasureInput<'_>,
+) -> Result<ExportErasureResult> {
+    use super::d1_write::{self, OwnerFailure};
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    if let Some(saved) = privacy_export_erasure_receipt(db, actor, &input).await? {
+        return Ok(saved);
+    }
+    #[derive(Deserialize)]
+    struct FileRow {
+        reference_state: String,
+        payload: Option<String>,
+    }
+    let file_id = input.attempt.resource_id().as_str();
+    let Some(row) = bind(
+        db,
+        "SELECT reference_state,payload FROM crm_customer_data_privacy_exports
+         WHERE tenant=? AND party_id=? AND file_id=?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.party_id),
+            JsValue::from_str(file_id),
+        ],
+    )?
+    .first::<FileRow>(None)
+    .await?
+    else {
+        return Ok(Err(OwnerFailure::domain("NOT_FOUND", ErrorCode::NotFound)));
+    };
+    let Some(payload) = row.payload else {
+        return Ok(Err(OwnerFailure::domain(
+            "PRIVACY_EXPORT_ALREADY_ERASED",
+            ErrorCode::Aborted,
+        )));
+    };
+    let reference =
+        crm_customer_privacy::decode_access_export_reference(row.reference_state.as_bytes())
+            .map_err(sdk_error)?;
+    let invalid = || worker::Error::RustError("PRIVACY_EXPORT_ERASURE_SOURCE_INVALID".into());
+    let artifact = reference.artifact().ok_or_else(invalid)?;
+    let hash: [u8; 32] = Sha256::digest(payload.as_bytes()).into();
+    if reference.manifest().tenant_id().as_str() != actor.tenant
+        || reference.manifest().canonical_party_id().as_str() != input.party_id
+        || artifact.file_id().as_str() != file_id
+        || artifact.content_sha256() != &hash
+        || artifact.size_bytes() != payload.len() as u64
+        || input.attempt.resource_version() != 1
+    {
+        return Err(invalid());
+    }
+    let outcome = PrivacyOwnerActionOutcome::record(
+        input.attempt,
+        PrivacyOwnerOutcomeStatus::Succeeded,
+        None,
+        now_nanos(),
+    )
+    .map_err(sdk_error)?;
+    let attempt_state =
+        String::from_utf8(encode_owner_action_attempt_state(input.attempt).map_err(sdk_error)?)
+            .map_err(|_| invalid())?;
+    let outcome_state =
+        String::from_utf8(encode_owner_action_outcome_state(&outcome).map_err(sdk_error)?)
+            .map_err(|_| invalid())?;
+    let digest = privacy_export_erasure_digest(input.attempt, input.case_version, &actor.identity);
+    let write = bind(
+        db,
+        "UPDATE crm_customer_data_privacy_exports SET payload=NULL,erase_case_id=?,
+          erase_case_version=?,erase_attempt_state=?,erase_outcome_state=?,erase_key=?,
+          erase_digest=?,erase_request_id=?,erase_actor=?
+         WHERE tenant=? AND party_id=? AND file_id=? AND payload IS NOT NULL",
+        &[
+            JsValue::from_str(input.attempt.privacy_case_id().as_str()),
+            JsValue::from_str(&input.case_version.to_string()),
+            JsValue::from_str(&attempt_state),
+            JsValue::from_str(&outcome_state),
+            JsValue::from_str(input.key),
+            JsValue::from_str(&digest),
+            JsValue::from_str(input.trace),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.party_id),
+            JsValue::from_str(file_id),
+        ],
+    )?
+    .run()
+    .await;
+    let lookup = || privacy_export_erasure_receipt(db, actor, &input);
+    match d1_write::confirm(
+        write,
+        lookup(),
+        "PRIVACY_EXPORT_ERASURE_CONFLICT",
+        "PRIVACY_EXPORT_ERASURE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(d1_write::Confirmation::Applied) => {}
+        Ok(d1_write::Confirmation::Replayed(saved)) => return Ok(saved),
+        Err(failure) => return Ok(Err(OwnerFailure::Write(failure))),
+    }
+    let mut saved = match d1_write::require_receipt(
+        lookup(),
+        "PRIVACY_EXPORT_ERASURE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(Ok(saved)) => saved,
+        Ok(Err(failure)) | Err(failure) => return Ok(Err(failure)),
+    };
+    saved.replayed = false;
+    Ok(Ok(saved))
+}
+
 fn export_job_status_text(status: PartyExportJobStatus) -> &'static str {
     match status {
         PartyExportJobStatus::Created => "created",
@@ -3624,6 +3889,7 @@ struct PrivacyDataCensus {
     outbound: u64,
     sync_receipts: u64,
     privacy_exports: u64,
+    privacy_export_erasures: u64,
 }
 
 async fn privacy_data_census(db: &D1Database, tenant: &str) -> Result<PrivacyDataCensus> {
@@ -3652,7 +3918,8 @@ async fn privacy_data_census(db: &D1Database, tenant: &str) -> Result<PrivacyDat
          (SELECT COUNT(*) FROM crm_customer_data_sync_inbound WHERE tenant=?1) AS inbound,
          (SELECT COUNT(*) FROM crm_customer_data_sync_outbound WHERE tenant=?1) AS outbound,
          (SELECT COUNT(*) FROM crm_customer_data_sync_receipts WHERE tenant=?1) AS sync_receipts,
-         (SELECT COUNT(*) FROM crm_customer_data_privacy_exports WHERE tenant=?1) AS privacy_exports",
+         (SELECT COUNT(*) FROM crm_customer_data_privacy_exports WHERE tenant=?1) AS privacy_exports,
+         (SELECT COUNT(*) FROM crm_customer_data_privacy_exports WHERE tenant=?1 AND payload IS NULL) AS privacy_export_erasures",
         &[JsValue::from_str(tenant)],
     )?
     .first::<PrivacyDataCensus>(None)
@@ -4263,12 +4530,13 @@ pub(super) async fn privacy_scope_inventory(
         reference_state: String,
         content_sha256: String,
         size_bytes: u64,
+        erased: i64,
     }
     let mut after_file = String::new();
     loop {
         let files = bind(
             db,
-            "SELECT id,file_id,reference_state,content_sha256,size_bytes
+            "SELECT id,file_id,reference_state,content_sha256,size_bytes,payload IS NULL AS erased
              FROM crm_customer_data_privacy_exports WHERE tenant=? AND party_id=?
               AND id>? ORDER BY id LIMIT 100",
             &[
@@ -4299,11 +4567,15 @@ pub(super) async fn privacy_scope_inventory(
             }
             resources.push(
                 ScopeResource::new(
-                    "crm.customer-data-operations.privacy-disclosure-artifact",
+                    PRIVACY_DISCLOSURE_ARTIFACT,
                     RecordId::try_new(file.file_id).map_err(|_| invalid())?,
-                    1,
+                    if file.erased == 1 { 2 } else { 1 },
                     DataClass::Personal,
-                    EvidenceClass::DestroyableSubjectData,
+                    if file.erased == 1 {
+                        EvidenceClass::ImmutableRequiredEvidence
+                    } else {
+                        EvidenceClass::DestroyableSubjectData
+                    },
                     artifact.retention_policy_id().clone(),
                 )
                 .map_err(|_| invalid())?,

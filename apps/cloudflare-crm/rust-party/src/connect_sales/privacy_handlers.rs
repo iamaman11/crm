@@ -1106,7 +1106,10 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 .collect::<Vec<_>>()
         };
         let recovery_key = receipt_key(input.contact_erasure_receipt_idempotency_key.as_deref())?;
+        let export_recovery_key =
+            receipt_key(input.export_erasure_receipt_idempotency_key.as_deref())?;
         let selectors = usize::from(recovery_key.is_some())
+            + usize::from(export_recovery_key.is_some())
             + usize::from(input.contact_disclosure.as_option().is_some())
             + usize::from(input.consent_disclosure.as_option().is_some())
             + usize::from(input.disclosure_bundle.as_option().is_some());
@@ -1144,6 +1147,34 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                     outcome_id: evidence
                         .map(|saved| saved.outcome.outcome_id().as_str().to_owned()),
                     result_version: evidence.map(|saved| saved.resource_version),
+                    ..Default::default()
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        let mut confirmed_export_erasure = None;
+        let export_erasure_targets = review
+            .export_erasure_targets(&self.d1()?, export_recovery_key)
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+            .into_iter()
+            .map(|target| {
+                let evidence = target.evidence.as_ref();
+                if target.recovery_match {
+                    let saved = evidence.ok_or_else(|| {
+                        ConnectError::internal("Privacy export recovery evidence missing")
+                    })?;
+                    confirmed_export_erasure = Some(core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        original_request_id: saved.request_id.clone(),
+                        resource_version: 2,
+                        ..Default::default()
+                    });
+                }
+                Ok(privacy_wire::PrivacyExportErasureTarget {
+                    file_id: target.file_id,
+                    source_version: 1,
+                    completed: evidence.is_some(),
+                    outcome_id: evidence.map(|saved| saved.outcome.outcome_id().as_str().to_owned()),
                     ..Default::default()
                 })
             })
@@ -1267,6 +1298,8 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
             contact_disclosure: contact_disclosure.into(),
             contact_erasure_targets,
             confirmed_contact_erasure: confirmed_contact_erasure.into(),
+            export_erasure_targets,
+            confirmed_export_erasure: confirmed_export_erasure.into(),
             plan_digest: review.plan.digest().to_vec(),
             retention_digest: review.retention.digest().to_vec(),
             approval_retention_digest: review
@@ -1494,6 +1527,48 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 replayed: saved.replayed,
                 original_request_id: Some(saved.original_request_id),
                 resource_version: saved.resource_version,
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn erase_approved_privacy_export(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::EraseApprovedPrivacyExportRequest>,
+    ) -> ServiceResult<privacy_wire::EraseApprovedPrivacyExportResponse> {
+        let input = req.to_owned_message();
+        let case_id = Self::id(&input.case_id)?;
+        let file_id = Self::id(&input.file_id)?;
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let version = u64::try_from(version.unwrap_or_default())
+            .map_err(|_| ConnectError::invalid_argument("PRIVACY_CASE_VERSION_INVALID"))?;
+        let saved = customer_privacy::erase_approved_privacy_export(
+            &self.d1()?,
+            &self.actor,
+            customer_privacy::ExportErasureInput {
+                case_id: case_id.as_str(),
+                file_id: file_id.as_str(),
+                plan_digest: &input.plan_digest,
+                expected_version: version,
+                key: &key,
+                trace: &self.request_id,
+            },
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+        .map_err(|failure| failure.connect("EraseApprovedPrivacyExport", &self.request_id))?;
+        RpcResponse::ok(privacy_wire::EraseApprovedPrivacyExportResponse {
+            attempt_id: saved.attempt.attempt_id().as_str().to_owned(),
+            outcome_id: saved.outcome.outcome_id().as_str().to_owned(),
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                replayed: saved.replayed,
+                original_request_id: Some(saved.request_id),
+                resource_version: 2,
                 ..Default::default()
             })
             .into(),

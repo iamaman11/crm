@@ -820,6 +820,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,admin,consentInput)).body.allowed,true);
  // Approved Access and Portability each reuse the actual CSV owner.
  // These are single Party items, never completion of the full manifest.
+ const savedDisclosureFiles:string[]=[];
  for(const disclosureKind of [PrivacyCaseKind.ACCESS,PrivacyCaseKind.PORTABILITY_EXPORT]){
  const accessCaseId="privacy-approved-disclosure-"+randomUUID();
  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
@@ -997,6 +998,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpcError(dispatch,privacy.savePrivacyExport,tenantB,saveInput)).body.code,"not_found");
  assert.equal((await fixtureRpcError(dispatch,privacy.savePrivacyExport,knownService,saveInput)).body.code,"permission_denied");
  const file=(await fixtureRpc(dispatch,privacy.savePrivacyExport,admin,saveInput)).body;
+ savedDisclosureFiles.push(file.fileId);
  assert.equal(file.replayed,false);
  assert.equal(file.receipt?.replayed,false);
  assert.equal(file.receipt?.resourceVersion,1n);
@@ -1063,6 +1065,81 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    case_kind:disclosureKind,original_csv_owner:true,exact_party_version:true,download_revocation:true,
    original_contact_disclosure:true,manifest_item_digest:true,contact_read_only:true,whole_case_completed:false}));
  }
+ // A separate fresh erasure plan sees the saved files created after the older plan.
+ const fileEraseCase="privacy-file-erase-"+randomUUID();
+ await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+   caseId:fileEraseCase,kind:PrivacyCaseKind.ERASURE,precondition:{idempotencyKey:"create-"+fileEraseCase}});
+ await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+   caseId:fileEraseCase,precondition:{expectedVersion:1n,idempotencyKey:"submit-"+fileEraseCase}});
+ await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+   caseId:fileEraseCase,partyId:pagingPersonId,contactPointId:r4Contact,
+   precondition:{expectedVersion:2n,idempotencyKey:"verify-"+fileEraseCase}});
+ const fileObservation="file-observation-"+randomUUID(),fileDiscovery="file-discovery-"+randomUUID();
+ await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   captureId:fileObservation,caseId:fileEraseCase,expectedCaseVersion:3n,
+   precondition:{idempotencyKey:"capture-"+fileObservation}});
+ await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   captureId:fileDiscovery,caseId:fileEraseCase,expectedCaseVersion:3n,finalizeFromCaptureId:fileObservation,
+   precondition:{idempotencyKey:"finalize-"+fileDiscovery}});
+ const filePlan=await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+   caseId:fileEraseCase,discoveryCaptureId:fileDiscovery,jurisdictionCode:"EU",
+   policyAuthorityReference:"fixture-policy-authority",
+   precondition:{expectedVersion:3n,idempotencyKey:"plan-"+fileEraseCase}});
+ const filePlanRead=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:fileEraseCase})).body;
+ assert.equal(filePlanRead.exportErasureTargets.length,0);
+ await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,{
+   caseId:fileEraseCase,planId:filePlan.body.privacyCase?.actionPlanId??"",planDigest:filePlanRead.planDigest,
+   precondition:{expectedVersion:6n,idempotencyKey:"approve-"+fileEraseCase}});
+ const fileTargets=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:fileEraseCase})).body.exportErasureTargets;
+ assert.equal(savedDisclosureFiles.length,2);
+ for(const fileId of savedDisclosureFiles){
+   assert.ok(fileTargets.some(target=>target.fileId===fileId&&!target.completed&&target.sourceVersion===1n));
+   const eraseFile={caseId:fileEraseCase,fileId,planDigest:filePlanRead.planDigest,
+     precondition:{expectedVersion:7n,idempotencyKey:"erase-file-"+fileId}};
+   const original=await sql("SELECT file_id,content_sha256,size_bytes,payload,reference_state FROM crm_customer_data_privacy_exports WHERE tenant=? AND file_id=?","tenant-a",fileId);
+   assert.equal(original.length,1);
+   assert.ok(typeof original[0]?.payload==="string");
+   assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedPrivacyExport,viewer,eraseFile)).body.code,"permission_denied");
+   assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedPrivacyExport,tenantB,eraseFile)).body.code,"not_found");
+   assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedPrivacyExport,knownService,eraseFile)).body.code,"permission_denied");
+   assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedPrivacyExport,admin,{
+     ...eraseFile,planDigest:new Uint8Array(32)})).body.code,"aborted");
+   const fileHold="file-erase-hold-"+randomUUID();
+   await fixtureRpc(dispatch,privacy.placeLegalHold,admin,{...holdInput,holdId:fileHold,
+     precondition:{idempotencyKey:"place-"+fileHold}});
+   assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedPrivacyExport,admin,eraseFile)).body.code,"failed_precondition");
+   await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{holdId:fileHold,
+     precondition:{expectedVersion:1n,idempotencyKey:"release-"+fileHold}});
+   await sql("CREATE TRIGGER fixture_file_erase_audit_fail BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+fileId+"' AND NEW.action='customer_data.export.privacy.erase' BEGIN SELECT RAISE(ABORT,'test audit failure'); END");
+   try{
+     assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedPrivacyExport,admin,eraseFile)).body.code,"unavailable");
+     assert.deepEqual(await sql("SELECT file_id,content_sha256,size_bytes,payload,reference_state FROM crm_customer_data_privacy_exports WHERE tenant=? AND file_id=?","tenant-a",fileId),original);
+   }finally{await sql("DROP TRIGGER fixture_file_erase_audit_fail");}
+   const erasedFile=(await fixtureRpc(dispatch,privacy.eraseApprovedPrivacyExport,admin,eraseFile)).body;
+   assert.equal(erasedFile.receipt?.resourceVersion,2n);
+   assert.equal(erasedFile.receipt?.replayed,false);
+   const afterFile=await sql("SELECT file_id,content_sha256,size_bytes,payload,reference_state FROM crm_customer_data_privacy_exports WHERE tenant=? AND file_id=?","tenant-a",fileId);
+   assert.deepEqual(afterFile,[{...original[0],payload:null}]);
+   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_customer_data_privacy_export_current WHERE tenant=? AND id IN (SELECT id FROM crm_customer_data_privacy_exports WHERE tenant=? AND file_id=?)","tenant-a","tenant-a",fileId))[0]?.n,0);
+   const audit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='customer_data.export.privacy.erase'","tenant-a",fileId);
+   assert.equal(audit[0]?.n,1);
+   const retry=(await fixtureRpc(dispatch,privacy.eraseApprovedPrivacyExport,admin,eraseFile)).body;
+   assert.equal(retry.outcomeId,erasedFile.outcomeId);
+   assert.equal(retry.receipt?.replayed,true);
+   assert.equal(retry.receipt?.originalRequestId,erasedFile.receipt?.originalRequestId);
+   const recovered=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{
+     caseId:fileEraseCase,exportErasureReceiptIdempotencyKey:eraseFile.precondition.idempotencyKey})).body;
+   assert.equal(recovered.confirmedExportErasure?.resourceVersion,2n);
+   assert.ok(recovered.exportErasureTargets.some(target=>target.fileId===fileId&&target.completed&&target.outcomeId===erasedFile.outcomeId));
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='customer_data.export.privacy.erase'","tenant-a",fileId),audit);
+   assert.equal((await fixtureRpcError(dispatch,privacy.eraseApprovedPrivacyExport,admin,{
+     ...eraseFile,precondition:{...eraseFile.precondition,idempotencyKey:"different-"+fileId}})).body.code,"aborted");
+   await assert.rejects(sql("UPDATE crm_customer_data_privacy_exports SET payload=? WHERE tenant=? AND file_id=?",string(original[0]?.payload),"tenant-a",fileId));
+ }
+ assert.equal((await fixtureRpcError(dispatch,privacy.cancelPrivacyCase,admin,{
+   caseId:fileEraseCase,precondition:{expectedVersion:7n,idempotencyKey:"cancel-"+fileEraseCase}})).body.code,"failed_precondition");
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-export-artifact-erasure",result:"PASS",files:savedDisclosureFiles.length,
+   payload_removed:true,immutable_evidence:true,audit_rollback:true,role_tenant_hold:true,receipt_recovery:true,whole_case_completed:false}));
  // The approved erasure contains a normal endpoint and the separate ownership proof.
  const eraseTargets=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:planCaseId})).body.contactErasureTargets;
  assert.ok(eraseTargets.some(target=>target.contactPointId===eraseContactId&&target.sourceVersion===2n&&!target.completed));

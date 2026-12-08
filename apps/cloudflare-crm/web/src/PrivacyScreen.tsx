@@ -161,14 +161,20 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     setErasureBusy(true);setErasureError("");setErasureProgress(undefined);
     try{
       const plan=await api.privacy.getPrivacyPlan({caseId});
+      for(const target of plan.exportErasureTargets.filter(item=>!item.completed)){
+        const idempotencyKey=await privacyCommandKey("erase-export",caseId,caseVersion,planDigest,target.fileId);
+        await api.privacy.eraseApprovedPrivacyExport({caseId,fileId:target.fileId,planDigest,
+          precondition:{expectedVersion:caseVersion,idempotencyKey}});
+      }
       for(const target of plan.contactErasureTargets.filter(item=>!item.completed)){
         const idempotencyKey=await privacyCommandKey("erase-contact",caseId,caseVersion,planDigest,target.contactPointId);
         await api.privacy.eraseApprovedContactPoint({caseId,contactPointId:target.contactPointId,planDigest,
           precondition:{expectedVersion:caseVersion,idempotencyKey}});
       }
       const refreshed=await api.privacy.getPrivacyPlan({caseId});
-      const completedTargets=refreshed.contactErasureTargets.filter(target=>target.completed).length;
-      setErasureProgress({completedTargets,remainingTargets:refreshed.contactErasureTargets.length-completedTargets});
+      const targets=[...refreshed.contactErasureTargets,...refreshed.exportErasureTargets];
+      const completedTargets=targets.filter(target=>target.completed).length;
+      setErasureProgress({completedTargets,remainingTargets:targets.length-completedTargets});
     }catch(error){setErasureError(api.describeError(error));}
     finally{
       try{await planReview.run(signal=>api.privacy.getPrivacyPlan({caseId},{signal}));}
@@ -402,14 +408,18 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                 </>}
               {disclosureError&&<p role="alert">{disclosureError}</p>}
               {selected.kind===PrivacyCaseKind.ERASURE&&selected.status===PrivacyCaseStatus.PLANNED&&<>
-                <p>Удаление значений обычных контактов необратимо. Повтор команды продолжает с сохранённых результатов. Подтверждающий контакт и остальные владельцы пока не обрабатываются этой командой.</p>
+                <p>Удаление содержимого ранее сохранённых JSON-файлов и значений обычных контактов необратимо. Повтор продолжает с сохранённых результатов. Подтверждающий контакт и остальные владельцы пока не обрабатываются этой командой.</p>
                 <Button variant="danger" disabled={erasureBusy||contactErasure.busy||contactErasure.pending||planReview.busy||!!planReview.error||
-                  !planReview.data.contactErasureTargets.some(target=>!target.completed)}
+                  ![...planReview.data.contactErasureTargets,...planReview.data.exportErasureTargets].some(target=>!target.completed)}
                   onClick={()=>{const plan=planReview.data;if(plan)void runApprovedErasure(selected.caseId,selected.version,plan.planDigest);}}>
-                  Исполнить удаление разрешённых контактов
+                  Исполнить разрешённое удаление
                 </Button>
-                {erasureProgress&&<p role="status">Исполнено контактов: {erasureProgress.completedTargets} · осталось контактов: {erasureProgress.remainingTargets} · остальные действия не входят в эту операцию.</p>}
+                {erasureProgress&&<p role="status">Исполнено операций: {erasureProgress.completedTargets} · осталось: {erasureProgress.remainingTargets} · остальные действия не входят в эту операцию.</p>}
                 {erasureError&&<p role="alert">{erasureError} · Результаты исполненных действий сохранены. Повтор продолжит оставшиеся.</p>}
+                {planReview.data.exportErasureTargets.map(target=><article key={target.fileId}>
+                  <p>JSON-файл {target.fileId} · {target.completed?"Содержимое удалено, доказательство сохранено":"Ожидает удаления"}</p>
+                  {target.completed&&<p>Результат {target.outcomeId}</p>}
+                </article>)}
                 {planReview.data.contactErasureTargets.map(target=><article key={target.contactPointId}>
                   <p>Контакт {target.contactPointId} · исходная версия {target.sourceVersion.toString()} · {target.completed?"Значения и исторические ответы минимизированы":"Ожидает исполнения"}</p>
                   {target.completed&&target.resultVersion!==undefined&&<p>Итоговая версия: {target.resultVersion.toString()} · результат {target.outcomeId}</p>}
@@ -421,7 +431,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                       },selected.caseId),async()=>{await planReview.run(signal=>api.privacy.getPrivacyPlan({caseId:selected.caseId},{signal}));});
                     }}}>Необратимо удалить значения</Button>}
                 </article>)}
-                {planReview.data.contactErasureTargets.some(target=>target.completed)?
+                {[...planReview.data.contactErasureTargets,...planReview.data.exportErasureTargets].some(target=>target.completed)?
                   <p role="status">Часть плана исполнена необратимо. Отмена обращения недоступна; остальные действия требуют завершения.</p>:
                   <Button variant="danger" disabled={mutation.busy||mutation.pending||erasureBusy||contactErasure.busy||contactErasure.pending||planReview.busy||!!planReview.error}
                     onClick={()=>{mutation.changed();void mutation.runIntent(()=>prepareMutation(api.privacy.cancelPrivacyCase,{

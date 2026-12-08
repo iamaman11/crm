@@ -167,6 +167,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_privacy.v2.PrivacyCaseService.SavePrivacyExport
+    - id: customer_privacy.case.erase_approved_export
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.EraseApprovedPrivacyExport
     - id: customer_privacy.scope.capture.get_own
       version: 2.0.0
       binding:
