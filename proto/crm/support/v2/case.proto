@@ -401,7 +401,7 @@ message GetServiceReportResponse {
 }
 
 // A staff reply template can include a bounded, explicit resolution checklist.
-// Applying a template never implies that the Case is resolved or a channel sent.
+// A template alone never changes case status or implies external delivery.
 message CaseReplyTemplate {
   string template_id = 1;
   int64 version = 2;
@@ -435,10 +435,19 @@ message ListCaseReplyTemplatesResponse {
   bool can_write = 3;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 4;
 }
+enum CaseReplyMacroAction {
+  CASE_REPLY_MACRO_ACTION_UNSPECIFIED = 0;
+  CASE_REPLY_MACRO_ACTION_START = 1;
+  CASE_REPLY_MACRO_ACTION_RESOLVE = 2;
+}
+
 message CaseReplyTemplateUse {
   string template_id = 1;
   int64 template_version = 2;
   repeated string completed_steps = 3;
+  // Explicit staff-confirmed operation, committed with the public reply.
+  CaseReplyMacroAction macro_action = 4;
+  string macro_reason = 5;
 }
 
 // A reply is published to the case conversation, not dispatched to a transport.

@@ -27,6 +27,10 @@ pub(crate) struct Application {
     pub template_id: String,
     pub template_version: i64,
     pub completed_steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macro_action: Option<crm_support::reply_templates::MacroAction>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub macro_reason: String,
 }
 
 const FIELDS: &str =
@@ -106,6 +110,9 @@ pub(crate) async fn validate_application(
     ctx: &Context<'_>,
     application: &Application,
 ) -> Result<WriteResult<String>> {
+    if application.macro_action.is_none() && !application.macro_reason.is_empty() {
+        return Ok(Err(invalid("SUPPORT_MACRO_REASON_WITHOUT_ACTION")));
+    }
     let row = bind(ctx.db,&format!("SELECT {FIELDS} FROM crm_support_reply_template_heads WHERE tenant=? AND template_id=? AND version=CAST(? AS INTEGER) AND active=1"),
         &[text(ctx.tenant),text(&application.template_id),number(application.template_version)])?.first::<Template>(None).await?;
     let Some(row) = row else {

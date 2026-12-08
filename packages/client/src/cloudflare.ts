@@ -234,7 +234,7 @@ export async function configurationImportRequest(value: CatalogConfiguration): P
     precondition: {idempotencyKey: key}
   });
 }
-export { CasePriority, CaseStatus, PortalKnowledgeOutcomeKind, CaseServiceExceptionKind, CommercialTermsSource, ReportObservationState, ReportClockState, FeedbackEvidenceSource, FeedbackEvidenceOutcome, FeedbackMeasurement } from "../gen/crm/support/v2/case_pb.js";
+export { CasePriority, CaseStatus, CaseReplyMacroAction, PortalKnowledgeOutcomeKind, CaseServiceExceptionKind, CommercialTermsSource, ReportObservationState, ReportClockState, FeedbackEvidenceSource, FeedbackEvidenceOutcome, FeedbackMeasurement } from "../gen/crm/support/v2/case_pb.js";
 export { ArticleRevisionStatus } from "../gen/crm/knowledge/v2/article_pb.js";
 export { DocumentKind, DocumentStatus, DocumentSourceKind } from "../gen/crm/documents/v2/document_pb.js";
 export type { CommercialDocument, DocumentTemplate, DocumentPartyDetails, DocumentSource, DocumentEvent, DocumentLine } from "../gen/crm/documents/v2/document_pb.js";

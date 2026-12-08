@@ -5,7 +5,7 @@ import type {Locator,Page,Response} from "playwright";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountStatus,AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {MemberRole,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
-import {CasePriority,CaseStatus,CaseService,CaseDepthService,FeedbackEvidenceOutcome,PortalKnowledgeOutcomeKind} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import {CasePriority,CaseStatus,CaseReplyMacroAction,CaseService,CaseDepthService,FeedbackEvidenceOutcome,PortalKnowledgeOutcomeKind} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {ContactPointKind,ContactPointStatus,ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {KnowledgeService} from "../../../../packages/client/gen/crm/knowledge/v2/article_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -470,6 +470,31 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   await assert.rejects(sql("UPDATE crm_support_reply_template_versions SET name='tampered' WHERE tenant=? AND template_id=?",tenantId,templateId));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.service.reply-templates.native",result:"PASS",cas:true,immutable:true,guide_confirmation:true,retired_template_denied:true,original_reply_replay:true,first_public_response:true,tenant:true}));
+  // A bounded macro executes original lifecycle and reply atomically.
+  const macroCaseId=randomUUID(),macroTemplateId=randomUUID();
+  await fixtureRpc(dispatch,c.createCase,admin,{caseId:macroCaseId,partyId:party,queueId,subject:"Macro fixture",priority:CasePriority.NORMAL,precondition:pre()});
+  await fixtureRpc(dispatch,c.saveCaseReplyTemplate,admin,{...template,templateId:macroTemplateId,precondition:pre()});
+  const macroUse={templateId:macroTemplateId,templateVersion:1n,completedSteps:template.steps,macroAction:CaseReplyMacroAction.START};
+  const macroInput={caseId:macroCaseId,expectedCaseVersion:1n,text:"Working on this",templateUse:macroUse,precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,viewer,macroInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,tenantB,macroInput)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,admin,{...macroInput,templateUse:{...macroUse,completedSteps:[]}})).status,400);
+  const started=(await fixtureRpc(dispatch,c.addCasePublicReply,admin,macroInput)).body;
+  assert.equal(started.reply?.templateUse?.macroAction,CaseReplyMacroAction.START);
+  assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:macroCaseId})).body.case?.status,CaseStatus.IN_PROGRESS);
+  assert.equal((await fixtureRpc(dispatch,c.addCasePublicReply,admin,macroInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,admin,{...macroInput,text:"Conflicting replay"})).status,409);
+  const resolveMacro={...macroInput,expectedCaseVersion:2n,text:"Resolved",templateUse:{...macroUse,macroAction:CaseReplyMacroAction.RESOLVE,macroReason:"Verified correction"},precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,admin,{...resolveMacro,templateUse:{...resolveMacro.templateUse,macroReason:""}})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,admin,{...resolveMacro,templateUse:macroUse})).status,409);
+  const resolvedMacro=(await fixtureRpc(dispatch,c.addCasePublicReply,admin,resolveMacro)).body;
+  assert.equal(resolvedMacro.reply?.templateUse?.macroAction,CaseReplyMacroAction.RESOLVE);
+  const macroCase=(await fixtureRpc(dispatch,c.getCase,viewer,{caseId:macroCaseId})).body.case;
+  assert.equal(macroCase?.status,CaseStatus.RESOLVED);
+  assert.equal(macroCase?.version,3n);
+  assert.equal((await fixtureRpc(dispatch,c.listCasePublicReplies,viewer,{caseId:macroCaseId})).body.conversationVersion,2n);
+  assert.deepEqual((await sql("SELECT kind,version FROM crm_support_case_events WHERE tenant=? AND case_id=? ORDER BY version",tenantId,macroCaseId)).map(row=>[row.kind,row.version]),[["create",1],["start",2],["resolve",3]]);
+  console.log(JSON.stringify({event:"crm.service.reply-macros.native",result:"PASS",original_lifecycle:true,role_tenant:true,replay:true,versioned_guide:true}));
   // Use a fresh active contact and a resolved case; feedback is signed, not
   // a staff claim. CSAT and explicit decline are distinct facts.
   const feedbackContact=contactId,feedbackGrant=randomUUID(),feedbackScope={grantId:feedbackGrant,caseId};

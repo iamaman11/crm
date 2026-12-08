@@ -180,6 +180,13 @@ fn public_reply_wire(reply: owner::PublicReply) -> wire::CasePublicReply {
                 template_id,
                 template_version,
                 completed_steps: steps,
+                macro_action: match reply.macro_action.as_deref() {
+                    Some("start") => wire::CaseReplyMacroAction::CASE_REPLY_MACRO_ACTION_START,
+                    Some("resolve") => wire::CaseReplyMacroAction::CASE_REPLY_MACRO_ACTION_RESOLVE,
+                    _ => wire::CaseReplyMacroAction::CASE_REPLY_MACRO_ACTION_UNSPECIFIED,
+                }
+                .into(),
+                macro_reason: reply.macro_reason.unwrap_or_default(),
                 ..Default::default()
             })
         }
@@ -1235,6 +1242,31 @@ impl wire::CaseService for SupportV2Service {
         let create = pre.is_some_and(|value| value.expected_version.is_none());
         let (key, expected) = wire_precondition(pre, create)?;
         let db = self.0.d1()?;
+        let application = input
+            .template_use
+            .as_option()
+            .map(|app| {
+                use crm_support::reply_templates::MacroAction;
+                use wire::CaseReplyMacroAction as Action;
+                let macro_action = match app.macro_action {
+                    buffa::EnumValue::Known(Action::CASE_REPLY_MACRO_ACTION_UNSPECIFIED) => None,
+                    buffa::EnumValue::Known(Action::CASE_REPLY_MACRO_ACTION_START) => {
+                        Some(MacroAction::Start)
+                    }
+                    buffa::EnumValue::Known(Action::CASE_REPLY_MACRO_ACTION_RESOLVE) => {
+                        Some(MacroAction::Resolve)
+                    }
+                    _ => return Err(ConnectError::invalid_argument("SUPPORT_MACRO_ACTION_INVALID")),
+                };
+                Ok(owner::reply_templates::Application {
+                    template_id: app.template_id.clone(),
+                    template_version: app.template_version,
+                    completed_steps: app.completed_steps.clone(),
+                    macro_action,
+                    macro_reason: app.macro_reason.clone(),
+                })
+            })
+            .transpose()?;
         let (reply, receipt) = self.write_result(
             "AddCasePublicReply",
             owner::add_public_reply(
@@ -1244,14 +1276,7 @@ impl wire::CaseService for SupportV2Service {
                 expected.unwrap_or_default(),
                 &input.text,
                 None,
-                input
-                    .template_use
-                    .as_option()
-                    .map(|app| owner::reply_templates::Application {
-                        template_id: app.template_id.clone(),
-                        template_version: app.template_version,
-                        completed_steps: app.completed_steps.clone(),
-                    }),
+                application,
             )
             .await,
             |record| record.version,

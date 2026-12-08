@@ -2,7 +2,7 @@ import {contractStateLabel,caseStatusLabels as statusLabels,casePriorityLabels a
 import {useCallback,useEffect,useState} from "react";
 import {navigateTo} from "./navigation";
 import {Button,Card,FormGrid,PageHeader,RecordPanel,SelectField,TextField} from "@ultimate-crm/ui";
-import {CasePriority,CaseStatus,MemberRole,WarrantyCoverageStatus,CommercialTermsSource} from "@ultimate-crm/client/cloudflare";
+import {CasePriority,CaseStatus,CaseReplyMacroAction,MemberRole,WarrantyCoverageStatus,CommercialTermsSource} from "@ultimate-crm/client/cloudflare";
 import type {Case,SupportQueue,Team,Member} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,field,newId} from "./api";
 import {MutationNotice,Paging,QueryNotice,prepareMutation,useMutation,useQuery} from "./hooks";
@@ -211,7 +211,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
         <SlaCasePanel record={record} queues={catalog.queues} members={catalog.members}
           publicReplyRevision={publicReplyRevision} parentLocked={locked} refreshCase={refresh}/>
         <CaseDepthPanel key={"depth:"+record.caseId} record={record} teams={catalog.teams} members={catalog.members} parentLocked={locked||detail.stale}/>
-        <CasePublicReplies key={"replies:"+record.caseId} record={record} canWrite={canWrite&&!detail.stale} parentLocked={locked||detail.stale} onReplySaved={()=>setPublicReplyRevision(old=>old+1)}/>
+        <CasePublicReplies key={"replies:"+record.caseId} record={record} canWrite={canWrite&&!detail.stale} parentLocked={locked||detail.stale} onReplySaved={async()=>{setPublicReplyRevision(old=>old+1);await refresh();}}/>
         <CaseCustomerOutcomes key={"outcomes:"+record.caseId} caseId={record.caseId}/>
         {canWrite&&<CasePortalGrants key={"portal:"+record.caseId} record={record} parentLocked={locked||detail.stale}/>}
         <h3>История обращения</h3>
@@ -982,15 +982,17 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
   </section>;
 }
 
-function CasePublicReplies({record,canWrite,parentLocked,onReplySaved}:{record:Case;canWrite:boolean;parentLocked:boolean;onReplySaved:()=>void}){
+function CasePublicReplies({record,canWrite,parentLocked,onReplySaved}:{record:Case;canWrite:boolean;parentLocked:boolean;onReplySaved:()=>Promise<void>}){
   const [cursor,setCursor]=useState("");
   const [reply,setReply]=useState("");
   const [template,setTemplate]=useState<CaseReplyTemplate>();
   const [completed,setCompleted]=useState<string[]>([]);
+  const [macroAction,setMacroAction]=useState(CaseReplyMacroAction.UNSPECIFIED);
+  const [macroReason,setMacroReason]=useState("");
   const query=useQuery(useCallback((signal:AbortSignal)=>api.support.listCasePublicReplies({
     caseId:record.caseId,page:{pageSize:25,pageToken:cursor},
   },{signal}),[record.caseId,cursor]));
-  const refresh=async()=>{setReply("");setTemplate(undefined);setCompleted([]);setCursor("");await query.reload();onReplySaved();};
+  const refresh=async()=>{setReply("");setTemplate(undefined);setCompleted([]);setMacroAction(CaseReplyMacroAction.UNSPECIFIED);setMacroReason("");setCursor("");await query.reload();await onReplySaved();};
   const mutation=useMutation({
     storageKey:"crm.service.public-reply.pending.v1."+record.caseId,
     lookup:async({resourceId,key},signal)=>(await api.support.listCasePublicReplies({
@@ -1007,26 +1009,38 @@ function CasePublicReplies({record,canWrite,parentLocked,onReplySaved}:{record:C
     {query.data?.replies.map(item=><div key={item.version.toString()}>
       <p>{item.text}</p>
       <p>{dateText(item.occurredAt)} · {item.fromCustomer?"Клиент":"Поддержка"} · {item.authorIdentity} · Ответ {item.version.toString()} · Обращение v{item.caseVersion.toString()}</p>
-      {item.templateUse&&<details><summary>Шаблон {item.templateUse.templateId} · v{item.templateUse.templateVersion.toString()}</summary><ul>{item.templateUse.completedSteps.map(step=><li key={step}>{step}</li>)}</ul></details>}
+      {item.templateUse&&<details><summary>Шаблон {item.templateUse.templateId} · v{item.templateUse.templateVersion.toString()}</summary><ul>{item.templateUse.completedSteps.map(step=><li key={step}>{step}</li>)}</ul>
+        {item.templateUse.macroAction===CaseReplyMacroAction.START&&<p>Макрос: взято в работу · обращение v{(item.caseVersion+1n).toString()}</p>}
+        {item.templateUse.macroAction===CaseReplyMacroAction.RESOLVE&&<p>Макрос: решено · {item.templateUse.macroReason} · обращение v{(item.caseVersion+1n).toString()}</p>}
+      </details>}
     </div>)}
     {!query.busy&&!query.error&&query.data?.replies.length===0&&<p>Ответов пока нет.</p>}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy||busy}
       onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
-    {canWrite&&query.data?.canWrite&&<ReplyTemplatePanel disabled={busy} onSelect={value=>{mutation.changed();setTemplate(value);setCompleted([]);if(value)setReply(value.text);}}/>}
+    {canWrite&&query.data?.canWrite&&<ReplyTemplatePanel disabled={busy} onSelect={value=>{mutation.changed();setTemplate(value);setCompleted([]);setMacroAction(CaseReplyMacroAction.UNSPECIFIED);setMacroReason("");if(value)setReply(value.text);}}/>}
     {canWrite&&query.data?.canWrite&&<form onSubmit={event=>{
       event.preventDefault();
       const version=query.data?.conversationVersion;
       if(version===undefined)return;
       void mutation.runIntent(()=>prepareMutation(api.support.addCasePublicReply,{
         caseId:record.caseId,expectedCaseVersion:record.version,text:reply,
-        ...(template?{templateUse:{templateId:template.templateId,templateVersion:template.version,completedSteps:template.steps.filter(step=>completed.includes(step))}}:{}),
+        ...(template?{templateUse:{templateId:template.templateId,templateVersion:template.version,completedSteps:template.steps.filter(step=>completed.includes(step)),macroAction,macroReason:macroAction===CaseReplyMacroAction.RESOLVE?macroReason.trim():""}}:{}),
         precondition:{idempotencyKey:mutation.key,...(version>0n?{expectedVersion:version}:{})},
       },record.caseId),refresh);
     }}>
-      {template&&<div><p>Выбран шаблон «{template.name}» v{template.version.toString()}</p><Button variant="secondary" disabled={busy} onClick={()=>{mutation.changed();setTemplate(undefined);setCompleted([]);}}>Убрать шаблон</Button>{template.steps.map(step=><label key={step}><input type="checkbox" checked={completed.includes(step)} disabled={busy} onChange={event=>{mutation.changed();setCompleted(old=>event.target.checked?[...old,step]:old.filter(value=>value!==step));}}/>{step}</label>)}</div>}
+      {template&&<div><p>Выбран шаблон «{template.name}» v{template.version.toString()}</p><Button variant="secondary" disabled={busy} onClick={()=>{mutation.changed();setTemplate(undefined);setCompleted([]);setMacroAction(CaseReplyMacroAction.UNSPECIFIED);setMacroReason("");}}>Убрать шаблон</Button>{template.steps.map(step=><label key={step}><input type="checkbox" checked={completed.includes(step)} disabled={busy} onChange={event=>{mutation.changed();setCompleted(old=>event.target.checked?[...old,step]:old.filter(value=>value!==step));}}/>{step}</label>)}</div>}
+      {template&&<FormGrid>
+        <SelectField label="Действие макроса" value={String(macroAction)} disabled={busy} onChange={event=>{mutation.changed();setMacroAction(enumValue(event.target.value,[CaseReplyMacroAction.UNSPECIFIED,CaseReplyMacroAction.START,CaseReplyMacroAction.RESOLVE],"Действие макроса"));setMacroReason("");}}>
+          <option value={CaseReplyMacroAction.UNSPECIFIED}>Только опубликовать ответ</option>
+          {record.status===CaseStatus.OPEN&&<option value={CaseReplyMacroAction.START}>Опубликовать и взять в работу</option>}
+          {record.status!==CaseStatus.RESOLVED&&<option value={CaseReplyMacroAction.RESOLVE}>Опубликовать и решить</option>}
+        </SelectField>
+        {macroAction===CaseReplyMacroAction.RESOLVE&&<TextField label="Причина решения макросом" required maxLength={4000} value={macroReason} disabled={busy} onChange={event=>{mutation.changed();setMacroReason(event.target.value);}}/>}
+        {macroAction!==CaseReplyMacroAction.UNSPECIFIED&&<p>Ответ и изменение статуса сохраняются одной операцией. Внешняя доставка не выполняется.</p>}
+      </FormGrid>}
       <label>Текст ответа клиенту<textarea required maxLength={16000} value={reply}
         onChange={event=>{mutation.changed();setReply(event.target.value);}} disabled={busy}/></label>
-      <Button type="submit" disabled={busy||query.busy||query.stale||!!query.error||!reply.trim()||!!template&&completed.length!==template.steps.length}>Сохранить ответ клиенту</Button>
+      <Button type="submit" disabled={busy||query.busy||query.stale||!!query.error||!reply.trim()||!!template&&completed.length!==template.steps.length||macroAction===CaseReplyMacroAction.RESOLVE&&!macroReason.trim()||macroAction===CaseReplyMacroAction.START&&record.status!==CaseStatus.OPEN||macroAction===CaseReplyMacroAction.RESOLVE&&record.status===CaseStatus.RESOLVED}>{macroAction===CaseReplyMacroAction.START?"Опубликовать и взять в работу":macroAction===CaseReplyMacroAction.RESOLVE?"Опубликовать и решить":"Сохранить ответ клиенту"}</Button>
     </form>}
     <MutationNotice state={mutation}/>
   </section>;

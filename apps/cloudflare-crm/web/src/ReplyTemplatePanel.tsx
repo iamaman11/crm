@@ -28,7 +28,7 @@ export function ReplyTemplatePanel({disabled,onSelect}:{disabled:boolean;onSelec
   };
   return <section aria-label="Шаблоны ответов">
     <h4>Шаблоны и шаги решения</h4>
-    <p>Шаблон подставляет текст ответа. Отметьте проверенные шаги перед сохранением. Обращение не закрывается автоматически.</p>
+    <p>Шаблон подставляет текст ответа. Отметьте проверенные шаги; при необходимости явно выберите макрос изменения статуса. Без макроса обращение не меняется.</p>
     <QueryNotice query={query}/>
     {query.data?.templates.map(template=><div key={template.templateId}>
       <strong>{template.name}</strong> · v{template.version.toString()} · {template.active?"Действует":"Отключён"}

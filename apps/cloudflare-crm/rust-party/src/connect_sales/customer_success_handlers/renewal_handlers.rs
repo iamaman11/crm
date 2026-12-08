@@ -7,10 +7,10 @@ use crate::customer_success as owner;
 use crm_customer_success as review_domain;
 use crm_customer_success::{
     ChurnReasonCategory, CommercialRenewalStatus, CreateRenewalCoordination, PlanStatus,
-    RenewalCommercialPeriod,
-    RenewalCoordination, RenewalDealSnapshot, RenewalDecision, RenewalOpportunityKind,
-    RenewalReadinessStatus, RenewalSourceKind, SalesDealStatus, UpdateRenewalCoordination,
-    commercial_renewal_status, evaluate_commercial_renewal_readiness, evaluate_renewal_readiness,
+    RenewalCommercialPeriod, RenewalCoordination, RenewalDealSnapshot, RenewalDecision,
+    RenewalOpportunityKind, RenewalReadinessStatus, RenewalSourceKind, SalesDealStatus,
+    UpdateRenewalCoordination, commercial_renewal_status, evaluate_commercial_renewal_readiness,
+    evaluate_renewal_readiness,
 };
 
 impl CustomerSuccessV2Service {
@@ -225,10 +225,14 @@ impl CustomerSuccessV2Service {
             None => Category::CHURN_REASON_CATEGORY_UNSPECIFIED,
             Some(ChurnReasonCategory::Budget) => Category::CHURN_REASON_CATEGORY_BUDGET,
             Some(ChurnReasonCategory::ProductFit) => Category::CHURN_REASON_CATEGORY_PRODUCT_FIT,
-            Some(ChurnReasonCategory::ServiceQuality) => Category::CHURN_REASON_CATEGORY_SERVICE_QUALITY,
+            Some(ChurnReasonCategory::ServiceQuality) => {
+                Category::CHURN_REASON_CATEGORY_SERVICE_QUALITY
+            }
             Some(ChurnReasonCategory::LowAdoption) => Category::CHURN_REASON_CATEGORY_LOW_ADOPTION,
             Some(ChurnReasonCategory::Competitor) => Category::CHURN_REASON_CATEGORY_COMPETITOR,
-            Some(ChurnReasonCategory::BusinessChange) => Category::CHURN_REASON_CATEGORY_BUSINESS_CHANGE,
+            Some(ChurnReasonCategory::BusinessChange) => {
+                Category::CHURN_REASON_CATEGORY_BUSINESS_CHANGE
+            }
             Some(ChurnReasonCategory::Other) => Category::CHURN_REASON_CATEGORY_OTHER,
             Some(ChurnReasonCategory::Unknown) => Category::CHURN_REASON_CATEGORY_UNKNOWN,
         }

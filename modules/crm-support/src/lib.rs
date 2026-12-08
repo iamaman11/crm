@@ -167,6 +167,30 @@ pub mod reply_templates {
     use super::*;
     use std::collections::BTreeSet;
 
+    /// A bounded staff macro, not an arbitrary workflow interpreter.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum MacroAction {
+        Start,
+        Resolve,
+    }
+
+    impl MacroAction {
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Start => "start",
+                Self::Resolve => "resolve",
+            }
+        }
+
+        pub fn lifecycle(self) -> LifecycleCommand {
+            match self {
+                Self::Start => LifecycleCommand::Start,
+                Self::Resolve => LifecycleCommand::Resolve,
+            }
+        }
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct Content {
         pub name: String,

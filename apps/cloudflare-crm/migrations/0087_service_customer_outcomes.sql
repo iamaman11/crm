@@ -113,6 +113,8 @@ CREATE TABLE crm_support_public_replies (
  template_id TEXT,
  template_version INTEGER,
  template_steps TEXT,
+ macro_action TEXT CHECK(macro_action IN ('start','resolve')),
+ macro_reason TEXT,
  public_sla_version INTEGER,
  public_sla_clock TEXT,
  actor TEXT NOT NULL,
@@ -128,6 +130,10 @@ CREATE TABLE crm_support_public_replies (
  CHECK(public_sla_clock IS NULL OR (public_sla_version IS NOT NULL AND json_valid(public_sla_clock)
    AND json_type(public_sla_clock,'$.completed_at')='integer' AND json_extract(public_sla_clock,'$.completed_at')=occurred_at
    AND json_type(public_sla_clock,'$.consumed_seconds')='integer' AND json_extract(public_sla_clock,'$.consumed_seconds')>=0)),
+ CHECK((macro_action IS NULL AND macro_reason IS NULL) OR
+       (macro_action IS NOT NULL AND template_id IS NOT NULL AND customer_grant_id IS NULL
+       AND macro_reason IS NOT NULL AND ((macro_action='start' AND macro_reason='') OR
+            (macro_action='resolve' AND length(trim(macro_reason)) BETWEEN 1 AND 4000)))),
  CHECK((template_id IS NULL AND template_version IS NULL AND template_steps IS NULL) OR
        (customer_grant_id IS NULL AND template_id IS NOT NULL AND template_version IS NOT NULL AND template_steps IS NOT NULL AND json_valid(template_steps)))
 );
@@ -142,6 +148,10 @@ BEFORE INSERT ON crm_support_public_replies BEGIN
  OR ((NEW.customer_grant_id IS NOT NULL OR EXISTS(SELECT 1 FROM crm_support_public_replies p
       WHERE p.tenant=NEW.tenant AND p.case_id=NEW.case_id AND p.customer_grant_id IS NULL))
       AND (NEW.public_sla_version IS NOT NULL OR NEW.public_sla_clock IS NOT NULL))
+ OR (NEW.macro_action IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_support_cases c
+      WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.case_version
+      AND ((NEW.macro_action='start' AND c.status='open') OR
+           (NEW.macro_action='resolve' AND c.status IN ('open','in_progress')))))
  OR (NEW.template_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_support_reply_template_heads t
      WHERE t.tenant=NEW.tenant AND t.template_id=NEW.template_id AND t.version=NEW.template_version AND t.active=1 AND t.steps=NEW.template_steps))
  OR NOT (
