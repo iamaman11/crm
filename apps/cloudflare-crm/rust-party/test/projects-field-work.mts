@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {verifyProjectsUpgrade} from "./projects-upgrade.mts";
 import {CaseService,CasePriority} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import {SupportRoutingService} from "../../../../packages/client/gen/crm/support/v2/routing_pb.js";
 import {chromium} from "playwright";
 import {expect} from "playwright/test";
 import type {Route} from "playwright";
@@ -103,6 +104,9 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  assert.equal((await fixtureRpcError(dispatch,p.getCustomerProject,viewer,{grantId})).status,404);
  const profile=(memberIdentity:string)=>({memberIdentity,active:true,territories:["north"],availability:[window("2030-01-10T08:00:00","2030-01-10T18:00:00")],capacityMinutes:240,precondition:pre()});
  const firstProfile=profile(identity),techProfile=profile(tech);
+ // A nonexistent civil time must not be persisted even with an explicit offset.
+ const invalidProfile={...firstProfile,availability:[window("2030-03-31T02:30:00","2030-03-31T04:00:00","Europe/Warsaw",3600)]};
+ assert.equal((await fixtureRpcError(dispatch,f.saveResourceProfile,admin,invalidProfile)).status,400);
  await fixtureRpc(dispatch,f.saveResourceProfile,admin,firstProfile);
  await fixtureRpc(dispatch,f.saveResourceProfile,admin,techProfile);
  assert.equal((await fixtureRpc(dispatch,f.saveResourceProfile,admin,techProfile)).body.receipt?.replayed,true);
@@ -119,6 +123,32 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  await fixtureRpc(dispatch,f.changeAppointment,admin,{appointmentId:loser.appointmentId,change:{case:"finish",value:AppointmentStatus.CANCELLED},precondition:pre(1n)});
  assert.equal((await fixtureRpc(dispatch,f.listAppointmentHistory,viewer,{appointmentId:winner.appointmentId})).body.appointments.length,2);
  assert.equal((await fixtureRpc(dispatch,f.getAppointment,viewer,{appointmentId:winner.appointmentId})).body.appointment?.version,2n);
+ // Fill exactly the remaining three hours of the resource's four-hour capacity.
+ const capacitySlot={...appoint(randomUUID(),identity),reservation:reservation(identity,"10:00:00","13:00:00")};
+ await fixtureRpc(dispatch,f.reserveAppointment,admin,capacitySlot);
+ const excessive={...appoint(randomUUID(),identity),reservation:reservation(identity,"13:00:00","14:00:00")};
+ assert.equal((await fixtureRpcError(dispatch,f.reserveAppointment,admin,excessive)).status,409);
+ await fixtureRpc(dispatch,f.changeAppointment,admin,{appointmentId:capacitySlot.appointmentId,change:{case:"finish",value:AppointmentStatus.CANCELLED},precondition:pre(1n)});
+ // Both moves target the same interval; only one CAS+reservation may commit.
+ const left={...appoint(randomUUID(),identity),reservation:reservation(identity,"10:00:00","11:00:00")};
+ const right={...appoint(randomUUID(),identity),reservation:reservation(identity,"11:00:00","12:00:00")};
+ await fixtureRpc(dispatch,f.reserveAppointment,admin,left);
+ await fixtureRpc(dispatch,f.reserveAppointment,admin,right);
+ const move=(appointmentId:string)=>({appointmentId,change:{case:"move" as const,value:reservation(identity,"12:00:00","13:00:00")},precondition:pre(1n)});
+ const moving=await Promise.all([fixtureRpcRace(dispatch,f.changeAppointment,admin,move(left.appointmentId)),fixtureRpcRace(dispatch,f.changeAppointment,admin,move(right.appointmentId))]);
+ assert.equal(moving.filter(r=>r.status===200).length,1);assert.equal(moving.filter(r=>r.status===409).length,1);
+ for(const [index,slot] of [left,right].entries()){
+   const version=moving[index]?.status===200?2n:1n;
+   const saved=(await fixtureRpc(dispatch,f.getAppointment,viewer,{appointmentId:slot.appointmentId})).body.appointment;
+   assert.equal(saved?.version,version);
+   assert.equal(saved?.reservation?.window?.start?.seconds,version===2n?at("2030-01-10T12:00:00Z").seconds:at(index===0?"2030-01-10T10:00:00Z":"2030-01-10T11:00:00Z").seconds);
+   await fixtureRpc(dispatch,f.changeAppointment,admin,{appointmentId:slot.appointmentId,change:{case:"finish",value:AppointmentStatus.CANCELLED},precondition:pre(version)});
+ }
+ const skillId=randomUUID();
+ const skill=(await fixtureRpc(dispatch,SupportRoutingService.method.saveSupportSkill,admin,{skillId,name:"W9C specialist "+skillId,description:"Unassigned skill",active:true,precondition:pre()})).body.skill;
+ assert.ok(skill);
+ const mismatch={...appoint(randomUUID(),tech),reservation:{...reservation(tech),skills:[{skillId,skillVersion:skill.version}]}};
+ assert.equal((await fixtureRpcError(dispatch,f.reserveAppointment,admin,mismatch)).status,400);
  const itemId=randomUUID(),versionId=randomUUID();
  await fixtureRpc(dispatch,CatalogService.method.createCatalogItem,admin,{itemId,versionId,kind:CatalogItemKind.PRODUCT,sku:"W9C-"+itemId.slice(0,8),name:"Part",description:"Fixture",category:"parts",family:"parts",unit:"each",lifecycle:CatalogLifecycle.ACTIVE,precondition:pre()});
  await fixtureRpc(dispatch,CatalogService.method.publishCatalogItem,admin,{itemId,versionId,precondition:pre(1n)});
