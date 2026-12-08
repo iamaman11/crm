@@ -189,6 +189,7 @@ name = "crm-communications"
 version = "0.1.0"
 dependencies = [
  "crm-module-sdk",
+ "jiff",
  "serde",
  "zeroize",
 ]

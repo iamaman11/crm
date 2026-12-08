@@ -3,6 +3,7 @@
 //! an observation is passed here. A local intent never establishes delivery.
 use crate::{ObservationDisposition, TenantId};
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
+use jiff::{Timestamp, tz::TimeZone};
 use std::collections::BTreeSet;
 
 fn invalid(code: &'static str) -> SdkError {
@@ -55,8 +56,8 @@ impl ExternalCalendarKey {
 
 /// Preserve both the absolute instant and the provider's civil-time offset.
 /// A timezone label alone cannot distinguish the two instants in a DST fold.
-/// The adapter must verify the offset against its authoritative timezone data;
-/// this type neither invents an offset nor resolves a nonexistent local time.
+/// The existing bundled IANA timezone database verifies the reported offset
+/// at the exact UTC instant; a nonexistent local time is never invented.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalCalendarInstant {
     utc_seconds: i64,
@@ -84,6 +85,13 @@ impl ExternalCalendarInstant {
             })
         {
             return Err(invalid("COMMUNICATIONS_CALENDAR_TIME_INVALID"));
+        }
+        let instant = Timestamp::from_second(utc_seconds)
+            .map_err(|_| invalid("COMMUNICATIONS_CALENDAR_TIME_INVALID"))?;
+        let zone = TimeZone::get(timezone)
+            .map_err(|_| invalid("COMMUNICATIONS_CALENDAR_TIMEZONE_INVALID"))?;
+        if zone.to_offset(instant).seconds() != offset_minutes * 60 {
+            return Err(invalid("COMMUNICATIONS_CALENDAR_OFFSET_MISMATCH"));
         }
         Ok(Self {
             utc_seconds,
@@ -334,7 +342,7 @@ mod tests {
         ExternalCalendarValue::Scheduled(
             ExternalCalendarInterval::try_new(
                 ExternalCalendarInstant::try_new(start, offset, "Europe/Warsaw").unwrap(),
-                ExternalCalendarInstant::try_new(start + 1800, offset, "Europe/Warsaw")
+                ExternalCalendarInstant::try_new(start + 900, offset, "Europe/Warsaw")
                     .unwrap(),
                 vec!["participant-1".to_owned()],
             )
@@ -350,6 +358,9 @@ mod tests {
         assert_eq!(a.local_epoch_seconds(), b.local_epoch_seconds());
         assert_ne!(a.utc_seconds(), b.utc_seconds());
         assert_ne!(a, b);
+        assert!(ExternalCalendarInstant::try_new(1_792_888_200, 60, "Europe/Warsaw").is_err());
+        assert!(ExternalCalendarInstant::try_new(1_792_891_800, 120, "Europe/Warsaw").is_err());
+        assert!(ExternalCalendarInstant::try_new(1_792_891_800, 60, "Unknown/Zone").is_err());
     }
 
     #[test]

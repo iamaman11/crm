@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 crm-module-sdk = { path = "../../crates/crm-module-sdk" }
+jiff = { workspace = true }
 serde = { workspace = true }
 zeroize = { version = "1.8.2", default-features = false, features = ["alloc"] }
 
