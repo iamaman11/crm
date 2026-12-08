@@ -8,6 +8,7 @@ import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} 
 import {telegramHref,phoneHref,type PhoneSelection} from "./routes";
 import {navigateTo} from "./navigation";
 import styles from "./TelegramScreen.module.css";
+import {SmsGrants,PhoneThreadControls,SmsReplies} from "./SmsReplies";
 
 const smsLabels:Partial<Record<S,string>>={
   [S.ACCEPTED]:"Принято провайдером",[S.DELIVERED]:"Доставлено",[S.READ]:"Прочитано",
@@ -106,7 +107,7 @@ function RecordItem({record}:{record:PhoneRecord}){
   </div>;
 }
 
-function ThreadDetail({sourceId,threadId,recordId,refresh}:{sourceId:string;threadId:string;recordId:string;refresh:Refresh}){
+function ThreadDetail({sourceId,threadId,recordId,refresh,identity,admin}:{sourceId:string;threadId:string;recordId:string;refresh:Refresh;identity:string;admin:boolean}){
   const [cursor,setCursor]=useState("");
   const detail=useQuery(useCallback((signal:AbortSignal)=>api.phoneChannels.getPhoneThread({threadId},{signal}),[threadId]));
   const query=useQuery(useCallback((signal:AbortSignal)=>api.phoneChannels.listPhoneRecords({threadId,page:{pageSize:25,pageToken:cursor}},{signal}),[threadId,cursor]));
@@ -120,7 +121,7 @@ function ThreadDetail({sourceId,threadId,recordId,refresh}:{sourceId:string;thre
     {thread&&<>
       <p>{channel(thread.channel)} · Участник источника: {thread.participantSourceId}</p>
       {!thread.sourceEnabled&&<p>Приём событий остановлен. История сохранена.</p>}
-      <p>Идентификатор участника не подтверждает личность клиента CRM.</p>
+      <PhoneThreadControls thread={thread} admin={admin} refresh={reload}/>
       <Button variant="secondary" onClick={()=>{void reload().catch(()=>{});}}>Обновить историю</Button>
       {recordId&&<><h3>Найденное сообщение</h3><QueryNotice query={hit}/>
         {!hit.busy&&!hit.error&&!hit.stale&&hit.data?.records.map(item=><RecordItem key={item.recordId} record={item}/>)}
@@ -130,11 +131,12 @@ function ThreadDetail({sourceId,threadId,recordId,refresh}:{sourceId:string;thre
       {!query.busy&&!query.error&&query.data?.records.length===0&&<p>Нет наблюдаемых записей.</p>}
       <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")}
         onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+      {thread.channel===C.SMS&&<SmsReplies thread={thread} identity={identity} admin={admin} refresh={reload}/>}
     </>}
     {!detail.busy&&!thread&&<p>Диалог недоступен по текущим правам.</p>}
   </Card>;
 }
-function ThreadList({selection}:{selection:PhoneSelection}){
+function ThreadList({selection,admin,identity}:{selection:PhoneSelection;admin:boolean;identity:string}){
   const {sourceId,threadId,recordId}=selection;
   const [cursor,setCursor]=useState("");
   const query=useQuery(useCallback((signal:AbortSignal)=>api.phoneChannels.listPhoneThreads({sourceId,page:{pageSize:25,pageToken:cursor}},{signal}),[sourceId,cursor]));
@@ -150,7 +152,7 @@ function ThreadList({selection}:{selection:PhoneSelection}){
       <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")}
         onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
     </Card>
-    {threadId&&<ThreadDetail key={threadId+":"+recordId} sourceId={sourceId} threadId={threadId} recordId={recordId} refresh={query.reload}/>}
+    {threadId&&<ThreadDetail key={threadId+":"+recordId} sourceId={sourceId} threadId={threadId} recordId={recordId} refresh={query.reload} admin={admin} identity={identity}/>}
   </>;
 }
 
@@ -188,8 +190,8 @@ export function PhoneChannelsScreen({selection}:{selection:PhoneSelection}){
       <div>
         {!sourceId&&<FeedbackPanel tone="warning" title="Выберите источник"/>}
         {sourceId&&<QueryNotice query={exact}/>}
-        {manage&&admin&&selected&&<Card title={selected.label}><SourceControl key={sourceId} source={selected} refresh={refresh}/></Card>}
-        {!manage&&sourceId&&<ThreadList key={sourceId} selection={selection}/>}
+        {manage&&admin&&selected&&<><Card title={selected.label}><SourceControl key={sourceId} source={selected} refresh={refresh}/></Card>{selected.channel===C.SMS&&<SmsGrants key={sourceId} sourceId={sourceId}/>}</>}
+        {!manage&&sourceId&&<ThreadList key={sourceId} selection={selection} admin={admin} identity={me.data?.email??""}/>}
       </div>
     </div>
   </>;
