@@ -3808,6 +3808,7 @@ pub(super) async fn finish_privacy_case(
     let mut proof = None;
     let mut party_state = None;
     let mut quality_inputs_state = Vec::new();
+    let mut quality_findings_state = Vec::new();
     let mut accounts_state = Vec::new();
     let mut relationships_state = Vec::new();
     match review.case.kind() {
@@ -3974,6 +3975,38 @@ pub(super) async fn finish_privacy_case(
                         )
                         .await?,
                     );
+                } else if item.owner_module_id().as_str() == crm_data_quality::MODULE_ID
+                    && item.resource_type() == "crm.data-quality.finding"
+                    && item.final_action() == PlannedPrivacyAction::Anonymize
+                {
+                    if other_open_subject_case(db, tenant, input.case_id, target).await? {
+                        report
+                            .unresolved
+                            .push(unresolved_action(item, "quality_required_by_open_case"));
+                    } else {
+                        let attempt = crm_customer_privacy::PrivacyOwnerActionAttempt::build(
+                            retention.tenant_id().clone(),
+                            review.case.case_id().clone(),
+                            review.plan.plan_id().clone(),
+                            *review.plan.digest(),
+                            retention.decision_id().clone(),
+                            *retention.digest(),
+                            item,
+                            1,
+                            retention.evaluated_at_unix_nanos(),
+                        )
+                        .map_err(|error| worker::Error::RustError(error.code))?;
+                        quality_findings_state.push(
+                            super::data_quality::prepare_privacy_finding_minimization(
+                                db,
+                                tenant,
+                                target,
+                                &attempt,
+                                now_nanos(),
+                            )
+                            .await?,
+                        );
+                    }
                 } else if item.owner_module_id().as_str() == crm_party_relationships::MODULE_ID
                     && item.resource_type() == "crm.party-relationships.party-relationship"
                     && item.final_action() == PlannedPrivacyAction::Anonymize
@@ -4185,6 +4218,8 @@ pub(super) async fn finish_privacy_case(
     let report_state = serde_json::to_string(&report).map_err(|_| invalid())?;
     let quality_inputs_state =
         serde_json::to_string(&quality_inputs_state).map_err(|_| invalid())?;
+    let quality_findings_state =
+        serde_json::to_string(&quality_findings_state).map_err(|_| invalid())?;
     let accounts_state = serde_json::to_string(&accounts_state).map_err(|_| invalid())?;
     let relationships_state = serde_json::to_string(&relationships_state).map_err(|_| invalid())?;
     let proof_state = proof
@@ -4196,8 +4231,8 @@ pub(super) async fn finish_privacy_case(
     let write = bind(
         db,
         "INSERT INTO crm_privacy_case_completions(tenant,case_id,source_version,prior_state,
-         final_state,report_state,quality_inputs_state,accounts_state,relationships_state,party_state,proof_state,idem_key,idem_digest,request_id,actor)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+         final_state,report_state,quality_inputs_state,quality_findings_state,accounts_state,relationships_state,party_state,proof_state,idem_key,idem_digest,request_id,actor)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(input.case_id),
@@ -4206,6 +4241,7 @@ pub(super) async fn finish_privacy_case(
             JsValue::from_str(&final_state),
             JsValue::from_str(&report_state),
             JsValue::from_str(&quality_inputs_state),
+            JsValue::from_str(&quality_findings_state),
             JsValue::from_str(&accounts_state),
             JsValue::from_str(&relationships_state),
             party_state,

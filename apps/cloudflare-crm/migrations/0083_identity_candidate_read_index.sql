@@ -2052,6 +2052,7 @@ CREATE TABLE crm_privacy_case_completions (
  final_state TEXT NOT NULL CHECK(json_valid(final_state)),
  report_state TEXT NOT NULL CHECK(json_valid(report_state)),
  quality_inputs_state TEXT NOT NULL CHECK(json_valid(quality_inputs_state) AND json_type(quality_inputs_state)='array'),
+ quality_findings_state TEXT NOT NULL CHECK(json_valid(quality_findings_state) AND json_type(quality_findings_state)='array'),
  accounts_state TEXT NOT NULL CHECK(json_valid(accounts_state) AND json_type(accounts_state)='array'),
  relationships_state TEXT NOT NULL CHECK(json_valid(relationships_state) AND json_type(relationships_state)='array'),
  party_state TEXT CHECK(party_state IS NULL OR json_valid(party_state)),
@@ -2633,7 +2634,7 @@ CREATE TABLE crm_privacy_relationship_minimizations (
  FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_completions(tenant,case_id)
 );
 CREATE TRIGGER crm_privacy_relationship_minimization_guard
- BEFORE INSERT ON crm_privacy_account_minimizations BEGIN
+ BEFORE INSERT ON crm_privacy_relationship_minimizations BEGIN
  SELECT CASE WHEN NOT EXISTS(
   SELECT 1 FROM crm_privacy_case_completions f
   JOIN crm_privacy_case_records c ON c.tenant=f.tenant AND c.id=f.case_id AND c.version=f.source_version
@@ -2731,8 +2732,155 @@ CREATE TRIGGER crm_privacy_relationship_minimization_apply
   AND key<>json_extract(NEW.state,'$.idem_key');
 END;
 
+-- Original Quality decisions are retained. The only free-text subject
+-- payload in a finding is its waiver reason. Preserve the canonical
+-- observation, stewardship status, original actor and receipt versions.
+CREATE INDEX crm_quality_privacy_receipt_resource
+ ON crm_data_quality_receipts(tenant,json_extract(state,'$.finding_id'));
+CREATE TABLE crm_privacy_quality_finding_minimizations (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ finding_id TEXT NOT NULL,
+ case_id TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(json_valid(state)),
+ PRIMARY KEY(tenant,finding_id),
+ FOREIGN KEY(tenant,finding_id) REFERENCES crm_data_quality_findings(tenant,id),
+ FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_completions(tenant,case_id)
+);
+CREATE TRIGGER crm_privacy_quality_finding_minimization_guard
+ BEFORE INSERT ON crm_privacy_quality_finding_minimizations BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_case_completions f
+  JOIN crm_privacy_case_records c ON c.tenant=f.tenant AND c.id=f.case_id AND c.version=f.source_version
+  JOIN crm_privacy_action_plans a ON a.tenant=c.tenant AND a.case_id=c.id AND a.id=json_extract(c.state,'$.action_plan_id')
+  JOIN crm_privacy_plan_approvals v ON v.tenant=a.tenant AND v.plan_id=a.id AND v.case_id=a.case_id
+  JOIN crm_privacy_scope_captures s ON s.tenant=a.tenant AND s.id=a.capture_id
+  JOIN crm_data_quality_findings o ON o.tenant=c.tenant AND o.id=NEW.finding_id
+  JOIN json_each(v.retention_state,'$.items') i
+  WHERE (f.tenant=NEW.tenant AND f.case_id=NEW.case_id
+    AND json_extract(c.state,'$.kind')='erasure'
+    AND c.state=f.prior_state)
+   AND (o.party_id=s.party_id AND o.version=json_extract(NEW.state,'$.source_version'))
+   AND (json_extract(i.value,'$.owner_module_id')='crm.data-quality'
+    AND json_extract(i.value,'$.resource_type')='crm.data-quality.finding'
+    AND json_extract(i.value,'$.resource_id')=o.id
+    AND CAST(json_extract(i.value,'$.resource_version') AS INTEGER)=o.version)
+   AND (json_extract(i.value,'$.final_action')='anonymize'
+    AND json_extract(i.value,'$.legal_hold') IS NULL
+    AND json_extract(i.value,'$.item_digest')=json_extract(json_extract(NEW.state,'$.attempt_state'),'$.item_digest')
+    AND json_extract(i.value,'$.sequence')=json_extract(json_extract(NEW.state,'$.attempt_state'),'$.item_sequence'))
+   AND EXISTS(SELECT 1 FROM json_each(f.quality_findings_state) x WHERE x.value=NEW.state)
+   AND NOT EXISTS(SELECT 1 FROM crm_privacy_case_records other WHERE other.tenant=c.tenant AND other.id<>c.id
+    AND json_extract(other.state,'$.subject_binding.canonical_party_id')=s.party_id
+    AND json_extract(other.state,'$.status.code') NOT IN ('completed','partially_completed','denied','cancelled','failed_terminal'))
+ )
+ THEN RAISE(ABORT,'QUALITY_FINDING_PRIVACY_SOURCE_INVALID') END;
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_data_quality_findings o WHERE o.tenant=NEW.tenant AND o.id=NEW.finding_id
+   AND (json_extract(NEW.state,'$.finding_id')=o.id
+    AND json_extract(NEW.state,'$.result_version')=o.version+1
+    AND json_extract(NEW.state,'$.source_version')=o.version)
+   AND json_extract(NEW.state,'$.state')=CASE WHEN json_extract(o.state,'$.waiver_reason') IS NULL
+    THEN o.state ELSE json_set(o.state,'$.waiver_reason','privacy_minimized') END
+   AND (json_extract(o.state,'$.waiver_reason') IS NOT NULL OR EXISTS(
+    SELECT 1 FROM crm_data_quality_receipts r WHERE r.tenant=o.tenant
+     AND json_extract(r.state,'$.finding_id')=o.id
+     AND json_extract(json_extract(r.state,'$.state'),'$.waiver_reason') IS NOT NULL))
+ )
+ THEN RAISE(ABORT,'QUALITY_FINDING_PRIVACY_STATE_INVALID') END;
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_action_plans a JOIN crm_privacy_plan_approvals v
+   ON v.tenant=a.tenant AND v.plan_id=a.id AND v.case_id=a.case_id
+  WHERE a.tenant=NEW.tenant AND a.case_id=NEW.case_id
+   AND (json_extract(json_extract(NEW.state,'$.attempt_state'),'$.tenant_id')=NEW.tenant
+    AND json_extract(json_extract(NEW.state,'$.attempt_state'),'$.privacy_case_id')=NEW.case_id
+    AND json_extract(json_extract(NEW.state,'$.attempt_state'),'$.resource_id')=NEW.finding_id
+    AND json_extract(json_extract(NEW.state,'$.attempt_state'),'$.owner_module_id')='crm.data-quality')
+   AND (json_extract(json_extract(NEW.state,'$.attempt_state'),'$.resource_type')='crm.data-quality.finding'
+    AND json_extract(json_extract(NEW.state,'$.attempt_state'),'$.action_code')='anonymize'
+    AND json_extract(json_extract(NEW.state,'$.attempt_state'),'$.action_plan_id')=a.id
+    AND json_extract(json_extract(NEW.state,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest'))
+   AND (json_extract(json_extract(NEW.state,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
+    AND json_extract(json_extract(NEW.state,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(NEW.state,'$.attempt_state'),'$.attempt_id')
+    AND json_extract(json_extract(NEW.state,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(NEW.state,'$.attempt_state'),'$.attempt_digest')
+    AND json_extract(json_extract(NEW.state,'$.outcome_state'),'$.status')='succeeded')
+ )
+ THEN RAISE(ABORT,'QUALITY_FINDING_PRIVACY_EVIDENCE_INVALID') END;
+END;
+CREATE TRIGGER crm_privacy_quality_finding_minimization_no_update BEFORE UPDATE ON crm_privacy_quality_finding_minimizations
+ BEGIN SELECT RAISE(ABORT,'QUALITY_FINDING_PRIVACY_EVIDENCE_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_quality_finding_minimization_no_delete BEFORE DELETE ON crm_privacy_quality_finding_minimizations
+ BEGIN SELECT RAISE(ABORT,'QUALITY_FINDING_PRIVACY_EVIDENCE_IMMUTABLE'); END;
+-- Permit precisely the authorized redaction, never arbitrary receipt edits.
+DROP TRIGGER crm_data_quality_receipt_immutable_update;
+CREATE TRIGGER crm_data_quality_receipt_immutable_update
+ BEFORE UPDATE ON crm_data_quality_receipts BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_quality_finding_minimizations m
+   WHERE m.tenant=OLD.tenant AND m.finding_id=json_extract(OLD.state,'$.finding_id')
+    AND json_extract(json_extract(OLD.state,'$.state'),'$.waiver_reason') IS NOT NULL
+    AND NEW.state=json_set(OLD.state,'$.state',json_set(json_extract(OLD.state,'$.state'),'$.waiver_reason','privacy_minimized'))
+ )
+ OR NEW.tenant IS NOT OLD.tenant OR NEW.key IS NOT OLD.key OR NEW.operation IS NOT OLD.operation
+ OR NEW.digest IS NOT OLD.digest OR NEW.original_request_id IS NOT OLD.original_request_id
+ THEN RAISE(ABORT,'DATA_QUALITY_RECEIPT_IMMUTABLE') END;
+END;
+-- A historical steward may now be inactive. Permit only the exact approved
+-- privacy transition to retain that historical assignment without reassigning.
+DROP TRIGGER crm_data_quality_finding_assignee_guard;
+CREATE TRIGGER crm_data_quality_finding_assignee_guard
+ BEFORE UPDATE ON crm_data_quality_findings
+ WHEN json_extract(NEW.state,'$.assigned_actor_id') IS NOT NULL
+ AND NOT EXISTS(
+  SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+   AND u.email=json_extract(NEW.state,'$.assigned_actor_id')
+   AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'
+ )
+ AND NOT EXISTS(
+  SELECT 1 FROM crm_privacy_quality_finding_minimizations m
+  WHERE m.tenant=OLD.tenant AND m.finding_id=OLD.id
+   AND OLD.version=json_extract(m.state,'$.source_version')
+   AND NEW.version=json_extract(m.state,'$.result_version')
+   AND NEW.state=json_extract(m.state,'$.state')
+   AND NEW.last_action='observe'
+ )
+ BEGIN SELECT RAISE(ABORT,'DATA_QUALITY_ASSIGNEE_NOT_ACTIVE_ADMIN'); END;
+CREATE TRIGGER crm_quality_privacy_minimized_guard
+ BEFORE UPDATE ON crm_data_quality_findings
+ WHEN EXISTS(SELECT 1 FROM crm_privacy_quality_finding_minimizations m WHERE m.tenant=OLD.tenant AND m.finding_id=OLD.id)
+ AND (NEW.last_action='waive' OR COALESCE(json_extract(NEW.state,'$.waiver_reason'),'privacy_minimized')<>'privacy_minimized')
+ BEGIN SELECT RAISE(ABORT,'DATA_QUALITY_FINDING_PRIVACY_MINIMIZED'); END;
+CREATE TRIGGER crm_quality_privacy_receipt_guard
+ BEFORE INSERT ON crm_data_quality_receipts
+ WHEN EXISTS(SELECT 1 FROM crm_privacy_quality_finding_minimizations m
+  WHERE m.tenant=NEW.tenant AND m.finding_id=json_extract(NEW.state,'$.finding_id'))
+ AND COALESCE(json_extract(json_extract(NEW.state,'$.state'),'$.waiver_reason'),'privacy_minimized')<>'privacy_minimized'
+ BEGIN SELECT RAISE(ABORT,'DATA_QUALITY_FINDING_PRIVACY_MINIMIZED'); END;
+CREATE TRIGGER crm_privacy_quality_finding_minimization_apply
+ AFTER INSERT ON crm_privacy_quality_finding_minimizations BEGIN
+ UPDATE crm_data_quality_findings SET state=json_extract(NEW.state,'$.state'),
+  version=json_extract(NEW.state,'$.result_version'),
+  last_action='observe',idem_key=NULL,idem_digest=NULL,
+  request_id=(SELECT f.request_id FROM crm_privacy_case_completions f WHERE f.tenant=NEW.tenant AND f.case_id=NEW.case_id),
+  actor=(SELECT f.actor FROM crm_privacy_case_completions f WHERE f.tenant=NEW.tenant AND f.case_id=NEW.case_id)
+ WHERE tenant=NEW.tenant AND id=NEW.finding_id AND version=json_extract(NEW.state,'$.source_version');
+ SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'QUALITY_FINDING_PRIVACY_UNCONFIRMED') END;
+ UPDATE crm_data_quality_receipts
+ SET state=json_set(state,'$.state',json_set(json_extract(state,'$.state'),'$.waiver_reason','privacy_minimized'))
+ WHERE tenant=NEW.tenant AND json_extract(state,'$.finding_id')=NEW.finding_id
+  AND json_extract(json_extract(state,'$.state'),'$.waiver_reason') IS NOT NULL;
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ SELECT lower(hex(randomblob(16))),NEW.tenant,'data_quality.finding.privacy.minimize',NEW.finding_id,
+  datetime('now'),f.request_id,f.actor
+ FROM crm_privacy_case_completions f WHERE f.tenant=NEW.tenant AND f.case_id=NEW.case_id;
+END;
+
 CREATE TRIGGER crm_privacy_case_completion_apply
  AFTER INSERT ON crm_privacy_case_completions BEGIN
+ INSERT INTO crm_privacy_quality_finding_minimizations(tenant,finding_id,case_id,state)
+ SELECT NEW.tenant,json_extract(x.value,'$.finding_id'),NEW.case_id,x.value
+ FROM json_each(NEW.quality_findings_state) x;
+ SELECT CASE WHEN changes()<>json_array_length(NEW.quality_findings_state)
+ THEN RAISE(ABORT,'PRIVACY_COMPLETION_QUALITY_FINDING_UNCONFIRMED') END;
  INSERT INTO crm_privacy_relationship_minimizations(tenant,relationship_id,case_id,state)
  SELECT NEW.tenant,json_extract(x.value,'$.relationship_id'),NEW.case_id,x.value
  FROM json_each(NEW.relationships_state) x;

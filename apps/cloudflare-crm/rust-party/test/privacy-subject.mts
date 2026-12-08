@@ -4,7 +4,7 @@ import { PrivacyCaseKind, PrivacyCaseStatus, PrivacyCaseService, PrivacyDisclosu
 import { CustomerDataExportService, PartyExportKind, PartyExportJobStatus } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { PartyRelationshipService } from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
-import { DataQualityDefinitionService, DataQualityEvaluationService } from "../../../../packages/client/gen/crm/data_quality/v3/quality_pb.js";
+import { DataQualityDefinitionService, DataQualityEvaluationService, DataQualityFindingService } from "../../../../packages/client/gen/crm/data_quality/v3/quality_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { ConsentAuthorizationService } from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import { IdentityResolutionService } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
@@ -1440,7 +1440,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  const followParty="privacy-followup-party-"+randomUUID();
  const followContact="privacy-followup-contact-"+randomUUID();
  await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
-   partyId:followParty,kind:PartyKind.PERSON,displayName:"Privacy follow-up fixture",
+   partyId:followParty,kind:PartyKind.PERSON,displayName:"A",
    precondition:{idempotencyKey:"create-"+followParty}});
  await fixtureRpc(dispatch,contact.createContactPoint,admin,{
    contactPointId:followContact,partyId:followParty,kind:1,value:"native-a@example.test",preferred:false,
@@ -1471,7 +1471,22 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.ok(followQuality);
  const originalInput=(await sql("SELECT state,privacy_version FROM crm_data_quality_evaluation_inputs WHERE tenant=? AND job_id=?","tenant-a",followQuality))[0];
  assert.equal(originalInput?.privacy_version,1);
- assert.ok(string(originalInput?.state).includes("Privacy follow-up fixture"));
+ assert.equal(record(JSON.parse(string(originalInput?.state))).display_name,"A");
+ const findingService=DataQualityFindingService.method;
+ const followFindings=(await fixtureRpc(dispatch,findingService.listDataQualityFindingsByParty,admin,{partyId:followParty})).body.findings;
+ const followFinding=followFindings.find(row=>row.finding?.ruleKey==="party.name.minimum.3bytes")?.finding;
+ assert.ok(followFinding?.findingRef&&followFinding.currentObservationRef);
+ const assigned=(await fixtureRpc(dispatch,findingService.assignDataQualityFinding,admin,{
+   findingRef:followFinding.findingRef,assignedActorId:"native-a@example.test",
+   precondition:{expectedVersion:followFinding.resourceVersion,idempotencyKey:"assign-"+followParty}
+ })).body.finding;
+ assert.ok(assigned?.findingRef&&assigned.currentObservationRef);
+ const privateWaiver="Personal waiver text "+randomUUID();
+ const waiveInput={findingRef:assigned.findingRef,expectedCurrentObservationRef:assigned.currentObservationRef,
+   reason:privateWaiver,precondition:{expectedVersion:assigned.resourceVersion,idempotencyKey:"waive-"+followParty}};
+ const waived=(await fixtureRpc(dispatch,findingService.waiveDataQualityFinding,admin,waiveInput)).body.finding;
+ assert.equal(waived?.waiverReason,privateWaiver);
+ const waiverFindingId=assigned.findingRef.findingId;
  const outcomesBefore=await sql("SELECT state FROM crm_data_quality_rule_outcomes WHERE tenant=? AND job_id=? ORDER BY outcome_id","tenant-a",followQuality);
  const firstFollow=await approveIsolated(PrivacyCaseKind.ERASURE,followParty,followContact);
  const followFinish={caseId:firstFollow.caseId,planDigest:firstFollow.planDigest,acceptPartial:true,
@@ -1489,6 +1504,23 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.ok(!firstPartial.completion?.unresolved.some(item=>item.resourceId===followQuality&&item.resourceType==="crm.data-quality.evaluation-input"));
  assert.deepEqual(await sql("SELECT state FROM crm_data_quality_rule_outcomes WHERE tenant=? AND job_id=? ORDER BY outcome_id","tenant-a",followQuality),outcomesBefore);
  await assert.rejects(sql("UPDATE crm_data_quality_evaluation_inputs SET state=?,privacy_version=1 WHERE tenant=? AND job_id=?",string(originalInput?.state),"tenant-a",followQuality));
+ assert.ok(!firstPartial.completion?.unresolved.some(item=>item.resourceId===waiverFindingId));
+ const minimizedFinding=(await fixtureRpc(dispatch,findingService.getDataQualityFinding,admin,{
+   findingRef:assigned.findingRef,receiptIdempotencyKey:waiveInput.precondition.idempotencyKey
+ })).body;
+ assert.equal(minimizedFinding.finding?.finding?.waiverReason,"privacy_minimized");
+ assert.equal(minimizedFinding.finding?.finding?.status,waived?.status);
+ assert.equal(minimizedFinding.finding?.finding?.resourceVersion,(waived?.resourceVersion??0n)+1n);
+ assert.equal(minimizedFinding.confirmedMutation?.resourceVersion,waived?.resourceVersion);
+ assert.deepEqual(minimizedFinding.finding?.finding?.currentObservationRef,waived?.currentObservationRef);
+ const waiverReplay=(await fixtureRpc(dispatch,findingService.waiveDataQualityFinding,admin,waiveInput)).body;
+ assert.equal(waiverReplay.receipt?.replayed,true);
+ assert.equal(waiverReplay.finding?.waiverReason,"privacy_minimized");
+ assert.equal(waiverReplay.finding?.resourceVersion,waived?.resourceVersion);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_receipts WHERE tenant=? AND json_extract(state,'$.finding_id')=? AND instr(state,?)>0","tenant-a",waiverFindingId,privateWaiver))[0]?.n,0);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_data_quality_findings WHERE tenant=? AND id=? AND instr(state,?)>0","tenant-a",waiverFindingId,privateWaiver))[0]?.n,0);
+ await assert.rejects(sql("UPDATE crm_data_quality_receipts SET state=json_set(state,'$.state',json_set(json_extract(state,'$.state'),'$.waiver_reason',?)) WHERE tenant=? AND key=?",privateWaiver,"tenant-a",waiveInput.precondition.idempotencyKey));
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-quality-finding",result:"PASS",waiver_text_removed:true,decision_preserved:true,original_receipt_version:true,no_resurrection:true}));
  assert.ok(!firstPartial.completion?.unresolved.some(item=>item.resourceId===followAccount));
  assert.ok(firstPartial.completion?.unresolved.some(item=>item.resourceId===followRelationship&&item.reason==="relationship_counterparty_hold"));
  const accountAfter=(await fixtureRpc(dispatch,AccountService.method.getAccount,admin,{

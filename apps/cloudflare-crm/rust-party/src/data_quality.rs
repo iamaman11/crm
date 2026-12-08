@@ -1139,6 +1139,9 @@ pub(super) async fn mutate_finding(
         return Err(error("DATA_QUALITY_FINDING_VERSION_CONFLICT"));
     }
     let current = decode_finding_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
+    if action == "waive" && privacy_finding_minimized(db, &actor.tenant, finding_id).await? {
+        return Err(error("DATA_QUALITY_FINDING_STEWARDSHIP_INVALID"));
+    }
     let now = super::now_nanos().max(current.updated_at());
     let updated = match action {
         "assign" => {
@@ -1427,6 +1430,8 @@ struct PrivacyQualityRow {
     id: String,
     version: String,
     state: String,
+    #[serde(default)]
+    needs_minimization: i64,
 }
 
 /// Current reference-only contribution from the original Data Quality
@@ -1543,6 +1548,77 @@ pub(super) async fn prepare_privacy_input_minimization(
         "job_id": job_id,
         "source_version": 1,
         "result_version": 2,
+        "state": state,
+        "attempt_state": attempt_state,
+        "outcome_state": outcome_state
+    }))
+}
+
+async fn privacy_finding_minimized(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT state FROM crm_privacy_quality_finding_minimizations WHERE tenant=? AND finding_id=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(id)],
+    )?
+    .first::<StoredState>(None)
+    .await?
+    .is_some())
+}
+
+/// Retain the original decision and observation, but remove free-text
+/// waiver evidence from the current finding and its historical receipts.
+pub(super) async fn prepare_privacy_finding_minimization(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    at: i64,
+) -> Result<Value> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    let invalid = || error("DATA_QUALITY_MINIMIZATION_SOURCE_INVALID");
+    let id = attempt.resource_id().as_str();
+    let row = finding_row(db, tenant, id).await?.ok_or_else(invalid)?;
+    let finding = decode_finding_state(row.state.as_bytes()).map_err(|e| error(e.code))?;
+    if attempt.tenant_id().as_str() != tenant
+        || attempt.owner_module_id().as_str() != crm_data_quality::MODULE_ID
+        || attempt.resource_type() != "crm.data-quality.finding"
+        || u64::try_from(row.version).ok() != Some(attempt.resource_version())
+        || attempt.action_code() != "anonymize"
+        || finding.tenant_id().as_str() != tenant
+        || finding.party_id().as_str() != party_id
+        || finding.finding_id() != id
+        || privacy_finding_minimized(db, tenant, id).await?
+    {
+        return Err(invalid());
+    }
+    let minimized = if finding.waiver_reason().is_some() {
+        finding
+            .waive(
+                finding.current_observation_id(),
+                "privacy_minimized",
+                finding.updated_at(),
+            )
+            .map_err(|e| error(e.code))?
+    } else {
+        finding
+    };
+    let state = encode_finding(&minimized)?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(|e| error(e.code))?;
+    let attempt_state =
+        String::from_utf8(encode_owner_action_attempt_state(attempt).map_err(|e| error(e.code))?)
+            .map_err(|_| invalid())?;
+    let outcome_state =
+        String::from_utf8(encode_owner_action_outcome_state(&outcome).map_err(|e| error(e.code))?)
+            .map_err(|_| invalid())?;
+    Ok(serde_json::json!({
+        "finding_id": id,
+        "source_version": row.version,
+        "result_version": row.version.checked_add(1).ok_or_else(invalid)?,
         "state": state,
         "attempt_state": attempt_state,
         "outcome_state": outcome_state
@@ -1755,7 +1831,14 @@ pub(super) async fn privacy_scope_inventory(
         ),
         (
             "finding",
-            "SELECT id,CAST(version AS TEXT) AS version,state FROM crm_data_quality_findings WHERE tenant=? AND party_id=? AND id>? ORDER BY id LIMIT ?",
+            "SELECT f.id,CAST(f.version AS TEXT) AS version,f.state,
+             CASE WHEN EXISTS(SELECT 1 FROM crm_privacy_quality_finding_minimizations m WHERE m.tenant=f.tenant AND m.finding_id=f.id) THEN 0
+             WHEN json_extract(f.state,'$.waiver_reason') IS NOT NULL OR EXISTS(
+              SELECT 1 FROM crm_data_quality_receipts r WHERE r.tenant=f.tenant
+               AND json_extract(r.state,'$.finding_id')=f.id
+               AND json_extract(json_extract(r.state,'$.state'),'$.waiver_reason') IS NOT NULL)
+             THEN 1 ELSE 0 END AS needs_minimization
+             FROM crm_data_quality_findings f WHERE f.tenant=? AND f.party_id=? AND f.id>? ORDER BY f.id LIMIT ?",
             quality::FINDING_STATE_RETENTION_POLICY_ID,
         ),
         (
@@ -1834,12 +1917,13 @@ pub(super) async fn privacy_scope_inventory(
                 if !matches || row.id <= after {
                     return Err(error("DATA_QUALITY_PRIVACY_SCOPE_MISMATCH"));
                 }
-                let evidence =
-                    if kind == "finding" || (kind == "evaluation-input" && row.version == "1") {
-                        EvidenceClass::RetainMinimizedEvidence
-                    } else {
-                        EvidenceClass::ImmutableRequiredEvidence
-                    };
+                let evidence = if (kind == "finding" && row.needs_minimization == 1)
+                    || (kind == "evaluation-input" && row.version == "1")
+                {
+                    EvidenceClass::RetainMinimizedEvidence
+                } else {
+                    EvidenceClass::ImmutableRequiredEvidence
+                };
                 resources.push(
                     ScopeResource::new(
                         format!("crm.data-quality.{kind}"),
