@@ -13,6 +13,8 @@ use zeroize::Zeroizing;
 
 mod replies;
 pub(super) use replies::*;
+mod history;
+pub(super) use history::*;
 
 #[derive(Debug)]
 pub(super) enum Error {
@@ -221,18 +223,23 @@ pub(super) async fn set_enabled(env:&Env,op:&Mutation<'_>,key:&str,enabled:bool,
 pub(super) struct Thread{
     pub thread_id:String,pub source_id:String,pub provider_thread_id:String,pub participant_source_id:String,
     channel:String,version:String,last_activity:String,source_enabled:i64,
-    pub party_id:Option<String>,pub contact_point_id:Option<String>,pub assigned_identity:Option<String>,
+    pub party_id:Option<String>,pub contact_point_id:Option<String>,pub assigned_identity:Option<String>,pub case_id:Option<String>,
+    unread:i64,
 }
 impl Thread{
     pub fn version(&self)->Result<i64>{parse(&self.version)}
     pub fn last_activity(&self)->Result<i64>{parse(&self.last_activity)}
     pub fn channel(&self)->Result<Channel>{Channel::parse(&self.channel)}
     pub fn source_enabled(&self)->bool{self.source_enabled==1}
+    pub fn unread(&self)->bool{self.unread==1}
 }
-const THREAD_COLUMNS:&str="t.thread_id,t.source_id,t.provider_thread_id,t.participant_source_id,s.channel,CAST(t.version AS TEXT) version,CAST(t.last_activity AS TEXT) last_activity,s.enabled source_enabled,l.party_id,l.contact_point_id,t.assigned_identity";
+const THREAD_COLUMNS:&str="t.thread_id,t.source_id,t.provider_thread_id,t.participant_source_id,s.channel,CAST(t.version AS TEXT) version,CAST(t.last_activity AS TEXT) last_activity,s.enabled source_enabled,l.party_id,l.contact_point_id,t.assigned_identity,c.case_id,CAST(t.inbound_count>COALESCE(p.inbound_count,0) AND a.identity NOT LIKE 'service:%' AS INTEGER) unread";
 const THREAD_FROM:&str="FROM crm_phone_threads t JOIN crm_phone_sources s ON s.tenant=t.tenant AND s.source_id=t.source_id \
     JOIN crm_phone_source_readers a ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2 \
-    LEFT JOIN crm_phone_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id";
+    LEFT JOIN crm_phone_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
+    LEFT JOIN crm_phone_current_case_links c ON c.tenant=t.tenant AND c.thread_id=t.thread_id AND c.party_id=l.party_id \
+    AND EXISTS(SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=c.tenant AND sc.id=c.case_id AND sc.party_id=c.party_id) \
+    LEFT JOIN crm_phone_read_positions p ON p.tenant=t.tenant AND p.thread_id=t.thread_id AND p.identity=?2";
 async fn thread(db:&D1Database,actor:&Actor,key:&str)->Result<Option<Thread>>{
     id(key)?;
     let sql=format!("SELECT {THREAD_COLUMNS} {THREAD_FROM} WHERE t.tenant=?1 AND t.thread_id=?3");

@@ -63,7 +63,7 @@ fn verified_number(number:&str)->bool{
     let Some(digits)=number.strip_prefix('+') else{return false;};
     (7..=15).contains(&digits.len())&&digits.bytes().all(|b|b.is_ascii_digit())&&!digits.starts_with('0')
 }
-async fn verified_contact(db:&D1Database,tenant:&str,selected:&Thread,party:&str,contact:&str)->Result<i64>{
+pub(super) async fn verified_contact(db:&D1Database,tenant:&str,selected:&Thread,party:&str,contact:&str)->Result<i64>{
     let point=crate::contact_points::load(db,tenant,contact).await.map_err(|_|Error::Storage)?.ok_or(Error::NotFound)?;
     if point.party_ref().as_str()!=party||point.kind()!=ContactPointKind::Phone||point.status()!=ContactPointStatus::Active
        ||!point.is_valid_at(now_nanos())||!point.verification().is_verified()
