@@ -842,3 +842,200 @@ CREATE VIEW crm_web_chat_timeline AS
  r.body_ciphertext,r.nonce,r.key_version,r.reply_id,r.employee_identity,r.state,r.version,r.provider_receipt_id
  FROM crm_web_chat_replies r;
 CREATE INDEX crm_web_chat_event_chronology ON crm_web_chat_events(tenant,thread_id,occurred_at,provider_sequence);
+
+-- SMS and telephony share one narrow signed phone-channel boundary, not a
+-- generalized provider engine. Provider observations never initiate a send/call.
+CREATE TABLE crm_phone_sources (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ source_id TEXT NOT NULL,
+ channel TEXT NOT NULL CHECK(channel IN ('sms','telephony')),
+ label TEXT NOT NULL CHECK(length(label) BETWEEN 1 AND 120),
+ adapter_identity TEXT NOT NULL CHECK(adapter_identity LIKE 'service:%'),
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+ version INTEGER NOT NULL CHECK(version>0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,source_id)
+);
+CREATE VIEW crm_phone_source_readers AS
+ SELECT s.tenant,s.source_id,u.email AS identity FROM crm_phone_sources s
+ JOIN crm_users u ON u.tenant_id=s.tenant AND u.active=1
+ WHERE u.email NOT LIKE 'service:%' OR (s.enabled=1 AND s.adapter_identity=u.email AND u.role='admin');
+CREATE TABLE crm_phone_receipts (
+ tenant TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ resource_id TEXT NOT NULL,
+ thread_id TEXT,
+ operation TEXT NOT NULL CHECK(operation IN ('register','set_enabled','observe')),
+ resource_version INTEGER NOT NULL CHECK(resource_version>0),
+ disposition TEXT CHECK(disposition IN ('advance','replay','older','conflict')),
+ actor_identity TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ original_request_id TEXT NOT NULL,
+ PRIMARY KEY(tenant,idem_key),
+ FOREIGN KEY(tenant,source_id) REFERENCES crm_phone_sources(tenant,source_id),
+ CHECK((operation='observe')=(thread_id IS NOT NULL)),
+ CHECK((operation='observe')=(disposition IS NOT NULL))
+);
+CREATE TRIGGER crm_phone_receipt_no_update BEFORE UPDATE ON crm_phone_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PHONE_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_phone_receipt_no_delete BEFORE DELETE ON crm_phone_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PHONE_RECEIPT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_phone_source_insert_guard BEFORE INSERT ON crm_phone_sources BEGIN
+ SELECT CASE WHEN NEW.version<>1 OR NEW.enabled<>1
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+   AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR (NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+   AND u.email=NEW.adapter_identity AND u.active=1 AND u.role='admin'))
+ THEN RAISE(ABORT,'COMMUNICATIONS_PHONE_SOURCE_FENCE') END;
+END;
+CREATE TRIGGER crm_phone_source_insert_receipt AFTER INSERT ON crm_phone_sources BEGIN
+ INSERT INTO crm_phone_receipts(tenant,idem_key,source_id,resource_id,operation,resource_version,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.source_id,'register',NEW.version,
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.phone.source.register',
+ NEW.source_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TRIGGER crm_phone_source_update_guard BEFORE UPDATE ON crm_phone_sources BEGIN
+ SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.source_id<>OLD.source_id OR NEW.channel<>OLD.channel OR NEW.label<>OLD.label OR NEW.adapter_identity<>OLD.adapter_identity OR NEW.version<>OLD.version+1 OR NEW.enabled=OLD.enabled
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+   AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR (NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+   AND u.email=NEW.adapter_identity AND u.active=1 AND u.role='admin'))
+ THEN RAISE(ABORT,'COMMUNICATIONS_PHONE_SOURCE_FENCE') END;
+END;
+CREATE TRIGGER crm_phone_source_update_receipt AFTER UPDATE ON crm_phone_sources BEGIN
+ INSERT INTO crm_phone_receipts(tenant,idem_key,source_id,resource_id,operation,resource_version,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.source_id,'set_enabled',NEW.version,
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.phone.source.set_enabled',
+ NEW.source_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TRIGGER crm_phone_source_no_delete BEFORE DELETE ON crm_phone_sources
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PHONE_SOURCE_RETAINED'); END;
+CREATE TABLE crm_phone_threads (
+ tenant TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ thread_id TEXT NOT NULL,
+ provider_thread_id TEXT NOT NULL,
+ participant_source_id TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version>0),
+ last_activity INTEGER NOT NULL CHECK(last_activity>=0),
+ PRIMARY KEY(tenant,thread_id),
+ UNIQUE(tenant,source_id,provider_thread_id),
+ FOREIGN KEY(tenant,source_id) REFERENCES crm_phone_sources(tenant,source_id)
+);
+CREATE INDEX crm_phone_threads_recent ON crm_phone_threads(tenant,last_activity DESC,thread_id DESC);
+CREATE TABLE crm_phone_events (
+ tenant TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ thread_id TEXT NOT NULL,
+ provider_thread_id TEXT NOT NULL,
+ participant_source_id TEXT NOT NULL,
+ record_id TEXT NOT NULL,
+ provider_record_id TEXT NOT NULL,
+ provider_event_id TEXT NOT NULL,
+ provider_revision INTEGER NOT NULL CHECK(provider_revision>0),
+ base_revision INTEGER CHECK(base_revision>0),
+ source_version INTEGER NOT NULL CHECK(source_version>0),
+ channel TEXT NOT NULL CHECK(channel IN ('sms','telephony')),
+ direction TEXT NOT NULL CHECK(direction IN ('inbound','outbound')),
+ status TEXT NOT NULL,
+ occurred_at INTEGER NOT NULL CHECK(occurred_at>=0),
+ disposition TEXT NOT NULL CHECK(disposition IN ('advance','replay','older','conflict')),
+ body_ciphertext BLOB,
+ nonce BLOB,
+ key_version INTEGER,
+ body_digest TEXT,
+ payload_digest TEXT NOT NULL,
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,source_id,provider_event_id),
+ FOREIGN KEY(tenant,source_id) REFERENCES crm_phone_sources(tenant,source_id),
+ CHECK((channel='sms' AND status IN ('accepted','delivered','read','bounced','failed'))
+ OR (channel='telephony' AND status IN ('ringing','answered','ended','no_answer'))),
+ CHECK((body_ciphertext IS NULL AND nonce IS NULL AND key_version IS NULL AND body_digest IS NULL)
+ OR (channel='sms' AND length(body_ciphertext)>=16 AND length(nonce)=12 AND key_version>0 AND body_digest IS NOT NULL))
+);
+CREATE UNIQUE INDEX crm_phone_event_accepted_revision ON crm_phone_events(tenant,record_id,provider_revision) WHERE disposition='advance';
+CREATE INDEX crm_phone_record_history ON crm_phone_events(tenant,record_id,provider_revision,provider_event_id);
+CREATE INDEX crm_phone_thread_events ON crm_phone_events(tenant,thread_id,record_id);
+CREATE VIEW crm_phone_records AS
+ SELECT e.*,
+ EXISTS(SELECT 1 FROM crm_phone_events c WHERE c.tenant=e.tenant AND c.record_id=e.record_id
+ AND c.disposition='conflict') AS has_conflict
+ FROM crm_phone_events e WHERE e.disposition='advance' AND NOT EXISTS(
+ SELECT 1 FROM crm_phone_events newer WHERE newer.tenant=e.tenant AND newer.record_id=e.record_id
+ AND newer.disposition='advance' AND newer.provider_revision>e.provider_revision);
+-- Body comes from the newest accepted nonempty observation. A callback
+-- without a body does not erase it. Conflicting/older payloads are not served.
+CREATE VIEW crm_phone_record_bodies AS
+ SELECT e.tenant,e.record_id,e.body_ciphertext,e.nonce,e.key_version,e.body_digest
+ FROM crm_phone_events e WHERE e.disposition='advance' AND e.body_ciphertext IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM crm_phone_events newer WHERE newer.tenant=e.tenant AND newer.record_id=e.record_id
+ AND newer.disposition='advance' AND newer.body_ciphertext IS NOT NULL AND newer.provider_revision>e.provider_revision);
+CREATE TRIGGER crm_phone_event_guard BEFORE INSERT ON crm_phone_events BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_phone_sources s JOIN crm_users u
+   ON u.tenant_id=s.tenant AND u.email=s.adapter_identity
+   WHERE s.tenant=NEW.tenant AND s.source_id=NEW.source_id AND s.channel=NEW.channel
+   AND s.enabled=1 AND s.version=NEW.source_version AND s.adapter_identity=NEW.actor_identity
+   AND u.active=1 AND u.role='admin')
+ THEN RAISE(ABORT,'COMMUNICATIONS_PHONE_SOURCE_UNAUTHORIZED') END;
+ SELECT CASE WHEN NEW.base_revision IS NOT (SELECT provider_revision FROM crm_phone_records
+   WHERE tenant=NEW.tenant AND record_id=NEW.record_id)
+ OR EXISTS(SELECT 1 FROM crm_phone_threads t WHERE t.tenant=NEW.tenant AND t.thread_id=NEW.thread_id
+   AND (t.source_id<>NEW.source_id OR t.provider_thread_id<>NEW.provider_thread_id OR t.participant_source_id<>NEW.participant_source_id))
+ OR EXISTS(SELECT 1 FROM crm_phone_records r WHERE r.tenant=NEW.tenant AND r.record_id=NEW.record_id
+   AND (r.source_id<>NEW.source_id OR r.thread_id<>NEW.thread_id OR r.provider_record_id<>NEW.provider_record_id
+   OR r.direction<>NEW.direction OR r.channel<>NEW.channel))
+ THEN RAISE(ABORT,'COMMUNICATIONS_PHONE_RECORD_FENCE') END;
+ -- Exact revision classification is enforced again at the D1 write boundary.
+ SELECT CASE WHEN NEW.disposition<>CASE
+   WHEN NEW.base_revision IS NULL THEN 'advance'
+   WHEN NEW.provider_revision<NEW.base_revision THEN 'older'
+   WHEN NEW.body_digest IS NOT NULL AND EXISTS(SELECT 1 FROM crm_phone_record_bodies b
+     WHERE b.tenant=NEW.tenant AND b.record_id=NEW.record_id AND b.body_digest<>NEW.body_digest) THEN 'conflict'
+   WHEN NEW.provider_revision=NEW.base_revision THEN CASE WHEN NEW.status=(SELECT status FROM crm_phone_records
+     WHERE tenant=NEW.tenant AND record_id=NEW.record_id)
+     AND (NEW.body_digest IS NULL OR EXISTS(SELECT 1 FROM crm_phone_record_bodies b
+       WHERE b.tenant=NEW.tenant AND b.record_id=NEW.record_id AND b.body_digest=NEW.body_digest))
+     THEN 'replay' ELSE 'conflict' END
+   WHEN EXISTS(SELECT 1 FROM crm_phone_records r WHERE r.tenant=NEW.tenant AND r.record_id=NEW.record_id
+     AND (r.status=NEW.status
+       OR (r.channel='sms' AND ((r.status='accepted' AND NEW.status IN ('delivered','read','bounced','failed'))
+         OR (r.status='delivered' AND NEW.status='read')))
+       OR (r.channel='telephony' AND ((r.status='ringing' AND NEW.status IN ('answered','ended','no_answer'))
+         OR (r.status='answered' AND NEW.status='ended'))))) THEN 'advance'
+   ELSE 'conflict' END
+ THEN RAISE(ABORT,'COMMUNICATIONS_PHONE_DISPOSITION_CONFLICT') END;
+END;
+CREATE TRIGGER crm_phone_event_apply AFTER INSERT ON crm_phone_events BEGIN
+ INSERT INTO crm_phone_threads(tenant,source_id,thread_id,provider_thread_id,participant_source_id,version,last_activity)
+ VALUES(NEW.tenant,NEW.source_id,NEW.thread_id,NEW.provider_thread_id,NEW.participant_source_id,1,NEW.occurred_at)
+ ON CONFLICT(tenant,thread_id) DO UPDATE SET version=version+1,
+ last_activity=CASE WHEN NEW.disposition='advance' THEN max(last_activity,NEW.occurred_at) ELSE last_activity END;
+ INSERT INTO crm_phone_receipts(tenant,idem_key,source_id,resource_id,thread_id,operation,resource_version,
+ disposition,actor_identity,command_digest,original_request_id)
+ SELECT NEW.tenant,NEW.idem_key,NEW.source_id,NEW.record_id,NEW.thread_id,'observe',t.version,
+ NEW.disposition,NEW.actor_identity,NEW.command_digest,NEW.request_id
+ FROM crm_phone_threads t WHERE t.tenant=NEW.tenant AND t.thread_id=NEW.thread_id;
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.phone.observe',
+ NEW.record_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE TRIGGER crm_phone_event_no_update BEFORE UPDATE ON crm_phone_events
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PHONE_EVENT_IMMUTABLE'); END;
+CREATE TRIGGER crm_phone_event_no_delete BEFORE DELETE ON crm_phone_events
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PHONE_EVENT_IMMUTABLE'); END;

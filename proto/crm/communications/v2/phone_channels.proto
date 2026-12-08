@@ -1,0 +1,209 @@
+syntax = "proto3";
+
+package crm.communications.v2;
+
+import "crm/core/v2/operation.proto";
+
+// The source maps an already enrolled signed adapter. No public webhook,
+// arbitrary provider plugin, real call initiation or credentials are added.
+enum PhoneChannel {
+  PHONE_CHANNEL_UNSPECIFIED = 0;
+  PHONE_CHANNEL_SMS = 1;
+  PHONE_CHANNEL_TELEPHONY = 2;
+}
+enum PhoneDirection {
+  PHONE_DIRECTION_UNSPECIFIED = 0;
+  PHONE_DIRECTION_INBOUND = 1;
+  PHONE_DIRECTION_OUTBOUND = 2;
+}
+enum SmsProviderStatus {
+  SMS_PROVIDER_STATUS_UNSPECIFIED = 0;
+  SMS_PROVIDER_STATUS_ACCEPTED = 1;
+  SMS_PROVIDER_STATUS_DELIVERED = 2;
+  SMS_PROVIDER_STATUS_READ = 3;
+  SMS_PROVIDER_STATUS_BOUNCED = 4;
+  SMS_PROVIDER_STATUS_FAILED = 5;
+}
+enum CallProviderStatus {
+  CALL_PROVIDER_STATUS_UNSPECIFIED = 0;
+  CALL_PROVIDER_STATUS_RINGING = 1;
+  CALL_PROVIDER_STATUS_ANSWERED = 2;
+  CALL_PROVIDER_STATUS_ENDED = 3;
+  CALL_PROVIDER_STATUS_NO_ANSWER = 4;
+}
+enum PhoneObservationDisposition {
+  PHONE_OBSERVATION_DISPOSITION_UNSPECIFIED = 0;
+  PHONE_OBSERVATION_DISPOSITION_ADVANCE = 1;
+  PHONE_OBSERVATION_DISPOSITION_REPLAY = 2;
+  PHONE_OBSERVATION_DISPOSITION_OLDER = 3;
+  PHONE_OBSERVATION_DISPOSITION_CONFLICT = 4;
+}
+
+message PhoneSource {
+  string source_id = 1;
+  PhoneChannel channel = 2;
+  string label = 3;
+  string adapter_identity = 4;
+  bool enabled = 5;
+  int64 version = 6;
+}
+message RegisterPhoneSourceRequest {
+  string source_id = 1;
+  PhoneChannel channel = 2;
+  string label = 3;
+  string adapter_identity = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message RegisterPhoneSourceResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message SetPhoneSourceEnabledRequest {
+  string source_id = 1;
+  bool enabled = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message SetPhoneSourceEnabledResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message ListPhoneSourcesRequest {
+  crm.core.v2.PageRequest page = 1;
+  optional string source_id = 2;
+}
+message ListPhoneSourcesResponse {
+  repeated PhoneSource sources = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message SmsObservation {
+  string provider_message_id = 1;
+  SmsProviderStatus status = 2;
+  // A delivery callback may omit text. Absence does not erase a known body.
+  optional string body = 3;
+}
+message CallObservation {
+  string provider_call_id = 1;
+  CallProviderStatus status = 2;
+}
+message ObservePhoneEventRequest {
+  string source_id = 1;
+  int64 source_version = 2;
+  string provider_thread_id = 3;
+  string participant_source_id = 4;
+  string provider_event_id = 5;
+  int64 provider_revision = 6;
+  PhoneDirection direction = 7;
+  int64 occurred_at_unix_nanos = 8;
+  oneof observation {
+    SmsObservation sms = 9;
+    CallObservation call = 10;
+  }
+  // Expected previous accepted provider revision for THIS message or call.
+  crm.core.v2.MutationPrecondition precondition = 11;
+}
+message ObservePhoneEventResponse {
+  string thread_id = 1;
+  string record_id = 2;
+  PhoneObservationDisposition disposition = 3;
+  crm.core.v2.MutationReceipt receipt = 4;
+}
+message PhoneThread {
+  string thread_id = 1;
+  string source_id = 2;
+  PhoneChannel channel = 3;
+  string provider_thread_id = 4;
+  string participant_source_id = 5;
+  int64 version = 6;
+  int64 last_activity_unix_nanos = 7;
+  bool source_enabled = 8;
+}
+message GetPhoneThreadRequest {
+  string thread_id = 1;
+}
+message GetPhoneThreadResponse {
+  PhoneThread thread = 1;
+}
+message ListPhoneThreadsRequest {
+  string source_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListPhoneThreadsResponse {
+  repeated PhoneThread threads = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message PhoneRecord {
+  string record_id = 1;
+  string thread_id = 2;
+  PhoneDirection direction = 3;
+  int64 provider_revision = 4;
+  int64 occurred_at_unix_nanos = 5;
+  oneof value {
+    SmsObservation sms = 6;
+    CallObservation call = 7;
+  }
+  // Retained conflicts require reconciliation, not inferred delivery.
+  bool has_conflict = 8;
+}
+message ListPhoneRecordsRequest {
+  string thread_id = 1;
+  crm.core.v2.PageRequest page = 2;
+  optional string record_id = 3;
+}
+message ListPhoneRecordsResponse {
+  repeated PhoneRecord records = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message PhoneEventEvidence {
+  string provider_event_id = 1;
+  int64 provider_revision = 2;
+  int64 occurred_at_unix_nanos = 3;
+  PhoneObservationDisposition disposition = 4;
+  oneof status {
+    SmsProviderStatus sms = 5;
+    CallProviderStatus call = 6;
+  }
+}
+message ListPhoneEventEvidenceRequest {
+  string thread_id = 1;
+  string record_id = 2;
+  crm.core.v2.PageRequest page = 3;
+}
+message ListPhoneEventEvidenceResponse {
+  repeated PhoneEventEvidence events = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message GetPhoneMutationReceiptRequest {
+  string idempotency_key = 1;
+}
+message GetPhoneMutationReceiptResponse {
+  string resource_id = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+service PhoneChannelsService {
+  rpc RegisterPhoneSource(RegisterPhoneSourceRequest) returns (RegisterPhoneSourceResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc SetPhoneSourceEnabled(SetPhoneSourceEnabledRequest) returns (SetPhoneSourceEnabledResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListPhoneSources(ListPhoneSourcesRequest) returns (ListPhoneSourcesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ObservePhoneEvent(ObservePhoneEventRequest) returns (ObservePhoneEventResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetPhoneThread(GetPhoneThreadRequest) returns (GetPhoneThreadResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListPhoneThreads(ListPhoneThreadsRequest) returns (ListPhoneThreadsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListPhoneRecords(ListPhoneRecordsRequest) returns (ListPhoneRecordsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListPhoneEventEvidence(ListPhoneEventEvidenceRequest) returns (ListPhoneEventEvidenceResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetPhoneMutationReceipt(GetPhoneMutationReceiptRequest) returns (GetPhoneMutationReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
