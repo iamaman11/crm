@@ -462,14 +462,22 @@ pub async fn actor(req: &Request, env: &Env) -> Result<Option<Actor>> {
     let db = env.d1("DB")?;
     // The signed identity and the exact grant resolve the buyer tenant.
     // The header is only a selector and never creates a CRM membership.
-    if matches!(
-        req.path().as_str(),
-        "/crm.sales.v2.QuoteService/GetBuyerQuote" | "/crm.sales.v2.QuoteService/DecideBuyerQuote"
-    ) {
+    let scoped = match req.path().as_str() {
+        "/crm.sales.v2.QuoteService/GetBuyerQuote" | "/crm.sales.v2.QuoteService/DecideBuyerQuote" => Some((
+            "x-crm-buyer-grant",
+            "SELECT DISTINCT tenant FROM crm_sales_quote_grant_events WHERE grant_id=? AND json_extract(state,'$.subject')=? LIMIT 2",
+        )),
+        "/crm.documents.v2.DocumentService/GetBuyerDocument" => Some((
+            "x-crm-document-delivery",
+            "SELECT DISTINCT tenant FROM crm_document_delivery_events WHERE delivery_id=? AND json_extract(state,'$.recipient')=? LIMIT 2",
+        )),
+        _ => None,
+    };
+    if let Some((header, sql)) = scoped {
         if identity.starts_with("service:") {
             return Ok(None);
         }
-        let Some(grant_id) = req.headers().get("x-crm-buyer-grant")? else {
+        let Some(grant_id) = req.headers().get(header)? else {
             return Ok(None);
         };
         if grant_id.len() > 128 || grant_id.is_empty() {
@@ -480,7 +488,7 @@ pub async fn actor(req: &Request, env: &Env) -> Result<Option<Actor>> {
             tenant: String,
         }
         let rows = db
-            .prepare("SELECT DISTINCT tenant FROM crm_sales_quote_grant_events WHERE grant_id=? AND json_extract(state,'$.subject')=? LIMIT 2")
+            .prepare(sql)
             .bind(&[JsValue::from_str(&grant_id), JsValue::from_str(&identity)])?
             .all()
             .await?

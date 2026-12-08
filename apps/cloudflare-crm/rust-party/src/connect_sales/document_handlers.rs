@@ -1,6 +1,7 @@
 //! Typed Connect adapter for the commercial document register.
 use super::*;
 use crate::documents as owner;
+use crm_documents::circulation::{ArtifactPolicy, Change as DeliveryChange, Delivery, EvidenceOrigin, Observation, SignatureState};
 use crm_documents::{Document, Kind, PartyDetails, SourceKind, SourceRef, Status, Template};
 use proto::crm::documents::v2 as wire;
 
@@ -241,7 +242,259 @@ impl DocumentsV2Service {
         Ok((document_wire(value), receipt))
     }
 }
+fn signature_wire(value: SignatureState) -> wire::SignatureState {
+    use wire::SignatureState as W;
+    match value {
+        SignatureState::NotRequested => W::SIGNATURE_STATE_NOT_REQUESTED,
+        SignatureState::Requested => W::SIGNATURE_STATE_REQUESTED,
+        SignatureState::Pending => W::SIGNATURE_STATE_PENDING,
+        SignatureState::Confirmed => W::SIGNATURE_STATE_CONFIRMED,
+        SignatureState::Rejected => W::SIGNATURE_STATE_REJECTED,
+        SignatureState::Expired => W::SIGNATURE_STATE_EXPIRED,
+        SignatureState::Cancelled => W::SIGNATURE_STATE_CANCELLED,
+        SignatureState::Unknown => W::SIGNATURE_STATE_UNKNOWN,
+    }
+}
+fn origin_wire(value: EvidenceOrigin) -> wire::SignatureEvidenceOrigin {
+    match value {
+        EvidenceOrigin::Manual => wire::SignatureEvidenceOrigin::SIGNATURE_EVIDENCE_ORIGIN_MANUAL,
+        EvidenceOrigin::Fixture => wire::SignatureEvidenceOrigin::SIGNATURE_EVIDENCE_ORIGIN_FIXTURE,
+    }
+}
+fn observation_input(value: &wire::SignatureObservation) -> RpcResult<Observation> {
+    use wire::SignatureState as W;
+    let state = match value.state {
+        buffa::EnumValue::Known(W::SIGNATURE_STATE_PENDING) => SignatureState::Pending,
+        buffa::EnumValue::Known(W::SIGNATURE_STATE_CONFIRMED) => SignatureState::Confirmed,
+        buffa::EnumValue::Known(W::SIGNATURE_STATE_REJECTED) => SignatureState::Rejected,
+        buffa::EnumValue::Known(W::SIGNATURE_STATE_EXPIRED) => SignatureState::Expired,
+        buffa::EnumValue::Known(W::SIGNATURE_STATE_CANCELLED) => SignatureState::Cancelled,
+        buffa::EnumValue::Known(W::SIGNATURE_STATE_UNKNOWN) => SignatureState::Unknown,
+        _ => return Err(ConnectError::invalid_argument("DOCUMENT_SIGNATURE_STATE_INVALID")),
+    };
+    let origin = match value.origin {
+        buffa::EnumValue::Known(wire::SignatureEvidenceOrigin::SIGNATURE_EVIDENCE_ORIGIN_MANUAL) => EvidenceOrigin::Manual,
+        buffa::EnumValue::Known(wire::SignatureEvidenceOrigin::SIGNATURE_EVIDENCE_ORIGIN_FIXTURE) => EvidenceOrigin::Fixture,
+        _ => return Err(ConnectError::invalid_argument("DOCUMENT_SIGNATURE_ORIGIN_INVALID")),
+    };
+    Ok(Observation {
+        state,
+        origin,
+        signer: value.signer.clone(),
+        artifact_sha256: value.artifact_sha256.clone(),
+        envelope_reference: value.envelope_reference.clone(),
+        event_reference: value.event_reference.clone(),
+        sequence: value.sequence,
+    })
+}
+fn delivery_wire(value: Delivery) -> wire::DocumentDelivery {
+    wire::DocumentDelivery {
+        delivery_id: value.id,
+        document_id: value.document_id,
+        document_version: value.document_version,
+        artifact_sha256: value.artifact_sha256,
+        recipient: value.recipient,
+        expires_at_unix_millis: value.expires_at_ms,
+        version: value.version,
+        revoked: value.revoked,
+        signature_state: signature_wire(value.signature_state).into(),
+        observation: value.observation.map(|o| wire::SignatureObservation {
+            state: signature_wire(o.state).into(),
+            origin: origin_wire(o.origin).into(),
+            signer: o.signer,
+            artifact_sha256: o.artifact_sha256,
+            envelope_reference: o.envelope_reference,
+            event_reference: o.event_reference,
+            sequence: o.sequence,
+            ..Default::default()
+        }).into(),
+        ..Default::default()
+    }
+}
+fn policy_wire(value: ArtifactPolicy) -> wire::DocumentArtifactPolicy {
+    wire::DocumentArtifactPolicy {
+        document_id: value.document_id,
+        document_version: value.document_version,
+        artifact_sha256: value.artifact_sha256,
+        version: value.version,
+        retain_until_unix_millis: value.retain_until_ms,
+        legal_hold: value.legal_hold,
+        quarantined: value.quarantined,
+        reason: value.reason,
+        ..Default::default()
+    }
+}
+
 impl wire::DocumentService for DocumentsV2Service {
+    #[worker::send]
+    async fn request_document_delivery(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::RequestDocumentDeliveryRequest>,
+    ) -> ServiceResult<wire::RequestDocumentDeliveryResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let db = self.db()?;
+        let (delivery, receipt) = saved(owner::circulation::request(
+            &self.context(&db, &key),
+            owner::circulation::RequestDelivery {
+                id: input.delivery_id,
+                document_id: input.document_id,
+                document_version: input.document_version,
+                recipient: input.recipient,
+                expires_at_ms: input.expires_at_unix_millis,
+                request_signature: input.request_signature,
+            },
+        ).await?, &self.request_id);
+        RpcResponse::ok(wire::RequestDocumentDeliveryResponse {
+            delivery: Some(delivery_wire(delivery)).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn change_document_delivery(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ChangeDocumentDeliveryRequest>,
+    ) -> ServiceResult<wire::ChangeDocumentDeliveryResponse> {
+        let input = req.to_owned_message();
+        use wire::DocumentDeliveryAction as A;
+        let change = match input.action {
+            buffa::EnumValue::Known(A::DOCUMENT_DELIVERY_ACTION_REVOKE) if input.observation.as_option().is_none() => DeliveryChange::Revoke,
+            buffa::EnumValue::Known(A::DOCUMENT_DELIVERY_ACTION_CANCEL_SIGNATURE) if input.observation.as_option().is_none() => DeliveryChange::CancelSignature,
+            buffa::EnumValue::Known(A::DOCUMENT_DELIVERY_ACTION_EXPIRE_SIGNATURE) if input.observation.as_option().is_none() => DeliveryChange::ExpireSignature,
+            buffa::EnumValue::Known(A::DOCUMENT_DELIVERY_ACTION_OBSERVE) => DeliveryChange::Observe(observation_input(input.observation.as_option().ok_or_else(|| ConnectError::invalid_argument("DOCUMENT_SIGNATURE_OBSERVATION_REQUIRED"))?)?),
+            _ => return Err(ConnectError::invalid_argument("DOCUMENT_DELIVERY_ACTION_INVALID")),
+        };
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let db = self.db()?;
+        let (delivery, receipt) = saved(owner::circulation::change(&self.context(&db,&key),&input.delivery_id,
+            expected.ok_or_else(|| ConnectError::invalid_argument("DOCUMENT_DELIVERY_VERSION_REQUIRED"))?,change).await?, &self.request_id);
+        RpcResponse::ok(wire::ChangeDocumentDeliveryResponse {
+            delivery: Some(delivery_wire(delivery)).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_document_delivery(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetDocumentDeliveryRequest>,
+    ) -> ServiceResult<wire::GetDocumentDeliveryResponse> {
+        let input = req.to_owned_message();
+        let db = self.db()?;
+        let value = owner::circulation::delivery(&db, &self.actor.tenant, &input.delivery_id).await?;
+        let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
+            Some(key) => owner::circulation::receipt_evidence(&db,&self.actor.tenant,&input.delivery_id,key,true).await?,
+            None => None,
+        };
+        RpcResponse::ok(wire::GetDocumentDeliveryResponse {
+            delivery: Some(delivery_wire(value)).into(),
+            confirmed_mutation: evidence.map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                resource_version: version,
+                original_request_id,
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_document_deliveries(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListDocumentDeliveriesRequest>,
+    ) -> ServiceResult<wire::ListDocumentDeliveriesResponse> {
+        let input = req.to_owned_message();
+        let (cursor, size) = page(input.page.as_option())?;
+        let mut values = owner::circulation::list(&self.db()?,&self.actor.tenant,&input.document_id,cursor,size).await?;
+        let page_info = page_info(&mut values,size,|d| d.id.clone());
+        RpcResponse::ok(wire::ListDocumentDeliveriesResponse {
+            deliveries: values.into_iter().map(delivery_wire).collect(),
+            page_info: Some(page_info).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_buyer_document(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetBuyerDocumentRequest>,
+    ) -> ServiceResult<wire::GetBuyerDocumentResponse> {
+        let input = req.to_owned_message();
+        let (file, grant) = owner::circulation::buyer_download(&self.db()?,&self.actor,&input.delivery_id,input.document_version).await?;
+        RpcResponse::ok(wire::GetBuyerDocumentResponse {
+            artifact: Some(wire::DownloadDocumentResponse {
+                filename: file.filename,
+                media_type: "text/html; charset=utf-8".into(),
+                content: file.content,
+                sha256: file.digest,
+                current_status: status_wire(file.current_status).into(),
+                ..Default::default()
+            }).into(),
+            signature_state: signature_wire(grant.signature_state).into(),
+            evidence_origin: grant.observation.map(|o| origin_wire(o.origin)).unwrap_or(wire::SignatureEvidenceOrigin::SIGNATURE_EVIDENCE_ORIGIN_UNSPECIFIED).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn set_document_artifact_policy(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::SetDocumentArtifactPolicyRequest>,
+    ) -> ServiceResult<wire::SetDocumentArtifactPolicyResponse> {
+        let input = req.to_owned_message();
+        let pre = input.precondition.as_option();
+        let (key, expected) = wire_precondition(pre, pre.and_then(|p| p.expected_version).is_none())?;
+        let db = self.db()?;
+        let (value, receipt) = saved(owner::circulation::set_policy(&self.context(&db,&key),
+            owner::circulation::PolicyInput {
+                document_id: input.document_id,
+                document_version: input.document_version,
+                retain_until_ms: input.retain_until_unix_millis,
+                legal_hold: input.legal_hold,
+                quarantined: input.quarantined,
+                reason: input.reason,
+            }, expected).await?, &self.request_id);
+        RpcResponse::ok(wire::SetDocumentArtifactPolicyResponse {
+            policy: Some(policy_wire(value)).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_document_artifact_policy(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetDocumentArtifactPolicyRequest>,
+    ) -> ServiceResult<wire::GetDocumentArtifactPolicyResponse> {
+        let input = req.to_owned_message();
+        let db = self.db()?;
+        let value = owner::circulation::policy(&db,&self.actor.tenant,&input.document_id).await?;
+        let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
+            Some(key) => owner::circulation::receipt_evidence(&db,&self.actor.tenant,&input.document_id,key,false).await?,
+            None => None,
+        };
+        RpcResponse::ok(wire::GetDocumentArtifactPolicyResponse {
+            policy: value.map(policy_wire).into(),
+            confirmed_mutation: evidence.map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                resource_version: version,
+                original_request_id,
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn publish_document_template(
         &self,

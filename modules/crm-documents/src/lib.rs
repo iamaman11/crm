@@ -5,6 +5,8 @@
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+pub mod circulation;
+
 pub const CRATE_NAME: &str = "crm-documents";
 pub const MODULE_ID: &str = "crm.documents";
 pub type DomainResult<T> = Result<T, &'static str>;

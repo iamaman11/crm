@@ -435,6 +435,48 @@ impl RpcPolicy {
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     (
+        "/crm.documents.v2.DocumentService/RequestDocumentDelivery",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/ChangeDocumentDelivery",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/GetDocumentDelivery",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/ListDocumentDeliveries",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/GetBuyerDocument",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/SetDocumentArtifactPolicy",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/GetDocumentArtifactPolicy",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
         "/crm.documents.v2.DocumentService/PublishDocumentTemplate",
         RpcPolicy {
             permission: RpcPermission::Write,
@@ -3128,6 +3170,7 @@ async fn dispatch(
                 path.as_str(),
                 "/crm.sales.v2.QuoteService/GetBuyerQuote"
                     | "/crm.sales.v2.QuoteService/DecideBuyerQuote"
+                    | "/crm.documents.v2.DocumentService/GetBuyerDocument"
             ))
             || (matches!(
                 rule.permission,

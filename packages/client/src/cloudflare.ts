@@ -236,8 +236,8 @@ export async function configurationImportRequest(value: CatalogConfiguration): P
 }
 export { CasePriority, CaseStatus, CommercialTermsSource, ReportObservationState, ReportClockState, FeedbackEvidenceSource, FeedbackEvidenceOutcome, FeedbackMeasurement } from "../gen/crm/support/v2/case_pb.js";
 export { ArticleRevisionStatus } from "../gen/crm/knowledge/v2/article_pb.js";
-export { DocumentKind, DocumentStatus, DocumentSourceKind } from "../gen/crm/documents/v2/document_pb.js";
-export type { CommercialDocument, DocumentTemplate, DocumentPartyDetails, DocumentSource, DocumentEvent, DocumentLine } from "../gen/crm/documents/v2/document_pb.js";
+export { DocumentKind, DocumentStatus, DocumentSourceKind, SignatureState, SignatureEvidenceOrigin, DocumentDeliveryAction } from "../gen/crm/documents/v2/document_pb.js";
+export type { CommercialDocument, DocumentTemplate, DocumentPartyDetails, DocumentSource, DocumentEvent, DocumentLine, DocumentDelivery, DocumentArtifactPolicy } from "../gen/crm/documents/v2/document_pb.js";
 export {
   HealthBand, HealthSnapshotStatus, OnboardingMilestoneCommand, OnboardingMilestoneStatus,
   OnboardingStatus, RenewalReadinessStatus, RenewalRisk, RenewalStage, SuccessPlanStatus,
