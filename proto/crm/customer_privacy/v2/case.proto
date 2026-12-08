@@ -328,6 +328,8 @@ message PrivacyQualityEvaluationInputDisclosure {
   int64 evaluated_party_resource_version = 2;
   string display_name = 3;
   int64 captured_at_unix_nanos = 4;
+  int64 source_version = 5;
+  bool minimized = 6;
 }
 message PrivacyQualityRuleOutcomeDisclosure {
   string outcome_id = 1;

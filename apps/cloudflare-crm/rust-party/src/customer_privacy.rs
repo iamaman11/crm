@@ -3791,6 +3791,7 @@ pub(super) async fn finish_privacy_case(
     };
     let mut proof = None;
     let mut party_state = None;
+    let mut quality_inputs_state = Vec::new();
     match review.case.kind() {
         PrivacyCaseKind::Access | PrivacyCaseKind::PortabilityExport => {
             use crm_connect_contracts::proto::crm::customer_privacy::v2::PrivacyDisclosureBundle;
@@ -3929,6 +3930,28 @@ pub(super) async fn finish_privacy_case(
                 }) {
                     // Retention and validated owner receipts are distinct
                     // settled dispositions, never invented deletion effects.
+                } else if item.owner_module_id().as_str() == crm_data_quality::MODULE_ID
+                    && item.resource_type() == "crm.data-quality.evaluation-input"
+                    && item.final_action() == PlannedPrivacyAction::Anonymize
+                {
+                    let attempt = crm_customer_privacy::PrivacyOwnerActionAttempt::build(
+                        retention.tenant_id().clone(),
+                        review.case.case_id().clone(),
+                        review.plan.plan_id().clone(),
+                        *review.plan.digest(),
+                        retention.decision_id().clone(),
+                        *retention.digest(),
+                        item,
+                        1,
+                        retention.evaluated_at_unix_nanos(),
+                    )
+                    .map_err(|error| worker::Error::RustError(error.code))?;
+                    quality_inputs_state.push(
+                        super::data_quality::prepare_privacy_input_minimization(
+                            db, tenant, target, &attempt, now_nanos(),
+                        )
+                        .await?,
+                    );
                 } else if item.owner_module_id().as_str() == crm_parties::MODULE_ID
                     && item.resource_type() == "crm.parties.party"
                     && item.resource_id().as_str() == target
@@ -4045,6 +4068,8 @@ pub(super) async fn finish_privacy_case(
         .map_err(domain_error)?;
     let final_state = encode(&case)?;
     let report_state = serde_json::to_string(&report).map_err(|_| invalid())?;
+    let quality_inputs_state =
+        serde_json::to_string(&quality_inputs_state).map_err(|_| invalid())?;
     let proof_state = proof
         .as_ref()
         .map_or(JsValue::NULL, |value| JsValue::from_str(&value.to_string()));
@@ -4054,8 +4079,8 @@ pub(super) async fn finish_privacy_case(
     let write = bind(
         db,
         "INSERT INTO crm_privacy_case_completions(tenant,case_id,source_version,prior_state,
-         final_state,report_state,party_state,proof_state,idem_key,idem_digest,request_id,actor)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+         final_state,report_state,quality_inputs_state,party_state,proof_state,idem_key,idem_digest,request_id,actor)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(input.case_id),
@@ -4063,6 +4088,7 @@ pub(super) async fn finish_privacy_case(
             JsValue::from_str(&prior_state),
             JsValue::from_str(&final_state),
             JsValue::from_str(&report_state),
+            JsValue::from_str(&quality_inputs_state),
             party_state,
             proof_state,
             JsValue::from_str(input.key),

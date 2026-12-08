@@ -1434,9 +1434,125 @@ struct PrivacyQualityRow {
 /// every persisted evaluation and observation, not just the latest result.
 // Original owner payloads for all six supported quality resource kinds.
 // Selection is exact manifest identity/version and the same live D1 guard.
+// This is retained evidence, not a fabricated replacement evaluation input.
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MinimizedQualityInput {
+    receipt_kind: String,
+    pub(super) job_id: String,
+    pub(super) party_id: String,
+    kind: EvaluatedPartyKind,
+    pub(super) party_resource_version: i64,
+    pub(super) captured_at: String,
+    original_sha256: String,
+}
+
+impl MinimizedQualityInput {
+    fn decode(state: &str) -> Result<Self> {
+        let invalid = || error("DATA_QUALITY_MINIMIZED_INPUT_INVALID");
+        let value: Self = serde_json::from_str(state).map_err(|_| invalid())?;
+        let captured = value.captured_at.parse::<i64>().map_err(|_| invalid())?;
+        if value.receipt_kind != "privacy_minimized_v1"
+            || record_id(&value.job_id).is_err()
+            || record_id(&value.party_id).is_err()
+            || value.party_resource_version <= 0
+            || captured < 0
+            || captured.to_string() != value.captured_at
+            || value.original_sha256.len() != 64
+            || !value
+                .original_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || serde_json::to_string(&value).map_err(|_| invalid())? != state
+        {
+            return Err(invalid());
+        }
+        Ok(value)
+    }
+}
+
+pub(super) async fn prepare_privacy_input_minimization(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    at: i64,
+) -> Result<Value> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    #[derive(Deserialize)]
+    struct InputRow {
+        state: String,
+        version: i64,
+    }
+    let invalid = || error("DATA_QUALITY_MINIMIZATION_SOURCE_INVALID");
+    if attempt.tenant_id().as_str() != tenant
+        || attempt.owner_module_id().as_str() != crm_data_quality::MODULE_ID
+        || attempt.resource_type() != "crm.data-quality.evaluation-input"
+        || attempt.resource_version() != 1
+        || attempt.action_code() != "anonymize"
+    {
+        return Err(invalid());
+    }
+    let job_id = attempt.resource_id().as_str();
+    let row = bind(
+        db,
+        "SELECT i.state,i.privacy_version AS version FROM crm_data_quality_evaluation_inputs i
+         JOIN crm_data_quality_evaluation_jobs j ON j.tenant=i.tenant AND j.id=i.job_id
+         WHERE i.tenant=? AND i.job_id=? AND j.party_id=?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(job_id),
+            JsValue::from_str(party_id),
+        ],
+    )?
+    .first::<InputRow>(None)
+    .await?
+    .ok_or_else(invalid)?;
+    if row.version != 1 {
+        return Err(invalid());
+    }
+    let input = decode_party_evaluation_input_state(row.state.as_bytes())
+        .map_err(|failure| error(failure.code))?;
+    if input.job_id().as_str() != job_id || input.party_id().as_str() != party_id {
+        return Err(invalid());
+    }
+    let minimized = MinimizedQualityInput {
+        receipt_kind: "privacy_minimized_v1".to_owned(),
+        job_id: job_id.to_owned(),
+        party_id: party_id.to_owned(),
+        kind: input.kind(),
+        party_resource_version: input.party_resource_version(),
+        captured_at: input.captured_at().to_string(),
+        original_sha256: format!("{:x}", Sha256::digest(row.state.as_bytes())),
+    };
+    let state = serde_json::to_string(&minimized).map_err(|_| invalid())?;
+    MinimizedQualityInput::decode(&state)?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(|failure| error(failure.code))?;
+    let attempt_state =
+        String::from_utf8(encode_owner_action_attempt_state(attempt).map_err(|e| error(e.code))?)
+            .map_err(|_| invalid())?;
+    let outcome_state =
+        String::from_utf8(encode_owner_action_outcome_state(&outcome).map_err(|e| error(e.code))?)
+            .map_err(|_| invalid())?;
+    Ok(serde_json::json!({
+        "job_id": job_id,
+        "source_version": 1,
+        "result_version": 2,
+        "state": state,
+        "attempt_state": attempt_state,
+        "outcome_state": outcome_state
+    }))
+}
+
 pub(super) enum PrivacyQualityDisclosure {
     Job(PartyEvaluationJob, i64),
     Input(PartyEvaluationInputSnapshot),
+    MinimizedInput(MinimizedQualityInput),
     Outcome(PartyRuleOutcome),
     Completeness(PartyCompletenessResult),
     Finding(PartyFinding, i64),
@@ -1457,6 +1573,12 @@ impl PrivacyQualityDisclosure {
                 value.job_id().as_str(),
                 value.party_id().as_str(),
                 1,
+            ),
+            Self::MinimizedInput(value) => (
+                "crm.data-quality.evaluation-input",
+                &value.job_id,
+                &value.party_id,
+                2,
             ),
             Self::Outcome(value) => (
                 "crm.data-quality.rule-outcome",
@@ -1510,7 +1632,7 @@ pub(super) fn prepare_approved_disclosure(
          UNION ALL SELECT w.kind,w.id,w.version,i.state FROM wanted w
           JOIN crm_data_quality_evaluation_inputs i ON i.tenant=w.tenant AND i.job_id=w.id
           JOIN crm_data_quality_evaluation_jobs j ON j.tenant=i.tenant AND j.id=i.job_id AND j.party_id=w.party_id
-          WHERE w.kind='crm.data-quality.evaluation-input' AND w.version=1
+          WHERE w.kind='crm.data-quality.evaluation-input' AND w.version=i.privacy_version
          UNION ALL SELECT w.kind,w.id,w.version,o.state FROM wanted w
           JOIN crm_data_quality_rule_outcomes o ON o.tenant=w.tenant AND o.outcome_id=w.id
           JOIN crm_data_quality_evaluation_jobs j ON j.tenant=o.tenant AND j.id=o.job_id AND j.party_id=w.party_id
@@ -1557,9 +1679,14 @@ pub(super) fn decode_approved_disclosure(
                     decode_party_evaluation_job_state(bytes).map_err(|e| error(e.code))?,
                     row.version,
                 ),
-                "crm.data-quality.evaluation-input" => PrivacyQualityDisclosure::Input(
-                    decode_party_evaluation_input_state(bytes).map_err(|e| error(e.code))?,
-                ),
+                "crm.data-quality.evaluation-input" if row.version == 1 => {
+                    PrivacyQualityDisclosure::Input(
+                        decode_party_evaluation_input_state(bytes).map_err(|e| error(e.code))?,
+                    )
+                }
+                "crm.data-quality.evaluation-input" if row.version == 2 => {
+                    PrivacyQualityDisclosure::MinimizedInput(MinimizedQualityInput::decode(&row.state)?)
+                }
                 "crm.data-quality.rule-outcome" => PrivacyQualityDisclosure::Outcome(
                     decode_rule_outcome_state(bytes).map_err(|e| error(e.code))?,
                 ),
@@ -1605,7 +1732,7 @@ pub(super) async fn privacy_scope_inventory(
         ),
         (
             "evaluation-input",
-            "SELECT i.job_id AS id,'1' AS version,i.state FROM crm_data_quality_evaluation_inputs i JOIN crm_data_quality_evaluation_jobs j ON j.tenant=i.tenant AND j.id=i.job_id WHERE j.tenant=? AND j.party_id=? AND i.job_id>? ORDER BY i.job_id LIMIT ?",
+            "SELECT i.job_id AS id,CAST(i.privacy_version AS TEXT) AS version,i.state FROM crm_data_quality_evaluation_inputs i JOIN crm_data_quality_evaluation_jobs j ON j.tenant=i.tenant AND j.id=i.job_id WHERE j.tenant=? AND j.party_id=? AND i.job_id>? ORDER BY i.job_id LIMIT ?",
             quality::PARTY_EVALUATION_INPUT_STATE_RETENTION_POLICY_ID,
         ),
         (
@@ -1663,10 +1790,14 @@ pub(super) async fn privacy_scope_inventory(
                             decode_party_evaluation_job_state(state).map_err(|e| error(e.code))?;
                         value.job_id().as_str() == row.id && value.party_id().as_str() == party_id
                     }
-                    "evaluation-input" => {
+                    "evaluation-input" if row.version == "1" => {
                         let value = decode_party_evaluation_input_state(state)
                             .map_err(|e| error(e.code))?;
                         value.job_id().as_str() == row.id && value.party_id().as_str() == party_id
+                    }
+                    "evaluation-input" if row.version == "2" => {
+                        let value = MinimizedQualityInput::decode(&row.state)?;
+                        value.job_id == row.id && value.party_id == party_id
                     }
                     "rule-outcome" => {
                         let value = decode_rule_outcome_state(state).map_err(|e| error(e.code))?;
@@ -1695,7 +1826,9 @@ pub(super) async fn privacy_scope_inventory(
                 if !matches || row.id <= after {
                     return Err(error("DATA_QUALITY_PRIVACY_SCOPE_MISMATCH"));
                 }
-                let evidence = if matches!(kind, "evaluation-input" | "finding") {
+                let evidence = if kind == "finding"
+                    || (kind == "evaluation-input" && row.version == "1")
+                {
                     EvidenceClass::RetainMinimizedEvidence
                 } else {
                     EvidenceClass::ImmutableRequiredEvidence

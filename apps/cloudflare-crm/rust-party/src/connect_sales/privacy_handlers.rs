@@ -136,6 +136,19 @@ impl PrivacyV2Service {
                         evaluated_party_resource_version: value.party_resource_version(),
                         display_name: value.display_name().to_owned(),
                         captured_at_unix_nanos: value.captured_at(),
+                        source_version: 1,
+                        ..Default::default()
+                    });
+                }
+                PrivacyQualityDisclosure::MinimizedInput(value) => {
+                    quality_inputs.push(privacy_wire::PrivacyQualityEvaluationInputDisclosure {
+                        evaluation_job_id: value.job_id.clone(),
+                        evaluated_party_resource_version: value.party_resource_version,
+                        captured_at_unix_nanos: value.captured_at.parse::<i64>().map_err(|_| {
+                            ConnectError::internal("Privacy quality input time invalid")
+                        })?,
+                        source_version: 2,
+                        minimized: true,
                         ..Default::default()
                     });
                 }

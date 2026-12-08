@@ -1423,6 +1423,15 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{
    accountId:followAccount,primaryPartyId:followParty,name:"Retained follow-up account",
    precondition:{idempotencyKey:"create-"+followAccount}});
+ const followQuality=(await fixtureRpc(dispatch,DataQualityEvaluationService.method.requestPartyEvaluation,admin,{
+   partyId:followParty,ruleSetVersionRef:rules,completenessProfileVersionRef:profile,
+   expectedPartyResourceVersion:1n,precondition:{idempotencyKey:"quality-"+followParty}
+ })).body.evaluationJob?.evaluationJobRef?.evaluationJobId;
+ assert.ok(followQuality);
+ const originalInput=(await sql("SELECT state,privacy_version FROM crm_data_quality_evaluation_inputs WHERE tenant=? AND job_id=?","tenant-a",followQuality))[0];
+ assert.equal(originalInput?.privacy_version,1);
+ assert.ok(string(originalInput?.state).includes("Privacy follow-up fixture"));
+ const outcomesBefore=await sql("SELECT state FROM crm_data_quality_rule_outcomes WHERE tenant=? AND job_id=? ORDER BY outcome_id","tenant-a",followQuality);
  const firstFollow=await approveIsolated(PrivacyCaseKind.ERASURE,followParty,followContact);
  const followFinish={caseId:firstFollow.caseId,planDigest:firstFollow.planDigest,acceptPartial:true,
    precondition:{expectedVersion:7n,idempotencyKey:"finish-"+firstFollow.caseId}};
@@ -1430,6 +1439,15 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(firstPartial.privacyCase?.status,PrivacyCaseStatus.PARTIALLY_COMPLETED);
  assert.equal(firstPartial.completion?.proofErased,false);
  assert.equal(firstPartial.completion?.partyMinimized,true);
+ const minimizedInput=(await sql("SELECT state,privacy_version FROM crm_data_quality_evaluation_inputs WHERE tenant=? AND job_id=?","tenant-a",followQuality))[0];
+ assert.equal(minimizedInput?.privacy_version,2);
+ const minimizedInputState=record(JSON.parse(string(minimizedInput?.state)));
+ assert.equal(minimizedInputState.receipt_kind,"privacy_minimized_v1");
+ assert.equal(minimizedInputState.original_sha256,createHash("sha256").update(string(originalInput?.state)).digest("hex"));
+ assert.equal(minimizedInputState.display_name,undefined);
+ assert.ok(!firstPartial.completion?.unresolved.some(item=>item.resourceId===followQuality&&item.resourceType==="crm.data-quality.evaluation-input"));
+ assert.deepEqual(await sql("SELECT state FROM crm_data_quality_rule_outcomes WHERE tenant=? AND job_id=? ORDER BY outcome_id","tenant-a",followQuality),outcomesBefore);
+ await assert.rejects(sql("UPDATE crm_data_quality_evaluation_inputs SET state=?,privacy_version=1 WHERE tenant=? AND job_id=?",string(originalInput?.state),"tenant-a",followQuality));
  assert.ok(firstPartial.completion?.unresolved.some(item=>item.resourceId===followAccount&&item.reason==="owner_action_not_connected"));
  assert.ok(firstPartial.completion?.unresolved.some(item=>item.resourceId===followContact&&item.reason==="proof_required_for_followup"));
  assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:followContact})).body.contactPoint?.verified,true);

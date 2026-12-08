@@ -1890,6 +1890,11 @@ CREATE INDEX crm_customer_data_privacy_exports_subject
 -- The exact approved live case, holds, proof contact, identity, and each
 -- disclosed owner version must remain current. Unresolved manifest entries
 -- never expand the actual disclosure authorization.
+-- Preserve evaluation outcomes and definitions, but allow authorized
+-- minimization of the historical subject name in its original input row.
+ALTER TABLE crm_data_quality_evaluation_inputs
+ ADD COLUMN privacy_version INTEGER NOT NULL DEFAULT 1 CHECK(privacy_version IN (1,2));
+
 CREATE VIEW crm_customer_data_privacy_export_current AS
  SELECT e.tenant,e.id FROM crm_customer_data_privacy_exports e
  JOIN crm_privacy_approved_party_export_target v
@@ -1928,7 +1933,8 @@ CREATE VIEW crm_customer_data_privacy_export_current AS
      AND o.version=CAST(json_extract(i.value,'$.resource_version') AS INTEGER))
    WHEN 'crm.data-quality.evaluation-input' THEN NOT EXISTS(
     SELECT 1 FROM crm_data_quality_evaluation_inputs o WHERE o.tenant=e.tenant
-     AND o.job_id=json_extract(i.value,'$.resource_id'))
+     AND o.job_id=json_extract(i.value,'$.resource_id')
+     AND o.privacy_version=CAST(json_extract(i.value,'$.resource_version') AS INTEGER))
    WHEN 'crm.data-quality.rule-outcome' THEN NOT EXISTS(
     SELECT 1 FROM crm_data_quality_rule_outcomes o WHERE o.tenant=e.tenant
      AND o.outcome_id=json_extract(i.value,'$.resource_id'))
@@ -2045,6 +2051,7 @@ CREATE TABLE crm_privacy_case_completions (
  prior_state TEXT NOT NULL CHECK(json_valid(prior_state)),
  final_state TEXT NOT NULL CHECK(json_valid(final_state)),
  report_state TEXT NOT NULL CHECK(json_valid(report_state)),
+ quality_inputs_state TEXT NOT NULL CHECK(json_valid(quality_inputs_state) AND json_type(quality_inputs_state)='array'),
  party_state TEXT CHECK(party_state IS NULL OR json_valid(party_state)),
  proof_state TEXT CHECK(proof_state IS NULL OR json_valid(proof_state)),
  idem_key TEXT NOT NULL,
@@ -2095,6 +2102,43 @@ CREATE TRIGGER crm_privacy_case_completion_guard
    AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
     AND h.party_id=s.party_id AND h.status='active'
     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state))
+   AND (json_array_length(NEW.quality_inputs_state)=0 OR (
+    json_extract(c.state,'$.kind')='erasure'
+    AND json_array_length(NEW.quality_inputs_state)=(SELECT COUNT(DISTINCT json_extract(x.value,'$.job_id')) FROM json_each(NEW.quality_inputs_state) x)
+    AND NOT EXISTS(SELECT 1 FROM json_each(NEW.quality_inputs_state) x WHERE NOT EXISTS(
+     SELECT 1 FROM crm_data_quality_evaluation_inputs q
+     JOIN crm_data_quality_evaluation_jobs j ON j.tenant=q.tenant AND j.id=q.job_id AND j.party_id=s.party_id
+     JOIN json_each(v.retention_state,'$.items') i
+     WHERE q.tenant=c.tenant AND q.job_id=json_extract(x.value,'$.job_id') AND q.privacy_version=1
+      AND json_extract(x.value,'$.source_version')=1 AND json_extract(x.value,'$.result_version')=2
+      AND json_extract(json_extract(x.value,'$.state'),'$.receipt_kind')='privacy_minimized_v1'
+      AND json_extract(json_extract(x.value,'$.state'),'$.job_id')=q.job_id
+      AND json_extract(json_extract(x.value,'$.state'),'$.party_id')=s.party_id
+      AND json_extract(json_extract(x.value,'$.state'),'$.kind')=json_extract(q.state,'$.kind')
+      AND json_extract(json_extract(x.value,'$.state'),'$.party_resource_version')=json_extract(q.state,'$.party_resource_version')
+      AND json_extract(json_extract(x.value,'$.state'),'$.captured_at')=json_extract(q.state,'$.captured_at')
+      AND json_type(json_extract(x.value,'$.state'),'$.display_name') IS NULL
+      AND length(json_extract(json_extract(x.value,'$.state'),'$.original_sha256'))=64
+      AND json_extract(i.value,'$.owner_module_id')='crm.data-quality'
+      AND json_extract(i.value,'$.resource_type')='crm.data-quality.evaluation-input'
+      AND json_extract(i.value,'$.resource_id')=q.job_id
+      AND CAST(json_extract(i.value,'$.resource_version') AS INTEGER)=1
+      AND json_extract(i.value,'$.final_action')='anonymize'
+      AND json_extract(i.value,'$.legal_hold') IS NULL
+      AND json_extract(i.value,'$.item_digest')=json_extract(json_extract(x.value,'$.attempt_state'),'$.item_digest')
+      AND json_extract(i.value,'$.sequence')=json_extract(json_extract(x.value,'$.attempt_state'),'$.item_sequence')
+      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.tenant_id')=c.tenant
+      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.privacy_case_id')=c.id
+      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.owner_module_id')='crm.data-quality'
+      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.resource_type')='crm.data-quality.evaluation-input'
+      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.resource_id')=q.job_id
+      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.action_code')='anonymize'
+      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.action_plan_id')=a.id
+      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
+      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
+      AND json_extract(json_extract(x.value,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(x.value,'$.attempt_state'),'$.attempt_id')
+      AND json_extract(json_extract(x.value,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(x.value,'$.attempt_state'),'$.attempt_digest')
+      AND json_extract(json_extract(x.value,'$.outcome_state'),'$.status')='succeeded'))))
    AND (NEW.party_state IS NULL OR (
     json_extract(c.state,'$.kind')='erasure'
     AND json_extract(NEW.party_state,'$.party_id')=s.party_id
@@ -2160,6 +2204,22 @@ CREATE TRIGGER crm_privacy_case_completion_no_update BEFORE UPDATE ON crm_privac
  BEGIN SELECT RAISE(ABORT,'PRIVACY_COMPLETION_IMMUTABLE'); END;
 CREATE TRIGGER crm_privacy_case_completion_no_delete BEFORE DELETE ON crm_privacy_case_completions
  BEGIN SELECT RAISE(ABORT,'PRIVACY_COMPLETION_IMMUTABLE'); END;
+
+-- The historical input may transition only to the exact approved minimal
+-- receipt once. The existing job, outcomes and completeness stay immutable.
+DROP TRIGGER crm_data_quality_input_immutable_update;
+CREATE TRIGGER crm_data_quality_input_immutable_update
+ BEFORE UPDATE ON crm_data_quality_evaluation_inputs BEGIN
+ SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.job_id IS NOT OLD.job_id
+  OR OLD.privacy_version<>1 OR NEW.privacy_version<>2
+  OR NOT EXISTS(SELECT 1 FROM crm_privacy_case_completions f
+   JOIN json_each(f.quality_inputs_state) x
+   WHERE f.tenant=OLD.tenant AND json_extract(x.value,'$.job_id')=OLD.job_id
+    AND json_extract(x.value,'$.source_version')=OLD.privacy_version
+    AND json_extract(x.value,'$.result_version')=NEW.privacy_version
+    AND json_extract(x.value,'$.state')=NEW.state)
+ THEN RAISE(ABORT,'DATA_QUALITY_EVALUATION_INPUT_IMMUTABLE') END;
+END;
 
 -- An anonymized Party remains an original reference for its business
 -- relationships. Prevent later writes from resurrecting the personal name.
@@ -2326,6 +2386,17 @@ END;
 -- authorization. All effects, original receipts and audit roll back together.
 CREATE TRIGGER crm_privacy_case_completion_apply
  AFTER INSERT ON crm_privacy_case_completions BEGIN
+ UPDATE crm_data_quality_evaluation_inputs SET privacy_version=2,
+  state=(SELECT json_extract(x.value,'$.state') FROM json_each(NEW.quality_inputs_state) x
+   WHERE json_extract(x.value,'$.job_id')=crm_data_quality_evaluation_inputs.job_id)
+ WHERE tenant=NEW.tenant AND privacy_version=1
+  AND job_id IN (SELECT json_extract(x.value,'$.job_id') FROM json_each(NEW.quality_inputs_state) x);
+ SELECT CASE WHEN changes()<>json_array_length(NEW.quality_inputs_state)
+ THEN RAISE(ABORT,'PRIVACY_COMPLETION_QUALITY_UNCONFIRMED') END;
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ SELECT lower(hex(randomblob(16))),NEW.tenant,'data_quality.evaluation.input.minimize',
+  json_extract(x.value,'$.job_id'),datetime('now'),NEW.request_id,NEW.actor
+ FROM json_each(NEW.quality_inputs_state) x;
  UPDATE crm_party_records SET state=json_extract(NEW.party_state,'$.state'),
   version=json_extract(NEW.party_state,'$.result_version'),
   search_name=json_extract(NEW.party_state,'$.search_name'),
