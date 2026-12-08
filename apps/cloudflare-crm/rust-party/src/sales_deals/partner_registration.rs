@@ -6,7 +6,8 @@ use crate::{
 };
 use crm_module_sdk::ErrorCategory;
 use crm_sales::partner_registration::{
-    Decision, PartnerContribution, PartnerDecision, PartnerGrant, PartnerRegistration, RegistrationInput,
+    Decision, PartnerContribution, PartnerDecision, PartnerGrant, PartnerRegistration,
+    RegistrationInput,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -93,13 +94,22 @@ pub(crate) async fn portal(
     grant_id: &str,
     expected_version: i64,
 ) -> Result<Option<Portal>> {
-    if actor.role != "partner" || actor.scope_grant_id.as_deref() != Some(grant_id) || expected_version < 1 {
+    if actor.role != "partner"
+        || actor.scope_grant_id.as_deref() != Some(grant_id)
+        || expected_version < 1
+    {
         return Ok(None);
     }
-    let Some((grant, effective)) = grants::current(db, &actor.tenant, grant_id, crate::now_nanos()).await? else {
+    let Some((grant, effective)) =
+        grants::current(db, &actor.tenant, grant_id, crate::now_nanos()).await?
+    else {
         return Ok(None);
     };
-    if !effective || !grant.scope.external_recipient || grant.scope.subject != actor.identity || grant.version != expected_version {
+    if !effective
+        || !grant.scope.external_recipient
+        || grant.scope.subject != actor.identity
+        || grant.version != expected_version
+    {
         return Ok(None);
     }
     let Some(deal) = super::load(db, &actor.tenant, &grant.scope.deal_id).await? else {

@@ -116,9 +116,13 @@ impl SalesV2Service {
     ) -> ServiceResult<sale_wire::RegisterDealPartnerResponse> {
         Self::id(&input.partner_account_id)?;
         if self.actor.role == "partner"
-            && input.grant.as_option().is_none_or(|grant| self.actor.scope_grant_id.as_deref() != Some(grant.grant_id.as_str()))
+            && input.grant.as_option().is_none_or(|grant| {
+                self.actor.scope_grant_id.as_deref() != Some(grant.grant_id.as_str())
+            })
         {
-            return Err(ConnectError::permission_denied("SALES_PARTNER_GRANT_DENIED"));
+            return Err(ConnectError::permission_denied(
+                "SALES_PARTNER_GRANT_DENIED",
+            ));
         }
         let contribution = match input.contribution {
             buffa::EnumValue::Known(
@@ -203,36 +207,61 @@ impl SalesV2Service {
         if self.actor.role != "partner"
             || self.actor.scope_grant_id.as_deref() != Some(input.grant_id.as_str())
         {
-            return Err(ConnectError::permission_denied("SALES_PARTNER_GRANT_DENIED"));
+            return Err(ConnectError::permission_denied(
+                "SALES_PARTNER_GRANT_DENIED",
+            ));
         }
         let db = self.d1()?;
-        let portal = owner::portal(&db, &self.actor, &input.grant_id, input.expected_grant_version)
-            .await
-            .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
-            .ok_or_else(|| ConnectError::permission_denied("SALES_PARTNER_GRANT_DENIED"))?;
+        let portal = owner::portal(
+            &db,
+            &self.actor,
+            &input.grant_id,
+            input.expected_grant_version,
+        )
+        .await
+        .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
+        .ok_or_else(|| ConnectError::permission_denied("SALES_PARTNER_GRANT_DENIED"))?;
         let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
             Some(key) => match portal.registration.as_ref() {
-                Some(registration) => owner::evidence(&db, &self.tenant, &registration.registration_id, key)
-                    .await
-                    .map_err(|error| diagnostics::read_error(&self.request_id, &error))?,
+                Some(registration) => owner::evidence(
+                    &db,
+                    &self.tenant,
+                    &registration.registration_id,
+                    key,
+                )
+                .await
+                .map_err(|error| diagnostics::read_error(&self.request_id, &error))?,
                 None => None,
             },
             None => None,
         };
         let contribution = match portal.grant.scope.contribution {
-            PartnerContribution::Source => sale_wire::PartnerContribution::PARTNER_CONTRIBUTION_SOURCE,
-            PartnerContribution::Influence => sale_wire::PartnerContribution::PARTNER_CONTRIBUTION_INFLUENCE,
+            PartnerContribution::Source => {
+                sale_wire::PartnerContribution::PARTNER_CONTRIBUTION_SOURCE
+            }
+            PartnerContribution::Influence => {
+                sale_wire::PartnerContribution::PARTNER_CONTRIBUTION_INFLUENCE
+            }
         };
         let registration = portal.registration.map(|value| {
             let (decision, decided_at) = value.decision.as_ref().map_or(
-                (sale_wire::PartnerDecision::PARTNER_DECISION_UNSPECIFIED, None),
-                |decision| (
-                    match decision.outcome {
-                        PartnerDecision::Accept => sale_wire::PartnerDecision::PARTNER_DECISION_ACCEPT,
-                        PartnerDecision::Reject => sale_wire::PartnerDecision::PARTNER_DECISION_REJECT,
-                    },
-                    Some(ContactPointV2Service::timestamp(decision.at_unix_nanos)),
+                (
+                    sale_wire::PartnerDecision::PARTNER_DECISION_UNSPECIFIED,
+                    None,
                 ),
+                |decision| {
+                    (
+                        match decision.outcome {
+                            PartnerDecision::Accept => {
+                                sale_wire::PartnerDecision::PARTNER_DECISION_ACCEPT
+                            }
+                            PartnerDecision::Reject => {
+                                sale_wire::PartnerDecision::PARTNER_DECISION_REJECT
+                            }
+                        },
+                        Some(ContactPointV2Service::timestamp(decision.at_unix_nanos)),
+                    )
+                },
             );
             sale_wire::PartnerPortalRegistration {
                 registration_id: value.registration_id,
@@ -256,17 +285,25 @@ impl SalesV2Service {
                 partner_account_id: portal.grant.scope.partner_account_id,
                 partner_account_name: portal.partner_account_name,
                 contribution: contribution.into(),
-                expires_at: Some(ContactPointV2Service::timestamp(portal.grant.scope.expires_at)).into(),
+                expires_at: Some(ContactPointV2Service::timestamp(
+                    portal.grant.scope.expires_at,
+                ))
+                .into(),
                 can_register: portal.can_register,
                 registration: registration.into(),
                 ..Default::default()
-            }).into(),
-            confirmed_mutation: evidence.map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
-                request_id: self.request_id.clone(),
-                resource_version: version,
-                original_request_id,
-                ..Default::default()
-            }).into(),
+            })
+            .into(),
+            confirmed_mutation: evidence
+                .map(
+                    |(version, original_request_id)| core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        resource_version: version,
+                        original_request_id,
+                        ..Default::default()
+                    },
+                )
+                .into(),
             ..Default::default()
         })
     }

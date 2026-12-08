@@ -59,11 +59,9 @@ impl GrantAuthorityRow {
     fn project(self, tenant: &str, now: i64) -> Result<(PartnerGrant, bool)> {
         let corrupt = || worker::Error::RustError("SALES_PARTNER_GRANT_CORRUPT".into());
         let grant: PartnerGrant = serde_json::from_str(&self.state).map_err(|_| corrupt())?;
-        let (Some(deal_version), Some(account_version), Some(program)) = (
-            self.deal_version,
-            self.account_version,
-            self.program_state,
-        ) else {
+        let (Some(deal_version), Some(account_version), Some(program)) =
+            (self.deal_version, self.account_version, self.program_state)
+        else {
             return Ok((grant, false));
         };
         let member_version = if grant.scope.external_recipient {
