@@ -477,12 +477,19 @@ pub async fn actor(req: &Request, env: &Env) -> Result<Option<Actor>> {
             "SELECT DISTINCT tenant FROM crm_document_delivery_events WHERE delivery_id=? AND json_extract(state,'$.recipient')=? LIMIT 2",
             "buyer",
         )),
-        "/crm.sales.v2.DealService/GetPartnerPortal"
-        | "/crm.sales.v2.DealService/RegisterDealPartner" => Some((
+        "/crm.sales.v2.DealService/GetPartnerPortal" => Some((
             "x-crm-partner-grant",
             "SELECT DISTINCT tenant FROM crm_sales_partner_grant_events WHERE grant_id=? AND json_extract(state,'$.scope.subject')=? AND COALESCE(json_extract(state,'$.scope.external_recipient'),0)=1 LIMIT 2",
             "partner",
         )),
+        // Staff registrations remain on the enrolled CRM actor path. Only an
+        // explicit direct-link header selects the scoped external partner actor.
+        "/crm.sales.v2.DealService/RegisterDealPartner"
+            if req.headers().get("x-crm-partner-grant")?.is_some() => Some((
+                "x-crm-partner-grant",
+                "SELECT DISTINCT tenant FROM crm_sales_partner_grant_events WHERE grant_id=? AND json_extract(state,'$.scope.subject')=? AND COALESCE(json_extract(state,'$.scope.external_recipient'),0)=1 LIMIT 2",
+                "partner",
+            )),
         _ => None,
     };
     if let Some((header, sql, role)) = scoped {
@@ -506,6 +513,13 @@ pub async fn actor(req: &Request, env: &Env) -> Result<Option<Actor>> {
             .await?
             .results::<BuyerTenant>()?;
         if rows.len() != 1 {
+            // An invalid/mismatched optional grant cannot become a partner
+            // capability. Resolve the signed CRM member instead; the original
+            // Sales owner then denies an unscoped Viewer or rejects a mismatched
+            // grant with 403, while an enrolled Admin keeps staff registration.
+            if req.path() == "/crm.sales.v2.DealService/RegisterDealPartner" {
+                return enrolled(&db, &identity).await;
+            }
             return Ok(None);
         }
         return Ok(rows.into_iter().next().map(|row| Actor {
