@@ -315,7 +315,7 @@ pub(crate) async fn buyer_download(
     id(delivery_id)?;
     version(document_version)?;
     let deny = || ConnectError::permission_denied("DOCUMENT_DELIVERY_DENIED");
-    if actor.role != "buyer" {
+    if actor.role != "buyer" || actor.scope_grant_id.as_deref() != Some(delivery_id) {
         return Err(deny());
     }
     #[derive(Deserialize)]

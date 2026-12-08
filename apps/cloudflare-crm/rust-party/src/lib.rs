@@ -2433,6 +2433,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.DealService/GetPartnerPortal",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.DealService/ListDealPartners",
         RpcPolicy {
             permission: RpcPermission::Read,
@@ -3172,6 +3178,12 @@ async fn dispatch(
                     | "/crm.sales.v2.QuoteService/DecideBuyerQuote"
                     | "/crm.documents.v2.DocumentService/GetBuyerDocument"
             ))
+            || (actor.role == "partner"
+                && !matches!(
+                    path.as_str(),
+                    "/crm.sales.v2.DealService/GetPartnerPortal"
+                        | "/crm.sales.v2.DealService/RegisterDealPartner"
+                ))
             || (matches!(
                 rule.permission,
                 RpcPermission::Write | RpcPermission::AdminRead

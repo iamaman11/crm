@@ -428,6 +428,8 @@ pub struct Actor {
     pub role: String,
     // Verified Access identity, never supplied by the HTTP request body.
     pub identity: String,
+    // Exact direct-link capability selected by the request header; never a tenant or role.
+    pub scope_grant_id: Option<String>,
 }
 impl Actor {
     // The CRM deployment is a dev/test application. Reuse the already enrolled
@@ -452,6 +454,7 @@ async fn enrolled(db: &D1Database, identity: &str) -> Result<Option<Actor>> {
         tenant: row.tenant_id,
         role: row.role,
         identity: identity.to_owned(),
+        scope_grant_id: None,
     }))
 }
 
@@ -467,14 +470,22 @@ pub async fn actor(req: &Request, env: &Env) -> Result<Option<Actor>> {
         | "/crm.sales.v2.QuoteService/DecideBuyerQuote" => Some((
             "x-crm-buyer-grant",
             "SELECT DISTINCT tenant FROM crm_sales_quote_grant_events WHERE grant_id=? AND json_extract(state,'$.subject')=? LIMIT 2",
+            "buyer",
         )),
         "/crm.documents.v2.DocumentService/GetBuyerDocument" => Some((
             "x-crm-document-delivery",
             "SELECT DISTINCT tenant FROM crm_document_delivery_events WHERE delivery_id=? AND json_extract(state,'$.recipient')=? LIMIT 2",
+            "buyer",
+        )),
+        "/crm.sales.v2.DealService/GetPartnerPortal"
+        | "/crm.sales.v2.DealService/RegisterDealPartner" => Some((
+            "x-crm-partner-grant",
+            "SELECT DISTINCT tenant FROM crm_sales_partner_grant_events WHERE grant_id=? AND json_extract(state,'$.scope.subject')=? AND COALESCE(json_extract(state,'$.scope.external_recipient'),0)=1 LIMIT 2",
+            "partner",
         )),
         _ => None,
     };
-    if let Some((header, sql)) = scoped {
+    if let Some((header, sql, role)) = scoped {
         if identity.starts_with("service:") {
             return Ok(None);
         }
@@ -499,8 +510,9 @@ pub async fn actor(req: &Request, env: &Env) -> Result<Option<Actor>> {
         }
         return Ok(rows.into_iter().next().map(|row| Actor {
             tenant: row.tenant,
-            role: "buyer".to_owned(),
+            role: role.to_owned(),
             identity,
+            scope_grant_id: Some(grant_id),
         }));
     }
     if let Some(actor) = enrolled(&db, &identity).await? {
@@ -524,8 +536,8 @@ pub async fn actor(req: &Request, env: &Env) -> Result<Option<Actor>> {
     // A known external recipient is never implicitly enrolled as CRM staff.
     // Historical grants count even after revocation or expiry.
     let external = db
-        .prepare("SELECT 1 AS known FROM crm_sales_quote_grant_events WHERE json_extract(state,'$.subject')=? UNION ALL SELECT 1 AS known FROM crm_document_delivery_events WHERE json_extract(state,'$.recipient')=? LIMIT 1")
-        .bind(&[JsValue::from_str(&identity), JsValue::from_str(&identity)])?
+        .prepare("SELECT 1 AS known FROM crm_sales_quote_grant_events WHERE json_extract(state,'$.subject')=? UNION ALL SELECT 1 AS known FROM crm_document_delivery_events WHERE json_extract(state,'$.recipient')=? UNION ALL SELECT 1 AS known FROM crm_sales_partner_grant_events WHERE json_extract(state,'$.scope.subject')=? AND COALESCE(json_extract(state,'$.scope.external_recipient'),0)=1 LIMIT 1")
+        .bind(&[JsValue::from_str(&identity), JsValue::from_str(&identity), JsValue::from_str(&identity)])?
         .first::<serde_json::Value>(None)
         .await?;
     if external.is_some() {

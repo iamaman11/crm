@@ -353,7 +353,11 @@ pub(crate) async fn buyer_quote(
     version: i64,
     now: i64,
 ) -> Result<Option<BuyerQuoteRead>> {
-    if actor.role != "buyer" || !id(grant_id) || version < 1 {
+    if actor.role != "buyer"
+        || actor.scope_grant_id.as_deref() != Some(grant_id)
+        || !id(grant_id)
+        || version < 1
+    {
         return Ok(None);
     }
     let sql = format!(

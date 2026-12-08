@@ -158,6 +158,8 @@ pub struct GrantReference {
     pub version: i64,
 }
 
+fn is_false(value: &bool) -> bool { !*value }
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PartnerGrantScope {
@@ -167,6 +169,8 @@ pub struct PartnerGrantScope {
     pub partner_account_version: i64,
     pub contribution: PartnerContribution,
     pub subject: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub external_recipient: bool,
     pub member_version: i64,
     pub expires_at: i64,
 }
@@ -201,7 +205,10 @@ impl PartnerGrant {
             || !valid(&scope.subject, 254)
             || !scope.subject.contains('@')
             || scope.subject.starts_with("service:")
-            || scope.member_version < 1
+            || scope.subject != scope.subject.to_lowercase()
+            || scope.subject.chars().any(char::is_whitespace)
+            || (scope.external_recipient && scope.member_version != 0)
+            || (!scope.external_recipient && scope.member_version < 1)
             || scope.deal_version < 1
             || scope.partner_account_version < 1
             || now <= 0

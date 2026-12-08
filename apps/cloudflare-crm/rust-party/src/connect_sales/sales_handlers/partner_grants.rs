@@ -22,6 +22,7 @@ fn grant_wire(value: &PartnerGrant) -> sale_wire::PartnerRegistrationGrant {
         }
         .into(),
         subject: scope.subject.clone(),
+        external_recipient: scope.external_recipient,
         member_version: scope.member_version,
         expires_at: Some(ContactPointV2Service::timestamp(scope.expires_at)).into(),
         version: value.version,
@@ -125,6 +126,7 @@ impl SalesV2Service {
                     partner_account_id: input.partner_account_id,
                     contribution,
                     subject: input.subject,
+                    external_recipient: input.external_recipient,
                     expires_at,
                 },
             )

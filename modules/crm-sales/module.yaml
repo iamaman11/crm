@@ -471,6 +471,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.DealService.ListDealPartnerGrants
+    - id: sales.partner_portal.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.GetPartnerPortal
   events:
     - id: sales.deal.created
       version: 1.0.0
