@@ -691,14 +691,13 @@ message RecordPortalKnowledgeOutcomeResponse {
 }
 message ListCaseCustomerOutcomesRequest {
   string case_id = 1;
-  crm.core.v2.PageRequest feedback_page = 2;
-  crm.core.v2.PageRequest knowledge_page = 3;
+  // One canonical cursor pages both separately labeled groups.
+  crm.core.v2.PageRequest page = 2;
 }
 message ListCaseCustomerOutcomesResponse {
   repeated PortalFeedback feedback = 1;
   repeated PortalKnowledgeOutcome knowledge = 2;
-  crm.core.v2.PageInfo feedback_page_info = 3;
-  crm.core.v2.PageInfo knowledge_page_info = 4;
+  crm.core.v2.PageInfo page_info = 3;
   repeated FeedbackMeasurementSummary feedback_summary = 5;
   bool feedback_complete_scope = 6;
   uint32 solved_without_new_case = 7;

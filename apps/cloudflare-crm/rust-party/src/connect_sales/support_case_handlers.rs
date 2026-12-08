@@ -1519,8 +1519,7 @@ impl wire::CaseService for SupportV2Service {
     ) -> ServiceResult<wire::ListCaseCustomerOutcomesResponse> {
         let input = req.to_owned_message();
         checked_id(&input.case_id)?;
-        let (fc, fs) = page(input.feedback_page.as_option())?;
-        let (kc, ks) = page(input.knowledge_page.as_option())?;
+        let (cursor, size) = page(input.page.as_option())?;
         let offset = |cursor: &str| {
             if cursor.is_empty() {
                 Ok(0)
@@ -1546,8 +1545,8 @@ impl wire::CaseService for SupportV2Service {
             &db,
             &self.0.tenant,
             &input.case_id,
-            offset(fc)?,
-            fs,
+            offset(cursor)?,
+            size,
         )
         .await
         .map_err(|e| self.read_error(e))?;
@@ -1555,8 +1554,8 @@ impl wire::CaseService for SupportV2Service {
             &db,
             &self.0.tenant,
             &input.case_id,
-            offset(kc)?,
-            ks,
+            offset(cursor)?,
+            size,
         )
         .await
         .map_err(|e| self.read_error(e))?;
@@ -1578,9 +1577,8 @@ impl wire::CaseService for SupportV2Service {
                 .into_iter()
                 .map(|r| portal_knowledge_wire(r, true))
                 .collect::<std::result::Result<Vec<_>, _>>()?,
-            feedback_complete_scope: fc.is_empty() && fnx.is_none(),
-            feedback_page_info: page_info(fnx).into(),
-            knowledge_page_info: page_info(knx).into(),
+            feedback_complete_scope: cursor.is_empty() && fnx.is_none(),
+            page_info: page_info(fnx.or(knx)).into(),
             feedback_summary: summary,
             solved_without_new_case: solved,
             new_case_opened: opened,
