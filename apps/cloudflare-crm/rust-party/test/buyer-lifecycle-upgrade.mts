@@ -32,13 +32,13 @@ export async function verifyBuyerLifecycleUpgrade(cwd:string,seed:Seed){
   const migrations=join(root,"migrations");
   const source=join(cwd,"../migrations");
   const target="0086_buyer_lifecycle.sql";
-  const names=readdirSync(source).filter(name=>/^\\d{4}.*\\.sql$/.test(name)&&Number(name.slice(0,4))<=85).sort();
+  const names=readdirSync(source).filter(name=>/^\d{4}.*\.sql$/.test(name)&&Number(name.slice(0,4))<=85).sort();
   assert.ok(names.length>=80);
   assert.equal(names.at(-1),"0085_sales_commercial_grants.sql");
   mkdirSync(migrations);
   for(const name of names)copyFileSync(join(source,name),join(migrations,name));
   const configPath=join(root,"wrangler.jsonc"),workerName="crm-buyer-lifecycle-upgrade-local";
-  writeFileSync(join(root,"index.js"),"export default { fetch() { return new Response('local migration test'); } };\\n");
+  writeFileSync(join(root,"index.js"),"export default { fetch() { return new Response('local migration test'); } };\n");
   writeFileSync(configPath,JSON.stringify({name:workerName,main:"./index.js",compatibility_date:"2026-11-07",
     workers_dev:false,preview_urls:false,d1_databases:[{binding:"DB",database_name:workerName,
       database_id:"00000000-0000-4000-8000-000000000086",migrations_dir:"./migrations"}]}));
