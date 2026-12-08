@@ -2069,6 +2069,7 @@ CREATE INDEX crm_party_receipt_resource
  ON crm_party_receipts(tenant,json_extract(state,'$.party_id'));
 CREATE TRIGGER crm_privacy_case_completion_guard
  BEFORE INSERT ON crm_privacy_case_completions BEGIN
+ -- Validate the unique case/plan/approval/scope binding and live authority.
  SELECT CASE WHEN NOT EXISTS(
   SELECT 1 FROM crm_privacy_case_records c
   JOIN crm_privacy_action_plans a ON a.tenant=c.tenant AND a.case_id=c.id
@@ -2102,6 +2103,19 @@ CREATE TRIGGER crm_privacy_case_completion_guard
    AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
     AND h.party_id=s.party_id AND h.status='active'
     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state))
+ )
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
+ THEN RAISE(ABORT,'PRIVACY_COMPLETION_SOURCE_INVALID') END;
+ -- Validate only the approved historical quality-input transitions.
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_case_records c
+  JOIN crm_privacy_action_plans a ON a.tenant=c.tenant AND a.case_id=c.id
+   AND a.id=json_extract(c.state,'$.action_plan_id')
+  JOIN crm_privacy_plan_approvals v ON v.tenant=a.tenant AND v.case_id=a.case_id AND v.plan_id=a.id
+  JOIN crm_privacy_scope_captures s ON s.tenant=a.tenant AND s.id=a.capture_id
+  JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id
+   AND p.id=json_extract(s.state,'$.ownership_contact_id') AND p.version=json_extract(s.state,'$.ownership_contact_version')
+  WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.source_version
    AND (json_array_length(NEW.quality_inputs_state)=0 OR (
     json_extract(c.state,'$.kind')='erasure'
     AND json_array_length(NEW.quality_inputs_state)=(SELECT COUNT(DISTINCT json_extract(x.value,'$.job_id')) FROM json_each(NEW.quality_inputs_state) x)
@@ -2139,6 +2153,18 @@ CREATE TRIGGER crm_privacy_case_completion_guard
       AND json_extract(json_extract(x.value,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(x.value,'$.attempt_state'),'$.attempt_id')
       AND json_extract(json_extract(x.value,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(x.value,'$.attempt_state'),'$.attempt_digest')
       AND json_extract(json_extract(x.value,'$.outcome_state'),'$.status')='succeeded'))))
+ )
+ THEN RAISE(ABORT,'PRIVACY_COMPLETION_SOURCE_INVALID') END;
+ -- Validate the original Party minimization and its receipt.
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_case_records c
+  JOIN crm_privacy_action_plans a ON a.tenant=c.tenant AND a.case_id=c.id
+   AND a.id=json_extract(c.state,'$.action_plan_id')
+  JOIN crm_privacy_plan_approvals v ON v.tenant=a.tenant AND v.case_id=a.case_id AND v.plan_id=a.id
+  JOIN crm_privacy_scope_captures s ON s.tenant=a.tenant AND s.id=a.capture_id
+  JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id
+   AND p.id=json_extract(s.state,'$.ownership_contact_id') AND p.version=json_extract(s.state,'$.ownership_contact_version')
+  WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.source_version
    AND (NEW.party_state IS NULL OR (
     json_extract(c.state,'$.kind')='erasure'
     AND json_extract(NEW.party_state,'$.party_id')=s.party_id
@@ -2175,6 +2201,18 @@ CREATE TRIGGER crm_privacy_case_completion_guard
     AND NOT EXISTS(SELECT 1 FROM crm_privacy_case_records o WHERE o.tenant=c.tenant AND o.id<>c.id
      AND json_extract(o.state,'$.subject_binding.canonical_party_id')=s.party_id
      AND json_extract(o.state,'$.status.code') NOT IN ('completed','partially_completed','denied','cancelled','failed_terminal'))))
+ )
+ THEN RAISE(ABORT,'PRIVACY_COMPLETION_SOURCE_INVALID') END;
+ -- Validate final proof-contact removal only for fully settled cases.
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_case_records c
+  JOIN crm_privacy_action_plans a ON a.tenant=c.tenant AND a.case_id=c.id
+   AND a.id=json_extract(c.state,'$.action_plan_id')
+  JOIN crm_privacy_plan_approvals v ON v.tenant=a.tenant AND v.case_id=a.case_id AND v.plan_id=a.id
+  JOIN crm_privacy_scope_captures s ON s.tenant=a.tenant AND s.id=a.capture_id
+  JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id
+   AND p.id=json_extract(s.state,'$.ownership_contact_id') AND p.version=json_extract(s.state,'$.ownership_contact_version')
+  WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.source_version
    AND (NEW.proof_state IS NULL OR (
     json_extract(c.state,'$.kind')='erasure'
     AND json_extract(NEW.final_state,'$.status.code')='completed'
@@ -2184,6 +2222,18 @@ CREATE TRIGGER crm_privacy_case_completion_guard
     AND NOT EXISTS(SELECT 1 FROM crm_privacy_case_records o WHERE o.tenant=c.tenant AND o.id<>c.id
      AND json_extract(o.state,'$.subject_binding.canonical_party_id')=s.party_id
      AND json_extract(o.state,'$.status.code') NOT IN ('completed','partially_completed','denied','cancelled','failed_terminal'))))
+ )
+ THEN RAISE(ABORT,'PRIVACY_COMPLETION_SOURCE_INVALID') END;
+ -- Validate actual saved export or active restriction effects.
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_case_records c
+  JOIN crm_privacy_action_plans a ON a.tenant=c.tenant AND a.case_id=c.id
+   AND a.id=json_extract(c.state,'$.action_plan_id')
+  JOIN crm_privacy_plan_approvals v ON v.tenant=a.tenant AND v.case_id=a.case_id AND v.plan_id=a.id
+  JOIN crm_privacy_scope_captures s ON s.tenant=a.tenant AND s.id=a.capture_id
+  JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id
+   AND p.id=json_extract(s.state,'$.ownership_contact_id') AND p.version=json_extract(s.state,'$.ownership_contact_version')
+  WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.source_version
    AND (json_extract(c.state,'$.kind') NOT IN ('access','portability_export') OR EXISTS(
     SELECT 1 FROM crm_customer_data_privacy_exports e
     JOIN crm_customer_data_privacy_export_current q ON q.tenant=e.tenant AND q.id=e.id
@@ -2194,7 +2244,6 @@ CREATE TRIGGER crm_privacy_case_completion_guard
      AND e.privacy_case_id=c.id AND e.privacy_case_version=c.version AND e.approved_plan_id=a.id
      AND e.status='active' AND e.id=json_extract(NEW.report_state,'$.effect_id')))
  )
- OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
  THEN RAISE(ABORT,'PRIVACY_COMPLETION_SOURCE_INVALID') END;
  SELECT CASE WHEN (NEW.proof_state IS NOT NULL) IS NOT json_extract(NEW.report_state,'$.proof_erased')
   OR (NEW.party_state IS NOT NULL) IS NOT json_extract(NEW.report_state,'$.party_minimized')

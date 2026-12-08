@@ -3948,7 +3948,11 @@ pub(super) async fn finish_privacy_case(
                     .map_err(|error| worker::Error::RustError(error.code))?;
                     quality_inputs_state.push(
                         super::data_quality::prepare_privacy_input_minimization(
-                            db, tenant, target, &attempt, now_nanos(),
+                            db,
+                            tenant,
+                            target,
+                            &attempt,
+                            now_nanos(),
                         )
                         .await?,
                     );

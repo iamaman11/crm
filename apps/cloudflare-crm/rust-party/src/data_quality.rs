@@ -1685,7 +1685,9 @@ pub(super) fn decode_approved_disclosure(
                     )
                 }
                 "crm.data-quality.evaluation-input" if row.version == 2 => {
-                    PrivacyQualityDisclosure::MinimizedInput(MinimizedQualityInput::decode(&row.state)?)
+                    PrivacyQualityDisclosure::MinimizedInput(MinimizedQualityInput::decode(
+                        &row.state,
+                    )?)
                 }
                 "crm.data-quality.rule-outcome" => PrivacyQualityDisclosure::Outcome(
                     decode_rule_outcome_state(bytes).map_err(|e| error(e.code))?,
@@ -1826,13 +1828,12 @@ pub(super) async fn privacy_scope_inventory(
                 if !matches || row.id <= after {
                     return Err(error("DATA_QUALITY_PRIVACY_SCOPE_MISMATCH"));
                 }
-                let evidence = if kind == "finding"
-                    || (kind == "evaluation-input" && row.version == "1")
-                {
-                    EvidenceClass::RetainMinimizedEvidence
-                } else {
-                    EvidenceClass::ImmutableRequiredEvidence
-                };
+                let evidence =
+                    if kind == "finding" || (kind == "evaluation-input" && row.version == "1") {
+                        EvidenceClass::RetainMinimizedEvidence
+                    } else {
+                        EvidenceClass::ImmutableRequiredEvidence
+                    };
                 resources.push(
                     ScopeResource::new(
                         format!("crm.data-quality.{kind}"),
