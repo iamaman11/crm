@@ -119,6 +119,12 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
   assert.equal(effect[0]?.n,submittedRace.status===200?1:0);
   assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,{...raceRegistration,registrationId:"partner-"+randomUUID(),precondition:key()})).status,403);
   console.log(JSON.stringify({event:"crm.native.partner-grant-revoke-race",result:"PASS",no_post_revoke_effect:true,registration_status:submittedRace.status}));
+  const browserDealId="deal-"+randomUUID();
+  const browserDealCreated=await fixtureRpc(dispatch,rpc.createDeal,admin,{
+    dealId:browserDealId,name:"External partner browser test "+randomUUID(),
+    accountId:customerAccountId,stage:deal.stage,amount:deal.amount,precondition:key()
+  });
+  assert.equal(browserDealCreated.body.deal?.dealId,browserDealId);
   const browser=await chromium.launch({headless:true});
   const browserPartnerSubject="browser-external-partner@example.test";
   let browserPartnerLink="";
@@ -127,7 +133,7 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
     try {
       const page=await adminContext.newPage();
       const grantsResponse=page.waitForResponse(response=>response.url().endsWith("/crm.sales.v2.DealService/ListDealPartnerGrants"));
-      await page.goto(base+"/#sales/"+encodeURIComponent(dealId));
+      await page.goto(base+"/#sales/"+encodeURIComponent(browserDealId));
       assert.equal((await grantsResponse).headers()["x-crm-source-sha"],sourceSha);
       const panel=page.getByRole("region",{name:"Права регистрации партнёров",exact:true});
       await panel.getByLabel("Организация для права партнёра",{exact:true}).selectOption(winner.partnerAccountId);
@@ -142,6 +148,7 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
       await panel.getByLabel("Организация для права партнёра",{exact:true}).selectOption(winner.partnerAccountId);
       await panel.getByLabel("Внешний партнёр без членства в CRM",{exact:true}).check();
       await panel.getByLabel("Email внешнего партнёра",{exact:true}).fill(browserPartnerSubject);
+      await panel.getByLabel("Разрешённый вид вклада",{exact:true}).selectOption(String(PartnerContribution.INFLUENCE));
       await panel.getByLabel("Срок действия права партнёра",{exact:true}).fill(new Date(Date.now()+60_000).toISOString().slice(0,23));
       await panel.getByRole("button",{name:"Выдать право регистрации партнёра",exact:true}).click();
       await panel.getByText(new RegExp(browserPartnerSubject+".*Действует")).waitFor();
@@ -153,7 +160,7 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
     const viewerContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},timezoneId:"UTC",viewport:{width:390,height:844}});
     try {
       const page=await viewerContext.newPage();
-      await page.goto(base+"/#sales/"+encodeURIComponent(dealId));
+      await page.goto(base+"/#sales/"+encodeURIComponent(browserDealId));
       const panel=page.getByRole("region",{name:"Права регистрации партнёров",exact:true});
       await panel.getByText(/native-viewer@example.test.*Отозвано/).first().waitFor();
       assert.equal(await panel.getByRole("button",{name:"Подать регистрацию по праву",exact:true}).count(),0);
@@ -182,7 +189,7 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
       assert.equal(await page.getByRole("button",{name:"Подать регистрацию",exact:true}).count(),0);
       const browserGrantId=decodeURIComponent(browserPartnerLink.split("/")[1]??"");
       await fixtureRpc(dispatch,rpc.revokeDealPartnerGrant,admin,{
-        grantId:browserGrantId,dealId,precondition:{...key(),expectedVersion:1n}
+        grantId:browserGrantId,dealId:browserDealId,precondition:{...key(),expectedVersion:1n}
       });
       const deniedResponse=page.waitForResponse(response=>response.url().endsWith("/crm.sales.v2.DealService/GetPartnerPortal"));
       await page.reload();
