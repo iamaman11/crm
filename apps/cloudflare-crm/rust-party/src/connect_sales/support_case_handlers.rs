@@ -838,7 +838,9 @@ impl wire::CaseService for SupportV2Service {
         let input = req.to_owned_message();
         checked_id(&input.case_id)?;
         if input.expected_case_version <= 0 {
-            return Err(ConnectError::invalid_argument("SUPPORT_CASE_VERSION_REQUIRED"));
+            return Err(ConnectError::invalid_argument(
+                "SUPPORT_CASE_VERSION_REQUIRED",
+            ));
         }
         let pre = input.precondition.as_option();
         let create = pre.is_some_and(|value| value.expected_version.is_none());
@@ -897,12 +899,14 @@ impl wire::CaseService for SupportV2Service {
             owner::public_reply_evidence(&db, &self.0.tenant, &input.case_id, key)
                 .await
                 .map_err(|e| self.read_error(e))?
-                .map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
-                    request_id: self.0.request_id.clone(),
-                    resource_version: version,
-                    original_request_id,
-                    ..Default::default()
-                })
+                .map(
+                    |(version, original_request_id)| core_v2::MutationCommitEvidence {
+                        request_id: self.0.request_id.clone(),
+                        resource_version: version,
+                        original_request_id,
+                        ..Default::default()
+                    },
+                )
         } else {
             None
         };

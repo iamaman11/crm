@@ -882,7 +882,16 @@ pub(super) async fn add_public_reply(
     expected: i64,
     body: &str,
 ) -> Result<WriteResult<Saved<PublicReply>>> {
-    let fingerprint = digest(ctx, ("public_reply", case_id, expected_case_version, expected, body))?;
+    let fingerprint = digest(
+        ctx,
+        (
+            "public_reply",
+            case_id,
+            expected_case_version,
+            expected,
+            body,
+        ),
+    )?;
     match prior_public_reply(ctx).await {
         Ok(Some(record)) => return Ok(saved_public_reply(record, &fingerprint, ctx)),
         Ok(None) => (),
