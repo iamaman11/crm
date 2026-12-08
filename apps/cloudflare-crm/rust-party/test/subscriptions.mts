@@ -83,7 +83,14 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   const renewed=await fixtureRpc(dispatch,rpc.renewSubscriptionPeriod,admin,renewal);
   assert.equal(renewed.body.subscription?.version,4n);
   assert.deepEqual(renewed.body.subscription?.balances,[]);
-  assert.equal((await fixtureRpc(dispatch,rpc.renewSubscriptionPeriod,admin,renewal)).body.receipt?.replayed,true);
+  const renewalReplay=(await fixtureRpc(dispatch,rpc.renewSubscriptionPeriod,admin,renewal)).body.receipt;
+  const renewalRequestId=renewed.body.receipt?.requestId;
+  assert.ok(renewalRequestId);
+  assert.equal(renewalReplay?.replayed,true);
+  assert.equal(renewalReplay?.originalRequestId,renewalRequestId);
+  const renewalRead=(await fixtureRpc(dispatch,rpc.getSubscription,viewer,{subscriptionId,receiptIdempotencyKey:renewal.precondition.idempotencyKey})).body.confirmedMutation;
+  assert.equal(renewalRead?.resourceVersion,4n);
+  assert.equal(renewalRead?.originalRequestId,renewalRequestId);
   const cs=CustomerSuccessService.method;
   const adoptionInput={accountId,snapshotId:"adoption-zero-"+randomUUID(),rubricVersion:"cs-health-v1",precondition:key()};
   const zero=(await fixtureRpc(dispatch,cs.refreshHealth,admin,adoptionInput)).body.snapshot;
@@ -96,7 +103,8 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   const firstRetention=zero?.inputs?.adoption?.retention?.periods.find(p=>p.subscriptionId===subscriptionId&&p.outcome==="renewed");
   assert.equal(firstRetention?.subscriptionVersion,3n);
   assert.equal(firstRetention?.outcomeVersion,4n);
-  assert.equal(firstRetention?.originalRequestId,renewed.body.receipt?.originalRequestId);
+  assert.equal(firstRetention?.originalRequestId,renewalRequestId);
+  assert.equal(firstRetention?.originalRequestId,renewalRead?.originalRequestId);
   assert.equal(zero?.inputs?.adoption?.retention?.confirmedRenewals,1);
 
   const candidates=["A","B"].map(label=>({...grant,amount:6n,sourceReference:"usage-"+label+"-"+randomUUID(),precondition:pre(4n)}));
