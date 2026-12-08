@@ -1365,6 +1365,12 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal(isolatedAccessClosed.privacyCase?.status,isolatedFile.unresolvedItemCount===0?PrivacyCaseStatus.COMPLETED:PrivacyCaseStatus.PARTIALLY_COMPLETED);
  assert.deepEqual((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:isolatedAccess.caseId})).body.completion,isolatedAccessClosed.completion);
  assert.equal((await fixtureRpcError(dispatch,privacy.savePrivacyExport,admin,isolatedFileInput)).body.code,"failed_precondition");
+ const isolatedRelationship="privacy-terminal-relationship-"+randomUUID();
+ const isolatedRelationshipInput={relationshipId:isolatedRelationship,fromPartyId:id,toPartyId:isolatedParty,
+   type:{code:"employment",directionality:1,fromRole:"employer",toRole:"employee"},
+   validFrom:{seconds:1700000000n,nanos:0},validUntil:{seconds:1800000000n,nanos:0},
+   precondition:{idempotencyKey:"create-"+isolatedRelationship}};
+ await fixtureRpc(dispatch,PartyRelationshipService.method.createPartyRelationship,admin,isolatedRelationshipInput);
  const isolatedErase=await approveIsolated(PrivacyCaseKind.ERASURE);
  const isolatedFinish={caseId:isolatedErase.caseId,planDigest:isolatedErase.planDigest,acceptPartial:true,
    precondition:{expectedVersion:7n,idempotencyKey:"finish-"+isolatedErase.caseId}};
@@ -1378,11 +1384,13 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  }
  const priorPartyRows=await sql("SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",isolatedParty);
  const priorContactRows=await sql("SELECT state,version FROM crm_contact_point_records WHERE tenant=? AND id=?","tenant-a",isolatedContact);
+ const priorRelationship=await sql("SELECT state,version FROM crm_party_relationship_records WHERE tenant=? AND id=?","tenant-a",isolatedRelationship);
  await sql("CREATE TRIGGER fixture_final_proof_rollback BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+isolatedErase.caseId+"' AND NEW.action='customer_privacy.case.finish' BEGIN SELECT RAISE(ABORT,'test final rollback'); END");
  try{
    assert.equal((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,isolatedFinish)).body.code,"unavailable");
    assert.deepEqual(await sql("SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",isolatedParty),priorPartyRows);
    assert.deepEqual(await sql("SELECT state,version FROM crm_contact_point_records WHERE tenant=? AND id=?","tenant-a",isolatedContact),priorContactRows);
+   assert.deepEqual(await sql("SELECT state,version FROM crm_party_relationship_records WHERE tenant=? AND id=?","tenant-a",isolatedRelationship),priorRelationship);
  }finally{await sql("DROP TRIGGER fixture_final_proof_rollback");}
  const finalIsolated=(await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,isolatedFinish)).body;
  assert.equal(finalIsolated.completion?.proofErased,true);
@@ -1396,6 +1404,25 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.equal((await fixtureRpcError(dispatch,PartyService.method.createParty,admin,isolatedPartyInput)).body.code,"aborted");
  assert.equal((await fixtureRpcError(dispatch,PartyService.method.updateParty,admin,{
    partyId:isolatedParty,displayName:isolatedName,precondition:{expectedVersion:2n,idempotencyKey:"resurrect-"+isolatedParty}})).body.code,"failed_precondition");
+ const finalRelationship=(await fixtureRpc(dispatch,PartyRelationshipService.method.getPartyRelationship,admin,{
+   relationshipId:isolatedRelationship,receiptIdempotencyKey:isolatedRelationshipInput.precondition.idempotencyKey})).body;
+ assert.equal(finalRelationship.relationship?.version,2n);
+ assert.equal(finalRelationship.relationship?.status,2);
+ assert.equal(finalRelationship.relationship?.fromPartyId,id);
+ assert.equal(finalRelationship.relationship?.toPartyId,isolatedParty);
+ assert.equal(finalRelationship.relationship?.type?.code,"employment");
+ assert.equal(finalRelationship.relationship?.validFrom,undefined);
+ assert.equal(finalRelationship.relationship?.validUntil,undefined);
+ assert.equal(finalRelationship.confirmedMutation?.resourceVersion,1n);
+ const relationReplay=(await fixtureRpc(dispatch,PartyRelationshipService.method.createPartyRelationship,admin,isolatedRelationshipInput)).body;
+ assert.equal(relationReplay.receipt?.replayed,true);
+ assert.equal(relationReplay.relationship?.version,1n);
+ assert.equal(relationReplay.relationship?.validFrom,undefined);
+ assert.equal(relationReplay.relationship?.validUntil,undefined);
+ assert.equal((await fixtureRpcError(dispatch,PartyRelationshipService.method.updatePartyRelationship,admin,{
+   relationshipId:isolatedRelationship,status:1,precondition:{expectedVersion:2n,idempotencyKey:"restore-"+isolatedRelationship}})).body.code,"failed_precondition");
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_party_relationship_receipts WHERE tenant=? AND json_extract(state,'$.party_relationship_id')=? AND (json_extract(state,'$.valid_from_unix_nanos') IS NOT NULL OR json_extract(state,'$.valid_until_unix_nanos') IS NOT NULL)","tenant-a",isolatedRelationship))[0]?.n,0);
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-relationship-minimization",result:"PASS",topology_preserved:true,temporal_data_removed:true,receipt_version:true,atomic_rollback:true,no_resurrection:true}));
  const finalContact=(await fixtureRpc(dispatch,contact.getContactPoint,admin,{
    contactPointId:isolatedContact,receiptIdempotencyKey:isolatedContactInput.precondition.idempotencyKey})).body;
  assert.equal(finalContact.contactPoint?.verified,false);
@@ -1424,9 +1451,17 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  const followAccountInput={accountId:followAccount,primaryPartyId:followParty,name:"Private follow-up account",
    precondition:{idempotencyKey:"create-"+followAccount}};
  await fixtureRpc(dispatch,AccountService.method.createAccount,admin,followAccountInput);
+ const heldCounterparty="privacy-followup-counterparty-"+randomUUID();
+ await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
+   partyId:heldCounterparty,kind:PartyKind.PERSON,displayName:"Counterparty under hold",
+   precondition:{idempotencyKey:"create-"+heldCounterparty}});
+ const counterpartyHold="hold-"+heldCounterparty;
+ await fixtureRpc(dispatch,privacy.placeLegalHold,admin,{
+   ...holdInput,holdId:counterpartyHold,partyId:heldCounterparty,
+   precondition:{idempotencyKey:"place-"+counterpartyHold}});
  const followRelationship="privacy-followup-relationship-"+randomUUID();
  await fixtureRpc(dispatch,PartyRelationshipService.method.createPartyRelationship,admin,{
-   relationshipId:followRelationship,fromPartyId:id,toPartyId:followParty,
+   relationshipId:followRelationship,fromPartyId:heldCounterparty,toPartyId:followParty,
    type:{code:"employment",directionality:1,fromRole:"employer",toRole:"employee"},
    precondition:{idempotencyKey:"create-"+followRelationship}});
  const followQuality=(await fixtureRpc(dispatch,DataQualityEvaluationService.method.requestPartyEvaluation,admin,{
@@ -1455,7 +1490,7 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.deepEqual(await sql("SELECT state FROM crm_data_quality_rule_outcomes WHERE tenant=? AND job_id=? ORDER BY outcome_id","tenant-a",followQuality),outcomesBefore);
  await assert.rejects(sql("UPDATE crm_data_quality_evaluation_inputs SET state=?,privacy_version=1 WHERE tenant=? AND job_id=?",string(originalInput?.state),"tenant-a",followQuality));
  assert.ok(!firstPartial.completion?.unresolved.some(item=>item.resourceId===followAccount));
- assert.ok(firstPartial.completion?.unresolved.some(item=>item.resourceId===followRelationship&&item.reason==="owner_action_not_connected"));
+ assert.ok(firstPartial.completion?.unresolved.some(item=>item.resourceId===followRelationship&&item.reason==="relationship_counterparty_hold"));
  const accountAfter=(await fixtureRpc(dispatch,AccountService.method.getAccount,admin,{
    accountId:followAccount,receiptIdempotencyKey:followAccountInput.precondition.idempotencyKey})).body;
  assert.equal(accountAfter.account?.version,2n);
@@ -1477,6 +1512,9 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    original_association:true,receipt_version:true,historical_name_removed:true,no_resurrection:true}));
  assert.ok(firstPartial.completion?.unresolved.some(item=>item.resourceId===followContact&&item.reason==="proof_required_for_followup"));
  assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:followContact})).body.contactPoint?.verified,true);
+ assert.equal((await fixtureRpc(dispatch,PartyRelationshipService.method.getPartyRelationship,admin,{relationshipId:followRelationship})).body.relationship?.version,1n);
+ await fixtureRpc(dispatch,privacy.releaseLegalHold,admin,{
+   holdId:counterpartyHold,precondition:{expectedVersion:1n,idempotencyKey:"release-"+counterpartyHold}});
  const nextFollow=await approveIsolated(PrivacyCaseKind.ERASURE,followParty,followContact);
  assert.notEqual(nextFollow.caseId,firstFollow.caseId);
  assert.notDeepEqual(nextFollow.planDigest,firstFollow.planDigest);

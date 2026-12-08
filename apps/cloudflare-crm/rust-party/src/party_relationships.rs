@@ -144,6 +144,96 @@ pub(super) async fn load(
     .map(|row| decoded(&row.state))
     .transpose()
 }
+pub(super) async fn privacy_minimized(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT state FROM crm_privacy_relationship_minimizations WHERE tenant=? AND relationship_id=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(id)],
+    )?
+    .first::<Row>(None)
+    .await?
+    .is_some())
+}
+
+pub(super) async fn prepare_privacy_minimization(
+    db: &D1Database,
+    tenant: &str,
+    subject: &str,
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    key: &str,
+    at: i64,
+) -> Result<Option<Value>> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    let invalid = || worker::Error::RustError("RELATIONSHIP_PRIVACY_MINIMIZATION_INVALID".into());
+    let id = attempt.resource_id().as_str();
+    let relationship = load(db, tenant, id).await?.ok_or_else(invalid)?;
+    let source_version = relationship.version();
+    let other = if relationship.from_party_ref().as_str() == subject {
+        relationship.to_party_ref().as_str()
+    } else if relationship.to_party_ref().as_str() == subject {
+        relationship.from_party_ref().as_str()
+    } else {
+        return Err(invalid());
+    };
+    if u64::try_from(source_version).ok() != Some(attempt.resource_version())
+        || attempt.owner_module_id().as_str() != crm_party_relationships::MODULE_ID
+        || attempt.resource_type() != "crm.party-relationships.party-relationship"
+        || attempt.action_code() != "anonymize"
+        || privacy_minimized(db, tenant, id).await?
+        || at < relationship.updated_at_unix_nanos()
+    {
+        return Err(invalid());
+    }
+    // A counterparty hold must preserve this shared business relationship.
+    if bind(
+        db,
+        "SELECT state FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=? AND status='active' LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(other)],
+    )?
+    .first::<Row>(None)
+    .await?
+    .is_some()
+    {
+        return Ok(None);
+    }
+    // Match the existing owner privacy policy: retain topology and semantics,
+    // retire the relationship, and remove temporal validity.
+    let mut snapshot = relationship.snapshot();
+    snapshot.status = PartyRelationshipStatus::Inactive;
+    snapshot.valid_from_unix_nanos = None;
+    snapshot.valid_until_unix_nanos = None;
+    snapshot.updated_at_unix_nanos = at;
+    snapshot.version = source_version.checked_add(1).ok_or_else(invalid)?;
+    let minimized =
+        PartyRelationship::rehydrate(snapshot).map_err(|error| worker::Error::RustError(error.code))?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(|error| worker::Error::RustError(error.code))?;
+    let attempt_state = String::from_utf8(
+        encode_owner_action_attempt_state(attempt)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid())?;
+    let outcome_state = String::from_utf8(
+        encode_owner_action_outcome_state(&outcome)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid())?;
+    Ok(Some(json!({
+        "relationship_id": id,
+        "source_version": source_version,
+        "result_version": minimized.version(),
+        "state": encoded(&minimized)?,
+        "attempt_state": attempt_state,
+        "outcome_state": outcome_state,
+        "idem_key": key,
+        "idem_digest": digest("privacy-minimize", id, &attempt_state)?
+    })))
+}
+
 pub(super) fn prepare_approved_disclosure(
     db: &D1Database,
     actor: &super::access::Actor,
@@ -422,6 +512,12 @@ pub(super) async fn update_typed(
             ErrorCode::NotFound,
         )));
     };
+    if privacy_minimized(db, tenant, id).await? {
+        return Ok(Err(MutationFailure::domain(
+            "PARTY_RELATIONSHIPS_PRIVACY_MINIMIZED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
     let from = input
         .valid_from
         .resolve(relationship.valid_from_unix_nanos());
