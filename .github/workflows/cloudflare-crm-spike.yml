@@ -20,7 +20,7 @@ jobs:
   cloudflare-crm-spike:
     if: github.event.deleted == false
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       bundle_name: ${{ steps.seal.outputs.bundle_name }}
     steps:
