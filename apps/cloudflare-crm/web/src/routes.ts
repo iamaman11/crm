@@ -272,6 +272,12 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       return {kind:"not-found",path:source};
     return {kind:"section",screen:"telegram",partyId,accountId:"",...(id?{conversationId:id}:{}),...(entryKey?{telegramEntryKey:entryKey}:{})};
   }
+  const validProjectDay=(day:string)=>{
+    if(!day)return true;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return false;
+    const d=new Date(day+"T00:00:00Z");
+    return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===day;
+  };
   if(path==="customer-project"){
     const id=params.get("grantId")??"";
     if([...params.keys()].length!==1||!validTeamId(id))return {kind:"not-found",path:source};
@@ -284,7 +290,7 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const owner=params.get("owner")??"",search=params.get("search")??"",day=params.get("day")??"",status=params.get("status")??"";
     if([...params.keys()].some(k=>!allowed.includes(k)||params.getAll(k).length!==1)||
        !view||(projectId&&!validTeamId(projectId))||(accountId&&!validTeamId(accountId))||
-       !validSalesOwner(owner)||!isDiscoveryQuery(search)||(day&&!parseDate(day))||
+       !validSalesOwner(owner)||!isDiscoveryQuery(search)||!validProjectDay(day)||
        !["","1","2","3","4","5"].includes(status))return {kind:"not-found",path:source};
     return {kind:"section",screen:"projects",partyId:"",accountId,projectSelection:{projectId,view,accountId,owner,search,day,status}};
   }
@@ -295,7 +301,7 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const mine=params.get("mine");
     if([...params.keys()].some(k=>!allowed.includes(k)||params.getAll(k).length!==1)||!tab||
        [workOrderId,appointmentId,accountId].some(id=>id&&!validTeamId(id))||(workOrderId&&appointmentId)||
-       (workOrderId&&tab!=="orders")||(appointmentId&&tab!=="schedule")||(day&&!parseDate(day))||
+       (workOrderId&&tab!=="orders")||(appointmentId&&tab!=="schedule")||!validProjectDay(day)||
        (mine!==null&&mine!=="1"))return {kind:"not-found",path:source};
     return {kind:"section",screen:"field-service",partyId:"",accountId,fieldSelection:{workOrderId,appointmentId,tab,accountId,day,mine:mine==="1"}};
   }

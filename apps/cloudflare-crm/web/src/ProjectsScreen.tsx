@@ -76,6 +76,7 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
   const me=useStaff();const admin=me.data?.active===true&&me.data.role===MemberRole.ADMIN;
   const owners=useOwners();const choices=owners.data?.choices??[];
   const [cursor,setCursor]=useState("");const [creating,setCreating]=useState(false);const [draftId,setDraftId]=useState(newId);
+  const [portfolioRevision,setPortfolioRevision]=useState(0);
   const list=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(selection.projectId)return undefined;
     const owner=ownerWire(selection.owner);const bounds=dateBounds(selection.day);
@@ -89,7 +90,7 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
     if(!selection.projectId)return undefined;
     return (await api.projects.getProject({projectId:selection.projectId},{signal})).project;
   },[selection.projectId]));
-  const refresh=async()=>{await Promise.all([list.reload(),detail.reload()]);};
+  const refresh=async()=>{await Promise.all([list.reload(),detail.reload()]);setPortfolioRevision(v=>v+1);};
   const mutation=useMutation({storageKey:"crm.projects.pending.v1",lookup:async({resourceId,key},signal)=>{
     const [kind="",id=""]=resourceId.split("/");
     if(kind==="project")return (await api.projects.getProject({projectId:id,receiptIdempotencyKey:key},{signal})).confirmedMutation;
@@ -105,7 +106,7 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
     <QueryNotice query={me}/><QueryNotice query={owners}/><MutationNotice state={mutation}/>
     {selection.projectId?<><p><a href={projectHref({...selection,projectId:""})}>К портфелю</a></p><QueryNotice query={detail}/>
       {detail.data&&<ProjectDetail project={detail.data} choices={choices} admin={admin} mutation={mutation} refresh={refresh}/>}</>:<>
-      <Portfolio accountId={selection.accountId}/>
+      <Portfolio key={portfolioRevision} accountId={selection.accountId}/>
       <AccountPicker label="Клиент: фильтр" required={false} value={selection.accountId} onSelect={accountId=>setFilter({accountId})}/>
       <FormGrid>
         <SelectField label="Ответственный: фильтр" value={selection.owner} onChange={e=>setFilter({owner:e.target.value})}><option value="">Все</option>{choices.map(c=><option key={c.value} value={c.value}>{c.label}</option>)}</SelectField>

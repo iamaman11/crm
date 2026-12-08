@@ -25,6 +25,8 @@ import {ReviewScreen} from "./ReviewScreen";
 import {PrivacyScreen} from "./PrivacyScreen";
 import {EnrichmentScreen} from "./EnrichmentScreen";
 import {KnowledgeScreen} from "./KnowledgeScreen";
+import {ProjectsScreen,CustomerProjectScreen} from "./ProjectsScreen";
+import {FieldWorkScreen} from "./FieldWorkScreen";
 import {DataScreen} from "./DataScreen";
 import {ServiceScreen} from "./ServiceScreen";
 import {CustomerSuccessScreen} from "./CustomerSuccessScreen";
@@ -43,6 +45,7 @@ function unreachable(screen:never):never {throw Error("Unknown CRM screen "+scre
 function App() {
   const hash=useSyncExternalStore(subscribeNavigation,currentRouteHash);
   const route=useMemo(()=>parseRoute(hash,accountFilterStatuses),[hash]);
+  if(route.kind==="customer-project")return <CustomerProjectScreen key={route.grantId} grantId={route.grantId}/>;
   const current=route.kind==="workday"?"workday":route.kind==="insights"?"insights":route.kind==="accounts"||route.kind==="account"||route.kind==="account-create"?"accounts":route.kind==="deal"?"sales":route.kind==="search"?"search":route.kind==="section"?route.screen:"";
   const content=route.kind==="insights"?<IntelligenceScreen {...(route.historyZone?{historyZone:route.historyZone}:{})}
       key={[route.start,route.end,route.pipelineId,route.includeArchived,route.compare,route.owner??"",route.historyZone??"UTC"].join("/")}
@@ -83,6 +86,8 @@ function App() {
     route.screen==="enrichment"?<EnrichmentScreen key={route.partyId} initialPartyId={route.partyId}/>:route.screen==="data"?<DataScreen/>:
     route.screen==="service"?<ServiceScreen key={route.caseId??route.partyId+"/"+route.accountId}
       initialPartyId={route.partyId} initialAccountId={route.accountId} focusedCaseId={route.caseId??""}/>:
+    route.screen==="projects"?<ProjectsScreen key={hash} {...(route.projectSelection?{selection:route.projectSelection}:{})}/>:
+    route.screen==="field-service"?<FieldWorkScreen key={hash} {...(route.fieldSelection?{selection:route.fieldSelection}:{})}/>:
     route.screen==="knowledge"?<KnowledgeScreen key={route.knowledgeSelection?JSON.stringify(route.knowledgeSelection):""} initialRevision={route.knowledgeSelection}/>:
     route.screen==="customer-success"?<CustomerSuccessScreen key={route.accountId} initialAccountId={route.accountId}/>:unreachable(route.screen);
   return <AppShell productName="CRM" accountSlot={<ThemePicker/>}
