@@ -1066,11 +1066,53 @@ pub(super) async fn add_public_reply(
     };
     // The receipt is the immutable reply row itself. The audit trigger is in
     // the same statement, so a failed audit cannot leave a visible message.
-    let reply_statement = bind(ctx.db,
+    let reply_statement = bind(
+        ctx.db,
         "INSERT INTO crm_support_public_replies(tenant,case_id,version,case_version,body,actor,occurred_at,idem_key,idem_digest,request_id,customer_grant_id,template_id,template_version,template_steps,public_sla_version,public_sla_clock,macro_action,macro_reason) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_support_cases WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)) AND COALESCE((SELECT MAX(version) FROM crm_support_public_replies WHERE tenant=? AND case_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_support_public_replies WHERE tenant=? AND idem_key=?) AND (? IS NULL OR EXISTS(SELECT 1 FROM crm_support_portal_case_authority g WHERE g.tenant=? AND g.grant_id=? AND g.case_id=? AND g.subject=? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER))))",
-        &[text(ctx.tenant),text(case_id),number(version),number(expected_case_version),text(&body),text(ctx.actor),number(occurred_at),text(ctx.key),text(&fingerprint),text(ctx.request_id),optional(customer_grant),optional(application.as_ref().map(|a|a.template_id.as_str())),application.as_ref().map(|a|number(a.template_version)).unwrap_or(JsValue::NULL),optional(template_steps.as_deref()),public_sla_version.map(number).unwrap_or(JsValue::NULL),optional(public_sla_clock.as_deref()),optional(macro_change.as_ref().map(|(_,kind,_,_,_)|*kind)),optional(macro_change.as_ref().map(|(_,_,reason,_,_)|reason.as_str())),
-          text(ctx.tenant),text(case_id),number(expected_case_version),text(ctx.tenant),text(case_id),number(expected),text(ctx.tenant),text(ctx.key),
-          optional(customer_grant),text(ctx.tenant),optional(customer_grant),text(case_id),text(ctx.actor),number(occurred_at),number(now),number(now)])?;
+        &[
+            text(ctx.tenant),
+            text(case_id),
+            number(version),
+            number(expected_case_version),
+            text(&body),
+            text(ctx.actor),
+            number(occurred_at),
+            text(ctx.key),
+            text(&fingerprint),
+            text(ctx.request_id),
+            optional(customer_grant),
+            optional(application.as_ref().map(|a| a.template_id.as_str())),
+            application
+                .as_ref()
+                .map(|a| number(a.template_version))
+                .unwrap_or(JsValue::NULL),
+            optional(template_steps.as_deref()),
+            public_sla_version.map(number).unwrap_or(JsValue::NULL),
+            optional(public_sla_clock.as_deref()),
+            optional(macro_change.as_ref().map(|(_, kind, _, _, _)| *kind)),
+            optional(
+                macro_change
+                    .as_ref()
+                    .map(|(_, _, reason, _, _)| reason.as_str()),
+            ),
+            text(ctx.tenant),
+            text(case_id),
+            number(expected_case_version),
+            text(ctx.tenant),
+            text(case_id),
+            number(expected),
+            text(ctx.tenant),
+            text(ctx.key),
+            optional(customer_grant),
+            text(ctx.tenant),
+            optional(customer_grant),
+            text(case_id),
+            text(ctx.actor),
+            number(occurred_at),
+            number(now),
+            number(now),
+        ],
+    )?;
     let write = if let Some((changed, kind, reason, note, sla)) = macro_change {
         // The reply's original receipt is the execution receipt. A guarded
         // original Case update and the original SLA event share its transaction.
@@ -1106,10 +1148,9 @@ pub(super) async fn add_public_reply(
         let mut statements = vec![reply_statement, case_statement];
         statements.extend(sla);
         ctx.db.batch(statements).await.and_then(|results| {
-            results
-                .into_iter()
-                .next()
-                .ok_or_else(|| worker::Error::RustError("missing Support macro batch result".into()))
+            results.into_iter().next().ok_or_else(|| {
+                worker::Error::RustError("missing Support macro batch result".into())
+            })
         })
     } else {
         reply_statement.run().await

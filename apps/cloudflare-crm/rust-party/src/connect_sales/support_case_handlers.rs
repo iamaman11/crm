@@ -1256,7 +1256,11 @@ impl wire::CaseService for SupportV2Service {
                     buffa::EnumValue::Known(Action::CASE_REPLY_MACRO_ACTION_RESOLVE) => {
                         Some(MacroAction::Resolve)
                     }
-                    _ => return Err(ConnectError::invalid_argument("SUPPORT_MACRO_ACTION_INVALID")),
+                    _ => {
+                        return Err(ConnectError::invalid_argument(
+                            "SUPPORT_MACRO_ACTION_INVALID",
+                        ));
+                    }
                 };
                 Ok(owner::reply_templates::Application {
                     template_id: app.template_id.clone(),
