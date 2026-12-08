@@ -99,6 +99,14 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.equal(races.filter(row=>row.status===200).length,1);
   assert.ok(races.every(row=>[200,409,503].includes(row.status)));
   assert.equal((await get()).body.thread?.version,7n);
+  const viewerRead={threadId,precondition:{idempotencyKey:randomUUID(),expectedVersion:7n}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.markWebChatThreadRead,knownService,viewerRead)).status,403);
+  assert.equal((await fixtureRpc(dispatch,rpc.markWebChatThreadRead,viewer,viewerRead)).body.receipt?.resourceVersion,8n);
+  assert.equal((await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId})).body.thread?.unread,false);
+  assert.equal((await get()).body.thread?.unread,true,"another employee's read cannot clear my unread position");
+  const reassignment={...assign,employeeIdentity:"native-viewer@example.test",precondition:{idempotencyKey:randomUUID(),expectedVersion:8n}};
+  assert.equal((await fixtureRpc(dispatch,rpc.assignWebChatThread,admin,reassignment)).body.receipt?.resourceVersion,9n);
+  assert.equal((await get()).body.thread?.assignedIdentity,"native-viewer@example.test");
 
   const snapshot=async()=>await sql("SELECT (SELECT COUNT(*) FROM crm_web_chat_events WHERE tenant='tenant-a') AS events,(SELECT COUNT(*) FROM crm_web_chat_receipts WHERE tenant='tenant-a') AS receipts,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id='tenant-a' AND action LIKE 'communications.web_chat.%') AS audits");
   const before=await snapshot();
@@ -140,7 +148,7 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   const disable={sourceId,enabled:false,precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}};
   const disabled=await fixtureRpc(dispatch,rpc.setWebChatSourceEnabled,admin,disable);
   assert.equal(disabled.body.receipt?.resourceVersion,2n);
-  const denied=await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{...first,providerEventId:"after-revoke",precondition:{idempotencyKey:randomUUID(),expectedVersion:7n}});
+  const denied=await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{...first,providerEventId:"after-revoke",precondition:{idempotencyKey:randomUUID(),expectedVersion:9n}});
   assert.ok([403,404].includes(denied.status));
   assert.equal((await get()).body.thread?.sourceEnabled,false);
   assert.equal((await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId,page:{pageSize:25}})).body.entries.length,5);

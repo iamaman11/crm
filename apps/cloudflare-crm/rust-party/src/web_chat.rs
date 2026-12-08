@@ -417,7 +417,11 @@ pub(super) async fn timeline(env:&Env,actor:&Actor,thread_id:&str,cursor:&str,si
 
 pub(super) async fn operator_event(env:&Env,op:&Mutation<'_>,thread_id:&str,expected:i64,employee:Option<&str>)->Result<Receipt>{
     let db=db(env)?;
-    human_admin(&db,op.actor).await?;
+    if employee.is_some() {
+        human_admin(&db,op.actor).await?;
+    } else if op.actor.identity.starts_with("service:") {
+        return Err(Error::Forbidden);
+    }
     let operation=if employee.is_some(){"assign"}else{"read"};
     let hash=digest(&[operation,thread_id,&expected.to_string(),employee.unwrap_or_default()]);
     if let Some(saved)=receipt(&db,op.actor,op.key).await?{return saved.check(&hash);}
@@ -426,7 +430,7 @@ pub(super) async fn operator_event(env:&Env,op:&Mutation<'_>,thread_id:&str,expe
     if let Some(employee)=employee{
         if employee.starts_with("service:")||employee.is_empty()||employee.len()>254{return Err(Error::Invalid);}
         if selected.handling=="bot"||selected.assigned_identity.as_deref()==Some(employee){return Err(Error::Conflict);}
-        if statement(&db,"SELECT email FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND role='admin'",
+        if statement(&db,"SELECT email FROM crm_users WHERE tenant_id=? AND email=? AND active=1",
             &[j(&op.actor.tenant),j(employee)])?.first::<String>(Some("email")).await.map_err(|_|Error::Storage)?.is_none(){
             return Err(Error::Forbidden);
         }

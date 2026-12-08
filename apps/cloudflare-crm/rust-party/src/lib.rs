@@ -489,7 +489,7 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     (
         "/crm.communications.v2.WebChatService/MarkWebChatThreadRead",
         RpcPolicy {
-            permission: RpcPermission::Write,
+            permission: RpcPermission::SelfWrite,
         },
     ),
     (

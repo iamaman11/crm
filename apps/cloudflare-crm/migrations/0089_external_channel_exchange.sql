@@ -513,13 +513,14 @@ CREATE TABLE crm_web_chat_read_positions (
 );
 CREATE TRIGGER crm_web_chat_operator_guard BEFORE INSERT ON crm_web_chat_operator_events BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
-   AND u.email=NEW.actor_identity AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+   AND u.email=NEW.actor_identity AND u.active=1 AND u.email NOT LIKE 'service:%'
+   AND (NEW.operation='read' OR u.role='admin'))
  OR NOT EXISTS(SELECT 1 FROM crm_web_chat_threads t WHERE t.tenant=NEW.tenant
    AND t.source_id=NEW.source_id AND t.thread_id=NEW.thread_id AND t.version=NEW.base_version)
  THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_OPERATOR_FENCE') END;
  SELECT CASE WHEN NEW.operation='assign' AND (
    NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.employee_identity
-     AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+     AND u.active=1 AND u.email NOT LIKE 'service:%')
    OR NOT EXISTS(SELECT 1 FROM crm_web_chat_threads t WHERE t.tenant=NEW.tenant AND t.thread_id=NEW.thread_id
      AND t.handling IN ('waiting','human') AND t.assigned_identity IS NOT NEW.employee_identity))
  THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_ASSIGNMENT_INVALID') END;

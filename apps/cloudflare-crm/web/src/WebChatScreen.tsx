@@ -83,13 +83,13 @@ function Entry({entry}:{entry:WebChatTimelineEntry}){
   </div>;
 }
 
-function ThreadControls({thread,refresh}:{thread:WebChatThread;refresh:Refresh}){
+function ThreadControls({thread,refresh,admin}:{thread:WebChatThread;refresh:Refresh;admin:boolean}){
   const [employee,setEmployee]=useState("");
-  const members=useQuery(useCallback(allMembers,[]));
+  const members=useQuery(useCallback((signal:AbortSignal)=>admin?allMembers(signal):Promise.resolve([]),[admin]));
   const assignment=useMutation({storageKey:"crm.webchat.assign.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
   const reading=useMutation({storageKey:"crm.webchat.read.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
   return <>
-    {thread.handling!==WebChatHandling.BOT&&<form className={styles.settingsForm} onSubmit={event=>{
+    {admin&&thread.handling!==WebChatHandling.BOT&&<form className={styles.settingsForm} onSubmit={event=>{
       event.preventDefault();if(!employee||assignment.busy||assignment.pending)return;
       void assignment.runIntent(()=>prepareMutation((input:Parameters<typeof api.webChat.assignWebChatThread>[0])=>api.webChat.assignWebChatThread(input),{
         threadId:thread.threadId,employeeIdentity:employee,precondition:{idempotencyKey:assignment.key,expectedVersion:thread.version},
@@ -99,7 +99,7 @@ function ThreadControls({thread,refresh}:{thread:WebChatThread;refresh:Refresh})
       <label>Ответственный сотрудник<select value={employee} disabled={assignment.busy||assignment.pending||members.busy||members.stale||!!members.error}
         onChange={e=>{setEmployee(e.target.value);assignment.changed();}}>
         <option value="">Выберите сотрудника</option>
-        {members.data?.filter(item=>item.active&&humanMember(item.email)&&item.role===MemberRole.ADMIN&&item.email!==thread.assignedIdentity)
+        {members.data?.filter(item=>item.active&&humanMember(item.email)&&item.email!==thread.assignedIdentity)
           .map(item=><option key={item.email} value={item.email}>{item.email}</option>)}
       </select></label>
       <Button type="submit" disabled={!employee||assignment.busy||assignment.pending}>Назначить сотрудника</Button>
@@ -131,7 +131,7 @@ function ThreadDetail({sourceId,threadId,entryId,admin,refresh}:{sourceId:string
       <p>{thread.unread?"Есть непрочитанные сообщения":"Нет непрочитанных сообщений"}</p>
       {!thread.sourceEnabled&&<p>Приём сообщений остановлен. История сохранена.</p>}
       <p>Идентификатор посетителя не подтверждает личность клиента CRM.</p>
-      {admin&&<ThreadControls thread={thread} refresh={reload}/>}
+      <ThreadControls thread={thread} refresh={reload} admin={admin}/>
       {entryId&&<><h3>Найденное сообщение</h3><QueryNotice query={hit}/>
         {!hit.error&&!hit.busy&&!hit.stale&&hit.data?.entries.map(item=><Entry key={item.entryId} entry={item}/>)}
         {!hit.error&&!hit.busy&&hit.data?.entries.length===0&&<p>Сообщение недоступно.</p>}</>}
