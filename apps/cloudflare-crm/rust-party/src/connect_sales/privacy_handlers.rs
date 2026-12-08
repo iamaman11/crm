@@ -101,6 +101,77 @@ impl PrivacyV2Service {
                 })
             })
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        use super::quality_stewardship_handlers::DataQualityStewardshipV3Service as Quality;
+        use data_quality::PrivacyQualityDisclosure;
+        let identity_merges = saved
+            .identity_merges
+            .iter()
+            .map(|operation| privacy_wire::PrivacyIdentityMergeDisclosure {
+                operation_id: operation.operation_id().as_str().to_owned(),
+                source_version: operation.version(),
+                subject_was_source: operation.source_party_ref().as_str() == subject_id,
+                reason_code: operation.reason().as_str().to_owned(),
+                unmerge_reason_code: operation
+                    .unmerge_decision()
+                    .map(|decision| decision.reason().as_str().to_owned()),
+                created_at_unix_nanos: operation.created_at_unix_nanos(),
+                updated_at_unix_nanos: operation.updated_at_unix_nanos(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let mut quality_jobs = Vec::new();
+        let mut quality_inputs = Vec::new();
+        let mut quality_outcomes = Vec::new();
+        let mut quality_results = Vec::new();
+        let mut quality_findings = Vec::new();
+        let mut quality_observations = Vec::new();
+        for item in &saved.quality {
+            match item {
+                PrivacyQualityDisclosure::Job(value, version) => {
+                    quality_jobs.push(Quality::job_wire(value, *version));
+                }
+                PrivacyQualityDisclosure::Input(value) => {
+                    quality_inputs.push(privacy_wire::PrivacyQualityEvaluationInputDisclosure {
+                        evaluation_job_id: value.job_id().as_str().to_owned(),
+                        evaluated_party_resource_version: value.party_resource_version(),
+                        display_name: value.display_name().to_owned(),
+                        captured_at_unix_nanos: value.captured_at(),
+                        ..Default::default()
+                    });
+                }
+                PrivacyQualityDisclosure::Outcome(value) => {
+                    quality_outcomes.push(privacy_wire::PrivacyQualityRuleOutcomeDisclosure {
+                        outcome_id: value.outcome_id().to_owned(),
+                        evaluation_job_id: value.job_id().as_str().to_owned(),
+                        evaluated_party_resource_version: value.party_resource_version(),
+                        rule_set_version_id: value.rule_set_version_id().to_owned(),
+                        rule_key: value.rule_key().as_str().to_owned(),
+                        passed: value.passed(),
+                        reason_code: value.reason_code().to_owned(),
+                        evaluated_at_unix_nanos: value.evaluated_at(),
+                        ..Default::default()
+                    });
+                }
+                PrivacyQualityDisclosure::Completeness(value) => {
+                    quality_results.push(Quality::completeness_wire(value));
+                }
+                PrivacyQualityDisclosure::Finding(value, version) => {
+                    let mut finding = Quality::finding_wire(value, *version);
+                    // Do not export staff identities or unrestricted internal notes.
+                    finding.assigned_actor_id = None;
+                    finding.waiver_reason = None;
+                    quality_findings.push(finding);
+                }
+                PrivacyQualityDisclosure::Observation(value) => {
+                    quality_observations.push(Quality::observation_wire(value));
+                }
+            }
+        }
+        let enrichment_requests = saved
+            .enrichment_requests
+            .iter()
+            .map(|(value, version)| EnrichmentV2Service::draft_wire(value, *version))
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
         Ok(privacy_wire::PrivacyDisclosureBundle {
             case_id: review.case.case_id().as_str().to_owned(),
             case_version: i64::try_from(review.case.version())
@@ -125,10 +196,21 @@ impl PrivacyV2Service {
                 1 + saved.contacts.len()
                     + saved.authorizations.len()
                     + account_associations.len()
-                    + relationships.len(),
+                    + relationships.len()
+                    + identity_merges.len()
+                    + saved.quality.len()
+                    + enrichment_requests.len(),
             )?,
             account_associations,
             relationships,
+            identity_merges,
+            quality_jobs,
+            quality_inputs,
+            quality_outcomes,
+            quality_results,
+            quality_findings,
+            quality_observations,
+            enrichment_requests,
             manifest_payload_complete: unresolved_items.is_empty(),
             unresolved_items,
             ..Default::default()

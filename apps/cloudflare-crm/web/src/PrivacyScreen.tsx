@@ -414,7 +414,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                 </>}
               {(selected.kind===PrivacyCaseKind.ACCESS||selected.kind===PrivacyCaseKind.PORTABILITY_EXPORT)&&selected.status===PrivacyCaseStatus.PLANNED&&
                 planReview.data.approvedAtUnixNanos!==undefined&&<>
-                  <p>Единый JSON содержит исходную запись клиента, контакты, согласия, собственные роли в счетах и связях (без данных других участников), а также перечень невыданных позиций. Файл сохраняется один раз; повторное скачивание возвращает те же байты. Невыданные позиции указаны в файле. Скачивание не завершает обращение.</p>
+                  <p>Единый JSON содержит исходную запись клиента, контакты, согласия, собственные роли в счетах и связях, историю объединений, результаты проверки качества и запросы обогащения (без данных других участников и внутренних заметок), а также перечень невыданных позиций. Файл сохраняется один раз; повторное скачивание возвращает те же байты. Невыданные позиции указаны в файле. Скачивание не завершает обращение.</p>
                   <Button disabled={disclosureBusy||planReview.busy||!!planReview.error}
                     onClick={()=>{const plan=planReview.data;if(plan)void downloadDisclosureBundle(selected.caseId,selected.version,plan.planDigest);}}>
                     Сформировать и скачать сохранённый JSON

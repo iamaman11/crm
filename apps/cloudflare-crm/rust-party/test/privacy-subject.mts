@@ -949,7 +949,22 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.ok(!Object.hasOwn(relationshipProjection,"fromPartyId")&&!Object.hasOwn(relationshipProjection,"toPartyId"));
  assert.ok(bundle.accountAssociations.every(item=>item.association?.partyId===pagingPersonId));
  assert.equal(bundle.disclosedItemCount,1+bundle.contactPoints.length+bundle.authorizations.length+
-   bundle.accountAssociations.length+bundle.relationships.length);
+   bundle.accountAssociations.length+bundle.relationships.length+bundle.identityMerges.length+
+   bundle.qualityJobs.length+bundle.qualityInputs.length+bundle.qualityOutcomes.length+
+   bundle.qualityResults.length+bundle.qualityFindings.length+bundle.qualityObservations.length+
+   bundle.enrichmentRequests.length);
+ assert.ok(bundle.identityMerges.every(item=>!Object.hasOwn(item,"sourcePartyId")&&!Object.hasOwn(item,"survivorPartyId")));
+ assert.ok(bundle.qualityJobs.every(item=>item.partyId===pagingPersonId));
+ assert.ok(bundle.qualityResults.every(item=>item.partyId===pagingPersonId));
+ assert.ok(bundle.qualityFindings.every(item=>item.partyId===pagingPersonId&&item.assignedActorId===undefined&&item.waiverReason===undefined));
+ assert.ok(bundle.qualityObservations.every(item=>item.partyId===pagingPersonId));
+ assert.ok(bundle.enrichmentRequests.every(item=>item.partyId===pagingPersonId));
+ const qualityInventory=await sql("SELECT COUNT(*) AS n FROM crm_data_quality_evaluation_jobs WHERE tenant=? AND party_id=?","tenant-a",pagingPersonId);
+ assert.equal(bundle.qualityJobs.length,Number(qualityInventory[0]?.n));
+ const identityInventory=await sql("SELECT COUNT(*) AS n FROM crm_identity_merge_records WHERE tenant=? AND (source_party=? OR survivor_party=?) AND status<>'active'","tenant-a",pagingPersonId,pagingPersonId);
+ assert.equal(bundle.identityMerges.length,Number(identityInventory[0]?.n));
+ const enrichmentInventory=await sql("SELECT COUNT(*) AS n FROM crm_enrichment_requests WHERE tenant=? AND party_id=?","tenant-a",pagingPersonId);
+ assert.equal(bundle.enrichmentRequests.length,Number(enrichmentInventory[0]?.n));
  assert.equal(bundle.manifestItemCount,bundle.disclosedItemCount+bundle.unresolvedItems.length);
  assert.equal(bundle.manifestPayloadComplete,bundle.unresolvedItems.length===0);
  assert.ok(bundle.unresolvedItems.every(item=>item.planItemDigest.length===32));

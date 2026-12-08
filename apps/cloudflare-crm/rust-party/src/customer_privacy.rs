@@ -2817,6 +2817,9 @@ pub(super) struct ApprovedDisclosureBundle {
     pub(super) authorizations: Vec<crm_consents::ConsentAuthorization>,
     pub(super) accounts: Vec<crm_customer_accounts::Account>,
     pub(super) relationships: Vec<crm_party_relationships::PartyRelationship>,
+    pub(super) identity_merges: Vec<crm_identity_resolution::MergeOperation>,
+    pub(super) quality: Vec<super::data_quality::PrivacyQualityDisclosure>,
+    pub(super) enrichment_requests: Vec<(crm_customer_enrichment::EnrichmentRequest, i64)>,
     pub(super) unresolved: Vec<crm_customer_privacy::PrivacyAccessExportManifestItem>,
 }
 
@@ -2864,6 +2867,9 @@ pub(super) async fn approved_disclosure_bundle(
     let mut consent_targets = Vec::new();
     let mut account_targets = Vec::new();
     let mut relationship_targets = Vec::new();
+    let mut identity_targets = Vec::new();
+    let mut quality_targets = Vec::new();
+    let mut enrichment_targets = Vec::new();
     let mut unresolved = Vec::new();
     let mut party_version = None;
     for item in manifest.items() {
@@ -2887,6 +2893,29 @@ pub(super) async fn approved_disclosure_bundle(
             "crm.party-relationships.party-relationship",
         ) {
             relationship_targets.push(selection);
+        } else if review.disclosure_item(
+            item,
+            crm_identity_resolution::MODULE_ID,
+            "crm.identity-resolution.merge-operation",
+        ) {
+            identity_targets.push(selection);
+        } else if matches!(
+            item.resource_type(),
+            "crm.data-quality.evaluation-job"
+                | "crm.data-quality.evaluation-input"
+                | "crm.data-quality.rule-outcome"
+                | "crm.data-quality.completeness-result"
+                | "crm.data-quality.finding"
+                | "crm.data-quality.finding-observation"
+        ) && review.disclosure_item(item, crm_data_quality::MODULE_ID, item.resource_type())
+        {
+            quality_targets.push((item.resource_type().to_owned(), selection.0, selection.1));
+        } else if review.disclosure_item(
+            item,
+            crm_customer_enrichment::MODULE_ID,
+            crm_customer_enrichment::ENRICHMENT_REQUEST_RECORD_TYPE,
+        ) {
+            enrichment_targets.push(selection);
         } else if review.disclosure_item(item, crm_parties::MODULE_ID, "crm.parties.party")
             && item.resource_id() == &target
         {
@@ -2895,7 +2924,7 @@ pub(super) async fn approved_disclosure_bundle(
             unresolved.push(item.clone());
         }
     }
-    // Owner adapters supply the reads. D1 executes all five statements in
+    // Owner adapters supply the reads. D1 executes all eight statements in
     // one read-only batch, with the same live case/hold and membership guard.
     // No N+1 owner requests or separately timed payload snapshots.
     let results = db
@@ -2929,9 +2958,18 @@ pub(super) async fn approved_disclosure_bundle(
                 expected_version,
                 &relationship_targets,
             )?,
+            super::identity_resolution::prepare_approved_disclosure(
+                db, actor, case_id, expected_version, &identity_targets,
+            )?,
+            super::data_quality::prepare_approved_disclosure(
+                db, actor, case_id, expected_version, &quality_targets,
+            )?,
+            super::customer_enrichment::prepare_approved_disclosure(
+                db, actor, case_id, expected_version, &enrichment_targets,
+            )?,
         ])
         .await?;
-    if results.len() != 5 || results.iter().any(|result| !result.success()) {
+    if results.len() != 8 || results.iter().any(|result| !result.success()) {
         return Err(worker::Error::RustError(
             "PRIVACY_DISCLOSURE_BUNDLE_READ_UNCONFIRMED".into(),
         ));
@@ -3009,14 +3047,63 @@ pub(super) async fn approved_disclosure_bundle(
             return Ok(Err(changed()));
         }
     }
+    let identity_merges = super::identity_resolution::decode_approved_disclosure(&results[5])?;
+    let mut identity_versions = identity_targets
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for operation in &identity_merges {
+        let source = operation.source_party_ref().as_str() == target.as_str();
+        let survivor = operation.survivor_party_ref().as_str() == target.as_str();
+        if source == survivor
+            || operation.status() == MergeOperationStatus::Active
+            || identity_versions.remove(operation.operation_id().as_str())
+                != u64::try_from(operation.version()).ok()
+        {
+            return Ok(Err(changed()));
+        }
+    }
+    let quality = super::data_quality::decode_approved_disclosure(&results[6])?;
+    let mut quality_versions = quality_targets
+        .into_iter()
+        .map(|(kind, id, version)| ((kind, id), version))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for item in &quality {
+        let (kind, id, party_id, version) = item.coordinate();
+        if party_id != target.as_str()
+            || quality_versions.remove(&(kind.to_owned(), id.to_owned()))
+                != u64::try_from(version).ok()
+        {
+            return Ok(Err(changed()));
+        }
+    }
+    let enrichment_requests =
+        super::customer_enrichment::decode_approved_disclosure(&results[7])?;
+    let mut enrichment_versions = enrichment_targets
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for (request, version) in &enrichment_requests {
+        if request.target().resource_id != target.as_str()
+            || request.tenant_id().as_str() != actor.tenant
+            || enrichment_versions.remove(request.request_id().as_str())
+                != u64::try_from(*version).ok()
+        {
+            return Ok(Err(changed()));
+        }
+    }
     if !contact_versions.is_empty()
         || !consent_versions.is_empty()
         || !account_versions.is_empty()
         || !relationship_versions.is_empty()
+        || !identity_versions.is_empty()
+        || !quality_versions.is_empty()
+        || !enrichment_versions.is_empty()
         || 1 + contacts.len()
             + authorizations.len()
             + accounts.len()
             + relationships.len()
+            + identity_merges.len()
+            + quality.len()
+            + enrichment_requests.len()
             + unresolved.len()
             != manifest.items().len()
     {
@@ -3029,6 +3116,9 @@ pub(super) async fn approved_disclosure_bundle(
         authorizations,
         accounts,
         relationships,
+        identity_merges,
+        quality,
+        enrichment_requests,
         unresolved,
     }))
 }

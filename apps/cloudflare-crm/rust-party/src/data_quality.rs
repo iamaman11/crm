@@ -1432,6 +1432,145 @@ struct PrivacyQualityRow {
 /// Current reference-only contribution from the original Data Quality
 /// owner. Shared rule/profile definitions are not subject records. Include
 /// every persisted evaluation and observation, not just the latest result.
+// Original owner payloads for all six supported quality resource kinds.
+// Selection is exact manifest identity/version and the same live D1 guard.
+pub(super) enum PrivacyQualityDisclosure {
+    Job(PartyEvaluationJob, i64),
+    Input(PartyEvaluationInputSnapshot),
+    Outcome(PartyRuleOutcome),
+    Completeness(PartyCompletenessResult),
+    Finding(PartyFinding, i64),
+    Observation(PartyFindingObservation),
+}
+
+impl PrivacyQualityDisclosure {
+    pub(super) fn coordinate(&self) -> (&'static str, &str, &str, i64) {
+        match self {
+            Self::Job(value, version) => (
+                "crm.data-quality.evaluation-job", value.job_id().as_str(),
+                value.party_id().as_str(), *version,
+            ),
+            Self::Input(value) => (
+                "crm.data-quality.evaluation-input", value.job_id().as_str(),
+                value.party_id().as_str(), 1,
+            ),
+            Self::Outcome(value) => (
+                "crm.data-quality.rule-outcome", value.outcome_id(),
+                value.party_id().as_str(), 1,
+            ),
+            Self::Completeness(value) => (
+                "crm.data-quality.completeness-result", value.result_id(),
+                value.party_id().as_str(), 1,
+            ),
+            Self::Finding(value, version) => (
+                "crm.data-quality.finding", value.finding_id(),
+                value.party_id().as_str(), *version,
+            ),
+            Self::Observation(value) => (
+                "crm.data-quality.finding-observation", value.observation_id(),
+                value.party_id().as_str(), 1,
+            ),
+        }
+    }
+}
+
+pub(super) fn prepare_approved_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+    targets: &[(String, String, u64)],
+) -> Result<D1PreparedStatement> {
+    let targets = serde_json::to_string(targets).map_err(|_| error("DATA_QUALITY_PRIVACY_TARGET_INVALID"))?;
+    bind(
+        db,
+        "WITH wanted AS (
+          SELECT v.tenant,v.party_id,json_extract(i.value,'$[0]') AS kind,
+           json_extract(i.value,'$[1]') AS id,json_extract(i.value,'$[2]') AS version
+          FROM crm_privacy_approved_party_export_target v JOIN json_each(?) i
+          WHERE v.tenant=? AND v.case_id=? AND v.case_version=?
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=v.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin'))
+         SELECT w.kind,w.id,w.version,j.state FROM wanted w
+          JOIN crm_data_quality_evaluation_jobs j ON j.tenant=w.tenant AND j.party_id=w.party_id
+           AND j.id=w.id AND j.version=w.version WHERE w.kind='crm.data-quality.evaluation-job'
+         UNION ALL SELECT w.kind,w.id,w.version,i.state FROM wanted w
+          JOIN crm_data_quality_evaluation_inputs i ON i.tenant=w.tenant AND i.job_id=w.id
+          JOIN crm_data_quality_evaluation_jobs j ON j.tenant=i.tenant AND j.id=i.job_id AND j.party_id=w.party_id
+          WHERE w.kind='crm.data-quality.evaluation-input' AND w.version=1
+         UNION ALL SELECT w.kind,w.id,w.version,o.state FROM wanted w
+          JOIN crm_data_quality_rule_outcomes o ON o.tenant=w.tenant AND o.outcome_id=w.id
+          JOIN crm_data_quality_evaluation_jobs j ON j.tenant=o.tenant AND j.id=o.job_id AND j.party_id=w.party_id
+          WHERE w.kind='crm.data-quality.rule-outcome' AND w.version=1
+         UNION ALL SELECT w.kind,w.id,w.version,c.state FROM wanted w
+          JOIN crm_data_quality_completeness_results c ON c.tenant=w.tenant AND c.id=w.id
+          JOIN crm_data_quality_evaluation_jobs j ON j.tenant=c.tenant AND j.id=c.job_id AND j.party_id=w.party_id
+          WHERE w.kind='crm.data-quality.completeness-result' AND w.version=1
+         UNION ALL SELECT w.kind,w.id,w.version,f.state FROM wanted w
+          JOIN crm_data_quality_findings f ON f.tenant=w.tenant AND f.party_id=w.party_id
+           AND f.id=w.id AND f.version=w.version WHERE w.kind='crm.data-quality.finding'
+         UNION ALL SELECT w.kind,w.id,w.version,o.state FROM wanted w
+          JOIN crm_data_quality_finding_observations o ON o.tenant=w.tenant AND o.id=w.id
+          JOIN crm_data_quality_findings f ON f.tenant=o.tenant AND f.id=o.finding_id AND f.party_id=w.party_id
+          WHERE w.kind='crm.data-quality.finding-observation' AND w.version=1
+         ORDER BY kind,id",
+        &[
+            JsValue::from_str(&targets),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_disclosure(
+    result: &worker::D1Result,
+) -> Result<Vec<PrivacyQualityDisclosure>> {
+    #[derive(Deserialize)]
+    struct Row {
+        kind: String,
+        id: String,
+        version: i64,
+        state: String,
+    }
+    result
+        .results::<Row>()?
+        .into_iter()
+        .map(|row| {
+            let bytes = row.state.as_bytes();
+            let value = match row.kind.as_str() {
+                "crm.data-quality.evaluation-job" => PrivacyQualityDisclosure::Job(
+                    decode_party_evaluation_job_state(bytes).map_err(|e| error(e.code))?,
+                    row.version,
+                ),
+                "crm.data-quality.evaluation-input" => PrivacyQualityDisclosure::Input(
+                    decode_party_evaluation_input_state(bytes).map_err(|e| error(e.code))?,
+                ),
+                "crm.data-quality.rule-outcome" => PrivacyQualityDisclosure::Outcome(
+                    decode_rule_outcome_state(bytes).map_err(|e| error(e.code))?,
+                ),
+                "crm.data-quality.completeness-result" => PrivacyQualityDisclosure::Completeness(
+                    decode_party_completeness_result_state(bytes).map_err(|e| error(e.code))?,
+                ),
+                "crm.data-quality.finding" => PrivacyQualityDisclosure::Finding(
+                    decode_finding_state(bytes).map_err(|e| error(e.code))?,
+                    row.version,
+                ),
+                "crm.data-quality.finding-observation" => PrivacyQualityDisclosure::Observation(
+                    decode_finding_observation_state(bytes).map_err(|e| error(e.code))?,
+                ),
+                _ => return Err(error("DATA_QUALITY_PRIVACY_TYPE_INVALID")),
+            };
+            let (kind, id, _, version) = value.coordinate();
+            if kind != row.kind || id != row.id || version != row.version {
+                return Err(error("DATA_QUALITY_PRIVACY_DISCLOSURE_MISMATCH"));
+            }
+            Ok(value)
+        })
+        .collect()
+}
+
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
     tenant: &str,

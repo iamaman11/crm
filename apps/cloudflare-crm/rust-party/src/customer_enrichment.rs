@@ -2473,6 +2473,45 @@ async fn privacy_inventory_census(
     .ok_or_else(invalid_response_evidence)
 }
 
+pub(super) fn prepare_approved_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+    targets: &[(String, u64)],
+) -> Result<worker::d1::D1PreparedStatement> {
+    let targets = serde_json::to_string(targets)
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    bind(
+        db,
+        "SELECT q.state,q.version,q.authorization_contact_id,q.authorization_contact_version
+         FROM crm_enrichment_requests q
+         JOIN crm_privacy_approved_party_export_target v ON v.tenant=q.tenant AND v.party_id=q.party_id
+         JOIN json_each(?) i ON q.id=json_extract(i.value,'$[0]') AND q.version=json_extract(i.value,'$[1]')
+         WHERE q.tenant=? AND v.case_id=? AND v.case_version=?
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=q.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')
+         ORDER BY q.id",
+        &[
+            JsValue::from_str(&targets),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_disclosure(
+    result: &worker::D1Result,
+) -> Result<Vec<(EnrichmentRequest, i64)>> {
+    result
+        .results::<RequestRow>()?
+        .into_iter()
+        .map(|row| Ok((row.value()?, row.version)))
+        .collect()
+}
+
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
     tenant: &str,

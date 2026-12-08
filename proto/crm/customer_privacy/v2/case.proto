@@ -6,6 +6,8 @@ import "crm/accounts/v2/account.proto";
 import "crm/consents/v2/consent.proto";
 import "crm/contact_points/v2/contact_point.proto";
 import "crm/core/v2/operation.proto";
+import "crm/customer_enrichment/v2/config.proto";
+import "crm/data_quality/v3/quality.proto";
 import "crm/parties/v3/party.proto";
 import "crm/party_relationships/v2/relationship.proto";
 
@@ -311,6 +313,32 @@ message PrivacyRelationshipDisclosure {
   optional int64 valid_from_unix_nanos = 8;
   optional int64 valid_until_unix_nanos = 9;
 }
+// Subject-side historical merge; never exposes the other Party or staff identity.
+message PrivacyIdentityMergeDisclosure {
+  string operation_id = 1;
+  int64 source_version = 2;
+  bool subject_was_source = 3;
+  string reason_code = 4;
+  optional string unmerge_reason_code = 5;
+  int64 created_at_unix_nanos = 6;
+  int64 updated_at_unix_nanos = 7;
+}
+message PrivacyQualityEvaluationInputDisclosure {
+  string evaluation_job_id = 1;
+  int64 evaluated_party_resource_version = 2;
+  string display_name = 3;
+  int64 captured_at_unix_nanos = 4;
+}
+message PrivacyQualityRuleOutcomeDisclosure {
+  string outcome_id = 1;
+  string evaluation_job_id = 2;
+  int64 evaluated_party_resource_version = 3;
+  string rule_set_version_id = 4;
+  string rule_key = 5;
+  bool passed = 6;
+  string reason_code = 7;
+  int64 evaluated_at_unix_nanos = 8;
+}
 message PrivacyDisclosureBundle {
   string case_id = 1;
   int64 case_version = 2;
@@ -327,6 +355,14 @@ message PrivacyDisclosureBundle {
   bool manifest_payload_complete = 13;
   repeated PrivacyAccountAssociationDisclosure account_associations = 14;
   repeated PrivacyRelationshipDisclosure relationships = 15;
+  repeated PrivacyIdentityMergeDisclosure identity_merges = 16;
+  repeated crm.data_quality.v3.PartyEvaluationJob quality_jobs = 17;
+  repeated PrivacyQualityEvaluationInputDisclosure quality_inputs = 18;
+  repeated PrivacyQualityRuleOutcomeDisclosure quality_outcomes = 19;
+  repeated crm.data_quality.v3.PartyCompletenessResult quality_results = 20;
+  repeated crm.data_quality.v3.DataQualityFinding quality_findings = 21;
+  repeated crm.data_quality.v3.DataQualityFindingObservation quality_observations = 22;
+  repeated crm.customer_enrichment.v2.EnrichmentRequestDraft enrichment_requests = 23;
 }
 message GetPrivacyPlanResponse {
   PrivacyCase privacy_case = 1;

@@ -103,7 +103,7 @@ impl EnrichmentV2Service {
             ..Default::default()
         }
     }
-    fn draft_wire(
+    pub(super) fn draft_wire(
         value: &crm_customer_enrichment::EnrichmentRequest,
         version: i64,
     ) -> std::result::Result<enrichment_wire::EnrichmentRequestDraft, ConnectError> {

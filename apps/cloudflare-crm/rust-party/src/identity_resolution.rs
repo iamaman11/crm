@@ -1121,6 +1121,45 @@ pub(super) async fn unmerge_typed(
     committed_merge(receipt, &hash, operation_id, 2, request_id)
 }
 
+// Historical identity decisions disclose the subject's own role only.
+pub(super) fn prepare_approved_disclosure(
+    db: &D1Database,
+    actor: &super::access::Actor,
+    case_id: &str,
+    case_version: u64,
+    targets: &[(String, u64)],
+) -> Result<worker::d1::D1PreparedStatement> {
+    let targets = serde_json::to_string(targets)
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    bind(
+        db,
+        "SELECT m.state FROM crm_identity_merge_records m
+         JOIN crm_privacy_approved_party_export_target v
+           ON v.tenant=m.tenant AND (m.source_party=v.party_id OR m.survivor_party=v.party_id)
+         JOIN json_each(?) i ON m.id=json_extract(i.value,'$[0]')
+           AND m.version=json_extract(i.value,'$[1]')
+         WHERE m.tenant=? AND v.case_id=? AND v.case_version=? AND m.status<>'active'
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=m.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')
+         ORDER BY m.id",
+        &[
+            JsValue::from_str(&targets),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_disclosure(result: &worker::D1Result) -> Result<Vec<MergeOperation>> {
+    result
+        .results::<MergeStateRow>()?
+        .into_iter()
+        .map(|row| merge_decode(&row.state))
+        .collect()
+}
+
 pub(super) async fn list_merges(
     db: &D1Database,
     tenant: &str,

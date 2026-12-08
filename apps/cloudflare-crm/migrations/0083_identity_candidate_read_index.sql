@@ -1917,6 +1917,35 @@ CREATE VIEW crm_customer_data_privacy_export_current AS
     SELECT 1 FROM crm_party_relationship_records o WHERE o.tenant=e.tenant
      AND o.id=json_extract(i.value,'$.resource_id')
      AND o.version=CAST(json_extract(i.value,'$.resource_version') AS INTEGER))
+   WHEN 'crm.identity-resolution.merge-operation' THEN NOT EXISTS(
+    SELECT 1 FROM crm_identity_merge_records o WHERE o.tenant=e.tenant
+     AND o.id=json_extract(i.value,'$.resource_id')
+     AND o.version=CAST(json_extract(i.value,'$.resource_version') AS INTEGER)
+     AND o.status<>'active')
+   WHEN 'crm.data-quality.evaluation-job' THEN NOT EXISTS(
+    SELECT 1 FROM crm_data_quality_evaluation_jobs o WHERE o.tenant=e.tenant
+     AND o.id=json_extract(i.value,'$.resource_id')
+     AND o.version=CAST(json_extract(i.value,'$.resource_version') AS INTEGER))
+   WHEN 'crm.data-quality.evaluation-input' THEN NOT EXISTS(
+    SELECT 1 FROM crm_data_quality_evaluation_inputs o WHERE o.tenant=e.tenant
+     AND o.job_id=json_extract(i.value,'$.resource_id'))
+   WHEN 'crm.data-quality.rule-outcome' THEN NOT EXISTS(
+    SELECT 1 FROM crm_data_quality_rule_outcomes o WHERE o.tenant=e.tenant
+     AND o.outcome_id=json_extract(i.value,'$.resource_id'))
+   WHEN 'crm.data-quality.completeness-result' THEN NOT EXISTS(
+    SELECT 1 FROM crm_data_quality_completeness_results o WHERE o.tenant=e.tenant
+     AND o.id=json_extract(i.value,'$.resource_id'))
+   WHEN 'crm.data-quality.finding' THEN NOT EXISTS(
+    SELECT 1 FROM crm_data_quality_findings o WHERE o.tenant=e.tenant
+     AND o.id=json_extract(i.value,'$.resource_id')
+     AND o.version=CAST(json_extract(i.value,'$.resource_version') AS INTEGER))
+   WHEN 'crm.data-quality.finding-observation' THEN NOT EXISTS(
+    SELECT 1 FROM crm_data_quality_finding_observations o WHERE o.tenant=e.tenant
+     AND o.id=json_extract(i.value,'$.resource_id'))
+   WHEN 'customer_enrichment.request' THEN NOT EXISTS(
+    SELECT 1 FROM crm_enrichment_requests o WHERE o.tenant=e.tenant
+     AND o.id=json_extract(i.value,'$.resource_id')
+     AND o.version=CAST(json_extract(i.value,'$.resource_version') AS INTEGER))
    ELSE 0 END);
 CREATE TRIGGER crm_customer_data_privacy_export_commit
  AFTER INSERT ON crm_customer_data_privacy_exports BEGIN
