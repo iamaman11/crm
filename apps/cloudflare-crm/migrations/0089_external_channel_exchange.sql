@@ -439,7 +439,7 @@ CREATE TABLE crm_web_chat_events (
  OR (kind IN ('visitor','bot') AND provider_message_id IS NOT NULL
      AND length(body_ciphertext)>=16 AND length(nonce)=12 AND key_version>0))
 );
-CREATE INDEX crm_web_chat_timeline ON crm_web_chat_events(tenant,thread_id,provider_sequence);
+CREATE INDEX crm_web_chat_event_sequence ON crm_web_chat_events(tenant,thread_id,provider_sequence);
 CREATE TRIGGER crm_web_chat_event_guard BEFORE INSERT ON crm_web_chat_events BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_web_chat_sources s JOIN crm_users u
    ON u.tenant_id=s.tenant AND u.email=s.adapter_identity
