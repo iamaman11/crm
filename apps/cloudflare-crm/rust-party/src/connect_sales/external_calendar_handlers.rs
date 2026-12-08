@@ -72,13 +72,22 @@ fn write_time(t: owner::Time) -> wire::ExternalCalendarTime {
 fn write_snapshot(input: owner::Snapshot) -> wire::ExternalCalendarSnapshot {
     use wire::external_calendar_snapshot::Value;
     let value = match input {
-        owner::Snapshot::Cancellation => Value::Cancellation(wire::ExternalCalendarCancellation::default()),
-        owner::Snapshot::Schedule { start, end, participants } => Value::Schedule(wire::ExternalCalendarSchedule {
-            start: Some(write_time(start)).into(),
-            end: Some(write_time(end)).into(),
-            participant_source_ids: participants,
-            ..Default::default()
-        }),
+        owner::Snapshot::Cancellation => {
+            Value::Cancellation(wire::ExternalCalendarCancellation::default().into())
+        }
+        owner::Snapshot::Schedule {
+            start,
+            end,
+            participants,
+        } => Value::Schedule(
+            wire::ExternalCalendarSchedule {
+                start: Some(write_time(start)).into(),
+                end: Some(write_time(end)).into(),
+                participant_source_ids: participants,
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     wire::ExternalCalendarSnapshot {
         value: Some(value),

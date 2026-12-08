@@ -49,5 +49,5 @@ export async function verifyExternalCalendarUpgrade(cwd:string){
     assert.deepEqual(await snapshot(),before);
     assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
     console.log(JSON.stringify({event:"crm.native-external-calendar-migration",result:"PASS",populated_preserved:true,reapply:true,foreign_keys:true}));
-  }finally{await harness.close();rmSync(root,{recursive:true,force:true});}
+  }finally{try{await harness.close();}finally{rmSync(root,{recursive:true,force:true});}}
 }

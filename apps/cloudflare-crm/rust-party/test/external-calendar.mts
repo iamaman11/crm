@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {ExternalCalendarService,ExternalCalendarObservationDisposition as D} from "../../../../packages/client/gen/crm/communications/v2/external_calendar_pb.js";
-import {fixtureRpc,fixtureRpcError,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {dispatchFixtureRpc,fixtureRpc,fixtureRpcError,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 export const calendarFixtureSource="w9-calendar-fixture";
 export const calendarFixtureLabel="W9D calendar fixture";
@@ -112,9 +112,15 @@ export async function verifyExternalCalendar({dispatch,sql,admin,viewer,tenantB,
   const raced=(id:string)=>({...second,observationId:id,providerRevision:2n,
     precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}});
   const a=raced("second-a"),b=raced("second-b");
-  // Submit independently; one stale command must not create another projection.
-  await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,a);
-  assert.equal((await fixtureRpcError(dispatch,rpc.observeExternalCalendarEvent,knownService,b)).status,409);
+  const concurrent=await Promise.all([
+    dispatchFixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,a),
+    dispatchFixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,b),
+  ]);
+  assert.equal(concurrent.filter(item=>item.status===200).length,1,"only one revision CAS may commit");
+  assert.ok(concurrent.every(item=>[200,409,503].includes(item.status)));
+  const loser=concurrent[0]?.status===200?b:a;
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeExternalCalendarEvent,knownService,loser)).status,409);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_external_calendar_observations WHERE tenant='tenant-a' AND source_id=? AND external_event_id=? AND provider_revision=2",sourceId,secondId),[{n:1}]);
 
   const counts=async()=>await sql("SELECT (SELECT COUNT(*) FROM crm_external_calendar_observations WHERE tenant='tenant-a' AND source_id=?) AS observations,(SELECT COUNT(*) FROM crm_external_calendar_receipts WHERE tenant='tenant-a' AND source_id=?) AS receipts,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id='tenant-a' AND action LIKE 'communications.calendar.%' AND subject_id=?) AS audits",sourceId,sourceId,sourceId);
   const before=await counts();
