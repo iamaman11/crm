@@ -2181,7 +2181,10 @@ pub(super) async fn erase_approved_privacy_export(
     actor: &access::Actor,
     input: ExportErasureInput<'_>,
 ) -> Result<
-    std::result::Result<super::customer_data_operations_jobs::PrivacyExportErasureEvidence, Failure>,
+    std::result::Result<
+        super::customer_data_operations_jobs::PrivacyExportErasureEvidence,
+        Failure,
+    >,
 > {
     if !(8..=120).contains(&input.key.len()) || input.plan_digest.len() != 32 {
         return Ok(Err(Failure::domain(

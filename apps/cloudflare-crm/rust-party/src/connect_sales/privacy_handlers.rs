@@ -1174,7 +1174,8 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                     file_id: target.file_id,
                     source_version: 1,
                     completed: evidence.is_some(),
-                    outcome_id: evidence.map(|saved| saved.outcome.outcome_id().as_str().to_owned()),
+                    outcome_id: evidence
+                        .map(|saved| saved.outcome.outcome_id().as_str().to_owned()),
                     ..Default::default()
                 })
             })

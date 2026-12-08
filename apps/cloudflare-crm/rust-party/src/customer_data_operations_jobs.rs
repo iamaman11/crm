@@ -1998,19 +1998,16 @@ pub(super) async fn persist_privacy_export(
     )?
     .run()
     .await;
-    let applied = result
-        .as_ref()
-        .ok()
-        .and_then(|result| result.meta().ok().flatten())
-        .and_then(|meta| meta.changes)
-        == Some(1);
+    // D1 changes can include audit-trigger writes. Only the original
+    // request recorded on the authoritative file establishes first execution.
     // Always read the committed file through the live authorization boundary;
     // a lost response or competing identical request never creates a second file.
     if let Some(saved) = saved_privacy_export(db, actor, version, &reference).await? {
         if saved.idem_key != key {
             return Ok(Err(conflict("PRIVACY_EXPORT_KEY_CONFLICT")));
         }
-        return Ok(Ok((saved, !applied)));
+        let replayed = saved.original_request_id != trace;
+        return Ok(Ok((saved, replayed)));
     }
     let used_key = bind(
         db,
@@ -2086,8 +2083,8 @@ impl PrivacyExportErasureRow {
         party_id: &str,
     ) -> Result<PrivacyExportErasureEvidence> {
         use crm_customer_privacy::{
-            PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, decode_owner_action_attempt_state,
-            decode_owner_action_outcome_state,
+            PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus,
+            decode_owner_action_attempt_state, decode_owner_action_outcome_state,
         };
         let invalid = || worker::Error::RustError("PRIVACY_EXPORT_ERASURE_RECEIPT_INVALID".into());
         let attempt = decode_owner_action_attempt_state(self.erase_attempt_state.as_bytes())
@@ -2101,7 +2098,8 @@ impl PrivacyExportErasureRow {
             || self.erase_case_version != version
             || self.erased != 1
             || self.erase_request_id.is_empty()
-            || self.erase_digest != privacy_export_erasure_digest(expected, version, &self.erase_actor)
+            || self.erase_digest
+                != privacy_export_erasure_digest(expected, version, &self.erase_actor)
             || outcome
                 != PrivacyOwnerActionOutcome::record(
                     &attempt,
@@ -2283,19 +2281,20 @@ pub(super) async fn erase_privacy_export(
     .await
     {
         Ok(d1_write::Confirmation::Applied) => {}
-        Ok(d1_write::Confirmation::Replayed(saved)) => return Ok(saved),
+        Ok(d1_write::Confirmation::Replayed(saved)) => {
+            return Ok(saved.map(|mut evidence| {
+                evidence.replayed = evidence.request_id != input.trace;
+                evidence
+            }));
+        }
         Err(failure) => return Ok(Err(OwnerFailure::Write(failure))),
     }
-    let mut saved = match d1_write::require_receipt(
-        lookup(),
-        "PRIVACY_EXPORT_ERASURE_UNCONFIRMED",
-    )
-    .await
-    {
-        Ok(Ok(saved)) => saved,
-        Ok(Err(failure)) | Err(failure) => return Ok(Err(failure)),
-    };
-    saved.replayed = false;
+    let mut saved =
+        match d1_write::require_receipt(lookup(), "PRIVACY_EXPORT_ERASURE_UNCONFIRMED").await {
+            Ok(Ok(saved)) => saved,
+            Ok(Err(failure)) | Err(failure) => return Ok(Err(failure)),
+        };
+    saved.replayed = saved.request_id != input.trace;
     Ok(Ok(saved))
 }
 
