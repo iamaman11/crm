@@ -196,6 +196,22 @@ impl PrivacyV2Service {
                 })
             })
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        let import_rows = saved
+            .import_rows
+            .iter()
+            .map(|value| {
+                let mut row = CustomerDataOperationsJobsV2Service::import_row_view(&value.readback);
+                // Subject payload and original result only; no raw source identifiers.
+                row.external_row_key_sha256.clear();
+                row.source_external_id_sha256.clear();
+                privacy_wire::PrivacyImportRowDisclosure {
+                    import_job_id: value.readback.row.job_id().as_str().to_owned(),
+                    source_id: value.source_id.clone(),
+                    row: Some(row).into(),
+                    ..Default::default()
+                }
+            })
+            .collect::<Vec<_>>();
         Ok(privacy_wire::PrivacyDisclosureBundle {
             case_id: review.case.case_id().as_str().to_owned(),
             case_version: i64::try_from(review.case.version())
@@ -224,7 +240,8 @@ impl PrivacyV2Service {
                     + identity_merges.len()
                     + saved.quality.len()
                     + enrichment_requests.len()
-                    + enrichment_request_history.len(),
+                    + enrichment_request_history.len()
+                    + import_rows.len(),
             )?,
             account_associations,
             relationships,
@@ -237,6 +254,7 @@ impl PrivacyV2Service {
             quality_observations,
             enrichment_requests,
             enrichment_request_history,
+            import_rows,
             manifest_payload_complete: unresolved_items.is_empty(),
             unresolved_items,
             ..Default::default()

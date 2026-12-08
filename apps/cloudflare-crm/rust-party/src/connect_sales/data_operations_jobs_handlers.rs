@@ -137,7 +137,7 @@ impl CustomerDataOperationsJobsV2Service {
         }
     }
 
-    fn import_row_view(readback: &owner::ImportRowReadback) -> csv_wire::ImportRow {
+    pub(super) fn import_row_view(readback: &owner::ImportRowReadback) -> csv_wire::ImportRow {
         let row = &readback.row;
         let snapshot = row.snapshot();
         let status = match row.status() {

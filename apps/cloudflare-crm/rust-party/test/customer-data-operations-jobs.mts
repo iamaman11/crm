@@ -848,6 +848,46 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(knownScope.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations")?.partial,false,
     "Fully attributed local source rows and receipts prove owner scope");
   assert.equal(knownScope.complete,false,"Owner completeness is not an approved global snapshot");
+  const disclosureCase="privacy-data-approved-row-disclosure";
+  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+    caseId:disclosureCase,kind:PrivacyCaseKind.ACCESS,precondition:{idempotencyKey:disclosureCase+"-create"}});
+  await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+    caseId:disclosureCase,precondition:{expectedVersion:1n,idempotencyKey:disclosureCase+"-submit"}});
+  await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+    caseId:disclosureCase,partyId:ownParty,contactPointId,
+    precondition:{expectedVersion:2n,idempotencyKey:disclosureCase+"-verify"}});
+  await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+    caseId:disclosureCase,captureId:disclosureCase+"-observation",expectedCaseVersion:3n,
+    precondition:{idempotencyKey:disclosureCase+"-capture"}});
+  await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+    caseId:disclosureCase,captureId:disclosureCase+"-discovery",expectedCaseVersion:3n,
+    finalizeFromCaptureId:disclosureCase+"-observation",precondition:{idempotencyKey:disclosureCase+"-finalize"}});
+  await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+    caseId:disclosureCase,discoveryCaptureId:disclosureCase+"-discovery",jurisdictionCode:"EU",
+    policyAuthorityReference:"fixture-policy-authority",precondition:{expectedVersion:3n,idempotencyKey:disclosureCase+"-plan"}});
+  const disclosurePlan=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:disclosureCase})).body;
+  await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,{
+    caseId:disclosureCase,planId:disclosurePlan.privacyCase?.actionPlanId??"",planDigest:disclosurePlan.planDigest,
+    precondition:{expectedVersion:6n,idempotencyKey:disclosureCase+"-approve"}});
+  const disclosureInput={caseId:disclosureCase,disclosureBundle:{expectedCaseVersion:7n,planDigest:disclosurePlan.planDigest}};
+  const disclosureAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant);
+  const disclosure=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,disclosureInput)).body.disclosureBundle;
+  assert.ok(disclosure);
+  assert.equal(disclosure.importRows.length,1);
+  const disclosedRow=disclosure.importRows[0];
+  assert.equal(disclosedRow?.row?.importRowId,own.row_id);
+  assert.equal(disclosedRow?.row?.targetPartyId,ownParty);
+  assert.equal(disclosedRow?.row?.displayName,"Privacy Person One");
+  assert.equal(disclosedRow?.row?.version,BigInt(Number(own.version)));
+  assert.equal(disclosedRow?.row?.sourceExternalIdSha256,"");
+  assert.equal(disclosedRow?.importJobId,job.importJobId);
+  assert.equal(disclosedRow?.sourceId,sourceId);
+  assert.ok(!disclosure.importRows.some(item=>item.row?.importRowId===other.row_id));
+  assert.ok(!disclosure.unresolvedItems.some(item=>item.resourceId===own.row_id));
+  assert.equal(disclosure.manifestItemCount,disclosure.disclosedItemCount+disclosure.unresolvedItems.length);
+  assert.equal((await fixtureRpcError(dispatch,privacy.getPrivacyPlan,viewer,disclosureInput)).body.code,"permission_denied");
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),disclosureAudit);
+  console.log(JSON.stringify({event:"crm.native-w8-privacy-import-row-disclosure",result:"PASS",exact_subject:true,exact_version:true,shared_artifact_excluded:true,read_only:true}));
   const createdExport=await fixtureRpc(dispatch,CustomerDataExportService.method.createPartyExportJob,admin,{
     exportJobId:"privacy-data-export",kindFilter:PartyExportKind.PERSON,maximumResources:2,
     precondition:{idempotencyKey:"privacy-data-export-create"},

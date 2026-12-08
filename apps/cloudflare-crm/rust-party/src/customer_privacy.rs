@@ -2838,6 +2838,7 @@ pub(super) struct ApprovedDisclosureBundle {
     pub(super) enrichment_requests: Vec<(crm_customer_enrichment::EnrichmentRequest, i64)>,
     pub(super) enrichment_request_history:
         Vec<(String, crm_customer_enrichment::EnrichmentRequest, i64)>,
+    pub(super) import_rows: Vec<super::customer_data_operations_jobs::PrivacyImportDisclosure>,
     pub(super) unresolved: Vec<crm_customer_privacy::PrivacyAccessExportManifestItem>,
 }
 
@@ -2889,6 +2890,7 @@ pub(super) async fn approved_disclosure_bundle(
     let mut quality_targets = Vec::new();
     let mut enrichment_targets = Vec::new();
     let mut enrichment_history_targets = Vec::new();
+    let mut import_targets = Vec::new();
     let mut unresolved = Vec::new();
     let mut party_version = None;
     for item in manifest.items() {
@@ -2944,6 +2946,12 @@ pub(super) async fn approved_disclosure_bundle(
             "customer_enrichment.request-receipt",
         ) {
             enrichment_history_targets.push(selection);
+        } else if review.disclosure_item(
+            item,
+            crm_customer_data_operations::MODULE_ID,
+            "crm.customer-data-operations.import-row",
+        ) {
+            import_targets.push(selection);
         } else if review.disclosure_item(item, crm_parties::MODULE_ID, "crm.parties.party")
             && item.resource_id() == &target
         {
@@ -3014,9 +3022,16 @@ pub(super) async fn approved_disclosure_bundle(
                 expected_version,
                 !enrichment_history_targets.is_empty(),
             )?,
+            super::customer_data_operations_jobs::prepare_approved_import_disclosure(
+                db,
+                actor,
+                case_id,
+                expected_version,
+                &import_targets,
+            )?,
         ])
         .await?;
-    if results.len() != 9 || results.iter().any(|result| !result.success()) {
+    if results.len() != 10 || results.iter().any(|result| !result.success()) {
         return Err(worker::Error::RustError(
             "PRIVACY_DISCLOSURE_BUNDLE_READ_UNCONFIRMED".into(),
         ));
@@ -3142,6 +3157,11 @@ pub(super) async fn approved_disclosure_bundle(
         target.as_str(),
         &enrichment_history_targets,
     )?;
+    let import_rows = super::customer_data_operations_jobs::decode_approved_import_disclosure(
+        &results[9],
+        target.as_str(),
+        &import_targets,
+    )?;
     if !contact_versions.is_empty()
         || !consent_versions.is_empty()
         || !account_versions.is_empty()
@@ -3157,6 +3177,7 @@ pub(super) async fn approved_disclosure_bundle(
             + quality.len()
             + enrichment_requests.len()
             + enrichment_request_history.len()
+            + import_rows.len()
             + unresolved.len()
             != manifest.items().len()
     {
@@ -3173,6 +3194,7 @@ pub(super) async fn approved_disclosure_bundle(
         quality,
         enrichment_requests,
         enrichment_request_history,
+        import_rows,
         unresolved,
     }))
 }

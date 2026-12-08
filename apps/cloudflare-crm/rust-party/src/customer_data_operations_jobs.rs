@@ -3932,6 +3932,102 @@ async fn privacy_data_census(db: &D1Database, tenant: &str) -> Result<PrivacyDat
 /// Shared objects have opaque subject references rather than raw IDs.
 /// Unbound uploads or unresolved source rows prevent a complete proof.
 /// Scope completeness is not authority to disclose or destroy shared bytes.
+pub(super) struct PrivacyImportDisclosure {
+    pub(super) source_id: String,
+    pub(super) readback: ImportRowReadback,
+}
+
+pub(super) fn prepare_approved_import_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+    targets: &[(String, u64)],
+) -> Result<worker::d1::D1PreparedStatement> {
+    let targets = serde_json::to_string(targets)
+        .map_err(|_| worker::Error::RustError("CUSTOMER_DATA_PRIVACY_SCOPE_INVALID".into()))?;
+    bind(
+        db,
+        "SELECT r.job_id,r.row_position,r.row_id,r.version,r.state,r.status,j.source_id,
+          r.source_external_id_sha256,r.expected_party_version
+         FROM crm_customer_data_import_rows r
+         JOIN crm_customer_data_import_jobs j ON j.tenant=r.tenant AND j.id=r.job_id
+         JOIN crm_privacy_approved_party_export_target v ON v.tenant=r.tenant
+         JOIN json_each(?) i ON r.row_id=json_extract(i.value,'$[0]') AND r.version=json_extract(i.value,'$[1]')
+         WHERE r.tenant=? AND v.case_id=? AND v.case_version=?
+           AND ((r.status='succeeded' AND json_extract(r.state,'$.target_party_id')=v.party_id)
+            OR (r.status IN ('valid','failed_retryable','invalid')
+              AND (r.status='invalid' OR json_extract(r.state,'$.prepared_party.party_id')=v.party_id)
+              AND EXISTS(SELECT 1 FROM crm_party_source_identities b
+                WHERE b.tenant=r.tenant AND b.source_id=j.source_id
+                  AND b.external_id_sha256=r.source_external_id_sha256 AND b.party_id=v.party_id)))
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=r.tenant
+             AND u.email=? AND u.active=1 AND u.role='admin')
+         ORDER BY r.row_id",
+        &[
+            JsValue::from_str(&targets),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_import_disclosure(
+    result: &worker::D1Result,
+    party_id: &str,
+    targets: &[(String, u64)],
+) -> Result<Vec<PrivacyImportDisclosure>> {
+    #[derive(Deserialize)]
+    struct DisclosureRow {
+        #[serde(flatten)]
+        row: PrivacyImportRow,
+        expected_party_version: Option<i64>,
+    }
+    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_SCOPE_INVALID".into());
+    let mut expected = targets.iter().cloned().collect::<BTreeMap<_, _>>();
+    let mut selected = Vec::new();
+    for record in result.results::<DisclosureRow>()? {
+        let row = record.row;
+        let value = decode_import_row_state(row.state.as_bytes()).map_err(sdk_error)?;
+        let snapshot = value.snapshot();
+        if value.job_id().as_str() != row.job_id
+            || value.row_id().as_str() != row.row_id
+            || value.row_position() != row.row_position
+            || value.version() != row.version
+            || expected.remove(&row.row_id) != u64::try_from(row.version).ok()
+            || import_row_status_text(value.status()) != row.status
+            || value.source_external_id_sha256().map(|id| id.as_str())
+                != row.source_external_id_sha256.as_deref()
+            || (value.status() == ImportRowStatus::Invalid
+                && (value.prepared_party().is_some() || snapshot.target_party_id.is_some()))
+            || (value.status() != ImportRowStatus::Invalid
+                && value
+                    .prepared_party()
+                    .is_none_or(|party| party.party_id().as_str() != party_id))
+            || (value.status() == ImportRowStatus::Succeeded
+                && snapshot
+                    .target_party_id
+                    .as_ref()
+                    .is_none_or(|id| id.as_str() != party_id))
+        {
+            return Err(invalid());
+        }
+        selected.push(PrivacyImportDisclosure {
+            source_id: row.source_id,
+            readback: ImportRowReadback {
+                row: value,
+                expected_party_version: record.expected_party_version,
+            },
+        });
+    }
+    if !expected.is_empty() {
+        return Err(invalid());
+    }
+    Ok(selected)
+}
+
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
     tenant: &str,
