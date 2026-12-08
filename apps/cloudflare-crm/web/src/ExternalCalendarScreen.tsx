@@ -7,6 +7,7 @@ import {allMembers,humanMember} from "./memberCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {externalCalendarHref,type ExternalCalendarSelection} from "./routes";
 import styles from "./TelegramScreen.module.css";
+import {CalendarChanges,CalendarActivityLink} from "./ExternalCalendarChanges";
 
 const dispositionLabels:Partial<Record<ExternalCalendarObservationDisposition,string>>={
   [ExternalCalendarObservationDisposition.ADVANCE]:"Принято",
@@ -89,7 +90,7 @@ function SourceControl({source,refresh}:{source:ExternalCalendarSource;refresh:(
   </>;
 }
 
-function EventDetail({sourceId,eventId}:{sourceId:string;eventId:string}){
+function EventDetail({sourceId,eventId,source,admin}:{sourceId:string;eventId:string;source:ExternalCalendarSource|undefined;admin:boolean}){
   const [cursor,setCursor]=useState("");
   const event=useQuery(useCallback((signal:AbortSignal)=>api.externalCalendar.getExternalCalendarEvent({
     sourceId,externalEventId:eventId
@@ -97,10 +98,12 @@ function EventDetail({sourceId,eventId}:{sourceId:string;eventId:string}){
   const history=useQuery(useCallback((signal:AbortSignal)=>api.externalCalendar.listExternalCalendarObservations({
     sourceId,externalEventId:eventId,page:{pageSize:25,pageToken:cursor}
   },{signal}),[sourceId,eventId,cursor]));
-  return <Card title="Событие внешнего календаря">
+  const refresh=useCallback(async()=>{await Promise.all([event.reload(),history.reload()]);},[event.reload,history.reload]);
+  const selected=!event.error&&!event.busy&&!event.stale?event.data?.event:undefined;
+  return <><Card title="Событие внешнего календаря">
     <QueryNotice query={event}/>
     {!event.error&&!event.busy&&!event.stale&&event.data?.event&&<EventSummary event={event.data.event}/>}
-    <Button variant="secondary" onClick={()=>{void Promise.all([event.reload(),history.reload()]);}}>Обновить наблюдения</Button>
+    <Button variant="secondary" onClick={()=>{void refresh();}}>Обновить наблюдения</Button>
     <h3>История наблюдений</h3>
     <QueryNotice query={history}/>
     <ul className={styles.dialogs}>{!history.error&&!history.busy&&!history.stale&&history.data?.observations.map(item=>item.event&&
@@ -108,10 +111,12 @@ function EventDetail({sourceId,eventId}:{sourceId:string;eventId:string}){
         <EventSummary event={item.event}/></li>)}</ul>
     <Paging next={history.data?.pageInfo?.nextPageToken??""} busy={history.busy}
       onFirst={()=>setCursor("")} onNext={()=>setCursor(history.data?.pageInfo?.nextPageToken??"")}/>
-  </Card>;
+  </Card>
+    {selected&&<><CalendarActivityLink event={selected} admin={admin}/><CalendarChanges event={selected} source={source} admin={admin} refresh={refresh}/></>}
+  </>;
 }
 
-function SourceEvents({sourceId,eventId}:{sourceId:string;eventId:string}){
+function SourceEvents({sourceId,eventId,source,admin}:{sourceId:string;eventId:string;source:ExternalCalendarSource|undefined;admin:boolean}){
   const [cursor,setCursor]=useState("");
   const events=useQuery(useCallback((signal:AbortSignal)=>api.externalCalendar.listExternalCalendarEvents({
     sourceId,page:{pageSize:25,pageToken:cursor}
@@ -128,7 +133,7 @@ function SourceEvents({sourceId,eventId}:{sourceId:string;eventId:string}){
       <Paging next={events.data?.pageInfo?.nextPageToken??""} busy={events.busy}
         onFirst={()=>setCursor("")} onNext={()=>setCursor(events.data?.pageInfo?.nextPageToken??"")}/>
     </Card>
-    {eventId&&<EventDetail key={eventId} sourceId={sourceId} eventId={eventId}/>}
+    {eventId&&<EventDetail key={eventId} sourceId={sourceId} eventId={eventId} source={source} admin={admin}/>}
   </>;
 }
 
@@ -167,7 +172,7 @@ export function ExternalCalendarScreen({selection}:{selection:ExternalCalendarSe
         {settings&&admin&&selected&&<Card title={selected.label}>
           <SourceControl key={selected.sourceId} source={selected} refresh={sources.reload}/>
         </Card>}
-        {sourceId&&<SourceEvents key={sourceId} sourceId={sourceId} eventId={eventId}/>}
+        {sourceId&&<SourceEvents key={sourceId} sourceId={sourceId} eventId={eventId} source={selected} admin={admin}/>}
       </div>
     </div>
   </>;
