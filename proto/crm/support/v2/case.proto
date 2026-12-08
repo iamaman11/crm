@@ -404,6 +404,7 @@ message CasePublicReply {
   google.protobuf.Timestamp occurred_at = 4;
   string author_identity = 5;
   string request_id = 6;
+  bool from_customer = 7;
 }
 
 message AddCasePublicReplyRequest {
@@ -433,7 +434,127 @@ message ListCasePublicRepliesResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 5;
 }
 
+// A grant permits one contact's signed identity to access ONE case. It does
+// not confer CRM tenant membership or access to staff projections.
+message CasePortalGrant {
+  string grant_id = 1;
+  string case_id = 2;
+  string contact_point_id = 3;
+  string subject_identity = 4;
+  int64 contact_version = 5;
+  int64 version = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  bool revoked = 8;
+  bool effective = 9;
+  string tenant_id = 10;
+}
+message IssueCasePortalGrantRequest {
+  string grant_id = 1;
+  string case_id = 2;
+  string contact_point_id = 3;
+  int64 expected_case_version = 4;
+  google.protobuf.Timestamp expires_at = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message IssueCasePortalGrantResponse {
+  CasePortalGrant grant = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RevokeCasePortalGrantRequest {
+  string grant_id = 1;
+  string case_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message RevokeCasePortalGrantResponse {
+  CasePortalGrant grant = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListCasePortalGrantsRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest page = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message ListCasePortalGrantsResponse {
+  repeated CasePortalGrant grants = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 3;
+}
+message PortalCaseScope {
+  string tenant_id = 1;
+  string grant_id = 2;
+  string case_id = 3;
+}
+message PortalReply {
+  int64 version = 1;
+  string text = 2;
+  bool from_customer = 3;
+  google.protobuf.Timestamp occurred_at = 4;
+}
+message GetPortalCaseRequest {
+  PortalCaseScope scope = 1;
+  crm.core.v2.PageRequest page = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetPortalCaseResponse {
+  string case_id = 1;
+  string subject = 2;
+  CaseStatus status = 3;
+  int64 case_version = 4;
+  int64 conversation_version = 5;
+  repeated PortalReply replies = 6;
+  crm.core.v2.PageInfo page_info = 7;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 8;
+}
+message ReplyPortalCaseRequest {
+  PortalCaseScope scope = 1;
+  int64 expected_case_version = 2;
+  string text = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message ReplyPortalCaseResponse {
+  PortalReply reply = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message PortalKnowledgeArticle {
+  string article_id = 1;
+  string revision_id = 2;
+  string locale = 3;
+  int64 revision_number = 4;
+  int64 version = 5;
+  string title = 6;
+  string summary = 7;
+  string body = 8;
+}
+message SearchPortalKnowledgeRequest {
+  PortalCaseScope scope = 1;
+  string query = 2;
+  string locale = 3;
+  crm.core.v2.PageRequest page = 4;
+}
+message SearchPortalKnowledgeResponse {
+  repeated PortalKnowledgeArticle articles = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 service CaseService {
+  rpc IssueCasePortalGrant(IssueCasePortalGrantRequest) returns (IssueCasePortalGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RevokeCasePortalGrant(RevokeCasePortalGrantRequest) returns (RevokeCasePortalGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCasePortalGrants(ListCasePortalGrantsRequest) returns (ListCasePortalGrantsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetPortalCase(GetPortalCaseRequest) returns (GetPortalCaseResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ReplyPortalCase(ReplyPortalCaseRequest) returns (ReplyPortalCaseResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc SearchPortalKnowledge(SearchPortalKnowledgeRequest) returns (SearchPortalKnowledgeResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc GetServiceReport(GetServiceReportRequest) returns (GetServiceReportResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

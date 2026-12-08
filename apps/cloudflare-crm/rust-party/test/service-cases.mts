@@ -6,6 +6,8 @@ import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/partie
 import {AccountStatus,AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {MemberRole,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CasePriority,CaseStatus,CaseService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import {ContactPointKind,ContactPointStatus,ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import {KnowledgeService} from "../../../../packages/client/gen/crm/knowledge/v2/article_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {BrowserSql} from "./browser-boundaries.mts";
@@ -302,6 +304,65 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   await assert.rejects(sql("DELETE FROM crm_support_public_replies WHERE tenant=? AND case_id=?",tenantId,caseId));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.service.public-replies.native",result:"PASS",role_tenant:true,receipt_recovery:true,replay_conflict:true,cas_race:true,rollback:true,public_only:true,pagination:true}));
+  // A signed human from a different workspace gets only the granted case.
+  const contactId=randomUUID(),unrelatedContactId=randomUUID();
+  const contact=ContactPointService.method;
+  for(const [contactPointId,partyId] of [[contactId,party],[unrelatedContactId,otherParty]] as const){
+    await fixtureRpc(dispatch,contact.createContactPoint,admin,{contactPointId,partyId,kind:ContactPointKind.EMAIL,value:foreignIdentity,preferred:false,precondition:pre()});
+  }
+  const grantId=randomUUID(),scope={tenantId,grantId,caseId};
+  const grantInput={caseId,grantId,contactPointId:contactId,expectedCaseVersion:11n,expiresAt:{seconds:BigInt(Math.floor(Date.now()/1000)+86400),nanos:0},precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,c.getPortalCase,tenantB,{scope})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.issueCasePortalGrant,viewer,grantInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,c.issueCasePortalGrant,admin,{...grantInput,contactPointId:unrelatedContactId})).status,400);
+  const grant=(await fixtureRpc(dispatch,c.issueCasePortalGrant,admin,grantInput)).body;
+  assert.equal(grant.grant?.subjectIdentity,foreignIdentity);
+  assert.equal(grant.grant?.effective,true);
+  assert.equal((await fixtureRpc(dispatch,c.issueCasePortalGrant,admin,grantInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,c.issueCasePortalGrant,admin,{...grantInput,expiresAt:{seconds:grantInput.expiresAt.seconds+1n,nanos:0}})).status,409);
+  const grants=(await fixtureRpc(dispatch,c.listCasePortalGrants,admin,{caseId,receiptIdempotencyKey:grantInput.precondition.idempotencyKey})).body;
+  assert.equal(grants.grants.length,1);
+  assert.equal(grants.confirmedMutation?.originalRequestId,grant.receipt?.originalRequestId);
+  assert.equal((await fixtureRpcError(dispatch,c.listCasePortalGrants,viewer,{caseId})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,c.getPortalCase,viewer,{scope})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.getPortalCase,knownService,{scope})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.getPortalCase,tenantB,{scope:{...scope,caseId:accountCase}})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId})).status,404);
+  const projected=(await fixtureRpc(dispatch,c.getPortalCase,tenantB,{scope})).body;
+  assert.equal(projected.caseId,caseId);
+  assert.equal(projected.caseVersion,11n);
+  assert.equal(projected.conversationVersion,3n);
+  assert.equal(projected.replies.length,3);
+  assert.equal(projected.replies[0]?.text,"Public answer");
+  assert.ok(!JSON.stringify(projected,(_,value)=>typeof value==="bigint"?String(value):value).includes("Private description"));
+  const customerReply={scope,expectedCaseVersion:11n,text:"Customer follow-up",precondition:pre(3n)};
+  assert.equal((await fixtureRpcError(dispatch,c.replyPortalCase,viewer,customerReply)).status,404);
+  const reply=(await fixtureRpc(dispatch,c.replyPortalCase,tenantB,customerReply)).body;
+  assert.equal(reply.reply?.fromCustomer,true);
+  assert.equal(reply.reply?.version,4n);
+  assert.equal((await fixtureRpc(dispatch,c.replyPortalCase,tenantB,customerReply)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpc(dispatch,c.getPortalCase,tenantB,{scope,receiptIdempotencyKey:customerReply.precondition.idempotencyKey})).body.confirmedMutation?.originalRequestId,reply.receipt?.originalRequestId);
+  assert.equal((await fixtureRpc(dispatch,c.getPortalCase,tenantB,{scope,receiptIdempotencyKey:replyInput.precondition.idempotencyKey})).body.confirmedMutation,undefined);
+  assert.equal((await fixtureRpc(dispatch,c.listCasePublicReplies,admin,{caseId})).body.replies.at(-1)?.fromCustomer,true);
+  const articleId=randomUUID(),revisionId=randomUUID(),locale="en";
+  await fixtureRpc(dispatch,KnowledgeService.method.createArticleRevision,admin,{articleId,revisionId,locale,content:{title:"Portal draft "+articleId,body:"Never visible",summary:"",category:"Help",tags:[],source:"Internal"},expectedPreviousRevision:0n,precondition:pre()});
+  assert.equal((await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId})).body.articles.length,0);
+  assert.equal((await fixtureRpcError(dispatch,c.searchPortalKnowledge,viewer,{scope,query:articleId})).status,404);
+  const revoke={caseId,grantId,precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,c.revokeCasePortalGrant,viewer,revoke)).status,403);
+  assert.equal((await fixtureRpc(dispatch,c.revokeCasePortalGrant,admin,revoke)).body.grant?.revoked,true);
+  assert.equal((await fixtureRpc(dispatch,c.revokeCasePortalGrant,admin,revoke)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,c.getPortalCase,tenantB,{scope})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.replyPortalCase,tenantB,customerReply)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId})).status,404);
+  const secondGrantId=randomUUID(),secondScope={...scope,grantId:secondGrantId};
+  await fixtureRpc(dispatch,c.issueCasePortalGrant,admin,{...grantInput,grantId:secondGrantId,precondition:pre()});
+  await fixtureRpc(dispatch,contact.updateContactPoint,admin,{contactPointId:contactId,value:foreignIdentity,status:ContactPointStatus.INACTIVE,preferred:false,precondition:pre(1n)});
+  assert.equal((await fixtureRpcError(dispatch,c.getPortalCase,tenantB,{scope:secondScope})).status,404);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_users WHERE email=? AND tenant_id=?",foreignIdentity,tenantId))[0]?.n,0);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_public_replies WHERE tenant=? AND case_id=?",tenantId,caseId))[0]?.n,4);
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.service.portal.native",result:"PASS",cross_workspace_scope:true,contact_revocation:true,staff_denial:true,draft_hidden:true,reply_replay:true,no_membership:true}));
   return {foreignAccount:{id:foreignAccount,name:"Support account "+foreignAccount}};
 }
 

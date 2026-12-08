@@ -79,6 +79,46 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.support.v2.CaseService.AddInternalNote
+    - id: support.add.case.public_reply
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.AddCasePublicReply
+    - id: support.list.case.public_replies
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListCasePublicReplies
+    - id: support.issue.case.portal.grant
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.IssueCasePortalGrant
+    - id: support.revoke.case.portal.grant
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.RevokeCasePortalGrant
+    - id: support.list.case.portal.grants
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListCasePortalGrants
+    - id: support.get.portal.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.GetPortalCase
+    - id: support.reply.portal.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ReplyPortalCase
+    - id: support.search.portal.knowledge
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.SearchPortalKnowledge
     - id: support.get.queue
       version: 2.0.0
       binding:
@@ -321,6 +361,8 @@ provides:
     - support.feedback_survey
     - support.feedback_response
     - support.feedback_evidence
+    - support.public_reply
+    - support.portal_grant
   ui_extensions: []
 consumes:
   capabilities:
@@ -350,6 +392,8 @@ storage:
     - support.feedback_survey
     - support.feedback_response
     - support.feedback_evidence
+    - support.public_reply
+    - support.portal_grant
   private_state_namespaces:
     - crm.support
 security:
@@ -379,3 +423,5 @@ lifecycle:
     - support.feedback_survey
     - support.feedback_response
     - support.feedback_evidence
+    - support.public_reply
+    - support.portal_grant

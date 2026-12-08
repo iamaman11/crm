@@ -1449,6 +1449,42 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.support.v2.CaseService/IssueCasePortalGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/RevokeCasePortalGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListCasePortalGrants",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/GetPortalCase",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ReplyPortalCase",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/SearchPortalKnowledge",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.support.v2.CaseService/GetServiceReport",
         RpcPolicy {
             permission: RpcPermission::Read,

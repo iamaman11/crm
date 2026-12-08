@@ -27,6 +27,7 @@ import {EnrichmentScreen} from "./EnrichmentScreen";
 import {KnowledgeScreen} from "./KnowledgeScreen";
 import {DataScreen} from "./DataScreen";
 import {ServiceScreen} from "./ServiceScreen";
+import {ServicePortalScreen} from "./ServicePortalScreen";
 import {CustomerSuccessScreen} from "./CustomerSuccessScreen";
 import {SearchScreen} from "./SearchScreen";
 import {parseRoute,sectionLabels} from "./routes";
@@ -43,6 +44,7 @@ function unreachable(screen:never):never {throw Error("Unknown CRM screen "+scre
 function App() {
   const hash=useSyncExternalStore(subscribeNavigation,currentRouteHash);
   const route=useMemo(()=>parseRoute(hash,accountFilterStatuses),[hash]);
+  if(route.kind==="service-portal")return <ServicePortalScreen key={route.tenantId+"/"+route.grantId+"/"+route.caseId} scope={{tenantId:route.tenantId,grantId:route.grantId,caseId:route.caseId}}/>;
   const current=route.kind==="workday"?"workday":route.kind==="insights"?"insights":route.kind==="accounts"||route.kind==="account"||route.kind==="account-create"?"accounts":route.kind==="deal"?"sales":route.kind==="search"?"search":route.kind==="section"?route.screen:"";
   const content=route.kind==="insights"?<IntelligenceScreen {...(route.historyZone?{historyZone:route.historyZone}:{})}
       key={[route.start,route.end,route.pipelineId,route.includeArchived,route.compare,route.owner??"",route.historyZone??"UTC"].join("/")}

@@ -838,6 +838,8 @@ pub(super) async fn list_events(
     Ok((rows, next))
 }
 
+pub(super) mod portal;
+
 #[derive(Deserialize)]
 pub(super) struct PublicReply {
     pub version: i64,
@@ -846,6 +848,7 @@ pub(super) struct PublicReply {
     pub actor: String,
     pub occurred_at: i64,
     pub request_id: String,
+    pub customer_grant_id: Option<String>,
     idem_digest: String,
 }
 
@@ -856,7 +859,7 @@ struct ReplyHead {
 
 async fn prior_public_reply(ctx: &Context<'_>) -> Result<Option<PublicReply>> {
     bind(ctx.db,
-        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest FROM crm_support_public_replies WHERE tenant=? AND idem_key=?",
+        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest,customer_grant_id FROM crm_support_public_replies WHERE tenant=? AND idem_key=?",
         &[text(ctx.tenant), text(ctx.key)])?.first(None).await
 }
 
@@ -881,6 +884,7 @@ pub(super) async fn add_public_reply(
     expected_case_version: i64,
     expected: i64,
     body: &str,
+    customer_grant: Option<&str>,
 ) -> Result<WriteResult<Saved<PublicReply>>> {
     let fingerprint = digest(
         ctx,
@@ -890,8 +894,14 @@ pub(super) async fn add_public_reply(
             expected_case_version,
             expected,
             body,
+            customer_grant,
         ),
     )?;
+    if let Some(grant_id) = customer_grant
+        && !portal::authorized(ctx.db, ctx.tenant, grant_id, case_id, ctx.actor).await?
+    {
+        return Ok(Err(not_found("SUPPORT_PORTAL_NOT_FOUND")));
+    }
     match prior_public_reply(ctx).await {
         Ok(Some(record)) => return Ok(saved_public_reply(record, &fingerprint, ctx)),
         Ok(None) => (),
@@ -910,13 +920,15 @@ pub(super) async fn add_public_reply(
     let Some(version) = expected.checked_add(1).filter(|_| expected >= 0) else {
         return Ok(Err(conflict("SUPPORT_PUBLIC_REPLY_VERSION_CONFLICT")));
     };
-    let occurred_at = now_nanos() / 1_000_000_000;
+    let now = now_nanos();
+    let occurred_at = now / 1_000_000_000;
     // The receipt is the immutable reply row itself. The audit trigger is in
     // the same statement, so a failed audit cannot leave a visible message.
     let write = bind(ctx.db,
-        "INSERT INTO crm_support_public_replies(tenant,case_id,version,case_version,body,actor,occurred_at,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_support_cases WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)) AND COALESCE((SELECT MAX(version) FROM crm_support_public_replies WHERE tenant=? AND case_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_support_public_replies WHERE tenant=? AND idem_key=?)",
-        &[text(ctx.tenant),text(case_id),number(version),number(expected_case_version),text(&body),text(ctx.actor),number(occurred_at),text(ctx.key),text(&fingerprint),text(ctx.request_id),
-          text(ctx.tenant),text(case_id),number(expected_case_version),text(ctx.tenant),text(case_id),number(expected),text(ctx.tenant),text(ctx.key)])?.run().await;
+        "INSERT INTO crm_support_public_replies(tenant,case_id,version,case_version,body,actor,occurred_at,idem_key,idem_digest,request_id,customer_grant_id) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_support_cases WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)) AND COALESCE((SELECT MAX(version) FROM crm_support_public_replies WHERE tenant=? AND case_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_support_public_replies WHERE tenant=? AND idem_key=?) AND (? IS NULL OR EXISTS(SELECT 1 FROM crm_support_portal_grant_authority g WHERE g.tenant=? AND g.grant_id=? AND g.case_id=? AND g.subject=? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER))))",
+        &[text(ctx.tenant),text(case_id),number(version),number(expected_case_version),text(&body),text(ctx.actor),number(occurred_at),text(ctx.key),text(&fingerprint),text(ctx.request_id),optional(customer_grant),
+          text(ctx.tenant),text(case_id),number(expected_case_version),text(ctx.tenant),text(case_id),number(expected),text(ctx.tenant),text(ctx.key),
+          optional(customer_grant),text(ctx.tenant),optional(customer_grant),text(case_id),text(ctx.actor),number(occurred_at),number(now),number(now)])?.run().await;
     let confirmation = d1_write::confirm(
         write,
         prior_public_reply(ctx),
@@ -942,7 +954,7 @@ pub(super) async fn public_reply_evidence(
     key: &str,
 ) -> Result<Option<(i64, String)>> {
     let row = bind(db,
-        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND idem_key=?",
+        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest,customer_grant_id FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND idem_key=?",
         &[text(tenant),text(case_id),text(key)])?.first::<PublicReply>(None).await?;
     Ok(row.map(|row| (row.version, row.request_id)))
 }
@@ -958,7 +970,7 @@ pub(super) async fn list_public_replies(
         "SELECT COALESCE(MAX(version),0) AS version FROM crm_support_public_replies WHERE tenant=? AND case_id=?",
         &[text(tenant),text(case_id)])?.first::<ReplyHead>(None).await?.map_or(0, |row| row.version);
     let mut rows = bind(db,
-        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND version>CAST(? AS INTEGER) AND version<=CAST(? AS INTEGER) ORDER BY version LIMIT ?",
+        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest,customer_grant_id FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND version>CAST(? AS INTEGER) AND version<=CAST(? AS INTEGER) ORDER BY version LIMIT ?",
         &[text(tenant),text(case_id),number(cursor),number(head),number((size+1) as i64)])?.all().await?.results::<PublicReply>()?;
     let next = if rows.len() > size {
         rows.pop();
@@ -967,4 +979,19 @@ pub(super) async fn list_public_replies(
         None
     };
     Ok((rows, head, next))
+}
+
+// A customer's receipt recovery cannot recover another participant's receipt.
+pub(super) async fn portal_reply_evidence(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    grant_id: &str,
+    actor: &str,
+    key: &str,
+) -> Result<Option<(i64, String)>> {
+    let row = bind(db,
+        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest,customer_grant_id FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND customer_grant_id=? AND actor=? AND idem_key=?",
+        &[text(tenant),text(case_id),text(grant_id),text(actor),text(key)])?.first::<PublicReply>(None).await?;
+    Ok(row.map(|row| (row.version,row.request_id)))
 }

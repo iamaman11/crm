@@ -50,6 +50,7 @@ export type Route =
   | {kind:"deal";dealId:string;quoteId?:string}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
   | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
+  | {kind:"service-portal";tenantId:string;grantId:string;caseId:string}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -76,6 +77,12 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
   const question=source.indexOf("?");
   const path=question<0?source:source.slice(0,question);
   const params=new URLSearchParams(question<0?"":source.slice(question+1));
+  if(path==="service-portal"){
+    const tenantId=params.get("tenantId")??"",grantId=params.get("grantId")??"",caseId=params.get("caseId")??"";
+    if([...params.keys()].some(key=>!["tenantId","grantId","caseId"].includes(key)||params.getAll(key).length!==1)||
+      ![tenantId,grantId,caseId].every(validTeamId))return {kind:"not-found",path:source};
+    return {kind:"service-portal",tenantId,grantId,caseId};
+  }
   if(path==="workday"){
     const dates=params.getAll("date");
     const day=dates[0]??"";

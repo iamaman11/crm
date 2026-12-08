@@ -9,6 +9,7 @@ import {MutationNotice,Paging,QueryNotice,prepareMutation,useMutation,useQuery} 
 import {ServiceAnalytics,CaseFeedbackEvidencePanel} from "./ServiceAnalytics";
 import styles from "./ServiceScreen.module.css";
 import {ServiceRouting} from "./ServiceRouting";
+import {CasePortalGrants} from "./ServicePortalScreen";
 import {CaseCoveragePanel} from "./CaseCoveragePanel";
 import {AccountPicker,PartyPicker,PartyName,AccountName} from "./Pickers";
 import {enumValue} from "./enumFields";
@@ -205,6 +206,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           parentLocked={locked} refreshCase={refresh}/>
         <CaseDepthPanel key={"depth:"+record.caseId} record={record} teams={catalog.teams} members={catalog.members} parentLocked={locked||detail.stale}/>
         <CasePublicReplies key={"replies:"+record.caseId} record={record} canWrite={canWrite&&!detail.stale} parentLocked={locked||detail.stale}/>
+        {canWrite&&<CasePortalGrants key={"portal:"+record.caseId} record={record} parentLocked={locked||detail.stale}/>}
         <h3>История обращения</h3>
         <ol>{detail.data?.history.events.map(e=><li key={e.version.toString()}>
           <strong>{eventLabels[e.kind]??e.kind}</strong>{" · "}{dateText(e.occurredAt)}{" · "}{e.actor}
