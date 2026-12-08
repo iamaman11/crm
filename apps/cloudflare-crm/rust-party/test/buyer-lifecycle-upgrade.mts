@@ -138,7 +138,7 @@ export async function verifyBuyerLifecycleUpgrade(cwd:string,seed:Seed){
       .map(row=>String(row.name));
     const snapshot=async()=>Object.fromEntries(await Promise.all(legacyTables.map(async name=>{
       assert.match(name,/^crm_[a-z0-9_]+$/);
-      return [name,(await sql("SELECT * FROM "+name)).map(row=>JSON.stringify(row)).sort()] as const;
+      return [name,(await sql("SELECT * FROM "+name)).map(row=>JSON.stringify(row,(_key,item)=>typeof item==="bigint"?item.toString():item)).sort()] as const;
     })));
     const before=await snapshot();
 
