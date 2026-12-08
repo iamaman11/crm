@@ -33,6 +33,7 @@ pub const WEB_CHAT_EVENT_RECORD_TYPE: &str = "communications.web_chat_event";
 pub const WEB_CHAT_OPERATOR_EVENT_RECORD_TYPE: &str = "communications.web_chat_operator_event";
 pub const WEB_CHAT_REPLY_GRANT_RECORD_TYPE: &str = "communications.web_chat_reply_grant";
 pub const WEB_CHAT_PARTICIPANT_LINK_RECORD_TYPE: &str = "communications.web_chat_participant_link";
+pub const WEB_CHAT_CASE_LINK_RECORD_TYPE: &str = "communications.web_chat_case_link";
 pub const WEB_CHAT_REPLY_RECORD_TYPE: &str = "communications.web_chat_reply";
 pub const EMAIL_DRAFT_RECORD_TYPE: &str = "communications.email_draft";
 pub const GRANT_RECORD_TYPE: &str = "communications.telegram_account_grant";

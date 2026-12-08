@@ -64,7 +64,7 @@ fn endpoint(tenant:&str,thread:&Thread)->String{
     // normalized contact address. The original owner must verify it first.
     format!("webchat:{}",telegram_messages::stable_id("participant",&[tenant,&thread.source_id,&thread.participant_source_id]))
 }
-async fn verified_contact(db:&D1Database,tenant:&str,thread:&Thread,party:&str,contact:&str)->Result<i64>{
+pub(super) async fn verified_contact(db:&D1Database,tenant:&str,thread:&Thread,party:&str,contact:&str)->Result<i64>{
     let point=crate::contact_points::load(db,tenant,contact).await.map_err(|_|Error::Storage)?.ok_or(Error::NotFound)?;
     if point.party_ref().as_str()!=party || point.kind()!=ContactPointKind::Messaging
         || point.status()!=ContactPointStatus::Active || !point.is_valid_at(now_nanos())

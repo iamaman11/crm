@@ -439,6 +439,12 @@ impl RpcPolicy {
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     (
+        "/crm.communications.v2.WebChatService/SetWebChatCaseLink",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.communications.v2.WebChatService/SetWebChatReplyGrant",
         RpcPolicy {
             permission: RpcPermission::Write,

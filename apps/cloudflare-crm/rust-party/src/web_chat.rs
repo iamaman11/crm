@@ -13,6 +13,8 @@ use zeroize::Zeroizing;
 
 mod replies;
 pub(super) use replies::*;
+mod history;
+pub(super) use history::*;
 
 #[derive(Debug)]
 pub(super) enum Error {
@@ -373,65 +375,6 @@ pub(super) async fn list_threads(env:&Env,actor:&Actor,source_key:&str,cursor:&s
         .all().await.map_err(|_|Error::Storage)?.results::<Thread>().map_err(|_|Error::Storage)?;
     Ok(page(rows,size,|r|r.thread_id.clone()))
 }
-#[derive(Deserialize)]
-struct EventRow{
-    entry_id:String,
-    provider_event_id:String,
-    provider_sequence:String,
-    occurred_at:String,
-    kind:String,
-    provider_message_id:Option<String>,
-    body_ciphertext:Option<Vec<u8>>,
-    nonce:Option<Vec<u8>>,
-    key_version:Option<u32>,
-}
-pub(super) struct Timeline{
-    pub entry_id:String,
-    pub provider_event_id:String,
-    pub sequence:i64,
-    pub occurred_at:i64,
-    pub event:EventKind,
-}
-pub(super) async fn timeline(env:&Env,actor:&Actor,thread_id:&str,cursor:&str,size:u32,entry_id:Option<&str>)->Result<Page<Timeline>>{
-    let size=limit(size)?;
-    if let Some(entry)=entry_id {
-        id(entry)?;
-        if !cursor.is_empty(){return Err(Error::Invalid);}
-    }
-    let after=if cursor.is_empty(){0}else{cursor.parse::<i64>().ok().filter(|v|*v>0&&v.to_string()==cursor).ok_or(Error::Invalid)?};
-    let db=db(env)?;
-    let selected=thread(&db,actor,thread_id).await?.ok_or(Error::NotFound)?;
-    let rows=statement(&db,
-        "SELECT e.entry_id,e.provider_event_id,CAST(e.provider_sequence AS TEXT) provider_sequence,\
-         CAST(e.occurred_at AS TEXT) occurred_at,e.kind,e.provider_message_id,e.body_ciphertext,e.nonce,e.key_version \
-         FROM crm_web_chat_events e JOIN crm_web_chat_source_readers a ON a.tenant=e.tenant AND a.source_id=e.source_id \
-         AND a.identity=?2 WHERE e.tenant=?1 AND e.thread_id=?3 AND e.provider_sequence>CAST(?4 AS INTEGER) \
-         AND (?6 IS NULL OR e.entry_id=?6) ORDER BY e.provider_sequence LIMIT ?5",
-        &[j(&actor.tenant),j(&actor.identity),j(thread_id),number(after),JsValue::from_f64(f64::from(size+1)),optional(entry_id)],
-    )?.all().await.map_err(|_|Error::Storage)?.results::<EventRow>().map_err(|_|Error::Storage)?;
-    let paged=page(rows,size,|r|r.provider_sequence.clone());
-    let mut items=Vec::with_capacity(paged.items.len());
-    for row in paged.items{
-        let event=if row.kind=="handoff"{EventKind::Handoff}else{
-            let body=telegram_messages::decrypt_web_chat_body(env,&actor.tenant,&selected.source_id,&row.entry_id,
-                row.key_version.ok_or(Error::Storage)?,row.nonce.as_deref().ok_or(Error::Storage)?,
-                row.body_ciphertext.as_deref().ok_or(Error::Storage)?).await.map_err(|_|Error::Storage)?;
-            let message_id=row.provider_message_id.ok_or(Error::Storage)?;
-            match row.kind.as_str(){
-                "visitor"=>EventKind::Visitor{message_id,body},
-                "bot"=>EventKind::Bot{message_id,body},
-                _=>return Err(Error::Storage),
-            }
-        };
-        items.push(Timeline{entry_id:row.entry_id,provider_event_id:row.provider_event_id,
-            sequence:row.provider_sequence.parse().map_err(|_|Error::Storage)?,
-            occurred_at:row.occurred_at.parse().map_err(|_|Error::Storage)?,event});
-    }
-    // A read spanning encryption awaits cannot bypass changed membership.
-    if thread(&db,actor,thread_id).await?.is_none(){return Err(Error::Forbidden);}
-    Ok(Page{items,next:paged.next})
-}
-
 pub(super) async fn operator_event(env:&Env,op:&Mutation<'_>,thread_id:&str,expected:i64,employee:Option<&str>)->Result<Receipt>{
     let db=db(env)?;
     if employee.is_some() {

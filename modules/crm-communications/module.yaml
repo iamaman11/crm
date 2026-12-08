@@ -349,6 +349,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.WebChatService.LinkWebChatParticipant
+    - id: communications.web-chat.set-case-link
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.SetWebChatCaseLink
   events: []
   objects:
     - communications.telegram_account
@@ -373,6 +378,7 @@ provides:
     - communications.web_chat_reply_grant
     - communications.web_chat_participant_link
     - communications.web_chat_reply
+    - communications.web_chat_case_link
   ui_extensions: []
 consumes:
   capabilities: []
@@ -401,6 +407,7 @@ storage:
     - communications.web_chat_reply_grant
     - communications.web_chat_participant_link
     - communications.web_chat_reply
+    - communications.web_chat_case_link
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -439,3 +446,4 @@ lifecycle:
     - communications.web_chat_reply_grant
     - communications.web_chat_participant_link
     - communications.web_chat_reply
+    - communications.web_chat_case_link
