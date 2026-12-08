@@ -10,6 +10,7 @@ import {AccountPicker} from "./Pickers";
 import {DocumentSourcePicker} from "./DocumentSourcePicker";
 import {DocumentTemplatePreview} from "./DocumentTemplatePreview";
 import {DocumentPdfExport} from "./DocumentPdfExport";
+import {DocumentCirculationPanel} from "./DocumentCirculationPanel";
 import {accountHref} from "./routes";
 import type {CommercialSourceKind,DocumentSelection} from "./routes";
 import {useMutation,useQuery,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
@@ -336,6 +337,7 @@ export function DocumentsScreen({initialAccountId="",initialSource,initialDocume
         <DocumentPdfExport key={exportTarget.id+"/"+String(exportTarget.version)+"/"+file.data.sha256} content={file.data.content} filename={file.data.filename} sha256={file.data.sha256}/>
         <p>PDF формируется из этой версии оригинала HTML на вашем устройстве. Для печати также доступен штатный диалог браузера.</p>
       </>}
+      {admin&&display.status===Status.ISSUED&&<DocumentCirculationPanel key={display.documentId+"/"+display.version} document={display} allowDelivery={!historical}/>}
       {historical&&<Button variant="secondary" onClick={()=>{setHistorical(undefined);clearFile();}}>Текущая версия</Button>}
       {admin&&!historical&&selected&&<>
         {selected.status===Status.DRAFT&&<>
