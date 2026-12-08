@@ -133,6 +133,8 @@ lifecycle:
             "/crm.support.v2.CaseService/ListCaseReplyTemplates",
             "/crm.support.v2.CaseService/AddCasePublicReply",
             "/crm.support.v2.CaseService/ListCasePublicReplies",
+            "/crm.support.v2.CaseService/ListPortalCases",
+            "/crm.support.v2.CaseService/SubmitPortalCase",
             "/crm.support.v2.CaseService/IssueCasePortalGrant",
             "/crm.support.v2.CaseService/RevokeCasePortalGrant",
             "/crm.support.v2.CaseService/ListCasePortalGrants",

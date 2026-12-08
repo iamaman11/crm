@@ -492,6 +492,7 @@ message CasePortalGrant {
   google.protobuf.Timestamp expires_at = 7;
   bool revoked = 8;
   bool effective = 9;
+  bool allow_intake = 10;
 }
 message IssueCasePortalGrantRequest {
   string grant_id = 1;
@@ -500,6 +501,7 @@ message IssueCasePortalGrantRequest {
   int64 expected_case_version = 4;
   google.protobuf.Timestamp expires_at = 5;
   crm.core.v2.MutationPrecondition precondition = 6;
+  bool allow_intake = 7;
 }
 message IssueCasePortalGrantResponse {
   CasePortalGrant grant = 1;
@@ -528,6 +530,36 @@ message PortalCaseScope {
   string grant_id = 1;
   string case_id = 2;
 }
+// The root grant can explicitly authorize intake. Only cases submitted
+// using that grant inherit access; other cases of the account stay private.
+message PortalCaseSummary {
+  string case_id = 1;
+  string subject = 2;
+  CaseStatus status = 3;
+  int64 case_version = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+message ListPortalCasesRequest {
+  PortalCaseScope scope = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListPortalCasesResponse {
+  repeated PortalCaseSummary cases = 1;
+  bool can_submit = 2;
+  crm.core.v2.PageInfo page_info = 3;
+}
+message SubmitPortalCaseRequest {
+  PortalCaseScope scope = 1;
+  string new_case_id = 2;
+  string subject = 3;
+  string description = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message SubmitPortalCaseResponse {
+  PortalCaseSummary case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
 message PortalReply {
   int64 version = 1;
   string text = 2;
@@ -581,6 +613,12 @@ message SearchPortalKnowledgeResponse {
 }
 
 service CaseService {
+  rpc ListPortalCases(ListPortalCasesRequest) returns (ListPortalCasesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SubmitPortalCase(SubmitPortalCaseRequest) returns (SubmitPortalCaseResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc SaveCaseReplyTemplate(SaveCaseReplyTemplateRequest) returns (SaveCaseReplyTemplateResponse) {
     option idempotency_level = IDEMPOTENT;
   }

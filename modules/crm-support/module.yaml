@@ -99,6 +99,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.support.v2.CaseService.ListCasePublicReplies
+    - id: support.list.portal.cases
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListPortalCases
+    - id: support.submit.portal.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.SubmitPortalCase
     - id: support.issue.case.portal.grant
       version: 2.0.0
       binding:

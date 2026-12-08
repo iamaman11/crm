@@ -13,12 +13,13 @@ pub(crate) struct Grant {
     pub contact_version: i64,
     pub version: i64,
     pub expires_at: i64,
+    pub allow_intake: i64,
     pub action: String,
     pub request_id: String,
     idem_digest: String,
 }
 
-const SELECT: &str = "SELECT tenant,grant_id,case_id,contact_point_id,party_id,subject,contact_version,version,expires_at,action,request_id,idem_digest";
+const SELECT: &str = "SELECT tenant,grant_id,case_id,contact_point_id,party_id,subject,contact_version,version,expires_at,allow_intake,action,request_id,idem_digest";
 const DENIED: &str = "SUPPORT_PORTAL_NOT_FOUND";
 
 async fn prior(ctx: &Context<'_>) -> Result<Option<Grant>> {
@@ -57,7 +58,7 @@ pub(crate) async fn authorized(
     struct Found {
         version: i64,
     }
-    Ok(bind(db,"SELECT g.version FROM crm_support_portal_grant_authority g WHERE g.tenant=? AND g.grant_id=? AND g.case_id=? AND g.subject=? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER)) AND EXISTS(SELECT 1 FROM crm_users u WHERE u.email=g.subject AND u.active=1)",
+    Ok(bind(db,"SELECT g.version FROM crm_support_portal_case_authority g WHERE g.tenant=? AND g.grant_id=? AND g.case_id=? AND g.subject=? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER)) AND EXISTS(SELECT 1 FROM crm_users u WHERE u.email=g.subject AND u.active=1)",
         &[text(tenant),text(grant),text(case_id),text(actor),number(now/1_000_000_000),number(now),number(now)])?.first::<Found>(None).await?.is_some_and(|row|row.version==1))
 }
 
@@ -77,7 +78,7 @@ pub(crate) async fn resolve_scope(
     struct Found {
         tenant: String,
     }
-    Ok(bind(db,"SELECT g.tenant FROM crm_support_portal_grant_authority g WHERE g.grant_id=? AND g.case_id=? AND g.subject=? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER)) AND EXISTS(SELECT 1 FROM crm_users u WHERE u.email=g.subject AND u.active=1)",
+    Ok(bind(db,"SELECT g.tenant FROM crm_support_portal_case_authority g WHERE g.grant_id=? AND g.case_id=? AND g.subject=? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER)) AND EXISTS(SELECT 1 FROM crm_users u WHERE u.email=g.subject AND u.active=1)",
         &[text(grant),text(case_id),text(actor),number(now/1_000_000_000),number(now),number(now)])?.first::<Found>(None).await?.map(|row|row.tenant))
 }
 
@@ -126,6 +127,7 @@ pub(crate) enum Command<'a> {
         contact_id: &'a str,
         case_version: i64,
         expires_at: i64,
+        allow_intake: bool,
     },
     Revoke,
 }
@@ -150,6 +152,7 @@ pub(crate) async fn mutate(
             contact_id,
             case_version,
             expires_at,
+            allow_intake,
         } => {
             if expected != 0
                 || !id(contact_id)
@@ -193,8 +196,8 @@ pub(crate) async fn mutate(
                     return Ok(Err(invalid("SUPPORT_PORTAL_CONTACT_INVALID")));
                 }
             }
-            bind(ctx.db,"INSERT INTO crm_support_portal_grant_events(tenant,grant_id,case_id,contact_point_id,party_id,subject,contact_version,version,expires_at,action,actor,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,1,?,'issue',?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM crm_support_portal_grant_events WHERE (tenant=? AND idem_key=?) OR grant_id=?) AND EXISTS(SELECT 1 FROM crm_support_cases c JOIN crm_contact_point_records p ON p.tenant=c.tenant AND p.id=? AND p.party_id=? AND p.version=CAST(? AS INTEGER) WHERE c.tenant=? AND c.id=? AND c.version=CAST(? AS INTEGER) AND (c.party_id IS NULL OR c.party_id=p.party_id) AND (c.account_id IS NULL OR EXISTS(SELECT 1 FROM crm_account_records a WHERE a.tenant=c.tenant AND a.id=c.account_id AND json_extract(a.state,'$.status')='active' AND EXISTS(SELECT 1 FROM json_each(a.state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=p.party_id))) AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=c.tenant AND m.status='active' AND (m.source_party=p.party_id OR m.survivor_party=p.party_id)))",
-                &[text(ctx.tenant),text(grant_id),text(case_id),text(contact_id),text(party),text(subject),number(point.version()),number(expires_at),text(ctx.actor),text(ctx.key),text(&fingerprint),text(ctx.request_id),text(ctx.tenant),text(ctx.key),text(grant_id),text(contact_id),text(party),number(point.version()),text(ctx.tenant),text(case_id),number(case_version)])?.run().await
+            bind(ctx.db,"INSERT INTO crm_support_portal_grant_events(tenant,grant_id,case_id,contact_point_id,party_id,subject,contact_version,version,expires_at,allow_intake,action,actor,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,1,?,?,'issue',?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM crm_support_portal_grant_events WHERE (tenant=? AND idem_key=?) OR grant_id=?) AND EXISTS(SELECT 1 FROM crm_support_cases c JOIN crm_contact_point_records p ON p.tenant=c.tenant AND p.id=? AND p.party_id=? AND p.version=CAST(? AS INTEGER) WHERE c.tenant=? AND c.id=? AND c.version=CAST(? AS INTEGER) AND (c.party_id IS NULL OR c.party_id=p.party_id) AND (c.account_id IS NULL OR EXISTS(SELECT 1 FROM crm_account_records a WHERE a.tenant=c.tenant AND a.id=c.account_id AND json_extract(a.state,'$.status')='active' AND EXISTS(SELECT 1 FROM json_each(a.state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=p.party_id))) AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=c.tenant AND m.status='active' AND (m.source_party=p.party_id OR m.survivor_party=p.party_id)))",
+                &[text(ctx.tenant),text(grant_id),text(case_id),text(contact_id),text(party),text(subject),number(point.version()),number(expires_at),number(i64::from(allow_intake)),text(ctx.actor),text(ctx.key),text(&fingerprint),text(ctx.request_id),text(ctx.tenant),text(ctx.key),text(grant_id),text(contact_id),text(party),number(point.version()),text(ctx.tenant),text(case_id),number(case_version)])?.run().await
         }
         Command::Revoke => {
             let Some(row) = current(ctx.db, ctx.tenant, grant_id)
@@ -206,7 +209,7 @@ pub(crate) async fn mutate(
             if expected != 1 || row.version != expected {
                 return Ok(Err(conflict("SUPPORT_PORTAL_GRANT_VERSION_CONFLICT")));
             }
-            bind(ctx.db,"INSERT INTO crm_support_portal_grant_events(tenant,grant_id,case_id,contact_point_id,party_id,subject,contact_version,version,expires_at,action,actor,idem_key,idem_digest,request_id) SELECT tenant,grant_id,case_id,contact_point_id,party_id,subject,contact_version,2,expires_at,'revoke',?,?,?,? FROM crm_support_portal_grant_heads WHERE tenant=? AND grant_id=? AND case_id=? AND version=1 AND NOT EXISTS(SELECT 1 FROM crm_support_portal_grant_events WHERE tenant=? AND idem_key=?)",
+            bind(ctx.db,"INSERT INTO crm_support_portal_grant_events(tenant,grant_id,case_id,contact_point_id,party_id,subject,contact_version,version,expires_at,allow_intake,action,actor,idem_key,idem_digest,request_id) SELECT tenant,grant_id,case_id,contact_point_id,party_id,subject,contact_version,2,expires_at,allow_intake,'revoke',?,?,?,? FROM crm_support_portal_grant_heads WHERE tenant=? AND grant_id=? AND case_id=? AND version=1 AND NOT EXISTS(SELECT 1 FROM crm_support_portal_grant_events WHERE tenant=? AND idem_key=?)",
                 &[text(ctx.actor),text(ctx.key),text(&fingerprint),text(ctx.request_id),text(ctx.tenant),text(grant_id),text(case_id),text(ctx.tenant),text(ctx.key)])?.run().await
         }
     };
@@ -226,4 +229,41 @@ pub(crate) async fn mutate(
         Ok(Confirmation::Replayed(row)) => replay(ctx, row, &fingerprint),
         Err(error) => Err(error),
     })
+}
+
+#[derive(Deserialize)]
+pub(crate) struct IntakeScope {
+    pub party_id: String,
+    pub account_id: Option<String>,
+    pub queue_id: String,
+}
+pub(crate) async fn intake_scope(ctx: &Context<'_>, grant: &str) -> Result<Option<IntakeScope>> {
+    let now = now_nanos();
+    bind(ctx.db,"SELECT g.party_id,c.account_id,c.queue_id FROM crm_support_portal_grant_authority g JOIN crm_support_cases c ON c.tenant=g.tenant AND c.id=g.case_id WHERE g.tenant=? AND g.grant_id=? AND g.subject=? AND g.allow_intake=1 AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER)) AND EXISTS(SELECT 1 FROM crm_users u WHERE u.email=g.subject AND u.active=1)",
+        &[text(ctx.tenant),text(grant),text(ctx.actor),number(now/1_000_000_000),number(now),number(now)])?.first(None).await
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CaseSummary {
+    pub id: String,
+    pub subject: String,
+    pub status: CaseStatus,
+    pub version: i64,
+    pub created_at: i64,
+}
+
+pub(crate) async fn list_cases(ctx: &Context<'_>, grant: &str, cursor: &str, size: usize) -> Result<(Vec<CaseSummary>,Option<String>)> {
+    let now=now_nanos();
+    let mut rows=bind(ctx.db,"SELECT c.id,c.subject,c.status,c.version,c.created_at FROM crm_support_portal_case_authority g JOIN crm_support_cases c ON c.tenant=g.tenant AND c.id=g.case_id WHERE g.tenant=? AND g.grant_id=? AND g.subject=? AND c.id>? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER)) ORDER BY c.id LIMIT ?",
+        &[text(ctx.tenant),text(grant),text(ctx.actor),text(cursor),number(now/1_000_000_000),number(now),number(now),number((size+1) as i64)])?.all().await?.results::<CaseSummary>()?;
+    let next=if rows.len()>size {rows.pop();rows.last().map(|row|row.id.clone())} else {None};
+    Ok((rows,next))
+}
+
+pub(crate) async fn intake_evidence(ctx: &Context<'_>, grant: &str, case_id: &str, key: &str) -> Result<Option<(i64,String)>> {
+    #[derive(Deserialize)]
+    struct Evidence { version: i64, original_request_id: String }
+    let row=bind(ctx.db,"SELECT r.version,r.original_request_id FROM crm_support_receipts r JOIN crm_support_cases c ON c.tenant=r.tenant AND c.id=r.resource_id JOIN crm_support_case_events e ON e.tenant=c.tenant AND e.case_id=c.id AND e.version=1 WHERE r.tenant=? AND r.key=? AND r.resource_kind='case' AND r.resource_id=? AND r.version=1 AND c.portal_intake_grant_id=? AND e.actor=?",
+        &[text(ctx.tenant),text(key),text(case_id),text(grant),text(ctx.actor)])?.first::<Evidence>(None).await?;
+    Ok(row.map(|row|(row.version,row.original_request_id)))
 }

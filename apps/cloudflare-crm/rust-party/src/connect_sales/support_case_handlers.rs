@@ -206,6 +206,7 @@ fn portal_grant_wire(grant: owner::portal::Grant, effective: bool) -> wire::Case
         expires_at: time(grant.expires_at).into(),
         revoked: grant.action == "revoke",
         effective,
+        allow_intake: grant.allow_intake==1,
         ..Default::default()
     }
 }
@@ -1078,6 +1079,7 @@ impl wire::CaseService for SupportV2Service {
                     contact_id: &input.contact_point_id,
                     case_version: input.expected_case_version,
                     expires_at,
+                    allow_intake: input.allow_intake,
                 },
             )
             .await,
@@ -1173,6 +1175,49 @@ impl wire::CaseService for SupportV2Service {
     }
 
     #[worker::send]
+    async fn list_portal_cases(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListPortalCasesRequest>,
+    ) -> ServiceResult<wire::ListPortalCasesResponse> {
+        let input=req.to_owned_message();
+        let scope=portal_scope(input.scope.as_option())?;
+        let (cursor,size)=page(input.page.as_option())?;
+        if !cursor.is_empty() {checked_id(cursor)?;}
+        let db=self.0.d1()?;
+        let tenant=self.require_portal(&db,scope).await?;
+        let context=owner::Context {db:&db,tenant:&tenant,actor:&self.0.actor,request_id:&self.0.request_id,key:""};
+        let (rows,next)=owner::portal::list_cases(&context,&scope.grant_id,cursor,size).await.map_err(|e|self.read_error(e))?;
+        let can_submit=owner::portal::intake_scope(&context,&scope.grant_id).await.map_err(|e|self.read_error(e))?.is_some();
+        self.require_portal(&db,scope).await?;
+        RpcResponse::ok(wire::ListPortalCasesResponse {
+            cases: rows.into_iter().map(|row|wire::PortalCaseSummary {case_id:row.id,subject:row.subject,status:wire_status(row.status).into(),case_version:row.version,created_at:time(row.created_at).into(),..Default::default()}).collect(),
+            can_submit,page_info:page_info(next).into(),..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn submit_portal_case(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::SubmitPortalCaseRequest>,
+    ) -> ServiceResult<wire::SubmitPortalCaseResponse> {
+        let input=req.to_owned_message();
+        let scope=portal_scope(input.scope.as_option())?;
+        checked_id(&input.new_case_id)?;
+        let (key,_)=wire_precondition(input.precondition.as_option(),true)?;
+        let db=self.0.d1()?;
+        let tenant=self.require_portal(&db,scope).await?;
+        let context=owner::Context {db:&db,tenant:&tenant,actor:&self.0.actor,request_id:&self.0.request_id,key:&key};
+        let (record,receipt)=self.write_result("SubmitPortalCase",
+            owner::create_portal_case(&context,&scope.grant_id,&scope.case_id,&input.new_case_id,&input.subject,&input.description).await,|row|row.version)?;
+        RpcResponse::ok(wire::SubmitPortalCaseResponse {
+            case:Some(wire::PortalCaseSummary {case_id:record.id,subject:record.subject,status:wire_status(record.status).into(),case_version:record.version,created_at:time(record.created_at).into(),..Default::default()}).into(),
+            receipt:Some(receipt).into(),..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn get_portal_case(
         &self,
         _ctx: RequestContext,
@@ -1201,27 +1246,13 @@ impl wire::CaseService for SupportV2Service {
                 .await
                 .map_err(|e| self.read_error(e))?;
         let confirmed = if let Some(key) = receipt_key(input.receipt_idempotency_key.as_deref())? {
-            owner::portal_reply_evidence(
-                &db,
-                &tenant,
-                &scope.case_id,
-                &scope.grant_id,
-                &self.0.actor,
-                key,
-            )
-            .await
-            .map_err(|e| self.read_error(e))?
-            .map(
-                |(version, original_request_id)| core_v2::MutationCommitEvidence {
-                    request_id: self.0.request_id.clone(),
-                    resource_version: version,
-                    original_request_id,
-                    ..Default::default()
-                },
-            )
-        } else {
-            None
-        };
+            let reply=owner::portal_reply_evidence(&db,&tenant,&scope.case_id,&scope.grant_id,&self.0.actor,key).await.map_err(|e|self.read_error(e))?;
+            let proof=if reply.is_some() {reply} else {
+                let context=owner::Context {db:&db,tenant:&tenant,actor:&self.0.actor,request_id:&self.0.request_id,key};
+                owner::portal::intake_evidence(&context,&scope.grant_id,&scope.case_id,key).await.map_err(|e|self.read_error(e))?
+            };
+            proof.map(|(version,original_request_id)|core_v2::MutationCommitEvidence {request_id:self.0.request_id.clone(),resource_version:version,original_request_id,..Default::default()})
+        } else {None};
         self.require_portal(&db, scope).await?;
         RpcResponse::ok(wire::GetPortalCaseResponse {
             case_id: case.id,

@@ -87,8 +87,9 @@ export async function verifyServicePublicRepliesUpgrade(cwd:string){
     assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_suggestion_events"))[0]?.n,3);
     assert.equal((await sql("SELECT COUNT(*) n FROM crm_knowledge_revisions WHERE status='published'"))[0]?.n,1);
     const tableNames=(await sql("SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'crm_support_%' OR name LIKE 'crm_knowledge_%' OR name IN ('crm_tenants','crm_users','crm_access_teams','crm_party_records','crm_audit')) ORDER BY name")).map(row=>String(row.name));
+    const originalColumns=Object.fromEntries(await Promise.all(tableNames.map(async table=>[table,(await sql("PRAGMA table_info("+table+")")).map(row=>String(row.name)).join(",")] as const)));
     const snapshot=async()=>Object.fromEntries(await Promise.all(tableNames.map(async table=>{
-      const rows=await sql("SELECT * FROM "+table);
+      const rows=await sql("SELECT "+originalColumns[table]+" FROM "+table);
       rows.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
       return [table,rows] as const;
     })));

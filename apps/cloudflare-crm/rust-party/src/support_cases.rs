@@ -397,18 +397,44 @@ pub(super) async fn create_case(
     input: CreateInput,
 ) -> Result<WriteResult<Saved<Case>>> {
     let fingerprint = digest(ctx, ("create_case", &input))?;
-    match existing(ctx, &fingerprint).await {
+    create_case_record(ctx,input,&fingerprint,None).await
+}
+
+pub(super) async fn create_portal_case(ctx: &Context<'_>, grant_id: &str, source_case_id: &str, new_case_id: &str, subject: &str, description: &str) -> Result<WriteResult<Saved<Case>>> {
+    if !portal::authorized(ctx.db,ctx.tenant,grant_id,source_case_id,ctx.actor).await? {
+        return Ok(Err(not_found("SUPPORT_PORTAL_NOT_FOUND")));
+    }
+    let Some(scope)=portal::intake_scope(ctx,grant_id).await? else {
+        return Ok(Err(rejected("SUPPORT_PORTAL_INTAKE_NOT_ALLOWED",ErrorCategory::PermissionDenied)));
+    };
+    let fingerprint=digest(ctx,("portal_intake",grant_id,source_case_id,new_case_id,subject,description))?;
+    let input=CreateInput {
+        id:new_case_id.to_owned(),
+        party_id:Some(scope.party_id),
+        account_id:scope.account_id,
+        subject:subject.to_owned(),
+        description:description.to_owned(),
+        priority:Priority::Normal,
+        queue_id:scope.queue_id,
+        assignee:None,
+        commercial_scope:None,
+    };
+    create_case_record(ctx,input,&fingerprint,Some(grant_id)).await
+}
+
+async fn create_case_record(ctx: &Context<'_>, input: CreateInput, fingerprint: &str, portal_grant: Option<&str>) -> Result<WriteResult<Saved<Case>>> {
+    match existing(ctx, fingerprint).await {
         Ok(Some(record)) => return Ok(Ok(record)),
         Ok(None) => (),
         Err(e) => return Ok(Err(e)),
     }
     let subject = match crm_support::required_text(&input.subject, 240) {
         Ok(value) => value,
-        Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, domain(e)).await),
+        Err(e) => return Ok(reject_or_replay(ctx, fingerprint, domain(e)).await),
     };
     let team = match validate_create(ctx, &input).await? {
         Ok(team) => team,
-        Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
+        Err(e) => return Ok(reject_or_replay(ctx, fingerprint, e).await),
     };
     let captured_at = now_nanos();
     let commercial_scope = match &input.commercial_scope {
@@ -417,7 +443,7 @@ pub(super) async fn create_case(
             let Some(account) = input.account_id.as_deref() else {
                 return Ok(reject_or_replay(
                     ctx,
-                    &fingerprint,
+                    fingerprint,
                     invalid("SUPPORT_COMMERCIAL_ACCOUNT_REQUIRED"),
                 )
                 .await);
@@ -432,7 +458,7 @@ pub(super) async fn create_case(
             .await
             {
                 Ok(scope) => Some(scope),
-                Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
+                Err(e) => return Ok(reject_or_replay(ctx, fingerprint, e).await),
             }
         }
     };
@@ -463,12 +489,12 @@ pub(super) async fn create_case(
         .await?
     {
         Ok(stmt) => stmt,
-        Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
+        Err(e) => return Ok(reject_or_replay(ctx, fingerprint, e).await),
     };
     let time = number(at);
     let statement = bind(
         ctx.db,
-        "INSERT INTO crm_support_cases(tenant,id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at,event_kind,reason,note_text,idem_key,idem_digest,request_id,actor,commercial_scope) VALUES(?,?,?,?,?,?,?,'open',?,?,?,1,?,?,'create','','',?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+        "INSERT INTO crm_support_cases(tenant,id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at,event_kind,reason,note_text,idem_key,idem_digest,request_id,actor,commercial_scope,portal_intake_grant_id) VALUES(?,?,?,?,?,?,?,'open',?,?,?,1,?,?,'create','','',?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
         &[
             text(ctx.tenant),
             text(&input.id),
@@ -483,14 +509,15 @@ pub(super) async fn create_case(
             time.clone(),
             time,
             text(ctx.key),
-            text(&fingerprint),
+            text(fingerprint),
             text(ctx.request_id),
             text(ctx.actor),
             optional(scope_json.as_deref()),
+            optional(portal_grant),
         ],
     )?;
     let write = write_case(ctx, statement, sla).await;
-    Ok(finish(ctx, &fingerprint, write).await)
+    Ok(finish(ctx, fingerprint, write).await)
 }
 
 async fn change_record(
@@ -942,7 +969,7 @@ pub(super) async fn add_public_reply(
     // The receipt is the immutable reply row itself. The audit trigger is in
     // the same statement, so a failed audit cannot leave a visible message.
     let write = bind(ctx.db,
-        "INSERT INTO crm_support_public_replies(tenant,case_id,version,case_version,body,actor,occurred_at,idem_key,idem_digest,request_id,customer_grant_id,template_id,template_version,template_steps) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_support_cases WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)) AND COALESCE((SELECT MAX(version) FROM crm_support_public_replies WHERE tenant=? AND case_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_support_public_replies WHERE tenant=? AND idem_key=?) AND (? IS NULL OR EXISTS(SELECT 1 FROM crm_support_portal_grant_authority g WHERE g.tenant=? AND g.grant_id=? AND g.case_id=? AND g.subject=? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER))))",
+        "INSERT INTO crm_support_public_replies(tenant,case_id,version,case_version,body,actor,occurred_at,idem_key,idem_digest,request_id,customer_grant_id,template_id,template_version,template_steps) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_support_cases WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)) AND COALESCE((SELECT MAX(version) FROM crm_support_public_replies WHERE tenant=? AND case_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_support_public_replies WHERE tenant=? AND idem_key=?) AND (? IS NULL OR EXISTS(SELECT 1 FROM crm_support_portal_case_authority g WHERE g.tenant=? AND g.grant_id=? AND g.case_id=? AND g.subject=? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER))))",
         &[text(ctx.tenant),text(case_id),number(version),number(expected_case_version),text(&body),text(ctx.actor),number(occurred_at),text(ctx.key),text(&fingerprint),text(ctx.request_id),optional(customer_grant),optional(application.as_ref().map(|a|a.template_id.as_str())),application.as_ref().map(|a|number(a.template_version)).unwrap_or(JsValue::NULL),optional(template_steps.as_deref()),
           text(ctx.tenant),text(case_id),number(expected_case_version),text(ctx.tenant),text(case_id),number(expected),text(ctx.tenant),text(ctx.key),
           optional(customer_grant),text(ctx.tenant),optional(customer_grant),text(case_id),text(ctx.actor),number(occurred_at),number(now),number(now)])?.run().await;
