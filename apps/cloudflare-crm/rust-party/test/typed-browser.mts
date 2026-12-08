@@ -211,8 +211,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
  const selectPagedPicker=async(scope: Page | Locator,label: string,id: string,kind="party")=>{
   const select=scope.getByLabel(label,{exact:true});
   const picker=select.locator("xpath=../.."); // SelectField div -> picker div
-  const nextLabel=kind==="party"?"Другие участники":"Другие клиенты";
-  const method=kind==="party"?PartyService.method.listParties:AccountService.method.listAccounts;
+  const nextLabel=kind==="contact"?"Другие контакты":kind==="party"?"Другие участники":"Другие клиенты";
+  const method=kind==="contact"?ContactPointService.method.listContactPoints:kind==="party"?PartyService.method.listParties:AccountService.method.listAccounts;
   for(let pageNumber=0;pageNumber<30;pageNumber++){
    await picker.locator("option").nth(1).waitFor({state:"attached"});
    await picker.getByRole("status").waitFor({state:"hidden"});
@@ -2470,7 +2470,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await mutation(page.getByRole("button",{name:"Подать запрос",exact:true}),PrivacyCaseService.method.submitPrivacyCase);
    await r4Card.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    await selectPagedPicker(page,"Мой участник (Person)",privacyPartyId);
-   await selectPagedPicker(page,"Подтверждённый email",ownContactId);
+   await selectPagedPicker(page,"Подтверждённый email",ownContactId,"contact");
    await mutation(page.getByRole("button",{name:"Подтвердить свою личность",exact:true}),
      PrivacyCaseService.method.verifyOwnPrivacyCaseSubject);
    const [r4State]=await sql("SELECT version,json_extract(state,'$.status.code') AS status, "+
@@ -2572,9 +2572,11 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("button",{name:"Посмотреть предварительный состав моих данных",exact:true}).click();
    await expect(page.getByText("Действует Legal Hold: уничтожение охваченных данных запрещено.",{exact:true})).toBeVisible();
    await expect(page.getByText(/Активных ограничений: 1\./)).toBeVisible();
+   await page.getByText(/^Все записи и правила обработки \(/).click();
    await expect(page.getByText("Действующих Legal Hold для записи: 1",{exact:true}).first()).toBeVisible();
    await mutation(page.getByRole("button",{name:"Сохранить состав и предварительный план",exact:true}),PrivacyCaseService.method.captureOwnPrivacyScope);
    await expect(page.getByText("Сохранённый неполный состав",{exact:true})).toBeVisible();
+   await expect(page.getByText("Актуальность сохранённого состава",{exact:true})).toBeVisible();
    const scopeCaptureRows=await sql("SELECT id,case_version FROM crm_privacy_scope_captures WHERE tenant=? AND case_id=?",tenantA,r4CaseId);
    assert.equal(scopeCaptureRows.length,1);
    const scopeCaptureId=string(scopeCaptureRows[0]?.id);
@@ -2621,7 +2623,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await mutation(page.getByRole("button",{name:"Подать запрос",exact:true}),PrivacyCaseService.method.submitPrivacyCase);
    await exportCaseCard.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    await selectPagedPicker(page,"Мой участник (Person)",privacyPartyId);
-   await selectPagedPicker(page,"Подтверждённый email",ownContactId);
+   await selectPagedPicker(page,"Подтверждённый email",ownContactId,"contact");
    await mutation(page.getByRole("button",{name:"Подтвердить свою личность",exact:true}),PrivacyCaseService.method.verifyOwnPrivacyCaseSubject);
    await exportCaseCard.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    await mutation(page.getByRole("button",{name:"Создать экспорт исходной записи",exact:true}),CustomerDataExportService.method.createPartyExportJob);
