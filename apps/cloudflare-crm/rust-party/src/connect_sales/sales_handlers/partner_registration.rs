@@ -205,7 +205,8 @@ impl SalesV2Service {
         input: sale_wire::GetPartnerPortalRequest,
     ) -> ServiceResult<sale_wire::GetPartnerPortalResponse> {
         Self::id(&input.grant_id)?;
-        if self.role != "partner" || self.scope_grant_id.as_deref() != Some(input.grant_id.as_str()) {
+        if self.role != "partner" || self.scope_grant_id.as_deref() != Some(input.grant_id.as_str())
+        {
             return Err(ConnectError::permission_denied(
                 "SALES_PARTNER_GRANT_DENIED",
             ));
