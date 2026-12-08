@@ -204,6 +204,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
         <SlaCasePanel record={record} queues={catalog.queues} members={catalog.members}
           parentLocked={locked} refreshCase={refresh}/>
         <CaseDepthPanel key={"depth:"+record.caseId} record={record} teams={catalog.teams} members={catalog.members} parentLocked={locked||detail.stale}/>
+        <CasePublicReplies key={"replies:"+record.caseId} record={record} canWrite={canWrite&&!detail.stale} parentLocked={locked||detail.stale}/>
         <h3>История обращения</h3>
         <ol>{detail.data?.history.events.map(e=><li key={e.version.toString()}>
           <strong>{eventLabels[e.kind]??e.kind}</strong>{" · "}{dateText(e.occurredAt)}{" · "}{e.actor}
@@ -968,5 +969,48 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
         <TextField name="consentEvidence" label="Подтверждение согласия" required maxLength={4000}/>
       </FormGrid><Button type="submit" disabled={locked||!surveys.length}>Записать обратную связь</Button>
     </form>}
+  </section>;
+}
+
+function CasePublicReplies({record,canWrite,parentLocked}:{record:Case;canWrite:boolean;parentLocked:boolean}){
+  const [cursor,setCursor]=useState("");
+  const [reply,setReply]=useState("");
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.support.listCasePublicReplies({
+    caseId:record.caseId,page:{pageSize:25,pageToken:cursor},
+  },{signal}),[record.caseId,cursor]));
+  const refresh=async()=>{setReply("");setCursor("");await query.reload();};
+  const mutation=useMutation({
+    storageKey:"crm.service.public-reply.pending.v1."+record.caseId,
+    lookup:async({resourceId,key},signal)=>(await api.support.listCasePublicReplies({
+      caseId:resourceId,receiptIdempotencyKey:key,
+    },{signal})).confirmedMutation,
+    refresh,
+  });
+  const busy=parentLocked||mutation.busy||mutation.pending;
+  return <section aria-label="Ответы клиенту">
+    <h3>Ответы клиенту</h3>
+    <p>Публичная переписка обращения. Внутренние заметки сюда не попадают. Сохранение ответа не означает доставку по внешнему каналу.</p>
+    <QueryNotice query={query}/>
+    {query.data?.replies.map(item=><div key={item.version.toString()}>
+      <p>{item.text}</p>
+      <p>{dateText(item.occurredAt)} · {item.authorIdentity} · Ответ {item.version.toString()} · Обращение v{item.caseVersion.toString()}</p>
+    </div>)}
+    {!query.busy&&!query.error&&query.data?.replies.length===0&&<p>Ответов пока нет.</p>}
+    <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy||busy}
+      onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+    {canWrite&&query.data?.canWrite&&<form onSubmit={event=>{
+      event.preventDefault();
+      const version=query.data?.conversationVersion;
+      if(version===undefined)return;
+      void mutation.runIntent(()=>prepareMutation(api.support.addCasePublicReply,{
+        caseId:record.caseId,expectedCaseVersion:record.version,text:reply,
+        precondition:{idempotencyKey:mutation.key,...(version>0n?{expectedVersion:version}:{})},
+      },record.caseId),refresh);
+    }}>
+      <label>Текст ответа клиенту<textarea required maxLength={16000} value={reply}
+        onChange={event=>{mutation.changed();setReply(event.target.value);}} disabled={busy}/></label>
+      <Button type="submit" disabled={busy||query.busy||query.stale||!!query.error||!reply.trim()}>Сохранить ответ клиенту</Button>
+    </form>}
+    <MutationNotice state={mutation}/>
   </section>;
 }

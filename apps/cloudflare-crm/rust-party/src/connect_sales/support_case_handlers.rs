@@ -169,6 +169,18 @@ pub(super) fn case_wire(c: owner::Case) -> wire::Case {
     }
 }
 
+fn public_reply_wire(reply: owner::PublicReply) -> wire::CasePublicReply {
+    wire::CasePublicReply {
+        version: reply.version,
+        case_version: reply.case_version,
+        text: reply.body,
+        occurred_at: time(reply.occurred_at).into(),
+        author_identity: reply.actor,
+        request_id: reply.request_id,
+        ..Default::default()
+    }
+}
+
 fn event_wire(e: owner::Event) -> std::result::Result<wire::CaseEvent, ConnectError> {
     let snapshot = serde_json::from_str::<owner::Case>(&e.snapshot)
         .map_err(|_| ConnectError::internal("SUPPORT_EVENT_DECODE_FAILED"))?;
@@ -813,6 +825,93 @@ impl wire::CaseService for SupportV2Service {
         RpcResponse::ok(wire::AddInternalNoteResponse {
             case: case.into(),
             receipt: receipt.into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn add_case_public_reply(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::AddCasePublicReplyRequest>,
+    ) -> ServiceResult<wire::AddCasePublicReplyResponse> {
+        let input = req.to_owned_message();
+        checked_id(&input.case_id)?;
+        if input.expected_case_version <= 0 {
+            return Err(ConnectError::invalid_argument("SUPPORT_CASE_VERSION_REQUIRED"));
+        }
+        let pre = input.precondition.as_option();
+        let create = pre.is_some_and(|value| value.expected_version.is_none());
+        let (key, expected) = wire_precondition(pre, create)?;
+        let db = self.0.d1()?;
+        let (reply, receipt) = self.write_result(
+            "AddCasePublicReply",
+            owner::add_public_reply(
+                &self.context(&db, &key),
+                &input.case_id,
+                input.expected_case_version,
+                expected.unwrap_or_default(),
+                &input.text,
+            )
+            .await,
+            |record| record.version,
+        )?;
+        RpcResponse::ok(wire::AddCasePublicReplyResponse {
+            reply: Some(public_reply_wire(reply)).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_case_public_replies(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListCasePublicRepliesRequest>,
+    ) -> ServiceResult<wire::ListCasePublicRepliesResponse> {
+        let input = req.to_owned_message();
+        checked_id(&input.case_id)?;
+        let (cursor, size) = page(input.page.as_option())?;
+        let cursor = if cursor.is_empty() {
+            0
+        } else {
+            cursor
+                .parse::<i64>()
+                .ok()
+                .filter(|value| *value > 0)
+                .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_REPLY_CURSOR_INVALID"))?
+        };
+        let db = self.0.d1()?;
+        if owner::get_case(&db, &self.0.tenant, &input.case_id)
+            .await
+            .map_err(|e| self.read_error(e))?
+            .is_none()
+        {
+            return Err(ConnectError::not_found("SUPPORT_CASE_NOT_FOUND"));
+        }
+        let (replies, version, next) =
+            owner::list_public_replies(&db, &self.0.tenant, &input.case_id, cursor, size)
+                .await
+                .map_err(|e| self.read_error(e))?;
+        let confirmed = if let Some(key) = receipt_key(input.receipt_idempotency_key.as_deref())? {
+            owner::public_reply_evidence(&db, &self.0.tenant, &input.case_id, key)
+                .await
+                .map_err(|e| self.read_error(e))?
+                .map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
+                    request_id: self.0.request_id.clone(),
+                    resource_version: version,
+                    original_request_id,
+                    ..Default::default()
+                })
+        } else {
+            None
+        };
+        RpcResponse::ok(wire::ListCasePublicRepliesResponse {
+            replies: replies.into_iter().map(public_reply_wire).collect(),
+            conversation_version: version,
+            page_info: page_info(next).into(),
+            can_write: self.0.admin,
+            confirmed_mutation: confirmed.into(),
             ..Default::default()
         })
     }

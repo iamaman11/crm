@@ -25,6 +25,7 @@ import {verifyServiceSla} from "./service-sla.mts";
 import {verifyServiceDepth} from "./service-depth.mts";
 import {verifyServiceAnalytics} from "./service-analytics.mts";
 import {verifyServiceAnalyticsUpgrade} from "./service-analytics-upgrade.mts";
+import {verifyServicePublicRepliesUpgrade} from "./service-public-replies-upgrade.mts";
 import {verifySalesForecastUpgrade} from "./sales-forecast-upgrade.mts";
 import {verifyServiceDepthUpgrade} from "./service-depth-upgrade.mts";
 import {verifyServiceRoutingUpgrade} from "./service-routing-upgrade.mts";
@@ -299,6 +300,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyServiceDepth({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});
  await verifyServiceAnalytics({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  await verifyServiceAnalyticsUpgrade(cwd);
+ await verifyServicePublicRepliesUpgrade(cwd);
  await verifyServiceDepthUpgrade(cwd);
  await verifyServiceRoutingUpgrade(cwd);
  await verifyCustomerSuccessRenewalUpgrade(cwd);

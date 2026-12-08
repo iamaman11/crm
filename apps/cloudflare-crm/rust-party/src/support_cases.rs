@@ -837,3 +837,125 @@ pub(super) async fn list_events(
     };
     Ok((rows, next))
 }
+
+#[derive(Deserialize)]
+pub(super) struct PublicReply {
+    pub version: i64,
+    pub case_version: i64,
+    pub body: String,
+    pub actor: String,
+    pub occurred_at: i64,
+    pub request_id: String,
+    idem_digest: String,
+}
+
+#[derive(Deserialize)]
+struct ReplyHead {
+    version: i64,
+}
+
+async fn prior_public_reply(ctx: &Context<'_>) -> Result<Option<PublicReply>> {
+    bind(ctx.db,
+        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest FROM crm_support_public_replies WHERE tenant=? AND idem_key=?",
+        &[text(ctx.tenant), text(ctx.key)])?.first(None).await
+}
+
+fn saved_public_reply(
+    record: PublicReply,
+    fingerprint: &str,
+    ctx: &Context<'_>,
+) -> WriteResult<Saved<PublicReply>> {
+    if record.idem_digest != fingerprint {
+        return Err(conflict("SUPPORT_PUBLIC_REPLY_IDEMPOTENCY_CONFLICT"));
+    }
+    Ok(Saved {
+        original_request_id: record.request_id.clone(),
+        replayed: record.request_id != ctx.request_id,
+        record,
+    })
+}
+
+pub(super) async fn add_public_reply(
+    ctx: &Context<'_>,
+    case_id: &str,
+    expected_case_version: i64,
+    expected: i64,
+    body: &str,
+) -> Result<WriteResult<Saved<PublicReply>>> {
+    let fingerprint = digest(ctx, ("public_reply", case_id, expected_case_version, expected, body))?;
+    match prior_public_reply(ctx).await {
+        Ok(Some(record)) => return Ok(saved_public_reply(record, &fingerprint, ctx)),
+        Ok(None) => (),
+        Err(_) => return Ok(Err(uncertain(ReceiptUncertainty::ReadFailed))),
+    }
+    let body = match crm_support::required_text(body, 16000) {
+        Ok(body) => body,
+        Err(e) => return Ok(Err(domain(e))),
+    };
+    let Some(case) = get_case(ctx.db, ctx.tenant, case_id).await? else {
+        return Ok(Err(not_found("SUPPORT_CASE_NOT_FOUND")));
+    };
+    if case.version != expected_case_version {
+        return Ok(Err(conflict("SUPPORT_CASE_VERSION_CONFLICT")));
+    }
+    let Some(version) = expected.checked_add(1).filter(|_| expected >= 0) else {
+        return Ok(Err(conflict("SUPPORT_PUBLIC_REPLY_VERSION_CONFLICT")));
+    };
+    let occurred_at = now_nanos() / 1_000_000_000;
+    // The receipt is the immutable reply row itself. The audit trigger is in
+    // the same statement, so a failed audit cannot leave a visible message.
+    let write = bind(ctx.db,
+        "INSERT INTO crm_support_public_replies(tenant,case_id,version,case_version,body,actor,occurred_at,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_support_cases WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)) AND COALESCE((SELECT MAX(version) FROM crm_support_public_replies WHERE tenant=? AND case_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_support_public_replies WHERE tenant=? AND idem_key=?)",
+        &[text(ctx.tenant),text(case_id),number(version),number(expected_case_version),text(&body),text(ctx.actor),number(occurred_at),text(ctx.key),text(&fingerprint),text(ctx.request_id),
+          text(ctx.tenant),text(case_id),number(expected_case_version),text(ctx.tenant),text(case_id),number(expected),text(ctx.tenant),text(ctx.key)])?.run().await;
+    let confirmation = d1_write::confirm(
+        write,
+        prior_public_reply(ctx),
+        "SUPPORT_PUBLIC_REPLY_VERSION_CONFLICT",
+        UNCONFIRMED,
+    )
+    .await;
+    Ok(match confirmation {
+        Ok(Confirmation::Applied) => match prior_public_reply(ctx).await {
+            Ok(Some(record)) => saved_public_reply(record, &fingerprint, ctx),
+            Ok(None) => Err(uncertain(ReceiptUncertainty::NotFound)),
+            Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
+        },
+        Ok(Confirmation::Replayed(record)) => saved_public_reply(record, &fingerprint, ctx),
+        Err(error) => Err(error),
+    })
+}
+
+pub(super) async fn public_reply_evidence(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    key: &str,
+) -> Result<Option<(i64, String)>> {
+    let row = bind(db,
+        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND idem_key=?",
+        &[text(tenant),text(case_id),text(key)])?.first::<PublicReply>(None).await?;
+    Ok(row.map(|row| (row.version, row.request_id)))
+}
+
+pub(super) async fn list_public_replies(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    cursor: i64,
+    size: usize,
+) -> Result<(Vec<PublicReply>, i64, Option<String>)> {
+    let head = bind(db,
+        "SELECT COALESCE(MAX(version),0) AS version FROM crm_support_public_replies WHERE tenant=? AND case_id=?",
+        &[text(tenant),text(case_id)])?.first::<ReplyHead>(None).await?.map_or(0, |row| row.version);
+    let mut rows = bind(db,
+        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND version>CAST(? AS INTEGER) AND version<=CAST(? AS INTEGER) ORDER BY version LIMIT ?",
+        &[text(tenant),text(case_id),number(cursor),number(head),number((size+1) as i64)])?.all().await?.results::<PublicReply>()?;
+    let next = if rows.len() > size {
+        rows.pop();
+        rows.last().map(|row| row.version.to_string())
+    } else {
+        None
+    };
+    Ok((rows, head, next))
+}

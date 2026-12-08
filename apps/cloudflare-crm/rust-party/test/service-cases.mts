@@ -264,6 +264,44 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.equal((await fixtureRpcError(dispatch,c.updateQueue,admin,{queueId:otherQueue,name:"Inactive team",active:true,teamId:teamB,precondition:pre(1n)})).status,400);
   assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.teamId,teamB);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  // Public replies are immutable, separately projected and never transport effects.
+  const replyInput={caseId,expectedCaseVersion:11n,text:"Public answer",precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,viewer,replyInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,tenantB,replyInput)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.listCasePublicReplies,tenantB,{caseId})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,admin,{...replyInput,text:" "})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,admin,{...replyInput,expectedCaseVersion:10n})).status,409);
+  const added=await fixtureRpc(dispatch,c.addCasePublicReply,admin,replyInput);
+  assert.equal(added.body.reply?.version,1n);
+  assert.equal(added.body.reply?.text,"Public answer");
+  assert.equal((await fixtureRpc(dispatch,c.addCasePublicReply,admin,replyInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,admin,{...replyInput,text:"Changed replay"})).status,409);
+  const visible=(await fixtureRpc(dispatch,c.listCasePublicReplies,viewer,{caseId,receiptIdempotencyKey:replyInput.precondition.idempotencyKey})).body;
+  assert.equal(visible.canWrite,false);
+  assert.equal(visible.conversationVersion,1n);
+  assert.deepEqual(visible.replies.map(r=>r.text),["Public answer"]);
+  assert.equal(visible.confirmedMutation?.originalRequestId,added.body.receipt?.originalRequestId);
+  const competingReplies=await Promise.all(["Second A","Second B"].map(text=>fixtureRpcRace(dispatch,c.addCasePublicReply,admin,{caseId,expectedCaseVersion:11n,text,precondition:pre(1n)})));
+  assert.deepEqual(competingReplies.map(result=>result.status).sort(),[200,409]);
+  const first=(await fixtureRpc(dispatch,c.listCasePublicReplies,viewer,{caseId,page:{pageSize:1}})).body;
+  assert.equal(first.replies.length,1);
+  assert.ok(first.pageInfo?.nextPageToken);
+  const secondPage=(await fixtureRpc(dispatch,c.listCasePublicReplies,viewer,{caseId,page:{pageSize:1,pageToken:first.pageInfo.nextPageToken}})).body;
+  assert.equal(secondPage.replies[0]?.version,2n);
+  const failureInput={caseId,expectedCaseVersion:11n,text:"Atomic rollback",precondition:pre(2n)};
+  await sql("CREATE TRIGGER fixture_reply_abort BEFORE INSERT ON crm_audit WHEN NEW.action='support.case.public_reply' BEGIN SELECT RAISE(ABORT,'fixture reply rollback'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,admin,failureInput)).status,503);
+    assert.equal((await fixtureRpc(dispatch,c.listCasePublicReplies,viewer,{caseId})).body.conversationVersion,2n);
+  }finally{await sql("DROP TRIGGER fixture_reply_abort");}
+  assert.equal((await fixtureRpc(dispatch,c.addCasePublicReply,admin,failureInput)).body.reply?.version,3n);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_public_replies WHERE tenant=? AND case_id=?",tenantId,caseId))[0]?.n,3);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='support.case.public_reply'",tenantId,caseId))[0]?.n,3);
+  assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.version,11n);
+  await assert.rejects(sql("UPDATE crm_support_public_replies SET body='tampered' WHERE tenant=? AND case_id=?",tenantId,caseId));
+  await assert.rejects(sql("DELETE FROM crm_support_public_replies WHERE tenant=? AND case_id=?",tenantId,caseId));
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.service.public-replies.native",result:"PASS",role_tenant:true,receipt_recovery:true,replay_conflict:true,cas_race:true,rollback:true,public_only:true,pagination:true}));
   return {foreignAccount:{id:foreignAccount,name:"Support account "+foreignAccount}};
 }
 
@@ -340,6 +378,15 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
   const row=(await sql("SELECT party_id,account_id,queue_id,assignee,status,priority,version FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0];
   assert.deepEqual(row,{party_id:partyId,account_id:accountId,queue_id:queueId,assignee:adminIdentity,status:"open",priority:"high",version:7});
   checkpoint("service-cases-create-assign-note-resolve-reopen-reload");
+  const replyPanel=page.getByRole("region",{name:"Ответы клиенту"});
+  await replyPanel.getByLabel("Текст ответа клиенту",{exact:true}).fill("Browser public answer");
+  await mutate(replyPanel.getByRole("button",{name:"Сохранить ответ клиенту",exact:true}),c.addCasePublicReply);
+  await expect(replyPanel.getByText("Browser public answer",{exact:true})).toBeVisible();
+  await expect(replyPanel.getByText("Browser internal note "+runId,{exact:true})).toHaveCount(0);
+  await reloadDocument();
+  await expect(replyPanel.getByText("Browser public answer",{exact:true})).toBeVisible();
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_public_replies WHERE tenant=? AND case_id=?",tenantA,caseId))[0]?.n,1);
+  checkpoint("service-public-reply-reload");
   await verifyBrowserServiceRouting({page,sql,tenantA,caseId,queueId,adminIdentity,runId,reloadDocument,checkpoint,assertMutation});
   return {caseId,subject};
 }
@@ -354,5 +401,8 @@ export async function verifyBrowserServiceCasesViewer(page:Page,base:string,case
   }
   await page.reload();
   await expect(page.getByText("Browser reopen",{exact:true})).toBeVisible();
+  const replyPanel=page.getByRole("region",{name:"Ответы клиенту"});
+  await expect(replyPanel.getByText("Browser public answer",{exact:true})).toBeVisible();
+  await expect(replyPanel.getByRole("button",{name:"Сохранить ответ клиенту",exact:true})).toHaveCount(0);
   await verifyBrowserServiceRoutingViewer(page);
 }
