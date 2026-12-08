@@ -42,6 +42,7 @@ export function DocumentsScreen({initialAccountId="",initialSource,initialDocume
   const [filterSource,setFilterSource]=useState(initialSource?.id??"");
   const [cursor,setCursor]=useState("");
   const [numberQuery,setNumberQuery]=useState("");
+  const [discoveryQuery,setDiscoveryQuery]=useState("");
   const [issuedFrom,setIssuedFrom]=useState("");
   const [issuedUntil,setIssuedUntil]=useState("");
   const [newestFirst,setNewestFirst]=useState(true);
@@ -51,11 +52,11 @@ export function DocumentsScreen({initialAccountId="",initialSource,initialDocume
   const templates=useQuery(useCallback((signal:AbortSignal)=>api.documents.listDocumentTemplates({
     kind:templateFilter,latestOnly:!showTemplateHistory,page:{pageSize:10,pageToken:templateCursor}},{signal}),[templateFilter,templateCursor,showTemplateHistory]));
   const list=useQuery(useCallback((signal:AbortSignal)=>api.documents.listDocuments({
-    accountId:account,kind:filterKind,status:filterStatus,sourceId:filterSource,numberQuery:numberQuery.trim(),newestFirst,
+    accountId:account,kind:filterKind,status:filterStatus,sourceId:filterSource,numberQuery:numberQuery.trim(),discoveryQuery:discoveryQuery.trim(),newestFirst,
     ...(issuedFrom?{issuedFromUnixMillis:BigInt(Date.parse(issuedFrom+"T00:00:00Z"))}:{}),
     ...(issuedUntil?{issuedUntilUnixMillis:BigInt(Date.parse(issuedUntil+"T00:00:00Z")+86400000)}:{}),
     page:{pageSize:10,pageToken:cursor}},{signal}),
-    [account,filterKind,filterStatus,filterSource,numberQuery,issuedFrom,issuedUntil,newestFirst,cursor]));
+    [account,filterKind,filterStatus,filterSource,numberQuery,discoveryQuery,issuedFrom,issuedUntil,newestFirst,cursor]));
   const [draftTemplate,setDraftTemplate]=useState<ReturnType<typeof templateDraft>>(emptyTemplate);
   const [showTemplate,setShowTemplate]=useState(false);
   const [logoLoading,setLogoLoading]=useState(false);
@@ -299,6 +300,7 @@ export function DocumentsScreen({initialAccountId="",initialSource,initialDocume
           {statuses.map(k=><option key={k} value={k}>{statusNames[k]}</option>)}
         </SelectField>
         <TextField label="Номер документа" value={numberQuery} onChange={e=>{setNumberQuery(e.target.value);setCursor("");}}/>
+        <TextField label="Поиск по содержимому выпущенных документов" value={discoveryQuery} onChange={e=>{setDiscoveryQuery(e.target.value);setCursor("");}}/>
         <TextField label="Дата выпуска с (UTC)" type="date" value={issuedFrom} onChange={e=>{setIssuedFrom(e.target.value);setCursor("");}}/>
         <TextField label="Дата выпуска по (UTC)" type="date" value={issuedUntil} onChange={e=>{setIssuedUntil(e.target.value);setCursor("");}}/>
         <SelectField label="Сортировка" value={newestFirst?"newest":"id"} onChange={e=>{setNewestFirst(e.target.value==="newest");setCursor("");}}><option value="newest">Сначала новые выпущенные</option><option value="id">По идентификатору</option></SelectField>

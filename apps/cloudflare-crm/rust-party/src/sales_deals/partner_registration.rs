@@ -170,14 +170,21 @@ pub(crate) async fn list(
     Ok((items, next))
 }
 
-pub(crate) async fn evidence(
+pub(crate) async fn evidence_for_grant(
     db: &D1Database,
     tenant: &str,
-    id: &str,
+    actor: &str,
+    grant_id: &str,
     key: &str,
 ) -> Result<Option<(i64, String)>> {
-    bind(db, "SELECT version,request_id FROM crm_sales_partner_registration_events WHERE tenant=? AND registration_id=? AND idempotency_key=?",
-        &[text(tenant), text(id),text(key)])?.first::<Evidence>(None).await.map(|row| row.map(|v| (v.version,v.request_id)))
+    bind(
+        db,
+        "SELECT e.version,e.request_id FROM crm_sales_partner_registration_events e JOIN crm_sales_partner_grant_events g ON g.tenant=e.tenant AND g.grant_id=json_extract(e.state,'$.input.grant.grant_id') AND g.version=CAST(json_extract(e.state,'$.input.grant.version') AS INTEGER) AND g.action='issue' WHERE e.tenant=? AND e.actor=? AND e.idempotency_key=? AND e.action='register' AND json_extract(e.state,'$.input.grant.grant_id')=? AND json_extract(g.state,'$.scope.external_recipient')=1 AND json_extract(g.state,'$.scope.subject')=e.actor AND g.deal_id=e.deal_id LIMIT 1",
+        &[text(tenant), text(actor), text(key), text(grant_id)],
+    )?
+    .first::<Evidence>(None)
+    .await
+    .map(|row| row.map(|value| (value.version, value.request_id)))
 }
 
 async fn prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {

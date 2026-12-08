@@ -120,6 +120,8 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
   assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,{...raceRegistration,registrationId:"partner-"+randomUUID(),precondition:key()})).status,403);
   console.log(JSON.stringify({event:"crm.native.partner-grant-revoke-race",result:"PASS",no_post_revoke_effect:true,registration_status:submittedRace.status}));
   const browser=await chromium.launch({headless:true});
+  const browserPartnerSubject="browser-external-partner@example.test";
+  let browserPartnerLink="";
   try {
     const adminContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":admin},timezoneId:"UTC"});
     try {
@@ -137,6 +139,16 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
       await panel.getByText(/native-viewer@example.test.*Действует/).waitFor();
       await panel.getByRole("button",{name:"Отозвать право регистрации",exact:true}).click();
       await panel.getByText(/native-viewer@example.test.*Действует/).waitFor({state:"detached"});
+      await panel.getByLabel("Организация для права партнёра",{exact:true}).selectOption(winner.partnerAccountId);
+      await panel.getByLabel("Внешний партнёр без членства в CRM",{exact:true}).check();
+      await panel.getByLabel("Email внешнего партнёра",{exact:true}).fill(browserPartnerSubject);
+      await panel.getByLabel("Срок действия права партнёра",{exact:true}).fill(new Date(Date.now()+60_000).toISOString().slice(0,23));
+      await panel.getByRole("button",{name:"Выдать право регистрации партнёра",exact:true}).click();
+      await panel.getByText(new RegExp(browserPartnerSubject+".*Действует")).waitFor();
+      const portalLink=panel.getByRole("link",{name:"Открыть кабинет партнёра",exact:true});
+      await portalLink.waitFor();
+      browserPartnerLink=await portalLink.getAttribute("href")??"";
+      assert.match(browserPartnerLink,/^#partner\/[^/]+\/1$/);
     } finally {await adminContext.close();}
     const viewerContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},timezoneId:"UTC",viewport:{width:390,height:844}});
     try {
@@ -150,8 +162,36 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
       await panel.getByText(/native-viewer@example.test.*Отозвано/).first().waitFor();
       assert.equal(await panel.getByRole("button",{name:"Подать регистрацию по праву",exact:true}).count(),0);
     } finally {await viewerContext.close();}
+    const partnerContext=await browser.newContext({
+      extraHTTPHeaders:{"cf-access-jwt-assertion":jwt(browserPartnerSubject)},
+      timezoneId:"UTC",viewport:{width:390,height:844}
+    });
+    try {
+      const page=await partnerContext.newPage();
+      const portalResponse=page.waitForResponse(response=>response.url().endsWith("/crm.sales.v2.DealService/GetPartnerPortal"));
+      await page.goto(base+"/"+browserPartnerLink);
+      assert.equal((await portalResponse).status(),200);
+      await page.getByRole("heading",{name:"Кабинет партнёра",exact:true}).waitFor();
+      await page.getByLabel("Ссылка или основание участия",{exact:true}).fill("browser external partner source");
+      const submitResponse=page.waitForResponse(response=>response.url().endsWith("/crm.sales.v2.DealService/RegisterDealPartner"));
+      await page.getByRole("button",{name:"Подать регистрацию",exact:true}).click();
+      assert.equal((await submitResponse).status(),200);
+      await page.getByText("Заявка отправлена и ожидает решения",{exact:true}).waitFor();
+      await page.reload();
+      await page.getByText("Заявка отправлена и ожидает решения",{exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Подать регистрацию",exact:true}).count(),0);
+      const browserGrantId=decodeURIComponent(browserPartnerLink.split("/")[1]??"");
+      await fixtureRpc(dispatch,rpc.revokeDealPartnerGrant,admin,{
+        grantId:browserGrantId,dealId,precondition:{...key(),expectedVersion:1n}
+      });
+      const deniedResponse=page.waitForResponse(response=>response.url().endsWith("/crm.sales.v2.DealService/GetPartnerPortal"));
+      await page.reload();
+      assert.equal((await deniedResponse).status(),403);
+      assert.equal(await page.getByRole("button",{name:"Подать регистрацию",exact:true}).count(),0);
+      assert.equal((await sql("SELECT COUNT(*) n FROM crm_users WHERE tenant_id=? AND email=?","tenant-a",browserPartnerSubject))[0]?.n,0);
+    } finally {await partnerContext.close();}
   } finally {await browser.close();}
-  console.log(JSON.stringify({event:"crm.browser.partner-grant",result:"PASS",issue:true,revoke:true,reload:true,mobile:true}));
+  console.log(JSON.stringify({event:"crm.browser.partner-grant",result:"PASS",issue:true,revoke:true,reload:true,mobile:true,external_portal:true}));
   // A partner outside crm_users receives only the explicitly granted Deal capability.
   const externalSubject="external-partner@example.test";
   const externalJwt=jwt(externalSubject);
@@ -187,6 +227,14 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
   assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerPortal,externalJwt,portalInput,externalHeader)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,externalJwt,{
     ...register(winner.partnerAccountId,PartnerContribution.INFLUENCE),grant:{grantId:externalGrantId,version:1n}
+  },externalHeader)).status,403);
+  const recovered=await fixtureRpc(dispatch,rpc.getPartnerPortal,externalJwt,{
+    ...portalInput,receiptIdempotencyKey:externalRegistration.precondition.idempotencyKey
+  },externalHeader);
+  assert.equal(recovered.body.confirmedMutation?.resourceVersion,1n);
+  assert.equal(recovered.body.portal,undefined,"revoked recovery returns receipt proof only, never the portal projection");
+  assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerPortal,externalJwt,{
+    ...portalInput,receiptIdempotencyKey:"partner-unrelated-receipt"
   },externalHeader)).status,403);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_partner_registration_events WHERE tenant=? AND registration_id=?",
     "tenant-a",externalRegistration.registrationId))[0]?.n,1);

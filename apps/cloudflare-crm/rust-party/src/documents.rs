@@ -871,12 +871,12 @@ pub(super) async fn list(db: &D1Database, tenant: &str, f: Filter<'_>) -> Result
         " AND (?='' OR account_id=?) AND (?='' OR kind=?) AND (?='' OR status=?) AND (?='' OR source_id=?)",
         " AND (?='' OR replaces_id=?) AND (?='0' OR status<>'cancelled')",
         " AND (?='' OR instr(lower(COALESCE(number,'')),lower(?))>0)",
-        " AND (?='' OR instr(lower(COALESCE(number,'')),lower(?))>0 OR instr(lower(document_id),lower(?))>0 OR instr(lower(json_extract(state,'$.template.title')),lower(?))>0)",
+        " AND (?='' OR instr(lower(COALESCE(number,'')),lower(?))>0 OR instr(lower(document_id),lower(?))>0 OR instr(lower(json_extract(state,'$.template.title')),lower(?))>0 OR (status IN ('issued','void') AND instr(lower(COALESCE(json_extract(state,'$.issued_html'),'')),lower(?))>0))",
         " AND (CAST(? AS INTEGER)=0 OR issue_ms>=CAST(? AS INTEGER)) AND (CAST(? AS INTEGER)=0 OR (issue_ms>0 AND issue_ms<CAST(? AS INTEGER)))",
         " ORDER BY CASE WHEN ?='1' THEN issue_ms ELSE 0 END DESC, document_id LIMIT CAST(? AS INTEGER)"),
         &[text(tenant),text(sort),text(cursor_id),text(sort),number(cursor_date),number(cursor_date),text(cursor_id),
         text(f.account),text(f.account),text(kind),text(kind),text(status),text(status),text(f.source),text(f.source),
-        text(f.replaces_document_id),text(f.replaces_document_id),text(if f.exclude_cancelled {"1"} else {"0"}),text(f.number_query),text(f.number_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),number(f.issued_from.unwrap_or(0)),number(f.issued_from.unwrap_or(0)),
+        text(f.replaces_document_id),text(f.replaces_document_id),text(if f.exclude_cancelled {"1"} else {"0"}),text(f.number_query),text(f.number_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),number(f.issued_from.unwrap_or(0)),number(f.issued_from.unwrap_or(0)),
         number(f.issued_until.unwrap_or(0)),number(f.issued_until.unwrap_or(0)),text(sort),number(i64::from(f.size)+1)])
         .map_err(|_| storage())?.all().await.map_err(|_| storage())?;
     let rows = result.results::<Row>().map_err(|_| storage())?;

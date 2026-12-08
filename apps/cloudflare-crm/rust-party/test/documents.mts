@@ -29,9 +29,10 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const contract=(await fixtureRpc(dispatch,ContractService.method.getContract,viewer,{contractId})).body.contract;
   assert.ok(contract&&!contract.termination);
   const marker="QA-DOCUMENT-"+randomUUID();
+  const contentMarker="DOC-CONTENT-SEARCH-"+randomUUID();
   const issuer={name:"Synthetic supplier "+marker,address:"Test address",registration:"TEST ONLY",paymentDetails:"TEST BANK — not payable"};
   const template={templateId:"tpl-"+randomUUID(),revision:1n,kind:DocumentKind.PAYMENT_REQUEST,
-    title:marker,issuer,introduction:"<script>untrusted text</script>",footer:"Synthetic payment request"};
+    title:marker,issuer,introduction:`<p>${contentMarker}</p><script>untrusted text</script>`,footer:"Synthetic payment request"};
   const publish={template,precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,rpc.publishDocumentTemplate,viewer,publish)).status,403);
   const published=await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,publish);
@@ -88,6 +89,11 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal(initialFile.currentStatus,DocumentStatus.ISSUED);
   const html=new TextDecoder().decode(initialFile.content);
   assert.ok(html.includes("Счёт на оплату")&&html.includes(issued.number)&&html.includes("TEST BANK"));
+  const contentSearch=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
+    discoveryQuery:contentMarker,page:{pageSize:10}
+  });
+  assert.deepEqual(contentSearch.body.documents.map(document=>document.documentId),[winner.documentId],
+    "Issued HTML is searchable; the other draft using the same template is excluded");
   assert.ok(html.includes("&lt;script&gt;untrusted text&lt;/script&gt;")&&!html.includes("<script>"));
   assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,tenantB,{documentId:winner.documentId,version:issued.version})).status,404);
   // A delivery binds the actual issued bytes, signed identity and exact version.

@@ -116,9 +116,10 @@ impl SalesV2Service {
     ) -> ServiceResult<sale_wire::RegisterDealPartnerResponse> {
         Self::id(&input.partner_account_id)?;
         if self.role == "partner"
-            && input.grant.as_option().is_none_or(|grant| {
-                self.scope_grant_id.as_deref() != Some(grant.grant_id.as_str())
-            })
+            && input
+                .grant
+                .as_option()
+                .is_none_or(|grant| self.scope_grant_id.as_deref() != Some(grant.grant_id.as_str()))
         {
             return Err(ConnectError::permission_denied(
                 "SALES_PARTNER_GRANT_DENIED",
@@ -204,40 +205,40 @@ impl SalesV2Service {
         input: sale_wire::GetPartnerPortalRequest,
     ) -> ServiceResult<sale_wire::GetPartnerPortalResponse> {
         Self::id(&input.grant_id)?;
-        if self.role != "partner"
-            || self.scope_grant_id.as_deref() != Some(input.grant_id.as_str())
-        {
+        if self.role != "partner" || self.scope_grant_id.as_deref() != Some(input.grant_id.as_str()) {
             return Err(ConnectError::permission_denied(
                 "SALES_PARTNER_GRANT_DENIED",
             ));
         }
         let db = self.d1()?;
+        if let Some(key) = receipt_key(input.receipt_idempotency_key.as_deref())? {
+            if let Some((version, original_request_id)) =
+                owner::evidence_for_grant(&db, &self.tenant, &self.actor, &input.grant_id, &key)
+                    .await
+                    .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
+            {
+                return RpcResponse::ok(sale_wire::GetPartnerPortalResponse {
+                    confirmed_mutation: Some(core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        resource_version: version,
+                        original_request_id,
+                        ..Default::default()
+                    })
+                    .into(),
+                    ..Default::default()
+                });
+            }
+        }
         let actor = crate::access::Actor {
             tenant: self.tenant.clone(),
             role: self.role.clone(),
             identity: self.actor.clone(),
             scope_grant_id: self.scope_grant_id.clone(),
         };
-        let portal = owner::portal(
-            &db,
-            &actor,
-            &input.grant_id,
-            input.expected_grant_version,
-        )
-        .await
-        .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
-        .ok_or_else(|| ConnectError::permission_denied("SALES_PARTNER_GRANT_DENIED"))?;
-        let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
-            Some(key) => match portal.registration.as_ref() {
-                Some(registration) => {
-                    owner::evidence(&db, &self.tenant, &registration.registration_id, key)
-                        .await
-                        .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
-                }
-                None => None,
-            },
-            None => None,
-        };
+        let portal = owner::portal(&db, &actor, &input.grant_id, input.expected_grant_version)
+            .await
+            .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(|| ConnectError::permission_denied("SALES_PARTNER_GRANT_DENIED"))?;
         let contribution = match portal.grant.scope.contribution {
             PartnerContribution::Source => {
                 sale_wire::PartnerContribution::PARTNER_CONTRIBUTION_SOURCE
@@ -297,16 +298,6 @@ impl SalesV2Service {
                 ..Default::default()
             })
             .into(),
-            confirmed_mutation: evidence
-                .map(
-                    |(version, original_request_id)| core_v2::MutationCommitEvidence {
-                        request_id: self.request_id.clone(),
-                        resource_version: version,
-                        original_request_id,
-                        ..Default::default()
-                    },
-                )
-                .into(),
             ..Default::default()
         })
     }
