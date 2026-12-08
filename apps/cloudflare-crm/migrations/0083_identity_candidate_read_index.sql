@@ -2067,6 +2067,7 @@ CREATE UNIQUE INDEX crm_privacy_completed_party_minimization
  WHERE party_state IS NOT NULL;
 CREATE INDEX crm_party_receipt_resource
  ON crm_party_receipts(tenant,json_extract(state,'$.party_id'));
+-- Independent BEFORE INSERT checks keep SQLite schema reparse expressions shallow.
 CREATE TRIGGER crm_privacy_case_completion_guard
  BEFORE INSERT ON crm_privacy_case_completions BEGIN
  -- Validate the unique case/plan/approval/scope binding and live authority.
@@ -2078,34 +2079,53 @@ CREATE TRIGGER crm_privacy_case_completion_guard
   JOIN crm_privacy_scope_captures s ON s.tenant=a.tenant AND s.id=a.capture_id
   JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id
    AND p.id=json_extract(s.state,'$.ownership_contact_id') AND p.version=json_extract(s.state,'$.ownership_contact_version')
-  WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.source_version
-   AND c.state=NEW.prior_state AND c.state=v.case_state AND c.version=v.source_version+1
-   AND json_extract(c.state,'$.status.code')='planned'
-   AND json_extract(c.state,'$.subject_binding.canonical_party_id')=s.party_id
-   AND json_extract(c.state,'$.subject_binding.submitted_party_id')=s.party_id
-   AND json_extract(NEW.final_state,'$.case_id')=c.id
-   AND json_extract(NEW.final_state,'$.tenant_id')=c.tenant
-   AND json_extract(NEW.final_state,'$.kind')=json_extract(c.state,'$.kind')
-   AND json_extract(NEW.final_state,'$.subject_binding')=json_extract(c.state,'$.subject_binding')
-   AND json_extract(NEW.final_state,'$.scope_snapshot_id')=json_extract(c.state,'$.scope_snapshot_id')
-   AND json_extract(NEW.final_state,'$.action_plan_id')=a.id
-   AND json_extract(NEW.final_state,'$.approval')=json_extract(c.state,'$.approval')
-   AND CAST(json_extract(NEW.final_state,'$.version') AS INTEGER)=NEW.source_version+3
-   AND json_extract(NEW.report_state,'$.total_count')=json_array_length(v.retention_state,'$.items')
-   AND json_extract(NEW.report_state,'$.settled_count')+json_array_length(NEW.report_state,'$.unresolved')=
+  WHERE (
+    c.tenant=NEW.tenant
+    AND c.id=NEW.case_id
+    AND c.version=NEW.source_version
+    AND c.state=NEW.prior_state
+   )
+   AND (
+    c.state=v.case_state
+    AND c.version=v.source_version+1
+    AND json_extract(c.state,'$.status.code')='planned'
+    AND json_extract(c.state,'$.subject_binding.canonical_party_id')=s.party_id
+   )
+   AND (
+    json_extract(c.state,'$.subject_binding.submitted_party_id')=s.party_id
+    AND json_extract(NEW.final_state,'$.case_id')=c.id
+    AND json_extract(NEW.final_state,'$.tenant_id')=c.tenant
+    AND json_extract(NEW.final_state,'$.kind')=json_extract(c.state,'$.kind')
+   )
+   AND (
+    json_extract(NEW.final_state,'$.subject_binding')=json_extract(c.state,'$.subject_binding')
+    AND json_extract(NEW.final_state,'$.scope_snapshot_id')=json_extract(c.state,'$.scope_snapshot_id')
+    AND json_extract(NEW.final_state,'$.action_plan_id')=a.id
+    AND json_extract(NEW.final_state,'$.approval')=json_extract(c.state,'$.approval')
+   )
+   AND (
+    CAST(json_extract(NEW.final_state,'$.version') AS INTEGER)=NEW.source_version+3
+    AND json_extract(NEW.report_state,'$.total_count')=json_array_length(v.retention_state,'$.items')
+    AND json_extract(NEW.report_state,'$.settled_count')+json_array_length(NEW.report_state,'$.unresolved')=
     json_extract(NEW.report_state,'$.total_count')
-   AND json_extract(NEW.final_state,'$.status.code')=CASE
+    AND json_extract(NEW.final_state,'$.status.code')=CASE
     WHEN json_array_length(NEW.report_state,'$.unresolved')=0 THEN 'completed' ELSE 'partially_completed' END
-   AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
+   )
+   AND (
+    NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
     AND i.status='active' AND (i.source_party=s.party_id OR i.survivor_party=s.party_id))
-   AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+    AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
     AND h.party_id=s.party_id AND h.status='active')=json_array_length(s.state,'$.active_holds')
-   AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+    AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
     AND h.party_id=s.party_id AND h.status='active'
     AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state))
+   )
  )
  OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
  THEN RAISE(ABORT,'PRIVACY_COMPLETION_SOURCE_INVALID') END;
+END;
+CREATE TRIGGER crm_privacy_case_completion_quality_guard
+ BEFORE INSERT ON crm_privacy_case_completions BEGIN
  -- Validate only the approved historical quality-input transitions.
  SELECT CASE WHEN NOT EXISTS(
   SELECT 1 FROM crm_privacy_case_records c
@@ -2123,38 +2143,62 @@ CREATE TRIGGER crm_privacy_case_completion_guard
      SELECT 1 FROM crm_data_quality_evaluation_inputs q
      JOIN crm_data_quality_evaluation_jobs j ON j.tenant=q.tenant AND j.id=q.job_id AND j.party_id=s.party_id
      JOIN json_each(v.retention_state,'$.items') i
-     WHERE q.tenant=c.tenant AND q.job_id=json_extract(x.value,'$.job_id') AND q.privacy_version=1
-      AND json_extract(x.value,'$.source_version')=1 AND json_extract(x.value,'$.result_version')=2
-      AND json_extract(json_extract(x.value,'$.state'),'$.receipt_kind')='privacy_minimized_v1'
-      AND json_extract(json_extract(x.value,'$.state'),'$.job_id')=q.job_id
-      AND json_extract(json_extract(x.value,'$.state'),'$.party_id')=s.party_id
-      AND json_extract(json_extract(x.value,'$.state'),'$.kind')=json_extract(q.state,'$.kind')
-      AND json_extract(json_extract(x.value,'$.state'),'$.party_resource_version')=json_extract(q.state,'$.party_resource_version')
-      AND json_extract(json_extract(x.value,'$.state'),'$.captured_at')=json_extract(q.state,'$.captured_at')
-      AND json_type(json_extract(x.value,'$.state'),'$.display_name') IS NULL
-      AND length(json_extract(json_extract(x.value,'$.state'),'$.original_sha256'))=64
-      AND json_extract(i.value,'$.owner_module_id')='crm.data-quality'
-      AND json_extract(i.value,'$.resource_type')='crm.data-quality.evaluation-input'
-      AND json_extract(i.value,'$.resource_id')=q.job_id
-      AND CAST(json_extract(i.value,'$.resource_version') AS INTEGER)=1
-      AND json_extract(i.value,'$.final_action')='anonymize'
-      AND json_extract(i.value,'$.legal_hold') IS NULL
-      AND json_extract(i.value,'$.item_digest')=json_extract(json_extract(x.value,'$.attempt_state'),'$.item_digest')
-      AND json_extract(i.value,'$.sequence')=json_extract(json_extract(x.value,'$.attempt_state'),'$.item_sequence')
-      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.tenant_id')=c.tenant
-      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.privacy_case_id')=c.id
-      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.owner_module_id')='crm.data-quality'
-      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.resource_type')='crm.data-quality.evaluation-input'
-      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.resource_id')=q.job_id
-      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.action_code')='anonymize'
-      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.action_plan_id')=a.id
-      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
-      AND json_extract(json_extract(x.value,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
-      AND json_extract(json_extract(x.value,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(x.value,'$.attempt_state'),'$.attempt_id')
-      AND json_extract(json_extract(x.value,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(x.value,'$.attempt_state'),'$.attempt_digest')
-      AND json_extract(json_extract(x.value,'$.outcome_state'),'$.status')='succeeded'))))
+     WHERE (
+       q.tenant=c.tenant
+       AND q.job_id=json_extract(x.value,'$.job_id')
+       AND q.privacy_version=1
+       AND json_extract(x.value,'$.source_version')=1
+      )
+      AND (
+       json_extract(x.value,'$.result_version')=2
+       AND json_extract(json_extract(x.value,'$.state'),'$.receipt_kind')='privacy_minimized_v1'
+       AND json_extract(json_extract(x.value,'$.state'),'$.job_id')=q.job_id
+       AND json_extract(json_extract(x.value,'$.state'),'$.party_id')=s.party_id
+      )
+      AND (
+       json_extract(json_extract(x.value,'$.state'),'$.kind')=json_extract(q.state,'$.kind')
+       AND json_extract(json_extract(x.value,'$.state'),'$.party_resource_version')=json_extract(q.state,'$.party_resource_version')
+       AND json_extract(json_extract(x.value,'$.state'),'$.captured_at')=json_extract(q.state,'$.captured_at')
+       AND json_type(json_extract(x.value,'$.state'),'$.display_name') IS NULL
+      )
+      AND (
+       length(json_extract(json_extract(x.value,'$.state'),'$.original_sha256'))=64
+       AND json_extract(i.value,'$.owner_module_id')='crm.data-quality'
+       AND json_extract(i.value,'$.resource_type')='crm.data-quality.evaluation-input'
+       AND json_extract(i.value,'$.resource_id')=q.job_id
+      )
+      AND (
+       CAST(json_extract(i.value,'$.resource_version') AS INTEGER)=1
+       AND json_extract(i.value,'$.final_action')='anonymize'
+       AND json_extract(i.value,'$.legal_hold') IS NULL
+       AND json_extract(i.value,'$.item_digest')=json_extract(json_extract(x.value,'$.attempt_state'),'$.item_digest')
+      )
+      AND (
+       json_extract(i.value,'$.sequence')=json_extract(json_extract(x.value,'$.attempt_state'),'$.item_sequence')
+       AND json_extract(json_extract(x.value,'$.attempt_state'),'$.tenant_id')=c.tenant
+       AND json_extract(json_extract(x.value,'$.attempt_state'),'$.privacy_case_id')=c.id
+       AND json_extract(json_extract(x.value,'$.attempt_state'),'$.owner_module_id')='crm.data-quality'
+      )
+      AND (
+       json_extract(json_extract(x.value,'$.attempt_state'),'$.resource_type')='crm.data-quality.evaluation-input'
+       AND json_extract(json_extract(x.value,'$.attempt_state'),'$.resource_id')=q.job_id
+       AND json_extract(json_extract(x.value,'$.attempt_state'),'$.action_code')='anonymize'
+       AND json_extract(json_extract(x.value,'$.attempt_state'),'$.action_plan_id')=a.id
+      )
+      AND (
+       json_extract(json_extract(x.value,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
+       AND json_extract(json_extract(x.value,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
+       AND json_extract(json_extract(x.value,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(x.value,'$.attempt_state'),'$.attempt_id')
+       AND json_extract(json_extract(x.value,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(x.value,'$.attempt_state'),'$.attempt_digest')
+      )
+      AND (
+       json_extract(json_extract(x.value,'$.outcome_state'),'$.status')='succeeded'
+      )))))
  )
  THEN RAISE(ABORT,'PRIVACY_COMPLETION_SOURCE_INVALID') END;
+END;
+CREATE TRIGGER crm_privacy_case_completion_party_guard
+ BEFORE INSERT ON crm_privacy_case_completions BEGIN
  -- Validate the original Party minimization and its receipt.
  SELECT CASE WHEN NOT EXISTS(
   SELECT 1 FROM crm_privacy_case_records c
@@ -2166,43 +2210,67 @@ CREATE TRIGGER crm_privacy_case_completion_guard
    AND p.id=json_extract(s.state,'$.ownership_contact_id') AND p.version=json_extract(s.state,'$.ownership_contact_version')
   WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.source_version
    AND (NEW.party_state IS NULL OR (
-    json_extract(c.state,'$.kind')='erasure'
-    AND json_extract(NEW.party_state,'$.party_id')=s.party_id
-    AND EXISTS(SELECT 1 FROM crm_party_records p2 WHERE p2.tenant=c.tenant AND p2.id=s.party_id
-     AND p2.version=json_extract(NEW.party_state,'$.source_version')
-     AND json_extract(p2.state,'$.kind')='person'
-     AND json_extract(json_extract(NEW.party_state,'$.state'),'$.party_id')=p2.id
-     AND json_extract(json_extract(NEW.party_state,'$.state'),'$.kind')='person'
-     AND json_extract(json_extract(NEW.party_state,'$.state'),'$.created_at_unix_nanos')=json_extract(p2.state,'$.created_at_unix_nanos')
-     AND json_extract(json_extract(NEW.party_state,'$.state'),'$.display_name') LIKE 'minimized person %'
-     AND json_extract(json_extract(NEW.party_state,'$.state'),'$.version')=p2.version+1
-     AND json_extract(NEW.party_state,'$.result_version')=p2.version+1)
-    AND EXISTS(SELECT 1 FROM json_each(v.retention_state,'$.items') i
-     WHERE json_extract(i.value,'$.owner_module_id')='crm.parties'
-      AND json_extract(i.value,'$.resource_type')='crm.parties.party'
-      AND json_extract(i.value,'$.resource_id')=s.party_id
-      AND CAST(json_extract(i.value,'$.resource_version') AS INTEGER)=json_extract(NEW.party_state,'$.source_version')
-      AND json_extract(i.value,'$.final_action')='anonymize'
-      AND json_extract(i.value,'$.legal_hold') IS NULL
-      AND json_extract(i.value,'$.item_digest')=json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.item_digest')
-      AND json_extract(i.value,'$.sequence')=json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.item_sequence'))
-    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.tenant_id')=c.tenant
-    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.privacy_case_id')=c.id
-    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.resource_id')=s.party_id
-    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.owner_module_id')='crm.parties'
-    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.resource_type')='crm.parties.party'
-    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.action_code')='anonymize'
-    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.action_plan_id')=a.id
-    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
-    AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
-    AND json_extract(json_extract(NEW.party_state,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.attempt_id')
-    AND json_extract(json_extract(NEW.party_state,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.attempt_digest')
-    AND json_extract(json_extract(NEW.party_state,'$.outcome_state'),'$.status')='succeeded'
-    AND NOT EXISTS(SELECT 1 FROM crm_privacy_case_records o WHERE o.tenant=c.tenant AND o.id<>c.id
+    (
+     json_extract(c.state,'$.kind')='erasure'
+     AND json_extract(NEW.party_state,'$.party_id')=s.party_id
+     AND EXISTS(SELECT 1 FROM crm_party_records p2 WHERE (
+      p2.tenant=c.tenant
+      AND p2.id=s.party_id
+      AND p2.version=json_extract(NEW.party_state,'$.source_version')
+      AND json_extract(p2.state,'$.kind')='person'
+     )
+     AND (
+      json_extract(json_extract(NEW.party_state,'$.state'),'$.party_id')=p2.id
+      AND json_extract(json_extract(NEW.party_state,'$.state'),'$.kind')='person'
+      AND json_extract(json_extract(NEW.party_state,'$.state'),'$.created_at_unix_nanos')=json_extract(p2.state,'$.created_at_unix_nanos')
+      AND json_extract(json_extract(NEW.party_state,'$.state'),'$.display_name') LIKE 'minimized person %'
+     )
+     AND (
+      json_extract(json_extract(NEW.party_state,'$.state'),'$.version')=p2.version+1
+      AND json_extract(NEW.party_state,'$.result_version')=p2.version+1
+     ))
+     AND EXISTS(SELECT 1 FROM json_each(v.retention_state,'$.items') i
+     WHERE (
+       json_extract(i.value,'$.owner_module_id')='crm.parties'
+       AND json_extract(i.value,'$.resource_type')='crm.parties.party'
+       AND json_extract(i.value,'$.resource_id')=s.party_id
+       AND CAST(json_extract(i.value,'$.resource_version') AS INTEGER)=json_extract(NEW.party_state,'$.source_version')
+      )
+      AND (
+       json_extract(i.value,'$.final_action')='anonymize'
+       AND json_extract(i.value,'$.legal_hold') IS NULL
+       AND json_extract(i.value,'$.item_digest')=json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.item_digest')
+       AND json_extract(i.value,'$.sequence')=json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.item_sequence')
+      ))
+    )
+    AND (
+     json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.tenant_id')=c.tenant
+     AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.privacy_case_id')=c.id
+     AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.resource_id')=s.party_id
+     AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.owner_module_id')='crm.parties'
+    )
+    AND (
+     json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.resource_type')='crm.parties.party'
+     AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.action_code')='anonymize'
+     AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.action_plan_id')=a.id
+     AND json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
+    )
+    AND (
+     json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
+     AND json_extract(json_extract(NEW.party_state,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.attempt_id')
+     AND json_extract(json_extract(NEW.party_state,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(NEW.party_state,'$.attempt_state'),'$.attempt_digest')
+     AND json_extract(json_extract(NEW.party_state,'$.outcome_state'),'$.status')='succeeded'
+    )
+    AND (
+     NOT EXISTS(SELECT 1 FROM crm_privacy_case_records o WHERE o.tenant=c.tenant AND o.id<>c.id
      AND json_extract(o.state,'$.subject_binding.canonical_party_id')=s.party_id
-     AND json_extract(o.state,'$.status.code') NOT IN ('completed','partially_completed','denied','cancelled','failed_terminal'))))
+     AND json_extract(o.state,'$.status.code') NOT IN ('completed','partially_completed','denied','cancelled','failed_terminal'))
+    )))
  )
  THEN RAISE(ABORT,'PRIVACY_COMPLETION_SOURCE_INVALID') END;
+END;
+CREATE TRIGGER crm_privacy_case_completion_proof_guard
+ BEFORE INSERT ON crm_privacy_case_completions BEGIN
  -- Validate final proof-contact removal only for fully settled cases.
  SELECT CASE WHEN NOT EXISTS(
   SELECT 1 FROM crm_privacy_case_records c
@@ -2224,6 +2292,9 @@ CREATE TRIGGER crm_privacy_case_completion_guard
      AND json_extract(o.state,'$.status.code') NOT IN ('completed','partially_completed','denied','cancelled','failed_terminal'))))
  )
  THEN RAISE(ABORT,'PRIVACY_COMPLETION_SOURCE_INVALID') END;
+END;
+CREATE TRIGGER crm_privacy_case_completion_effect_guard
+ BEFORE INSERT ON crm_privacy_case_completions BEGIN
  -- Validate actual saved export or active restriction effects.
  SELECT CASE WHEN NOT EXISTS(
   SELECT 1 FROM crm_privacy_case_records c
@@ -2245,6 +2316,9 @@ CREATE TRIGGER crm_privacy_case_completion_guard
      AND e.status='active' AND e.id=json_extract(NEW.report_state,'$.effect_id')))
  )
  THEN RAISE(ABORT,'PRIVACY_COMPLETION_SOURCE_INVALID') END;
+END;
+CREATE TRIGGER crm_privacy_case_completion_report_guard
+ BEFORE INSERT ON crm_privacy_case_completions BEGIN
  SELECT CASE WHEN (NEW.proof_state IS NOT NULL) IS NOT json_extract(NEW.report_state,'$.proof_erased')
   OR (NEW.party_state IS NOT NULL) IS NOT json_extract(NEW.report_state,'$.party_minimized')
  THEN RAISE(ABORT,'PRIVACY_COMPLETION_PROOF_INVALID') END;
