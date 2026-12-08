@@ -306,3 +306,237 @@ CREATE TRIGGER crm_ext_calendar_link_update_receipt AFTER UPDATE ON crm_external
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.calendar.link_activity',
  NEW.source_id,datetime('now'),NEW.request_id,NEW.actor_identity);
 END;
+
+-- Web Chat: local site enrollment and source-scoped immutable transcript.
+CREATE TABLE crm_web_chat_sources (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ source_id TEXT NOT NULL,
+ site_origin TEXT NOT NULL,
+ label TEXT NOT NULL CHECK(length(label) BETWEEN 1 AND 120),
+ adapter_identity TEXT NOT NULL CHECK(adapter_identity LIKE 'service:%'),
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+ version INTEGER NOT NULL CHECK(version>0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,source_id),
+ UNIQUE(tenant,site_origin)
+);
+CREATE TABLE crm_web_chat_receipts (
+ tenant TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ resource_id TEXT NOT NULL,
+ resource_version INTEGER NOT NULL CHECK(resource_version>0),
+ operation TEXT NOT NULL,
+ actor_identity TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ original_request_id TEXT NOT NULL,
+ PRIMARY KEY(tenant,idem_key),
+ FOREIGN KEY(tenant,source_id) REFERENCES crm_web_chat_sources(tenant,source_id)
+);
+CREATE TRIGGER crm_web_chat_receipt_no_update BEFORE UPDATE ON crm_web_chat_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_web_chat_receipt_no_delete BEFORE DELETE ON crm_web_chat_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_RECEIPT_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_web_chat_source_insert_guard BEFORE INSERT ON crm_web_chat_sources BEGIN
+ SELECT CASE WHEN NEW.version<>1 OR NEW.enabled<>1
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+   AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.adapter_identity
+   AND u.active=1 AND u.role='admin')
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_SOURCE_UNAUTHORIZED') END;
+END;
+CREATE TRIGGER crm_web_chat_source_update_guard BEFORE UPDATE ON crm_web_chat_sources BEGIN
+ SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.source_id<>OLD.source_id
+ OR NEW.site_origin<>OLD.site_origin OR NEW.label<>OLD.label OR NEW.adapter_identity<>OLD.adapter_identity
+ OR NEW.version<>OLD.version+1 OR NEW.enabled=OLD.enabled
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+   AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR (NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+   AND u.email=NEW.adapter_identity AND u.active=1 AND u.role='admin'))
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_SOURCE_VERSION_OR_AUTHORITY') END;
+END;
+CREATE TRIGGER crm_web_chat_source_no_delete BEFORE DELETE ON crm_web_chat_sources
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_SOURCE_RETAINED'); END;
+
+CREATE TRIGGER crm_web_chat_source_insert_receipt AFTER INSERT ON crm_web_chat_sources BEGIN
+ INSERT INTO crm_web_chat_receipts(tenant,idem_key,source_id,resource_id,resource_version,
+ operation,actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.source_id,NEW.version,'register',
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.web_chat.source.register',
+ NEW.source_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TRIGGER crm_web_chat_source_update_receipt AFTER UPDATE ON crm_web_chat_sources BEGIN
+ INSERT INTO crm_web_chat_receipts(tenant,idem_key,source_id,resource_id,resource_version,
+ operation,actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.source_id,NEW.version,'set_enabled',
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.web_chat.source.set_enabled',
+ NEW.source_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+-- Source-wide read access follows live tenant membership. Service accounts
+-- cannot read other sources, and human workers cannot impersonate adapters.
+CREATE VIEW crm_web_chat_source_readers AS
+ SELECT s.tenant,s.source_id,u.email AS identity
+ FROM crm_web_chat_sources s JOIN crm_users u ON u.tenant_id=s.tenant AND u.active=1
+ WHERE u.email NOT LIKE 'service:%' OR
+ (s.enabled=1 AND s.adapter_identity=u.email AND u.role='admin');
+
+CREATE TABLE crm_web_chat_threads (
+ tenant TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ thread_id TEXT NOT NULL,
+ provider_thread_id TEXT NOT NULL,
+ participant_source_id TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version>0),
+ latest_provider_sequence INTEGER NOT NULL CHECK(latest_provider_sequence>0),
+ last_activity INTEGER NOT NULL CHECK(last_activity>=0),
+ handling TEXT NOT NULL CHECK(handling IN ('bot','waiting','human')),
+ assigned_identity TEXT,
+ PRIMARY KEY(tenant,thread_id),
+ UNIQUE(tenant,source_id,provider_thread_id),
+ FOREIGN KEY(tenant,source_id) REFERENCES crm_web_chat_sources(tenant,source_id),
+ CHECK((handling='human')=(assigned_identity IS NOT NULL))
+);
+CREATE INDEX crm_web_chat_threads_recent ON crm_web_chat_threads(tenant,last_activity DESC,thread_id DESC);
+CREATE TABLE crm_web_chat_events (
+ tenant TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ thread_id TEXT NOT NULL,
+ provider_thread_id TEXT NOT NULL,
+ participant_source_id TEXT NOT NULL,
+ entry_id TEXT NOT NULL,
+ provider_event_id TEXT NOT NULL,
+ provider_sequence INTEGER NOT NULL CHECK(provider_sequence>0),
+ occurred_at INTEGER NOT NULL CHECK(occurred_at>=0),
+ source_version INTEGER NOT NULL CHECK(source_version>0),
+ base_version INTEGER CHECK(base_version>0),
+ kind TEXT NOT NULL CHECK(kind IN ('visitor','bot','handoff')),
+ provider_message_id TEXT,
+ body_ciphertext BLOB,
+ nonce BLOB,
+ key_version INTEGER,
+ payload_digest TEXT NOT NULL,
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,source_id,provider_event_id),
+ UNIQUE(tenant,entry_id),
+ UNIQUE(tenant,thread_id,provider_sequence),
+ UNIQUE(tenant,thread_id,provider_message_id),
+ FOREIGN KEY(tenant,source_id) REFERENCES crm_web_chat_sources(tenant,source_id),
+ CHECK((kind='handoff' AND provider_message_id IS NULL AND body_ciphertext IS NULL
+     AND nonce IS NULL AND key_version IS NULL)
+ OR (kind IN ('visitor','bot') AND provider_message_id IS NOT NULL
+     AND length(body_ciphertext)>=16 AND length(nonce)=12 AND key_version>0))
+);
+CREATE INDEX crm_web_chat_timeline ON crm_web_chat_events(tenant,thread_id,provider_sequence);
+CREATE TRIGGER crm_web_chat_event_guard BEFORE INSERT ON crm_web_chat_events BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_web_chat_sources s JOIN crm_users u
+   ON u.tenant_id=s.tenant AND u.email=s.adapter_identity
+   WHERE s.tenant=NEW.tenant AND s.source_id=NEW.source_id AND s.enabled=1
+   AND s.version=NEW.source_version AND s.adapter_identity=NEW.actor_identity
+   AND u.active=1 AND u.role='admin')
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_SOURCE_UNAUTHORIZED') END;
+ SELECT CASE WHEN NEW.base_version IS NOT (SELECT version FROM crm_web_chat_threads
+   WHERE tenant=NEW.tenant AND thread_id=NEW.thread_id)
+ OR EXISTS(SELECT 1 FROM crm_web_chat_threads t WHERE t.tenant=NEW.tenant AND t.thread_id=NEW.thread_id
+   AND (t.source_id<>NEW.source_id OR t.provider_thread_id<>NEW.provider_thread_id
+        OR t.participant_source_id<>NEW.participant_source_id))
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_THREAD_CONFLICT') END;
+ -- A delayed bot message preceding handoff is historical; a new bot
+ -- message after handoff cannot restart the bot or override assignment.
+ SELECT CASE WHEN NEW.kind='bot' AND EXISTS(
+   SELECT 1 FROM crm_web_chat_events e WHERE e.tenant=NEW.tenant AND e.thread_id=NEW.thread_id
+   AND e.kind='handoff' AND e.provider_sequence<=NEW.provider_sequence)
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_BOT_AFTER_HANDOFF') END;
+END;
+CREATE TRIGGER crm_web_chat_event_apply AFTER INSERT ON crm_web_chat_events BEGIN
+ INSERT INTO crm_web_chat_threads(tenant,source_id,thread_id,provider_thread_id,participant_source_id,
+ version,latest_provider_sequence,last_activity,handling,assigned_identity)
+ VALUES(NEW.tenant,NEW.source_id,NEW.thread_id,NEW.provider_thread_id,NEW.participant_source_id,
+ 1,NEW.provider_sequence,NEW.occurred_at,CASE WHEN NEW.kind='handoff' THEN 'waiting' ELSE 'bot' END,NULL)
+ ON CONFLICT(tenant,thread_id) DO UPDATE SET
+ version=version+1,latest_provider_sequence=max(latest_provider_sequence,NEW.provider_sequence),
+ last_activity=max(last_activity,NEW.occurred_at),
+ handling=CASE WHEN NEW.kind='handoff' AND handling='bot' THEN 'waiting' ELSE handling END;
+ INSERT INTO crm_web_chat_receipts(tenant,idem_key,source_id,resource_id,resource_version,operation,
+ actor_identity,command_digest,original_request_id)
+ SELECT NEW.tenant,NEW.idem_key,NEW.source_id,NEW.thread_id,version,'observe',
+ NEW.actor_identity,NEW.command_digest,NEW.request_id
+ FROM crm_web_chat_threads WHERE tenant=NEW.tenant AND thread_id=NEW.thread_id;
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.web_chat.observe',
+ NEW.thread_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE TRIGGER crm_web_chat_event_no_update BEFORE UPDATE ON crm_web_chat_events
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_EVENT_IMMUTABLE'); END;
+CREATE TRIGGER crm_web_chat_event_no_delete BEFORE DELETE ON crm_web_chat_events
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_EVENT_IMMUTABLE'); END;
+-- Operator commands are append-only; their trigger applies assignment/read,
+-- and commits the same receipt and audit as ingress. No GET performs a write.
+CREATE TABLE crm_web_chat_operator_events (
+ tenant TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ thread_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ base_version INTEGER NOT NULL CHECK(base_version>0),
+ operation TEXT NOT NULL CHECK(operation IN ('assign','read')),
+ employee_identity TEXT,
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,idem_key),
+ FOREIGN KEY(tenant,thread_id) REFERENCES crm_web_chat_threads(tenant,thread_id),
+ CHECK((operation='assign')=(employee_identity IS NOT NULL))
+);
+CREATE TABLE crm_web_chat_read_positions (
+ tenant TEXT NOT NULL,
+ thread_id TEXT NOT NULL,
+ identity TEXT NOT NULL,
+ read_version INTEGER NOT NULL CHECK(read_version>0),
+ PRIMARY KEY(tenant,thread_id,identity),
+ FOREIGN KEY(tenant,thread_id) REFERENCES crm_web_chat_threads(tenant,thread_id)
+);
+CREATE TRIGGER crm_web_chat_operator_guard BEFORE INSERT ON crm_web_chat_operator_events BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+   AND u.email=NEW.actor_identity AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS(SELECT 1 FROM crm_web_chat_threads t WHERE t.tenant=NEW.tenant
+   AND t.source_id=NEW.source_id AND t.thread_id=NEW.thread_id AND t.version=NEW.base_version)
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_OPERATOR_FENCE') END;
+ SELECT CASE WHEN NEW.operation='assign' AND (
+   NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.employee_identity
+     AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+   OR NOT EXISTS(SELECT 1 FROM crm_web_chat_threads t WHERE t.tenant=NEW.tenant AND t.thread_id=NEW.thread_id
+     AND t.handling IN ('waiting','human') AND t.assigned_identity IS NOT NEW.employee_identity))
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_ASSIGNMENT_INVALID') END;
+END;
+CREATE TRIGGER crm_web_chat_operator_apply AFTER INSERT ON crm_web_chat_operator_events BEGIN
+ UPDATE crm_web_chat_threads SET version=version+1,
+ handling=CASE WHEN NEW.operation='assign' THEN 'human' ELSE handling END,
+ assigned_identity=CASE WHEN NEW.operation='assign' THEN NEW.employee_identity ELSE assigned_identity END
+ WHERE tenant=NEW.tenant AND thread_id=NEW.thread_id;
+ INSERT INTO crm_web_chat_read_positions(tenant,thread_id,identity,read_version)
+ SELECT NEW.tenant,NEW.thread_id,NEW.actor_identity,NEW.base_version+1 WHERE NEW.operation='read'
+ ON CONFLICT(tenant,thread_id,identity) DO UPDATE SET read_version=excluded.read_version;
+ INSERT INTO crm_web_chat_receipts(tenant,idem_key,source_id,resource_id,resource_version,operation,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.thread_id,NEW.base_version+1,
+ NEW.operation,NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.web_chat.'||NEW.operation,
+ NEW.thread_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE TRIGGER crm_web_chat_operator_no_update BEFORE UPDATE ON crm_web_chat_operator_events
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_OPERATOR_EVENT_IMMUTABLE'); END;
+CREATE TRIGGER crm_web_chat_operator_no_delete BEFORE DELETE ON crm_web_chat_operator_events
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_OPERATOR_EVENT_IMMUTABLE'); END;

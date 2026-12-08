@@ -1,0 +1,192 @@
+syntax = "proto3";
+
+package crm.communications.v2;
+
+import "crm/core/v2/operation.proto";
+
+enum WebChatMessageOrigin {
+  WEB_CHAT_MESSAGE_ORIGIN_UNSPECIFIED = 0;
+  WEB_CHAT_MESSAGE_ORIGIN_VISITOR = 1;
+  WEB_CHAT_MESSAGE_ORIGIN_BOT = 2;
+}
+
+enum WebChatHandling {
+  WEB_CHAT_HANDLING_UNSPECIFIED = 0;
+  WEB_CHAT_HANDLING_BOT = 1;
+  WEB_CHAT_HANDLING_WAITING_FOR_HUMAN = 2;
+  WEB_CHAT_HANDLING_HUMAN = 3;
+}
+
+message WebChatSource {
+  string source_id = 1;
+  string site_origin = 2;
+  string label = 3;
+  string adapter_identity = 4;
+  bool enabled = 5;
+  int64 version = 6;
+}
+
+message RegisterWebChatSourceRequest {
+  string source_id = 1;
+  string site_origin = 2;
+  string label = 3;
+  string adapter_identity = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message RegisterWebChatSourceResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message SetWebChatSourceEnabledRequest {
+  string source_id = 1;
+  bool enabled = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message SetWebChatSourceEnabledResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message ListWebChatSourcesRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+message ListWebChatSourcesResponse {
+  repeated WebChatSource sources = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+// Provider identifiers must be opaque, stable and scoped to the enrolled site.
+// A participant ID is not a CRM Party identity or a verified contact.
+message WebChatObservedMessage {
+  string provider_message_id = 1;
+  WebChatMessageOrigin origin = 2;
+  string body = 3;
+}
+
+message WebChatObservedHandoff {
+  // Existing transcript is referenced by its source thread and revision.
+  // A handoff is not a fabricated assistant response.
+}
+
+message ObserveWebChatEventRequest {
+  string source_id = 1;
+  int64 source_version = 2;
+  string site_origin = 3;
+  string provider_thread_id = 4;
+  string participant_source_id = 5;
+  string provider_event_id = 6;
+  int64 provider_sequence = 7;
+  int64 occurred_at_unix_nanos = 8;
+  oneof event {
+    WebChatObservedMessage message = 9;
+    WebChatObservedHandoff handoff = 10;
+  }
+  crm.core.v2.MutationPrecondition precondition = 11;
+}
+
+message ObserveWebChatEventResponse {
+  string thread_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message WebChatThread {
+  string thread_id = 1;
+  string source_id = 2;
+  string site_origin = 3;
+  string provider_thread_id = 4;
+  string participant_source_id = 5;
+  WebChatHandling handling = 6;
+  optional string assigned_identity = 7;
+  int64 version = 8;
+  int64 latest_provider_sequence = 9;
+  int64 last_activity_unix_nanos = 10;
+  bool source_enabled = 11;
+  bool unread = 12;
+}
+
+message GetWebChatThreadRequest {
+  string thread_id = 1;
+}
+message GetWebChatThreadResponse {
+  WebChatThread thread = 1;
+}
+message ListWebChatThreadsRequest {
+  string source_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListWebChatThreadsResponse {
+  repeated WebChatThread threads = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message WebChatTimelineEntry {
+  string entry_id = 1;
+  string provider_event_id = 2;
+  int64 provider_sequence = 3;
+  int64 occurred_at_unix_nanos = 4;
+  oneof entry {
+    WebChatObservedMessage message = 5;
+    WebChatObservedHandoff handoff = 6;
+  }
+}
+message ListWebChatTimelineRequest {
+  string thread_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListWebChatTimelineResponse {
+  repeated WebChatTimelineEntry entries = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message AssignWebChatThreadRequest {
+  string thread_id = 1;
+  string employee_identity = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message AssignWebChatThreadResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message MarkWebChatThreadReadRequest {
+  string thread_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message MarkWebChatThreadReadResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message GetWebChatMutationReceiptRequest {
+  string idempotency_key = 1;
+}
+message GetWebChatMutationReceiptResponse {
+  string resource_id = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+service WebChatService {
+  rpc RegisterWebChatSource(RegisterWebChatSourceRequest) returns (RegisterWebChatSourceResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc SetWebChatSourceEnabled(SetWebChatSourceEnabledRequest) returns (SetWebChatSourceEnabledResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListWebChatSources(ListWebChatSourcesRequest) returns (ListWebChatSourcesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ObserveWebChatEvent(ObserveWebChatEventRequest) returns (ObserveWebChatEventResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetWebChatThread(GetWebChatThreadRequest) returns (GetWebChatThreadResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListWebChatThreads(ListWebChatThreadsRequest) returns (ListWebChatThreadsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListWebChatTimeline(ListWebChatTimelineRequest) returns (ListWebChatTimelineResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc AssignWebChatThread(AssignWebChatThreadRequest) returns (AssignWebChatThreadResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc MarkWebChatThreadRead(MarkWebChatThreadReadRequest) returns (MarkWebChatThreadReadResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetWebChatMutationReceipt(GetWebChatMutationReceiptRequest) returns (GetWebChatMutationReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
