@@ -323,6 +323,9 @@ message ServiceReportCase {
   bool reopened_in_interval = 11;
   ReportClock response_clock = 12;
   ReportClock resolution_clock = 13;
+  // Actual first staff reply published to the case, not external delivery.
+  ReportMilestone first_public_response = 14;
+  optional int64 first_public_reply_version = 15;
 }
 
 message ServiceReportBacklogGroup {
@@ -369,6 +372,7 @@ message ServiceReportSummary {
   ReportMilestoneSummary first_resolution = 10;
   ReportClockSummary response_clock = 11;
   ReportClockSummary resolution_clock = 12;
+  ReportMilestoneSummary first_public_response = 13;
 }
 
 // Current case filters apply to the current page; they do not represent
@@ -1015,6 +1019,8 @@ message GetCaseSlaResponse {
   bool can_pause = 5;
   bool can_resume = 6;
   bool can_escalate = 7;
+  // Customer-facing response clock; absent if exact SLA evidence is unavailable.
+  SlaClock public_response = 8;
 }
 
 message ListCaseSlaEventsRequest {

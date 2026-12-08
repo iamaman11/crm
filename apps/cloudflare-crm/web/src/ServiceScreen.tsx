@@ -52,6 +52,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
 }={}) {
   const [cursor,setCursor]=useState("");
   const [eventCursor,setEventCursor]=useState("");
+  const [publicReplyRevision,setPublicReplyRevision]=useState(0);
   const [focused,setFocused]=useState(focusedCaseId);
   useEffect(()=>{setFocused(focusedCaseId);setEventCursor("");},[focusedCaseId,initialPartyId,initialAccountId]);
   const [queueFilter,setQueueFilter]=useState("");
@@ -208,9 +209,9 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           parentLocked={locked||detail.stale}/>
         <CaseServiceExceptions key={"exception:"+record.caseId} record={record} parentLocked={locked||detail.stale}/>
         <SlaCasePanel record={record} queues={catalog.queues} members={catalog.members}
-          parentLocked={locked} refreshCase={refresh}/>
+          publicReplyRevision={publicReplyRevision} parentLocked={locked} refreshCase={refresh}/>
         <CaseDepthPanel key={"depth:"+record.caseId} record={record} teams={catalog.teams} members={catalog.members} parentLocked={locked||detail.stale}/>
-        <CasePublicReplies key={"replies:"+record.caseId} record={record} canWrite={canWrite&&!detail.stale} parentLocked={locked||detail.stale}/>
+        <CasePublicReplies key={"replies:"+record.caseId} record={record} canWrite={canWrite&&!detail.stale} parentLocked={locked||detail.stale} onReplySaved={()=>setPublicReplyRevision(old=>old+1)}/>
         <CaseCustomerOutcomes key={"outcomes:"+record.caseId} caseId={record.caseId}/>
         {canWrite&&<CasePortalGrants key={"portal:"+record.caseId} record={record} parentLocked={locked||detail.stale}/>}
         <h3>История обращения</h3>
@@ -643,8 +644,8 @@ function ClockProjection({label,clock}:{label:string;clock:SlaClockRecord|undefi
   </div>;
 }
 
-function SlaCasePanel({record,queues,members,parentLocked,refreshCase}:{
-  record:Case;queues:SupportQueue[];members:Member[];parentLocked:boolean;refreshCase:()=>Promise<void>;
+function SlaCasePanel({record,queues,members,publicReplyRevision,parentLocked,refreshCase}:{
+  record:Case;queues:SupportQueue[];members:Member[];publicReplyRevision:number;parentLocked:boolean;refreshCase:()=>Promise<void>;
 }) {
   const [cursor,setCursor]=useState("");
   const [editor,setEditor]=useState<{kind:"attach"|"pause"|"resume"|"escalate";caseVersion:bigint;slaVersion:bigint}>();
@@ -656,7 +657,7 @@ function SlaCasePanel({record,queues,members,parentLocked,refreshCase}:{
       api.supportSla.listCaseSlaEvents({caseId:record.caseId,page:{pageSize:25,pageToken:cursor}},{signal}),
     ]);
     return {state,history};
-  },[record.caseId,record.version,cursor]));
+  },[record.caseId,record.version,cursor,publicReplyRevision]));
   const refresh=async()=>{setEditor(undefined);setCursor("");await Promise.all([query.reload(),refreshCase()]);};
   const mutation=useMutation({
     storageKey:"crm.support.sla.case.pending.v1",
@@ -681,7 +682,8 @@ function SlaCasePanel({record,queues,members,parentLocked,refreshCase}:{
     {snapshot?<div>
       <p>Политика {snapshot.policy?.policyId} · версия {snapshot.policy?.version.toString()} · календарь {snapshot.calendar?.calendarId} · версия {snapshot.calendar?.version.toString()} · {snapshot.calendar?.timezone}</p>
       <p>Версия SLA {snapshot.version.toString()} · рассчитано {dateText(snapshot.evaluatedAt)}</p>
-      <ClockProjection label="Первый ответ" clock={snapshot.firstResponse}/>
+      <ClockProjection label="Внутренний этап ответа" clock={snapshot.firstResponse}/>
+      {state?.publicResponse?<ClockProjection label="Первый опубликованный ответ" clock={state.publicResponse}/>:<p>SLA опубликованного ответа неизвестен.</p>}
       <ClockProjection label="Решение" clock={snapshot.resolution}/>
     </div>:!query.busy&&!query.error&&<p>SLA не назначен.</p>}
     {canWrite&&<>
@@ -980,7 +982,7 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
   </section>;
 }
 
-function CasePublicReplies({record,canWrite,parentLocked}:{record:Case;canWrite:boolean;parentLocked:boolean}){
+function CasePublicReplies({record,canWrite,parentLocked,onReplySaved}:{record:Case;canWrite:boolean;parentLocked:boolean;onReplySaved:()=>void}){
   const [cursor,setCursor]=useState("");
   const [reply,setReply]=useState("");
   const [template,setTemplate]=useState<CaseReplyTemplate>();
@@ -988,7 +990,7 @@ function CasePublicReplies({record,canWrite,parentLocked}:{record:Case;canWrite:
   const query=useQuery(useCallback((signal:AbortSignal)=>api.support.listCasePublicReplies({
     caseId:record.caseId,page:{pageSize:25,pageToken:cursor},
   },{signal}),[record.caseId,cursor]));
-  const refresh=async()=>{setReply("");setTemplate(undefined);setCompleted([]);setCursor("");await query.reload();};
+  const refresh=async()=>{setReply("");setTemplate(undefined);setCompleted([]);setCursor("");await query.reload();onReplySaved();};
   const mutation=useMutation({
     storageKey:"crm.service.public-reply.pending.v1."+record.caseId,
     lookup:async({resourceId,key},signal)=>(await api.support.listCasePublicReplies({

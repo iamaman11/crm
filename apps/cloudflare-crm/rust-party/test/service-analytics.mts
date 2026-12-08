@@ -29,9 +29,22 @@ export async function verifyServiceAnalytics({dispatch,sql,admin,viewer,tenantB}
   }
   await fixtureRpc(dispatch,c.reopenCase,admin,{caseId:reopened,reopenReason:"Reopened",precondition:pre(3n)});
   await fixtureRpc(dispatch,s.pauseCaseSla,admin,{caseId:paused,expectedCaseVersion:1n,reason:"Waiting",precondition:pre(1n)});
+  const beforeReply=(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:closed})).body;
+  assert.ok(beforeReply.snapshot?.firstResponse?.completedAt);
+  assert.ok(beforeReply.publicResponse);
+  assert.equal(beforeReply.publicResponse.completedAt,undefined,"internal resolve is not a public reply");
+  const replyInput={caseId:closed,expectedCaseVersion:3n,text:"Published customer answer",precondition:pre()};
+  const reply=(await fixtureRpc(dispatch,c.addCasePublicReply,admin,replyInput)).body.reply;
+  assert.ok(reply?.occurredAt);
+  const actual=(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:closed})).body.publicResponse;
+  assert.ok(actual?.completedAt);
+  assert.deepEqual(actual.completedAt,reply.occurredAt);
+  assert.equal((await fixtureRpc(dispatch,c.addCasePublicReply,admin,replyInput)).body.receipt?.replayed,true);
+  await fixtureRpc(dispatch,c.addCasePublicReply,admin,{...replyInput,text:"Later response",precondition:pre(1n)});
+  assert.deepEqual((await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:closed})).body.publicResponse,actual);
   const physical=await sql("SELECT id,created_at,status FROM crm_support_cases WHERE tenant=? AND party_id=? ORDER BY id",tenant,partyId);
   const from=BigInt(Math.min(...physical.map(row=>Number(row.created_at))))-1n;
-  const maxEvent=Number((await sql("SELECT MAX(e.occurred_at) n FROM crm_support_case_events e JOIN crm_support_cases c ON e.tenant=c.tenant AND e.case_id=c.id WHERE c.tenant=? AND c.party_id=?",tenant,partyId))[0]?.n);
+  const maxEvent=Math.max(Number(reply.occurredAt.seconds),Number((await sql("SELECT MAX(e.occurred_at) n FROM crm_support_case_events e JOIN crm_support_cases c ON e.tenant=c.tenant AND e.case_id=c.id WHERE c.tenant=? AND c.party_id=?",tenant,partyId))[0]?.n));
   // Half-open upper boundary must be in the past; wait only within this local test.
   while(Math.floor(Date.now()/1000)<=maxEvent)await new Promise(resolve=>setTimeout(resolve,25));
   const req={partyId,fromUnixSeconds:from,toUnixSeconds:BigInt(maxEvent+1),page:{pageSize:100}};
@@ -41,6 +54,14 @@ export async function verifyServiceAnalytics({dispatch,sql,admin,viewer,tenantB}
   assert.deepEqual(adminReport.cases.map(r=>r.caseId),report.cases.map(r=>r.caseId));
   assert.equal(report.completeScope,true);assert.equal(report.summary?.cases,4);assert.equal(report.summary?.backlog,3);assert.equal(report.summary?.resolved,1);
   assert.equal(report.summary?.reopenedCases,1);assert.equal(report.summary?.firstResponse?.samples,2);assert.equal(report.summary?.firstResolution?.samples,2);
+  assert.equal(report.summary?.firstPublicResponse?.samples,1);
+  assert.equal(report.summary?.firstPublicResponse?.unknown,3);
+  assert.equal(report.summary?.firstPublicResponse?.slaSamples,1);
+  const publicFact=report.cases.find(row=>row.caseId===closed);
+  assert.equal(publicFact?.firstPublicReplyVersion,1n);
+  assert.equal(publicFact?.firstPublicResponse?.occurredAtUnixSeconds,reply.occurredAt.seconds);
+  assert.equal(publicFact?.firstPublicResponse?.businessSeconds,actual.consumedSeconds);
+  assert.equal(publicFact?.firstPublicResponse?.breached,actual.breached);
   assert.equal(report.summary?.firstResponse?.unknown,2);assert.equal(report.summary?.firstResolution?.unknown,2);
   assert.equal(report.summary?.responseClock?.completed,2);assert.equal(report.summary?.resolutionClock?.paused,1);
   assert.equal(report.summary?.resolutionClock?.unknown,1);

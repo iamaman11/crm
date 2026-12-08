@@ -548,6 +548,17 @@ impl wire::SlaService for SupportSlaV2Service {
             && stored
                 .as_ref()
                 .is_some_and(|s| s.snapshot.resolution.paused_at.is_some());
+        let public_response = owner::read_public_response_clock(
+            &db,
+            &self.0.tenant,
+            &input.case_id,
+            stored.as_ref(),
+            at,
+        )
+        .await
+        .map_err(|e| self.read_error(e))?
+        .map(|snapshot| clock_wire(&snapshot.first_response, &snapshot, at))
+        .transpose()?;
         let record = stored.map(|s| snapshot_wire(s, at)).transpose()?;
         let confirmed = self
             .evidence(
@@ -565,6 +576,7 @@ impl wire::SlaService for SupportSlaV2Service {
             can_pause,
             can_resume,
             can_escalate,
+            public_response: public_response.into(),
             ..Default::default()
         })
     }

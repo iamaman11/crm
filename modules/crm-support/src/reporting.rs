@@ -234,6 +234,7 @@ pub struct CaseFacts {
     pub priority: Priority,
     pub age_seconds: Option<i64>,
     pub first_response: Observation,
+    pub first_public_response: Observation,
     pub first_resolution: Observation,
     pub reopened_in_interval: bool,
     pub response_clock: ClockObservation,
@@ -260,6 +261,7 @@ pub struct Summary {
     pub reopened_cases: u32,
     pub groups: Vec<BacklogGroup>,
     pub first_response: MilestoneSummary,
+    pub first_public_response: MilestoneSummary,
     pub first_resolution: MilestoneSummary,
     pub response_clock: ClockSummary,
     pub resolution_clock: ClockSummary,
@@ -299,6 +301,8 @@ impl Summary {
         }
         self.reopened_cases += u32::from(facts.reopened_in_interval);
         self.first_response.record(facts.first_response)?;
+        self.first_public_response
+            .record(facts.first_public_response)?;
         self.first_resolution.record(facts.first_resolution)?;
         self.response_clock.record(facts.response_clock);
         self.resolution_clock.record(facts.resolution_clock);
@@ -405,6 +409,7 @@ mod tests {
                     priority: Priority::Normal,
                     age_seconds: backlog_age(status, created, 300),
                     first_response: milestone(range, created, response, None),
+                    first_public_response: milestone(range, created, None, None),
                     first_resolution: milestone(
                         range,
                         created,

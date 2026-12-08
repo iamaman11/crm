@@ -605,6 +605,7 @@ fn report_summary(value: crm_support::reporting::Summary) -> wire::ServiceReport
             })
             .collect(),
         first_response: Some(report_milestone_summary(value.first_response)).into(),
+        first_public_response: Some(report_milestone_summary(value.first_public_response)).into(),
         first_resolution: Some(report_milestone_summary(value.first_resolution)).into(),
         response_clock: Some(report_clock_summary(value.response_clock)).into(),
         resolution_clock: Some(report_clock_summary(value.resolution_clock)).into(),
@@ -629,6 +630,13 @@ fn report_case(row: crate::support_reporting::ReportRow) -> wire::ServiceReportC
             row.response_sla_version,
         ))
         .into(),
+        first_public_response: Some(report_milestone(
+            facts.first_public_response,
+            None,
+            row.public_sla_version,
+        ))
+        .into(),
+        first_public_reply_version: row.public_reply_version,
         first_resolution: Some(report_milestone(
             facts.first_resolution,
             row.resolution_case_version,

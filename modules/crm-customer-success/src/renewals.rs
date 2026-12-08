@@ -117,7 +117,9 @@ fn validate_churn_category(
     category: Option<ChurnReasonCategory>,
 ) -> Result<(), SdkError> {
     if decision.is_loss() != category.is_some() {
-        return Err(renewal_invalid("CUSTOMER_SUCCESS_CHURN_CATEGORY_REQUIRED_FOR_LOSS"));
+        return Err(renewal_invalid(
+            "CUSTOMER_SUCCESS_CHURN_CATEGORY_REQUIRED_FOR_LOSS",
+        ));
     }
     Ok(())
 }

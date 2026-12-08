@@ -113,6 +113,8 @@ CREATE TABLE crm_support_public_replies (
  template_id TEXT,
  template_version INTEGER,
  template_steps TEXT,
+ public_sla_version INTEGER,
+ public_sla_clock TEXT,
  actor TEXT NOT NULL,
  occurred_at INTEGER NOT NULL CHECK(occurred_at>=0),
  idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
@@ -122,6 +124,10 @@ CREATE TABLE crm_support_public_replies (
  UNIQUE(tenant,idem_key),
  FOREIGN KEY(tenant,case_id) REFERENCES crm_support_cases(tenant,id),
  FOREIGN KEY(tenant,template_id,template_version) REFERENCES crm_support_reply_template_versions(tenant,template_id,version),
+ FOREIGN KEY(tenant,case_id,public_sla_version) REFERENCES crm_support_case_sla_events(tenant,case_id,version),
+ CHECK(public_sla_clock IS NULL OR (public_sla_version IS NOT NULL AND json_valid(public_sla_clock)
+   AND json_type(public_sla_clock,'$.completed_at')='integer' AND json_extract(public_sla_clock,'$.completed_at')=occurred_at
+   AND json_type(public_sla_clock,'$.consumed_seconds')='integer' AND json_extract(public_sla_clock,'$.consumed_seconds')>=0)),
  CHECK((template_id IS NULL AND template_version IS NULL AND template_steps IS NULL) OR
        (customer_grant_id IS NULL AND template_id IS NOT NULL AND template_version IS NOT NULL AND template_steps IS NOT NULL AND json_valid(template_steps)))
 );
@@ -129,6 +135,13 @@ CREATE TRIGGER crm_support_public_reply_insert_guard
 BEFORE INSERT ON crm_support_public_replies BEGIN
  SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version) FROM crm_support_public_replies WHERE tenant=NEW.tenant AND case_id=NEW.case_id),0)+1
  OR NOT EXISTS(SELECT 1 FROM crm_support_cases WHERE tenant=NEW.tenant AND id=NEW.case_id AND version=NEW.case_version)
+ OR (NEW.customer_grant_id IS NULL AND NOT EXISTS(SELECT 1 FROM crm_support_public_replies p
+      WHERE p.tenant=NEW.tenant AND p.case_id=NEW.case_id AND p.customer_grant_id IS NULL)
+      AND NEW.public_sla_version IS NOT (SELECT version FROM crm_support_case_sla_current
+      WHERE tenant=NEW.tenant AND case_id=NEW.case_id))
+ OR ((NEW.customer_grant_id IS NOT NULL OR EXISTS(SELECT 1 FROM crm_support_public_replies p
+      WHERE p.tenant=NEW.tenant AND p.case_id=NEW.case_id AND p.customer_grant_id IS NULL))
+      AND (NEW.public_sla_version IS NOT NULL OR NEW.public_sla_clock IS NOT NULL))
  OR (NEW.template_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_support_reply_template_heads t
      WHERE t.tenant=NEW.tenant AND t.template_id=NEW.template_id AND t.version=NEW.template_version AND t.active=1 AND t.steps=NEW.template_steps))
  OR NOT (

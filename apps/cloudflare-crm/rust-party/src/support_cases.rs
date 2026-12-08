@@ -1002,11 +1002,37 @@ pub(super) async fn add_public_reply(
     };
     let now = now_nanos();
     let occurred_at = now / 1_000_000_000;
+    // Pin the exact SLA version for the first staff reply. A concurrent
+    // SLA change, including an attach after an empty read, fails the SQL guard.
+    let first_staff_reply = customer_grant.is_none()
+        && first_public_response(ctx.db, ctx.tenant, case_id, expected)
+            .await?
+            .is_none();
+    let (public_sla_version, public_sla_clock) = if first_staff_reply {
+        if let Some(current) = super::support_sla::get_case_sla(ctx.db, ctx.tenant, case_id).await? {
+            let clock = super::support_sla::public_response_projection(
+                ctx.db,
+                ctx.tenant,
+                &current,
+                occurred_at,
+                true,
+            )
+            .await?
+            .map(|projection| serde_json::to_string(&projection.first_response))
+            .transpose()
+            .map_err(|e| worker::Error::RustError(e.to_string()))?;
+            (Some(current.version), clock)
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
     // The receipt is the immutable reply row itself. The audit trigger is in
     // the same statement, so a failed audit cannot leave a visible message.
     let write = bind(ctx.db,
-        "INSERT INTO crm_support_public_replies(tenant,case_id,version,case_version,body,actor,occurred_at,idem_key,idem_digest,request_id,customer_grant_id,template_id,template_version,template_steps) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_support_cases WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)) AND COALESCE((SELECT MAX(version) FROM crm_support_public_replies WHERE tenant=? AND case_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_support_public_replies WHERE tenant=? AND idem_key=?) AND (? IS NULL OR EXISTS(SELECT 1 FROM crm_support_portal_case_authority g WHERE g.tenant=? AND g.grant_id=? AND g.case_id=? AND g.subject=? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER))))",
-        &[text(ctx.tenant),text(case_id),number(version),number(expected_case_version),text(&body),text(ctx.actor),number(occurred_at),text(ctx.key),text(&fingerprint),text(ctx.request_id),optional(customer_grant),optional(application.as_ref().map(|a|a.template_id.as_str())),application.as_ref().map(|a|number(a.template_version)).unwrap_or(JsValue::NULL),optional(template_steps.as_deref()),
+        "INSERT INTO crm_support_public_replies(tenant,case_id,version,case_version,body,actor,occurred_at,idem_key,idem_digest,request_id,customer_grant_id,template_id,template_version,template_steps,public_sla_version,public_sla_clock) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_support_cases WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)) AND COALESCE((SELECT MAX(version) FROM crm_support_public_replies WHERE tenant=? AND case_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_support_public_replies WHERE tenant=? AND idem_key=?) AND (? IS NULL OR EXISTS(SELECT 1 FROM crm_support_portal_case_authority g WHERE g.tenant=? AND g.grant_id=? AND g.case_id=? AND g.subject=? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER))))",
+        &[text(ctx.tenant),text(case_id),number(version),number(expected_case_version),text(&body),text(ctx.actor),number(occurred_at),text(ctx.key),text(&fingerprint),text(ctx.request_id),optional(customer_grant),optional(application.as_ref().map(|a|a.template_id.as_str())),application.as_ref().map(|a|number(a.template_version)).unwrap_or(JsValue::NULL),optional(template_steps.as_deref()),public_sla_version.map(number).unwrap_or(JsValue::NULL),optional(public_sla_clock.as_deref()),
           text(ctx.tenant),text(case_id),number(expected_case_version),text(ctx.tenant),text(case_id),number(expected),text(ctx.tenant),text(ctx.key),
           optional(customer_grant),text(ctx.tenant),optional(customer_grant),text(case_id),text(ctx.actor),number(occurred_at),number(now),number(now)])?.run().await;
     let confirmation = d1_write::confirm(
