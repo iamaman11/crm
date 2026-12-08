@@ -11,6 +11,9 @@ use wasm_bindgen::JsValue;
 use worker::{D1Database, Env, d1::D1PreparedStatement};
 use zeroize::Zeroizing;
 
+mod replies;
+pub(super) use replies::*;
+
 #[derive(Debug)]
 pub(super) enum Error {
     Invalid,
@@ -72,6 +75,8 @@ pub(super) struct Receipt {
     pub original_request_id:String,
     version:String,
     command_digest:String,
+    #[serde(skip)]
+    pub fresh_commit:bool,
 }
 impl Receipt {
     pub fn version(&self)->Result<i64>{parse(&self.version)}
@@ -83,8 +88,11 @@ fn parse(value:&str)->Result<i64>{value.parse().map_err(|_|Error::Storage)}
 fn digest(fields:&[&str])->String{telegram_messages::stable_id("phone-command",fields)}
 async fn receipt(db:&D1Database,actor:&Actor,key:&str)->Result<Option<Receipt>>{
     statement(db,"SELECT r.resource_id,r.thread_id,r.disposition,r.original_request_id,r.command_digest,CAST(r.resource_version AS TEXT) version \
-       FROM crm_phone_receipts r JOIN crm_phone_source_readers a ON a.tenant=r.tenant AND a.source_id=r.source_id AND a.identity=?2 \
-       WHERE r.tenant=?1 AND r.actor_identity=?2 AND r.idem_key=?3",
+       FROM crm_phone_receipts r WHERE r.tenant=?1 AND r.actor_identity=?2 AND r.idem_key=?3 \
+       AND (EXISTS(SELECT 1 FROM crm_phone_source_readers a WHERE a.tenant=r.tenant AND a.source_id=r.source_id AND a.identity=?2) \
+        OR (r.operation='transition_reply' AND EXISTS(SELECT 1 FROM crm_phone_sources s JOIN crm_users u \
+        ON u.tenant_id=s.tenant AND u.email=s.adapter_identity WHERE s.tenant=r.tenant AND s.source_id=r.source_id \
+        AND s.adapter_identity=?2 AND u.active=1 AND u.role='admin')))",
         &[j(&actor.tenant),j(&actor.identity),j(key)])?.first::<Receipt>(None).await.map_err(|_|Error::Storage)
 }
 pub(super) async fn recover(env:&Env,actor:&Actor,key:&str)->Result<Option<Receipt>>{
@@ -94,7 +102,11 @@ pub(super) async fn recover(env:&Env,actor:&Actor,key:&str)->Result<Option<Recei
 async fn commit(db:&D1Database,op:&Mutation<'_>,hash:&str,stmt:D1PreparedStatement)->Result<Receipt>{
     if let Some(saved)=receipt(db,op.actor,op.key).await?{return saved.check(hash);}
     let result=stmt.run().await;
-    if let Some(saved)=receipt(db,op.actor,op.key).await.map_err(|_|Error::Unconfirmed)?{return saved.check(hash);}
+    let inserted=result.as_ref().is_ok_and(|v|v.success()&&v.meta().ok().flatten().and_then(|m|m.changes)==Some(1));
+    if let Some(mut saved)=receipt(db,op.actor,op.key).await.map_err(|_|Error::Unconfirmed)?{
+        saved.fresh_commit=inserted&&saved.original_request_id==op.request_id;
+        return saved.check(hash);
+    }
     match result{
         Ok(value) if value.success()&&value.meta().ok().flatten().and_then(|m|m.changes)==Some(0)=>Err(Error::Conflict),
         _=>Err(Error::Unconfirmed),
@@ -209,6 +221,7 @@ pub(super) async fn set_enabled(env:&Env,op:&Mutation<'_>,key:&str,enabled:bool,
 pub(super) struct Thread{
     pub thread_id:String,pub source_id:String,pub provider_thread_id:String,pub participant_source_id:String,
     channel:String,version:String,last_activity:String,source_enabled:i64,
+    pub party_id:Option<String>,pub contact_point_id:Option<String>,pub assigned_identity:Option<String>,
 }
 impl Thread{
     pub fn version(&self)->Result<i64>{parse(&self.version)}
@@ -216,9 +229,10 @@ impl Thread{
     pub fn channel(&self)->Result<Channel>{Channel::parse(&self.channel)}
     pub fn source_enabled(&self)->bool{self.source_enabled==1}
 }
-const THREAD_COLUMNS:&str="t.thread_id,t.source_id,t.provider_thread_id,t.participant_source_id,s.channel,CAST(t.version AS TEXT) version,CAST(t.last_activity AS TEXT) last_activity,s.enabled source_enabled";
+const THREAD_COLUMNS:&str="t.thread_id,t.source_id,t.provider_thread_id,t.participant_source_id,s.channel,CAST(t.version AS TEXT) version,CAST(t.last_activity AS TEXT) last_activity,s.enabled source_enabled,l.party_id,l.contact_point_id,t.assigned_identity";
 const THREAD_FROM:&str="FROM crm_phone_threads t JOIN crm_phone_sources s ON s.tenant=t.tenant AND s.source_id=t.source_id \
-    JOIN crm_phone_source_readers a ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2";
+    JOIN crm_phone_source_readers a ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2 \
+    LEFT JOIN crm_phone_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id";
 async fn thread(db:&D1Database,actor:&Actor,key:&str)->Result<Option<Thread>>{
     id(key)?;
     let sql=format!("SELECT {THREAD_COLUMNS} {THREAD_FROM} WHERE t.tenant=?1 AND t.thread_id=?3");
