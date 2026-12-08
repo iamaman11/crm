@@ -96,14 +96,14 @@ pub(crate) async fn link_participant(env:&Env,op:&Mutation<'_>,thread_id:&str,pa
 }
 
 #[derive(Deserialize)]
-struct Policy { revision:String }
-async fn policy_revision(db:&D1Database,tenant:&str,thread_id:&str)->Result<String>{
-    statement(db,"SELECT revision FROM crm_web_chat_reply_policy WHERE tenant=? AND thread_id=?",
-        &[j(tenant),j(thread_id)])?.first::<Policy>(None).await.map_err(|_|Error::Storage)?
-        .map(|r|r.revision).ok_or(Error::NotFound)
+struct Policy { revision:String, party_id:Option<String>, contact_point_id:Option<String> }
+async fn policy_revision(db:&D1Database,tenant:&str,thread_id:&str)->Result<Policy>{
+    statement(db,"SELECT revision,party_id,contact_point_id FROM crm_web_chat_reply_policy WHERE tenant=? AND thread_id=?",
+        &[j(tenant),j(thread_id)])?.first::<Policy>(None).await.map_err(|_|Error::Storage)?.ok_or(Error::NotFound)
 }
 async fn support_policy(db:&D1Database,tenant:&str,selected:&Thread)->Result<String>{
     let before=policy_revision(db,tenant,&selected.thread_id).await?;
+    if before.party_id!=selected.party_id || before.contact_point_id!=selected.contact_point_id {return Err(Error::Conflict);}
     match (&selected.party_id,&selected.contact_point_id){
         (Some(party),Some(contact))=>{
             verified_contact(db,tenant,selected,party,contact).await?;
@@ -119,8 +119,8 @@ async fn support_policy(db:&D1Database,tenant:&str,selected:&Thread)->Result<Str
         (None,None)=>{}, // Original inbound support thread, not marketing consent.
         _=>return Err(Error::Storage),
     }
-    if before!=policy_revision(db,tenant,&selected.thread_id).await? {return Err(Error::Conflict);}
-    Ok(before)
+    if before.revision!=policy_revision(db,tenant,&selected.thread_id).await?.revision {return Err(Error::Conflict);}
+    Ok(before.revision)
 }
 #[derive(Deserialize)]
 struct Authority{

@@ -648,7 +648,7 @@ BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_LINK_RETAINED'); END;
 -- owners. Rust evaluates the policy; the SQL write compares this exact
 -- version snapshot so an intervening withdrawal or restriction cannot race.
 CREATE VIEW crm_web_chat_reply_policy AS
- SELECT t.tenant,t.thread_id,json_array(
+ SELECT t.tenant,t.thread_id,l.party_id,l.contact_point_id,json_array(
   l.party_id,l.contact_point_id,
   (SELECT CAST(cp.version AS TEXT) FROM crm_contact_point_records cp
     WHERE cp.tenant=t.tenant AND cp.id=l.contact_point_id),

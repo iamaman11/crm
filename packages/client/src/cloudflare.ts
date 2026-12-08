@@ -93,8 +93,8 @@ export type {
   TelegramOutboxItem, TelegramConversationEntry, TelegramAttachmentMetadata,
 } from "../gen/crm/communications/v2/telegram_pb.js";
 export type { ExternalCalendarSource, ExternalCalendarEvent, ExternalCalendarTime, ExternalCalendarObservationRecord, ExternalCalendarChangeIntent, ExternalCalendarActivityLink } from "../gen/crm/communications/v2/external_calendar_pb.js";
-export type { WebChatSource, WebChatThread, WebChatTimelineEntry } from "../gen/crm/communications/v2/web_chat_pb.js";
-export { WebChatHandling, WebChatMessageOrigin } from "../gen/crm/communications/v2/web_chat_pb.js";
+export type { WebChatSource, WebChatThread, WebChatTimelineEntry, WebChatReply, WebChatReplyGrant } from "../gen/crm/communications/v2/web_chat_pb.js";
+export { WebChatHandling, WebChatMessageOrigin, WebChatReplyState } from "../gen/crm/communications/v2/web_chat_pb.js";
 export { ExternalCalendarObservationDisposition, ExternalCalendarIntentState } from "../gen/crm/communications/v2/external_calendar_pb.js";
 export type { EmailAccount, EmailAccountGrant, EmailDraft, EmailObservation, EmailThreadMessage, EmailThreadSummary } from "../gen/crm/communications/v2/telegram_pb.js";
 export { EmailAccountMode, EmailTransportAvailability, EmailGrantPermission, EmailDraftState, EmailObservationDirection, EmailThreadState } from "../gen/crm/communications/v2/telegram_pb.js";

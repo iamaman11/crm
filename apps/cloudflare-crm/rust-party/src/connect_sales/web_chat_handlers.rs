@@ -36,7 +36,7 @@ fn source(row: owner::Source) -> std::result::Result<wire::WebChatSource, Connec
         adapter_identity: row.adapter_identity, enabled, version, ..Default::default()
     })
 }
-fn thread(row: owner::Thread) -> std::result::Result<wire::WebChatThread, ConnectError> {
+fn thread(row: owner::Thread, can_queue_reply: bool) -> std::result::Result<wire::WebChatThread, ConnectError> {
     use wire::WebChatHandling as H;
     let handling = match row.handling.as_str() {
         "bot" => H::WEB_CHAT_HANDLING_BOT,
@@ -53,7 +53,8 @@ fn thread(row: owner::Thread) -> std::result::Result<wire::WebChatThread, Connec
         thread_id:row.thread_id, source_id:row.source_id, site_origin:row.site_origin,
         provider_thread_id:row.provider_thread_id,participant_source_id:row.participant_source_id,
         assigned_identity:row.assigned_identity,handling:handling.into(),version,
-        latest_provider_sequence,last_activity_unix_nanos,source_enabled,unread,..Default::default()
+        latest_provider_sequence,last_activity_unix_nanos,source_enabled,unread,
+        party_id:row.party_id,contact_point_id:row.contact_point_id,can_queue_reply,..Default::default()
     })
 }
 fn read_message(message:&wire::WebChatObservedMessage)->std::result::Result<owner::EventKind,ConnectError>{
@@ -95,6 +96,84 @@ impl WebChatV2Service {
     }
 }
 impl wire::WebChatService for WebChatV2Service {
+    #[worker::send]
+    async fn set_web_chat_reply_grant(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::SetWebChatReplyGrantRequest>)->ServiceResult<wire::SetWebChatReplyGrantResponse>{
+        let input=req.to_owned_message();
+        let pre=input.precondition.as_option();
+        let(key,expected)=wire_precondition(pre,pre.and_then(|p|p.expected_version).is_none())?;
+        let saved=owner::set_grant(&self.env,&self.op(&key),&input.source_id,&input.employee_identity,input.enabled,expected).await.map_err(error)?;
+        RpcResponse::ok(wire::SetWebChatReplyGrantResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn list_web_chat_reply_grants(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListWebChatReplyGrantsRequest>)->ServiceResult<wire::ListWebChatReplyGrantsResponse>{
+        let input=req.to_owned_message();
+        let(cursor,size)=page(input.page.as_option());
+        let result=owner::list_grants(&self.env,&self.actor,&input.source_id,cursor,size).await.map_err(error)?;
+        let grants=result.items.into_iter().map(|row|{
+            let version=row.version().map_err(error)?;
+            let enabled=row.enabled();
+            Ok(wire::WebChatReplyGrant{employee_identity:row.employee_identity,enabled,version,..Default::default()})
+        }).collect::<std::result::Result<Vec<_>,ConnectError>>()?;
+        RpcResponse::ok(wire::ListWebChatReplyGrantsResponse{grants,page_info:Some(page_info(result.next)).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn queue_web_chat_reply(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::QueueWebChatReplyRequest>)->ServiceResult<wire::QueueWebChatReplyResponse>{
+        let input=req.to_owned_message();
+        let(key,_)=wire_precondition(input.precondition.as_option(),true)?;
+        let saved=owner::queue_reply(&self.env,&self.op(&key),&input.thread_id,&input.reply_id,input.thread_version,
+            zeroize::Zeroizing::new(input.body)).await.map_err(error)?;
+        RpcResponse::ok(wire::QueueWebChatReplyResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn transition_web_chat_reply(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::TransitionWebChatReplyRequest>)->ServiceResult<wire::TransitionWebChatReplyResponse>{
+        use wire::transition_web_chat_reply_request::Transition as W;
+        let input=req.to_owned_message();
+        let(key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let transition=match input.transition.as_ref(){
+            Some(W::Begin(_))=>owner::Transition::Begin,
+            Some(W::MarkUnknown(_))=>owner::Transition::Unknown,
+            Some(W::Cancel(_))=>owner::Transition::Cancel,
+            Some(W::Confirm(value))=>owner::Transition::Confirm{receipt_id:value.provider_receipt_id.clone(),message_id:value.provider_message_id.clone()},
+            Some(W::Reject(value))=>owner::Transition::Reject{receipt_id:value.provider_receipt_id.clone()},
+            None=>return Err(error(owner::Error::Invalid)),
+        };
+        let begin=matches!(&transition,owner::Transition::Begin);
+        let saved=owner::transition_reply(&self.env,&self.op(&key),&input.reply_id,expected.ok_or_else(||error(owner::Error::Invalid))?,transition)
+            .await.map_err(error)?;
+        RpcResponse::ok(wire::TransitionWebChatReplyResponse{receipt:Some(self.receipt(&saved)?).into(),
+            may_invoke_provider:begin&&saved.original_request_id==self.request_id,..Default::default()})
+    }
+    #[worker::send]
+    async fn list_web_chat_replies(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListWebChatRepliesRequest>)->ServiceResult<wire::ListWebChatRepliesResponse>{
+        let input=req.to_owned_message();
+        let(cursor,size)=page(input.page.as_option());
+        let result=owner::list_replies(&self.env,&self.actor,&input.thread_id,cursor,size).await.map_err(error)?;
+        let replies=result.items.into_iter().map(|row|{
+            use wire::WebChatReplyState as S;
+            let state=match row.state.as_str(){
+                "queued"=>S::WEB_CHAT_REPLY_STATE_QUEUED,
+                "started"=>S::WEB_CHAT_REPLY_STATE_STARTED,
+                "unknown"=>S::WEB_CHAT_REPLY_STATE_UNKNOWN,
+                "confirmed"=>S::WEB_CHAT_REPLY_STATE_CONFIRMED,
+                "rejected"=>S::WEB_CHAT_REPLY_STATE_REJECTED,
+                "cancelled"=>S::WEB_CHAT_REPLY_STATE_CANCELLED,
+                _=>return Err(error(owner::Error::Storage)),
+            };
+            Ok(wire::WebChatReply{reply_id:row.reply_id,thread_id:row.thread_id,employee_identity:row.employee_identity,
+                body:row.body.to_string(),state:state.into(),version:row.version,queued_at_unix_nanos:row.queued_at,
+                provider_receipt_id:row.provider_receipt_id,provider_message_id:row.provider_message_id,..Default::default()})
+        }).collect::<std::result::Result<Vec<_>,ConnectError>>()?;
+        RpcResponse::ok(wire::ListWebChatRepliesResponse{replies,page_info:Some(page_info(result.next)).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn link_web_chat_participant(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::LinkWebChatParticipantRequest>)->ServiceResult<wire::LinkWebChatParticipantResponse>{
+        let input=req.to_owned_message();
+        let(key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let saved=owner::link_participant(&self.env,&self.op(&key),&input.thread_id,&input.party_id,&input.contact_point_id,
+            expected.ok_or_else(||error(owner::Error::Invalid))?).await.map_err(error)?;
+        RpcResponse::ok(wire::LinkWebChatParticipantResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+
     #[worker::send]
     async fn register_web_chat_source(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RegisterWebChatSourceRequest>)->ServiceResult<wire::RegisterWebChatSourceResponse>{
         let input=req.to_owned_message();
@@ -145,14 +224,15 @@ impl wire::WebChatService for WebChatV2Service {
     async fn get_web_chat_thread(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::GetWebChatThreadRequest>)->ServiceResult<wire::GetWebChatThreadResponse>{
         let input=req.to_owned_message();
         let row=owner::get_thread(&self.env,&self.actor,&input.thread_id).await.map_err(error)?;
-        RpcResponse::ok(wire::GetWebChatThreadResponse{thread:Some(thread(row)?).into(),..Default::default()})
+        let can_queue=owner::can_queue(&self.env,&self.actor,&row).await.map_err(error)?;
+        RpcResponse::ok(wire::GetWebChatThreadResponse{thread:Some(thread(row,can_queue)?).into(),..Default::default()})
     }
     #[worker::send]
     async fn list_web_chat_threads(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListWebChatThreadsRequest>)->ServiceResult<wire::ListWebChatThreadsResponse>{
         let input=req.to_owned_message();
         let(cursor,size)=page(input.page.as_option());
         let result=owner::list_threads(&self.env,&self.actor,&input.source_id,cursor,size).await.map_err(error)?;
-        RpcResponse::ok(wire::ListWebChatThreadsResponse{threads:result.items.into_iter().map(thread)
+        RpcResponse::ok(wire::ListWebChatThreadsResponse{threads:result.items.into_iter().map(|row|thread(row,false))
             .collect::<std::result::Result<Vec<_>,_>>()?,page_info:Some(page_info(result.next)).into(),..Default::default()})
     }
     #[worker::send]

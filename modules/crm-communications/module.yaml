@@ -319,6 +319,36 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.WebChatService.GetWebChatMutationReceipt
+    - id: communications.web-chat.set-reply-grant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.SetWebChatReplyGrant
+    - id: communications.web-chat.list-reply-grants
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.ListWebChatReplyGrants
+    - id: communications.web-chat.queue-reply
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.QueueWebChatReply
+    - id: communications.web-chat.transition-reply
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.TransitionWebChatReply
+    - id: communications.web-chat.list-replies
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.ListWebChatReplies
+    - id: communications.web-chat.link-participant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.LinkWebChatParticipant
   events: []
   objects:
     - communications.telegram_account
@@ -340,6 +370,9 @@ provides:
     - communications.web_chat_thread
     - communications.web_chat_event
     - communications.web_chat_operator_event
+    - communications.web_chat_reply_grant
+    - communications.web_chat_participant_link
+    - communications.web_chat_reply
   ui_extensions: []
 consumes:
   capabilities: []
@@ -365,6 +398,9 @@ storage:
     - communications.web_chat_thread
     - communications.web_chat_event
     - communications.web_chat_operator_event
+    - communications.web_chat_reply_grant
+    - communications.web_chat_participant_link
+    - communications.web_chat_reply
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -400,3 +436,6 @@ lifecycle:
     - communications.web_chat_thread
     - communications.web_chat_event
     - communications.web_chat_operator_event
+    - communications.web_chat_reply_grant
+    - communications.web_chat_participant_link
+    - communications.web_chat_reply
