@@ -80,7 +80,6 @@ message AccountTimelineEvent {
 
 message AccountTimelinePage {
   repeated AccountTimelineEvent events = 1;
-  crm.core.v2.PageInfo page_info = 2;
 }
 
 message GetAccountOverviewRequest {
@@ -89,12 +88,13 @@ message GetAccountOverviewRequest {
   // commercial/service collections merely to read identity or tasks.
   bool include_business = 2;
   // Optional chronological event page; existing callers remain narrow.
-  crm.core.v2.PageRequest timeline_page = 3;
+  crm.core.v2.PageRequest page = 3;
 }
 
 message GetAccountOverviewResponse {
   AccountOverview overview = 1;
   AccountTimelinePage timeline = 2;
+  crm.core.v2.PageInfo page_info = 3;
 }
 
 service Customer360Service {

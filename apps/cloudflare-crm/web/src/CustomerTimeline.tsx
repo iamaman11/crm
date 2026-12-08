@@ -16,10 +16,10 @@ const actionLabels:Readonly<Record<string,string>>={
 export function CustomerTimeline({accountId}:{accountId:string}) {
   const [cursor,setCursor]=useState("");
   const query=useQuery(useCallback((signal:AbortSignal)=>api.overview.getAccountOverview({
-    accountId,timelinePage:{pageSize:25,pageToken:cursor}
+    accountId,page:{pageSize:25,pageToken:cursor}
   },{signal}),[accountId,cursor]));
   const page=query.error?undefined:query.data?.timeline;
-  const next=page?.pageInfo?.nextPageToken??"";
+  const next=query.error?"":query.data?.pageInfo?.nextPageToken??"";
   return <section aria-label="Междоменная история клиента">
     <h3>Междоменная история клиента</h3>
     <p>Взаимодействия, события сделок и обращений в порядке времени. Подробности — в исходной записи.</p>

@@ -31,9 +31,12 @@ impl overview_wire::Customer360Service for Customer360V2Service {
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_ACCOUNTS_NOT_FOUND"))?;
-        let timeline = match input.timeline_page.as_option() {
-            Some(page) => Some(self.timeline(&db, &id, page).await?),
-            None => None,
+        let (timeline, page_info) = match input.page.as_option() {
+            Some(page) => {
+                let (timeline, page_info) = self.timeline(&db, &id, page).await?;
+                (Some(timeline), Some(page_info))
+            }
+            None => (None, None),
         };
         let values = overview.sources();
         let truncated = overview.truncation();
@@ -80,6 +83,7 @@ impl overview_wire::Customer360Service for Customer360V2Service {
             })
             .into(),
             timeline: timeline.into(),
+            page_info: page_info.into(),
             ..Default::default()
         })
     }
@@ -91,7 +95,7 @@ impl Customer360V2Service {
         db: &worker::D1Database,
         id: &str,
         page: &core_v2::PageRequest,
-    ) -> std::result::Result<overview_wire::AccountTimelinePage, ConnectError> {
+    ) -> std::result::Result<(overview_wire::AccountTimelinePage, core_v2::PageInfo), ConnectError> {
         let size = if page.page_size == 0 {
             25
         } else {
@@ -164,14 +168,15 @@ impl Customer360V2Service {
                 })
             })
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
-        Ok(overview_wire::AccountTimelinePage {
-            events,
-            page_info: Some(core_v2::PageInfo {
+        Ok((
+            overview_wire::AccountTimelinePage {
+                events,
+                ..Default::default()
+            },
+            core_v2::PageInfo {
                 next_page_token: next,
                 ..Default::default()
-            })
-            .into(),
-            ..Default::default()
-        })
+            },
+        ))
     }
 }

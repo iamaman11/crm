@@ -95,14 +95,16 @@ export async function verifyAccountOverview({
   assert.ok(card.tasks.some(item => item.taskId === taskId));
   assert.ok(card.tasks.every(item => item.taskId !== otherTaskId));
   assert.equal(await auditCount(), auditBefore);
-  assert.equal((await fixtureRpc(dispatch,method,viewer,{accountId})).body.timeline,undefined);
+  const narrow=(await fixtureRpc(dispatch,method,viewer,{accountId})).body;
+  assert.equal(narrow.timeline,undefined);
+  assert.equal(narrow.pageInfo,undefined);
   const readTimeline=async(actor:string)=>collectFixturePages(async pageToken=>{
     const {body}=await fixtureRpc(dispatch,method,actor,{
-      accountId,timelinePage:{pageSize:1,pageToken}
+      accountId,page:{pageSize:1,pageToken}
     });
     assert.ok(body.timeline);
     assert.ok(body.timeline.events.length<=1);
-    return {items:body.timeline.events,nextPageToken:body.timeline.pageInfo?.nextPageToken};
+    return {items:body.timeline.events,nextPageToken:body.pageInfo?.nextPageToken};
   });
   const timeline=await readTimeline(viewer);
   const expected=await sql("SELECT deal_id,deal_version,action,CAST(occurred_at_unix_nanos AS TEXT) AS occurred FROM crm_sales_deal_events e WHERE e.tenant=? AND EXISTS(SELECT 1 FROM crm_sales_deal_records d WHERE d.tenant=e.tenant AND d.id=e.deal_id AND d.account_id=?)","tenant-a",accountId);
@@ -131,9 +133,9 @@ export async function verifyAccountOverview({
     assert.ok(before.seconds*1000000000n+BigInt(before.nanos)>=after.seconds*1000000000n+BigInt(after.nanos));
   }
   assert.equal(new Set(timeline.map(event=>event.source+":"+event.resourceId+":"+event.resourceVersion)).size,timeline.length);
-  const input={accountId,timelinePage:{pageSize:25,pageToken:""}};
+  const input={accountId,page:{pageSize:25,pageToken:""}};
   await sendFixtureRpc(dispatch,method,tenantB,input,404);
-  await sendFixtureRpc(dispatch,method,viewer,{accountId,timelinePage:{pageSize:1,pageToken:"bad"}},400);
+  await sendFixtureRpc(dispatch,method,viewer,{accountId,page:{pageSize:1,pageToken:"bad"}},400);
   assert.equal(await auditCount(),auditBefore);
   console.log(JSON.stringify({event:"crm.native-w8-customer-timeline",result:"PASS",original_deal_events:true,interaction_visibility:true,chronological:true,keyset:true,tenant_isolation:true,read_only:true}));
 
@@ -259,6 +261,31 @@ export async function verifyAccountBusinessOverview(f:BusinessFixture){
   const auditCount=async()=>stringCount((await sql("SELECT COUNT(*) AS n FROM crm_audit"))[0]?.n);
   const auditBefore=await auditCount();
   const method=Customer360Service.method.getAccountOverview;
+  const timelineStarted=performance.now();
+  const timeline=await collectFixturePages(async pageToken=>{
+    const {body}=await fixtureRpc(dispatch,method,viewer,{
+      accountId:commercialAccountId,page:{pageSize:5,pageToken}
+    });
+    assert.ok(body.timeline&&body.pageInfo);
+    assert.ok(body.timeline.events.length<=5);
+    return {items:body.timeline.events,nextPageToken:body.pageInfo.nextPageToken};
+  },5);
+  const timelineElapsedMs=Math.round(performance.now()-timelineStarted);
+  const expectedCaseEvents=await sql(
+    "SELECT e.case_id,e.version,e.kind,CAST(e.occurred_at AS TEXT) AS occurred FROM crm_support_case_events e JOIN crm_support_cases c ON c.tenant=e.tenant AND c.id=e.case_id WHERE c.tenant=? AND c.account_id=?",
+    "tenant-a",commercialAccountId
+  );
+  assert.ok(expectedCaseEvents.length>=11);
+  const caseEvents=timeline.filter(event=>event.source===AccountTimelineSource.CASE);
+  assert.equal(caseEvents.length,expectedCaseEvents.length);
+  for(const row of expectedCaseEvents){
+    const event=caseEvents.find(value=>value.resourceId===row.case_id&&value.resourceVersion===BigInt(String(row.version)));
+    assert.ok(event?.occurredAt);
+    assert.equal(event.actionCode,row.kind);
+    assert.equal(event.occurredAt.seconds,BigInt(string(row.occurred)));
+    assert.equal(event.occurredAt.nanos,0);
+  }
+  assert.equal(new Set(timeline.map(event=>event.source+":"+event.resourceId+":"+event.resourceVersion)).size,timeline.length);
   const seen=new Set<string>();
   for(const accountId of new Set([commercialAccountId,successAccountId,documentAccountId,emptyAccountId])){
     const input={accountId,includeBusiness:true};
@@ -327,6 +354,10 @@ export async function verifyAccountBusinessOverview(f:BusinessFixture){
       const page=await context.newPage();
       const accountHash="#accounts/"+encodeURIComponent(commercialAccountId);
       await page.goto(base+"/"+accountHash);
+      const timelineRegion=page.getByRole("region",{name:"Междоменная история клиента",exact:true});
+      await timelineRegion.getByRole("link",{name:/^Обращение /}).first().waitFor();
+      await page.reload();
+      await timelineRegion.getByRole("link",{name:/^Обращение /}).first().waitFor();
       const orders=page.getByRole("region",{name:"Заказы клиента",exact:true});
       const contracts=page.getByRole("region",{name:"Договоры клиента",exact:true});
       await orders.getByRole("link",{name:"Все заказы клиента",exact:true}).waitFor();
@@ -374,7 +405,7 @@ export async function verifyAccountBusinessOverview(f:BusinessFixture){
   assert.equal(await auditCount(),auditBefore);
   console.log(JSON.stringify({event:"crm.native-account-business-overview",result:"PASS",owner_sections:seen.size,
     account_scope:true,tenant_isolation:true,viewer_parity:true,limit:10,case_truncation:true,
-    order_contract_keyset:true,mobile_browser_drilldown_reload_back:true,mobile_long_owner_wrap:true,read_only:true}));
+    order_contract_keyset:true,timeline_case_events:caseEvents.length,timeline_elapsed_ms:timelineElapsedMs,timeline_browser_reload:true,mobile_browser_drilldown_reload_back:true,mobile_long_owner_wrap:true,read_only:true}));
 }
 function stringCount(value:unknown):number{
   assert.equal(typeof value,"number");return value as number;
