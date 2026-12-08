@@ -21,6 +21,9 @@ pub const ACCOUNT_RECORD_TYPE: &str = "communications.telegram_account";
 pub const EMAIL_ACCOUNT_RECORD_TYPE: &str = "communications.email_account";
 pub const EMAIL_GRANT_RECORD_TYPE: &str = "communications.email_account_grant";
 pub const EMAIL_OBSERVATION_RECORD_TYPE: &str = "communications.email_observation";
+pub const EXTERNAL_CALENDAR_SOURCE_RECORD_TYPE: &str = "communications.external_calendar_source";
+pub const EXTERNAL_CALENDAR_OBSERVATION_RECORD_TYPE: &str =
+    "communications.external_calendar_observation";
 pub const EMAIL_DRAFT_RECORD_TYPE: &str = "communications.email_draft";
 pub const GRANT_RECORD_TYPE: &str = "communications.telegram_account_grant";
 pub const CONVERSATION_RECORD_TYPE: &str = "communications.telegram_conversation";

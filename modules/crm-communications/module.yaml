@@ -204,6 +204,46 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.EmailInboxService.ListEmailDrafts
+    - id: communications.calendar.register-source
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.RegisterExternalCalendarSource
+    - id: communications.calendar.set-source-enabled
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.SetExternalCalendarSourceEnabled
+    - id: communications.calendar.list-sources
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.ListExternalCalendarSources
+    - id: communications.calendar.observe
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.ObserveExternalCalendarEvent
+    - id: communications.calendar.list-events
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.ListExternalCalendarEvents
+    - id: communications.calendar.get-event
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.GetExternalCalendarEvent
+    - id: communications.calendar.list-observations
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.ListExternalCalendarObservations
+    - id: communications.calendar.get-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.GetExternalCalendarMutationReceipt
   events: []
   objects:
     - communications.telegram_account
@@ -217,6 +257,8 @@ provides:
     - communications.email_account_grant
     - communications.email_draft
     - communications.email_observation
+    - communications.external_calendar_source
+    - communications.external_calendar_observation
   ui_extensions: []
 consumes:
   capabilities: []
@@ -234,6 +276,8 @@ storage:
     - communications.email_account_grant
     - communications.email_draft
     - communications.email_observation
+    - communications.external_calendar_source
+    - communications.external_calendar_observation
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -261,3 +305,5 @@ lifecycle:
     - communications.email_account_grant
     - communications.email_draft
     - communications.email_observation
+    - communications.external_calendar_source
+    - communications.external_calendar_observation

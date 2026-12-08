@@ -57,6 +57,8 @@ mod documents;
 #[cfg(feature = "native")]
 mod email_inbox;
 #[cfg(feature = "native")]
+mod external_calendar;
+#[cfg(feature = "native")]
 mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
@@ -434,6 +436,54 @@ impl RpcPolicy {
 
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
+    (
+        "/crm.communications.v2.ExternalCalendarService/RegisterExternalCalendarSource",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/SetExternalCalendarSourceEnabled",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/ListExternalCalendarSources",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/ObserveExternalCalendarEvent",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/ListExternalCalendarEvents",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/GetExternalCalendarEvent",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/ListExternalCalendarObservations",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/GetExternalCalendarMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
     (
         "/crm.documents.v2.DocumentService/PublishDocumentTemplate",
         RpcPolicy {

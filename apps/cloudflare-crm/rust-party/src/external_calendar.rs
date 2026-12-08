@@ -454,10 +454,15 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, mut input: Observe) ->
     )?;
     match commit(&db, op, &digest, stmt).await {
         Ok(saved) => Ok(saved),
-        Err(Error::Conflict | Error::Unconfirmed) => {
+        Err(failure @ (Error::Conflict | Error::Unconfirmed)) => {
+            // A concurrently committed different command using our key
+            // must never be treated as replay of the provider observation.
+            if let Some(saved) = receipt(&db, op.actor, op.key).await? {
+                return saved.check(&digest);
+            }
             existing_observation(&db, op, &input, &observed_digest)
                 .await?
-                .ok_or(Error::Unconfirmed)
+                .ok_or(failure)
         }
         Err(other) => Err(other),
     }
