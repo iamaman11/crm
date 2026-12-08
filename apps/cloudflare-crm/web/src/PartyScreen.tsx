@@ -54,7 +54,7 @@ function PartyCustomer360({partyId}:{partyId:string}) {
       <QueryNotice query={timeline}/>
       {timeline.data?.interactions.length===0&&<p>Взаимодействий нет.</p>}
       <p>История относится ко всему выбранному клиенту, а не только к этому участнику.</p>
-      <ol>{timeline.data?.interactions.map(item=><li key={item.interactionId}>
+      <ol aria-label="Записи взаимодействий">{timeline.data?.interactions.map(item=><li key={item.interactionId}>
         <strong>{item.kind===InteractionKind.CALL?"Звонок":item.kind===InteractionKind.MEETING?"Встреча":item.kind===InteractionKind.NOTE?"Заметка":item.kind===InteractionKind.TELEGRAM?"Telegram":"Неизвестный вид"}</strong>
         {" · "}{dateText(item.occurredAt)}
         {item.telegramSource?<p>{item.telegramSource.inbound?"Входящее сообщение":"Ответ принят Telegram"} · <a href={telegramHref({conversationId:item.telegramSource.conversationId})}>Открыть переписку</a></p>:<p>{item.text}</p>}

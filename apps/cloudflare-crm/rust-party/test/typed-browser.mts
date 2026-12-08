@@ -1293,7 +1293,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await partyTimeline.getByText(laterCall,{exact:true}).waitFor();
    await partyTimeline.getByText(earlierMeeting,{exact:true}).waitFor();
    await partyTimeline.getByText(accountNote,{exact:true}).waitFor();
-   const partyTimelineRows=await partyTimeline.locator("ol li").allTextContents();
+   await expect(partyTimeline.getByRole("region",{name:"Междоменная история клиента",exact:true})).toBeVisible();
+   const partyTimelineRows=await partyTimeline.getByRole("list",{name:"Записи взаимодействий",exact:true}).getByRole("listitem").allTextContents();
    assert.ok(partyTimelineRows[0]?.includes(laterCall)&&partyTimelineRows[1]?.includes(earlierMeeting)&&partyTimelineRows[2]?.includes(accountNote));
    await expect(partyTimeline.getByRole("link",{name:"Связанная сделка",exact:true}).first()).toHaveAttribute("href","#sales/"+dealId);
    assert.ok(partyTimelineRows.every(row=>row.includes("Автор:")&&row.includes("записано:")));
