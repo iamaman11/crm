@@ -633,7 +633,11 @@ async fn preview_scope_at_stage(
                 id_as_record(point.contact_point_id().as_str())?,
                 version(point.version())?,
                 DataClass::Personal,
-                EvidenceClass::DestroyableSubjectData,
+                if point.is_redacted() {
+                    EvidenceClass::ImmutableRequiredEvidence
+                } else {
+                    EvidenceClass::DestroyableSubjectData
+                },
                 retention(CONTACT_POINT_STATE_RETENTION_POLICY_ID)?,
             )
             .map_err(as_scope_error)?,
@@ -3346,6 +3350,502 @@ async fn erase_approved_contact_with_review(
     };
     saved.replayed = false;
     Ok(Ok(saved))
+}
+
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct UnresolvedPrivacyAction {
+    pub(super) sequence: u32,
+    pub(super) owner_module_id: String,
+    pub(super) resource_type: String,
+    pub(super) resource_id: String,
+    pub(super) action: String,
+    pub(super) reason: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PrivacyCompletionReport {
+    pub(super) total_count: u32,
+    pub(super) settled_count: u32,
+    pub(super) unresolved: Vec<UnresolvedPrivacyAction>,
+    pub(super) proof_erased: bool,
+    pub(super) effect_id: Option<String>,
+}
+
+pub(super) struct FinishPrivacyInput<'a> {
+    pub(super) case_id: &'a str,
+    pub(super) plan_digest: &'a [u8],
+    pub(super) expected_version: u64,
+    pub(super) accept_partial: bool,
+    pub(super) key: &'a str,
+    pub(super) trace: &'a str,
+}
+
+#[derive(Deserialize)]
+struct CompletionRow {
+    source_version: u64,
+    final_state: String,
+    report_state: String,
+    idem_key: String,
+    idem_digest: String,
+    request_id: String,
+}
+
+async fn completion_row(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+) -> Result<Option<CompletionRow>> {
+    bind(
+        db,
+        "SELECT source_version,final_state,report_state,idem_key,idem_digest,request_id
+         FROM crm_privacy_case_completions WHERE tenant=? AND case_id=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(case_id)],
+    )?
+    .first::<CompletionRow>(None)
+    .await
+}
+
+impl CompletionRow {
+    async fn validate(
+        &self,
+        db: &D1Database,
+        case: &PrivacyCase,
+    ) -> Result<PrivacyCompletionReport> {
+        let invalid = || worker::Error::RustError("PRIVACY_COMPLETION_EVIDENCE_INVALID".into());
+        let report: PrivacyCompletionReport =
+            serde_json::from_str(&self.report_state).map_err(|_| invalid())?;
+        let original = receipt(db, case.tenant_id().as_str(), &self.idem_key)
+            .await?
+            .ok_or_else(invalid)?;
+        if decode(&self.final_state)? != *case
+            || self.source_version.checked_add(3) != Some(case.version())
+            || original.digest != self.idem_digest
+            || original.state != self.final_state
+            || original.original_request_id.as_deref() != Some(self.request_id.as_str())
+            || report.settled_count as usize + report.unresolved.len() != report.total_count as usize
+            || case.status()
+                != if report.unresolved.is_empty() {
+                    PrivacyCaseStatus::Completed
+                } else {
+                    PrivacyCaseStatus::PartiallyCompleted
+                }
+        {
+            return Err(invalid());
+        }
+        Ok(report)
+    }
+}
+
+pub(super) async fn completion_report(
+    db: &D1Database,
+    case: &PrivacyCase,
+) -> Result<Option<PrivacyCompletionReport>> {
+    let Some(row) = completion_row(db, case.tenant_id().as_str(), case.case_id().as_str()).await?
+    else {
+        return Ok(None);
+    };
+    row.validate(db, case).await.map(Some)
+}
+
+pub(super) struct FinishedPrivacyCase {
+    pub(super) saved: Saved,
+    pub(super) report: PrivacyCompletionReport,
+}
+
+async fn finish_replay(
+    db: &D1Database,
+    tenant: &str,
+    input: &FinishPrivacyInput<'_>,
+    hash: &str,
+) -> Result<Option<std::result::Result<FinishedPrivacyCase, Failure>>> {
+    let Some(row) = completion_row(db, tenant, input.case_id).await? else {
+        return Ok(None);
+    };
+    if row.idem_key != input.key || row.idem_digest != hash {
+        return Ok(Some(Err(Failure::domain(
+            "PRIVACY_CASE_COMPLETION_CONFLICT",
+            ErrorCode::Aborted,
+        ))));
+    }
+    let case = stored(db, tenant, input.case_id)
+        .await?
+        .ok_or_else(|| worker::Error::RustError("PRIVACY_COMPLETION_CASE_MISSING".into()))?;
+    let report = row.validate(db, &case).await?;
+    Ok(Some(Ok(FinishedPrivacyCase {
+        saved: Saved {
+            case,
+            replayed: row.request_id != input.trace,
+            original_request_id: Some(row.request_id),
+        },
+        report,
+    })))
+}
+
+fn unresolved_action(
+    item: &crm_customer_privacy::PrivacyRetentionDecisionItem,
+    reason: &str,
+) -> UnresolvedPrivacyAction {
+    UnresolvedPrivacyAction {
+        sequence: item.sequence(),
+        owner_module_id: item.owner_module_id().as_str().to_owned(),
+        resource_type: item.resource_type().to_owned(),
+        resource_id: item.resource_id().as_str().to_owned(),
+        action: item.approved_action().label().to_owned(),
+        reason: reason.to_owned(),
+    }
+}
+
+async fn final_proof_redaction(
+    db: &D1Database,
+    actor: &access::Actor,
+    review: &ReviewedPlan,
+    retention: &crm_customer_privacy::PrivacyRetentionDecisionSet,
+    item: &crm_customer_privacy::PrivacyRetentionDecisionItem,
+    input: &FinishPrivacyInput<'_>,
+) -> Result<Option<Value>> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionAttempt, PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus,
+        encode_owner_action_attempt_state, encode_owner_action_outcome_state,
+    };
+    let tenant = &actor.tenant;
+    let target = retention.canonical_party_id().as_str();
+    #[derive(Deserialize)]
+    struct ActiveCase {
+        present: i64,
+    }
+    let other = bind(
+        db,
+        "SELECT 1 AS present FROM crm_privacy_case_records
+         WHERE tenant=? AND id<>? AND json_extract(state,'$.subject_binding.canonical_party_id')=?
+         AND json_extract(state,'$.status.code') NOT IN
+          ('completed','partially_completed','denied','cancelled','failed_terminal') LIMIT 1",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(input.case_id),
+            JsValue::from_str(target),
+        ],
+    )?
+    .first::<ActiveCase>(None)
+    .await?;
+    if other.is_some_and(|row| row.present == 1) {
+        return Ok(None);
+    }
+    let contact_id = item.resource_id().as_str();
+    let invalid = || worker::Error::RustError("PRIVACY_FINAL_PROOF_INVALID".into());
+    let mut point = contact_points::load(db, tenant, contact_id)
+        .await?
+        .ok_or_else(invalid)?;
+    let source_version = point.version();
+    if point.party_ref().as_str() != target
+        || source_version != review.capture.preview.ownership_contact_version
+        || u64::try_from(source_version).ok() != Some(item.resource_version())
+        || point.is_redacted()
+    {
+        return Err(invalid());
+    }
+    let at = now_nanos();
+    let redacted = contact_points::redact_state(&mut point, source_version, at)?;
+    let attempt = PrivacyOwnerActionAttempt::build(
+        retention.tenant_id().clone(),
+        review.case.case_id().clone(),
+        review.plan.plan_id().clone(),
+        *review.plan.digest(),
+        retention.decision_id().clone(),
+        *retention.digest(),
+        item,
+        1,
+        retention.evaluated_at_unix_nanos(),
+    )
+    .map_err(|error| worker::Error::RustError(error.code))?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(&attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(|error| worker::Error::RustError(error.code))?;
+    let attempt_state = String::from_utf8(
+        encode_owner_action_attempt_state(&attempt)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid())?;
+    let outcome_state = String::from_utf8(
+        encode_owner_action_outcome_state(&outcome)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid())?;
+    let hash = digest(
+        "contact-erasure-v1",
+        contact_id,
+        &json!([input.case_id, input.expected_version, input.plan_digest, actor.identity]),
+    );
+    let key = format!("privacy-final-proof-{}", digest("proof", input.case_id, &json!(input.key)));
+    Ok(Some(json!({
+        "contact_id":contact_id,
+        "source_version":source_version,
+        "result_version":point.version(),
+        "attempt_state":attempt_state,
+        "outcome_state":outcome_state,
+        "redacted_state":redacted,
+        "idem_key":key,
+        "idem_digest":hash
+    })))
+}
+
+pub(super) async fn finish_privacy_case(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: FinishPrivacyInput<'_>,
+) -> Result<std::result::Result<FinishedPrivacyCase, Failure>> {
+    use crm_customer_privacy::{CompletionOutcome, PlannedPrivacyAction};
+    if actor.role != "admin" || contact_points::signed_human_email(&actor.identity).is_none() {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_SIGNED_ADMIN_REQUIRED",
+            ErrorCode::PermissionDenied,
+        )));
+    }
+    if !(8..=120).contains(&input.key.len()) || input.plan_digest.len() != 32 {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_COMPLETION_INPUT_INVALID",
+            ErrorCode::InvalidArgument,
+        )));
+    }
+    let tenant = &actor.tenant;
+    let hash = digest(
+        "finish-privacy-case-v1",
+        input.case_id,
+        &json!([input.expected_version, input.plan_digest, input.accept_partial, actor.identity]),
+    );
+    // Terminal readback intentionally does not re-require the proof that this
+    // very transaction may have removed. Signed admin + exact key/digest only.
+    if let Some(saved) = finish_replay(db, tenant, &input, &hash).await? {
+        return Ok(saved);
+    }
+    let review = match reviewed_plan(db, actor, input.case_id).await? {
+        Ok(review) => review,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    if review.case.version() != input.expected_version
+        || review.plan.digest().as_slice() != input.plan_digest
+    {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_COMPLETION_PLAN_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let Some(retention) = review.approved_retention.as_ref() else {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_COMPLETION_APPROVAL_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
+    };
+    let target = retention.canonical_party_id().as_str();
+    let holds = active_holds_for_preview(db, tenant, target).await?;
+    let live =
+        crm_customer_privacy::PrivacyRetentionDecisionSet::build(&review.plan, &holds, now_nanos())
+            .map_err(|error| worker::Error::RustError(error.code().into()))?;
+    if holds != review.capture.preview.active_holds || live.items() != retention.items() {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_RETENTION_DECISION_CHANGED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let invalid = || worker::Error::RustError("PRIVACY_COMPLETION_EVIDENCE_INVALID".into());
+    let mut report = PrivacyCompletionReport {
+        total_count: u32::try_from(retention.items().len()).map_err(|_| invalid())?,
+        settled_count: 0,
+        unresolved: Vec::new(),
+        proof_erased: false,
+        effect_id: None,
+    };
+    let mut proof = None;
+    match review.case.kind() {
+        PrivacyCaseKind::Access | PrivacyCaseKind::PortabilityExport => {
+            use crm_connect_contracts::proto::crm::customer_privacy::v2::PrivacyDisclosureBundle;
+            let manifest = review.contact_disclosure_manifest()?.ok_or_else(invalid)?;
+            let reference = crm_customer_privacy::PrivacyAccessExportReference::prepare(
+                manifest,
+                retention.evaluated_at_unix_nanos(),
+            )
+            .map_err(|error| worker::Error::RustError(error.code))?;
+            let Some(file) = super::customer_data_operations_jobs::saved_privacy_export(
+                db, actor, input.expected_version, &reference,
+            )
+            .await?
+            else {
+                return Ok(Err(Failure::domain(
+                    "PRIVACY_COMPLETION_SAVED_EXPORT_REQUIRED",
+                    ErrorCode::FailedPrecondition,
+                )));
+            };
+            let bundle: PrivacyDisclosureBundle =
+                serde_json::from_str(&file.payload).map_err(|_| invalid())?;
+            if bundle.case_id != input.case_id
+                || u64::try_from(bundle.case_version).ok() != Some(input.expected_version)
+                || bundle.plan_digest != input.plan_digest
+                || bundle.approval_retention_digest != retention.digest().as_slice()
+                || bundle.manifest_digest != reference.manifest().digest().as_slice()
+                || bundle.manifest_item_count != report.total_count
+                || bundle.disclosed_item_count as usize + bundle.unresolved_items.len()
+                    != report.total_count as usize
+            {
+                return Err(invalid());
+            }
+            let mut unresolved = std::collections::BTreeSet::new();
+            for entry in &bundle.unresolved_items {
+                let item = retention
+                    .items()
+                    .iter()
+                    .find(|item| item.sequence() == entry.sequence)
+                    .ok_or_else(invalid)?;
+                if !unresolved.insert(entry.sequence)
+                    || item.owner_module_id().as_str() != entry.owner_module_id
+                    || item.resource_type() != entry.resource_type
+                    || item.resource_id().as_str() != entry.resource_id
+                    || i64::try_from(item.resource_version()).ok() != Some(entry.resource_version)
+                {
+                    return Err(invalid());
+                }
+                report.unresolved.push(unresolved_action(item, "owner_payload_not_disclosed"));
+            }
+            report.effect_id = Some(
+                file.reference.artifact().ok_or_else(invalid)?.file_id().as_str().to_owned(),
+            );
+        }
+        PrivacyCaseKind::RestrictProcessing => {
+            let row = bind(
+                db,
+                "SELECT id,party_id,version,status,state FROM crm_privacy_communication_restrictions
+                 WHERE tenant=? AND privacy_case_id=? AND privacy_case_version=? AND approved_plan_id=?
+                  AND status='active' ORDER BY id LIMIT 1",
+                &[
+                    JsValue::from_str(tenant),
+                    JsValue::from_str(input.case_id),
+                    JsValue::from_str(&input.expected_version.to_string()),
+                    JsValue::from_str(review.plan.plan_id().as_str()),
+                ],
+            )?
+            .first::<RestrictionRow>(None)
+            .await?;
+            let Some(row) = row else {
+                return Ok(Err(Failure::domain(
+                    "PRIVACY_COMPLETION_ACTIVE_RESTRICTION_REQUIRED",
+                    ErrorCode::FailedPrecondition,
+                )));
+            };
+            let restriction = row.decode(tenant)?;
+            if !restriction.is_active_at(now_nanos()) {
+                return Err(invalid());
+            }
+            report.effect_id = Some(row.id);
+            // The currently connected processing consumers do not prove an
+            // exhaustive item-level restriction across all ten owners.
+            for item in retention.items() {
+                if item.final_action() != PlannedPrivacyAction::NoOpAlreadyCompliant {
+                    report.unresolved.push(unresolved_action(item, "partial_processing_boundary"));
+                }
+            }
+        }
+        PrivacyCaseKind::Erasure => {
+            let contacts = review.contact_erasure_targets(db, None).await?;
+            let exports = review.export_erasure_targets(db, None).await?;
+            if contacts.iter().any(|target| target.evidence.is_none())
+                || exports.iter().any(|target| target.evidence.is_none())
+            {
+                return Ok(Err(Failure::domain(
+                    "PRIVACY_COMPLETION_SUPPORTED_ACTIONS_PENDING",
+                    ErrorCode::FailedPrecondition,
+                )));
+            }
+            for item in retention.items() {
+                if item.legal_hold().is_some()
+                    && matches!(item.approved_action(), PlannedPrivacyAction::Delete | PlannedPrivacyAction::Anonymize | PlannedPrivacyAction::CryptoShred)
+                {
+                    report.unresolved.push(unresolved_action(item, "active_legal_hold"));
+                } else if matches!(
+                    item.final_action(),
+                    PlannedPrivacyAction::Retain | PlannedPrivacyAction::NoOpAlreadyCompliant
+                ) || contacts.iter().any(|target| target.evidence.as_ref().is_some_and(|evidence| evidence.attempt.item_sequence() == item.sequence()))
+                    || exports.iter().any(|target| target.evidence.as_ref().is_some_and(|evidence| evidence.attempt.item_sequence() == item.sequence()))
+                {
+                    // Retention and validated owner receipts are distinct
+                    // settled dispositions, never invented deletion effects.
+                } else if item.owner_module_id().as_str() == crm_contact_points::MODULE_ID
+                    && item.resource_type() == "crm.contact-points.contact-point"
+                    && item.resource_id().as_str() == review.capture.preview.ownership_contact_id
+                    && matches!(item.final_action(), PlannedPrivacyAction::Delete | PlannedPrivacyAction::Anonymize)
+                {
+                    proof = final_proof_redaction(db, actor, &review, retention, item, &input).await?;
+                    if proof.is_none() {
+                        report.unresolved.push(unresolved_action(item, "proof_required_by_open_case"));
+                    }
+                } else {
+                    report.unresolved.push(unresolved_action(item, "owner_action_not_connected"));
+                }
+            }
+            report.proof_erased = proof.is_some();
+        }
+    }
+    report.settled_count = report.total_count
+        .checked_sub(u32::try_from(report.unresolved.len()).map_err(|_| invalid())?)
+        .ok_or_else(invalid)?;
+    if !input.accept_partial && !report.unresolved.is_empty() {
+        return Ok(Err(Failure::domain(
+            "PRIVACY_COMPLETION_PARTIAL_CONFIRMATION_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let prior_state = encode(&review.case)?;
+    let mut case = review.case;
+    let at = now_nanos();
+    let domain_error = |error: PrivacyDomainError| worker::Error::RustError(error.code().into());
+    case.begin_execution(case.version(), at).map_err(domain_error)?;
+    case.begin_convergence(case.version(), at).map_err(domain_error)?;
+    let outcome = if report.unresolved.is_empty() {
+        CompletionOutcome::Completed
+    } else {
+        CompletionOutcome::PartiallyCompleted
+    };
+    case.complete(case.version(), outcome, at).map_err(domain_error)?;
+    let final_state = encode(&case)?;
+    let report_state = serde_json::to_string(&report).map_err(|_| invalid())?;
+    let proof_state = proof.as_ref().map_or(JsValue::NULL, |value| JsValue::from_str(&value.to_string()));
+    let write = bind(
+        db,
+        "INSERT INTO crm_privacy_case_completions(tenant,case_id,source_version,prior_state,
+         final_state,report_state,proof_state,idem_key,idem_digest,request_id,actor)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(input.case_id),
+            JsValue::from_str(&input.expected_version.to_string()),
+            JsValue::from_str(&prior_state),
+            JsValue::from_str(&final_state),
+            JsValue::from_str(&report_state),
+            proof_state,
+            JsValue::from_str(input.key),
+            JsValue::from_str(&hash),
+            JsValue::from_str(input.trace),
+            JsValue::from_str(&actor.identity),
+        ],
+    )?
+    .run()
+    .await;
+    let lookup = || finish_replay(db, tenant, &input, &hash);
+    match super::d1_write::confirm(
+        write,
+        lookup(),
+        "PRIVACY_COMPLETION_CONFLICT",
+        "PRIVACY_COMPLETION_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(super::d1_write::Confirmation::Applied) => {}
+        Ok(super::d1_write::Confirmation::Replayed(saved)) => return Ok(saved),
+        Err(failure) => return Ok(Err(Failure::Write(failure))),
+    }
+    match super::d1_write::require_receipt(lookup(), "PRIVACY_COMPLETION_UNCONFIRMED").await {
+        Ok(saved) => Ok(saved),
+        Err(failure) => Ok(Err(failure)),
+    }
 }
 
 pub(super) struct ApprovePlanInput<'a> {

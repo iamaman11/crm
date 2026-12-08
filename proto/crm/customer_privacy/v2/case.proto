@@ -409,6 +409,32 @@ message EraseApprovedPrivacyExportResponse {
   string outcome_id = 2;
   crm.core.v2.MutationReceipt receipt = 3;
 }
+message PrivacyUnresolvedAction {
+  uint32 sequence = 1;
+  string owner_module_id = 2;
+  string resource_type = 3;
+  string resource_id = 4;
+  string action = 5;
+  string reason = 6;
+}
+message PrivacyCompletionReport {
+  uint32 total_count = 1;
+  uint32 settled_count = 2;
+  repeated PrivacyUnresolvedAction unresolved = 3;
+  bool proof_erased = 4;
+  optional string effect_id = 5;
+}
+message FinishPrivacyCaseRequest {
+  string case_id = 1;
+  bytes plan_digest = 2;
+  bool accept_partial = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message FinishPrivacyCaseResponse {
+  PrivacyCase privacy_case = 1;
+  PrivacyCompletionReport completion = 2;
+  crm.core.v2.MutationReceipt receipt = 3;
+}
 message GetOwnPrivacyScopeCaptureResponse {
   PrivacyScopeCapture capture = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
@@ -423,6 +449,7 @@ message GetPrivacyCaseRequest {
 message GetPrivacyCaseResponse {
   PrivacyCase privacy_case = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  PrivacyCompletionReport completion = 3;
 }
 
 message ListPrivacyCasesRequest {
@@ -619,6 +646,9 @@ service PrivacyCaseService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc EraseApprovedPrivacyExport(EraseApprovedPrivacyExportRequest) returns (EraseApprovedPrivacyExportResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc FinishPrivacyCase(FinishPrivacyCaseRequest) returns (FinishPrivacyCaseResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetOwnPrivacyScopeCapture(GetOwnPrivacyScopeCaptureRequest) returns (GetOwnPrivacyScopeCaptureResponse) {

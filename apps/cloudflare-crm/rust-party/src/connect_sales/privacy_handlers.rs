@@ -134,6 +134,31 @@ impl PrivacyV2Service {
             ..Default::default()
         })
     }
+    fn completion_wire(
+        report: customer_privacy::PrivacyCompletionReport,
+    ) -> privacy_wire::PrivacyCompletionReport {
+        privacy_wire::PrivacyCompletionReport {
+            total_count: report.total_count,
+            settled_count: report.settled_count,
+            proof_erased: report.proof_erased,
+            effect_id: report.effect_id,
+            unresolved: report
+                .unresolved
+                .into_iter()
+                .map(|item| privacy_wire::PrivacyUnresolvedAction {
+                    sequence: item.sequence,
+                    owner_module_id: item.owner_module_id,
+                    resource_type: item.resource_type,
+                    resource_id: item.resource_id,
+                    action: item.action,
+                    reason: item.reason,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
     fn convert(case: &PrivacyCase) -> std::result::Result<privacy_wire::PrivacyCase, ConnectError> {
         let kind = match case.kind() {
             PrivacyCaseKind::Access => privacy_wire::PrivacyCaseKind::PRIVACY_CASE_KIND_ACCESS,
@@ -1578,6 +1603,40 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
     }
 
     #[worker::send]
+    async fn finish_privacy_case(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, privacy_wire::FinishPrivacyCaseRequest>,
+    ) -> ServiceResult<privacy_wire::FinishPrivacyCaseResponse> {
+        let input = req.to_owned_message();
+        let id = Self::id(&input.case_id)?;
+        let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        let version = u64::try_from(version.unwrap_or_default())
+            .map_err(|_| ConnectError::invalid_argument("PRIVACY_CASE_VERSION_INVALID"))?;
+        let result = customer_privacy::finish_privacy_case(
+            &self.d1()?,
+            &self.actor,
+            customer_privacy::FinishPrivacyInput {
+                case_id: id.as_str(),
+                plan_digest: &input.plan_digest,
+                expected_version: version,
+                accept_partial: input.accept_partial,
+                key: &key,
+                trace: &self.request_id,
+            },
+        )
+        .await
+        .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+        .map_err(|failure| failure.connect("FinishPrivacyCase", &self.request_id))?;
+        RpcResponse::ok(privacy_wire::FinishPrivacyCaseResponse {
+            privacy_case: Some(Self::convert(&result.saved.case)?).into(),
+            receipt: Some(self.receipt(&result.saved)?).into(),
+            completion: Some(Self::completion_wire(result.report)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn get_own_privacy_scope_capture(
         &self,
         _ctx: RequestContext,
@@ -1713,9 +1772,20 @@ impl privacy_wire::PrivacyCaseService for PrivacyV2Service {
                 .map_err(|_| ConnectError::unavailable("PRIVACY_RECEIPT_DECODE_FAILED"))?
             }
         };
+        let completion = if self.actor.role == "admin"
+            && contact_points::signed_human_email(&self.actor.identity).is_some()
+        {
+            customer_privacy::completion_report(&db, &case)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                .map(Self::completion_wire)
+        } else {
+            None
+        };
         RpcResponse::ok(privacy_wire::GetPrivacyCaseResponse {
             privacy_case: Some(Self::convert(&case)?).into(),
             confirmed_mutation: confirmed_mutation.into(),
+            completion: completion.into(),
             ..Default::default()
         })
     }

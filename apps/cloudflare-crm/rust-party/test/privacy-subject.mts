@@ -1269,6 +1269,38 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  assert.ok(!finished.some(target=>target.contactPointId===r4Contact));
  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),bulkAudit);
  assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:r4Contact})).body.contactPoint?.verified,true);
+ // Completion does not equate supported effects with all-owner erasure.
+ const finish={caseId:planCaseId,planDigest:planRead.planDigest,acceptPartial:true,
+   precondition:{expectedVersion:7n,idempotencyKey:"finish-"+planCaseId}};
+ assert.equal((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,viewer,finish)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,tenantB,finish)).body.code,"not_found");
+ assert.equal((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,knownService,finish)).body.code,"permission_denied");
+ assert.equal((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,{
+   ...finish,acceptPartial:false})).body.code,"failed_precondition");
+ await sql("CREATE TRIGGER fixture_finish_audit_fail BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+planCaseId+"' AND NEW.action='customer_privacy.case.finish' BEGIN SELECT RAISE(ABORT,'test audit failure'); END");
+ try{
+   assert.equal((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,finish)).body.code,"unavailable");
+   assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:planCaseId})).body.privacyCase?.version,7n);
+   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_case_completions WHERE tenant=? AND case_id=?","tenant-a",planCaseId))[0]?.n,0);
+ }finally{await sql("DROP TRIGGER fixture_finish_audit_fail");}
+ const closed=(await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,finish)).body;
+ assert.equal(closed.privacyCase?.version,10n);
+ assert.equal(closed.receipt?.replayed,false);
+ assert.ok(closed.completion&&closed.completion.unresolved.length>0);
+ assert.equal(closed.completion.settledCount+closed.completion.unresolved.length,closed.completion.totalCount);
+ assert.equal(closed.completion.proofErased,false,"Other verified cases still need their proof");
+ assert.ok(closed.completion.unresolved.some(item=>item.resourceId===r4Contact&&item.reason==="proof_required_by_open_case"));
+ const reread=(await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{
+   caseId:planCaseId,receiptIdempotencyKey:finish.precondition.idempotencyKey})).body;
+ assert.deepEqual(reread.completion,closed.completion);
+ assert.equal(reread.confirmedMutation?.resourceVersion,10n);
+ const closedRetry=(await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,finish)).body;
+ assert.equal(closedRetry.receipt?.replayed,true);
+ assert.equal(closedRetry.receipt?.originalRequestId,closed.receipt?.originalRequestId);
+ assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,viewer,{caseId:planCaseId})).body.completion,undefined);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='customer_privacy.case.finish'","tenant-a",planCaseId))[0]?.n,1);
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-terminal-report",result:"PASS",explicit_partial:true,
+   exact_plan:true,proof_required_by_open_case:true,atomic_audit:true,replay:true,viewer_no_report:true}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-contact-erasure-batch",result:"PASS",resumed:true,original_outcomes:true,no_duplicate_audit:true,whole_case_completed:false}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-contact-erasure",result:"PASS",historical_payload_minimized:true,
    original_commit_versions:true,irreversible:true,atomic_audit:true,canonical_outcome:true,proof_contact_preserved:true,whole_case_completed:false}));

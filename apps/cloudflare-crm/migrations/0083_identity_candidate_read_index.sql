@@ -1649,6 +1649,13 @@ AFTER UPDATE ON crm_privacy_case_records BEGIN
      WHEN json_extract(OLD.state,'$.status.code')='awaiting_approval'
       AND json_extract(NEW.state,'$.status.code')='planned'
        THEN 'customer_privacy.case.approve'
+     WHEN json_extract(OLD.state,'$.status.code')='planned'
+      AND json_extract(NEW.state,'$.status.code') IN ('completed','partially_completed')
+      AND EXISTS(SELECT 1 FROM crm_privacy_case_completions f WHERE f.tenant=NEW.tenant
+       AND f.case_id=NEW.id AND f.source_version=OLD.version AND f.prior_state=OLD.state
+       AND f.final_state=NEW.state AND f.idem_key=NEW.idem_key AND f.idem_digest=NEW.idem_digest
+       AND f.request_id=NEW.request_id AND f.actor=NEW.actor)
+       THEN 'customer_privacy.case.finish'
      WHEN json_extract(OLD.state,'$.status.code') IN (
           'draft','submitted','subject_verified','scoping','scoped','planned',
           'awaiting_approval','rescope_required','failed_retryable')
@@ -1999,7 +2006,88 @@ CREATE TRIGGER crm_customer_data_privacy_export_no_delete
  BEFORE DELETE ON crm_customer_data_privacy_exports
  BEGIN SELECT RAISE(ABORT,'PRIVACY_EXPORT_EVIDENCE_IMMUTABLE'); END;
 
--- Irreversible non-proof ContactPoint minimization. The original owner
+-- Terminal evidence closes the exact approved plan, not an assertion that
+-- all other owners were erased. The optional final proof redaction is part
+-- of the same original-owner transaction, never an intermediate state.
+CREATE TABLE crm_privacy_case_completions (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ case_id TEXT NOT NULL,
+ source_version INTEGER NOT NULL CHECK(source_version>0),
+ prior_state TEXT NOT NULL CHECK(json_valid(prior_state)),
+ final_state TEXT NOT NULL CHECK(json_valid(final_state)),
+ report_state TEXT NOT NULL CHECK(json_valid(report_state)),
+ proof_state TEXT CHECK(proof_state IS NULL OR json_valid(proof_state)),
+ idem_key TEXT NOT NULL,
+ idem_digest TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ PRIMARY KEY(tenant,case_id),
+ UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_records(tenant,id)
+);
+CREATE TRIGGER crm_privacy_case_completion_guard
+ BEFORE INSERT ON crm_privacy_case_completions BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_case_records c
+  JOIN crm_privacy_action_plans a ON a.tenant=c.tenant AND a.case_id=c.id
+   AND a.id=json_extract(c.state,'$.action_plan_id')
+  JOIN crm_privacy_plan_approvals v ON v.tenant=a.tenant AND v.case_id=a.case_id AND v.plan_id=a.id
+  JOIN crm_privacy_scope_captures s ON s.tenant=a.tenant AND s.id=a.capture_id
+  JOIN crm_contact_point_records p ON p.tenant=s.tenant AND p.party_id=s.party_id
+   AND p.id=json_extract(s.state,'$.ownership_contact_id') AND p.version=json_extract(s.state,'$.ownership_contact_version')
+  WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.source_version
+   AND c.state=NEW.prior_state AND c.state=v.case_state AND c.version=v.source_version+1
+   AND json_extract(c.state,'$.status.code')='planned'
+   AND json_extract(c.state,'$.subject_binding.canonical_party_id')=s.party_id
+   AND json_extract(c.state,'$.subject_binding.submitted_party_id')=s.party_id
+   AND json_extract(NEW.final_state,'$.case_id')=c.id
+   AND json_extract(NEW.final_state,'$.tenant_id')=c.tenant
+   AND json_extract(NEW.final_state,'$.kind')=json_extract(c.state,'$.kind')
+   AND json_extract(NEW.final_state,'$.subject_binding')=json_extract(c.state,'$.subject_binding')
+   AND json_extract(NEW.final_state,'$.scope_snapshot_id')=json_extract(c.state,'$.scope_snapshot_id')
+   AND json_extract(NEW.final_state,'$.action_plan_id')=a.id
+   AND json_extract(NEW.final_state,'$.approval')=json_extract(c.state,'$.approval')
+   AND CAST(json_extract(NEW.final_state,'$.version') AS INTEGER)=NEW.source_version+3
+   AND json_extract(NEW.report_state,'$.total_count')=json_array_length(v.retention_state,'$.items')
+   AND json_extract(NEW.report_state,'$.settled_count')+json_array_length(NEW.report_state,'$.unresolved')=
+    json_extract(NEW.report_state,'$.total_count')
+   AND json_extract(NEW.final_state,'$.status.code')=CASE
+    WHEN json_array_length(NEW.report_state,'$.unresolved')=0 THEN 'completed' ELSE 'partially_completed' END
+   AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=s.tenant
+    AND i.status='active' AND (i.source_party=s.party_id OR i.survivor_party=s.party_id))
+   AND (SELECT COUNT(*) FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+    AND h.party_id=s.party_id AND h.status='active')=json_array_length(s.state,'$.active_holds')
+   AND NOT EXISTS(SELECT 1 FROM crm_privacy_legal_holds h WHERE h.tenant=s.tenant
+    AND h.party_id=s.party_id AND h.status='active'
+    AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.active_holds') e WHERE e.value=h.state))
+   AND (NEW.proof_state IS NULL OR (
+    json_extract(c.state,'$.kind')='erasure'
+    AND json_extract(NEW.proof_state,'$.contact_id')=p.id
+    AND json_extract(NEW.proof_state,'$.source_version')=p.version
+    AND NOT EXISTS(SELECT 1 FROM crm_privacy_case_records o WHERE o.tenant=c.tenant AND o.id<>c.id
+     AND json_extract(o.state,'$.subject_binding.canonical_party_id')=s.party_id
+     AND json_extract(o.state,'$.status.code') NOT IN ('completed','partially_completed','denied','cancelled','failed_terminal'))))
+   AND (json_extract(c.state,'$.kind') NOT IN ('access','portability_export') OR EXISTS(
+    SELECT 1 FROM crm_customer_data_privacy_exports e
+    JOIN crm_customer_data_privacy_export_current q ON q.tenant=e.tenant AND q.id=e.id
+    WHERE e.tenant=c.tenant AND e.case_id=c.id AND e.case_version=c.version
+     AND e.file_id=json_extract(NEW.report_state,'$.effect_id')))
+   AND (json_extract(c.state,'$.kind')<>'restrict_processing' OR EXISTS(
+    SELECT 1 FROM crm_privacy_communication_restrictions e WHERE e.tenant=c.tenant
+     AND e.privacy_case_id=c.id AND e.privacy_case_version=c.version AND e.approved_plan_id=a.id
+     AND e.status='active' AND e.id=json_extract(NEW.report_state,'$.effect_id')))
+ )
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.email=NEW.actor AND u.tenant_id=NEW.tenant AND u.active=1 AND u.role='admin')
+ THEN RAISE(ABORT,'PRIVACY_COMPLETION_SOURCE_INVALID') END;
+ SELECT CASE WHEN (NEW.proof_state IS NOT NULL) IS NOT json_extract(NEW.report_state,'$.proof_erased')
+ THEN RAISE(ABORT,'PRIVACY_COMPLETION_PROOF_INVALID') END;
+END;
+CREATE TRIGGER crm_privacy_case_completion_no_update BEFORE UPDATE ON crm_privacy_case_completions
+ BEGIN SELECT RAISE(ABORT,'PRIVACY_COMPLETION_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_case_completion_no_delete BEFORE DELETE ON crm_privacy_case_completions
+ BEGIN SELECT RAISE(ABORT,'PRIVACY_COMPLETION_IMMUTABLE'); END;
+
+-- Irreversible ContactPoint minimization. The original owner
 -- transition and prior payload minimization share one atomic D1 commit.
 CREATE INDEX crm_contact_point_receipt_resource
  ON crm_contact_point_receipts(tenant,json_extract(state,'$.contact_point_id'));
@@ -2049,7 +2137,11 @@ BEFORE INSERT ON crm_privacy_contact_redactions BEGIN
      AND json_extract(c.state,'$.kind')='erasure'
      AND json_extract(c.state,'$.subject_binding.canonical_party_id')=s.party_id
      AND json_extract(c.state,'$.subject_binding.submitted_party_id')=s.party_id
-     AND p.id<>proof.id
+     AND (p.id<>proof.id OR EXISTS(
+      SELECT 1 FROM crm_privacy_case_completions f WHERE f.tenant=NEW.tenant AND f.case_id=NEW.case_id
+       AND f.source_version=NEW.case_version AND json_extract(f.proof_state,'$.contact_id')=NEW.contact_id
+       AND json_extract(f.proof_state,'$.idem_key')=NEW.idem_key
+       AND f.request_id=NEW.request_id AND f.actor=NEW.actor))
    )
    AND (
      p.version=NEW.source_version
@@ -2133,4 +2225,24 @@ CREATE TRIGGER crm_privacy_contact_redaction_apply AFTER INSERT ON crm_privacy_c
   'contact_point_id',NEW.contact_id,'version',json_extract(state,'$.version'))
  WHERE tenant=NEW.tenant AND json_extract(state,'$.contact_point_id')=NEW.contact_id
   AND key<>NEW.idem_key;
+END;
+
+-- Apply the final proof effect before the terminal state invalidates its live
+-- authorization. All effects, original receipts and audit roll back together.
+CREATE TRIGGER crm_privacy_case_completion_apply
+ AFTER INSERT ON crm_privacy_case_completions BEGIN
+ INSERT INTO crm_privacy_contact_redactions(tenant,case_id,case_version,contact_id,source_version,
+  result_version,attempt_state,outcome_state,redacted_state,idem_key,idem_digest,request_id,actor)
+ SELECT NEW.tenant,NEW.case_id,NEW.source_version,json_extract(NEW.proof_state,'$.contact_id'),
+  json_extract(NEW.proof_state,'$.source_version'),json_extract(NEW.proof_state,'$.result_version'),
+  json_extract(NEW.proof_state,'$.attempt_state'),json_extract(NEW.proof_state,'$.outcome_state'),
+  json_extract(NEW.proof_state,'$.redacted_state'),json_extract(NEW.proof_state,'$.idem_key'),
+  json_extract(NEW.proof_state,'$.idem_digest'),NEW.request_id,NEW.actor
+ WHERE NEW.proof_state IS NOT NULL;
+ SELECT CASE WHEN NEW.proof_state IS NOT NULL AND changes()<>1
+ THEN RAISE(ABORT,'PRIVACY_COMPLETION_PROOF_UNCONFIRMED') END;
+ UPDATE crm_privacy_case_records SET state=NEW.final_state,version=NEW.source_version+3,
+  idem_key=NEW.idem_key,idem_digest=NEW.idem_digest,request_id=NEW.request_id,actor=NEW.actor
+ WHERE tenant=NEW.tenant AND id=NEW.case_id AND version=NEW.source_version AND state=NEW.prior_state;
+ SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'PRIVACY_COMPLETION_CASE_CONFLICT') END;
 END;
