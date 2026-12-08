@@ -8,6 +8,7 @@ import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} 
 import {telegramHref,webChatHref,type WebChatSelection} from "./routes";
 import {navigateTo} from "./navigation";
 import styles from "./TelegramScreen.module.css";
+import {WebChatGrants,WebChatParticipantLink,WebChatReplies} from "./WebChatReplies";
 
 const handling:Partial<Record<WebChatHandling,string>>={
   [WebChatHandling.BOT]:"Обслуживается ботом",
@@ -114,7 +115,7 @@ function ThreadControls({thread,refresh,admin}:{thread:WebChatThread;refresh:Ref
   </>;
 }
 
-function ThreadDetail({sourceId,threadId,entryId,admin,refresh}:{sourceId:string;threadId:string;entryId:string;admin:boolean;refresh:Refresh}){
+function ThreadDetail({sourceId,threadId,entryId,admin,identity,refresh}:{sourceId:string;threadId:string;entryId:string;admin:boolean;identity:string;refresh:Refresh}){
   const [cursor,setCursor]=useState("");
   const detail=useQuery(useCallback((signal:AbortSignal)=>api.webChat.getWebChatThread({threadId},{signal}),[threadId]));
   const timeline=useQuery(useCallback((signal:AbortSignal)=>api.webChat.listWebChatTimeline({threadId,page:{pageSize:25,pageToken:cursor}},{signal}),[threadId,cursor]));
@@ -130,7 +131,7 @@ function ThreadDetail({sourceId,threadId,entryId,admin,refresh}:{sourceId:string
       <p>Ответственный: {thread.assignedIdentity??"не назначен"}</p>
       <p>{thread.unread?"Есть непрочитанные сообщения":"Нет непрочитанных сообщений"}</p>
       {!thread.sourceEnabled&&<p>Приём сообщений остановлен. История сохранена.</p>}
-      <p>Идентификатор посетителя не подтверждает личность клиента CRM.</p>
+      <WebChatParticipantLink thread={thread} admin={admin} refresh={reload}/>
       <ThreadControls thread={thread} refresh={reload} admin={admin}/>
       {entryId&&<><h3>Найденное сообщение</h3><QueryNotice query={hit}/>
         {!hit.error&&!hit.busy&&!hit.stale&&hit.data?.entries.map(item=><Entry key={item.entryId} entry={item}/>)}
@@ -141,12 +142,13 @@ function ThreadDetail({sourceId,threadId,entryId,admin,refresh}:{sourceId:string
       {!timeline.error&&!timeline.busy&&!timeline.stale&&timeline.data?.entries.map(item=><Entry key={item.entryId} entry={item}/>)}
       <Paging next={timeline.data?.pageInfo?.nextPageToken??""} busy={timeline.busy}
         onFirst={()=>setCursor("")} onNext={()=>setCursor(timeline.data?.pageInfo?.nextPageToken??"")}/>
+      <WebChatReplies thread={thread} admin={admin} identity={identity} refresh={reload}/>
     </>}
     {!detail.busy&&!thread&&<p>Диалог недоступен по текущим правам.</p>}
   </Card>;
 }
 
-function ThreadList({selection,admin}:{selection:WebChatSelection;admin:boolean}){
+function ThreadList({selection,admin,identity}:{selection:WebChatSelection;admin:boolean;identity:string}){
   const {sourceId,threadId,entryId}=selection;
   const [cursor,setCursor]=useState("");
   const query=useQuery(useCallback((signal:AbortSignal)=>api.webChat.listWebChatThreads({sourceId,page:{pageSize:25,pageToken:cursor}},{signal}),[sourceId,cursor]));
@@ -163,7 +165,7 @@ function ThreadList({selection,admin}:{selection:WebChatSelection;admin:boolean}
       <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy}
         onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
     </Card>
-    {threadId&&<ThreadDetail key={threadId+":"+entryId} sourceId={sourceId} threadId={threadId} entryId={entryId} admin={admin} refresh={query.reload}/>}
+    {threadId&&<ThreadDetail key={threadId+":"+entryId} sourceId={sourceId} threadId={threadId} entryId={entryId} admin={admin} identity={identity} refresh={query.reload}/>}
   </>;
 }
 
@@ -197,8 +199,8 @@ export function WebChatScreen({selection}:{selection:WebChatSelection}){
       </Card>
       <div>
         {!sourceId&&<FeedbackPanel tone="warning" title="Выберите сайт"/>}
-        {manage&&admin&&selected&&<Card title={selected.label}><SourceControl key={sourceId} source={selected} refresh={query.reload}/></Card>}
-        {!manage&&sourceId&&<ThreadList key={sourceId} selection={selection} admin={admin}/>}
+        {manage&&admin&&selected&&<><Card title={selected.label}><SourceControl key={sourceId} source={selected} refresh={query.reload}/></Card><WebChatGrants key={sourceId} sourceId={sourceId}/></>}
+        {!manage&&sourceId&&<ThreadList key={sourceId} selection={selection} admin={admin} identity={me.data?.email??""}/>}
       </div>
     </div>
   </>;
