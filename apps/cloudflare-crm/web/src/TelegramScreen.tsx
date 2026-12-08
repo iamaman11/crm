@@ -9,11 +9,12 @@ import {api,dateText,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {navigateTo} from "./navigation";
 import {PartyPicker,PartyName} from "./Pickers";
-import {emailHref,telegramHref,type EmailSelection} from "./routes";
+import {emailHref,telegramHref,webChatHref,type EmailSelection,type WebChatSelection} from "./routes";
 import {allOwners,ownerValue,ownerWire} from "./ownerCatalog";
 import styles from "./TelegramScreen.module.css";
 import {TelegramAccounts} from "./TelegramAccounts";
 import {EmailScreen} from "./EmailScreen";
+import {WebChatScreen} from "./WebChatScreen";
 
 const replyLabels:Partial<Record<TelegramOutboxStatus,string>>={
   [TelegramOutboxStatus.QUEUED]:"В очереди",
@@ -315,9 +316,10 @@ function Chat({conversationId,entryKey:exactEntryKey,partyId,onChanged}:{convers
     <MutationNotice state={mutation}/>
   </section>;
 }
-export function TelegramScreen({initialConversationId,initialEntryKey="",partyId="",emailSelection}:{
-  initialConversationId:string;initialEntryKey?:string;partyId?:string;emailSelection?:EmailSelection|undefined;
+export function TelegramScreen({initialConversationId,initialEntryKey="",partyId="",emailSelection,webChatSelection}:{
+  initialConversationId:string;initialEntryKey?:string;partyId?:string;emailSelection?:EmailSelection|undefined;webChatSelection?:WebChatSelection|undefined;
 }){
+  if(webChatSelection)return <WebChatScreen selection={webChatSelection}/>;
   if(emailSelection)return <>
     <PageHeader title="Email" description="Локальные записи и черновики" actions={
       <Button variant="secondary" onClick={()=>navigateTo(telegramHref({}))}>Telegram</Button>
@@ -336,7 +338,7 @@ function ChannelIndex({partyId}:{partyId:string}){
     ...(activeMode==="content"?{contentQuery:search}:{search}),...(partyId?{partyId}:{}),page:{pageSize:25,pageToken:cursor}
   },{signal}),[search,activeMode,partyId,cursor]));
   return <section aria-label="Общий поиск Communications"><Card title="Общий Inbox">
-    <p>Диалоги Telegram, сохранённые письма и локальные черновики Email. Поиск по реквизитам или содержимому всех доступных каналов.</p>
+    <p>Диалоги Telegram и Web Chat, сохранённые письма и локальные черновики Email. Поиск по реквизитам или содержимому всех доступных каналов.</p>
     {partyId&&<p>Клиент: <PartyName partyId={partyId}/></p>}
     <form className={styles.search} onSubmit={event=>{event.preventDefault();setSearch(input.trim());setActiveMode(input.trim()?mode:"metadata");setCursor("");}}>
       <label>Область поиска<select aria-label="Область поиска" value={mode} onChange={event=>setMode(event.target.value==="content"?"content":"metadata")}>
@@ -348,6 +350,10 @@ function ChannelIndex({partyId}:{partyId:string}){
     </form>
     <QueryNotice query={query}/>
     <ul className={styles.dialogs}>{!query.error&&!query.busy&&query.data?.entries.map(item=>{
+      if(item.target.case==="webChatThreadId")return <li key={"web-chat:"+item.target.value+":"+(item.webChatEntryId??"")}>
+        <a href={webChatHref({sourceId:item.accountId,threadId:item.target.value,...(item.webChatEntryId?{entryId:item.webChatEntryId}:{})})}>
+          <strong>{item.label}</strong> · Web Chat · {dateText(item.sortAt)}
+        </a></li>;
       if(item.target.case!=="telegramConversationId"&&item.target.case!=="emailDraftId"&&item.target.case!=="emailObservationId")return null;
       const telegram=item.target.case==="telegramConversationId",observed=item.target.case==="emailObservationId";
       const href=telegram?telegramHref({conversationId:item.target.value,...(partyId?{partyId}:{}),...(item.telegramEntryKey?{entryKey:item.telegramEntryKey}:{})}):
@@ -382,6 +388,7 @@ function TelegramChannel({initialConversationId,initialEntryKey,partyId}:{initia
   return <>
     <PageHeader title="Telegram" description="Рабочие личные диалоги" actions={<>
       {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(emailHref())}>Email</Button>}
+      {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(webChatHref())}>Web Chat</Button>}
       {!settings&&<Button variant="secondary" onClick={()=>setShowChannels(value=>!value)}>{showChannels?"Скрыть общий Inbox":"Общий Inbox"}</Button>}
       <Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>
     </>}/>

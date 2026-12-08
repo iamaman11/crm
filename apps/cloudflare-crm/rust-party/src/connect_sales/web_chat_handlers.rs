@@ -159,7 +159,7 @@ impl wire::WebChatService for WebChatV2Service {
     async fn list_web_chat_timeline(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListWebChatTimelineRequest>)->ServiceResult<wire::ListWebChatTimelineResponse>{
         let input=req.to_owned_message();
         let(cursor,size)=page(input.page.as_option());
-        let result=owner::timeline(&self.env,&self.actor,&input.thread_id,cursor,size).await.map_err(error)?;
+        let result=owner::timeline(&self.env,&self.actor,&input.thread_id,cursor,size,input.entry_id.as_deref()).await.map_err(error)?;
         RpcResponse::ok(wire::ListWebChatTimelineResponse{entries:result.items.into_iter().map(timeline).collect(),
             page_info:Some(page_info(result.next)).into(),..Default::default()})
     }

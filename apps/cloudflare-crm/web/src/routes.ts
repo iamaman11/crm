@@ -35,6 +35,7 @@ export type Section=keyof typeof sectionLabels;
 export type CommercialSourceKind="quote"|"order"|"contract";
 export const searchSources=["all","parties","accounts","sales","tasks","knowledge","documents"] as const;
 export type SearchSource=typeof searchSources[number];
+export type WebChatSelection={sourceId:string;threadId:string;entryId:string;manage:boolean};
 export type ExternalCalendarSelection={sourceId:string;eventId:string};
 export type EmailSelection={accountId:string;draftId:string;manage:boolean;observationId?:string};
 export type KnowledgeSelection={articleId:string;locale:string;revisionId:string};
@@ -51,7 +52,7 @@ export type Route =
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string;quoteId?:string}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -258,6 +259,18 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
   }
   if(path==="telegram"){
     const channels=params.getAll("channel");
+    if(channels.length===1&&channels[0]==="web-chat"){
+      const sources=params.getAll("source"),threads=params.getAll("thread"),entries=params.getAll("entry"),settings=params.getAll("manage");
+      const sourceId=sources[0]??"",threadId=threads[0]??"",entryId=entries[0]??"";
+      if([...params.keys()].some(key=>!["channel","source","thread","entry","manage"].includes(key))||
+         [sources,threads,entries,settings].some(values=>values.length>1)||
+         (sources.length>0&&!validTeamId(sourceId))||
+         (threads.length>0&&(!sourceId||!/^web-chat-thread-[a-f0-9]{64}$/.test(threadId)))||
+         (entries.length>0&&(!threadId||!/^web-chat-entry-[a-f0-9]{64}$/.test(entryId)))||
+         settings.some(value=>value!=="1")||(settings.length>0&&!!threadId))
+        return {kind:"not-found",path:source};
+      return {kind:"section",screen:"telegram",partyId:"",accountId:"",webChatSelection:{sourceId,threadId,entryId,manage:settings.length>0}};
+    }
     if(channels.length){
       const ids=params.getAll("accountId"),drafts=params.getAll("draftId"),settings=params.getAll("manage"),observations=params.getAll("observationId");
       const accountId=ids[0]??"",draftId=drafts[0]??"",manage=settings[0]==="1",observationId=observations[0]??"";
@@ -545,4 +558,13 @@ export function externalCalendarHref(sourceId="",eventId=""):string {
   if(sourceId)params.set("source",sourceId);
   if(eventId)params.set("event",eventId);
   return "#external-calendar"+(params.size?"?"+params.toString():"");
+}
+
+export function webChatHref({sourceId="",threadId="",entryId="",manage=false}:Partial<WebChatSelection>={}):string {
+  const params=new URLSearchParams({channel:"web-chat"});
+  if(sourceId)params.set("source",sourceId);
+  if(threadId)params.set("thread",threadId);
+  if(entryId)params.set("entry",entryId);
+  if(manage)params.set("manage","1");
+  return "#telegram?"+params.toString();
 }

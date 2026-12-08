@@ -129,6 +129,7 @@ message WebChatTimelineEntry {
 message ListWebChatTimelineRequest {
   string thread_id = 1;
   crm.core.v2.PageRequest page = 2;
+  optional string entry_id = 3;
 }
 message ListWebChatTimelineResponse {
   repeated WebChatTimelineEntry entries = 1;

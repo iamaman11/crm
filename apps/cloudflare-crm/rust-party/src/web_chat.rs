@@ -375,8 +375,12 @@ pub(super) struct Timeline{
     pub occurred_at:i64,
     pub event:EventKind,
 }
-pub(super) async fn timeline(env:&Env,actor:&Actor,thread_id:&str,cursor:&str,size:u32)->Result<Page<Timeline>>{
+pub(super) async fn timeline(env:&Env,actor:&Actor,thread_id:&str,cursor:&str,size:u32,entry_id:Option<&str>)->Result<Page<Timeline>>{
     let size=limit(size)?;
+    if let Some(entry)=entry_id {
+        id(entry)?;
+        if !cursor.is_empty(){return Err(Error::Invalid);}
+    }
     let after=if cursor.is_empty(){0}else{cursor.parse::<i64>().ok().filter(|v|*v>0&&v.to_string()==cursor).ok_or(Error::Invalid)?};
     let db=db(env)?;
     let selected=thread(&db,actor,thread_id).await?.ok_or(Error::NotFound)?;
@@ -385,8 +389,8 @@ pub(super) async fn timeline(env:&Env,actor:&Actor,thread_id:&str,cursor:&str,si
          CAST(e.occurred_at AS TEXT) occurred_at,e.kind,e.provider_message_id,e.body_ciphertext,e.nonce,e.key_version \
          FROM crm_web_chat_events e JOIN crm_web_chat_source_readers a ON a.tenant=e.tenant AND a.source_id=e.source_id \
          AND a.identity=?2 WHERE e.tenant=?1 AND e.thread_id=?3 AND e.provider_sequence>CAST(?4 AS INTEGER) \
-         ORDER BY e.provider_sequence LIMIT ?5",
-        &[j(&actor.tenant),j(&actor.identity),j(thread_id),number(after),JsValue::from_f64(f64::from(size+1))],
+         AND (?6 IS NULL OR e.entry_id=?6) ORDER BY e.provider_sequence LIMIT ?5",
+        &[j(&actor.tenant),j(&actor.identity),j(thread_id),number(after),JsValue::from_f64(f64::from(size+1)),optional(entry_id)],
     )?.all().await.map_err(|_|Error::Storage)?.results::<EventRow>().map_err(|_|Error::Storage)?;
     let paged=page(rows,size,|r|r.provider_sequence.clone());
     let mut items=Vec::with_capacity(paged.items.len());
