@@ -187,6 +187,26 @@ pub(crate) async fn evidence_for_grant(
     .map(|row| row.map(|value| (value.version, value.request_id)))
 }
 
+
+/// Resolve an exact mutation receipt for a registration without projecting
+/// or mutating the registration. The tenant, resource and idempotency key
+/// must all match the same append-only event.
+pub(crate) async fn evidence(
+    db: &D1Database,
+    tenant: &str,
+    registration_id: &str,
+    key: &str,
+) -> Result<Option<(i64, String)>> {
+    bind(
+        db,
+        "SELECT version,request_id FROM crm_sales_partner_registration_events WHERE tenant=? AND registration_id=? AND idempotency_key=? LIMIT 1",
+        &[text(tenant), text(registration_id), text(key)],
+    )?
+    .first::<Evidence>(None)
+    .await
+    .map(|row| row.map(|value| (value.version, value.request_id)))
+}
+
 async fn prior(ctx: &Context<'_>) -> Result<Option<Receipt>> {
     bind(ctx.db, "SELECT digest,state,request_id AS original_request_id FROM crm_sales_partner_registration_events WHERE tenant=? AND idempotency_key=?",
         &[text(ctx.tenant),text(ctx.key)])?.first(None).await

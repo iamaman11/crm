@@ -91,6 +91,8 @@ impl CustomerSuccessV2Service {
             env: Arc::clone(&self.env),
             tenant: self.actor.tenant.clone(),
             actor: self.actor.identity.clone(),
+            role: self.actor.role.clone(),
+            scope_grant_id: self.actor.scope_grant_id.clone(),
             admin: self.is_admin(),
             request_id: self.request_id.clone(),
         }
