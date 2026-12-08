@@ -184,10 +184,14 @@ function RecurringTasks({accountId,admin}:{accountId:string;admin:boolean}) {
     });
     return rows.filter(r=>r.trigger===AutomationTrigger.SCHEDULE_DUE&&r.scheduleAccountId===accountId);
   },[accountId]));
+  const selected=rules.data?.find(r=>r.ruleId===ruleId);
   const runs=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!ruleId)return undefined;
-    return api.automations.listAutomationRuns({ruleId,page:{pageSize:25,pageToken:""}},{signal});
-  },[ruleId]));
+    if(!selected)return undefined;
+    const r=await api.automations.listAutomationRuns({ruleId:selected.ruleId,page:{pageSize:25,pageToken:""}},{signal});
+    // A previous rule version may have scheduled work for a different Account.
+    // Only the pinned current revision is represented here.
+    return r.runs.filter(run=>run.ruleVersion===selected.version);
+  },[selected]));
   return <section aria-label="Расписание задач клиента">
     <h3>Расписание задач клиента</h3>
     <p>Повторяющиеся задачи создаёт штатный планировщик Activities. Созданные задачи можно связать с этапом проекта выше. Шаблон проекта применяется отдельно.</p>
@@ -200,8 +204,9 @@ function RecurringTasks({accountId,admin}:{accountId:string;admin:boolean}) {
         ({[AutomationCalendarFrequency.DAILY]:"дни",[AutomationCalendarFrequency.WEEKLY]:"недели",[AutomationCalendarFrequency.MONTHLY]:"месяцы"}[r.scheduleCalendarFrequency])+" · интервал "+r.scheduleCalendarInterval.toString()+" · повторов "+r.scheduleCalendarCount.toString()}
       {" "}<Button variant="secondary" onClick={()=>setRuleId(r.ruleId===ruleId?"":r.ruleId)}>{r.ruleId===ruleId?"Скрыть запуски":"Показать запуски"}</Button>
     </li>)}</ul>
-    {ruleId&&<><QueryNotice query={runs}/><p>Последние 25 запусков выбранного расписания.</p>
-      <ul>{runs.data?.runs.map(r=><li key={r.sourceEventId+"/"+r.ruleVersion.toString()}>{new Date(Number(r.createdAtUnixMillis)).toLocaleString("ru")} · {
+    {selected&&<><QueryNotice query={runs}/><p>Запуски текущей версии среди последних 25 записей. Полная история — в автоматизации.</p>
+      {runs.data?.length===0&&<p>Запусков текущей версии пока нет.</p>}
+      <ul>{runs.data?.map(r=><li key={r.sourceEventId+"/"+r.ruleVersion.toString()}>{new Date(Number(r.createdAtUnixMillis)).toLocaleString("ru")} · {
         r.status===AutomationRunStatus.COMMITTED&&r.taskRequestId?<a href={taskHref(r.taskId,accountId)}>Открыть созданную задачу</a>:
         r.status===AutomationRunStatus.CANCELLED?"Отменён":r.status===AutomationRunStatus.NO_ACTION?"Без действия":"Ожидает подтверждения"}
       </li>)}</ul></>}

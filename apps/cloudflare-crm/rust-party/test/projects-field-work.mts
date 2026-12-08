@@ -11,15 +11,16 @@ import type {ChangeProjectRequestSchema,ChangeProjectResponseSchema,PerformWorkO
 import {PartyService,PartyKind} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import {AutomationService,AutomationTrigger,AutomationRunStatus} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {MemberService,MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CatalogService,CatalogItemKind,CatalogLifecycle} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
-type Fixture={dispatch:RpcDispatch;sql:(statement:string,...bindings:(string|number)[])=>Promise<ReadonlyArray<Record<string,unknown>>>;admin:string;viewer:string;tenantB:string;knownService:string;base:string;sourceSha:string};
+type Fixture={dispatch:RpcDispatch;sql:(statement:string,...bindings:(string|number)[])=>Promise<ReadonlyArray<Record<string,unknown>>>;admin:string;viewer:string;tenantB:string;knownService:string;base:string;sourceSha:string;runScheduled:(input:{cron:string;scheduledTime:Date})=>Promise<{outcome:string;noRetry:boolean}>};
 const pre=(expectedVersion?:bigint,key=randomUUID())=>({idempotencyKey:key,...(expectedVersion===undefined?{}:{expectedVersion})});
 const at=(s:string)=>({seconds:BigInt(Date.parse(s)/1000),nanos:0});
 const window=(start:string,end:string,timezone="UTC",offsetSeconds=0)=>({timezone,localStart:{civil:start,offsetSeconds},localEnd:{civil:end,offsetSeconds}});
-export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB,knownService,base,sourceSha}:Fixture){
+export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB,knownService,base,sourceSha,runScheduled}:Fixture){
  const p=ProjectService.method,f=FieldWorkService.method,m=MemberService.method;
  const identity=(await fixtureRpc(dispatch,m.getMyMembership,admin,{})).body.member?.email;
  const tech=(await fixtureRpc(dispatch,m.getMyMembership,viewer,{})).body.member?.email;
@@ -92,6 +93,32 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  const application={templateId,templateVersion:1n,periodKey:"2030-01-10",applicationId:randomUUID()};
  await change({case:"applyTemplate",value:application});
  assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,{projectId,change:{case:"applyTemplate",value:{...application,applicationId:randomUUID()}},precondition:pre(v)})).status,400);
+ // Recurrence remains owned by Activities: publish an ordinary typed
+ // scheduled rule, dispatch with no browser open, then link its actual
+ // committed Task receipt to an open milestone of this project.
+ const ruleId=randomUUID(),startMillis=Date.now()+120_000;
+ const recurringSubject="W9C periodic "+ruleId;
+ const recurringRule={ruleId,trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,
+   taskSubject:recurringSubject,assigneeEmail:identity,dueAfterSeconds:0n,scheduleAccountId:accountId,
+   scheduleStartMillis:BigInt(startMillis),scheduleIntervalSeconds:60n,precondition:pre()};
+ const schedule=AutomationService.method;
+ await fixtureRpc(dispatch,schedule.putAutomationRule,admin,recurringRule);
+ const tick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
+ await tick(startMillis);await tick(startMillis);await tick(startMillis+60_000);await tick(startMillis+60_000);
+ const recurringRuns=(await fixtureRpc(dispatch,schedule.listAutomationRuns,viewer,{ruleId,page:{pageSize:10}})).body.runs;
+ assert.equal(recurringRuns.length,2);
+ assert.equal(new Set(recurringRuns.map(r=>r.taskId)).size,2);
+ for(const run of recurringRuns){
+   assert.equal(run.status,AutomationRunStatus.COMMITTED);assert.ok(run.taskRequestId);
+   const task=(await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId:run.taskId})).body.task;
+   assert.equal(task?.accountId,accountId);assert.equal(task?.subject,recurringSubject);
+ }
+ const firstRecurring=recurringRuns[0];assert.ok(firstRecurring);
+ const recurringProject=await change({case:"linkTask",value:{milestoneId:application.applicationId+".m",taskId:firstRecurring.taskId,expectedTaskVersion:1n}});
+ assert.equal(recurringProject.tasks.find(t=>t.taskId===firstRecurring.taskId)?.originalTaskRequestId,firstRecurring.taskRequestId);
+ // Keep the rule's original revision visible for the browser checks below;
+ // disable it before returning to the other native scenarios.
+
  assert.ok((await fixtureRpc(dispatch,p.listProjectHistory,viewer,{projectId,page:{pageSize:2}})).body.pageInfo?.nextPageToken);
  assert.equal((await fixtureRpc(dispatch,p.listProjects,viewer,{accountId,search:title,page:{pageSize:1}})).body.projects[0]?.projectId,projectId);
  assert.equal((await fixtureRpc(dispatch,p.getProject,viewer,{projectId,version:1n})).body.project?.version,1n);
@@ -244,6 +271,31 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await expect(page.getByRole("heading",{name:title+" revised",exact:true})).toBeVisible();
    await expect(page.getByRole("button",{name:"Добавить направление",exact:true})).toHaveCount(0);
    await page.reload();await expect(page.getByRole("heading",{name:title+" revised",exact:true})).toBeVisible();
+   const recurringSection=page.getByRole("region",{name:"Расписание задач клиента"});
+   await expect(recurringSection.getByText(recurringSubject,{exact:false})).toBeVisible();
+   await recurringSection.getByRole("button",{name:"Показать запуски",exact:true}).click();
+   await expect(recurringSection.getByRole("link",{name:"Открыть созданную задачу",exact:true})).toHaveCount(2);
+   const filters=new URLSearchParams({accountId,owner:"actor:"+identity,day:"2030-01-10",search:title});
+   await page.goto(base+"/#projects?"+filters.toString());
+   await expect(page.getByRole("link",{name:"Открыть проект",exact:true})).toBeVisible();
+   await page.getByRole("link",{name:"Канбан",exact:true}).click();
+   await expect(page.getByRole("heading",{name:title+" revised",exact:true})).toBeVisible();
+   await page.getByRole("link",{name:"Календарь",exact:true}).click();
+   await expect(page.getByRole("heading",{name:"Календарь сроков",exact:true})).toBeVisible();
+   await expect(page.getByRole("link",{name:title+" revised",exact:true})).toBeVisible();
+   await page.getByRole("link",{name:"Хронология",exact:true}).click();
+   await expect(page.getByRole("heading",{name:"Хронология проектов",exact:true})).toBeVisible();
+   await page.reload();
+   await expect(page.getByRole("link",{name:title+" revised",exact:true})).toBeVisible();
+   for(const [key,value] of filters)assert.equal(new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get(key),value);
+   await page.goBack();await expect(page.getByRole("heading",{name:"Календарь сроков",exact:true})).toBeVisible();
+   const adminContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":admin}});
+   const ap=await adminContext.newPage();await ap.goto(base+"/#projects?projectId="+projectId);
+   await ap.getByRole("link",{name:"Настроить повторяющуюся задачу",exact:true}).click();
+   await expect(ap.getByLabel("Событие запуска",{exact:true})).toHaveValue(String(AutomationTrigger.SCHEDULE_DUE));
+   await expect(ap.getByLabel("Клиент для расписания",{exact:true})).toHaveValue(accountId);
+   await ap.reload();await expect(ap.getByLabel("Клиент для расписания",{exact:true})).toHaveValue(accountId);
+   await adminContext.close();
    await page.goto(base+"/#field-service?workOrderId="+workOrderId);
    await expect(page.getByText("Equipment inspected",{exact:true})).toBeVisible();
    await page.reload();await expect(page.getByText("Equipment inspected",{exact:true})).toBeVisible();
@@ -256,6 +308,8 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await expect(cp.getByRole("listitem").filter({hasText:"Public milestone"})).toHaveCount(0);
    assert.equal((await fixtureRpcError(dispatch,p.getCustomerProject,tenantB,{grantId})).status,404);
  }finally{await browser.close();}
+ await fixtureRpc(dispatch,schedule.putAutomationRule,admin,{...recurringRule,enabled:false,precondition:pre(1n)});
+ console.log(JSON.stringify({event:"crm.projects.activities-recurrence",result:"PASS",source_sha:sourceSha,closed_ui:true,distinct_tasks:2,original_task_receipt:true,account_schedule_route:true,all_project_views:true,filters_reload_back:true}));
  const proof=await sql("SELECT count(*) AS n FROM crm_projects_receipts r LEFT JOIN crm_audit a ON a.tenant_id=r.tenant AND a.request_id=r.original_request_id WHERE a.id IS NULL");
  assert.equal(Number(proof[0]?.n),0);
  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
