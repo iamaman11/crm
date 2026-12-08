@@ -590,7 +590,10 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   ].sort());
   assert.equal(preview.body.complete,false,"Communications inventory does not finalize cross-owner discovery");
   assert.ok(!resources.some(row=>row.resourceId===parentObservation));
-  assert.deepEqual((await scope()).body,preview.body);
+  const repeatedPreview=(await scope()).body;
+  assert.ok(preview.body.holdEvaluatedAtUnixNanos>0n);
+  assert.ok(repeatedPreview.holdEvaluatedAtUnixNanos>=preview.body.holdEvaluatedAtUnixNanos);
+  assert.deepEqual({...repeatedPreview,holdEvaluatedAtUnixNanos:preview.body.holdEvaluatedAtUnixNanos},preview.body);
   assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"))[0]?.n),beforePrivacyAudit);
   assert.equal((await fixtureRpcError(dispatch,privacy.previewOwnPrivacyScope,tenantB,{caseId:privacyCaseId})).status,404);
   await fixtureRpc(dispatch,privacy.cancelPrivacyCase,privacyAdmin,{
