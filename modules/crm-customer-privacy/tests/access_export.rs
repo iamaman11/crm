@@ -198,12 +198,15 @@ fn erasure_plan_cannot_be_represented_as_access_export() {
 // The typed reference and hash must survive an exact D1-style UTF-8 round trip.
 #[test]
 fn real_epoch_access_export_reference_round_trips_without_precision_loss() {
-    let manifest = PrivacyAccessExportManifest::build(&access_plan(PrivacyCaseKind::Access))
-        .unwrap();
+    let manifest =
+        PrivacyAccessExportManifest::build(&access_plan(PrivacyCaseKind::Access)).unwrap();
     let at = 1_798_000_000_123_456_789_i64;
     let mut reference = PrivacyAccessExportReference::prepare(manifest, at).unwrap();
     let prepared = encode_access_export_reference(&reference).unwrap();
-    assert_eq!(decode_access_export_reference(&prepared).unwrap(), reference);
+    assert_eq!(
+        decode_access_export_reference(&prepared).unwrap(),
+        reference
+    );
     let prepared_json: serde_json::Value = serde_json::from_slice(&prepared).unwrap();
     assert_eq!(prepared_json["prepared_at_unix_nanos"], at.to_string());
     assert!(prepared_json["completed_at_unix_nanos"].is_null());
