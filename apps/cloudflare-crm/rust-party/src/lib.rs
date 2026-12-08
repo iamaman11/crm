@@ -1437,6 +1437,18 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.support.v2.CaseService/SaveCaseReplyTemplate",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListCaseReplyTemplates",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.support.v2.CaseService/AddCasePublicReply",
         RpcPolicy {
             permission: RpcPermission::Write,

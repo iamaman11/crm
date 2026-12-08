@@ -56,6 +56,38 @@ CREATE TRIGGER crm_support_portal_grant_audit AFTER INSERT ON crm_support_portal
 END;
 CREATE TRIGGER crm_support_portal_grant_immutable_update BEFORE UPDATE ON crm_support_portal_grant_events BEGIN SELECT RAISE(ABORT,'SUPPORT_IMMUTABLE'); END;
 CREATE TRIGGER crm_support_portal_grant_immutable_delete BEFORE DELETE ON crm_support_portal_grant_events BEGIN SELECT RAISE(ABORT,'SUPPORT_IMMUTABLE'); END;
+CREATE TABLE crm_support_reply_template_versions (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ template_id TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version>0),
+ name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 200),
+ body TEXT NOT NULL CHECK(length(trim(body)) BETWEEN 1 AND 16000),
+ steps TEXT NOT NULL CHECK(json_valid(steps) AND json_type(steps)='array' AND json_array_length(steps)<=20),
+ active INTEGER NOT NULL CHECK(active IN (0,1)),
+ occurred_at INTEGER NOT NULL CHECK(occurred_at>=0),
+ actor TEXT NOT NULL,
+ idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
+ idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
+ request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
+ PRIMARY KEY(tenant,template_id,version),
+ UNIQUE(tenant,idem_key)
+);
+CREATE VIEW crm_support_reply_template_heads AS
+ SELECT t.* FROM crm_support_reply_template_versions t
+ WHERE t.version=(SELECT MAX(v.version) FROM crm_support_reply_template_versions v WHERE v.tenant=t.tenant AND v.template_id=t.template_id);
+CREATE TRIGGER crm_support_reply_template_guard BEFORE INSERT ON crm_support_reply_template_versions BEGIN
+ SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version) FROM crm_support_reply_template_versions WHERE tenant=NEW.tenant AND template_id=NEW.template_id),0)+1
+ OR NOT EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=NEW.tenant AND email=NEW.actor AND active=1 AND role='admin')
+ OR EXISTS(SELECT 1 FROM json_each(NEW.steps) WHERE type<>'text' OR length(trim(value)) NOT BETWEEN 1 AND 500)
+ OR (SELECT COUNT(DISTINCT value) FROM json_each(NEW.steps))<>json_array_length(NEW.steps)
+ THEN RAISE(ABORT,'SUPPORT_TEMPLATE_CONFLICT') END;
+END;
+CREATE TRIGGER crm_support_reply_template_audit AFTER INSERT ON crm_support_reply_template_versions BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'support.template.save',NEW.template_id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_support_reply_template_immutable_update BEFORE UPDATE ON crm_support_reply_template_versions BEGIN SELECT RAISE(ABORT,'SUPPORT_IMMUTABLE'); END;
+CREATE TRIGGER crm_support_reply_template_immutable_delete BEFORE DELETE ON crm_support_reply_template_versions BEGIN SELECT RAISE(ABORT,'SUPPORT_IMMUTABLE'); END;
 CREATE TABLE crm_support_public_replies (
  tenant TEXT NOT NULL,
  case_id TEXT NOT NULL,
@@ -63,6 +95,9 @@ CREATE TABLE crm_support_public_replies (
  case_version INTEGER NOT NULL CHECK(case_version>0),
  body TEXT NOT NULL CHECK(length(trim(body)) BETWEEN 1 AND 16000),
  customer_grant_id TEXT,
+ template_id TEXT,
+ template_version INTEGER,
+ template_steps TEXT,
  actor TEXT NOT NULL,
  occurred_at INTEGER NOT NULL CHECK(occurred_at>=0),
  idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
@@ -70,12 +105,17 @@ CREATE TABLE crm_support_public_replies (
  request_id TEXT NOT NULL CHECK(length(trim(request_id))>0),
  PRIMARY KEY(tenant,case_id,version),
  UNIQUE(tenant,idem_key),
- FOREIGN KEY(tenant,case_id) REFERENCES crm_support_cases(tenant,id)
+ FOREIGN KEY(tenant,case_id) REFERENCES crm_support_cases(tenant,id),
+ FOREIGN KEY(tenant,template_id,template_version) REFERENCES crm_support_reply_template_versions(tenant,template_id,version),
+ CHECK((template_id IS NULL AND template_version IS NULL AND template_steps IS NULL) OR
+       (customer_grant_id IS NULL AND template_id IS NOT NULL AND template_version IS NOT NULL AND template_steps IS NOT NULL AND json_valid(template_steps)))
 );
 CREATE TRIGGER crm_support_public_reply_insert_guard
 BEFORE INSERT ON crm_support_public_replies BEGIN
  SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version) FROM crm_support_public_replies WHERE tenant=NEW.tenant AND case_id=NEW.case_id),0)+1
  OR NOT EXISTS(SELECT 1 FROM crm_support_cases WHERE tenant=NEW.tenant AND id=NEW.case_id AND version=NEW.case_version)
+ OR (NEW.template_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_support_reply_template_heads t
+     WHERE t.tenant=NEW.tenant AND t.template_id=NEW.template_id AND t.version=NEW.template_version AND t.active=1 AND t.steps=NEW.template_steps))
  OR NOT (
    (NEW.customer_grant_id IS NULL AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=NEW.tenant AND email=NEW.actor AND active=1 AND role='admin'))
    OR (NEW.customer_grant_id IS NOT NULL AND EXISTS(SELECT 1 FROM crm_support_portal_grant_authority g

@@ -170,6 +170,14 @@ pub(super) fn case_wire(c: owner::Case) -> wire::Case {
 }
 
 fn public_reply_wire(reply: owner::PublicReply) -> wire::CasePublicReply {
+    let template_use = match (reply.template_id, reply.template_version, reply.template_steps) {
+        (Some(template_id), Some(template_version), Some(steps)) => Some(wire::CaseReplyTemplateUse {
+            template_id, template_version,
+            completed_steps: serde_json::from_str(&steps).unwrap_or_default(),
+            ..Default::default()
+        }),
+        _ => None,
+    };
     wire::CasePublicReply {
         version: reply.version,
         case_version: reply.case_version,
@@ -178,8 +186,13 @@ fn public_reply_wire(reply: owner::PublicReply) -> wire::CasePublicReply {
         author_identity: reply.actor,
         request_id: reply.request_id,
         from_customer: reply.customer_grant_id.is_some(),
+        template_use: template_use.into(),
         ..Default::default()
     }
+}
+
+fn template_wire(row: owner::reply_templates::Template) -> wire::CaseReplyTemplate {
+    wire::CaseReplyTemplate { template_id: row.template_id, version: row.version, name: row.name, text: row.body, steps: row.steps, active: row.active==1, occurred_at: time(row.occurred_at).into(), ..Default::default() }
 }
 
 fn portal_grant_wire(grant: owner::portal::Grant, effective: bool) -> wire::CasePortalGrant {
@@ -894,6 +907,53 @@ impl wire::CaseService for SupportV2Service {
     }
 
     #[worker::send]
+    async fn save_case_reply_template(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::SaveCaseReplyTemplateRequest>,
+    ) -> ServiceResult<wire::SaveCaseReplyTemplateResponse> {
+        let input = req.to_owned_message();
+        checked_id(&input.template_id)?;
+        let pre = input.precondition.as_option();
+        let create = pre.is_some_and(|p|p.expected_version.is_none());
+        let (key,expected) = wire_precondition(pre,create)?;
+        let db = self.0.d1()?;
+        let (row,receipt) = self.write_result("SaveCaseReplyTemplate",
+            owner::reply_templates::save(&self.context(&db,&key),&input.template_id,expected.unwrap_or_default(),
+                crm_support::reply_templates::Content { name: input.name, text: input.text, steps: input.steps, active: input.active }).await,
+            |row|row.version)?;
+        RpcResponse::ok(wire::SaveCaseReplyTemplateResponse { template: Some(template_wire(row)).into(), receipt: Some(receipt).into(), ..Default::default() })
+    }
+
+    #[worker::send]
+    async fn list_case_reply_templates(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListCaseReplyTemplatesRequest>,
+    ) -> ServiceResult<wire::ListCaseReplyTemplatesResponse> {
+        let input = req.to_owned_message();
+        if let Some(id) = input.template_id.as_deref() { checked_id(id)?; }
+        if input.include_history && input.template_id.is_none() {
+            return Err(ConnectError::invalid_argument("SUPPORT_TEMPLATE_ID_REQUIRED"));
+        }
+        let (cursor,size) = page(input.page.as_option())?;
+        if !cursor.is_empty() {
+            if input.include_history {
+                if cursor.parse::<i64>().ok().filter(|v|*v>0).is_none() {
+                    return Err(ConnectError::invalid_argument("SUPPORT_TEMPLATE_CURSOR_INVALID"));
+                }
+            } else { checked_id(cursor)?; }
+        }
+        let db = self.0.d1()?;
+        let (rows,next) = owner::reply_templates::list(&db,&self.0.tenant,input.template_id.as_deref(),input.include_history,cursor,size).await.map_err(|e|self.read_error(e))?;
+        let confirmed = if let (Some(id),Some(key)) = (input.template_id.as_deref(),receipt_key(input.receipt_idempotency_key.as_deref())?) {
+            owner::reply_templates::evidence(&db,&self.0.tenant,id,key).await.map_err(|e|self.read_error(e))?
+                .map(|(version,original_request_id)|core_v2::MutationCommitEvidence { request_id:self.0.request_id.clone(), resource_version:version, original_request_id, ..Default::default() })
+        } else { None };
+        RpcResponse::ok(wire::ListCaseReplyTemplatesResponse { templates:rows.into_iter().map(template_wire).collect(),page_info:page_info(next).into(), can_write:self.0.admin, confirmed_mutation:confirmed.into(), ..Default::default() })
+    }
+
+    #[worker::send]
     async fn add_case_public_reply(
         &self,
         _ctx: RequestContext,
@@ -919,6 +979,7 @@ impl wire::CaseService for SupportV2Service {
                 expected.unwrap_or_default(),
                 &input.text,
                 None,
+                input.template_use.as_option().map(|app|owner::reply_templates::Application { template_id: app.template_id.clone(), template_version: app.template_version, completed_steps: app.completed_steps.clone() }),
             )
             .await,
             |record| record.version,
@@ -975,12 +1036,15 @@ impl wire::CaseService for SupportV2Service {
         } else {
             None
         };
+        let first = owner::first_public_response(&db, &self.0.tenant, &input.case_id, version).await.map_err(|e|self.read_error(e))?;
         RpcResponse::ok(wire::ListCasePublicRepliesResponse {
             replies: replies.into_iter().map(public_reply_wire).collect(),
             conversation_version: version,
             page_info: page_info(next).into(),
             can_write: self.0.admin,
             confirmed_mutation: confirmed.into(),
+            first_public_response_at: first.as_ref().map(|r|time(r.occurred_at)).into(),
+            first_public_response_version: first.map(|r|r.version),
             ..Default::default()
         })
     }
@@ -1206,6 +1270,7 @@ impl wire::CaseService for SupportV2Service {
                 expected.unwrap_or_default(),
                 &input.text,
                 Some(&scope.grant_id),
+                None,
             )
             .await,
             |row| row.version,

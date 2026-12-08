@@ -10,6 +10,8 @@ import {ServiceAnalytics,CaseFeedbackEvidencePanel} from "./ServiceAnalytics";
 import styles from "./ServiceScreen.module.css";
 import {ServiceRouting} from "./ServiceRouting";
 import {CasePortalGrants} from "./ServicePortalScreen";
+import {ReplyTemplatePanel} from "./ReplyTemplatePanel";
+import type {CaseReplyTemplate} from "@ultimate-crm/client/cloudflare";
 import {CaseCoveragePanel} from "./CaseCoveragePanel";
 import {AccountPicker,PartyPicker,PartyName,AccountName} from "./Pickers";
 import {enumValue} from "./enumFields";
@@ -977,10 +979,12 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
 function CasePublicReplies({record,canWrite,parentLocked}:{record:Case;canWrite:boolean;parentLocked:boolean}){
   const [cursor,setCursor]=useState("");
   const [reply,setReply]=useState("");
+  const [template,setTemplate]=useState<CaseReplyTemplate>();
+  const [completed,setCompleted]=useState<string[]>([]);
   const query=useQuery(useCallback((signal:AbortSignal)=>api.support.listCasePublicReplies({
     caseId:record.caseId,page:{pageSize:25,pageToken:cursor},
   },{signal}),[record.caseId,cursor]));
-  const refresh=async()=>{setReply("");setCursor("");await query.reload();};
+  const refresh=async()=>{setReply("");setTemplate(undefined);setCompleted([]);setCursor("");await query.reload();};
   const mutation=useMutation({
     storageKey:"crm.service.public-reply.pending.v1."+record.caseId,
     lookup:async({resourceId,key},signal)=>(await api.support.listCasePublicReplies({
@@ -993,25 +997,30 @@ function CasePublicReplies({record,canWrite,parentLocked}:{record:Case;canWrite:
     <h3>Ответы клиенту</h3>
     <p>Публичная переписка обращения. Внутренние заметки сюда не попадают. Сохранение ответа не означает доставку по внешнему каналу.</p>
     <QueryNotice query={query}/>
+    <p>Первый опубликованный ответ: {query.data?.firstPublicResponseAt?dateText(query.data.firstPublicResponseAt):"ещё не опубликован"}. Это не внутренний переход «В работу» и не подтверждение внешней доставки.</p>
     {query.data?.replies.map(item=><div key={item.version.toString()}>
       <p>{item.text}</p>
       <p>{dateText(item.occurredAt)} · {item.fromCustomer?"Клиент":"Поддержка"} · {item.authorIdentity} · Ответ {item.version.toString()} · Обращение v{item.caseVersion.toString()}</p>
+      {item.templateUse&&<details><summary>Шаблон {item.templateUse.templateId} · v{item.templateUse.templateVersion.toString()}</summary><ul>{item.templateUse.completedSteps.map(step=><li key={step}>{step}</li>)}</ul></details>}
     </div>)}
     {!query.busy&&!query.error&&query.data?.replies.length===0&&<p>Ответов пока нет.</p>}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy||busy}
       onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+    {canWrite&&query.data?.canWrite&&<ReplyTemplatePanel disabled={busy} onSelect={value=>{mutation.changed();setTemplate(value);setCompleted([]);if(value)setReply(value.text);}}/>}
     {canWrite&&query.data?.canWrite&&<form onSubmit={event=>{
       event.preventDefault();
       const version=query.data?.conversationVersion;
       if(version===undefined)return;
       void mutation.runIntent(()=>prepareMutation(api.support.addCasePublicReply,{
         caseId:record.caseId,expectedCaseVersion:record.version,text:reply,
+        ...(template?{templateUse:{templateId:template.templateId,templateVersion:template.version,completedSteps:template.steps.filter(step=>completed.includes(step))}}:{}),
         precondition:{idempotencyKey:mutation.key,...(version>0n?{expectedVersion:version}:{})},
       },record.caseId),refresh);
     }}>
+      {template&&<div><p>Выбран шаблон «{template.name}» v{template.version.toString()}</p><Button variant="secondary" disabled={busy} onClick={()=>{mutation.changed();setTemplate(undefined);setCompleted([]);}}>Убрать шаблон</Button>{template.steps.map(step=><label key={step}><input type="checkbox" checked={completed.includes(step)} disabled={busy} onChange={event=>{mutation.changed();setCompleted(old=>event.target.checked?[...old,step]:old.filter(value=>value!==step));}}/>{step}</label>)}</div>}
       <label>Текст ответа клиенту<textarea required maxLength={16000} value={reply}
         onChange={event=>{mutation.changed();setReply(event.target.value);}} disabled={busy}/></label>
-      <Button type="submit" disabled={busy||query.busy||query.stale||!!query.error||!reply.trim()}>Сохранить ответ клиенту</Button>
+      <Button type="submit" disabled={busy||query.busy||query.stale||!!query.error||!reply.trim()||!!template&&completed.length!==template.steps.length}>Сохранить ответ клиенту</Button>
     </form>}
     <MutationNotice state={mutation}/>
   </section>;

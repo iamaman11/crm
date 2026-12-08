@@ -107,7 +107,10 @@ export async function verifyServicePublicRepliesUpgrade(cwd:string){
     await fails("SUPPORT_IMMUTABLE","DELETE FROM crm_support_public_replies");
     assert.deepEqual(await sql("SELECT version,case_version,body FROM crm_support_public_replies"),[{version:1,case_version:2,body:"Public answer"}]);
     assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE action='support.case.public_reply'"))[0]?.n,1);
+    await sql("INSERT INTO crm_support_reply_template_versions(tenant,template_id,version,name,body,steps,active,occurred_at,actor,idem_key,idem_digest,request_id) VALUES('t','template',1,'Reply','Body','[\"Check\"]',1,22,?,'template-key',?,'template-request')",actor,digest);
+    await fails("SUPPORT_IMMUTABLE","UPDATE crm_support_reply_template_versions SET body='changed'");
     await worker.applyD1Migrations("DB");
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_reply_template_versions"))[0]?.n,1);
     assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_public_replies"))[0]?.n,1);
     assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
     console.log(JSON.stringify({event:"crm.service.public-replies.populated-d1-upgrade",result:"PASS",prior_migrations:frozenNames.length,preserved_tables:tableNames.length,immutable:true,role_guard:true,reapply:true}));

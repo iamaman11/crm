@@ -79,6 +79,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.support.v2.CaseService.AddInternalNote
+    - id: support.save.case.reply_template
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.SaveCaseReplyTemplate
+    - id: support.list.case.reply_templates
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListCaseReplyTemplates
     - id: support.add.case.public_reply
       version: 2.0.0
       binding:

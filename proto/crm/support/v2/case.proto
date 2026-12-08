@@ -396,6 +396,47 @@ message GetServiceReportResponse {
   bool complete_scope = 7;
 }
 
+// A staff reply template can include a bounded, explicit resolution checklist.
+// Applying a template never implies that the Case is resolved or a channel sent.
+message CaseReplyTemplate {
+  string template_id = 1;
+  int64 version = 2;
+  string name = 3;
+  string text = 4;
+  repeated string steps = 5;
+  bool active = 6;
+  google.protobuf.Timestamp occurred_at = 7;
+}
+message SaveCaseReplyTemplateRequest {
+  string template_id = 1;
+  string name = 2;
+  string text = 3;
+  repeated string steps = 4;
+  bool active = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message SaveCaseReplyTemplateResponse {
+  CaseReplyTemplate template = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListCaseReplyTemplatesRequest {
+  optional string template_id = 1;
+  bool include_history = 2;
+  crm.core.v2.PageRequest page = 3;
+  optional string receipt_idempotency_key = 4;
+}
+message ListCaseReplyTemplatesResponse {
+  repeated CaseReplyTemplate templates = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 4;
+}
+message CaseReplyTemplateUse {
+  string template_id = 1;
+  int64 template_version = 2;
+  repeated string completed_steps = 3;
+}
+
 // A reply is published to the case conversation, not dispatched to a transport.
 message CasePublicReply {
   int64 version = 1;
@@ -405,6 +446,7 @@ message CasePublicReply {
   string author_identity = 5;
   string request_id = 6;
   bool from_customer = 7;
+  CaseReplyTemplateUse template_use = 8;
 }
 
 message AddCasePublicReplyRequest {
@@ -413,6 +455,7 @@ message AddCasePublicReplyRequest {
   string text = 3;
   // No expected version for an empty conversation; otherwise the current reply head.
   crm.core.v2.MutationPrecondition precondition = 4;
+  CaseReplyTemplateUse template_use = 5;
 }
 
 message AddCasePublicReplyResponse {
@@ -432,6 +475,9 @@ message ListCasePublicRepliesResponse {
   crm.core.v2.PageInfo page_info = 3;
   bool can_write = 4;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 5;
+  // Actual first staff publication, independent of the legacy Start milestone.
+  google.protobuf.Timestamp first_public_response_at = 6;
+  optional int64 first_public_response_version = 7;
 }
 
 // A grant permits one contact's signed identity to access ONE case. It does
@@ -535,6 +581,12 @@ message SearchPortalKnowledgeResponse {
 }
 
 service CaseService {
+  rpc SaveCaseReplyTemplate(SaveCaseReplyTemplateRequest) returns (SaveCaseReplyTemplateResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCaseReplyTemplates(ListCaseReplyTemplatesRequest) returns (ListCaseReplyTemplatesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc IssueCasePortalGrant(IssueCasePortalGrantRequest) returns (IssueCasePortalGrantResponse) {
     option idempotency_level = IDEMPOTENT;
   }

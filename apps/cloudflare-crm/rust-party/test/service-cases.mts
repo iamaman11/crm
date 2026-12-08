@@ -374,6 +374,36 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_public_replies WHERE tenant=? AND case_id=?",tenantId,caseId))[0]?.n,4);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.service.portal.native",result:"PASS",cross_workspace_scope:true,contact_revocation:true,staff_denial:true,draft_hidden:true,reply_replay:true,no_membership:true}));
+  // Template application uses the existing public reply and original receipt.
+  const templateId=randomUUID();
+  const template={templateId,name:"Contract follow-up",text:"Template answer",steps:["Check coverage","Confirm resolution"],active:true,precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,c.saveCaseReplyTemplate,viewer,template)).status,403);
+  const createdTemplate=(await fixtureRpc(dispatch,c.saveCaseReplyTemplate,admin,template)).body;
+  assert.equal(createdTemplate.template?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,c.saveCaseReplyTemplate,admin,template)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,c.saveCaseReplyTemplate,admin,{...template,name:"Changed"})).status,409);
+  assert.equal((await fixtureRpc(dispatch,c.listCaseReplyTemplates,tenantB,{templateId})).body.templates.length,0);
+  const tplRead=(await fixtureRpc(dispatch,c.listCaseReplyTemplates,viewer,{templateId,receiptIdempotencyKey:template.precondition.idempotencyKey})).body;
+  assert.equal(tplRead.confirmedMutation?.originalRequestId,createdTemplate.receipt?.originalRequestId);
+  const templated={caseId,expectedCaseVersion:11n,text:"Edited template answer",templateUse:{templateId,templateVersion:1n,completedSteps:template.steps},precondition:pre(4n)};
+  assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,admin,{...templated,templateUse:{...templated.templateUse,completedSteps:[template.steps[0]!]}})).status,400);
+  const applied=(await fixtureRpc(dispatch,c.addCasePublicReply,admin,templated)).body;
+  assert.equal(applied.reply?.version,5n);
+  assert.deepEqual(applied.reply?.templateUse?.completedSteps,template.steps);
+  const update={...template,text:"New version",steps:["New check"],active:false,precondition:pre(1n)};
+  assert.equal((await fixtureRpc(dispatch,c.saveCaseReplyTemplate,admin,update)).body.template?.version,2n);
+  assert.equal((await fixtureRpcError(dispatch,c.addCasePublicReply,admin,{...templated,precondition:pre(5n)})).status,409);
+  assert.equal((await fixtureRpc(dispatch,c.addCasePublicReply,admin,templated)).body.receipt?.replayed,true);
+  const history=(await fixtureRpc(dispatch,c.listCaseReplyTemplates,viewer,{templateId,includeHistory:true,page:{pageSize:1}})).body;
+  assert.equal(history.templates[0]?.version,2n);
+  assert.equal((await fixtureRpc(dispatch,c.listCaseReplyTemplates,viewer,{templateId,includeHistory:true,page:{pageSize:1,pageToken:history.pageInfo?.nextPageToken??""}})).body.templates[0]?.version,1n);
+  const afterTemplates=(await fixtureRpc(dispatch,c.listCasePublicReplies,viewer,{caseId})).body;
+  assert.equal(afterTemplates.firstPublicResponseVersion,1n);
+  assert.deepEqual(afterTemplates.firstPublicResponseAt,added.body.reply?.occurredAt);
+  assert.deepEqual(afterTemplates.replies.at(-1)?.templateUse?.completedSteps,template.steps);
+  await assert.rejects(sql("UPDATE crm_support_reply_template_versions SET name='tampered' WHERE tenant=? AND template_id=?",tenantId,templateId));
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.service.reply-templates.native",result:"PASS",cas:true,immutable:true,guide_confirmation:true,retired_template_denied:true,original_reply_replay:true,first_public_response:true,tenant:true}));
   return {foreignAccount:{id:foreignAccount,name:"Support account "+foreignAccount}};
 }
 
