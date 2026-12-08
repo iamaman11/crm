@@ -40,8 +40,8 @@ export function CaseServiceExceptions({record,parentLocked}:{record:Case;parentL
         precondition:{idempotencyKey:mutation.key,...(version>0n?{expectedVersion:version}:{})},
       },record.caseId),refresh);
     }}>
-      <FormGrid><SelectField label="Решение" value={kind} onChange={event=>{mutation.changed();setKind(event.target.value);}}>{kinds.map(([value,label])=><option key={value} value={value}>{label}</option>)}</SelectField>
-        <label>Причина<textarea required maxLength={4000} value={reason} onChange={event=>{mutation.changed();setReason(event.target.value);}}/></label>
+      <FormGrid><SelectField label="Вид ручного решения" value={kind} onChange={event=>{mutation.changed();setKind(event.target.value);}}>{kinds.map(([value,label])=><option key={value} value={value}>{label}</option>)}</SelectField>
+        <label>Причина ручного решения<textarea required maxLength={4000} value={reason} onChange={event=>{mutation.changed();setReason(event.target.value);}}/></label>
       </FormGrid>
       <Button type="submit" disabled={busy||!!query.error||!reason.trim()||!selected}>Записать ручное решение</Button>
     </form>}

@@ -583,6 +583,17 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
   await expect(replyPanel.getByText("Browser public answer",{exact:true})).toBeVisible();
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_public_replies WHERE tenant=? AND case_id=?",tenantA,caseId))[0]?.n,1);
   checkpoint("service-public-reply-reload");
+  // Distinct accessible labels preserve the case lifecycle editor and let staff
+  // record a manual decision without mutating the case or commercial owner.
+  const exceptionReason="Browser manual service decision "+runId;
+  await page.getByLabel("Причина ручного решения",{exact:true}).fill(exceptionReason);
+  await mutate(page.getByRole("button",{name:"Записать ручное решение",exact:true}),c.recordCaseServiceException);
+  await expect(page.getByText(exceptionReason,{exact:false})).toBeVisible();
+  await reloadDocument();
+  await expect(page.getByText(exceptionReason,{exact:false})).toBeVisible();
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_service_exceptions WHERE tenant=? AND case_id=? AND reason=?",tenantA,caseId,exceptionReason))[0]?.n,1);
+  assert.equal((await sql("SELECT version FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0]?.version,7);
+  checkpoint("service-manual-exception-reload");
   await navigate("contacts?partyId="+encodeURIComponent(partyId),"Контакты");
   const existingContact=(await sql("SELECT id FROM crm_contact_point_records WHERE tenant=? AND party_id=? AND json_extract(state,'$.normalized_value')=? AND json_extract(state,'$.status')='active' LIMIT 1",tenantA,partyId,adminIdentity))[0]?.id;
   let portalContactId=typeof existingContact==="string"?existingContact:"";
@@ -635,5 +646,7 @@ export async function verifyBrowserServiceCasesViewer(page:Page,base:string,case
   const replyPanel=page.getByRole("region",{name:"Ответы клиенту"});
   await expect(replyPanel.getByText("Browser public answer",{exact:true})).toBeVisible();
   await expect(replyPanel.getByRole("button",{name:"Сохранить ответ клиенту",exact:true})).toHaveCount(0);
+  await expect(page.getByText(/^Продолжить обслуживание · Browser manual service decision /)).toBeVisible();
+  await expect(page.getByRole("button",{name:"Записать ручное решение",exact:true})).toHaveCount(0);
   await verifyBrowserServiceRoutingViewer(page);
 }
