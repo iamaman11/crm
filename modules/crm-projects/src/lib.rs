@@ -14,7 +14,9 @@ pub type DomainResult<T> = Result<T, &'static str>;
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 120
-        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         && value != "."
         && value != ".."
 }
@@ -52,7 +54,9 @@ impl Owner {
 }
 
 pub fn next_version(current: i64) -> DomainResult<i64> {
-    current.checked_add(1).filter(|v| *v <= 9_000_000_000_000_000)
+    current
+        .checked_add(1)
+        .filter(|v| *v <= 9_000_000_000_000_000)
         .ok_or("PROJECTS_VERSION_EXHAUSTED")
 }
 

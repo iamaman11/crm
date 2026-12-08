@@ -15,12 +15,20 @@ impl LocalTime {
     /// Explicit offset identifies one of the two instants in a repeated local
     /// time. A nonexistent local time or an incorrect offset fails closed.
     pub fn resolve(&self, zone: &TimeZone) -> DomainResult<i64> {
-        let civil: DateTime = self.civil.parse().map_err(|_| "PROJECTS_LOCAL_TIME_INVALID")?;
+        let civil: DateTime = self
+            .civil
+            .parse()
+            .map_err(|_| "PROJECTS_LOCAL_TIME_INVALID")?;
         if civil.to_string() != self.civil || civil.subsec_nanosecond() != 0 {
             return Err("PROJECTS_LOCAL_TIME_INVALID");
         }
-        let wall = TimeZone::UTC.to_timestamp(civil).map_err(|_| "PROJECTS_LOCAL_TIME_INVALID")?.as_second();
-        let utc = wall.checked_sub(i64::from(self.offset_seconds)).ok_or("PROJECTS_LOCAL_TIME_INVALID")?;
+        let wall = TimeZone::UTC
+            .to_timestamp(civil)
+            .map_err(|_| "PROJECTS_LOCAL_TIME_INVALID")?
+            .as_second();
+        let utc = wall
+            .checked_sub(i64::from(self.offset_seconds))
+            .ok_or("PROJECTS_LOCAL_TIME_INVALID")?;
         if !instant(utc) {
             return Err("PROJECTS_LOCAL_TIME_INVALID");
         }
@@ -44,7 +52,11 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(timezone: String, local_start: LocalTime, local_end: LocalTime) -> DomainResult<Self> {
+    pub fn new(
+        timezone: String,
+        local_start: LocalTime,
+        local_end: LocalTime,
+    ) -> DomainResult<Self> {
         if timezone.trim() != timezone || timezone.is_empty() || timezone.len() > 100 {
             return Err("PROJECTS_TIMEZONE_INVALID");
         }
@@ -54,11 +66,21 @@ impl Window {
         if end <= start || end - start > 31 * 86_400 {
             return Err("PROJECTS_WINDOW_INVALID");
         }
-        Ok(Self { timezone, local_start, local_end, start, end })
+        Ok(Self {
+            timezone,
+            local_start,
+            local_end,
+            start,
+            end,
+        })
     }
 
     pub fn validate(&self) -> DomainResult<()> {
-        let resolved = Self::new(self.timezone.clone(), self.local_start.clone(), self.local_end.clone())?;
+        let resolved = Self::new(
+            self.timezone.clone(),
+            self.local_start.clone(),
+            self.local_end.clone(),
+        )?;
         if resolved != *self {
             return Err("PROJECTS_WINDOW_INVALID");
         }
@@ -126,20 +148,26 @@ impl ResourceProfile {
     ) -> DomainResult<()> {
         self.validate()?;
         window.validate()?;
-        if !self.active || (!territory.is_empty() && !self.territories.iter().any(|t| t == territory)) {
+        if !self.active
+            || (!territory.is_empty() && !self.territories.iter().any(|t| t == territory))
+        {
             return Err("PROJECTS_TERRITORY_MISMATCH");
         }
         if required.iter().any(|r| !available_skills.contains(r)) {
             return Err("PROJECTS_SKILL_MISMATCH");
         }
-        let period = self.availability.iter().find(|w| w.contains(window))
+        let period = self
+            .availability
+            .iter()
+            .find(|w| w.contains(window))
             .ok_or("PROJECTS_RESOURCE_UNAVAILABLE")?;
         if existing.iter().any(|w| w.overlaps(window)) {
             return Err("PROJECTS_SLOT_CONFLICT");
         }
-        let occupied = existing.iter().map(|w| {
-            (w.end.min(period.end) - w.start.max(period.start)).max(0)
-        }).sum::<i64>();
+        let occupied = existing
+            .iter()
+            .map(|w| (w.end.min(period.end) - w.start.max(period.start)).max(0))
+            .sum::<i64>();
         if occupied + window.end - window.start > i64::from(self.capacity_minutes) * 60 {
             return Err("PROJECTS_CAPACITY_EXCEEDED");
         }
@@ -167,10 +195,15 @@ pub struct Reservation {
 impl Reservation {
     fn validate(&self) -> DomainResult<()> {
         let ids: BTreeSet<_> = self.skills.iter().map(|s| s.id.as_str()).collect();
-        if !identity(&self.member) || self.profile_version <= 0
-            || self.territory.len() > 120 || self.skills.len() > 64
+        if !identity(&self.member)
+            || self.profile_version <= 0
+            || self.territory.len() > 120
+            || self.skills.len() > 64
             || ids.len() != self.skills.len()
-            || self.skills.iter().any(|s| !valid_id(&s.id) || s.version <= 0)
+            || self
+                .skills
+                .iter()
+                .any(|s| !valid_id(&s.id) || s.version <= 0)
         {
             return Err("PROJECTS_RESERVATION_INVALID");
         }
@@ -191,17 +224,29 @@ pub struct Appointment {
 
 impl Appointment {
     pub fn create(
-        id: String, title: String, account_id: String,
-        work_order_id: Option<String>, reservation: Reservation,
+        id: String,
+        title: String,
+        account_id: String,
+        work_order_id: Option<String>,
+        reservation: Reservation,
     ) -> DomainResult<Self> {
-        if !valid_id(&id) || !valid_id(&account_id) || !label(&title, 240)
+        if !valid_id(&id)
+            || !valid_id(&account_id)
+            || !label(&title, 240)
             || work_order_id.as_ref().is_some_and(|id| !valid_id(id))
         {
             return Err("PROJECTS_APPOINTMENT_INVALID");
         }
         reservation.validate()?;
-        Ok(Self { id, version: 1, title, account_id, work_order_id,
-            status: AppointmentStatus::Reserved, reservation })
+        Ok(Self {
+            id,
+            version: 1,
+            title,
+            account_id,
+            work_order_id,
+            status: AppointmentStatus::Reserved,
+            reservation,
+        })
     }
 
     pub fn reschedule(&self, reservation: Reservation) -> DomainResult<Self> {
@@ -231,7 +276,10 @@ mod tests {
     use super::*;
 
     fn local(civil: &str, offset_seconds: i32) -> LocalTime {
-        LocalTime { civil: civil.into(), offset_seconds }
+        LocalTime {
+            civil: civil.into(),
+            offset_seconds,
+        }
     }
 
     fn window(a: &str, b: &str) -> Window {
@@ -253,15 +301,53 @@ mod tests {
         let period = window("2026-12-08T08:00:00", "2026-12-08T18:00:00");
         let morning = window("2026-12-08T08:00:00", "2026-12-08T09:00:00");
         let next = window("2026-12-08T09:00:00", "2026-12-08T10:00:00");
-        let profile = ResourceProfile { member: "tech@example.test".into(), version: 1, active: true,
-            territories: vec!["north".into()], availability: vec![period], capacity_minutes: 120 };
+        let profile = ResourceProfile {
+            member: "tech@example.test".into(),
+            version: 1,
+            active: true,
+            territories: vec!["north".into()],
+            availability: vec![period],
+            capacity_minutes: 120,
+        };
         assert!(!morning.overlaps(&next));
-        assert!(profile.check_assignment(&next, "north", &[], &[], std::slice::from_ref(&morning)).is_ok());
-        assert_eq!(profile.check_assignment(&morning, "north", &[], &[], std::slice::from_ref(&morning)), Err("PROJECTS_SLOT_CONFLICT"));
-        assert_eq!(profile.check_assignment(&next, "south", &[], &[], &[]), Err("PROJECTS_TERRITORY_MISMATCH"));
-        assert_eq!(profile.check_assignment(&next, "north", &[SkillRef { id: "s".into(), version: 2 }],
-            &[SkillRef { id: "s".into(), version: 1 }], &[]), Err("PROJECTS_SKILL_MISMATCH"));
-        assert_eq!(profile.check_assignment(&window("2026-12-08T10:00:00", "2026-12-08T12:00:00"),
-            "north", &[], &[], &[morning]), Err("PROJECTS_CAPACITY_EXCEEDED"));
+        assert!(
+            profile
+                .check_assignment(&next, "north", &[], &[], std::slice::from_ref(&morning))
+                .is_ok()
+        );
+        assert_eq!(
+            profile.check_assignment(&morning, "north", &[], &[], std::slice::from_ref(&morning)),
+            Err("PROJECTS_SLOT_CONFLICT")
+        );
+        assert_eq!(
+            profile.check_assignment(&next, "south", &[], &[], &[]),
+            Err("PROJECTS_TERRITORY_MISMATCH")
+        );
+        assert_eq!(
+            profile.check_assignment(
+                &next,
+                "north",
+                &[SkillRef {
+                    id: "s".into(),
+                    version: 2
+                }],
+                &[SkillRef {
+                    id: "s".into(),
+                    version: 1
+                }],
+                &[]
+            ),
+            Err("PROJECTS_SKILL_MISMATCH")
+        );
+        assert_eq!(
+            profile.check_assignment(
+                &window("2026-12-08T10:00:00", "2026-12-08T12:00:00"),
+                "north",
+                &[],
+                &[],
+                &[morning]
+            ),
+            Err("PROJECTS_CAPACITY_EXCEEDED")
+        );
     }
 }

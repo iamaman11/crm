@@ -172,13 +172,24 @@ pub enum Action {
     Transition(ProjectStatus),
     AddWorkstream(Workstream),
     SaveMilestone(Milestone),
-    SetChecklist { milestone_id: String, item_id: String, completed: bool },
+    SetChecklist {
+        milestone_id: String,
+        item_id: String,
+        completed: bool,
+    },
     LinkTask(TaskLink),
     CompleteMilestone(String),
     RecordRiskIssueDecision(ProjectRecord),
-    ResolveRecord { record_id: String, resolution: String },
+    ResolveRecord {
+        record_id: String,
+        resolution: String,
+    },
     RecordObservation(Observation),
-    ApplyTemplate { template: WorkTemplate, period_key: String, application_id: String },
+    ApplyTemplate {
+        template: WorkTemplate,
+        period_key: String,
+        application_id: String,
+    },
 }
 
 fn unique_ids<'a>(ids: impl Iterator<Item = &'a str>) -> bool {
@@ -206,15 +217,15 @@ fn validate_checklist(items: &[ChecklistItem]) -> DomainResult<()> {
     Ok(())
 }
 
-fn validate_graph<'a>(
-    graph: impl Iterator<Item = (&'a str, &'a [String])>,
-) -> DomainResult<()> {
+fn validate_graph<'a>(graph: impl Iterator<Item = (&'a str, &'a [String])>) -> DomainResult<()> {
     let graph: BTreeMap<_, _> = graph.collect();
     let mut completed = BTreeSet::new();
     for (&id, deps) in &graph {
         if deps.len() > MAX_MILESTONES
             || !unique_ids(deps.iter().map(String::as_str))
-            || deps.iter().any(|d| d == id || !graph.contains_key(d.as_str()))
+            || deps
+                .iter()
+                .any(|d| d == id || !graph.contains_key(d.as_str()))
         {
             return Err("PROJECTS_DEPENDENCY_INVALID");
         }
@@ -255,7 +266,11 @@ impl WorkTemplate {
                 return Err("PROJECTS_TEMPLATE_INVALID");
             }
         }
-        validate_graph(self.milestones.iter().map(|m| (m.id.as_str(), m.dependencies.as_slice())))
+        validate_graph(
+            self.milestones
+                .iter()
+                .map(|m| (m.id.as_str(), m.dependencies.as_slice())),
+        )
     }
 }
 
@@ -306,10 +321,17 @@ impl Project {
                 return Err("PROJECTS_MILESTONE_INVALID");
             }
         }
-        validate_graph(self.milestones.iter().map(|m| (m.id.as_str(), m.dependencies.as_slice())))?;
+        validate_graph(
+            self.milestones
+                .iter()
+                .map(|m| (m.id.as_str(), m.dependencies.as_slice())),
+        )?;
         for m in self.milestones.iter().filter(|m| m.completed_at.is_some()) {
             if m.dependencies.iter().any(|d| {
-                !self.milestones.iter().any(|p| &p.id == d && p.completed_at.is_some())
+                !self
+                    .milestones
+                    .iter()
+                    .any(|p| &p.id == d && p.completed_at.is_some())
             }) {
                 return Err("PROJECTS_PREREQUISITE_OPEN");
             }
@@ -318,7 +340,9 @@ impl Project {
     }
 
     fn milestone_mut(&mut self, id: &str) -> DomainResult<&mut Milestone> {
-        self.milestones.iter_mut().find(|m| m.id == id)
+        self.milestones
+            .iter_mut()
+            .find(|m| m.id == id)
             .ok_or("PROJECTS_MILESTONE_NOT_FOUND")
     }
 
@@ -333,7 +357,10 @@ impl Project {
         if !instant(now) || now < self.updated_at {
             return Err("PROJECTS_TIME_INVALID");
         }
-        if matches!(self.status, ProjectStatus::Completed | ProjectStatus::Cancelled) {
+        if matches!(
+            self.status,
+            ProjectStatus::Completed | ProjectStatus::Cancelled
+        ) {
             return Err("PROJECTS_TERMINAL");
         }
         let mut next = self.clone();
@@ -343,17 +370,29 @@ impl Project {
                 next.details = details;
             }
             Action::Transition(status) => {
-                let allowed = matches!((self.status, status),
-                    (ProjectStatus::Planned, ProjectStatus::Active | ProjectStatus::Cancelled)
-                    | (ProjectStatus::Active, ProjectStatus::Paused | ProjectStatus::Completed | ProjectStatus::Cancelled)
-                    | (ProjectStatus::Paused, ProjectStatus::Active | ProjectStatus::Cancelled));
+                let allowed = matches!(
+                    (self.status, status),
+                    (
+                        ProjectStatus::Planned,
+                        ProjectStatus::Active | ProjectStatus::Cancelled
+                    ) | (
+                        ProjectStatus::Active,
+                        ProjectStatus::Paused | ProjectStatus::Completed | ProjectStatus::Cancelled
+                    ) | (
+                        ProjectStatus::Paused,
+                        ProjectStatus::Active | ProjectStatus::Cancelled
+                    )
+                );
                 if !allowed {
                     return Err("PROJECTS_TRANSITION_INVALID");
                 }
                 if status == ProjectStatus::Completed
                     && (self.milestones.is_empty()
                         || self.milestones.iter().any(|m| m.completed_at.is_none())
-                        || self.tasks.iter().any(|t| !completed_tasks.contains(&t.task_id)))
+                        || self
+                            .tasks
+                            .iter()
+                            .any(|t| !completed_tasks.contains(&t.task_id)))
                 {
                     return Err("PROJECTS_WORK_OPEN");
                 }
@@ -372,8 +411,13 @@ impl Project {
                         return Err("PROJECTS_MILESTONE_COMPLETED");
                     }
                     // Ordinary edits cannot forge checklist execution.
-                    if milestone.checklist.iter().any(|c| c.completed
-                        && !old.checklist.iter().any(|p| p.id == c.id && p.title == c.title && p.completed)) {
+                    if milestone.checklist.iter().any(|c| {
+                        c.completed
+                            && !old
+                                .checklist
+                                .iter()
+                                .any(|p| p.id == c.id && p.title == c.title && p.completed)
+                    }) {
                         return Err("PROJECTS_CHECKLIST_EXECUTION_REQUIRED");
                     }
                     *old = milestone;
@@ -384,12 +428,19 @@ impl Project {
                     next.milestones.push(milestone);
                 }
             }
-            Action::SetChecklist { milestone_id, item_id, completed } => {
+            Action::SetChecklist {
+                milestone_id,
+                item_id,
+                completed,
+            } => {
                 let m = next.milestone_mut(&milestone_id)?;
                 if m.completed_at.is_some() {
                     return Err("PROJECTS_MILESTONE_COMPLETED");
                 }
-                let item = m.checklist.iter_mut().find(|c| c.id == item_id)
+                let item = m
+                    .checklist
+                    .iter_mut()
+                    .find(|c| c.id == item_id)
                     .ok_or("PROJECTS_CHECKLIST_NOT_FOUND")?;
                 item.completed = completed;
             }
@@ -402,7 +453,11 @@ impl Project {
                 {
                     return Err("PROJECTS_TASK_LINK_INVALID");
                 }
-                if next.milestone_mut(&link.milestone_id)?.completed_at.is_some() {
+                if next
+                    .milestone_mut(&link.milestone_id)?
+                    .completed_at
+                    .is_some()
+                {
                     return Err("PROJECTS_MILESTONE_COMPLETED");
                 }
                 next.tasks.push(link);
@@ -411,7 +466,11 @@ impl Project {
                 if self.status != ProjectStatus::Active {
                     return Err("PROJECTS_TRANSITION_INVALID");
                 }
-                if self.tasks.iter().any(|t| t.milestone_id == id && !completed_tasks.contains(&t.task_id)) {
+                if self
+                    .tasks
+                    .iter()
+                    .any(|t| t.milestone_id == id && !completed_tasks.contains(&t.task_id))
+                {
                     return Err("PROJECTS_TASK_OPEN");
                 }
                 let m = next.milestone_mut(&id)?;
@@ -427,7 +486,10 @@ impl Project {
                     || record.description.len() > 4000
                     || self.records.len() >= MAX_RECORDS
                     || self.records.iter().any(|r| r.id == record.id)
-                    || record.source_id.as_ref().is_some_and(|id| !self.records.iter().any(|r| &r.id == id))
+                    || record
+                        .source_id
+                        .as_ref()
+                        .is_some_and(|id| !self.records.iter().any(|r| &r.id == id))
                     || (record.kind == RecordKind::Decision && record.source_id.is_none())
                     || record.resolved_at.is_some()
                     || !record.resolution.is_empty()
@@ -437,11 +499,17 @@ impl Project {
                 record.created_at = now;
                 next.records.push(record);
             }
-            Action::ResolveRecord { record_id, resolution } => {
+            Action::ResolveRecord {
+                record_id,
+                resolution,
+            } => {
                 if !label(&resolution, 4000) {
                     return Err("PROJECTS_RESOLUTION_INVALID");
                 }
-                let record = next.records.iter_mut().find(|r| r.id == record_id)
+                let record = next
+                    .records
+                    .iter_mut()
+                    .find(|r| r.id == record_id)
                     .ok_or("PROJECTS_RECORD_NOT_FOUND")?;
                 if record.resolved_at.is_some() {
                     return Err("PROJECTS_RECORD_RESOLVED");
@@ -453,11 +521,20 @@ impl Project {
                 if !valid_id(&observation.id)
                     || !label(&observation.source_reference, 240)
                     || self.observations.len() >= MAX_RECORDS
-                    || self.observations.iter().any(|o| o.id == observation.id || o.source_reference == observation.source_reference)
-                    || !self.milestones.iter().any(|m| m.id == observation.milestone_id)
-                    || observation.seconds.is_some_and(|s| !(0..=31_536_000).contains(&s))
+                    || self.observations.iter().any(|o| {
+                        o.id == observation.id || o.source_reference == observation.source_reference
+                    })
+                    || !self
+                        .milestones
+                        .iter()
+                        .any(|m| m.id == observation.milestone_id)
+                    || observation
+                        .seconds
+                        .is_some_and(|s| !(0..=31_536_000).contains(&s))
                     || observation.cost.as_ref().is_some_and(|c| {
-                        c.minor_units < 0 || c.currency_code.len() != 3 || !c.currency_code.bytes().all(|b| b.is_ascii_uppercase())
+                        c.minor_units < 0
+                            || c.currency_code.len() != 3
+                            || !c.currency_code.bytes().all(|b| b.is_ascii_uppercase())
                     })
                 {
                     return Err("PROJECTS_OBSERVATION_INVALID");
@@ -467,31 +544,40 @@ impl Project {
                 observation.recorded_at = now;
                 next.observations.push(observation);
             }
-            Action::ApplyTemplate { template, period_key, application_id } => {
+            Action::ApplyTemplate {
+                template,
+                period_key,
+                application_id,
+            } => {
                 template.validate()?;
                 if !valid_id(&period_key)
                     || !valid_id(&application_id)
                     || self.applications.len() >= MAX_MILESTONES
-                    || self.applications.iter().any(|a| a.application_id == application_id
-                        || (a.template_id == template.id && a.period_key == period_key))
+                    || self.applications.iter().any(|a| {
+                        a.application_id == application_id
+                            || (a.template_id == template.id && a.period_key == period_key)
+                    })
                 {
                     return Err("PROJECTS_TEMPLATE_ALREADY_APPLIED");
                 }
                 let scoped = |id: &str| format!("{application_id}.{id}");
-                next.workstreams.extend(template.workstreams.into_iter().map(|s| Workstream {
-                    id: scoped(&s.id), title: s.title,
-                }));
-                next.milestones.extend(template.milestones.into_iter().map(|m| Milestone {
-                    id: scoped(&m.id),
-                    workstream_id: scoped(&m.workstream_id),
-                    title: m.title,
-                    owner: self.details.owner.clone(),
-                    deadline: None,
-                    dependencies: m.dependencies.iter().map(|d| scoped(d)).collect(),
-                    checklist: m.checklist,
-                    completed_at: None,
-                    customer_visible: false,
-                }));
+                next.workstreams
+                    .extend(template.workstreams.into_iter().map(|s| Workstream {
+                        id: scoped(&s.id),
+                        title: s.title,
+                    }));
+                next.milestones
+                    .extend(template.milestones.into_iter().map(|m| Milestone {
+                        id: scoped(&m.id),
+                        workstream_id: scoped(&m.workstream_id),
+                        title: m.title,
+                        owner: self.details.owner.clone(),
+                        deadline: None,
+                        dependencies: m.dependencies.iter().map(|d| scoped(d)).collect(),
+                        checklist: m.checklist,
+                        completed_at: None,
+                        customer_visible: false,
+                    }));
                 next.applications.push(TemplateApplication {
                     template_id: template.id,
                     template_version: template.version,
@@ -514,58 +600,151 @@ mod tests {
 
     fn project() -> Project {
         Project::create(
-            "p".into(), "a".into(), ProjectKind::CustomerDelivery,
-            ProjectDetails { title: "Delivery".into(), description: String::new(),
-                owner: Owner::Team("team".into()), deadline: None, customer_visible: true }, 1,
-        ).unwrap()
+            "p".into(),
+            "a".into(),
+            ProjectKind::CustomerDelivery,
+            ProjectDetails {
+                title: "Delivery".into(),
+                description: String::new(),
+                owner: Owner::Team("team".into()),
+                deadline: None,
+                customer_visible: true,
+            },
+            1,
+        )
+        .unwrap()
     }
 
     fn milestone(id: &str, dependencies: &[&str]) -> Milestone {
-        Milestone { id: id.into(), workstream_id: "s".into(), title: id.into(),
-            owner: Owner::Team("team".into()), deadline: None,
+        Milestone {
+            id: id.into(),
+            workstream_id: "s".into(),
+            title: id.into(),
+            owner: Owner::Team("team".into()),
+            deadline: None,
             dependencies: dependencies.iter().map(|s| (*s).into()).collect(),
-            checklist: Vec::new(), completed_at: None, customer_visible: false }
+            checklist: Vec::new(),
+            completed_at: None,
+            customer_visible: false,
+        }
     }
 
     #[test]
     fn dependencies_and_original_task_completion() {
         let empty = BTreeSet::new();
-        let p = project().apply(Action::AddWorkstream(Workstream { id: "s".into(), title: "Stream".into() }), 2, &empty).unwrap()
-            .apply(Action::SaveMilestone(milestone("a", &[])), 3, &empty).unwrap()
-            .apply(Action::SaveMilestone(milestone("b", &["a"])), 4, &empty).unwrap()
-            .apply(Action::Transition(ProjectStatus::Active), 5, &empty).unwrap();
-        assert_eq!(p.apply(Action::SaveMilestone(milestone("a", &["b"])), 6, &empty), Err("PROJECTS_DEPENDENCY_CYCLE"));
-        assert_eq!(p.apply(Action::CompleteMilestone("b".into()), 6, &empty), Err("PROJECTS_PREREQUISITE_OPEN"));
-        let p = p.apply(Action::LinkTask(TaskLink { milestone_id: "a".into(), task_id: "t".into(),
-            linked_version: 1, original_request_id: "receipt".into() }), 6, &empty).unwrap();
-        assert_eq!(p.apply(Action::CompleteMilestone("a".into()), 7, &empty), Err("PROJECTS_TASK_OPEN"));
+        let p = project()
+            .apply(
+                Action::AddWorkstream(Workstream {
+                    id: "s".into(),
+                    title: "Stream".into(),
+                }),
+                2,
+                &empty,
+            )
+            .unwrap()
+            .apply(Action::SaveMilestone(milestone("a", &[])), 3, &empty)
+            .unwrap()
+            .apply(Action::SaveMilestone(milestone("b", &["a"])), 4, &empty)
+            .unwrap()
+            .apply(Action::Transition(ProjectStatus::Active), 5, &empty)
+            .unwrap();
+        assert_eq!(
+            p.apply(Action::SaveMilestone(milestone("a", &["b"])), 6, &empty),
+            Err("PROJECTS_DEPENDENCY_CYCLE")
+        );
+        assert_eq!(
+            p.apply(Action::CompleteMilestone("b".into()), 6, &empty),
+            Err("PROJECTS_PREREQUISITE_OPEN")
+        );
+        let p = p
+            .apply(
+                Action::LinkTask(TaskLink {
+                    milestone_id: "a".into(),
+                    task_id: "t".into(),
+                    linked_version: 1,
+                    original_request_id: "receipt".into(),
+                }),
+                6,
+                &empty,
+            )
+            .unwrap();
+        assert_eq!(
+            p.apply(Action::CompleteMilestone("a".into()), 7, &empty),
+            Err("PROJECTS_TASK_OPEN")
+        );
         let completed = BTreeSet::from(["t".into()]);
-        let p = p.apply(Action::CompleteMilestone("a".into()), 7, &completed).unwrap()
-            .apply(Action::CompleteMilestone("b".into()), 8, &completed).unwrap()
-            .apply(Action::Transition(ProjectStatus::Completed), 9, &completed).unwrap();
+        let p = p
+            .apply(Action::CompleteMilestone("a".into()), 7, &completed)
+            .unwrap()
+            .apply(Action::CompleteMilestone("b".into()), 8, &completed)
+            .unwrap()
+            .apply(Action::Transition(ProjectStatus::Completed), 9, &completed)
+            .unwrap();
         assert_eq!(p.status, ProjectStatus::Completed);
-        assert!(p.apply(Action::Edit(p.details.clone()), 10, &completed).is_err());
+        assert!(
+            p.apply(Action::Edit(p.details.clone()), 10, &completed)
+                .is_err()
+        );
     }
 
     #[test]
     fn internal_project_cannot_be_customer_visible() {
         let p = project();
-        assert_eq!(Project::create("p".into(), "a".into(), ProjectKind::InternalOperations,
-            p.details, 1), Err("PROJECTS_DETAILS_INVALID"));
+        assert_eq!(
+            Project::create(
+                "p".into(),
+                "a".into(),
+                ProjectKind::InternalOperations,
+                p.details,
+                1
+            ),
+            Err("PROJECTS_DETAILS_INVALID")
+        );
     }
 
     #[test]
     fn immutable_template_snapshot_and_period_dedup() {
-        let template = WorkTemplate { id: "t".into(), version: 3, title: "Repeat".into(),
-            workstreams: vec![Workstream { id: "s".into(), title: "Stream".into() }],
-            milestones: vec![TemplateMilestone { id: "m".into(), workstream_id: "s".into(),
-                title: "Check".into(), dependencies: Vec::new(), checklist: Vec::new() }] };
+        let template = WorkTemplate {
+            id: "t".into(),
+            version: 3,
+            title: "Repeat".into(),
+            workstreams: vec![Workstream {
+                id: "s".into(),
+                title: "Stream".into(),
+            }],
+            milestones: vec![TemplateMilestone {
+                id: "m".into(),
+                workstream_id: "s".into(),
+                title: "Check".into(),
+                dependencies: Vec::new(),
+                checklist: Vec::new(),
+            }],
+        };
         let empty = BTreeSet::new();
-        let p = project().apply(Action::ApplyTemplate { template: template.clone(), period_key: "2026-12".into(),
-            application_id: "first".into() }, 2, &empty).unwrap();
+        let p = project()
+            .apply(
+                Action::ApplyTemplate {
+                    template: template.clone(),
+                    period_key: "2026-12".into(),
+                    application_id: "first".into(),
+                },
+                2,
+                &empty,
+            )
+            .unwrap();
         assert_eq!(p.applications[0].template_version, 3);
         assert_eq!(p.milestones[0].id, "first.m");
-        assert_eq!(p.apply(Action::ApplyTemplate { template, period_key: "2026-12".into(),
-            application_id: "second".into() }, 3, &empty), Err("PROJECTS_TEMPLATE_ALREADY_APPLIED"));
+        assert_eq!(
+            p.apply(
+                Action::ApplyTemplate {
+                    template,
+                    period_key: "2026-12".into(),
+                    application_id: "second".into()
+                },
+                3,
+                &empty
+            ),
+            Err("PROJECTS_TEMPLATE_ALREADY_APPLIED")
+        );
     }
 }
