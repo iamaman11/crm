@@ -625,9 +625,13 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
   await navigate("service?caseId="+encodeURIComponent(caseId),"Обращения");
   await expect(page.getByText("Browser customer reply",{exact:true})).toBeVisible();
   await mutate(grantPanel.getByRole("button",{name:"Отозвать доступ",exact:true}),c.revokeCasePortalGrant);
+  const deniedRead=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(c.getPortalCase)&&response.request().method()==="POST");
   await page.goto(new URL(portalHref,page.url()).toString());
+  assert.equal((await deniedRead).status(),404);
   await expect(page.getByRole("heading",{name:"Поддержка клиентов",exact:true})).toBeVisible();
   await expect(page.getByRole("button",{name:"Сохранить ответ",exact:true})).toHaveCount(0);
+  await expect(page.getByText("Browser customer reply",{exact:true})).toHaveCount(0);
+  checkpoint("service-portal-revoked-direct-link-denied");
   await navigate("service?caseId="+encodeURIComponent(caseId),"Обращения");
   await verifyBrowserServiceRouting({page,sql,tenantA,caseId,queueId,adminIdentity,runId,reloadDocument,checkpoint,assertMutation});
   return {caseId,subject};
