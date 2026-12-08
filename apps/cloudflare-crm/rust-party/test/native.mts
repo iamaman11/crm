@@ -117,7 +117,7 @@ registerNativeTests(async ({cwd,base,worker,testHarness,reloadAutomationWorker,s
  };
  await verifyTelegramAccountStorage({sql,dispatch:rpcFetch,admin,runScheduled:runTelegramScheduled});
  await verifyTelegramAccountRpc({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,runScheduled:runTelegramScheduled});
- await verifyExternalCalendar({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService});
+ await verifyExternalCalendar({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService,taskId:taskMid,accountId});
  await verifyExternalCalendarUpgrade(cwd);
 
  // Original crm-sales v2: generated binary Connect, original Deal aggregate,

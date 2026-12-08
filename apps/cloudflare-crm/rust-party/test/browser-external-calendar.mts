@@ -37,6 +37,32 @@ export async function verifyBrowserExternalCalendar({page,viewerPage,foreignPage
   await expect(page.getByRole("button",{name:"Остановить приём наблюдений",exact:true})).toBeVisible();
   assert.deepEqual(await sql("SELECT enabled,version FROM crm_external_calendar_sources WHERE tenant=? AND source_id=?",tenantA,calendarFixtureSource),[{enabled:1,version:3}]);
 
+  await expect(page.getByRole("heading",{name:"Связь с CRM",exact:true})).toBeVisible();
+  const linked=(await sql("SELECT task_id FROM crm_external_calendar_activity_links WHERE tenant=? AND source_id=? AND external_event_id='external-event-1'",tenantA,calendarFixtureSource))[0];
+  assert.ok(linked?.task_id);
+  const linkedTask=(await sql("SELECT json_extract(state,'$.subject') AS subject FROM crm_activity_task_records WHERE tenant=? AND id=?",tenantA,String(linked.task_id)))[0];
+  assert.ok(linkedTask?.subject);
+  await expect(page.getByRole("link",{name:String(linkedTask.subject),exact:true})).toBeVisible();
+
+  await page.getByRole("link",{name:/Событие календаря · external-event-2/}).click();
+  await expect(page.getByText("Подтверждено источником",{exact:true})).toBeVisible();
+  await expect(page.getByText("Источник подтвердил отказ",{exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Запросить изменение",exact:true})).toBeVisible();
+  await page.getByLabel("Изменение внешнего события",{exact:true}).selectOption("cancel");
+  const queueMethod=ExternalCalendarService.method.queueExternalCalendarChange;
+  const queuedResponse=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(queueMethod))&&r.request().method()==="POST");
+  await page.getByRole("button",{name:"Создать заявку на изменение",exact:true}).click();
+  await assertMutation(await queuedResponse,queueMethod.name);
+  await expect(page.getByText("Ожидает внешнего источника",{exact:true})).toBeVisible();
+  const cancelMethod=ExternalCalendarService.method.transitionExternalCalendarChange;
+  const cancelledResponse=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(cancelMethod))&&r.request().method()==="POST");
+  await page.getByRole("button",{name:"Отменить локальную заявку",exact:true}).click();
+  await assertMutation(await cancelledResponse,cancelMethod.name);
+  await expect(page.getByText("Ожидает внешнего источника",{exact:true})).toHaveCount(0);
+  await reloadDocument();
+  await expect(page.getByText("Локальная заявка отменена",{exact:true})).toHaveCount(2);
+  assert.deepEqual(await sql("SELECT state FROM crm_external_calendar_changes WHERE tenant=? AND source_id=? AND external_event_id='external-event-2' AND state='queued'",tenantA,calendarFixtureSource),[]);
+
   await viewerPage.setViewportSize({width:390,height:844});
   await viewerPage.goto(base+"/#"+eventHash);
   await expect(viewerPage.getByRole("heading",{name:"История наблюдений",exact:true})).toBeVisible();

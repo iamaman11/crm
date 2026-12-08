@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {ExternalCalendarService,ExternalCalendarObservationDisposition as D} from "../../../../packages/client/gen/crm/communications/v2/external_calendar_pb.js";
+import {ExternalCalendarService,ExternalCalendarObservationDisposition as D,ExternalCalendarIntentState as S} from "../../../../packages/client/gen/crm/communications/v2/external_calendar_pb.js";
+import {InteractionService,InteractionKind} from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import {dispatchFixtureRpc,fixtureRpc,fixtureRpcError,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 export const calendarFixtureSource="w9-calendar-fixture";
@@ -9,10 +10,10 @@ export const calendarFixtureLabel="W9D calendar fixture";
 type Fixture={
   dispatch:RpcDispatch;
   sql:(query:string,...params:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;knownService:string;unknownService:string;
+  admin:string;viewer:string;tenantB:string;knownService:string;unknownService:string;taskId:string;accountId:string;
 };
 
-export async function verifyExternalCalendar({dispatch,sql,admin,viewer,tenantB,knownService,unknownService}:Fixture){
+export async function verifyExternalCalendar({dispatch,sql,admin,viewer,tenantB,knownService,unknownService,taskId,accountId}:Fixture){
   const rpc=ExternalCalendarService.method;
   const sourceId=calendarFixtureSource,externalEventId="external-event-1";
   const register={sourceId,label:calendarFixtureLabel,adapterIdentity:"service:ci-fixture.access",precondition:{idempotencyKey:randomUUID()}};
@@ -138,6 +139,104 @@ export async function verifyExternalCalendar({dispatch,sql,admin,viewer,tenantB,
   assert.equal((await fixtureRpc(dispatch,rpc.getExternalCalendarMutationReceipt,viewer,{idempotencyKey:move.precondition.idempotencyKey})).body.confirmedMutation,undefined);
   assert.deepEqual(await counts(),before,"reads must not create audit, observations or receipts");
 
+  // Reuse the original Activities owners, not a calendar-specific Task store.
+  const linkKey={sourceId,externalEventId};
+  const getLink=()=>fixtureRpc(dispatch,rpc.getExternalCalendarActivityLink,viewer,linkKey);
+  const taskBefore=await sql("SELECT * FROM crm_activity_task_records WHERE tenant='tenant-a' AND id=?",taskId);
+  assert.equal(taskBefore.length,1);
+  const taskLink={...linkKey,link:{target:{case:"taskId" as const,value:taskId}},precondition:{idempotencyKey:randomUUID()}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.setExternalCalendarActivityLink,viewer,taskLink)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.setExternalCalendarActivityLink,knownService,taskLink)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.setExternalCalendarActivityLink,tenantB,taskLink)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.setExternalCalendarActivityLink,admin,{...taskLink,
+    link:{target:{case:"taskId",value:"missing-task"}}})).status,404);
+  const linked=await fixtureRpc(dispatch,rpc.setExternalCalendarActivityLink,admin,taskLink);
+  assert.equal(linked.body.receipt?.resourceVersion,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.setExternalCalendarActivityLink,admin,taskLink)).body.receipt?.replayed,true);
+  assert.equal((await getLink()).body.link?.target.case,"taskId");
+  assert.equal((await getLink()).body.link?.target.value,taskId);
+  const interactionId=randomUUID();
+  await fixtureRpc(dispatch,InteractionService.method.createInteraction,admin,{
+    interactionId,accountId,kind:InteractionKind.MEETING,text:"W9D linked interaction",
+    occurredAt:{seconds:1792888200n,nanos:0},precondition:{idempotencyKey:randomUUID()},
+  });
+  const interactionBefore=await sql("SELECT * FROM crm_activity_interactions WHERE tenant='tenant-a' AND id=?",interactionId);
+  const interactionLink={...linkKey,link:{target:{case:"interactionId" as const,value:interactionId}},
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}};
+  assert.equal((await fixtureRpc(dispatch,rpc.setExternalCalendarActivityLink,admin,interactionLink)).body.receipt?.resourceVersion,2n);
+  assert.equal((await getLink()).body.link?.target.value,interactionId);
+  const cleared=await fixtureRpc(dispatch,rpc.setExternalCalendarActivityLink,admin,{...linkKey,
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}});
+  assert.equal(cleared.body.receipt?.resourceVersion,3n);
+  assert.equal((await getLink()).body.link,undefined);
+  assert.equal((await getLink()).body.version,3n);
+  const relink={...taskLink,precondition:{idempotencyKey:randomUUID(),expectedVersion:3n}};
+  assert.equal((await fixtureRpc(dispatch,rpc.setExternalCalendarActivityLink,admin,relink)).body.receipt?.resourceVersion,4n);
+  assert.equal((await fixtureRpcError(dispatch,rpc.setExternalCalendarActivityLink,admin,{...interactionLink,
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}})).status,409);
+  assert.deepEqual(await sql("SELECT * FROM crm_activity_task_records WHERE tenant='tenant-a' AND id=?",taskId),taskBefore);
+  assert.deepEqual(await sql("SELECT * FROM crm_activity_interactions WHERE tenant='tenant-a' AND id=?",interactionId),interactionBefore);
+
+  // Local intent and provider observation are independent facts. A matched
+  // observation without the original provider receipt does not confirm intent.
+  const queue=(intentId:string,baseProviderRevision:bigint,desired:typeof first.snapshot)=>({
+    sourceId,externalEventId:secondId,intentId,baseProviderRevision,sourceVersion:1n,desired,
+    precondition:{idempotencyKey:randomUUID()},
+  });
+  const request=queue("calendar-move-1",2n,scheduled(1792891800n,60));
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueExternalCalendarChange,viewer,request)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueExternalCalendarChange,knownService,request)).status,403);
+  const queued=await fixtureRpc(dispatch,rpc.queueExternalCalendarChange,admin,request);
+  assert.equal(queued.body.receipt?.resourceVersion,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.queueExternalCalendarChange,admin,request)).body.receipt?.replayed,true);
+  const allChanges=()=>fixtureRpc(dispatch,rpc.listExternalCalendarChanges,viewer,{sourceId,externalEventId:secondId,page:{pageSize:25}});
+  const findChange=async(id:string)=>(await allChanges()).body.intents.find(item=>item.intentId===id);
+  assert.equal((await findChange(request.intentId))?.state,S.QUEUED);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueExternalCalendarChange,admin,queue("parallel-change",2n,scheduled(1792891800n,60)))).status,409);
+  const begin={sourceId,intentId:request.intentId,transition:{case:"begin" as const,value:{}},
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionExternalCalendarChange,admin,begin)).status,403);
+  const started=await fixtureRpc(dispatch,rpc.transitionExternalCalendarChange,knownService,begin);
+  assert.equal(started.body.receipt?.resourceVersion,2n);
+  const beginReplay=await fixtureRpc(dispatch,rpc.transitionExternalCalendarChange,knownService,begin);
+  assert.equal(beginReplay.body.receipt?.replayed,true);
+  assert.equal(beginReplay.body.receipt?.originalRequestId,started.body.receipt?.requestId);
+  // A replayed Begin is evidence of an earlier authorization only; adapter
+  // must reconcile, not execute another provider call.
+  const unknown={...begin,transition:{case:"markUnknown" as const,value:{}},
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}};
+  assert.equal((await fixtureRpc(dispatch,rpc.transitionExternalCalendarChange,admin,unknown)).body.receipt?.resourceVersion,3n);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionExternalCalendarChange,knownService,{...begin,
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:3n}})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionExternalCalendarChange,admin,{...unknown,
+    transition:{case:"cancel",value:{}},precondition:{idempotencyKey:randomUUID(),expectedVersion:3n}})).status,409);
+  const confirm={...begin,transition:{case:"confirm" as const,value:{providerReceiptId:"fixture-receipt-original",observationId:"second-result"}},
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:3n}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionExternalCalendarChange,knownService,confirm)).status,409);
+  const result={...second,providerRevision:3n,observationId:"second-result",snapshot:request.desired,
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}};
+  await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,result);
+  assert.equal((await findChange(request.intentId))?.state,S.UNKNOWN);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionExternalCalendarChange,admin,confirm)).status,403);
+  const confirmed=await fixtureRpc(dispatch,rpc.transitionExternalCalendarChange,knownService,confirm);
+  assert.equal(confirmed.body.receipt?.resourceVersion,4n);
+  assert.equal((await fixtureRpc(dispatch,rpc.transitionExternalCalendarChange,knownService,confirm)).body.receipt?.replayed,true);
+  assert.equal((await findChange(request.intentId))?.state,S.CONFIRMED);
+  assert.equal((await findChange(request.intentId))?.providerReceiptId,"fixture-receipt-original");
+  const proof=await fixtureRpc(dispatch,rpc.getExternalCalendarMutationReceipt,knownService,{idempotencyKey:confirm.precondition.idempotencyKey});
+  assert.equal(proof.body.confirmedMutation?.originalRequestId,confirmed.body.receipt?.requestId);
+  assert.equal((await fixtureRpc(dispatch,rpc.listExternalCalendarChanges,tenantB,{sourceId,page:{pageSize:25}})).body.intents.length,0);
+
+  const rejection=queue("calendar-move-rejected",3n,scheduled(1792888200n,120));
+  await fixtureRpc(dispatch,rpc.queueExternalCalendarChange,admin,rejection);
+  await fixtureRpc(dispatch,rpc.transitionExternalCalendarChange,knownService,{...begin,intentId:rejection.intentId,
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}});
+  await fixtureRpc(dispatch,rpc.transitionExternalCalendarChange,knownService,{...begin,intentId:rejection.intentId,
+    transition:{case:"reject",value:{providerReceiptId:"fixture-rejection"}},precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}});
+  assert.equal((await findChange(rejection.intentId))?.state,S.REJECTED);
+  const revoked=queue("calendar-move-revoked",3n,scheduled(1792888200n,120));
+  await fixtureRpc(dispatch,rpc.queueExternalCalendarChange,admin,revoked);
+
   const disable={sourceId,enabled:false,precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}};
   assert.equal((await fixtureRpcError(dispatch,rpc.setExternalCalendarSourceEnabled,viewer,disable)).status,403);
   const disabled=await fixtureRpc(dispatch,rpc.setExternalCalendarSourceEnabled,admin,disable);
@@ -149,7 +248,16 @@ export async function verifyExternalCalendar({dispatch,sql,admin,viewer,tenantB,
   assert.ok(denied.status===403||denied.status===404);
   assert.equal((await get()).body.event?.snapshot?.value.case,"cancellation");
   assert.equal((await fixtureRpc(dispatch,rpc.listExternalCalendarSources,knownService,{page:{pageSize:25}})).body.sources.length,0);
+  const blockedBegin=await fixtureRpcError(dispatch,rpc.transitionExternalCalendarChange,knownService,{...begin,intentId:revoked.intentId,
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}});
+  assert.ok(blockedBegin.status===403||blockedBegin.status===404);
+  assert.equal((await findChange(revoked.intentId))?.state,S.QUEUED);
   assert.deepEqual(await counts(),afterDisable);
+  const cancelledIntent=await fixtureRpc(dispatch,rpc.transitionExternalCalendarChange,admin,{...begin,intentId:revoked.intentId,
+    transition:{case:"cancel",value:{}},precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}});
+  assert.equal(cancelledIntent.body.receipt?.resourceVersion,2n);
+  assert.equal((await findChange(revoked.intentId))?.state,S.CANCELLED);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.native-external-calendar-intents",result:"PASS",task_interaction_links:true,begin_fence:true,unknown_no_resend:true,provider_receipt_recovery:true,rejected:true,source_revoke:true,physical_provider:false}));
   console.log(JSON.stringify({event:"crm.native-external-calendar-observations",result:"PASS",signed_source:true,dst_fold:true,replay:true,rollback:true,stale_revision:true,source_revoke:true,read_only:true,physical_provider:false}));
 }
