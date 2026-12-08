@@ -485,11 +485,14 @@ pub async fn actor(req: &Request, env: &Env) -> Result<Option<Actor>> {
         // Staff registrations remain on the enrolled CRM actor path. Only an
         // explicit direct-link header selects the scoped external partner actor.
         "/crm.sales.v2.DealService/RegisterDealPartner"
-            if req.headers().get("x-crm-partner-grant")?.is_some() => Some((
+            if req.headers().get("x-crm-partner-grant")?.is_some() =>
+        {
+            Some((
                 "x-crm-partner-grant",
                 "SELECT DISTINCT tenant FROM crm_sales_partner_grant_events WHERE grant_id=? AND json_extract(state,'$.scope.subject')=? AND COALESCE(json_extract(state,'$.scope.external_recipient'),0)=1 LIMIT 2",
                 "partner",
-            )),
+            ))
+        }
         _ => None,
     };
     if let Some((header, sql, role)) = scoped {
