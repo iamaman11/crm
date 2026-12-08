@@ -588,6 +588,8 @@ async function verifyBuyerBrowser(
       const response=await read;
       assert.equal(response.status(),200);
       assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+      const responseBody=await response.json() as {quote?:{quoteId?:string}};
+      assert.equal(responseBody.quote?.quoteId,quoteId);
       await page.getByRole("heading",{name:"Коммерческое предложение",exact:true}).waitFor();
       await page.getByText(/Редакция 1/).waitFor();
       assert.equal(await page.getByText(/Маржа|Себестоимость|Margin|Cost/i).count(),0,
