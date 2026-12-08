@@ -109,19 +109,39 @@ impl ExternalCalendarInstant {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalCalendarLinkKind {
+    Task,
+    Interaction,
+}
+
 #[derive(Clone, PartialEq, Eq)]
-pub enum ExternalCalendarLink {
-    Task(String),
-    Interaction(String),
+pub struct ExternalCalendarLink {
+    kind: ExternalCalendarLinkKind,
+    id: String,
 }
 
 impl ExternalCalendarLink {
     pub fn task(id: &str) -> Result<Self, SdkError> {
-        Ok(Self::Task(Self::validate(id)?))
+        Ok(Self {
+            kind: ExternalCalendarLinkKind::Task,
+            id: Self::validate(id)?,
+        })
     }
 
     pub fn interaction(id: &str) -> Result<Self, SdkError> {
-        Ok(Self::Interaction(Self::validate(id)?))
+        Ok(Self {
+            kind: ExternalCalendarLinkKind::Interaction,
+            id: Self::validate(id)?,
+        })
+    }
+
+    pub const fn kind(&self) -> ExternalCalendarLinkKind {
+        self.kind
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     fn validate(id: &str) -> Result<String, SdkError> {
@@ -324,8 +344,9 @@ mod tests {
 
     #[test]
     fn dst_fold_keeps_distinct_absolute_instants() {
-        let a = ExternalCalendarInstant::try_new(1_793_000_000, 120, "Europe/Warsaw").unwrap();
-        let b = ExternalCalendarInstant::try_new(1_793_003_600, 60, "Europe/Warsaw").unwrap();
+        // 2026-10-25 02:30 local, first CEST and then CET in Warsaw.
+        let a = ExternalCalendarInstant::try_new(1_792_888_200, 120, "Europe/Warsaw").unwrap();
+        let b = ExternalCalendarInstant::try_new(1_792_891_800, 60, "Europe/Warsaw").unwrap();
         assert_eq!(a.local_epoch_seconds(), b.local_epoch_seconds());
         assert_ne!(a.utc_seconds(), b.utc_seconds());
         assert_ne!(a, b);
@@ -339,14 +360,14 @@ mod tests {
         let observation = |revision, value| {
             ExternalCalendarObservation::try_new(key.clone(), revision, value).unwrap()
         };
-        let original = observation(2, interval(1_793_000_000, 120));
+        let original = observation(2, interval(1_792_888_200, 120));
         assert_eq!(original.classify(&original), D::Replay);
         assert_eq!(original.classify(&observation(1, V::Cancelled)), D::Older);
         assert_eq!(original.classify(&observation(2, V::Cancelled)), D::Conflict);
         let cancelled = observation(3, V::Cancelled);
         assert_eq!(original.classify(&cancelled), D::Advance);
         assert_eq!(
-            cancelled.classify(&observation(4, interval(1_793_003_600, 60))),
+            cancelled.classify(&observation(4, interval(1_792_891_800, 60))),
             D::Conflict
         );
     }
@@ -360,7 +381,7 @@ mod tests {
         let original = ExternalCalendarObservation::try_new(
             a.clone(),
             1,
-            interval(1_793_000_000, 120),
+            interval(1_792_888_200, 120),
         )
         .unwrap();
         let intent = ExternalCalendarIntent::try_new(original.clone(), V::Cancelled).unwrap();
@@ -379,7 +400,7 @@ mod tests {
         );
         assert_eq!(
             intent.classify_observation(
-                &ExternalCalendarObservation::try_new(a, 2, interval(1_793_003_600, 60))
+                &ExternalCalendarObservation::try_new(a, 2, interval(1_792_891_800, 60))
                     .unwrap()
             ),
             I::Conflict
