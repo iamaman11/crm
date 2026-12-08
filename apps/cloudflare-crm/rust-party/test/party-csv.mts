@@ -652,6 +652,9 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  const nameMerged=(await fixtureRpc(dispatch,identity.mergeParty,admin,nameMerge)).body;
  assert.equal(nameMerged.operation?.survivorship[0]?.evidenceRef,"prefer_source_authorship_v1");
  assert.equal(nameMerged.operation?.survivorship[0]?.sourcePartyId,nameMerge.survivorPartyId);
+ assert.equal(nameMerged.operation?.survivorship[1]?.fieldPath,"kind");
+ assert.equal(nameMerged.operation?.survivorship[1]?.sourcePartyId,nameMerge.survivorPartyId);
+ assert.equal(nameMerged.operation?.survivorship[1]?.evidenceRef,"same_kind_owner_v1");
  assert.equal((await fixtureRpc(dispatch,identity.mergeParty,admin,nameMerge)).body.receipt?.replayed,true);
  assert.deepEqual(await sql("SELECT state,version FROM crm_party_records WHERE tenant=? AND id=?",
    "tenant-a",versionGuardPartyId),[restoredVersionRow]);

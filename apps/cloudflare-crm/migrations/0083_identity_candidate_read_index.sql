@@ -431,6 +431,17 @@ CREATE TRIGGER crm_identity_merge_review_immutable BEFORE UPDATE ON crm_identity
 WHEN json_extract(NEW.state,'$.decision_ref') IS NOT json_extract(OLD.state,'$.decision_ref')
 BEGIN SELECT RAISE(ABORT,'IDENTITY_MERGE_DECISION_IMMUTABLE'); END;
 
+-- Merge selection is immutable, including when a later unmerge is recorded.
+-- Existing historical records without complete selection are not rewritten.
+CREATE TRIGGER crm_identity_merge_selection_immutable BEFORE UPDATE ON crm_identity_merge_records
+WHEN json_extract(NEW.state,'$.survivorship') IS NOT json_extract(OLD.state,'$.survivorship')
+ OR json_extract(NEW.state,'$.source_party_version') IS NOT json_extract(OLD.state,'$.source_party_version')
+ OR json_extract(NEW.state,'$.survivor_party_version') IS NOT json_extract(OLD.state,'$.survivor_party_version')
+ OR json_extract(NEW.state,'$.decided_by') IS NOT json_extract(OLD.state,'$.decided_by')
+ OR json_extract(NEW.state,'$.reason') IS NOT json_extract(OLD.state,'$.reason')
+ OR json_extract(NEW.state,'$.created_at_unix_nanos') IS NOT json_extract(OLD.state,'$.created_at_unix_nanos')
+BEGIN SELECT RAISE(ABORT,'IDENTITY_MERGE_SELECTION_IMMUTABLE'); END;
+
 -- Rule v1 accepts unique current source authorship, not mere observation.
 -- The chosen Party version and digest are already pinned by the original
 -- lineage codec and Party CAS. Author observations are immutable; the source

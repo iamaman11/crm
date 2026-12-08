@@ -880,15 +880,25 @@ pub(super) async fn create_merge_typed(
         "operator_selected_survivor_v1".to_owned()
     };
     let survivorship = (|| {
-        SurvivorshipSelection::try_new(
+        let name = SurvivorshipSelection::try_new(
             FieldPath::try_new("display_name")?,
             PartyReference::try_new(survivor_party_id.clone())?,
             survivor_version,
             SourceValueDigest::sha256(survivor.display_name().as_bytes()),
             EvidenceReference::try_new(name_rule)?,
-        )
+        )?;
+        // Party kind is immutable, and cross-kind merges were rejected above.
+        // Record owner agreement, not independent identity verification.
+        let kind = SurvivorshipSelection::try_new(
+            FieldPath::try_new("kind")?,
+            PartyReference::try_new(survivor_party_id.clone())?,
+            survivor_version,
+            SourceValueDigest::sha256(parties::party_kind_key(survivor.kind()).as_bytes()),
+            EvidenceReference::try_new("same_kind_owner_v1")?,
+        )?;
+        Ok::<_, crm_module_sdk::SdkError>(vec![name, kind])
     })();
-    let selection = match survivorship {
+    let selections = match survivorship {
         Ok(value) => value,
         Err(e) => return Ok(Err(MergeFault::domain(e.code, ErrorCode::InvalidArgument))),
     };
@@ -924,7 +934,7 @@ pub(super) async fn create_merge_typed(
             Ok(x) => x,
             Err(e) => return Ok(Err(MergeFault::domain(e.code, ErrorCode::InvalidArgument))),
         },
-        survivorship: vec![selection], // No field is copied or overwritten.
+        survivorship: selections, // No field is copied or overwritten.
         occurred_at_unix_nanos: now_nanos(),
     };
     let operation = match MergeOperation::create(command) {

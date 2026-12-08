@@ -231,11 +231,12 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
         {operation.reviewedCandidate&&<p>Решение кандидата: {operation.reviewedCandidate.caseId} · версия {operation.reviewedCandidate.caseVersion.toString()}</p>}
         {operation.survivorship.length===0?<p>Происхождение полей для прежнего решения не записано.</p>:
           <ul>{operation.survivorship.map(field=><li key={field.fieldPath}>
-            {field.fieldPath==="display_name"?"Имя":field.fieldPath}:{" "}
+            {field.fieldPath==="display_name"?"Имя":field.fieldPath==="kind"?"Тип участника":field.fieldPath}:{" "}
             <a href={partyHref(field.sourcePartyId)}>исходный участник</a>
             {" · версия "}{field.sourcePartyVersion.toString()}
             {" · "}{field.evidenceRef==="operator_selected_survivor_v1"?"выбор оператора (правило v1)":
-              field.evidenceRef==="prefer_source_authorship_v1"?"приоритет авторства источника (правило v1)":field.evidenceRef}
+              field.evidenceRef==="prefer_source_authorship_v1"?"приоритет авторства источника (правило v1)":
+              field.evidenceRef==="same_kind_owner_v1"?"совпадение неизменяемого типа (правило v1)":field.evidenceRef}
           </li>)}</ul>}
         <Button variant="secondary" disabled={referenceHistory.busy} onClick={()=>{
           setReferenceOperationId(operation.operationId);

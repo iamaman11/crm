@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { IdentityResolutionService } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import { ContactPointKind, ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
@@ -194,11 +194,20 @@ export async function verifyIdentityResolution(
  const merged=await fixtureRpc(dispatch, methods.mergeParty,admin,intent);
  assert.equal(merged.body.operation?.active,true);
  assert.equal(merged.body.operation?.version,1n);
- assert.equal(merged.body.operation?.survivorship.length,1);
+ assert.equal(merged.body.operation?.survivorship.length,2);
  assert.equal(merged.body.operation?.survivorship[0]?.fieldPath,"display_name");
  assert.equal(merged.body.operation?.survivorship[0]?.sourcePartyId,mergeSurvivorId);
  assert.equal(merged.body.operation?.survivorship[0]?.sourcePartyVersion,1n);
  assert.equal(merged.body.operation?.survivorship[0]?.evidenceRef,"operator_selected_survivor_v1");
+ assert.equal(merged.body.operation?.survivorship[1]?.fieldPath,"kind");
+ assert.equal(merged.body.operation?.survivorship[1]?.sourcePartyId,mergeSurvivorId);
+ assert.equal(merged.body.operation?.survivorship[1]?.sourcePartyVersion,1n);
+ assert.equal(merged.body.operation?.survivorship[1]?.evidenceRef,"same_kind_owner_v1");
+ const [kindProof]=await sql("SELECT json_extract(state,'$.survivorship[1].source_value_sha256') AS digest FROM crm_identity_merge_records WHERE tenant=? AND id=?",
+   "tenant-a",mergeOpId);
+ assert.equal(kindProof?.digest,createHash("sha256").update("person").digest("hex"));
+ await assert.rejects(async()=>sql("UPDATE crm_identity_merge_records SET state=json_set(state,'$.survivorship[1].evidence_ref','forged'),status='unmerged',version=2 WHERE tenant=? AND id=?",
+   "tenant-a",mergeOpId),/IDENTITY_MERGE_SELECTION_IMMUTABLE/);
  const mergedComparison=await fixtureRpc(dispatch,methods.compareParties,viewer,{
    firstPartyId:mergeSourceId,secondPartyId:mergeSurvivorId});
  assert.equal(mergedComparison.body.operatorConfirmed,true);
@@ -498,7 +507,7 @@ export async function verifyIdentityCandidateScale(
  const seedDepthInsert="INSERT INTO crm_identity_merge_records(tenant,id,source_party,survivor_party,state,version,status,idem_key,idem_digest,request_id,actor) "+
    "SELECT r.tenant,ids.src||'-seed',ids.src,ids.dst,"+
    "json_set(r.state,'$.operation_id',ids.src||'-seed','$.source_party_id',ids.src,"+
-   "'$.survivor_party_id',ids.dst,'$.decision_ref',ids.src||'-seed','$.survivorship[0].provenance_party_id',ids.dst),"+
+   "'$.survivor_party_id',ids.dst,'$.decision_ref',ids.src||'-seed','$.survivorship[0].provenance_party_id',ids.dst,'$.survivorship[1].provenance_party_id',ids.dst),"+
    "r.version,r.status,ids.src||'-seed-key',lower(hex(randomblob(32))),lower(hex(randomblob(16))),r.actor "+
    "FROM ids CROSS JOIN crm_identity_merge_records r WHERE r.tenant='tenant-identity-scale' AND r.id=?";
  await sql("WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM seq WHERE i<62), "+

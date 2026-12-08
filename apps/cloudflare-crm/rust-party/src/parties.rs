@@ -1346,7 +1346,7 @@ pub(super) async fn list_page_typed(
     Ok((items, next))
 }
 
-fn party_kind_key(kind: PartyKind) -> &'static str {
+pub(super) fn party_kind_key(kind: PartyKind) -> &'static str {
     match kind {
         PartyKind::Person => "person",
         PartyKind::Organization => "organization",

@@ -95,7 +95,8 @@ impl Customer360V2Service {
         db: &worker::D1Database,
         id: &str,
         page: &core_v2::PageRequest,
-    ) -> std::result::Result<(overview_wire::AccountTimelinePage, core_v2::PageInfo), ConnectError> {
+    ) -> std::result::Result<(overview_wire::AccountTimelinePage, core_v2::PageInfo), ConnectError>
+    {
         let size = if page.page_size == 0 {
             25
         } else {
