@@ -129,7 +129,119 @@ message GetExternalCalendarMutationReceiptResponse {
   string source_id = 3;
 }
 
+// Local change request, never evidence of a provider effect.
+enum ExternalCalendarIntentState {
+  EXTERNAL_CALENDAR_INTENT_STATE_UNSPECIFIED = 0;
+  EXTERNAL_CALENDAR_INTENT_STATE_QUEUED = 1;
+  EXTERNAL_CALENDAR_INTENT_STATE_STARTED = 2;
+  EXTERNAL_CALENDAR_INTENT_STATE_UNKNOWN = 3;
+  EXTERNAL_CALENDAR_INTENT_STATE_CONFIRMED = 4;
+  EXTERNAL_CALENDAR_INTENT_STATE_REJECTED = 5;
+  EXTERNAL_CALENDAR_INTENT_STATE_CANCELLED = 6;
+}
+
+message ExternalCalendarChangeIntent {
+  string intent_id = 1;
+  string source_id = 2;
+  string external_event_id = 3;
+  int64 base_provider_revision = 4;
+  int64 source_version = 5;
+  int64 version = 6;
+  ExternalCalendarSnapshot desired = 7;
+  ExternalCalendarIntentState state = 8;
+  optional string provider_receipt_id = 9;
+  optional string result_observation_id = 10;
+}
+
+message QueueExternalCalendarChangeRequest {
+  string source_id = 1;
+  string external_event_id = 2;
+  string intent_id = 3;
+  int64 base_provider_revision = 4;
+  int64 source_version = 5;
+  ExternalCalendarSnapshot desired = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message QueueExternalCalendarChangeResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+
+message ExternalCalendarBegin {}
+message ExternalCalendarMarkUnknown {}
+message ExternalCalendarCancelIntent {}
+message ExternalCalendarProviderConfirmation {
+  string provider_receipt_id = 1;
+  string observation_id = 2;
+}
+message ExternalCalendarProviderRejection {
+  string provider_receipt_id = 1;
+}
+message TransitionExternalCalendarChangeRequest {
+  string source_id = 1;
+  string intent_id = 2;
+  oneof transition {
+    ExternalCalendarBegin begin = 3;
+    ExternalCalendarMarkUnknown mark_unknown = 4;
+    ExternalCalendarCancelIntent cancel = 5;
+    ExternalCalendarProviderConfirmation confirm = 6;
+    ExternalCalendarProviderRejection reject = 7;
+  }
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message TransitionExternalCalendarChangeResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message ListExternalCalendarChangesRequest {
+  string source_id = 1;
+  optional string external_event_id = 2;
+  crm.core.v2.PageRequest page = 3;
+}
+message ListExternalCalendarChangesResponse {
+  repeated ExternalCalendarChangeIntent intents = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message ExternalCalendarActivityLink {
+  oneof target {
+    string task_id = 1;
+    string interaction_id = 2;
+  }
+}
+message SetExternalCalendarActivityLinkRequest {
+  string source_id = 1;
+  string external_event_id = 2;
+  // Absent means clear an existing link.
+  ExternalCalendarActivityLink link = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message SetExternalCalendarActivityLinkResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message GetExternalCalendarActivityLinkRequest {
+  string source_id = 1;
+  string external_event_id = 2;
+}
+message GetExternalCalendarActivityLinkResponse {
+  ExternalCalendarActivityLink link = 1;
+  int64 version = 2;
+}
+
 service ExternalCalendarService {
+  rpc QueueExternalCalendarChange(QueueExternalCalendarChangeRequest) returns (QueueExternalCalendarChangeResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc TransitionExternalCalendarChange(TransitionExternalCalendarChangeRequest) returns (TransitionExternalCalendarChangeResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListExternalCalendarChanges(ListExternalCalendarChangesRequest) returns (ListExternalCalendarChangesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetExternalCalendarActivityLink(SetExternalCalendarActivityLinkRequest) returns (SetExternalCalendarActivityLinkResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetExternalCalendarActivityLink(GetExternalCalendarActivityLinkRequest) returns (GetExternalCalendarActivityLinkResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc RegisterExternalCalendarSource(RegisterExternalCalendarSourceRequest) returns (RegisterExternalCalendarSourceResponse) {
     option idempotency_level = IDEMPOTENT;
   }
