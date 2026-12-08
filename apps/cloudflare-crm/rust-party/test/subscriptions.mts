@@ -93,6 +93,11 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.equal(zeroSub?.usage.length,1,"previous-period usage remains evidence, not current usage");
   assert.equal(zeroSub?.usage[0]?.amount,2n);
   assert.equal(zeroSub?.historyComplete,true);
+  const firstRetention=zero?.inputs?.adoption?.retention?.periods.find(p=>p.subscriptionId===subscriptionId&&p.outcome==="renewed");
+  assert.equal(firstRetention?.subscriptionVersion,3n);
+  assert.equal(firstRetention?.outcomeVersion,4n);
+  assert.equal(firstRetention?.originalRequestId,renewed.body.receipt?.originalRequestId);
+  assert.equal(zero?.inputs?.adoption?.retention?.confirmedRenewals,1);
 
   const candidates=["A","B"].map(label=>({...grant,amount:6n,sourceReference:"usage-"+label+"-"+randomUUID(),precondition:pre(4n)}));
   assert.equal((await fixtureRpcError(dispatch,rpc.recordSubscriptionUsage,viewer,candidates[0]!)).status,403);
@@ -189,6 +194,12 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.ok(activated.body.subscription);
   assert.ok(renewed.body.subscription);
   await verifyCommercialRenewal(f,activated.body.subscription,renewed.body.subscription);
+  const finalRetention=(await fixtureRpc(dispatch,cs.refreshHealth,admin,{...adoptionInput,snapshotId:"retention-terminated-"+randomUUID(),precondition:key()})).body.snapshot?.inputs?.adoption?.retention;
+  assert.equal(finalRetention?.periods.find(p=>p.subscriptionId===subscriptionId&&p.outcome==="terminated")?.outcomeVersion,11n);
+  assert.equal(finalRetention?.periods.find(p=>p.subscriptionId===subscriptionId&&p.outcome==="renewed")?.originalRequestId,firstRetention?.originalRequestId);
+  assert.equal(finalRetention?.confirmedRenewals,1);
+  assert.equal(finalRetention?.confirmedTerminations,1);
+  assert.equal(finalRetention?.knownOutcomeRetentionPercent,50);
   console.log(JSON.stringify({event:"crm.subscriptions.native",result:"PASS",source_sha:f.sourceSha,
     all_rpc:true,period_rollover:true,concurrent_usage:true,receipt_recovery:true,source_termination:true,rollback:true,role_and_tenant:true,browser_reload_recovery:true}));
 }

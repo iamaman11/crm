@@ -737,6 +737,99 @@ pub struct AdoptionSubscription {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RetentionPeriod {
+    pub subscription_id: String,
+    pub contract_id: String,
+    pub contract_version: i64,
+    pub period_start: i64,
+    pub period_end: i64,
+    pub subscription_version: i64,
+    pub was_active: bool,
+    pub outcome: String,
+    pub outcome_version: Option<i64>,
+    pub original_request_id: Option<String>,
+    pub outcome_at: Option<i64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChurnSignal {
+    pub record_id: String,
+    pub version: i64,
+    pub plan_id: String,
+    pub decision: String,
+    pub reason: String,
+    pub evidence: String,
+    pub commercial_period: Option<crate::RenewalCommercialPeriod>,
+    pub recorded_at: i64,
+    pub original_request_id: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionEvidence {
+    pub formula_version: String,
+    pub complete: bool,
+    pub confirmed_renewals: u32,
+    pub confirmed_terminations: u32,
+    pub ended_unconfirmed: u32,
+    pub known_outcome_retention_percent: Option<u32>,
+    pub periods: Vec<RetentionPeriod>,
+    pub churn_signals: Vec<ChurnSignal>,
+    pub churn_signals_complete: bool,
+}
+
+pub fn calculate_retention(
+    captured_at: i64,
+    complete: bool,
+    mut periods: Vec<RetentionPeriod>,
+    churn_signals_complete: bool,
+    mut churn_signals: Vec<ChurnSignal>,
+) -> Result<RetentionEvidence, SdkError> {
+    periods.sort_by(|a,b|a.subscription_id.cmp(&b.subscription_id).then(a.period_start.cmp(&b.period_start)));
+    churn_signals.sort_by(|a,b|a.record_id.cmp(&b.record_id));
+    if periods.windows(2).any(|p|p[0].subscription_id==p[1].subscription_id && p[0].period_end>p[1].period_start)
+        || churn_signals.windows(2).any(|p|p[0].record_id==p[1].record_id) {
+        return Err(invalid("CUSTOMER_SUCCESS_RETENTION_DUPLICATE"));
+    }
+    let mut confirmed_renewals=0;
+    let mut confirmed_terminations=0;
+    let mut ended_unconfirmed=0;
+    for period in &periods {
+        if period.period_start<=0 || period.period_end<=period.period_start || period.subscription_version<=0 || period.contract_version<=0 {
+            return Err(invalid("CUSTOMER_SUCCESS_RETENTION_PERIOD_INVALID"));
+        }
+        let proof=period.outcome_version.zip(period.outcome_at).zip(period.original_request_id.as_ref());
+        match period.outcome.as_str() {
+            "renewed" | "terminated" => {
+                let Some(((version,at),request))=proof else {return Err(invalid("CUSTOMER_SUCCESS_RETENTION_PROOF_REQUIRED"));};
+                if !period.was_active || request.is_empty() || at>captured_at || at<period.period_start
+                    || (period.outcome=="renewed" && (at<period.period_end || period.subscription_version.checked_add(1)!=Some(version)))
+                    || (period.outcome=="terminated" && version!=period.subscription_version) {
+                    return Err(invalid("CUSTOMER_SUCCESS_RETENTION_PROOF_INVALID"));
+                }
+                if period.outcome=="renewed" {confirmed_renewals+=1;} else {confirmed_terminations+=1;}
+            }
+            "ended_unconfirmed" if period.was_active && period.period_end<=captured_at && proof.is_none()=>ended_unconfirmed+=1,
+            "not_due" if period.was_active && period.period_end>captured_at && proof.is_none()=>(),
+            "unactivated" if !period.was_active && proof.is_none()=>(),
+            _=>return Err(invalid("CUSTOMER_SUCCESS_RETENTION_OUTCOME_INVALID")),
+        }
+    }
+    for signal in &churn_signals {
+        if signal.version<=0 || signal.recorded_at>captured_at || signal.recorded_at<=0 || signal.original_request_id.is_empty() || signal.reason.trim().is_empty() || signal.evidence.trim().is_empty() {
+            return Err(invalid("CUSTOMER_SUCCESS_RETENTION_SIGNAL_INVALID"));
+        }
+    }
+    let denominator=confirmed_renewals+confirmed_terminations;
+    Ok(RetentionEvidence {
+        formula_version:"subscription-retention-v1".to_owned(),
+        complete,confirmed_renewals,confirmed_terminations,ended_unconfirmed,
+        known_outcome_retention_percent:if complete&&denominator>0 {Some(confirmed_renewals*100/denominator)}else{None},
+        periods,churn_signals,churn_signals_complete,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AdoptionEvidence {
     pub formula_version: String,
     pub complete: bool,
@@ -744,6 +837,8 @@ pub struct AdoptionEvidence {
     pub used_grants: u32,
     pub usage_coverage_percent: Option<u32>,
     pub subscriptions: Vec<AdoptionSubscription>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<RetentionEvidence>,
 }
 
 /// A descriptive metric only: fraction of currently active, in-period,
@@ -823,6 +918,7 @@ pub fn calculate_adoption(
         used_grants,
         usage_coverage_percent,
         subscriptions,
+        retention: None,
     })
 }
 
@@ -1891,5 +1987,31 @@ mod adoption_tests {
         };
         source.usage = vec![event.clone(), AdoptionUsage { subscription_version: 3, ..event }];
         assert!(calculate_adoption(30, true, vec![source]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    fn period(outcome:&str,active:bool)->RetentionPeriod {
+        let known=matches!(outcome,"renewed"|"terminated");
+        RetentionPeriod {
+            subscription_id:outcome.into(),contract_id:"contract-1".into(),contract_version:1,
+            period_start:10,period_end:20,subscription_version:3,was_active:active,outcome:outcome.into(),
+            outcome_version:known.then_some(if outcome=="renewed"{4}else{3}),
+            original_request_id:known.then(||"original-request".into()),outcome_at:known.then_some(20),
+        }
+    }
+    #[test]
+    fn retention_requires_actual_receipts_and_keeps_unknown_outcomes_separate() {
+        let facts=vec![period("renewed",true),period("terminated",true),period("ended_unconfirmed",true),period("unactivated",false)];
+        let result=calculate_retention(30,true,facts.clone(),true,vec![]).unwrap();
+        assert_eq!(result.confirmed_renewals,1);
+        assert_eq!(result.confirmed_terminations,1);
+        assert_eq!(result.ended_unconfirmed,1);
+        assert_eq!(result.known_outcome_retention_percent,Some(50));
+        assert_eq!(calculate_retention(30,false,facts,true,vec![]).unwrap().known_outcome_retention_percent,None);
+        assert_eq!(calculate_retention(30,true,vec![period("ended_unconfirmed",true)],true,vec![]).unwrap().known_outcome_retention_percent,None);
+        assert!(calculate_retention(30,true,vec![RetentionPeriod{original_request_id:None,..period("renewed",true)}],true,vec![]).is_err());
     }
 }

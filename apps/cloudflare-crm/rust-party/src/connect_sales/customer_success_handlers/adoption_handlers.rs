@@ -2,7 +2,7 @@
 //! The existing Health rubric remains unchanged; utilization is descriptive.
 use super::*;
 use crm_customer_success::{
-    AdoptionEvidence, AdoptionGrant, AdoptionSubscription, AdoptionUsage, calculate_adoption,
+    AdoptionEvidence, AdoptionGrant, AdoptionSubscription, AdoptionUsage, ChurnSignal, RetentionPeriod, RetentionEvidence, calculate_adoption, calculate_retention,
 };
 use proto::crm::contracts::v2 as subscription_wire;
 
@@ -13,6 +13,7 @@ impl CustomerSuccessV2Service {
     pub(super) fn adoption_to_wire(value: &AdoptionEvidence) -> wire::HealthAdoptionEvidence {
         wire::HealthAdoptionEvidence {
             formula_version: value.formula_version.clone(),
+            retention: value.retention.as_ref().map(Self::retention_to_wire).into(),
             complete: value.complete,
             measured_grants: value.measured_grants,
             used_grants: value.used_grants,
@@ -54,6 +55,55 @@ impl CustomerSuccessV2Service {
         }
     }
 
+    fn retention_to_wire(value:&RetentionEvidence)->wire::HealthRetentionEvidence {
+        wire::HealthRetentionEvidence {
+            formula_version:value.formula_version.clone(),complete:value.complete,
+            confirmed_renewals:value.confirmed_renewals,confirmed_terminations:value.confirmed_terminations,
+            ended_unconfirmed:value.ended_unconfirmed,known_outcome_retention_percent:value.known_outcome_retention_percent,
+            churn_signals_complete:value.churn_signals_complete,
+            periods:value.periods.iter().map(|p|wire::HealthRetentionPeriod {
+                subscription_id:p.subscription_id.clone(),contract_id:p.contract_id.clone(),contract_version:p.contract_version,
+                period_start:Some(Self::timestamp(p.period_start)).into(),period_end:Some(Self::timestamp(p.period_end)).into(),
+                subscription_version:p.subscription_version,was_active:p.was_active,outcome:p.outcome.clone(),outcome_version:p.outcome_version,
+                original_request_id:p.original_request_id.clone(),outcome_at:p.outcome_at.map(Self::timestamp).into(),..Default::default()
+            }).collect(),
+            churn_signals:value.churn_signals.iter().map(|s|wire::HealthChurnSignal {
+                record_id:s.record_id.clone(),version:s.version,plan_id:s.plan_id.clone(),decision:s.decision.clone(),
+                reason:s.reason.clone(),evidence:s.evidence.clone(),
+                commercial_period:s.commercial_period.as_ref().map(|p|wire::RenewalCommercialPeriod {
+                    subscription_id:p.subscription_id.clone(),subscription_version:p.subscription_version,
+                    contract_id:p.contract_id.clone(),contract_version:p.contract_version,contract_revision:p.contract_revision,
+                    line_index:p.line_index,start:Some(Self::timestamp(p.start_unix_nanos)).into(),end:Some(Self::timestamp(p.end_unix_nanos)).into(),..Default::default()
+                }).into(),
+                recorded_at:Some(Self::timestamp(s.recorded_at)).into(),original_request_id:s.original_request_id.clone(),..Default::default()
+            }).collect(),..Default::default()
+        }
+    }
+
+    async fn churn_signals(&self,account_id:&str,captured_at:i64)->std::result::Result<(Vec<ChurnSignal>,bool),ConnectError> {
+        let db=self.d1()?;
+        let read_error=|_|ConnectError::unavailable("CUSTOMER_SUCCESS_RETENTION_SIGNAL_READ_FAILED");
+        let (records,next)=owner::list_renewals(&db,&self.actor.tenant,owner::RenewalListQuery {
+            account_id:Some(account_id),plan_id:None,opportunity_kind:None,decision:None,owner_identity:None,
+            due_from_epoch_day:None,due_to_epoch_day:None,link_filter:None,subscription_id:None,contract_id:None,
+            commercial_period_start:None,commercial_period_end:None,include_superseded:false,sort:"updated_desc",offset:0,size:100,
+        }).await.map_err(read_error)?;
+        let mut complete=next.is_none();
+        let mut signals=Vec::new();
+        for record in records {
+            if record.updated_at_unix_nanos>captured_at {complete=false;continue;}
+            if !matches!(record.decision,crm_customer_success::RenewalDecision::Churned|crm_customer_success::RenewalDecision::NotRenewing|crm_customer_success::RenewalDecision::Retained) {continue;}
+            let (Some(reason),Some(evidence))=(record.reason,record.evidence) else {complete=false;continue;};
+            let (versions,_)=owner::list_renewal_history(&db,&self.actor.tenant,&record.record_id,0,1).await.map_err(read_error)?;
+            let Some(version)=versions.first().filter(|v|v.version==record.version) else {complete=false;continue;};
+            signals.push(ChurnSignal {
+                record_id:record.record_id,version:record.version,plan_id:record.plan_id,decision:record.decision.as_str().to_owned(),reason,evidence,
+                commercial_period:record.commercial_period,recorded_at:record.updated_at_unix_nanos,original_request_id:version.request_id.clone(),
+            });
+        }
+        Ok((signals,complete))
+    }
+
     pub(super) async fn adoption_inputs(
         &self,
         account_id: &str,
@@ -78,6 +128,7 @@ impl CustomerSuccessV2Service {
         let complete = response.body.page_info.as_option().is_none_or(|page| page.next_page_token.is_empty());
         let mut remaining = MAX_HISTORY_EVENTS;
         let mut subscriptions = Vec::new();
+        let mut periods = Vec::new();
         for mut sub in response.body.subscriptions {
             if timestamp(sub.created_at.as_option())? > captured_at {
                 continue;
@@ -118,6 +169,7 @@ impl CustomerSuccessV2Service {
             let mut cursor = String::new();
             let mut observed_version = 0;
             let mut usage = Vec::new();
+            let mut observed_period: Option<RetentionPeriod> = None;
             while remaining > 0 && observed_version < sub.version {
                 let request = subscription_wire::ListSubscriptionHistoryRequest {
                     subscription_id: sub.subscription_id.clone(),
@@ -141,6 +193,39 @@ impl CustomerSuccessV2Service {
                         return Err(invalid());
                     }
                     observed_version = event_sub.version;
+                    let event_period=event_sub.period.as_option().ok_or_else(invalid)?;
+                    let event_source=event_sub.source.as_option().ok_or_else(invalid)?;
+                    let start=timestamp(event_period.start.as_option())?;
+                    let end=timestamp(event_period.end.as_option())?;
+                    let at=timestamp(event.occurred_at.as_option())?;
+                    let active=matches!(event_sub.state,
+                        x if x==subscription_wire::SubscriptionState::SUBSCRIPTION_STATE_ACTIVE || x==subscription_wire::SubscriptionState::SUBSCRIPTION_STATE_SUSPENDED);
+                    if let Some(previous)=observed_period.as_mut() {
+                        if previous.period_start!=start || previous.period_end!=end {
+                            if event.action!="renew_period" || previous.period_end!=start || previous.contract_id!=event_source.contract_id || !previous.was_active {
+                                return Err(invalid());
+                            }
+                            previous.outcome="renewed".into();
+                            previous.outcome_version=Some(event_sub.version);
+                            previous.outcome_at=Some(at);
+                            previous.original_request_id=Some(event.request_id.clone());
+                            if let Some(finished)=observed_period.take(){periods.push(finished);}
+                        } else if event.action=="renew_period" {return Err(invalid());}
+                    }
+                    let current=observed_period.get_or_insert_with(||RetentionPeriod {
+                        subscription_id:event_sub.subscription_id.clone(),contract_id:event_source.contract_id.clone(),contract_version:event_source.contract_version,
+                        period_start:start,period_end:end,subscription_version:event_sub.version,was_active:false,outcome:"unactivated".into(),
+                        outcome_version:None,original_request_id:None,outcome_at:None,
+                    });
+                    current.was_active|=active;
+                    current.subscription_version=event_sub.version;
+                    current.contract_version=event_source.contract_version;
+                    if event.action=="terminate" && current.was_active {
+                        current.outcome="terminated".into();
+                        current.outcome_version=Some(event_sub.version);
+                        current.original_request_id=Some(event.request_id.clone());
+                        current.outcome_at=Some(at);
+                    }
                     if let Some(record) = event.usage.as_option() {
                         let event_period = event_sub.period.as_option().ok_or_else(invalid)?;
                         usage.push(AdoptionUsage {
@@ -165,6 +250,13 @@ impl CustomerSuccessV2Service {
                 }
                 cursor = next;
             }
+            if observed_version==sub.version
+                && let Some(mut current)=observed_period.take() {
+                if current.outcome!="terminated" {
+                    current.outcome=if !current.was_active {"unactivated"}else if current.period_end<=captured_at {"ended_unconfirmed"}else{"not_due"}.into();
+                }
+                periods.push(current);
+            }
             subscriptions.push(AdoptionSubscription {
                 subscription_id: sub.subscription_id,
                 version: sub.version,
@@ -181,6 +273,9 @@ impl CustomerSuccessV2Service {
                 history_complete: observed_version == sub.version,
             });
         }
-        calculate_adoption(captured_at, complete, subscriptions).map_err(Self::sdk_error)
+        let mut adoption=calculate_adoption(captured_at,complete,subscriptions).map_err(Self::sdk_error)?;
+        let (signals,signals_complete)=self.churn_signals(account_id,captured_at).await?;
+        adoption.retention=Some(calculate_retention(captured_at,adoption.complete,periods,signals_complete,signals).map_err(Self::sdk_error)?);
+        Ok(adoption)
     }
 }

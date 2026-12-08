@@ -1,3 +1,4 @@
+import type {HealthRetentionEvidence} from "@ultimate-crm/client/cloudflare";
 import {epochDayText,planStatusLabel,renewalStageLabel,renewalRiskLabel,subscriptionStateLabel} from "./businessPresentation";
 import {useCallback,useEffect,useState} from "react";
 import {
@@ -1217,6 +1218,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
             </details>)}
             {!latestHealth.inputs.adoption.subscriptions.length&&<p>Нет подписок в снимке. Использование не измеряется.</p>}
           </>:<p>Исторический снимок не содержит данных использования.</p>}
+          {latestHealth.inputs?.adoption?.retention&&<RetentionEvidencePanel key={latestHealth.snapshotId} accountId={latestHealth.accountId} retention={latestHealth.inputs.adoption.retention}/>}
           <h4>Причины и риски</h4>
           {latestHealth.reasonCodes.length?
             <ul>{latestHealth.reasonCodes.map(code=><li key={code}>{code}</li>)}</ul>:
@@ -1237,6 +1239,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
           <strong>{snapshot.score===undefined?"—":snapshot.score+"/100"}</strong>{" · "}
           {healthBandLabel(snapshot.band)}{" · "}{dateText(snapshot.createdAt)}{" · "}
           <code>{snapshot.snapshotId}</code>
+          {snapshot.snapshotId!==latestHealth?.snapshotId&&snapshot.inputs?.adoption?.retention&&<details><summary>Исторический retention</summary><RetentionEvidencePanel accountId={snapshot.accountId} retention={snapshot.inputs.adoption.retention}/></details>}
         </div>)}
       </Card>
 
@@ -1293,4 +1296,39 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
       </Card>
     </>:null}
   </>;
+}
+
+const retentionLabels:Readonly<Record<string,string>>={renewed:"Продлено",terminated:"Подписка прекращена",ended_unconfirmed:"Период закончился — результат не подтверждён",not_due:"Срок ещё не наступил",unactivated:"Не активировалась"};
+function RetentionEvidencePanel({accountId,retention}:{accountId:string;retention:HealthRetentionEvidence}){
+  const [from,setFrom]=useState("");
+  const [to,setTo]=useState("");
+  const valid=!from||!to||from<=to;
+  const rows=valid?retention.periods.filter(period=>{
+    const day=period.periodEnd?new Date(Number(period.periodEnd.seconds)*1000).toISOString().slice(0,10):"";
+    return (!from||day>=from)&&(!to||day<=to);
+  }):[];
+  const renewed=rows.filter(p=>p.outcome==="renewed").length,terminated=rows.filter(p=>p.outcome==="terminated").length,unknown=rows.filter(p=>p.outcome==="ended_unconfirmed").length;
+  const rate=valid&&retention.complete&&renewed+terminated>0?Math.floor(renewed*100/(renewed+terminated)):undefined;
+  return <section aria-label="Retention и причины оттока">
+    <h4>Retention и причины оттока</h4>
+    <p>Формула {retention.formulaVersion}: продлённые периоды / (продлённые + прекращённые), только подтверждённые исходы, округление вниз. Не равно удержанию всех клиентов или оплате.</p>
+    <FormGrid><TextField label="Окончание периода с (UTC)" type="date" value={from} onChange={event=>setFrom(event.target.value)}/><TextField label="Окончание периода по (UTC)" type="date" value={to} onChange={event=>setTo(event.target.value)}/></FormGrid>
+    {!valid&&<p role="alert">Дата начала должна быть не позже даты окончания.</p>}
+    <p>Доля подтверждённых исходов: {rate===undefined?"не определена":rate+"%"} · продлено {renewed} · прекращено {terminated} · окончание без подтверждения {unknown}</p>
+    {!retention.complete&&<p>Источники неполны — доля не рассчитывается.</p>}
+    {rows.map(period=><details key={period.subscriptionId+":"+String(period.periodStart?.seconds)+":"+String(period.periodStart?.nanos)}>
+      <summary>{retentionLabels[period.outcome]??period.outcome} · {dateText(period.periodStart)} — {dateText(period.periodEnd)}</summary>
+      <p><a href={"#contracts?accountId="+encodeURIComponent(accountId)+"&contractId="+encodeURIComponent(period.contractId)}>Договор v{period.contractVersion.toString()}</a> · подписка {period.subscriptionId} v{period.subscriptionVersion.toString()}</p>
+      {period.originalRequestId&&<p>Исходное событие v{period.outcomeVersion?.toString()} · {dateText(period.outcomeAt)} · запрос {period.originalRequestId}</p>}
+    </details>)}
+    {!rows.length&&<p>В выбранном диапазоне нет наблюдаемых периодов.</p>}
+    <h5>Документированные причины оттока/удержания</h5>
+    {!retention.churnSignalsComplete&&<p>Список причин неполон.</p>}
+    {retention.churnSignals.map(signal=><details key={signal.recordId}>
+      <summary>{signal.decision} · {dateText(signal.recordedAt)} · {signal.reason}</summary>
+      <p>{signal.evidence}</p><p>Координация {signal.recordId} · v{signal.version.toString()} · запрос {signal.originalRequestId}</p>
+      {signal.commercialPeriod?<p>Подписка {signal.commercialPeriod.subscriptionId} · {dateText(signal.commercialPeriod.start)} — {dateText(signal.commercialPeriod.end)}</p>:<p>Нет точной договорной привязки — не учитывается как коммерческий исход.</p>}
+    </details>)}
+    {!retention.churnSignals.length&&<p>Документированных причин пока нет.</p>}
+  </section>;
 }
