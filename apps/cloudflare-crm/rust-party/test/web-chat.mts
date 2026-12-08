@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
-import {WebChatService,WebChatHandling as H,WebChatMessageOrigin as O} from "../../../../packages/client/gen/crm/communications/v2/web_chat_pb.js";
+import {randomUUID,createHash} from "node:crypto";
+import {WebChatService,WebChatHandling as H,WebChatMessageOrigin as O,WebChatReplyState as S} from "../../../../packages/client/gen/crm/communications/v2/web_chat_pb.js";
+import {ContactPointService,ContactPointKind} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import {ConsentAuthorizationService,CommunicationChannel,EvaluationReason} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {TelegramInboxService} from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
 import {dispatchFixtureRpc,fixtureRpc,fixtureRpcError,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -10,10 +12,10 @@ export const webChatFixtureBody="W9D fixture transcript searchable phrase";
 type Fixture={
   dispatch:RpcDispatch;
   sql:(query:string,...params:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;knownService:string;unknownService:string;
+  admin:string;viewer:string;tenantB:string;knownService:string;unknownService:string;partyId:string;
 };
 
-export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownService,unknownService}:Fixture){
+export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownService,unknownService,partyId}:Fixture){
   const rpc=WebChatService.method,sourceId=webChatFixtureSource,siteOrigin="https://web-chat-fixture.example.test";
   const register={sourceId,siteOrigin,label:webChatFixtureLabel,adapterIdentity:"service:ci-fixture.access",
     precondition:{idempotencyKey:randomUUID()}};
@@ -145,10 +147,145 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.equal(stored.length,1);
   assert.ok(stored[0]?.body_ciphertext);
   assert.equal(JSON.stringify(stored).includes(webChatFixtureBody),false);
-  const disable={sourceId,enabled:false,precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}};
+
+  // Outbound intents are distinct from inbound observations and from actual
+  // provider delivery. No test dispatches an external HTTP request.
+  const employeeIdentity="native-viewer@example.test";
+  const currentThread=async()=>(await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId})).body.thread;
+  const createReply=(replyId:string,threadVersion:bigint,body="W9D staff support reply")=>({
+    replyId,threadId,threadVersion,body,precondition:{idempotencyKey:randomUUID()},
+  });
+  const replyInput=createReply("w9-reply-revoked",9n);
+  assert.equal((await currentThread())?.canQueueReply,false);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueWebChatReply,viewer,replyInput)).status,403);
+  const grant={sourceId,employeeIdentity,enabled:true,precondition:{idempotencyKey:randomUUID()}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.setWebChatReplyGrant,viewer,grant)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.setWebChatReplyGrant,knownService,grant)).status,403);
+  const granted=await fixtureRpc(dispatch,rpc.setWebChatReplyGrant,admin,grant);
+  assert.equal(granted.body.receipt?.resourceVersion,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.setWebChatReplyGrant,admin,grant)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpc(dispatch,rpc.listWebChatReplyGrants,admin,{sourceId,page:{pageSize:25}})).body.grants[0]?.employeeIdentity,employeeIdentity);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listWebChatReplyGrants,viewer,{sourceId,page:{pageSize:25}})).status,403);
+  assert.equal((await currentThread())?.canQueueReply,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueWebChatReply,admin,replyInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueWebChatReply,knownService,replyInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueWebChatReply,tenantB,replyInput)).status,404);
+  const queued=await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,replyInput);
+  assert.equal(queued.body.receipt?.resourceVersion,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,replyInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueWebChatReply,viewer,{...replyInput,body:"different body"})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueWebChatReply,viewer,createReply("w9-reply-overlap",9n))).status,409);
+  const replies=()=>fixtureRpc(dispatch,rpc.listWebChatReplies,viewer,{threadId,page:{pageSize:25}});
+  const findReply=async(id:string)=>(await replies()).body.replies.find(item=>item.replyId===id);
+  assert.equal((await findReply(replyInput.replyId))?.state,S.QUEUED);
+  assert.equal((await findReply(replyInput.replyId))?.body,replyInput.body);
+  const grantToggle=(enabled:boolean,version:bigint)=>({...grant,enabled,precondition:{idempotencyKey:randomUUID(),expectedVersion:version}});
+  await fixtureRpc(dispatch,rpc.setWebChatReplyGrant,admin,grantToggle(false,1n));
+  const begin=(replyId:string,version=1n)=>({replyId,transition:{case:"begin" as const,value:{}},
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:version}});
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionWebChatReply,knownService,begin(replyInput.replyId))).status,403);
+  assert.equal((await findReply(replyInput.replyId))?.state,S.QUEUED);
+  const cancel=(replyId:string,version=1n)=>({replyId,transition:{case:"cancel" as const,value:{}},
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:version}});
+  await fixtureRpc(dispatch,rpc.transitionWebChatReply,viewer,cancel(replyInput.replyId));
+  assert.equal((await findReply(replyInput.replyId))?.state,S.CANCELLED);
+  assert.equal((await currentThread())?.canQueueReply,false);
+  await fixtureRpc(dispatch,rpc.setWebChatReplyGrant,admin,grantToggle(true,2n));
+
+  const confirmInput=createReply("w9-reply-confirmed",9n);
+  await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,confirmInput);
+  const start=begin(confirmInput.replyId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionWebChatReply,viewer,start)).status,403);
+  const started=await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,start);
+  assert.equal(started.body.mayInvokeProvider,true);
+  assert.equal(started.body.receipt?.resourceVersion,2n);
+  assert.equal((await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,start)).body.mayInvokeProvider,false);
+  const unknown={replyId:confirmInput.replyId,transition:{case:"markUnknown" as const,value:{}},
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}};
+  await fixtureRpc(dispatch,rpc.transitionWebChatReply,viewer,unknown);
+  assert.equal((await findReply(confirmInput.replyId))?.state,S.UNKNOWN);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionWebChatReply,knownService,begin(confirmInput.replyId,3n))).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionWebChatReply,viewer,cancel(confirmInput.replyId,3n))).status,409);
+  await fixtureRpc(dispatch,rpc.setWebChatReplyGrant,admin,grantToggle(false,3n));
+  const disableForRecovery={sourceId,enabled:false,precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}};
+  await fixtureRpc(dispatch,rpc.setWebChatSourceEnabled,admin,disableForRecovery);
+  const confirm={replyId:confirmInput.replyId,transition:{case:"confirm" as const,value:{
+    providerReceiptId:"fixture-provider-original-receipt",providerMessageId:"fixture-provider-staff-message",
+  }},precondition:{idempotencyKey:randomUUID(),expectedVersion:3n}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionWebChatReply,viewer,confirm)).status,403);
+  const confirmed=await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,confirm);
+  assert.equal(confirmed.body.mayInvokeProvider,false);
+  assert.equal(confirmed.body.receipt?.resourceVersion,4n);
+  assert.equal((await findReply(confirmInput.replyId))?.state,S.CONFIRMED);
+  assert.equal((await findReply(confirmInput.replyId))?.employeeIdentity,employeeIdentity);
+  assert.equal((await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,confirm)).body.receipt?.replayed,true);
+  const proof=await fixtureRpc(dispatch,rpc.getWebChatMutationReceipt,knownService,{idempotencyKey:confirm.precondition.idempotencyKey});
+  assert.equal(proof.body.confirmedMutation?.originalRequestId,confirmed.body.receipt?.requestId);
+  // Revoked source cannot begin or ingress, but an already-started result
+  // must not disappear. Reenable is explicit and uses a new generation.
+  await fixtureRpc(dispatch,rpc.setWebChatSourceEnabled,admin,{sourceId,enabled:true,precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}});
+  await fixtureRpc(dispatch,rpc.setWebChatReplyGrant,admin,grantToggle(true,4n));
+  const rejectedInput=createReply("w9-reply-rejected",9n,"W9D fixture rejected reply");
+  await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,rejectedInput);
+  await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,begin(rejectedInput.replyId));
+  await fixtureRpc(dispatch,rpc.transitionWebChatReply,knownService,{replyId:rejectedInput.replyId,
+    transition:{case:"reject",value:{providerReceiptId:"fixture-provider-rejection"}},
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}});
+  assert.equal((await findReply(rejectedInput.replyId))?.state,S.REJECTED);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listWebChatReplies,tenantB,{threadId,page:{pageSize:25}})).status,404);
+
+  // The frozen ContactPoint owner currently verifies email via Access.
+  // Seed the already-verified messaging endpoint ONLY in the isolated
+  // signed runtime fixture; no production API claims external proof.
+  const hash=createHash("sha256");
+  for(const field of ["tenant-a",sourceId,"visitor-1"]){
+    const value=Buffer.from(field),size=Buffer.alloc(8);
+    size.writeBigUInt64BE(BigInt(value.length));hash.update(size);hash.update(value);
+  }
+  const endpoint="webchat:participant-"+hash.digest("hex");
+  const contactPointId="w9-webchat-contact-"+randomUUID();
+  await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{contactPointId,partyId,
+    kind:ContactPointKind.MESSAGING,value:endpoint,preferred:false,precondition:{idempotencyKey:randomUUID()}});
+  const link={threadId,partyId,contactPointId,precondition:{idempotencyKey:randomUUID(),expectedVersion:9n}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.linkWebChatParticipant,viewer,link)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.linkWebChatParticipant,admin,link)).status,403);
+  // Existing original persisted schema + atomic original receipt/audit.
+  // Test seed cannot be reached through production RPCs.
+  await sql("UPDATE crm_contact_point_records SET state=json_set(state,'$.verification',json_object('state','verified','evidence_ref','fixture:web-chat-endpoint-proof','verified_at_unix_nanos',json_extract(state,'$.updated_at_unix_nanos')),'$.version',2),version=2,idem_key=?,idem_digest=?,request_id=?,last_action='contact_points.verify' WHERE tenant='tenant-a' AND id=?",
+    randomUUID(),randomUUID(),"fixture-web-chat-verified-contact",contactPointId);
+  const contactBefore=await sql("SELECT state,version FROM crm_contact_point_records WHERE tenant='tenant-a' AND id=?",contactPointId);
+  const linked=await fixtureRpc(dispatch,rpc.linkWebChatParticipant,admin,link);
+  assert.equal(linked.body.receipt?.resourceVersion,10n);
+  assert.equal((await fixtureRpc(dispatch,rpc.linkWebChatParticipant,admin,link)).body.receipt?.replayed,true);
+  assert.equal((await currentThread())?.partyId,partyId);
+  assert.equal((await currentThread())?.contactPointId,contactPointId);
+  assert.deepEqual(await sql("SELECT state,version FROM crm_contact_point_records WHERE tenant='tenant-a' AND id=?",contactPointId),contactBefore);
+  assert.equal((await currentThread())?.canQueueReply,true);
+  const policyInput=createReply("w9-reply-consent-denied",10n,"W9D consent race support reply");
+  await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,policyInput);
+  const scope={partyId,contactPointId,purpose:"customer_support",channel:CommunicationChannel.MESSAGING};
+  await fixtureRpc(dispatch,ConsentAuthorizationService.method.suppressCommunication,admin,{
+    ...scope,authorizationId:"w9-webchat-deny-"+randomUUID(),jurisdiction:"eu",precondition:{idempotencyKey:randomUUID()},
+  });
+  const decision=await fixtureRpc(dispatch,ConsentAuthorizationService.method.evaluateConsent,viewer,scope);
+  assert.equal(decision.body.reason,EvaluationReason.ACTIVE_DENY);
+  assert.equal((await currentThread())?.canQueueReply,false);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionWebChatReply,knownService,begin(policyInput.replyId))).status,403);
+  assert.equal((await findReply(policyInput.replyId))?.state,S.QUEUED);
+  assert.deepEqual(await sql("SELECT provider_receipt_id,provider_message_id FROM crm_web_chat_replies WHERE tenant='tenant-a' AND reply_id=?",policyInput.replyId),[{provider_receipt_id:null,provider_message_id:null}]);
+  await fixtureRpc(dispatch,rpc.transitionWebChatReply,viewer,cancel(policyInput.replyId));
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueWebChatReply,viewer,createReply("w9-reply-forbidden",10n))).status,403);
+  const noEffects=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id IN ('w9-reply-consent-denied','w9-reply-revoked') AND action='communications.web_chat.reply.started'");
+  assert.deepEqual(noEffects,[{n:0}]);
+  const ciphertext=await sql("SELECT body_ciphertext FROM crm_web_chat_replies WHERE tenant='tenant-a' AND reply_id=?",confirmInput.replyId);
+  assert.ok(ciphertext[0]?.body_ciphertext);
+  assert.equal(JSON.stringify(ciphertext).includes(confirmInput.body),false);
+  console.log(JSON.stringify({event:"crm.native-web-chat-replies",result:"PASS",source_grant:true,individual_actor:true,unknown_no_resend:true,disabled_source_reconciliation:true,consent_after_queue:true,fixture_verified_contact:true,physical_provider:false}));
+
+  const disable={sourceId,enabled:false,precondition:{idempotencyKey:randomUUID(),expectedVersion:3n}};
   const disabled=await fixtureRpc(dispatch,rpc.setWebChatSourceEnabled,admin,disable);
-  assert.equal(disabled.body.receipt?.resourceVersion,2n);
-  const denied=await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{...first,providerEventId:"after-revoke",precondition:{idempotencyKey:randomUUID(),expectedVersion:9n}});
+  assert.equal(disabled.body.receipt?.resourceVersion,4n);
+  const denied=await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{...first,sourceVersion:3n,providerEventId:"after-revoke",precondition:{idempotencyKey:randomUUID(),expectedVersion:10n}});
   assert.ok([403,404].includes(denied.status));
   assert.equal((await get()).body.thread?.sourceEnabled,false);
   assert.equal((await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId,page:{pageSize:25}})).body.entries.length,5);

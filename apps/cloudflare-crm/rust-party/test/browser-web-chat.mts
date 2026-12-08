@@ -25,6 +25,10 @@ export async function verifyBrowserWebChat({page,viewerPage,foreignPage,base,ten
   await expect(page.getByText(webChatFixtureBody,{exact:true})).toBeVisible();
   await expect(page.getByText("Запрошена передача сотруднику",{exact:true})).toBeVisible();
   await expect(page.getByText("Приём сообщений остановлен. История сохранена.",{exact:true})).toBeVisible();
+  await expect(page.getByText("Отправка подтверждена источником",{exact:true})).toBeVisible();
+  await expect(page.getByText("Источник подтвердил отказ",{exact:true})).toBeVisible();
+  await expect(page.getByText("Ответ отменён до отправки",{exact:true})).toHaveCount(2);
+  await expect(page.getByRole("button",{name:"Поставить ответ в очередь",exact:true})).toHaveCount(0);
   const read=WebChatService.method.markWebChatThreadRead;
   const pending=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(read))&&r.request().method()==="POST");
   await page.getByRole("button",{name:"Отметить прочитанным",exact:true}).click();
