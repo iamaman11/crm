@@ -43,6 +43,7 @@ import {verifyOrderSettlementUpgrade} from "./orders-settlement-upgrade.mts";
 import {verifyContracts} from "./contracts.mts";
 import {verifyContractsUpgrade} from "./contracts-upgrade.mts";
 import {verifySubscriptionsUpgrade} from "./subscriptions-upgrade.mts";
+import {verifyBuyerLifecycleUpgrade} from "./buyer-lifecycle-upgrade.mts";
 import {verifyCatalogPricebook} from "./catalog.mts";
 import {verifyCustomerSuccess} from "./customer-success.mts";
 import {verifyCustomerSuccessRenewals} from "./customer-success-renewals.mts";
@@ -373,6 +374,46 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  assert.ok(documentParty);
  // Reuse actual pre-Case F1 events from the just-proven native usage scenario.
  const usageSeed=(await sql("SELECT subscription_id,contract_id FROM crm_subscription_events WHERE tenant=? AND usage_case_id IS NOT NULL LIMIT 1","tenant-a"))[0];
+ // Prove the reserved Buyer Lifecycle migration preserves populated W8 owner history.
+ const quoteGrantHead=(await sql("SELECT g.grant_id FROM crm_sales_quote_grant_events g WHERE g.tenant=? AND g.action='issue' AND json_extract(g.state,'$.member_version')>0 AND g.version=(SELECT MAX(n.version) FROM crm_sales_quote_grant_events n WHERE n.tenant=g.tenant AND n.grant_id=g.grant_id) ORDER BY g.occurred_at_unix_nanos DESC LIMIT 1","tenant-a"))[0];
+ assert.ok(typeof quoteGrantHead?.grant_id==="string","A live W8 member quote grant is required");
+ const quoteGrantEvents=await sql("SELECT * FROM crm_sales_quote_grant_events WHERE tenant=? AND grant_id=? ORDER BY version","tenant-a",quoteGrantHead.grant_id);
+ const quoteGrantState=JSON.parse(String(quoteGrantEvents[0]?.state)) as {subject?:string};
+ assert.ok(typeof quoteGrantState.subject==="string");
+ const quoteUser=(await sql("SELECT * FROM crm_users WHERE tenant_id=? AND email=?","tenant-a",quoteGrantState.subject))[0];
+ assert.ok(quoteUser,"The exact member version for the W8 quote grant must be preserved");
+ const partnerGrantHead=(await sql("SELECT grant_id,deal_id FROM crm_sales_partner_grant_events WHERE tenant=? AND COALESCE(json_extract(state,'$.scope.external_recipient'),0)=0 ORDER BY grant_id LIMIT 1","tenant-a"))[0];
+ assert.ok(typeof partnerGrantHead?.grant_id==="string"&&typeof partnerGrantHead.deal_id==="string","A W8 internal partner grant is required");
+ const partnerGrantEvents=await sql("SELECT * FROM crm_sales_partner_grant_events WHERE tenant=? AND grant_id=? ORDER BY version","tenant-a",partnerGrantHead.grant_id);
+ const partnerGrantState=JSON.parse(String(partnerGrantEvents[0]?.state)) as {scope?:{partner_account_id?:string}};
+ assert.ok(typeof partnerGrantState.scope?.partner_account_id==="string");
+ const partnerDeal=(await sql("SELECT * FROM crm_sales_deal_records WHERE tenant=? AND id=?","tenant-a",partnerGrantHead.deal_id))[0];
+ assert.ok(partnerDeal&&typeof partnerDeal.account_id==="string");
+ const partnerDealAccount=(await sql("SELECT * FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",partnerDeal.account_id))[0];
+ const partnerAccount=(await sql("SELECT * FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",partnerGrantState.scope.partner_account_id))[0];
+ assert.ok(partnerDealAccount&&partnerAccount&&typeof partnerDealAccount.primary_party==="string"&&typeof partnerAccount.primary_party==="string");
+ const accountRows=[...new Map([partnerDealAccount,partnerAccount].map(row=>[String(row.id),row])).values()];
+ const partyRows=[...new Set(accountRows.map(row=>String(row.primary_party)))].map(id=>id);
+ const parties=await Promise.all(partyRows.map(async id=>(await sql("SELECT * FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",id))[0]));
+ assert.ok(parties.every(Boolean));
+ const upgradeOrderIds=[...new Set([settlementOrderId,String(issuedDocument.source_id)])].sort();
+ const upgradeOrderEvents:Record<string,unknown>[]=[];
+ const upgradeSettlementEvents:Record<string,unknown>[]=[];
+ const upgradeReturnIntentEvents:Record<string,unknown>[]=[];
+ for(const orderId of upgradeOrderIds){
+   upgradeOrderEvents.push(...await sql("SELECT * FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",orderId));
+   upgradeSettlementEvents.push(...await sql("SELECT * FROM crm_order_settlement_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",orderId));
+   upgradeReturnIntentEvents.push(...await sql("SELECT * FROM crm_order_return_intent_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",orderId));
+ }
+ await verifyBuyerLifecycleUpgrade(cwd,{
+   tenant:(await sql("SELECT * FROM crm_tenants WHERE id=?","tenant-a"))[0]!,
+   quoteUser,parties:parties as Record<string,unknown>[],accounts:accountRows as Record<string,unknown>[],deal:partnerDeal,
+   quoteGrantId:String(quoteGrantHead.grant_id),quoteGrantEvents:quoteGrantEvents as Record<string,unknown>[],
+   partnerGrantId:String(partnerGrantHead.grant_id),partnerGrantEvents:partnerGrantEvents as Record<string,unknown>[],
+   orderEvents:upgradeOrderEvents,settlementEvents:upgradeSettlementEvents,returnIntentEvents:upgradeReturnIntentEvents,
+   documentTemplates:documentTemplates as Record<string,unknown>[],documentEvents:documentEvents as Record<string,unknown>[]
+ });
+
  assert.ok(typeof usageSeed?.subscription_id==="string"&&typeof usageSeed.contract_id==="string");
  const oldSubscriptionEvents=await sql("SELECT tenant,subscription_id,version,contract_id,contract_version,observed_contract_version,account_id,line_index,plan_id,plan_version,CAST(period_start AS TEXT) period_start,CAST(period_end AS TEXT) period_end,action,usage_code,usage_unit,usage_amount,usage_reference,snapshot,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,idempotency_key,idempotency_digest FROM crm_subscription_events WHERE tenant=? AND subscription_id=? AND version<10 ORDER BY version","tenant-a",usageSeed.subscription_id);
  assert.equal(oldSubscriptionEvents.length,9);
