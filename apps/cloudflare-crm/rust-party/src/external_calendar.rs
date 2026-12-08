@@ -499,17 +499,25 @@ pub(super) async fn list_sources(
     actor: &Actor,
     cursor: &str,
     limit: u32,
+    only: Option<&str>,
 ) -> Result<Page<Source>> {
     let limit = page_size(limit)?;
-    if !cursor.is_empty() {
+    if let Some(id) = only {
+        source_id(id)?;
+        if !cursor.is_empty() {
+            return Err(Error::Invalid);
+        }
+    } else if !cursor.is_empty() {
         source_id(cursor)?;
     }
     let sql = format!(
         "SELECT {SOURCE_COLUMNS} FROM crm_external_calendar_sources s WHERE s.tenant=?1 \
-         AND {SOURCE_ACCESS} AND s.source_id>?3 ORDER BY s.source_id LIMIT ?4"
+         AND {SOURCE_ACCESS} AND s.source_id>?3 AND (?5 IS NULL OR s.source_id=?5) \
+         ORDER BY s.source_id LIMIT ?4"
     );
     let rows = statement(&db(env)?, &sql, &[
         j(&actor.tenant), j(&actor.identity), j(cursor), JsValue::from_f64(f64::from(limit + 1)),
+        only.map_or(JsValue::NULL, j),
     ])?
     .all().await.map_err(|_| Error::Storage)?
     .results::<Source>().map_err(|_| Error::Storage)?;

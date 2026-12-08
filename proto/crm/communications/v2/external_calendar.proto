@@ -71,6 +71,8 @@ message SetExternalCalendarSourceEnabledResponse {
 }
 message ListExternalCalendarSourcesRequest {
   crm.core.v2.PageRequest page = 1;
+  // Exact authorized lookup for deep links, independent of list pagination.
+  optional string source_id = 2;
 }
 message ListExternalCalendarSourcesResponse {
   repeated ExternalCalendarSource sources = 1;
@@ -190,6 +192,9 @@ message TransitionExternalCalendarChangeRequest {
 }
 message TransitionExternalCalendarChangeResponse {
   crm.core.v2.MutationReceipt receipt = 1;
+  // True only for the first successful Begin. A replay, a lost response,
+  // or an unknown outcome is not permission for another provider effect.
+  bool may_invoke_provider = 2;
 }
 message ListExternalCalendarChangesRequest {
   string source_id = 1;

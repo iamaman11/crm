@@ -146,7 +146,11 @@ export function ExternalCalendarScreen({selection}:{selection:ExternalCalendarSe
   const sources=useQuery(useCallback((signal:AbortSignal)=>api.externalCalendar.listExternalCalendarSources({
     page:{pageSize:50,pageToken:cursor}
   },{signal}),[cursor]));
-  const selected=(!sources.error&&!sources.busy&&!sources.stale)?sources.data?.sources.find(item=>item.sourceId===sourceId):undefined;
+  const sourceDetail=useQuery(useCallback((signal:AbortSignal)=>sourceId?
+    api.externalCalendar.listExternalCalendarSources({sourceId,page:{pageSize:1}},{signal}):Promise.resolve(undefined),
+  [sourceId]));
+  const selected=(!sourceDetail.error&&!sourceDetail.busy&&!sourceDetail.stale)?sourceDetail.data?.sources[0]:undefined;
+  const refreshSources=useCallback(async()=>{await Promise.all([sources.reload(),sourceDetail.reload()]);},[sources.reload,sourceDetail.reload]);
   return <>
     <PageHeader title="Внешний календарь" description="Наблюдения из настроенных источников. Внутренние задачи не изменяются."
       actions={admin&&<Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К календарю":"Настройки источников"}</Button>}/>
@@ -169,8 +173,10 @@ export function ExternalCalendarScreen({selection}:{selection:ExternalCalendarSe
       </Card>
       <div>
         {!sourceId&&<FeedbackPanel tone="warning" title="Выберите источник"/>}
+        {sourceId&&<QueryNotice query={sourceDetail}/>}
+        {sourceId&&!sourceDetail.busy&&!sourceDetail.error&&!selected&&<p>Источник недоступен.</p>}
         {settings&&admin&&selected&&<Card title={selected.label}>
-          <SourceControl key={selected.sourceId} source={selected} refresh={sources.reload}/>
+          <SourceControl key={selected.sourceId} source={selected} refresh={refreshSources}/>
         </Card>}
         {sourceId&&<SourceEvents key={sourceId} sourceId={sourceId} eventId={eventId} source={selected} admin={admin}/>}
       </div>

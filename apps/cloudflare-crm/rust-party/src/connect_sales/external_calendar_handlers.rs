@@ -257,6 +257,7 @@ impl wire::ExternalCalendarService for ExternalCalendarV2Service {
             },
             None => return Err(error(owner::Error::Invalid)),
         };
+        let begin = matches!(&transition, owner::Transition::Begin);
         let saved = owner::transition_change(
             &self.env,
             &self.op(&key),
@@ -268,6 +269,7 @@ impl wire::ExternalCalendarService for ExternalCalendarV2Service {
         .await
         .map_err(error)?;
         RpcResponse::ok(wire::TransitionExternalCalendarChangeResponse {
+            may_invoke_provider: begin && saved.original_request_id == self.request_id,
             receipt: Some(self.receipt(&saved)?).into(),
             ..Default::default()
         })
@@ -378,7 +380,9 @@ impl wire::ExternalCalendarService for ExternalCalendarV2Service {
     ) -> ServiceResult<wire::ListExternalCalendarSourcesResponse> {
         let input = req.to_owned_message();
         let (cursor, size) = page(input.page.as_option());
-        let result = owner::list_sources(&self.env, &self.actor, cursor, size).await.map_err(error)?;
+        let result = owner::list_sources(
+            &self.env, &self.actor, cursor, size, input.source_id.as_deref(),
+        ).await.map_err(error)?;
         RpcResponse::ok(wire::ListExternalCalendarSourcesResponse {
             sources: result.items.into_iter().map(write_source).collect::<std::result::Result<Vec<_>, _>>()?,
             page_info: Some(page_info(result.next)).into(),

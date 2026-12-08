@@ -117,8 +117,7 @@ registerNativeTests(async ({cwd,base,worker,testHarness,reloadAutomationWorker,s
  };
  await verifyTelegramAccountStorage({sql,dispatch:rpcFetch,admin,runScheduled:runTelegramScheduled});
  await verifyTelegramAccountRpc({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,runScheduled:runTelegramScheduled});
- await verifyExternalCalendar({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService,taskId:taskMid,accountId});
- await verifyExternalCalendarUpgrade(cwd);
+
 
  // Original crm-sales v2: generated binary Connect, original Deal aggregate,
 // one tenant D1, exact money, CAS, receipt replay, and atomic stage->Activity.
@@ -293,6 +292,8 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyTaskDueOrdering({dispatch:rpcFetch,sql,accountNextId,admin,viewer,tenantB});
 
  await verifyRecentInteractions({dispatch:rpcFetch,sql,accountId,accountNextId,dealId,eventLater,eventEarlier,eventNote,failedId,sourceSha,admin,viewer,tenantB});
+ await verifyExternalCalendar({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService,taskId:taskMid,interactionId:eventLater});
+ await verifyExternalCalendarUpgrade(cwd);
 
  await verifyWorkforce({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB,knownService});
  const {foreignAccount}=await verifyServiceCases({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
