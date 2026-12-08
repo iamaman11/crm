@@ -3365,6 +3365,8 @@ struct PrivacyImportRow {
     status: String,
     source_id: String,
     source_external_id_sha256: Option<String>,
+    #[serde(default)]
+    minimization_state: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3932,6 +3934,102 @@ async fn privacy_data_census(db: &D1Database, tenant: &str) -> Result<PrivacyDat
 /// Shared objects have opaque subject references rather than raw IDs.
 /// Unbound uploads or unresolved source rows prevent a complete proof.
 /// Scope completeness is not authority to disclose or destroy shared bytes.
+/// Remove the prepared name from a terminal original-owner row. Shared source
+/// files are independent manifest items, never silently reported as erased.
+pub(super) async fn prepare_privacy_import_minimization(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    at: i64,
+) -> Result<Option<serde_json::Value>> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_IMPORT_INVALID".into());
+    let id = attempt.resource_id().as_str();
+    if attempt.tenant_id().as_str() != tenant
+        || attempt.owner_module_id().as_str() != MODULE_ID
+        || attempt.resource_type() != "crm.customer-data-operations.import-row"
+        || attempt.action_code() != "anonymize"
+    {
+        return Err(invalid());
+    }
+    let row = bind(
+        db,
+        "SELECT r.job_id,r.row_position,r.row_id,r.version,r.state,r.status,j.source_id,
+          r.source_external_id_sha256
+         FROM crm_customer_data_import_rows r
+         JOIN crm_customer_data_import_jobs j ON j.tenant=r.tenant AND j.id=r.job_id
+         WHERE r.tenant=? AND r.row_id=? AND (
+           (r.status='succeeded' AND json_extract(r.state,'$.target_party_id')=?)
+           OR (r.status IN ('valid','failed_retryable') AND j.status='cancelled'
+             AND json_extract(r.state,'$.prepared_party.party_id')=?
+             AND EXISTS(SELECT 1 FROM crm_party_source_identities b
+              WHERE b.tenant=r.tenant AND b.source_id=j.source_id
+               AND b.external_id_sha256=r.source_external_id_sha256
+               AND b.party_id=json_extract(r.state,'$.prepared_party.party_id'))))
+          AND NOT EXISTS(SELECT 1 FROM crm_privacy_import_row_minimizations m
+           WHERE m.tenant=r.tenant AND m.job_id=r.job_id AND m.row_id=r.row_id)",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_str(party_id),
+            JsValue::from_str(party_id),
+        ],
+    )?
+    .first::<PrivacyImportRow>(None)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let value = decode_import_row_state(row.state.as_bytes()).map_err(sdk_error)?;
+    let mut snapshot = value.snapshot();
+    let prepared = snapshot.prepared_party.as_ref().ok_or_else(invalid)?;
+    if value.job_id().as_str() != row.job_id
+        || value.row_id().as_str() != id
+        || value.row_position() != row.row_position
+        || value.version() != row.version
+        || u64::try_from(row.version).ok() != Some(attempt.resource_version())
+        || import_row_status_text(value.status()) != row.status
+        || prepared.party_id().as_str() != party_id
+    {
+        return Err(invalid());
+    }
+    snapshot.prepared_party = Some(
+        PreparedPartyRow::try_new(
+            prepared.party_id().clone(),
+            prepared.kind(),
+            "privacy_minimized",
+        )
+        .map_err(sdk_error)?,
+    );
+    snapshot.version = row.version.checked_add(1).ok_or_else(invalid)?;
+    let minimized = ImportRow::rehydrate(snapshot).map_err(sdk_error)?;
+    let state = String::from_utf8(encode_import_row_state(&minimized).map_err(sdk_error)?)
+        .map_err(|_| invalid())?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(sdk_error)?;
+    let attempt_state =
+        String::from_utf8(encode_owner_action_attempt_state(attempt).map_err(sdk_error)?)
+            .map_err(|_| invalid())?;
+    let outcome_state =
+        String::from_utf8(encode_owner_action_outcome_state(&outcome).map_err(sdk_error)?)
+            .map_err(|_| invalid())?;
+    Ok(Some(json!({
+        "job_id": row.job_id,
+        "row_id": id,
+        "source_version": row.version,
+        "result_version": minimized.version(),
+        "original_sha256": hex(Sha256::digest(row.state.as_bytes())),
+        "state": state,
+        "attempt_state": attempt_state,
+        "outcome_state": outcome_state
+    })))
+}
+
 pub(super) struct PrivacyImportDisclosure {
     pub(super) source_id: String,
     pub(super) readback: ImportRowReadback,
@@ -4053,9 +4151,11 @@ pub(super) async fn privacy_scope_inventory(
     loop {
         let rows = bind(
             db,
-            "SELECT r.job_id,r.row_position,r.row_id,r.version,r.state,r.status,j.source_id,r.source_external_id_sha256
+            "SELECT r.job_id,r.row_position,r.row_id,r.version,r.state,r.status,j.source_id,r.source_external_id_sha256,
+             m.state AS minimization_state
              FROM crm_customer_data_import_rows r
              JOIN crm_customer_data_import_jobs j ON j.tenant=r.tenant AND j.id=r.job_id
+             LEFT JOIN crm_privacy_import_row_minimizations m ON m.tenant=r.tenant AND m.job_id=r.job_id AND m.row_id=r.row_id
              WHERE r.tenant=? AND (
                (r.status='succeeded' AND json_extract(r.state,'$.target_party_id')=?)
                OR (r.status IN ('valid','failed_retryable')
@@ -4143,13 +4243,32 @@ pub(super) async fn privacy_scope_inventory(
                 }
                 _ => return Err(invalid()),
             }
+            let evidence = if let Some(minimization) = row.minimization_state.as_ref() {
+                let proof: serde_json::Value =
+                    serde_json::from_str(minimization).map_err(|_| invalid())?;
+                if proof["result_version"].as_i64() != Some(row.version)
+                    || proof["state"].as_str() != Some(row.state.as_str())
+                    || value
+                        .prepared_party()
+                        .is_none_or(|party| party.display_name() != "privacy_minimized")
+                {
+                    return Err(invalid());
+                }
+                EvidenceClass::ImmutableRequiredEvidence
+            } else if value.status() == ImportRowStatus::Invalid {
+                // Invalid rows contain only canonical diagnostic codes and
+                // source digests; the separate raw source row still needs work.
+                EvidenceClass::ImmutableRequiredEvidence
+            } else {
+                EvidenceClass::RetainMinimizedEvidence
+            };
             resources.push(
                 ScopeResource::new(
                     "crm.customer-data-operations.import-row",
                     RecordId::try_new(row.row_id).map_err(|_| invalid())?,
                     u64::try_from(row.version).map_err(|_| invalid())?,
                     DataClass::Personal,
-                    EvidenceClass::RetainMinimizedEvidence,
+                    evidence,
                     import_retention.clone(),
                 )
                 .map_err(|_| invalid())?,

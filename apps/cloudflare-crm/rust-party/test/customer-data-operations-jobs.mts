@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
-import {PrivacyCaseKind,PrivacyCaseService,PrivacyRestrictionScope} from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
+import {PrivacyCaseKind,PrivacyCaseStatus,PrivacyCaseService,PrivacyRestrictionScope} from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {
   CustomerDataOperationsSourceService,
@@ -1275,4 +1275,85 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
     subject_bound_export_selection:true,subject_bound_sync_ack:true,subject_bound_invalid_diagnostic:true,
     mixed_artifact_excluded:true,counterparty_excluded:true,source_provenance_matches_d1:true,
     read_only_no_audit:true}));
+}
+
+/** Verify terminal import-row redaction independently of shared artifact erasure. */
+export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer}:JobFixture){
+  const tenant="tenant-privacy-import-min";
+  const source=(await fixtureRpc(dispatch,PartyCsvService.method.registerPartyImportSource,admin,{
+    displayName:"Privacy minimization source",precondition:{idempotencyKey:"privacy-min-import-source"}
+  })).body.source;
+  assert.ok(source);
+  const bytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+
+    "erase-subject,person,Personal import name\r\n"+
+    "keep-subject,person,Other customer name\r\n");
+  const artifactId=await uploadArtifact(dispatch,admin,bytes,"privacy-min-import-artifact");
+  let job=await createImportJob(dispatch,admin,artifactId,source.sourceId,"Privacy minimization source",
+    "privacy-min-import","privacy-min-import-create");
+  job=await validateAllRows(dispatch,admin,job,"privacy-min-import-validate");
+  job=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.finalizePartyImportValidation,admin,{
+    importJobId:job.importJobId,expectedVersion:job.version,precondition:{idempotencyKey:"privacy-min-import-finalize"}
+  })).body.importJob!;
+  job=await executeAllRows(dispatch,admin,job,"privacy-min-import-execute");
+  assert.equal(job.succeededRows,2);
+  const rows=()=>sql("SELECT row_id,state,version,status,json_extract(state,'$.target_party_id') AS party_id FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? ORDER BY row_position",tenant,job.importJobId);
+  const before=await rows();
+  const own=before[0],other=before[1];
+  assert.ok(own&&other&&typeof own.party_id==="string"&&typeof own.row_id==="string");
+  const contact=ContactPointService.method,privacy=PrivacyCaseService.method;
+  const contactPointId="privacy-min-import-proof";
+  await fixtureRpc(dispatch,contact.createContactPoint,admin,{
+    contactPointId,partyId:own.party_id,kind:1,value:"privacy-import-min-admin@example.test",preferred:false,
+    precondition:{idempotencyKey:"privacy-min-import-contact"}});
+  await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
+    contactPointId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-min-import-verify"}});
+  const caseId="privacy-min-import-case";
+  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+    caseId,kind:PrivacyCaseKind.ERASURE,precondition:{idempotencyKey:caseId+"-create"}});
+  await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+    caseId,precondition:{expectedVersion:1n,idempotencyKey:caseId+"-submit"}});
+  await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+    caseId,partyId:own.party_id,contactPointId,precondition:{expectedVersion:2n,idempotencyKey:caseId+"-verify"}});
+  await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+    caseId,captureId:caseId+"-observation",expectedCaseVersion:3n,precondition:{idempotencyKey:caseId+"-capture"}});
+  await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+    caseId,captureId:caseId+"-discovery",expectedCaseVersion:3n,finalizeFromCaptureId:caseId+"-observation",
+    precondition:{idempotencyKey:caseId+"-finalize"}});
+  await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+    caseId,discoveryCaptureId:caseId+"-discovery",jurisdictionCode:"EU",
+    policyAuthorityReference:"fixture-policy-authority",precondition:{expectedVersion:3n,idempotencyKey:caseId+"-plan"}});
+  const plan=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId})).body;
+  await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,{
+    caseId,planId:plan.privacyCase?.actionPlanId??"",planDigest:plan.planDigest,
+    precondition:{expectedVersion:6n,idempotencyKey:caseId+"-approve"}});
+  const finish={caseId,planDigest:plan.planDigest,acceptPartial:true,
+    precondition:{expectedVersion:7n,idempotencyKey:caseId+"-finish"}};
+  const sourceBefore=await sql("SELECT * FROM crm_customer_data_source_chunks WHERE tenant=? AND artifact_id=? ORDER BY chunk_index",tenant,artifactId);
+  const receiptsBefore=await sql("SELECT * FROM crm_customer_data_operation_receipts WHERE tenant=? ORDER BY key",tenant);
+  await sql("CREATE TRIGGER fixture_fail_import_minimize BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.import.row.privacy.minimize' BEGIN SELECT RAISE(ABORT,'fixture atomic failure'); END");
+  try{
+    assert.ok((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,finish)).status>=400);
+    assert.deepEqual(await rows(),before);
+    assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_import_row_minimizations WHERE tenant=?",tenant))[0]?.n,0);
+  }finally{await sql("DROP TRIGGER fixture_fail_import_minimize");}
+  const completed=(await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,finish)).body;
+  assert.equal(completed.privacyCase?.status,PrivacyCaseStatus.PARTIALLY_COMPLETED);
+  assert.ok(!completed.completion?.unresolved.some(item=>item.resourceId===own.row_id));
+  assert.ok(completed.completion?.unresolved.some(item=>item.resourceType==="crm.customer-data-operations.import-source-row"));
+  const after=await rows();
+  assert.deepEqual(after[1],other);
+  assert.equal(after[0]?.version,Number(own.version)+1);
+  assert.equal(after[0]?.status,own.status);
+  assert.equal(after[0]?.party_id,own.party_id);
+  assert.ok(!String(after[0]?.state).includes("Personal import name"));
+  assert.ok(String(after[0]?.state).includes("privacy_minimized"));
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_source_chunks WHERE tenant=? AND artifact_id=? ORDER BY chunk_index",tenant,artifactId),sourceBefore);
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_operation_receipts WHERE tenant=? ORDER BY key",tenant),receiptsBefore);
+  assert.equal((await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,finish)).body.receipt?.replayed,true);
+  await assert.rejects(sql("UPDATE crm_customer_data_import_rows SET state=json_set(state,'$.prepared_party.display_name','Personal import name','$.version',version+1),version=version+1 WHERE tenant=? AND job_id=? AND row_id=?",tenant,job.importJobId,own.row_id));
+  const read=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportRows,viewer,{
+    importJobId:job.importJobId,page:{pageSize:10}})).body;
+  assert.ok(read.rows.some(row=>row.importRowId===own.row_id&&row.displayName==="privacy_minimized"));
+  assert.ok(read.rows.some(row=>row.importRowId===other.row_id&&row.displayName==="Other customer name"));
+  console.log(JSON.stringify({event:"crm.native-w8-privacy-import-minimization",result:"PASS",original_result_preserved:true,atomic_rollback:true,other_subject_unchanged:true,shared_source_unresolved:true,no_resurrection:true}));
 }

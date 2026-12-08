@@ -2064,6 +2064,7 @@ CREATE TABLE crm_privacy_case_completions (
  report_state TEXT NOT NULL CHECK(json_valid(report_state)),
  quality_inputs_state TEXT NOT NULL CHECK(json_valid(quality_inputs_state) AND json_type(quality_inputs_state)='array'),
  quality_findings_state TEXT NOT NULL CHECK(json_valid(quality_findings_state) AND json_type(quality_findings_state)='array'),
+ import_rows_state TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(import_rows_state) AND json_type(import_rows_state)='array'),
  accounts_state TEXT NOT NULL CHECK(json_valid(accounts_state) AND json_type(accounts_state)='array'),
  relationships_state TEXT NOT NULL CHECK(json_valid(relationships_state) AND json_type(relationships_state)='array'),
  party_state TEXT CHECK(party_state IS NULL OR json_valid(party_state)),
@@ -2885,8 +2886,112 @@ CREATE TRIGGER crm_privacy_quality_finding_minimization_apply
  FROM crm_privacy_case_completions f WHERE f.tenant=NEW.tenant AND f.case_id=NEW.case_id;
 END;
 
+-- Data Operations retains terminal row identity and result, not prepared names.
+-- Mixed raw source artifacts and their receipts are deliberately untouched.
+CREATE TABLE crm_privacy_import_row_minimizations (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ job_id TEXT NOT NULL,
+ row_id TEXT NOT NULL,
+ case_id TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(json_valid(state)),
+ PRIMARY KEY(tenant,job_id,row_id),
+ FOREIGN KEY(tenant,job_id,row_id) REFERENCES crm_customer_data_import_rows(tenant,job_id,row_id),
+ FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_completions(tenant,case_id)
+);
+CREATE TRIGGER crm_privacy_import_row_minimization_guard
+ BEFORE INSERT ON crm_privacy_import_row_minimizations BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_case_completions f
+  JOIN crm_privacy_case_records c ON c.tenant=f.tenant AND c.id=f.case_id AND c.version=f.source_version
+  JOIN crm_privacy_action_plans a ON a.tenant=c.tenant AND a.case_id=c.id AND a.id=json_extract(c.state,'$.action_plan_id')
+  JOIN crm_privacy_plan_approvals v ON v.tenant=a.tenant AND v.plan_id=a.id AND v.case_id=a.case_id
+  JOIN crm_privacy_scope_captures s ON s.tenant=a.tenant AND s.id=a.capture_id
+  JOIN crm_customer_data_import_rows r ON r.tenant=c.tenant AND r.job_id=NEW.job_id AND r.row_id=NEW.row_id
+  JOIN crm_customer_data_import_jobs j ON j.tenant=r.tenant AND j.id=r.job_id
+  JOIN json_each(v.retention_state,'$.items') i
+  WHERE f.tenant=NEW.tenant AND f.case_id=NEW.case_id
+   AND c.state=f.prior_state AND json_extract(c.state,'$.kind')='erasure'
+   AND (json_extract(r.state,'$.prepared_party.party_id')=s.party_id AND (
+    (r.status='succeeded' AND json_extract(r.state,'$.target_party_id')=s.party_id)
+    OR (r.status IN ('valid','failed_retryable') AND j.status='cancelled' AND EXISTS(
+     SELECT 1 FROM crm_party_source_identities b WHERE b.tenant=r.tenant AND b.source_id=j.source_id
+      AND b.external_id_sha256=r.source_external_id_sha256 AND b.party_id=s.party_id))))
+   AND (json_extract(i.value,'$.owner_module_id')='crm.customer-data-operations'
+    AND json_extract(i.value,'$.resource_type')='crm.customer-data-operations.import-row'
+    AND json_extract(i.value,'$.resource_id')=r.row_id
+    AND CAST(json_extract(i.value,'$.resource_version') AS INTEGER)=r.version)
+   AND (json_extract(i.value,'$.final_action')='anonymize'
+    AND json_extract(i.value,'$.legal_hold') IS NULL
+    AND json_extract(i.value,'$.item_digest')=json_extract(json_extract(NEW.state,'$.attempt_state'),'$.item_digest')
+    AND json_extract(i.value,'$.sequence')=json_extract(json_extract(NEW.state,'$.attempt_state'),'$.item_sequence'))
+   AND EXISTS(SELECT 1 FROM json_each(f.import_rows_state) x WHERE x.value=NEW.state)
+   AND NOT EXISTS(SELECT 1 FROM crm_privacy_case_records other WHERE other.tenant=c.tenant AND other.id<>c.id
+    AND json_extract(other.state,'$.subject_binding.canonical_party_id')=s.party_id
+    AND json_extract(other.state,'$.status.code') NOT IN ('completed','partially_completed','denied','cancelled','failed_terminal'))
+ ) THEN RAISE(ABORT,'IMPORT_ROW_PRIVACY_SOURCE_INVALID') END;
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_customer_data_import_rows r
+  WHERE r.tenant=NEW.tenant AND r.job_id=NEW.job_id AND r.row_id=NEW.row_id
+   AND json_extract(NEW.state,'$.job_id')=r.job_id
+   AND json_extract(NEW.state,'$.row_id')=r.row_id
+   AND json_extract(NEW.state,'$.source_version')=r.version
+   AND json_extract(NEW.state,'$.result_version')=r.version+1
+   AND json_extract(NEW.state,'$.state')=json_set(r.state,'$.prepared_party.display_name','privacy_minimized','$.version',r.version+1)
+   AND length(json_extract(NEW.state,'$.original_sha256'))=64
+ ) THEN RAISE(ABORT,'IMPORT_ROW_PRIVACY_STATE_INVALID') END;
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_privacy_action_plans a JOIN crm_privacy_plan_approvals v
+   ON v.tenant=a.tenant AND v.plan_id=a.id AND v.case_id=a.case_id
+  WHERE a.tenant=NEW.tenant AND a.case_id=NEW.case_id
+   AND (json_extract(json_extract(NEW.state,'$.attempt_state'),'$.tenant_id')=NEW.tenant
+    AND json_extract(json_extract(NEW.state,'$.attempt_state'),'$.privacy_case_id')=NEW.case_id
+    AND json_extract(json_extract(NEW.state,'$.attempt_state'),'$.resource_id')=NEW.row_id
+    AND json_extract(json_extract(NEW.state,'$.attempt_state'),'$.owner_module_id')='crm.customer-data-operations')
+   AND (json_extract(json_extract(NEW.state,'$.attempt_state'),'$.resource_type')='crm.customer-data-operations.import-row'
+    AND json_extract(json_extract(NEW.state,'$.attempt_state'),'$.action_code')='anonymize'
+    AND json_extract(json_extract(NEW.state,'$.attempt_state'),'$.action_plan_id')=a.id
+    AND json_extract(json_extract(NEW.state,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest'))
+   AND (json_extract(json_extract(NEW.state,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
+    AND json_extract(json_extract(NEW.state,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(NEW.state,'$.attempt_state'),'$.attempt_id')
+    AND json_extract(json_extract(NEW.state,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(NEW.state,'$.attempt_state'),'$.attempt_digest')
+    AND json_extract(json_extract(NEW.state,'$.outcome_state'),'$.status')='succeeded')
+ ) THEN RAISE(ABORT,'IMPORT_ROW_PRIVACY_EVIDENCE_INVALID') END;
+END;
+CREATE TRIGGER crm_privacy_import_row_minimization_no_update BEFORE UPDATE ON crm_privacy_import_row_minimizations
+ BEGIN SELECT RAISE(ABORT,'IMPORT_ROW_PRIVACY_EVIDENCE_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_import_row_minimization_no_delete BEFORE DELETE ON crm_privacy_import_row_minimizations
+ BEGIN SELECT RAISE(ABORT,'IMPORT_ROW_PRIVACY_EVIDENCE_IMMUTABLE'); END;
+CREATE TRIGGER crm_import_row_privacy_minimized_guard
+ BEFORE UPDATE ON crm_customer_data_import_rows
+ WHEN EXISTS(SELECT 1 FROM crm_privacy_import_row_minimizations m
+  WHERE m.tenant=OLD.tenant AND m.job_id=OLD.job_id AND m.row_id=OLD.row_id)
+ AND NOT EXISTS(SELECT 1 FROM crm_privacy_import_row_minimizations m
+  WHERE m.tenant=OLD.tenant AND m.job_id=OLD.job_id AND m.row_id=OLD.row_id
+   AND OLD.version=json_extract(m.state,'$.source_version')
+   AND NEW.version=json_extract(m.state,'$.result_version')
+   AND NEW.state=json_extract(m.state,'$.state') AND NEW.status=OLD.status)
+ BEGIN SELECT RAISE(ABORT,'IMPORT_ROW_PRIVACY_MINIMIZED'); END;
+CREATE TRIGGER crm_privacy_import_row_minimization_apply
+ AFTER INSERT ON crm_privacy_import_row_minimizations BEGIN
+ UPDATE crm_customer_data_import_rows SET state=json_extract(NEW.state,'$.state'),
+  version=json_extract(NEW.state,'$.result_version'),
+  request_id=(SELECT f.request_id FROM crm_privacy_case_completions f WHERE f.tenant=NEW.tenant AND f.case_id=NEW.case_id)
+ WHERE tenant=NEW.tenant AND job_id=NEW.job_id AND row_id=NEW.row_id
+  AND version=json_extract(NEW.state,'$.source_version');
+ SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'IMPORT_ROW_PRIVACY_UNCONFIRMED') END;
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ SELECT lower(hex(randomblob(16))),NEW.tenant,'customer_data.import.row.privacy.minimize',NEW.row_id,
+  datetime('now'),f.request_id,f.actor
+ FROM crm_privacy_case_completions f WHERE f.tenant=NEW.tenant AND f.case_id=NEW.case_id;
+END;
+
 CREATE TRIGGER crm_privacy_case_completion_apply
  AFTER INSERT ON crm_privacy_case_completions BEGIN
+ INSERT INTO crm_privacy_import_row_minimizations(tenant,job_id,row_id,case_id,state)
+ SELECT NEW.tenant,json_extract(x.value,'$.job_id'),json_extract(x.value,'$.row_id'),NEW.case_id,x.value
+ FROM json_each(NEW.import_rows_state) x;
+ SELECT CASE WHEN changes()<>json_array_length(NEW.import_rows_state)
+ THEN RAISE(ABORT,'PRIVACY_COMPLETION_IMPORT_ROW_UNCONFIRMED') END;
  INSERT INTO crm_privacy_quality_finding_minimizations(tenant,finding_id,case_id,state)
  SELECT NEW.tenant,json_extract(x.value,'$.finding_id'),NEW.case_id,x.value
  FROM json_each(NEW.quality_findings_state) x;
