@@ -287,6 +287,7 @@ impl wire::ExternalCalendarService for ExternalCalendarV2Service {
             return RpcResponse::ok(wire::GetExternalCalendarMutationReceiptResponse::default());
         };
         RpcResponse::ok(wire::GetExternalCalendarMutationReceiptResponse {
+            source_id: saved.source_id.clone(),
             disposition: disposition(saved.disposition.as_deref())?.into(),
             confirmed_mutation: Some(core_v2::MutationCommitEvidence {
                 request_id: self.request_id.clone(),

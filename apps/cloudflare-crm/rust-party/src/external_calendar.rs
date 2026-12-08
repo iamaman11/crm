@@ -147,6 +147,7 @@ impl Event {
 
 #[derive(Deserialize)]
 pub(super) struct Receipt {
+    pub source_id: String,
     pub original_request_id: String,
     pub disposition: Option<String>,
     version: String,
@@ -216,7 +217,7 @@ async fn require_admin(db: &D1Database, actor: &Actor) -> Result<()> {
 
 async fn receipt(db: &D1Database, actor: &Actor, key: &str) -> Result<Option<Receipt>> {
     let sql = format!(
-        "SELECT r.original_request_id,r.disposition,r.command_digest,\
+        "SELECT r.source_id,r.original_request_id,r.disposition,r.command_digest,\
          CAST(r.resource_version AS TEXT) AS version FROM crm_external_calendar_receipts r \
          JOIN crm_external_calendar_sources s ON s.tenant=r.tenant AND s.source_id=r.source_id \
          WHERE r.tenant=?1 AND r.actor_identity=?2 AND r.idem_key=?3 AND {SOURCE_ACCESS} \

@@ -21,6 +21,7 @@ import {ContractsScreen} from "./ContractsScreen";
 import {DocumentsScreen} from "./DocumentsScreen";
 import {ConsentScreen} from "./ConsentScreen";
 import {TelegramScreen} from "./TelegramScreen";
+import {ExternalCalendarScreen} from "./ExternalCalendarScreen";
 import {ReviewScreen} from "./ReviewScreen";
 import {PrivacyScreen} from "./PrivacyScreen";
 import {EnrichmentScreen} from "./EnrichmentScreen";
@@ -77,6 +78,7 @@ function App() {
       initialAccountId={route.accountId} initialSearch={route.search??""}
       initialViewId={route.viewId??""} initialPipelineId={route.pipelineId??""} initialOwner={route.owner??""}/>:
     route.screen==="telegram"?<TelegramScreen key={route.partyId} initialConversationId={route.conversationId??""} initialEntryKey={route.telegramEntryKey??""} partyId={route.partyId} emailSelection={route.emailSelection}/>:
+    route.screen==="external-calendar"?<ExternalCalendarScreen selection={route.calendarSelection??{sourceId:"",eventId:""}}/>:
     route.screen==="consents"?<ConsentScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="review"?<ReviewScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="privacy"?<PrivacyScreen key={route.partyId} initialPartyId={route.partyId}/>:

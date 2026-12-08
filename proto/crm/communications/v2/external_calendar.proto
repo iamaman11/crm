@@ -126,6 +126,7 @@ message GetExternalCalendarMutationReceiptRequest {
 message GetExternalCalendarMutationReceiptResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
   ExternalCalendarObservationDisposition disposition = 2;
+  string source_id = 3;
 }
 
 service ExternalCalendarService {

@@ -19,6 +19,7 @@ import { DocumentService } from "../gen/crm/documents/v2/document_pb.js";
 import { IdentityResolutionService } from "../gen/crm/identity_resolution/v2/identity_pb.js";
 import { ConsentAuthorizationService } from "../gen/crm/consents/v2/consent_pb.js";
 import { EmailInboxService, TelegramAccountService, TelegramInboxService } from "../gen/crm/communications/v2/telegram_pb.js";
+import { ExternalCalendarService } from "../gen/crm/communications/v2/external_calendar_pb.js";
 import { LeadService } from "../gen/crm/sales/v2/lead_pb.js";
 import { DealService as DealServiceV2 } from "../gen/crm/sales/v2/deal_pb.js";
 
@@ -90,6 +91,8 @@ export type {
   TelegramAccount, TelegramAccountGrant, TelegramConversation, TelegramMessage,
   TelegramOutboxItem, TelegramConversationEntry, TelegramAttachmentMetadata,
 } from "../gen/crm/communications/v2/telegram_pb.js";
+export type { ExternalCalendarSource, ExternalCalendarEvent, ExternalCalendarTime, ExternalCalendarObservationRecord } from "../gen/crm/communications/v2/external_calendar_pb.js";
+export { ExternalCalendarObservationDisposition } from "../gen/crm/communications/v2/external_calendar_pb.js";
 export type { EmailAccount, EmailAccountGrant, EmailDraft, EmailObservation, EmailThreadMessage, EmailThreadSummary } from "../gen/crm/communications/v2/telegram_pb.js";
 export { EmailAccountMode, EmailTransportAvailability, EmailGrantPermission, EmailDraftState, EmailObservationDirection, EmailThreadState } from "../gen/crm/communications/v2/telegram_pb.js";
 export type { ActorOrTeamOwner, MutationReceipt, TimestampPatch, TeamDistributionOptions, TeamDistributionScope } from "../gen/crm/core/v2/operation_pb.js";
@@ -282,6 +285,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     telegramAccounts: createClient(TelegramAccountService, transport),
     telegramInbox: createClient(TelegramInboxService, transport),
     emailInbox: createClient(EmailInboxService, transport),
+    externalCalendar: createClient(ExternalCalendarService, transport),
     leads: createClient(LeadService, transport),
     deals: createClient(DealServiceV2, transport),
     privacy: createClient(PrivacyCaseService, transport),

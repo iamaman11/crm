@@ -16,6 +16,7 @@ export const sectionLabels={
   automation:"Автоматизация",
   team:"Команда",
   telegram:"Telegram / Email",
+  "external-calendar":"Внешний календарь",
   consents:"Коммуникации",
   review:"Качество и совпадения",
   privacy:"Запросы о данных",
@@ -34,6 +35,7 @@ export type Section=keyof typeof sectionLabels;
 export type CommercialSourceKind="quote"|"order"|"contract";
 export const searchSources=["all","parties","accounts","sales","tasks","knowledge","documents"] as const;
 export type SearchSource=typeof searchSources[number];
+export type ExternalCalendarSelection={sourceId:string;eventId:string};
 export type EmailSelection={accountId:string;draftId:string;manage:boolean;observationId?:string};
 export type KnowledgeSelection={articleId:string;locale:string;revisionId:string};
 export type DocumentSelection={documentId:string;version:bigint};
@@ -49,7 +51,7 @@ export type Route =
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string;quoteId?:string}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -76,6 +78,17 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
   const question=source.indexOf("?");
   const path=question<0?source:source.slice(0,question);
   const params=new URLSearchParams(question<0?"":source.slice(question+1));
+  if(path==="external-calendar"){
+    const sources=params.getAll("source"),events=params.getAll("event");
+    const sourceId=sources[0]??"",eventId=events[0]??"";
+    if([...params.keys()].some(key=>key!=="source"&&key!=="event")||
+      sources.length>1||events.length>1||
+      (sources.length===1&&!validTeamId(sourceId))||
+      (events.length===1&&(!sourceId||!eventId||eventId.trim()!==eventId||
+        new TextEncoder().encode(eventId).length>512||/\p{Cc}/u.test(eventId))))
+      return {kind:"not-found",path:source};
+    return {kind:"section",screen:"external-calendar",partyId:"",accountId:"",calendarSelection:{sourceId,eventId}};
+  }
   if(path==="workday"){
     const dates=params.getAll("date");
     const day=dates[0]??"";
@@ -525,4 +538,11 @@ export function contractsHref(accountId:string,contractId=""):string {
 }
 export function customerSuccessHref(accountId:string):string {
   return "#customer-success"+(accountId?"?"+new URLSearchParams({accountId}).toString():"");
+}
+
+export function externalCalendarHref(sourceId="",eventId=""):string {
+  const params=new URLSearchParams();
+  if(sourceId)params.set("source",sourceId);
+  if(eventId)params.set("event",eventId);
+  return "#external-calendar"+(params.size?"?"+params.toString():"");
 }
