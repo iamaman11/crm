@@ -240,6 +240,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     refresh:async()=>{await Promise.all([caseRestrictions.reload(),restrictions.reload()]);}
   });
   const [createOpen,setCreateOpen]=useState(false);
+  const [draftKind,setDraftKind]=useState<PrivacyCaseKind>(PrivacyCaseKind.ACCESS);
   const [draftId,setDraftId]=useState(newId);
   const query=useQuery(useCallback((signal:AbortSignal)=>api.privacy.listPrivacyCases({
     verifiedPartyId:caseParty,page:{pageSize:25,pageToken:cursor}
@@ -271,7 +272,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     refresh:query.reload
   });
   return <>
-    <PageHeader title="Запросы о данных" description="Обращения, подтверждение личности, сохранение данных и исполнение поддерживаемых ограничений. Полный экспорт и удаление пока недоступны." actions={<Button disabled={mutation.busy||mutation.pending} onClick={()=>{setSelected(undefined);setCreateOpen(true);mutation.changed();}}>Новое обращение</Button>}/>
+    <PageHeader title="Запросы о данных" description="Обращения, подтверждение личности, сохранение данных и исполнение поддерживаемых ограничений. Полный экспорт и удаление пока недоступны." actions={<Button disabled={mutation.busy||mutation.pending} onClick={()=>{setSelected(undefined);setDraftKind(PrivacyCaseKind.ACCESS);setCreateOpen(true);mutation.changed();}}>Новое обращение</Button>}/>
     {initialPartyId&&<p><a href={partyHref(initialPartyId)}>К карточке участника</a>. Ниже сохранение, ограничения и подтверждённые обращения исходной записи.</p>}
     <Card title="Обязательное сохранение данных (Legal Hold)">
       <p>Сохранение всего состава, класса или данных одного владельца до явного снятия. Ссылка на основание фиксирует заявление сотрудника, а не проверку внешнего документа.</p>
@@ -373,8 +374,13 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         {completion.effectId&&<p>Подтверждённый результат: {completion.effectId}</p>}
         {completion.unresolved.map(item=><article key={item.sequence}>
           <p>{item.ownerModuleId} · {item.resourceType} · {item.resourceId}</p>
-          <p>{item.action} · {item.reason==="active_legal_hold"?"Legal Hold":item.reason==="proof_required_by_open_case"?"Подтверждающий контакт нужен другому открытому обращению":item.reason==="party_required_by_open_case"?"Исходная карточка нужна другому открытому обращению":item.reason==="owner_payload_not_disclosed"?"Содержимое не выдано":item.reason==="partial_processing_boundary"?"Полное ограничение владельца не подтверждено":"Операция владельца не подключена"}</p>
+          <p>{item.action} · {item.reason==="active_legal_hold"?"Legal Hold":item.reason==="proof_required_by_open_case"?"Подтверждающий контакт нужен другому открытому обращению":item.reason==="proof_required_for_followup"?"Подтверждающий контакт сохранён для повторной проверки личности":item.reason==="party_required_by_open_case"?"Исходная карточка нужна другому открытому обращению":item.reason==="owner_payload_not_disclosed"?"Содержимое не выдано":item.reason==="partial_processing_boundary"?"Полное ограничение владельца не подтверждено":"Операция владельца не подключена"}</p>
         </article>)}
+        {completion.unresolved.length>0&&<>
+          <p>Этот отчёт неизменяем. Для оставшихся действий создайте новое обращение, заново подтвердите личность, получите актуальный состав данных и утвердите новый план. Старое разрешение не переносится.</p>
+          <Button variant="secondary" disabled={mutation.busy||mutation.pending}
+            onClick={()=>{setDraftKind(selected.kind);setDraftId(newId());setSelected(undefined);setCompletion(undefined);setCreateOpen(true);mutation.changed();}}>Создать обращение для оставшихся действий</Button>
+        </>}
       </Card>}
       {selected.actionPlanId&&!completion&&<Card title="План обработки">
         <p>План: {selected.actionPlanId}</p><p>Состав: {selected.scopeSnapshotId}</p>
@@ -454,7 +460,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                 <MutationNotice state={contactErasure}/>
               </>}
               {selected.status===PrivacyCaseStatus.PLANNED&&planReview.data.approvedAtUnixNanos!==undefined&&<>
-                <p>Завершение сохраняет фактический итог. Для удаления сначала исполните все доступные операции; для доступа подтвердите выдачу сохранённого файла; для ограничения сначала установите утверждённое ограничение. Подтверждающий контакт удаляется последним, если он не нужен другим открытым обращениям. После закрытия новые выдачи и операции по этому плану недоступны.</p>
+                <p>Завершение сохраняет фактический итог. Для удаления сначала исполните все доступные операции; для доступа подтвердите выдачу сохранённого файла; для ограничения сначала установите утверждённое ограничение. Подтверждающий контакт удаляется последним только при полном исполнении плана и отсутствии других открытых обращений. При частичном результате контакт сохраняется для повторной проверки личности. После закрытия новые выдачи и операции по этому плану недоступны.</p>
                 <label><input type="checkbox" checked={acceptPartial} onChange={event=>{setAcceptPartial(event.target.checked);mutation.changed();}}/> Допускаю частичный итог с перечнем неисполненных действий</label>
                 <Button disabled={mutation.busy||mutation.pending||erasureBusy||disclosureBusy||planReview.busy||!!planReview.error}
                   onClick={()=>{const plan=planReview.data;if(plan){
@@ -643,7 +649,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         kind:enumValue(String(data.get("kind")??""),[PrivacyCaseKind.ACCESS,PrivacyCaseKind.PORTABILITY_EXPORT,PrivacyCaseKind.RESTRICT_PROCESSING,PrivacyCaseKind.ERASURE],"Вид обращения"),
         precondition:{idempotencyKey:mutation.key}
       },draftId),async()=>{setCreateOpen(false);setDraftId(newId());await query.reload();});
-    }}><FormGrid><SelectField label="Вид обращения" name="kind" defaultValue="1">
+    }}><FormGrid><SelectField label="Вид обращения" name="kind" defaultValue={String(draftKind)}>
       {[PrivacyCaseKind.ACCESS,PrivacyCaseKind.PORTABILITY_EXPORT,PrivacyCaseKind.RESTRICT_PROCESSING,PrivacyCaseKind.ERASURE].map(kind=><option key={kind} value={kind}>{kinds[kind]}</option>)}
     </SelectField></FormGrid><Button type="submit" disabled={mutation.busy||mutation.pending}>Создать обращение</Button></form><MutationNotice state={mutation}/></RecordPanel>
     {!createOpen&&!selected&&<MutationNotice state={mutation}/>}

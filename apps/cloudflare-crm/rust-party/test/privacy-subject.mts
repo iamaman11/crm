@@ -1328,14 +1328,14 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  await fixtureRpc(dispatch,contact.createContactPoint,admin,isolatedContactInput);
  await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
    contactPointId:isolatedContact,precondition:{expectedVersion:1n,idempotencyKey:"verify-"+isolatedContact}});
- const approveIsolated=async(kind:PrivacyCaseKind)=>{
+ const approveIsolated=async(kind:PrivacyCaseKind,subjectParty=isolatedParty,subjectContact=isolatedContact)=>{
    const caseId="privacy-terminal-case-"+randomUUID();
    await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
      caseId,kind,precondition:{idempotencyKey:"create-"+caseId}});
    await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
      caseId,precondition:{expectedVersion:1n,idempotencyKey:"submit-"+caseId}});
    await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
-     caseId,partyId:isolatedParty,contactPointId:isolatedContact,
+     caseId,partyId:subjectParty,contactPointId:subjectContact,
      precondition:{expectedVersion:2n,idempotencyKey:"verify-"+caseId}});
    const capture="terminal-capture-"+randomUUID(),snapshot="terminal-snapshot-"+randomUUID();
    await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
@@ -1407,6 +1407,40 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
  console.log(JSON.stringify({event:"crm.native-w8-privacy-final-proof-party",result:"PASS",saved_export_required:true,
    terminal_readback_after_proof:true,party_receipt_minimized:true,proof_erased:true,atomic_rollback:true,
    no_resurrection:true,exact_original_versions:true}));
+ // A separate subject with an unresolved Account minimization has no
+ // other open case. The sole proof must survive the partial terminal result.
+ const followParty="privacy-followup-party-"+randomUUID();
+ const followContact="privacy-followup-contact-"+randomUUID();
+ await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
+   partyId:followParty,kind:PartyKind.PERSON,displayName:"Privacy follow-up fixture",
+   precondition:{idempotencyKey:"create-"+followParty}});
+ await fixtureRpc(dispatch,contact.createContactPoint,admin,{
+   contactPointId:followContact,partyId:followParty,kind:1,value:"native-a@example.test",preferred:false,
+   precondition:{idempotencyKey:"create-"+followContact}});
+ await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
+   contactPointId:followContact,precondition:{expectedVersion:1n,idempotencyKey:"verify-"+followContact}});
+ const followAccount="privacy-followup-account-"+randomUUID();
+ await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{
+   accountId:followAccount,primaryPartyId:followParty,name:"Retained follow-up account",
+   precondition:{idempotencyKey:"create-"+followAccount}});
+ const firstFollow=await approveIsolated(PrivacyCaseKind.ERASURE,followParty,followContact);
+ const followFinish={caseId:firstFollow.caseId,planDigest:firstFollow.planDigest,acceptPartial:true,
+   precondition:{expectedVersion:7n,idempotencyKey:"finish-"+firstFollow.caseId}};
+ const firstPartial=(await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,followFinish)).body;
+ assert.equal(firstPartial.privacyCase?.status,PrivacyCaseStatus.PARTIALLY_COMPLETED);
+ assert.equal(firstPartial.completion?.proofErased,false);
+ assert.equal(firstPartial.completion?.partyMinimized,true);
+ assert.ok(firstPartial.completion?.unresolved.some(item=>item.resourceId===followAccount&&item.reason==="owner_action_not_connected"));
+ assert.ok(firstPartial.completion?.unresolved.some(item=>item.resourceId===followContact&&item.reason==="proof_required_for_followup"));
+ assert.equal((await fixtureRpc(dispatch,contact.getContactPoint,admin,{contactPointId:followContact})).body.contactPoint?.verified,true);
+ const nextFollow=await approveIsolated(PrivacyCaseKind.ERASURE,followParty,followContact);
+ assert.notEqual(nextFollow.caseId,firstFollow.caseId);
+ assert.notDeepEqual(nextFollow.planDigest,firstFollow.planDigest);
+ const followReview=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:nextFollow.caseId})).body;
+ assert.equal(followReview.privacyCase?.status,PrivacyCaseStatus.PLANNED);
+ assert.deepEqual((await fixtureRpc(dispatch,privacy.getPrivacyCase,admin,{caseId:firstFollow.caseId})).body.completion,firstPartial.completion);
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-partial-followup",result:"PASS",
+   sole_proof_preserved:true,new_verification:true,new_approval:true,immutable_previous_report:true}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-terminal-report",result:"PASS",explicit_partial:true,
    exact_plan:true,proof_required_by_open_case:true,atomic_audit:true,replay:true,viewer_no_report:true}));
  console.log(JSON.stringify({event:"crm.native-w8-privacy-contact-erasure-batch",result:"PASS",resumed:true,original_outcomes:true,no_duplicate_audit:true,whole_case_completed:false}));

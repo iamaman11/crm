@@ -2133,6 +2133,8 @@ CREATE TRIGGER crm_privacy_case_completion_guard
      AND json_extract(o.state,'$.status.code') NOT IN ('completed','partially_completed','denied','cancelled','failed_terminal'))))
    AND (NEW.proof_state IS NULL OR (
     json_extract(c.state,'$.kind')='erasure'
+    AND json_extract(NEW.final_state,'$.status.code')='completed'
+    AND json_array_length(NEW.report_state,'$.unresolved')=0
     AND json_extract(NEW.proof_state,'$.contact_id')=p.id
     AND json_extract(NEW.proof_state,'$.source_version')=p.version
     AND NOT EXISTS(SELECT 1 FROM crm_privacy_case_records o WHERE o.tenant=c.tenant AND o.id<>c.id

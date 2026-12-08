@@ -3994,6 +3994,26 @@ pub(super) async fn finish_privacy_case(
                         .push(unresolved_action(item, "owner_action_not_connected"));
                 }
             }
+            // Never remove the only live verification path while an
+            // approved destructive action still needs a follow-up case.
+            // A fresh case must discover and approve the current versions;
+            // it cannot inherit authority from this terminal report.
+            if proof.is_some() && !report.unresolved.is_empty() {
+                let item = retention
+                    .items()
+                    .iter()
+                    .find(|item| {
+                        item.owner_module_id().as_str() == crm_contact_points::MODULE_ID
+                            && item.resource_type() == "crm.contact-points.contact-point"
+                            && item.resource_id().as_str()
+                                == review.capture.preview.ownership_contact_id
+                    })
+                    .ok_or_else(invalid)?;
+                report
+                    .unresolved
+                    .push(unresolved_action(item, "proof_required_for_followup"));
+                proof = None;
+            }
             report.proof_erased = proof.is_some();
             report.party_minimized = party_state.is_some();
         }
