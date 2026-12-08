@@ -294,7 +294,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyWorkforce({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB,knownService});
  const {foreignAccount}=await verifyServiceCases({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
  await verifyServiceRouting({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
- await verifyProjectsFieldWork({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,base,sourceSha,runScheduled});
  const customerSuccessContext=await verifyCustomerSuccess({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
  await verifyCustomerSuccessRenewals({dispatch:rpcFetch,sql,accountId,dealId,admin,viewer,tenantB,...customerSuccessContext});
  await verifyServiceSla({dispatch:rpcFetch,sql,admin,viewer,tenantB});
@@ -417,5 +416,12 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   await verifySearchDiscoveryScale({dispatch:rpcFetch,sql,testHarness,admin,viewer,tenantB,
     reviewer:jwt(reviewerEmail),reviewerEmail,sourceSha,orderId:issuedDocument.source_id,accountId:issuedDocument.account_id});
   await verifySalesStageRules({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,base,sourceSha});
+
+  // Projects exercises the original Activities Cron and leaves immutable run
+  // receipts. Run its independent synthetic scenario after existing native
+  // browser/Automation assertions, which deliberately expect their own runs.
+  // Preserve all preceding acceptance assertions and the final compiled RPC
+  // coverage check; do not erase or hide any committed schedule evidence.
+  await verifyProjectsFieldWork({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,base,sourceSha,runScheduled});
 
 });
