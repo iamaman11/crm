@@ -264,7 +264,7 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.equal((await fixtureRpcError(dispatch,c.updateQueue,admin,{queueId:otherQueue,name:"Inactive team",active:true,teamId:teamB,precondition:pre(1n)})).status,400);
   assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.teamId,teamB);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
-  return {foreignAccount:{id:foreignAccount,name:"Support account "+foreignAccount}};
+  return {foreignAccount:{id:foreignAccount,name:"Support account "+foreignAccount},webChatCaseFixture:{partyId:party,caseId,accountCaseId:accountCase}};
 }
 
 type BrowserFixture={
