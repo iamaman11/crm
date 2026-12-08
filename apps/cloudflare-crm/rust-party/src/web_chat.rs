@@ -11,6 +11,9 @@ use wasm_bindgen::JsValue;
 use worker::{D1Database, Env, d1::D1PreparedStatement};
 use zeroize::Zeroizing;
 
+mod replies;
+pub(super) use replies::*;
+
 #[derive(Debug)]
 pub(super) enum Error {
     Invalid,
@@ -90,9 +93,11 @@ impl Receipt {
 async fn receipt(db: &D1Database, actor: &Actor, key: &str) -> Result<Option<Receipt>> {
     statement(db,
         "SELECT r.resource_id,r.original_request_id,r.command_digest,CAST(r.resource_version AS TEXT) version \
-         FROM crm_web_chat_receipts r JOIN crm_web_chat_source_readers a \
-         ON a.tenant=r.tenant AND a.source_id=r.source_id AND a.identity=?2 \
-         WHERE r.tenant=?1 AND r.actor_identity=?2 AND r.idem_key=?3",
+         FROM crm_web_chat_receipts r WHERE r.tenant=?1 AND r.actor_identity=?2 AND r.idem_key=?3 \
+         AND (EXISTS(SELECT 1 FROM crm_web_chat_source_readers a WHERE a.tenant=r.tenant AND a.source_id=r.source_id AND a.identity=?2) \
+         OR (r.operation='transition_reply' AND EXISTS(SELECT 1 FROM crm_web_chat_sources s JOIN crm_users u \
+           ON u.tenant_id=s.tenant AND u.email=s.adapter_identity WHERE s.tenant=r.tenant AND s.source_id=r.source_id \
+           AND s.adapter_identity=?2 AND u.active=1 AND u.role='admin')))",
         &[j(&actor.tenant), j(&actor.identity), j(key)],
     )?.first::<Receipt>(None).await.map_err(|_| Error::Storage)
 }
@@ -186,6 +191,8 @@ pub(super) struct Thread {
     pub participant_source_id: String,
     pub handling: String,
     pub assigned_identity: Option<String>,
+    pub party_id: Option<String>,
+    pub contact_point_id: Option<String>,
     version: String,
     latest_provider_sequence: String,
     last_activity: String,
@@ -200,14 +207,15 @@ impl Thread {
     pub fn unread(&self)->bool{self.unread==1}
 }
 const THREAD_COLUMNS: &str = "t.thread_id,t.source_id,s.site_origin,t.provider_thread_id,t.participant_source_id,\
-    t.handling,t.assigned_identity,CAST(t.version AS TEXT) version,CAST(t.latest_provider_sequence AS TEXT) latest_provider_sequence,\
+    t.handling,t.assigned_identity,l.party_id,l.contact_point_id,CAST(t.version AS TEXT) version,CAST(t.latest_provider_sequence AS TEXT) latest_provider_sequence,\
     CAST(t.last_activity AS TEXT) last_activity,s.enabled source_enabled,\
     CAST(EXISTS(SELECT 1 FROM crm_web_chat_events e WHERE e.tenant=t.tenant AND e.thread_id=t.thread_id \
        AND e.kind='visitor' AND NOT EXISTS(SELECT 1 FROM crm_web_chat_read_positions p WHERE p.tenant=t.tenant \
        AND p.thread_id=t.thread_id AND p.identity=?2 AND p.read_version>=COALESCE(e.base_version,0)+1)) AS INTEGER) unread";
 const THREAD_FROM: &str = "FROM crm_web_chat_threads t JOIN crm_web_chat_sources s \
     ON s.tenant=t.tenant AND s.source_id=t.source_id JOIN crm_web_chat_source_readers a \
-    ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2";
+    ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2 \
+    LEFT JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id";
 async fn thread(db:&D1Database,actor:&Actor,key:&str)->Result<Option<Thread>>{
     id(key)?;
     let sql=format!("SELECT {THREAD_COLUMNS} {THREAD_FROM} WHERE t.tenant=?1 AND t.thread_id=?3");
