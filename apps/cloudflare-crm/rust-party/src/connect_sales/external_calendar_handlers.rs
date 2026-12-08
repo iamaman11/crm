@@ -269,7 +269,7 @@ impl wire::ExternalCalendarService for ExternalCalendarV2Service {
         .await
         .map_err(error)?;
         RpcResponse::ok(wire::TransitionExternalCalendarChangeResponse {
-            may_invoke_provider: begin && saved.original_request_id == self.request_id,
+            may_invoke_provider: begin && saved.fresh_commit,
             receipt: Some(self.receipt(&saved)?).into(),
             ..Default::default()
         })

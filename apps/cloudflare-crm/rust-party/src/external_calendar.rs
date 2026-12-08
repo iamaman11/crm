@@ -155,6 +155,8 @@ pub(super) struct Receipt {
     pub disposition: Option<String>,
     version: String,
     command_digest: String,
+    #[serde(skip)]
+    pub fresh_commit: bool,
 }
 impl Receipt {
     pub fn version(&self) -> Result<i64> {
@@ -249,10 +251,14 @@ async fn commit(
         return saved.check(digest);
     }
     let write = stmt.run().await;
-    if let Some(saved) = receipt(db, op.actor, op.key)
+    let inserted = write.as_ref().is_ok_and(|value| {
+        value.success() && value.meta().ok().flatten().and_then(|meta| meta.changes) == Some(1)
+    });
+    if let Some(mut saved) = receipt(db, op.actor, op.key)
         .await
         .map_err(|_| Error::Unconfirmed)?
     {
+        saved.fresh_commit = inserted && saved.original_request_id == op.request_id;
         return saved.check(digest);
     }
     match write {

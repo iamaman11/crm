@@ -768,3 +768,73 @@ CREATE TRIGGER crm_web_chat_reply_update_receipt AFTER UPDATE ON crm_web_chat_re
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.web_chat.reply.'||NEW.state,
  NEW.reply_id,datetime('now'),NEW.request_id,NEW.actor_identity);
 END;
+
+-- Communications owns only the association. Support retains its original
+-- Case, history, status, queue and commercial scope. Clear is an audited
+-- event; a prior link is not silently overwritten or deleted.
+CREATE TABLE crm_web_chat_case_links (
+ tenant TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ thread_id TEXT NOT NULL,
+ base_version INTEGER NOT NULL CHECK(base_version>0),
+ case_id TEXT,
+ case_version INTEGER,
+ party_id TEXT NOT NULL,
+ contact_version INTEGER NOT NULL CHECK(contact_version>0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,thread_id,base_version),
+ UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,thread_id) REFERENCES crm_web_chat_threads(tenant,thread_id),
+ CHECK((case_id IS NULL)=(case_version IS NULL))
+);
+CREATE VIEW crm_web_chat_current_case_links AS
+ SELECT l.tenant,l.thread_id,l.case_id,l.party_id FROM crm_web_chat_case_links l
+ WHERE NOT EXISTS(SELECT 1 FROM crm_web_chat_case_links newer
+ WHERE newer.tenant=l.tenant AND newer.thread_id=l.thread_id AND newer.base_version>l.base_version);
+CREATE TRIGGER crm_web_chat_case_link_guard BEFORE INSERT ON crm_web_chat_case_links BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+   AND u.email=NEW.actor_identity AND u.role='admin' AND u.active=1 AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS(SELECT 1 FROM crm_web_chat_threads t
+   JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id
+   JOIN crm_contact_point_records cp ON cp.tenant=l.tenant AND cp.id=l.contact_point_id
+   WHERE t.tenant=NEW.tenant AND t.thread_id=NEW.thread_id AND t.source_id=NEW.source_id AND t.version=NEW.base_version
+   AND l.party_id=NEW.party_id AND cp.party_id=NEW.party_id AND cp.version=NEW.contact_version)
+ OR (NEW.case_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_support_cases c
+   WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.party_id=NEW.party_id AND c.version=NEW.case_version))
+ OR NEW.case_id IS (SELECT l.case_id FROM crm_web_chat_current_case_links l WHERE l.tenant=NEW.tenant AND l.thread_id=NEW.thread_id)
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_CASE_LINK_FENCE') END;
+END;
+CREATE TRIGGER crm_web_chat_case_link_apply AFTER INSERT ON crm_web_chat_case_links BEGIN
+ UPDATE crm_web_chat_threads SET version=version+1 WHERE tenant=NEW.tenant AND thread_id=NEW.thread_id;
+ INSERT INTO crm_web_chat_receipts(tenant,idem_key,source_id,resource_id,resource_version,operation,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.thread_id,NEW.base_version+1,'case_link',
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.web_chat.case_link',
+ NEW.thread_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE TRIGGER crm_web_chat_case_link_no_update BEFORE UPDATE ON crm_web_chat_case_links
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_CASE_LINK_IMMUTABLE'); END;
+CREATE TRIGGER crm_web_chat_case_link_no_delete BEFORE DELETE ON crm_web_chat_case_links
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_CASE_LINK_RETAINED'); END;
+
+-- One chronological read projection of source observations and local reply
+-- intents. Provider sequence is only a deterministic observation tie-breaker.
+-- Reply timestamps always mean queue time, never claimed delivery time.
+CREATE VIEW crm_web_chat_timeline AS
+ SELECT e.tenant,e.source_id,e.thread_id,e.entry_id,e.occurred_at AS sort_at,
+ 'event:'||printf('%019d',e.provider_sequence)||':'||e.entry_id AS sort_key,
+ e.provider_event_id,e.provider_sequence,e.kind,e.provider_message_id,
+ e.body_ciphertext,e.nonce,e.key_version,NULL AS reply_id,NULL AS employee_identity,
+ NULL AS reply_state,NULL AS reply_version,NULL AS provider_receipt_id
+ FROM crm_web_chat_events e
+ UNION ALL
+ SELECT r.tenant,r.source_id,r.thread_id,'reply:'||r.reply_id,r.queued_at,
+ 'reply:'||r.reply_id,NULL,NULL,'reply',r.provider_message_id,
+ r.body_ciphertext,r.nonce,r.key_version,r.reply_id,r.employee_identity,r.state,r.version,r.provider_receipt_id
+ FROM crm_web_chat_replies r;
+CREATE INDEX crm_web_chat_event_chronology ON crm_web_chat_events(tenant,thread_id,occurred_at,provider_sequence);

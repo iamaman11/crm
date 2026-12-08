@@ -54,7 +54,7 @@ fn thread(row: owner::Thread, can_queue_reply: bool) -> std::result::Result<wire
         provider_thread_id:row.provider_thread_id,participant_source_id:row.participant_source_id,
         assigned_identity:row.assigned_identity,handling:handling.into(),version,
         latest_provider_sequence,last_activity_unix_nanos,source_enabled,unread,
-        party_id:row.party_id,contact_point_id:row.contact_point_id,can_queue_reply,..Default::default()
+        party_id:row.party_id,contact_point_id:row.contact_point_id,case_id:row.case_id,can_queue_reply,..Default::default()
     })
 }
 fn read_message(message:&wire::WebChatObservedMessage)->std::result::Result<owner::EventKind,ConnectError>{
@@ -141,7 +141,7 @@ impl wire::WebChatService for WebChatV2Service {
         let saved=owner::transition_reply(&self.env,&self.op(&key),&input.reply_id,expected.ok_or_else(||error(owner::Error::Invalid))?,transition)
             .await.map_err(error)?;
         RpcResponse::ok(wire::TransitionWebChatReplyResponse{receipt:Some(self.receipt(&saved)?).into(),
-            may_invoke_provider:begin&&saved.original_request_id==self.request_id,..Default::default()})
+            may_invoke_provider:begin&&saved.fresh_commit,..Default::default()})
     }
     #[worker::send]
     async fn list_web_chat_replies(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListWebChatRepliesRequest>)->ServiceResult<wire::ListWebChatRepliesResponse>{

@@ -81,6 +81,8 @@ pub(super) struct Receipt {
     pub original_request_id: String,
     version: String,
     command_digest: String,
+    #[serde(skip)]
+    pub fresh_commit: bool,
 }
 impl Receipt {
     pub fn version(&self) -> Result<i64> {
@@ -112,7 +114,11 @@ async fn commit(db: &D1Database, op: &Mutation<'_>, digest: &str, stmt: D1Prepar
         return saved.check(digest);
     }
     let outcome = stmt.run().await;
-    if let Some(saved) = receipt(db, op.actor, op.key).await.map_err(|_| Error::Unconfirmed)? {
+    let inserted = outcome.as_ref().is_ok_and(|value| {
+        value.success() && value.meta().ok().flatten().and_then(|meta| meta.changes) == Some(1)
+    });
+    if let Some(mut saved) = receipt(db, op.actor, op.key).await.map_err(|_| Error::Unconfirmed)? {
+        saved.fresh_commit = inserted && saved.original_request_id == op.request_id;
         return saved.check(digest);
     }
     match outcome {
@@ -193,6 +199,7 @@ pub(super) struct Thread {
     pub assigned_identity: Option<String>,
     pub party_id: Option<String>,
     pub contact_point_id: Option<String>,
+    pub case_id: Option<String>,
     version: String,
     latest_provider_sequence: String,
     last_activity: String,
@@ -207,7 +214,7 @@ impl Thread {
     pub fn unread(&self)->bool{self.unread==1}
 }
 const THREAD_COLUMNS: &str = "t.thread_id,t.source_id,s.site_origin,t.provider_thread_id,t.participant_source_id,\
-    t.handling,t.assigned_identity,l.party_id,l.contact_point_id,CAST(t.version AS TEXT) version,CAST(t.latest_provider_sequence AS TEXT) latest_provider_sequence,\
+    t.handling,t.assigned_identity,l.party_id,l.contact_point_id,c.case_id,CAST(t.version AS TEXT) version,CAST(t.latest_provider_sequence AS TEXT) latest_provider_sequence,\
     CAST(t.last_activity AS TEXT) last_activity,s.enabled source_enabled,\
     CAST(EXISTS(SELECT 1 FROM crm_web_chat_events e WHERE e.tenant=t.tenant AND e.thread_id=t.thread_id \
        AND e.kind='visitor' AND NOT EXISTS(SELECT 1 FROM crm_web_chat_read_positions p WHERE p.tenant=t.tenant \
@@ -215,7 +222,9 @@ const THREAD_COLUMNS: &str = "t.thread_id,t.source_id,s.site_origin,t.provider_t
 const THREAD_FROM: &str = "FROM crm_web_chat_threads t JOIN crm_web_chat_sources s \
     ON s.tenant=t.tenant AND s.source_id=t.source_id JOIN crm_web_chat_source_readers a \
     ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2 \
-    LEFT JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id";
+    LEFT JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
+    LEFT JOIN crm_web_chat_current_case_links c ON c.tenant=t.tenant AND c.thread_id=t.thread_id \
+    AND c.party_id=l.party_id AND EXISTS(SELECT 1 FROM crm_support_cases sc WHERE sc.tenant=c.tenant AND sc.id=c.case_id AND sc.party_id=c.party_id)";
 async fn thread(db:&D1Database,actor:&Actor,key:&str)->Result<Option<Thread>>{
     id(key)?;
     let sql=format!("SELECT {THREAD_COLUMNS} {THREAD_FROM} WHERE t.tenant=?1 AND t.thread_id=?3");

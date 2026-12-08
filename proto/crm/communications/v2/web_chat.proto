@@ -102,6 +102,7 @@ message WebChatThread {
   optional string party_id = 13;
   optional string contact_point_id = 14;
   bool can_queue_reply = 15;
+  optional string case_id = 16;
 }
 
 message GetWebChatThreadRequest {
@@ -121,12 +122,15 @@ message ListWebChatThreadsResponse {
 
 message WebChatTimelineEntry {
   string entry_id = 1;
-  string provider_event_id = 2;
-  int64 provider_sequence = 3;
+  optional string provider_event_id = 2;
+  // Present only on actual provider observations, never fabricated for replies.
+  optional int64 provider_sequence = 3;
+  // Observation time or local reply queue time, not inferred delivery time.
   int64 occurred_at_unix_nanos = 4;
   oneof entry {
     WebChatObservedMessage message = 5;
     WebChatObservedHandoff handoff = 6;
+    WebChatReply reply = 7;
   }
 }
 message ListWebChatTimelineRequest {
@@ -262,7 +266,23 @@ message LinkWebChatParticipantResponse {
   crm.core.v2.MutationReceipt receipt = 1;
 }
 
+message WebChatClearCaseLink {}
+message SetWebChatCaseLinkRequest {
+  string thread_id = 1;
+  oneof target {
+    string case_id = 2;
+    WebChatClearCaseLink clear = 3;
+  }
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message SetWebChatCaseLinkResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+
 service WebChatService {
+  rpc SetWebChatCaseLink(SetWebChatCaseLinkRequest) returns (SetWebChatCaseLinkResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc SetWebChatReplyGrant(SetWebChatReplyGrantRequest) returns (SetWebChatReplyGrantResponse) {
     option idempotency_level = IDEMPOTENT;
   }
