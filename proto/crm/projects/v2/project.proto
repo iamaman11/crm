@@ -50,6 +50,7 @@ message Milestone {
   repeated string dependency_ids = 6;
   repeated ChecklistItem checklist = 7;
   google.protobuf.Timestamp completed_at = 8;
+  bool customer_visible = 9;
 }
 
 message ProjectTaskLink {
@@ -149,7 +150,8 @@ message LinkProjectTask {
   string milestone_id = 1;
   string task_id = 2;
   int64 expected_task_version = 3;
-  string task_receipt_idempotency_key = 4;
+  // Original receipt is resolved by the server, not supplied by the caller.
+  reserved 4;
 }
 
 message ResolveProjectRecord {
@@ -544,6 +546,7 @@ message PartRequest {
   string unit = 5;
   PartOutcome outcome = 6;
   string external_reference = 7;
+  optional string rejection_reason = 8;
 }
 message WorkResult {
   string summary = 1;
@@ -567,6 +570,7 @@ message WorkOrder {
   WorkResult result = 11;
   optional string started_appointment_id = 12;
   optional string technician = 13;
+  optional int64 started_appointment_version = 14;
 }
 message CreateWorkOrderRequest {
   string work_order_id = 1;

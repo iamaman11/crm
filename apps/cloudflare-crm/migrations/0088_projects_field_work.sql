@@ -417,6 +417,7 @@ CREATE TRIGGER crm_projects_work_order_versions_guard BEFORE INSERT ON crm_proje
    AND json_extract(a.state,'$.status')='reserved' AND json_extract(a.state,'$.work_order_id')=NEW.id
    AND json_extract(a.state,'$.reservation.member')=NEW.actor
    AND a.id=json_extract(NEW.state,'$.started_appointment_id')
+   AND a.version=json_extract(NEW.state,'$.started_appointment_version')
    AND (NEW.action<>'complete' OR (a.version=json_extract(NEW.state,'$.result.appointment_version')
      AND json_extract(NEW.state,'$.result.completed_by')=NEW.actor)))
  THEN RAISE(IGNORE) END;

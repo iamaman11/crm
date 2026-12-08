@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 pub mod field_work;
+pub mod grant;
+pub mod portfolio;
 pub mod project;
 pub mod scheduling;
 

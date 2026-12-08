@@ -73,6 +73,8 @@ pub struct Milestone {
     pub dependencies: Vec<String>,
     pub checklist: Vec<ChecklistItem>,
     pub completed_at: Option<i64>,
+    #[serde(default)]
+    pub customer_visible: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -488,6 +490,7 @@ impl Project {
                     dependencies: m.dependencies.iter().map(|d| scoped(d)).collect(),
                     checklist: m.checklist,
                     completed_at: None,
+                    customer_visible: false,
                 }));
                 next.applications.push(TemplateApplication {
                     template_id: template.id,
@@ -521,7 +524,7 @@ mod tests {
         Milestone { id: id.into(), workstream_id: "s".into(), title: id.into(),
             owner: Owner::Team("team".into()), deadline: None,
             dependencies: dependencies.iter().map(|s| (*s).into()).collect(),
-            checklist: Vec::new(), completed_at: None }
+            checklist: Vec::new(), completed_at: None, customer_visible: false }
     }
 
     #[test]

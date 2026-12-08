@@ -69,6 +69,8 @@ pub struct PartRequest {
     pub unit: String,
     pub outcome: PartOutcome,
     pub external_reference: String,
+    #[serde(default)]
+    pub rejection_reason: Option<String>,
 }
 
 impl PartRequest {
@@ -77,7 +79,9 @@ impl PartRequest {
             || !(1..=9_000_000_000_000_000).contains(&self.quantity_coefficient)
             || self.quantity_scale > 9 || !label(&self.unit, 80)
             || self.external_reference.len() > 240
-            || (self.outcome != PartOutcome::Unknown && !label(&self.external_reference, 240))
+            || (self.outcome == PartOutcome::Confirmed && !label(&self.external_reference, 240))
+            || (self.outcome == PartOutcome::Rejected && !self.rejection_reason.as_ref().is_some_and(|r| label(r, 240)))
+            || (self.outcome != PartOutcome::Rejected && self.rejection_reason.is_some())
         {
             return Err("PROJECTS_PART_REQUEST_INVALID");
         }
@@ -109,6 +113,7 @@ pub struct WorkOrder {
     pub parts: Vec<PartRequest>,
     pub result: Option<WorkResult>,
     pub started_appointment_id: Option<String>,
+    pub started_appointment_version: Option<i64>,
     pub technician: Option<String>,
 }
 
@@ -117,6 +122,7 @@ pub enum WorkAction {
     Start,
     Check { item_id: String, completed: bool },
     RequestPart(PartRequest),
+    RejectPart { part_id: String, reason: String },
     Complete { summary: String, evidence_reference: String },
     Cancel,
 }
@@ -140,7 +146,7 @@ impl WorkOrder {
         }
         Ok(Self { id, version: 1, source, title, instructions, territory, required_skills,
             status: WorkStatus::Ready, checklist, parts: Vec::new(), result: None,
-            started_appointment_id: None, technician: None })
+            started_appointment_id: None, started_appointment_version: None, technician: None })
     }
 
     /// Persistence rechecks membership, source and current appointment/version
@@ -149,10 +155,33 @@ impl WorkOrder {
         &self, action: WorkAction, actor: &str, admin: bool,
         appointment: Option<&Appointment>, now: i64,
     ) -> DomainResult<Self> {
-        if !instant(now) || matches!(self.status, WorkStatus::Completed | WorkStatus::Cancelled) {
-            return Err("PROJECTS_WORK_TERMINAL");
+        if !instant(now) {
+            return Err("PROJECTS_TIME_INVALID");
         }
         let mut next = self.clone();
+        // Internal refusal to fulfil a request is not an external stock effect.
+        // Reconcile it independently of the technician's work result.
+        let action = match action {
+            WorkAction::RejectPart { part_id, reason } => {
+                if !admin || !label(&reason, 240) {
+                    return Err("PROJECTS_PART_REJECTION_DENIED");
+                }
+                let part = next.parts.iter_mut().find(|p| p.id == part_id)
+                    .ok_or("PROJECTS_PART_NOT_FOUND")?;
+                if part.outcome != PartOutcome::Unknown {
+                    return Err("PROJECTS_PART_ALREADY_RESOLVED");
+                }
+                part.outcome = PartOutcome::Rejected;
+                part.rejection_reason = Some(reason);
+                part.validate()?;
+                next.version = next_version(self.version)?;
+                return Ok(next);
+            }
+            other => other,
+        };
+        if matches!(self.status, WorkStatus::Completed | WorkStatus::Cancelled) {
+            return Err("PROJECTS_WORK_TERMINAL");
+        }
         if matches!(action, WorkAction::Cancel) {
             if !admin || self.status != WorkStatus::Ready
                 || appointment.is_some_and(|a| a.status == AppointmentStatus::Reserved)
@@ -172,6 +201,7 @@ impl WorkOrder {
             }
             if self.status == WorkStatus::InProgress
                 && (self.started_appointment_id.as_deref() != Some(appointment.id.as_str())
+                    || self.started_appointment_version != Some(appointment.version)
                     || self.technician.as_deref() != Some(actor))
             {
                 return Err("PROJECTS_WORK_ASSIGNMENT_CHANGED");
@@ -180,6 +210,7 @@ impl WorkOrder {
                 WorkAction::Start if self.status == WorkStatus::Ready => {
                     next.status = WorkStatus::InProgress;
                     next.started_appointment_id = Some(appointment.id.clone());
+                    next.started_appointment_version = Some(appointment.version);
                     next.technician = Some(actor.into());
                 }
                 WorkAction::Check { item_id, completed } if self.status == WorkStatus::InProgress => {
@@ -238,7 +269,7 @@ mod tests {
         assert!(w.apply(complete.clone(), "tech@example.test", false, Some(&a), 2).is_err());
         let part = PartRequest { id: "part".into(), catalog_revision_id: "product-v1".into(),
             quantity_coefficient: 125, quantity_scale: 2, unit: "m".into(),
-            outcome: PartOutcome::Unknown, external_reference: String::new() };
+            outcome: PartOutcome::Unknown, external_reference: String::new(), rejection_reason: None };
         let mut fake = part.clone();
         fake.outcome = PartOutcome::Confirmed;
         fake.external_reference = "unverified".into();
@@ -249,5 +280,11 @@ mod tests {
         assert_eq!(w.status, WorkStatus::Completed);
         assert_eq!(w.parts[0].outcome, PartOutcome::Unknown);
         assert!(w.apply(complete, "tech@example.test", false, Some(&a), 5).is_err());
+        let rejection = WorkAction::RejectPart { part_id: "part".into(), reason: "Not available".into() };
+        assert!(w.apply(rejection.clone(), "tech@example.test", false, None, 6).is_err());
+        let rejected = w.apply(rejection.clone(), "admin@example.test", true, None, 6).unwrap();
+        assert_eq!(rejected.parts[0].outcome, PartOutcome::Rejected);
+        assert!(rejected.apply(rejection, "admin@example.test", true, None, 7).is_err());
+        assert_eq!(rejected.result, w.result);
     }
 }
