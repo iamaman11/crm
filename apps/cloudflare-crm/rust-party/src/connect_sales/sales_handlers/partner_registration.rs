@@ -223,14 +223,11 @@ impl SalesV2Service {
         .ok_or_else(|| ConnectError::permission_denied("SALES_PARTNER_GRANT_DENIED"))?;
         let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
             Some(key) => match portal.registration.as_ref() {
-                Some(registration) => owner::evidence(
-                    &db,
-                    &self.tenant,
-                    &registration.registration_id,
-                    key,
-                )
-                .await
-                .map_err(|error| diagnostics::read_error(&self.request_id, &error))?,
+                Some(registration) => {
+                    owner::evidence(&db, &self.tenant, &registration.registration_id, key)
+                        .await
+                        .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
+                },
                 None => None,
             },
             None => None,
