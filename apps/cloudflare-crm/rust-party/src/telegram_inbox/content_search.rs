@@ -99,6 +99,10 @@ struct SearchRow {
     ciphertext: Vec<u8>,
     nonce: Vec<u8>,
     key_version: u32,
+    correlated_record_id: Option<String>,
+    correlated_ciphertext: Option<Vec<u8>>,
+    correlated_nonce: Option<Vec<u8>>,
+    correlated_key_version: Option<u32>,
     source_key: Option<String>,
     direction: Option<MessageDirection>,
     observed_at: Option<String>,
@@ -201,7 +205,8 @@ pub(crate) async fn search_channel_content(
            COALESCE(m.encryption_key_version,o.encryption_key_version,d.key_version,e.key_version,w.key_version,wr.key_version,pb.key_version,sr.key_version) AS key_version,\
            e.source_key,e.direction,CAST(e.observed_at AS TEXT) AS observed_at,e.reference_keys,\
            d.thread_id,d.parent_draft_id,d.parent_observation_id,d.contact_point_id,\
-           d.customer_account_id,d.actor_identity \
+           d.customer_account_id,d.actor_identity,cr.record_id AS correlated_record_id,\
+           cb.body_ciphertext AS correlated_ciphertext,cb.nonce AS correlated_nonce,cb.key_version AS correlated_key_version \
          FROM page p LEFT JOIN crm_telegram_messages m ON p.kind='message' AND m.tenant=?1 AND m.message_id=p.record_id \
          LEFT JOIN crm_telegram_outbox o ON p.kind='outbox' AND o.tenant=?1 AND o.outbox_id=p.record_id \
          LEFT JOIN crm_email_drafts d ON p.kind='email' AND d.tenant=?1 AND d.account_id=p.account_id AND d.draft_id=p.record_id \
@@ -210,6 +215,9 @@ pub(crate) async fn search_channel_content(
          LEFT JOIN crm_web_chat_replies wr ON p.kind='web_chat_reply' AND wr.tenant=?1 AND wr.source_id=p.account_id AND wr.reply_id=p.record_id \
          LEFT JOIN crm_phone_record_bodies pb ON p.kind='sms' AND pb.tenant=?1 AND pb.record_id=p.record_id \
          LEFT JOIN crm_sms_replies sr ON p.kind='sms_reply' AND sr.tenant=?1 AND sr.source_id=p.account_id AND sr.reply_id=p.record_id \
+         LEFT JOIN crm_phone_records cr ON sr.tenant=cr.tenant AND sr.source_id=cr.source_id AND sr.thread_id=cr.thread_id \
+           AND sr.state='confirmed' AND sr.provider_message_id=cr.provider_record_id AND cr.direction='outbound' AND cr.channel='sms' \
+         LEFT JOIN crm_phone_record_bodies cb ON cb.tenant=cr.tenant AND cb.record_id=cr.record_id \
          ORDER BY p.sort_at DESC,p.sort_id DESC"
     );
     let identity = [
@@ -279,7 +287,17 @@ pub(crate) async fn search_channel_content(
                 let key=if row.kind=="sms_reply"{format!("reply:{}",row.record_id)}else{row.record_id.clone()};
                 let body=decrypt_phone_body(env,&actor.tenant,&row.account_id,&key,
                     row.key_version,&row.nonce,&row.ciphertext).await?;
-                if !query.matches(body.as_str()){continue;}
+                if !query.matches(body.as_str()){
+                    let matches_observed=match (&row.correlated_record_id,&row.correlated_ciphertext,&row.correlated_nonce,row.correlated_key_version){
+                        (Some(record_id),Some(ciphertext),Some(nonce),Some(version))=>{
+                            let observed=decrypt_phone_body(env,&actor.tenant,&row.account_id,record_id,version,nonce,ciphertext).await?;
+                            query.matches(observed.as_str())
+                        }
+                        (_,None,None,None)=>false,
+                        _=>return Err(OwnerConnectionError::Storage),
+                    };
+                    if !matches_observed{continue;}
+                }
                 target=row.conversation_id.ok_or(OwnerConnectionError::Storage)?;
                 phone_record_id=Some(key);
                 "sms"

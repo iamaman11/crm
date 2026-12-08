@@ -976,6 +976,7 @@ CREATE TABLE crm_phone_events (
 CREATE UNIQUE INDEX crm_phone_event_accepted_revision ON crm_phone_events(tenant,record_id,provider_revision) WHERE disposition='advance';
 CREATE INDEX crm_phone_record_history ON crm_phone_events(tenant,record_id,provider_revision,provider_event_id);
 CREATE INDEX crm_phone_thread_events ON crm_phone_events(tenant,thread_id,record_id);
+CREATE INDEX crm_phone_provider_message_lookup ON crm_phone_events(tenant,source_id,thread_id,provider_record_id,provider_revision) WHERE disposition='advance';
 CREATE INDEX crm_phone_thread_chronology ON crm_phone_events(tenant,thread_id,occurred_at,record_id) WHERE disposition='advance';
 CREATE VIEW crm_phone_records AS
  SELECT e.*,
