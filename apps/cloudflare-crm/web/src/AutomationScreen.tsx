@@ -213,7 +213,7 @@ function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
 
 // The screen is ONLY a generated Connect/Rust projection. No browser rule
 // interpreter, callback that mutates Tasks, tenant field, or stored second state.
-export function AutomationScreen({initialInteractionId=""}:{initialInteractionId?:string}) {
+export function AutomationScreen({initialInteractionId="",initialScheduleAccountId=""}:{initialInteractionId?:string;initialScheduleAccountId?:string}) {
   const [ruleCursor,setRuleCursor]=useState("");
   const [runCursor,setRunCursor]=useState("");
   const [editing,setEditing]=useState<AutomationRule>();
@@ -238,9 +238,9 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const [escalationApprover,setEscalationApprover]=useState("");
   const [escalationAfter,setEscalationAfter]=useState("3600");
   const [conditions,setConditions]=useState<ConditionDraft[][]>([]);
-  const [trigger,setTrigger]=useState<AutomationTrigger>(AutomationTrigger.INTERACTION_CREATED);
+  const [trigger,setTrigger]=useState<AutomationTrigger>(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
   const [interactionId,setInteractionId]=useState(initialInteractionId);
-  const [scheduleAccount,setScheduleAccount]=useState("");
+  const [scheduleAccount,setScheduleAccount]=useState(initialScheduleAccountId);
   const [scheduleStart,setScheduleStart]=useState("");
   const [scheduleInterval,setScheduleInterval]=useState("0");
   const [calendarFrequency,setCalendarFrequency]=useState(AutomationCalendarFrequency.UNSPECIFIED);
@@ -320,8 +320,8 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   };
   const reset=()=>{
     setEditing(undefined);setDraftId(newId());setSubject("");setAssignee("");
-    setDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);
-    setScheduleAccount("");setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");setScheduleTimezone("");setScheduleLocalStart("");
+    setDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
+    setScheduleAccount(initialScheduleAccountId);setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");setScheduleTimezone("");setScheduleLocalStart("");
     setConditions([]);resetApproval();ruleMutation.changed();
   };
   const beginEdit=(rule:AutomationRule)=>{

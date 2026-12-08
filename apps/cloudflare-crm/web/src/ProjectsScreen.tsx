@@ -1,7 +1,7 @@
 import {useCallback,useState} from "react";
 import type {FormEvent} from "react";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import {MemberRole,ProjectKind,ProjectStatus,ProjectRecordKind} from "@ultimate-crm/client/cloudflare";
+import {MemberRole,ProjectKind,ProjectStatus,ProjectRecordKind,AutomationTrigger,AutomationRunStatus,AutomationCalendarFrequency} from "@ultimate-crm/client/cloudflare";
 import type {Project,Milestone} from "@ultimate-crm/client/cloudflare";
 import {api,newId,field,dateText,timestamp} from "./api";
 import {useMutation,useQuery,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
@@ -9,7 +9,7 @@ import {AccountPicker,AccountName} from "./Pickers";
 import {ownerLabel,ownerWire} from "./ownerCatalog";
 import {allPages,dateBounds,localDateTime,numberOrUnknown,OwnerPicker,requiredOwner,useOwners,useStaff} from "./projectFields";
 import {enumValue} from "./enumFields";
-import {projectHref,customerProjectHref,scopeHref,taskHref} from "./routes";
+import {projectHref,customerProjectHref,scopeHref,taskHref,scheduledTasksHref} from "./routes";
 import type {ProjectSelection,ProjectView} from "./routes";
 import {navigateTo} from "./navigation";
 import {SearchField} from "./SearchField";
@@ -60,6 +60,45 @@ function ProjectSummary({project,selection,choices}:{project:Project;selection:P
     <p>Срок: {dateText(project.details?.deadline)} · обновлён {dateText(project.updatedAt)}</p>
     <a href={projectHref({...selection,projectId:project.projectId})}>Открыть проект</a>
   </Card>;
+}
+// Calendar and timeline are projections of the same filtered, paged Project
+// records. No client-side schedule or synthetic status is persisted.
+type ProjectDate={id:string;project:Project;title:string;kind:string;at:{seconds:bigint;nanos:number}|undefined;done:boolean};
+function ProjectDates({rows,selection,timeline}:{rows:Project[];selection:ProjectSelection;timeline:boolean}) {
+  const events:ProjectDate[]=rows.flatMap(project=>{
+    const title=project.details?.title??"Проект";
+    const dates:ProjectDate[]=[{id:project.projectId+"/deadline",project,title,kind:"Срок проекта",at:project.details?.deadline,done:project.status===ProjectStatus.COMPLETED}];
+    for(const m of project.milestones){
+      dates.push({id:project.projectId+"/milestone/"+m.milestoneId,project,title:m.title,kind:"Срок этапа",at:m.deadline,done:!!m.completedAt});
+      if(timeline&&m.completedAt)dates.push({id:project.projectId+"/completed/"+m.milestoneId,project,title:m.title,kind:"Этап выполнен",at:m.completedAt,done:true});
+    }
+    if(timeline){
+      dates.push({id:project.projectId+"/created",project,title,kind:"Проект создан",at:project.createdAt,done:true});
+      for(const r of project.records){
+        dates.push({id:project.projectId+"/record/"+r.recordId,project,title:r.title,kind:recordLabel(r.kind),at:r.createdAt,done:!!r.resolvedAt});
+        if(r.resolvedAt)dates.push({id:project.projectId+"/resolved/"+r.recordId,project,title:r.title,kind:"Запись закрыта",at:r.resolvedAt,done:true});
+      }
+    }
+    return dates;
+  });
+  const grouped=new Map<string,ProjectDate[]>();
+  const day=(item:ProjectDate)=>item.at?localDateTime(item.at).slice(0,10):"";
+  for(const item of events.filter(item=>!selection.day||day(item)===selection.day).sort((a,b)=>{
+    if(!a.at)return b.at?1:0;
+    if(!b.at)return -1;
+    return a.at.seconds<b.at.seconds?-1:a.at.seconds>b.at.seconds?1:a.at.nanos-b.at.nanos;
+  })){
+    const key=day(item);const group=grouped.get(key)??[];group.push(item);grouped.set(key,group);
+  }
+  return <section aria-label={timeline?"Хронология проектов":"Календарь проектов"}>
+    <h2>{timeline?"Хронология проектов":"Календарь сроков"}</h2>
+    <p>{timeline?"События и сроки из текущих карточек. Полная история версий находится в проекте.":"Сроки проектов и этапов по дням."} Текущая страница выбранных проектов.</p>
+    {grouped.size===0&&<p>Нет событий на выбранную дату.</p>}
+    {[...grouped].map(([key,items])=><Card key={key||"undated"} title={key||"Без срока"}><ul>{items.map(item=><li key={item.id}>
+      <a href={projectHref({...selection,projectId:item.project.projectId})}>{item.title}</a>
+      {" · "}{item.kind} · {dateText(item.at)} · {item.project.details?.title??"Проект"}{item.done?" · выполнено":""}
+    </li>)}</ul></Card>)}
+  </section>;
 }
 function Portfolio({accountId}:{accountId:string}) {
   const q=useQuery(useCallback((signal:AbortSignal)=>api.projects.getProjectPortfolio(accountId?{accountId}:{},{signal}),[accountId]));
@@ -129,16 +168,45 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
       {!list.busy&&!list.error&&rows.length===0&&<p>Проектов не найдено.</p>}
       {selection.view==="kanban"?<FormGrid>{statuses.map(status=><section key={status}><h2>{statusLabel(status)}</h2>
         {rows.filter(p=>p.status===status).map(p=><ProjectSummary key={p.projectId} project={p} selection={selection} choices={choices}/>)}</section>)}</FormGrid>:
-      selection.view==="calendar"?<section><h2>Сроки проектов и этапов</h2>{rows.map(p=><Card title={p.details?.title??"Проект"} key={p.projectId}>
-        <a href={projectHref({...selection,projectId:p.projectId})}>Карточка проекта</a>
-        <p>Срок проекта: {dateText(p.details?.deadline)}</p><ul>{p.milestones.map(m=><li key={m.milestoneId}>{dateText(m.deadline)} · {m.title} {m.completedAt?"— выполнен":""}</li>)}</ul></Card>)}</section>:
-      (selection.view==="timeline"?[...rows].sort((a,b)=>Number((b.updatedAt?.seconds??0n)-(a.updatedAt?.seconds??0n))):rows)
-        .map(p=><ProjectSummary key={p.projectId} project={p} selection={selection} choices={choices}/>)}
+      selection.view==="calendar"||selection.view==="timeline"?<ProjectDates rows={rows} selection={selection} timeline={selection.view==="timeline"}/>:
+      rows.map(p=><ProjectSummary key={p.projectId} project={p} selection={selection} choices={choices}/>)}
       <Paging busy={list.busy} next={list.data?.pageInfo?.nextPageToken??""} onFirst={()=>setCursor("")} onNext={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}/>
     </>}
   </>;
 }
 
+function RecurringTasks({accountId,admin}:{accountId:string;admin:boolean}) {
+  const [ruleId,setRuleId]=useState("");
+  const rules=useQuery(useCallback(async(signal:AbortSignal)=>{
+    const rows=await allPages(async(pageToken)=>{
+      const r=await api.automations.listAutomationRules({page:{pageSize:100,pageToken}},{signal});
+      return {rows:r.rules,next:r.pageInfo?.nextPageToken??""};
+    });
+    return rows.filter(r=>r.trigger===AutomationTrigger.SCHEDULE_DUE&&r.scheduleAccountId===accountId);
+  },[accountId]));
+  const runs=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!ruleId)return undefined;
+    return api.automations.listAutomationRuns({ruleId,page:{pageSize:25,pageToken:""}},{signal});
+  },[ruleId]));
+  return <section aria-label="Расписание задач клиента">
+    <h3>Расписание задач клиента</h3>
+    <p>Повторяющиеся задачи создаёт штатный планировщик Activities. Созданные задачи можно связать с этапом проекта выше. Шаблон проекта применяется отдельно.</p>
+    {admin&&<p><a href={scheduledTasksHref(accountId)}>Настроить повторяющуюся задачу</a></p>}
+    <QueryNotice query={rules}/>
+    {rules.data?.length===0&&<p>Нет расписаний для этого клиента.</p>}
+    <ul>{rules.data?.map(r=><li key={r.ruleId}>
+      {r.taskSubject} · {r.enabled?"активно":"отключено"} · {r.assigneeEmail} · {r.scheduleCalendarFrequency===AutomationCalendarFrequency.UNSPECIFIED?
+        (r.scheduleIntervalSeconds===0n?"однократно":"каждые "+r.scheduleIntervalSeconds.toString()+" с"):
+        ({[AutomationCalendarFrequency.DAILY]:"дни",[AutomationCalendarFrequency.WEEKLY]:"недели",[AutomationCalendarFrequency.MONTHLY]:"месяцы"}[r.scheduleCalendarFrequency])+" · интервал "+r.scheduleCalendarInterval.toString()+" · повторов "+r.scheduleCalendarCount.toString()}
+      {" "}<Button variant="secondary" onClick={()=>setRuleId(r.ruleId===ruleId?"":r.ruleId)}>{r.ruleId===ruleId?"Скрыть запуски":"Показать запуски"}</Button>
+    </li>)}</ul>
+    {ruleId&&<><QueryNotice query={runs}/><p>Последние 25 запусков выбранного расписания.</p>
+      <ul>{runs.data?.runs.map(r=><li key={r.sourceEventId+"/"+r.ruleVersion.toString()}>{new Date(Number(r.createdAtUnixMillis)).toLocaleString("ru")} · {
+        r.status===AutomationRunStatus.COMMITTED&&r.taskRequestId?<a href={taskHref(r.taskId,accountId)}>Открыть созданную задачу</a>:
+        r.status===AutomationRunStatus.CANCELLED?"Отменён":r.status===AutomationRunStatus.NO_ACTION?"Без действия":"Ожидает подтверждения"}
+      </li>)}</ul></>}
+  </section>;
+}
 function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Project;choices:Choices;admin:boolean;mutation:Mutation;refresh:()=>Promise<unknown>}) {
   const busy=mutation.busy||mutation.pending;
   const editable=admin&&p.status!==ProjectStatus.COMPLETED&&p.status!==ProjectStatus.CANCELLED;
@@ -259,7 +327,7 @@ function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Proje
         <TextField label="Валюта ISO 4217" name="currency" maxLength={3}/>
       </FormGrid><Button type="submit">Записать наблюдение</Button></fieldset></form>}
     </Card>
-    <Card title="Повторяемые работы и шаблоны"><QueryNotice query={templates}/>
+    <Card title="Повторяемые работы и шаблоны"><RecurringTasks accountId={p.accountId} admin={admin}/><QueryNotice query={templates}/>
       {p.applications.map(a=><p key={a.applicationId}>{templates.data?.find(t=>t.templateId===a.templateId)?.title??"Шаблон"} · версия {a.templateVersion.toString()} · период {a.periodKey}</p>)}
       {admin&&<SelectField label="Шаблон" value={templateId} onChange={e=>{setTemplateId(e.target.value);mutation.changed();}}><option value="">Новый шаблон</option>{templates.data?.map(t=><option key={t.templateId} value={t.templateId}>{t.title} · v{t.version.toString()}</option>)}</SelectField>}
       {admin&&<form onChange={mutation.changed} onSubmit={event=>saveTemplate(form(event))}><fieldset disabled={busy||p.milestones.length===0}>

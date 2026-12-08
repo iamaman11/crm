@@ -203,12 +203,15 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
   }
   if(path==="automation"){
     const ids=params.getAll("interactionId"),id=ids[0]??"";
+    const accounts=params.getAll("accountId"),accountId=accounts[0]??"";
     let invalid=false;
-    params.forEach((_,key)=>{if(key!=="interactionId")invalid=true;});
-    if(invalid||ids.length>1||(id&&(id.length>180||id.includes("/")||
+    params.forEach((_,key)=>{if(key!=="interactionId"&&key!=="accountId")invalid=true;});
+    if(invalid||ids.length>1||accounts.length>1||
+      (accounts.length>0&&(ids.length>0||!validTeamId(accountId)))||
+      (id&&(id.length>180||id.includes("/")||
       id.includes("\\")||id.includes("%")||id==="."||id===".."||id!==id.trim())))
       return {kind:"not-found",path:source};
-    return {kind:"section",screen:"automation",partyId:"",accountId:"",
+    return {kind:"section",screen:"automation",partyId:"",accountId,
       ...(id?{interactionId:id}:{})};
   }
   if(path==="orders"||path==="contracts"){
@@ -390,6 +393,10 @@ export function intelligenceHref(opts:{start?:string;end?:string;pipelineId?:str
  * browser-side rule or authorization decision. */
 export function automationHref(interactionId:string):string {
   return "#automation?"+new URLSearchParams({interactionId}).toString();
+}
+/** Preselect a destination in the original Activities scheduler; no new rule or authority is implied. */
+export function scheduledTasksHref(accountId:string):string {
+  return "#automation?"+new URLSearchParams({accountId}).toString();
 }
 export function workdayHref(day="",mine=false,teamId=""):string {
   const p=new URLSearchParams();
