@@ -104,6 +104,7 @@ impl CustomerSuccessV2Service {
                     plan_id: s.plan_id.clone(),
                     decision: s.decision.clone(),
                     reason: s.reason.clone(),
+                    churn_category: Self::churn_category_to_wire(s.churn_category).into(),
                     evidence: s.evidence.clone(),
                     commercial_period: s
                         .commercial_period
@@ -194,6 +195,7 @@ impl CustomerSuccessV2Service {
                 plan_id: record.plan_id,
                 decision: record.decision.as_str().to_owned(),
                 reason,
+                churn_category: record.churn_category,
                 evidence,
                 commercial_period: record.commercial_period,
                 recorded_at: record.updated_at_unix_nanos,

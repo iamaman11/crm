@@ -242,7 +242,7 @@ export {
   HealthBand, HealthSnapshotStatus, OnboardingMilestoneCommand, OnboardingMilestoneStatus,
   OnboardingStatus, RenewalReadinessStatus, RenewalRisk, RenewalStage, SuccessPlanStatus,
   StakeholderRole, CustomerReviewKind, RiskDecision,
-  RenewalOpportunityKind, RenewalSourceKind, RenewalDecision, RenewalQueueSort, RenewalLinkFilter, CommercialRenewalStatus,
+  RenewalOpportunityKind, RenewalSourceKind, RenewalDecision, RenewalQueueSort, RenewalLinkFilter, CommercialRenewalStatus, ChurnReasonCategory,
 } from "../gen/crm/customer_success/v2/customer_success_pb.js";
 
 // Export the exact generated schema, including int64 and bytes JSON encodings.

@@ -758,6 +758,8 @@ pub struct ChurnSignal {
     pub plan_id: String,
     pub decision: String,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub churn_category: Option<crate::ChurnReasonCategory>,
     pub evidence: String,
     pub commercial_period: Option<crate::RenewalCommercialPeriod>,
     pub recorded_at: i64,
