@@ -4,12 +4,13 @@ import {verifyProjectsUpgrade} from "./projects-upgrade.mts";
 import {CaseService,CasePriority} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {chromium} from "playwright";
 import {expect} from "playwright/test";
+import type {Route} from "playwright";
 import {ProjectService,FieldWorkService,ProjectKind,ProjectStatus,ProjectRecordKind,AppointmentStatus,WorkStatus,PartOutcome} from "../../../../packages/client/gen/crm/projects/v2/project_pb.js";
 import type {ChangeProjectRequestSchema,ChangeProjectResponseSchema,PerformWorkOrderRequestSchema,PerformWorkOrderResponseSchema} from "../../../../packages/client/gen/crm/projects/v2/project_pb.js";
 import {PartyService,PartyKind} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
-import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {MemberService,MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CatalogService,CatalogItemKind,CatalogLifecycle} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -48,6 +49,15 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  await change({case:"saveMilestone",value:milestone});
  await change({case:"saveMilestone",value:{...milestone,milestoneId:"second",title:"Private milestone",customerVisible:false,dependencyIds:["first"],checklist:[]}});
  assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,{projectId,change:{case:"saveMilestone",value:{...milestone,dependencyIds:["second"]}},precondition:pre(v)})).status,400);
+ // An inactive historical assignee may remain on its original record but
+ // cannot be assigned to a different new milestone.
+ const inactiveEmail="w9c-"+randomUUID()+"@example.test";
+ await fixtureRpc(dispatch,m.provisionMember,admin,{email:inactiveEmail,role:MemberRole.VIEWER,precondition:pre()});
+ const inactiveOwner={owner:{case:"assigneeIdentity" as const,value:inactiveEmail}};
+ await change({case:"recordRiskIssueDecision",value:{recordId:"historical-owner",kind:ProjectRecordKind.RISK,title:"Historical assignment",owner:inactiveOwner}});
+ await fixtureRpc(dispatch,m.updateMember,admin,{email:inactiveEmail,active:false,precondition:pre(1n)});
+ await change({case:"resolveRecord",value:{recordId:"historical-owner",resolution:"Recorded"}});
+ assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,{projectId,change:{case:"saveMilestone",value:{...milestone,milestoneId:"inactive-owner",owner:inactiveOwner}},precondition:pre(v)})).status,409);
  await change({case:"transition",value:ProjectStatus.ACTIVE});
  assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,{projectId,change:{case:"completeMilestoneId",value:"second"},precondition:pre(v)})).status,409);
  const taskId=randomUUID(),taskCreate={taskId,accountId,subject:"W9C linked original",priority:2,precondition:pre()};
@@ -131,7 +141,57 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  await perform({case:"requestPart",value:part},2n);
  await perform({case:"rejectPart",value:{partRequestId:part.partRequestId,reason:"Unavailable"}},3n,admin);
  assert.equal((await fixtureRpc(dispatch,f.getWorkOrder,viewer,{workOrderId})).body.workOrder?.parts[0]?.outcome,PartOutcome.REJECTED);
- await perform({case:"check",value:{itemId:"inspect",completed:true}},4n);
+ // Exercise the real mobile technician UI and the existing shared recovery
+ // hook. First request never reaches the Worker; retry sends the identical
+ // original bytes and loses its successful acknowledgement. Reload must
+ // recover solely from the receipt, never issue a third write.
+ const recoveryBrowser=await chromium.launch({headless:true});
+ try {
+   const context=await recoveryBrowser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:390,height:844},isMobile:true});
+   const page=await context.newPage();
+   await page.goto(base+"/#field-service?workOrderId="+workOrderId);
+   const check=page.getByRole("checkbox",{name:"Inspection",exact:true});
+   await expect(check).toBeEnabled();
+   const routePath="**/crm.projects.v2.FieldWorkService/PerformWorkOrder";
+   let calls=0,originalBody:Buffer|null=null,originalRequestId:string|undefined;
+   const lose=async(route:Route)=>{
+     calls++;
+     const body=route.request().postDataBuffer();
+     assert.ok(body);
+     if(calls===1){originalBody=body;await route.abort("internetdisconnected");return;}
+     assert.equal(calls,2,"no duplicate technician write");
+     assert.deepEqual(body,originalBody,"retry must use identical original command and key");
+     const response=await route.fetch();
+     assert.equal(response.status(),200);
+     originalRequestId=response.headers()["x-request-id"];
+     await route.abort("failed");
+   };
+   await page.route(routePath,lose);
+   await check.check();
+   const retry=page.getByRole("button",{name:"Повторить исходную операцию",exact:true});
+   await expect(retry).toBeVisible();
+   assert.equal((await fixtureRpc(dispatch,f.getWorkOrder,viewer,{workOrderId})).body.workOrder?.version,4n);
+   await retry.click();
+   await expect(retry).toBeVisible();
+   await expect.poll(()=>calls).toBe(2);
+   await expect.poll(()=>originalRequestId).toBeTruthy();
+   const marker=await page.evaluate(()=>JSON.parse(sessionStorage.getItem("crm.field-work.pending.v1")??"null") as {resourceId:string;key:string;expectedVersion:string}|null);
+   assert.ok(marker);assert.deepEqual(Object.keys(marker).sort(),["expectedVersion","key","resourceId"]);
+   assert.equal(marker.resourceId,"order/"+workOrderId);assert.equal(marker.expectedVersion,"4");
+   const accept=(dialog:import("playwright").Dialog)=>void dialog.accept();
+   page.on("dialog",accept);try{await page.reload();}finally{page.off("dialog",accept);}
+   const recover=page.getByRole("button",{name:"Проверить результат записи",exact:true});
+   await expect(recover).toBeVisible();await recover.click();
+   await expect.poll(()=>page.evaluate(()=>sessionStorage.getItem("crm.field-work.pending.v1"))).toBe(null);
+   await expect(check).toBeChecked();
+   assert.equal(calls,2);
+   const readback=(await fixtureRpc(dispatch,f.getWorkOrder,viewer,{workOrderId,receiptIdempotencyKey:marker.key})).body;
+   assert.equal(readback.workOrder?.version,5n);assert.equal(readback.confirmedMutation?.originalRequestId,originalRequestId);
+   assert.ok(originalRequestId);
+   assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE request_id=? AND action='projects.work_order.check'",originalRequestId))[0]?.n),1);
+   console.log(JSON.stringify({event:"crm.projects.mobile-recovery",result:"PASS",source_sha:sourceSha,original_key_retry:true,opaque_marker:true,receipt_recovery:true,one_audit:true}));
+ }finally{await recoveryBrowser.close();}
+
  await perform({case:"complete",value:{summary:"Equipment inspected",evidenceReference:"report-W9C"}},5n);
  assert.equal((await fixtureRpc(dispatch,f.getWorkOrder,viewer,{workOrderId})).body.workOrder?.status,WorkStatus.COMPLETED);
  assert.equal((await fixtureRpc(dispatch,f.listWorkOrderHistory,viewer,{workOrderId})).body.workOrders.length,6);

@@ -64,9 +64,9 @@ CREATE TRIGGER crm_projects_project_versions_guard BEFORE INSERT ON crm_projects
  -- references remain historical evidence, not an instruction to rewrite them.
  SELECT CASE WHEN EXISTS(
   SELECT 1 FROM (
-    SELECT json_extract(NEW.state,'$.details.owner') AS owner
-    UNION ALL SELECT json_extract(value,'$.owner') FROM json_each(NEW.state,'$.milestones')
-    UNION ALL SELECT json_extract(value,'$.owner') FROM json_each(NEW.state,'$.records')
+    SELECT 'project' AS owner_scope, NEW.id AS scope_id, json_extract(NEW.state,'$.details.owner') AS owner
+    UNION ALL SELECT 'milestone',json_extract(value,'$.id'),json_extract(value,'$.owner') FROM json_each(NEW.state,'$.milestones')
+    UNION ALL SELECT 'record',json_extract(value,'$.id'),json_extract(value,'$.owner') FROM json_each(NEW.state,'$.records')
   ) o WHERE NOT (
     (json_extract(o.owner,'$.kind')='member' AND EXISTS(SELECT 1 FROM crm_users u
       WHERE u.tenant_id=NEW.tenant AND u.email=json_extract(o.owner,'$.id')
@@ -75,9 +75,11 @@ CREATE TRIGGER crm_projects_project_versions_guard BEFORE INSERT ON crm_projects
       WHERE t.tenant=NEW.tenant AND t.id=json_extract(o.owner,'$.id') AND json_extract(t.state,'$.active')=1))
     OR EXISTS(SELECT 1 FROM crm_projects_project_current old
        WHERE old.tenant=NEW.tenant AND old.id=NEW.id AND (
-       json_extract(old.state,'$.details.owner')=o.owner
-       OR EXISTS(SELECT 1 FROM json_each(old.state,'$.milestones') m WHERE json_extract(m.value,'$.owner')=o.owner)
-       OR EXISTS(SELECT 1 FROM json_each(old.state,'$.records') r WHERE json_extract(r.value,'$.owner')=o.owner)))
+       (o.owner_scope='project' AND json_extract(old.state,'$.details.owner')=o.owner)
+       OR (o.owner_scope='milestone' AND EXISTS(SELECT 1 FROM json_each(old.state,'$.milestones') m
+         WHERE json_extract(m.value,'$.id')=o.scope_id AND json_extract(m.value,'$.owner')=o.owner))
+       OR (o.owner_scope='record' AND EXISTS(SELECT 1 FROM json_each(old.state,'$.records') r
+         WHERE json_extract(r.value,'$.id')=o.scope_id AND json_extract(r.value,'$.owner')=o.owner))))
   )
  ) THEN RAISE(IGNORE) END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.state,'$.tasks') link
