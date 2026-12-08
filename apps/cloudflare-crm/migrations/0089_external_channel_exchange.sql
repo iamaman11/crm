@@ -545,3 +545,218 @@ CREATE TRIGGER crm_web_chat_operator_no_update BEFORE UPDATE ON crm_web_chat_ope
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_OPERATOR_EVENT_IMMUTABLE'); END;
 CREATE TRIGGER crm_web_chat_operator_no_delete BEFORE DELETE ON crm_web_chat_operator_events
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_OPERATOR_EVENT_IMMUTABLE'); END;
+
+-- Explicit human reply authority on a shared site; no new membership owner.
+CREATE TABLE crm_web_chat_reply_grants (
+ tenant TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ employee_identity TEXT NOT NULL,
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+ version INTEGER NOT NULL CHECK(version>0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,source_id,employee_identity),
+ FOREIGN KEY(tenant,source_id) REFERENCES crm_web_chat_sources(tenant,source_id)
+);
+
+CREATE TRIGGER crm_web_chat_reply_grant_insert_guard BEFORE INSERT ON crm_web_chat_reply_grants BEGIN
+ SELECT CASE WHEN NEW.version<>1 OR NEW.enabled<>1
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+   AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR (NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+   AND u.email=NEW.employee_identity AND u.active=1 AND u.email NOT LIKE 'service:%'))
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_REPLY_GRANT_FENCE') END;
+END;
+CREATE TRIGGER crm_web_chat_reply_grant_insert_receipt AFTER INSERT ON crm_web_chat_reply_grants BEGIN
+ INSERT INTO crm_web_chat_receipts(tenant,idem_key,source_id,resource_id,resource_version,operation,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.source_id,NEW.version,'reply_grant',
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.web_chat.reply_grant',
+ NEW.source_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TRIGGER crm_web_chat_reply_grant_update_guard BEFORE UPDATE ON crm_web_chat_reply_grants BEGIN
+ SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.source_id<>OLD.source_id OR NEW.employee_identity<>OLD.employee_identity OR NEW.version<>OLD.version+1 OR NEW.enabled=OLD.enabled
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+   AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR (NEW.enabled=1 AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+   AND u.email=NEW.employee_identity AND u.active=1 AND u.email NOT LIKE 'service:%'))
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_REPLY_GRANT_FENCE') END;
+END;
+CREATE TRIGGER crm_web_chat_reply_grant_update_receipt AFTER UPDATE ON crm_web_chat_reply_grants BEGIN
+ INSERT INTO crm_web_chat_receipts(tenant,idem_key,source_id,resource_id,resource_version,operation,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.source_id,NEW.version,'reply_grant',
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.web_chat.reply_grant',
+ NEW.source_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TRIGGER crm_web_chat_reply_grant_no_delete BEFORE DELETE ON crm_web_chat_reply_grants
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_GRANT_RETAINED'); END;
+
+-- One reviewed endpoint link per source participant, shared by its threads.
+-- Only the original ContactPoint can provide verified endpoint evidence.
+CREATE TABLE crm_web_chat_participant_links (
+ tenant TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ participant_source_id TEXT NOT NULL,
+ thread_id TEXT NOT NULL,
+ party_id TEXT NOT NULL,
+ contact_point_id TEXT NOT NULL,
+ contact_version INTEGER NOT NULL CHECK(contact_version>0),
+ base_version INTEGER NOT NULL CHECK(base_version>0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,source_id,participant_source_id),
+ FOREIGN KEY(tenant,thread_id) REFERENCES crm_web_chat_threads(tenant,thread_id),
+ FOREIGN KEY(tenant,source_id) REFERENCES crm_web_chat_sources(tenant,source_id)
+);
+CREATE TRIGGER crm_web_chat_link_guard BEFORE INSERT ON crm_web_chat_participant_links BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+   AND u.email=NEW.actor_identity AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS(SELECT 1 FROM crm_web_chat_threads t WHERE t.tenant=NEW.tenant AND t.thread_id=NEW.thread_id
+   AND t.source_id=NEW.source_id AND t.participant_source_id=NEW.participant_source_id AND t.version=NEW.base_version)
+ OR NOT EXISTS(SELECT 1 FROM crm_contact_point_records cp WHERE cp.tenant=NEW.tenant
+   AND cp.id=NEW.contact_point_id AND cp.party_id=NEW.party_id AND cp.version=NEW.contact_version)
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_LINK_FENCE') END;
+END;
+CREATE TRIGGER crm_web_chat_link_apply AFTER INSERT ON crm_web_chat_participant_links BEGIN
+ UPDATE crm_web_chat_threads SET version=version+1 WHERE tenant=NEW.tenant
+   AND source_id=NEW.source_id AND participant_source_id=NEW.participant_source_id;
+ INSERT INTO crm_web_chat_receipts(tenant,idem_key,source_id,resource_id,resource_version,operation,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.thread_id,NEW.base_version+1,'link_participant',
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.web_chat.link_participant',
+ NEW.thread_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE TRIGGER crm_web_chat_link_no_update BEFORE UPDATE ON crm_web_chat_participant_links
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_LINK_IMMUTABLE'); END;
+CREATE TRIGGER crm_web_chat_link_no_delete BEFORE DELETE ON crm_web_chat_participant_links
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_LINK_RETAINED'); END;
+
+-- Read-only dependency fence for the original Consent/Privacy/ContactPoint
+-- owners. Rust evaluates the policy; the SQL write compares this exact
+-- version snapshot so an intervening withdrawal or restriction cannot race.
+CREATE VIEW crm_web_chat_reply_policy AS
+ SELECT t.tenant,t.thread_id,json_array(
+  l.party_id,l.contact_point_id,
+  (SELECT CAST(cp.version AS TEXT) FROM crm_contact_point_records cp
+    WHERE cp.tenant=t.tenant AND cp.id=l.contact_point_id),
+  (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM
+    (SELECT id,version FROM crm_consent_records WHERE tenant=t.tenant AND party_id=l.party_id ORDER BY id)),
+  (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM
+    (SELECT id,version FROM crm_privacy_communication_restrictions WHERE tenant=t.tenant AND party_id=l.party_id ORDER BY id))
+ ) AS revision
+ FROM crm_web_chat_threads t LEFT JOIN crm_web_chat_participant_links l
+ ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id;
+
+CREATE TABLE crm_web_chat_replies (
+ tenant TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ thread_id TEXT NOT NULL,
+ reply_id TEXT NOT NULL,
+ employee_identity TEXT NOT NULL,
+ source_version INTEGER NOT NULL CHECK(source_version>0),
+ grant_version INTEGER NOT NULL CHECK(grant_version>0),
+ membership_version INTEGER NOT NULL CHECK(membership_version>0),
+ thread_version INTEGER NOT NULL CHECK(thread_version>0),
+ policy_revision TEXT NOT NULL,
+ body_ciphertext BLOB NOT NULL CHECK(length(body_ciphertext)>=16),
+ nonce BLOB NOT NULL CHECK(length(nonce)=12),
+ key_version INTEGER NOT NULL CHECK(key_version>0),
+ state TEXT NOT NULL CHECK(state IN ('queued','started','unknown','confirmed','rejected','cancelled')),
+ version INTEGER NOT NULL CHECK(version>0),
+ queued_at INTEGER NOT NULL,
+ provider_receipt_id TEXT,
+ provider_message_id TEXT,
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,reply_id),
+ FOREIGN KEY(tenant,thread_id) REFERENCES crm_web_chat_threads(tenant,thread_id),
+ FOREIGN KEY(tenant,source_id,employee_identity) REFERENCES crm_web_chat_reply_grants(tenant,source_id,employee_identity),
+ CHECK((state IN ('confirmed','rejected'))=(provider_receipt_id IS NOT NULL)),
+ CHECK((state='confirmed')=(provider_message_id IS NOT NULL))
+);
+CREATE UNIQUE INDEX crm_web_chat_reply_provider_receipt ON crm_web_chat_replies(tenant,source_id,provider_receipt_id) WHERE provider_receipt_id IS NOT NULL;
+CREATE UNIQUE INDEX crm_web_chat_reply_provider_message ON crm_web_chat_replies(tenant,thread_id,provider_message_id) WHERE provider_message_id IS NOT NULL;
+CREATE UNIQUE INDEX crm_web_chat_reply_pending ON crm_web_chat_replies(tenant,thread_id) WHERE state IN ('queued','started','unknown');
+CREATE INDEX crm_web_chat_reply_timeline ON crm_web_chat_replies(tenant,thread_id,queued_at,reply_id);
+CREATE TRIGGER crm_web_chat_reply_insert_guard BEFORE INSERT ON crm_web_chat_replies BEGIN
+ SELECT CASE WHEN NEW.state<>'queued' OR NEW.version<>1 OR NEW.actor_identity<>NEW.employee_identity
+ OR NOT EXISTS(SELECT 1 FROM crm_web_chat_threads t JOIN crm_web_chat_sources s
+   ON s.tenant=t.tenant AND s.source_id=t.source_id
+   JOIN crm_web_chat_reply_grants g ON g.tenant=t.tenant AND g.source_id=t.source_id AND g.employee_identity=NEW.employee_identity
+   JOIN crm_users u ON u.tenant_id=t.tenant AND u.email=NEW.employee_identity
+   JOIN crm_web_chat_reply_policy p ON p.tenant=t.tenant AND p.thread_id=t.thread_id
+   WHERE t.tenant=NEW.tenant AND t.thread_id=NEW.thread_id AND t.source_id=NEW.source_id
+   AND t.handling='human' AND t.assigned_identity=NEW.employee_identity AND t.version=NEW.thread_version
+   AND s.enabled=1 AND s.version=NEW.source_version AND g.enabled=1 AND g.version=NEW.grant_version
+   AND u.active=1 AND u.email NOT LIKE 'service:%' AND u.version=NEW.membership_version AND p.revision=NEW.policy_revision
+   AND EXISTS(SELECT 1 FROM crm_web_chat_events e WHERE e.tenant=t.tenant AND e.thread_id=t.thread_id AND e.kind='visitor'))
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_REPLY_QUEUE_FENCE') END;
+END;
+CREATE TRIGGER crm_web_chat_reply_update_guard BEFORE UPDATE ON crm_web_chat_replies BEGIN
+ SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.source_id<>OLD.source_id OR NEW.thread_id<>OLD.thread_id
+ OR NEW.reply_id<>OLD.reply_id OR NEW.employee_identity<>OLD.employee_identity
+ OR NEW.source_version<>OLD.source_version OR NEW.grant_version<>OLD.grant_version
+ OR NEW.membership_version<>OLD.membership_version OR NEW.thread_version<>OLD.thread_version
+ OR NEW.body_ciphertext<>OLD.body_ciphertext OR NEW.nonce<>OLD.nonce OR NEW.key_version<>OLD.key_version
+ OR NEW.queued_at<>OLD.queued_at OR NEW.version<>OLD.version+1
+ OR NOT ((OLD.state='queued' AND NEW.state IN ('started','cancelled'))
+      OR (OLD.state='started' AND NEW.state IN ('unknown','confirmed','rejected'))
+      OR (OLD.state='unknown' AND NEW.state IN ('confirmed','rejected')))
+ OR (NEW.state<>'started' AND NEW.policy_revision<>OLD.policy_revision)
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_REPLY_TRANSITION') END;
+ SELECT CASE WHEN NOT (
+  EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+   AND u.active=1 AND u.email NOT LIKE 'service:%' AND (u.role='admin' OR u.email=NEW.employee_identity)
+   AND NEW.state IN ('cancelled','unknown'))
+  OR EXISTS(SELECT 1 FROM crm_web_chat_sources s JOIN crm_users u ON u.tenant_id=s.tenant AND u.email=s.adapter_identity
+   WHERE s.tenant=NEW.tenant AND s.source_id=NEW.source_id AND s.adapter_identity=NEW.actor_identity
+   AND u.active=1 AND u.role='admin' AND (NEW.state IN ('unknown','confirmed','rejected') OR (s.enabled=1 AND NEW.state='started')))
+ ) THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_REPLY_AUTHORITY') END;
+ SELECT CASE WHEN NEW.state='started' AND NOT EXISTS(
+   SELECT 1 FROM crm_web_chat_threads t JOIN crm_web_chat_sources s ON s.tenant=t.tenant AND s.source_id=t.source_id
+   JOIN crm_web_chat_reply_grants g ON g.tenant=t.tenant AND g.source_id=t.source_id AND g.employee_identity=NEW.employee_identity
+   JOIN crm_users u ON u.tenant_id=t.tenant AND u.email=NEW.employee_identity
+   JOIN crm_web_chat_reply_policy p ON p.tenant=t.tenant AND p.thread_id=t.thread_id
+   WHERE t.tenant=NEW.tenant AND t.thread_id=NEW.thread_id AND t.source_id=NEW.source_id
+   AND t.handling='human' AND t.assigned_identity=NEW.employee_identity
+   AND s.enabled=1 AND s.version=NEW.source_version AND g.enabled=1 AND g.version=NEW.grant_version
+   AND u.active=1 AND u.version=NEW.membership_version AND p.revision=NEW.policy_revision
+ ) THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_REPLY_BEGIN_FENCE') END;
+END;
+CREATE TRIGGER crm_web_chat_reply_no_delete BEFORE DELETE ON crm_web_chat_replies
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_REPLY_RETAINED'); END;
+
+CREATE TRIGGER crm_web_chat_reply_insert_receipt AFTER INSERT ON crm_web_chat_replies BEGIN
+ INSERT INTO crm_web_chat_receipts(tenant,idem_key,source_id,resource_id,resource_version,operation,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.reply_id,NEW.version,'queue_reply',
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.web_chat.reply.'||NEW.state,
+ NEW.reply_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TRIGGER crm_web_chat_reply_update_receipt AFTER UPDATE ON crm_web_chat_replies BEGIN
+ INSERT INTO crm_web_chat_receipts(tenant,idem_key,source_id,resource_id,resource_version,operation,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.reply_id,NEW.version,'transition_reply',
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.web_chat.reply.'||NEW.state,
+ NEW.reply_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;

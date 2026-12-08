@@ -99,6 +99,9 @@ message WebChatThread {
   int64 last_activity_unix_nanos = 10;
   bool source_enabled = 11;
   bool unread = 12;
+  optional string party_id = 13;
+  optional string contact_point_id = 14;
+  bool can_queue_reply = 15;
 }
 
 message GetWebChatThreadRequest {
@@ -159,7 +162,125 @@ message GetWebChatMutationReceiptResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
 
+// Source-scoped reply grant. Read of shared sources uses existing tenant
+// membership; sending additionally requires an explicit active grant.
+message WebChatReplyGrant {
+  string employee_identity = 1;
+  bool enabled = 2;
+  int64 version = 3;
+}
+message SetWebChatReplyGrantRequest {
+  string source_id = 1;
+  string employee_identity = 2;
+  bool enabled = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message SetWebChatReplyGrantResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message ListWebChatReplyGrantsRequest {
+  string source_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListWebChatReplyGrantsResponse {
+  repeated WebChatReplyGrant grants = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+enum WebChatReplyState {
+  WEB_CHAT_REPLY_STATE_UNSPECIFIED = 0;
+  WEB_CHAT_REPLY_STATE_QUEUED = 1;
+  WEB_CHAT_REPLY_STATE_STARTED = 2;
+  WEB_CHAT_REPLY_STATE_UNKNOWN = 3;
+  WEB_CHAT_REPLY_STATE_CONFIRMED = 4;
+  WEB_CHAT_REPLY_STATE_REJECTED = 5;
+  WEB_CHAT_REPLY_STATE_CANCELLED = 6;
+}
+message WebChatReply {
+  string reply_id = 1;
+  string thread_id = 2;
+  string employee_identity = 3;
+  string body = 4;
+  WebChatReplyState state = 5;
+  int64 version = 6;
+  int64 queued_at_unix_nanos = 7;
+  optional string provider_receipt_id = 8;
+  optional string provider_message_id = 9;
+}
+message QueueWebChatReplyRequest {
+  string reply_id = 1;
+  string thread_id = 2;
+  int64 thread_version = 3;
+  string body = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message QueueWebChatReplyResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message WebChatBeginReply {}
+message WebChatUnknownReply {}
+message WebChatCancelReply {}
+message WebChatConfirmReply {
+  string provider_receipt_id = 1;
+  string provider_message_id = 2;
+}
+message WebChatRejectReply {
+  string provider_receipt_id = 1;
+}
+message TransitionWebChatReplyRequest {
+  string reply_id = 1;
+  oneof transition {
+    WebChatBeginReply begin = 2;
+    WebChatUnknownReply mark_unknown = 3;
+    WebChatCancelReply cancel = 4;
+    WebChatConfirmReply confirm = 5;
+    WebChatRejectReply reject = 6;
+  }
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message TransitionWebChatReplyResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+  // Only a first successful Begin can authorize transport. Replay is not
+  // authorization and requires reconciliation of the stable reply_id.
+  bool may_invoke_provider = 2;
+}
+message ListWebChatRepliesRequest {
+  string thread_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListWebChatRepliesResponse {
+  repeated WebChatReply replies = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message LinkWebChatParticipantRequest {
+  string thread_id = 1;
+  string party_id = 2;
+  string contact_point_id = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message LinkWebChatParticipantResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+
 service WebChatService {
+  rpc SetWebChatReplyGrant(SetWebChatReplyGrantRequest) returns (SetWebChatReplyGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListWebChatReplyGrants(ListWebChatReplyGrantsRequest) returns (ListWebChatReplyGrantsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc QueueWebChatReply(QueueWebChatReplyRequest) returns (QueueWebChatReplyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc TransitionWebChatReply(TransitionWebChatReplyRequest) returns (TransitionWebChatReplyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListWebChatReplies(ListWebChatRepliesRequest) returns (ListWebChatRepliesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc LinkWebChatParticipant(LinkWebChatParticipantRequest) returns (LinkWebChatParticipantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc RegisterWebChatSource(RegisterWebChatSourceRequest) returns (RegisterWebChatSourceResponse) {
     option idempotency_level = IDEMPOTENT;
   }
