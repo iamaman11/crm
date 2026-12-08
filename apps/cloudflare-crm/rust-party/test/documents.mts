@@ -4,7 +4,7 @@ import {readFileSync} from "node:fs";
 import {chromium} from "playwright";
 import {getDocument as readPdf} from "pdfjs-dist/legacy/build/pdf.mjs";
 import type {Page} from "playwright";
-import {DocumentService,DocumentKind,DocumentSourceKind,DocumentStatus} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
+import {DocumentService,DocumentKind,DocumentSourceKind,DocumentStatus,DocumentDeliveryAction,SignatureState,SignatureEvidenceOrigin} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
 import {ContractService} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {QuoteService,QuoteStatus} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {OrderService,OrderStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
@@ -90,6 +90,46 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.ok(html.includes("Счёт на оплату")&&html.includes(issued.number)&&html.includes("TEST BANK"));
   assert.ok(html.includes("&lt;script&gt;untrusted text&lt;/script&gt;")&&!html.includes("<script>"));
   assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,tenantB,{documentId:winner.documentId,version:issued.version})).status,404);
+  // A delivery binds the actual issued bytes, signed identity and exact version.
+  const deliveryId="delivery-"+randomUUID();
+  const requestDelivery={deliveryId,documentId:winner.documentId,documentVersion:issued.version,
+    recipient:"native-viewer@example.test",expiresAtUnixMillis:BigInt(Date.now()+3600000),requestSignature:true,precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestDocumentDelivery,viewer,requestDelivery)).status,403);
+  const delivery=(await fixtureRpc(dispatch,rpc.requestDocumentDelivery,admin,requestDelivery)).body.delivery;
+  assert.ok(delivery);
+  assert.equal(delivery.artifactSha256,initialFile.sha256);
+  assert.equal(delivery.signatureState,SignatureState.REQUESTED);
+  assert.equal((await fixtureRpc(dispatch,rpc.requestDocumentDelivery,admin,requestDelivery)).body.receipt?.replayed,true);
+  const deliveryRead=(await fixtureRpc(dispatch,rpc.getDocumentDelivery,admin,{deliveryId,receiptIdempotencyKey:requestDelivery.precondition.idempotencyKey})).body;
+  assert.equal(deliveryRead.confirmedMutation?.resourceVersion,1n);
+  assert.ok((await fixtureRpc(dispatch,rpc.listDocumentDeliveries,admin,{documentId:winner.documentId})).body.deliveries.some(d=>d.deliveryId===deliveryId));
+  const buyerRequest={deliveryId,documentVersion:issued.version};
+  const scoped={"x-crm-document-delivery":deliveryId};
+  assert.equal((await fixtureRpcError(dispatch,rpc.getBuyerDocument,tenantB,buyerRequest,scoped)).status,401);
+  assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,viewer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getBuyerDocument,viewer,{...buyerRequest,documentVersion:issued.version+1n},scoped)).status,403);
+  const observation={state:SignatureState.UNKNOWN,origin:SignatureEvidenceOrigin.FIXTURE,signer:requestDelivery.recipient,artifactSha256:initialFile.sha256,
+    envelopeReference:"fixture:"+randomUUID(),eventReference:"signature-"+randomUUID(),sequence:1n};
+  const observe={deliveryId,action:DocumentDeliveryAction.OBSERVE,observation,precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.changeDocumentDelivery,admin,{...observe,observation:{...observation,artifactSha256:"0".repeat(64)}})).status,400);
+  const unknown=(await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,observe)).body.delivery;
+  assert.equal(unknown?.signatureState,SignatureState.UNKNOWN);
+  const confirmedInput={...observe,observation:{...observation,state:SignatureState.CONFIRMED,eventReference:"signature-"+randomUUID(),sequence:2n},precondition:pre(2n)};
+  const confirmed=(await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,confirmedInput)).body.delivery;
+  assert.equal(confirmed?.signatureState,SignatureState.CONFIRMED);
+  assert.equal(confirmed?.observation?.origin,SignatureEvidenceOrigin.FIXTURE);
+  assert.equal((await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,confirmedInput)).body.receipt?.replayed,true);
+  const policyInput={documentId:winner.documentId,documentVersion:issued.version,retainUntilUnixMillis:BigInt(Date.now()+86400000),
+    legalHold:true,quarantined:true,reason:"Synthetic quarantine",precondition:key()};
+  const policy=(await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).body.policy;
+  assert.ok(policy?.quarantined&&policy.legalHold);
+  assert.equal((await fixtureRpc(dispatch,rpc.getDocumentArtifactPolicy,admin,{documentId:winner.documentId,receiptIdempotencyKey:policyInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getBuyerDocument,viewer,buyerRequest,scoped)).status,403);
+  await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{...policyInput,quarantined:false,reason:"Synthetic review",precondition:pre(1n)});
+  assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,viewer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
+  await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,{deliveryId,action:DocumentDeliveryAction.REVOKE,precondition:pre(3n)});
+  assert.equal((await fixtureRpcError(dispatch,rpc.getBuyerDocument,viewer,buyerRequest,scoped)).status,403);
+  console.log(JSON.stringify({event:"crm.document.circulation.native",result:"PASS",source_sha:f.sourceSha,exact_hash:true,wrong_subject:true,fixture_evidence:true,quarantine:true,revocation:true}));
   // A new template revision must not alter any issued byte.
   const publish2={template:{...template,revision:2n,title:marker+" v2",footer:"New footer"},precondition:pre(1n)};
   assert.equal((await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,publish2)).body.template?.revision,2n);

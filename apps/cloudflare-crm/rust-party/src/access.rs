@@ -520,6 +520,16 @@ pub async fn actor(req: &Request, env: &Env) -> Result<Option<Actor>> {
         }
         return Ok(None);
     }
+    // A known external recipient is never implicitly enrolled as CRM staff.
+    // Historical grants count even after revocation or expiry.
+    let external = db
+        .prepare("SELECT 1 AS known FROM crm_sales_quote_grant_events WHERE json_extract(state,'$.subject')=? UNION ALL SELECT 1 AS known FROM crm_document_delivery_events WHERE json_extract(state,'$.recipient')=? LIMIT 1")
+        .bind(&[JsValue::from_str(&identity), JsValue::from_str(&identity)])?
+        .first::<serde_json::Value>(None)
+        .await?;
+    if external.is_some() {
+        return Ok(None);
+    }
     // Preserve the existing CRM onboarding contract for human identities:
     // a verified previously unknown person receives one isolated test workspace.
     // This is the only enrollment path; user-supplied identity/tenant headers
