@@ -193,7 +193,6 @@ fn portal_grant_wire(grant: owner::portal::Grant, effective: bool) -> wire::Case
         expires_at: time(grant.expires_at).into(),
         revoked: grant.action == "revoke",
         effective,
-        tenant_id: grant.tenant,
         ..Default::default()
     }
 }
@@ -213,7 +212,6 @@ fn portal_scope(
 ) -> std::result::Result<&wire::PortalCaseScope, ConnectError> {
     let scope =
         scope.ok_or_else(|| ConnectError::invalid_argument("SUPPORT_PORTAL_SCOPE_REQUIRED"))?;
-    checked_id(&scope.tenant_id)?;
     checked_id(&scope.grant_id)?;
     checked_id(&scope.case_id)?;
     Ok(scope)
@@ -267,20 +265,11 @@ impl SupportV2Service {
         &self,
         db: &D1Database,
         scope: &wire::PortalCaseScope,
-    ) -> std::result::Result<(), ConnectError> {
-        if !owner::portal::authorized(
-            db,
-            &scope.tenant_id,
-            &scope.grant_id,
-            &scope.case_id,
-            &self.0.actor,
-        )
-        .await
-        .map_err(|e| self.read_error(e))?
-        {
-            return Err(ConnectError::not_found("SUPPORT_PORTAL_NOT_FOUND"));
-        }
-        Ok(())
+    ) -> std::result::Result<String, ConnectError> {
+        owner::portal::resolve_scope(db, &scope.grant_id, &scope.case_id, &self.0.actor)
+            .await
+            .map_err(|e| self.read_error(e))?
+            .ok_or_else(|| ConnectError::not_found("SUPPORT_PORTAL_NOT_FOUND"))
     }
 
     async fn portal_grant_view(
@@ -1138,19 +1127,19 @@ impl wire::CaseService for SupportV2Service {
                 .ok_or_else(|| ConnectError::invalid_argument("SUPPORT_REPLY_CURSOR_INVALID"))?
         };
         let db = self.0.d1()?;
-        self.require_portal(&db, scope).await?;
-        let case = owner::get_case(&db, &scope.tenant_id, &scope.case_id)
+        let tenant = self.require_portal(&db, scope).await?;
+        let case = owner::get_case(&db, &tenant, &scope.case_id)
             .await
             .map_err(|e| self.read_error(e))?
             .ok_or_else(|| ConnectError::not_found("SUPPORT_PORTAL_NOT_FOUND"))?;
         let (replies, version, next) =
-            owner::list_public_replies(&db, &scope.tenant_id, &scope.case_id, cursor, size)
+            owner::list_public_replies(&db, &tenant, &scope.case_id, cursor, size)
                 .await
                 .map_err(|e| self.read_error(e))?;
         let confirmed = if let Some(key) = receipt_key(input.receipt_idempotency_key.as_deref())? {
             owner::portal_reply_evidence(
                 &db,
-                &scope.tenant_id,
+                &tenant,
                 &scope.case_id,
                 &scope.grant_id,
                 &self.0.actor,
@@ -1197,13 +1186,13 @@ impl wire::CaseService for SupportV2Service {
             ));
         }
         let db = self.0.d1()?;
-        self.require_portal(&db, scope).await?;
+        let tenant = self.require_portal(&db, scope).await?;
         let pre = input.precondition.as_option();
         let create = pre.is_some_and(|value| value.expected_version.is_none());
         let (key, expected) = wire_precondition(pre, create)?;
         let context = owner::Context {
             db: &db,
-            tenant: &scope.tenant_id,
+            tenant: &tenant,
             actor: &self.0.actor,
             request_id: &self.0.request_id,
             key: &key,
@@ -1238,10 +1227,10 @@ impl wire::CaseService for SupportV2Service {
         let scope = portal_scope(input.scope.as_option())?;
         let (cursor, size) = page(input.page.as_option())?;
         let db = self.0.d1()?;
-        self.require_portal(&db, scope).await?;
+        let tenant = self.require_portal(&db, scope).await?;
         let mut rows = crate::knowledge::list_published_for_scope(
             &db,
-            &scope.tenant_id,
+            &tenant,
             crate::knowledge::Filter {
                 article: "",
                 locale: &input.locale,

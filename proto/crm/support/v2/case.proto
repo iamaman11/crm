@@ -446,7 +446,6 @@ message CasePortalGrant {
   google.protobuf.Timestamp expires_at = 7;
   bool revoked = 8;
   bool effective = 9;
-  string tenant_id = 10;
 }
 message IssueCasePortalGrantRequest {
   string grant_id = 1;
@@ -480,9 +479,8 @@ message ListCasePortalGrantsResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 3;
 }
 message PortalCaseScope {
-  string tenant_id = 1;
-  string grant_id = 2;
-  string case_id = 3;
+  string grant_id = 1;
+  string case_id = 2;
 }
 message PortalReply {
   int64 version = 1;

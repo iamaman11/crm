@@ -16,6 +16,7 @@ CREATE TABLE crm_support_portal_grant_events (
  idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
  request_id TEXT NOT NULL,
  PRIMARY KEY(tenant,grant_id,version),
+ UNIQUE(grant_id,version),
  UNIQUE(tenant,idem_key),
  FOREIGN KEY(tenant,case_id) REFERENCES crm_support_cases(tenant,id),
  FOREIGN KEY(tenant,contact_point_id) REFERENCES crm_contact_point_records(tenant,id),

@@ -6,7 +6,7 @@ import {MutationNotice,Paging,QueryNotice,prepareMutation,useMutation,useQuery} 
 import {ContactPointPicker,PartyPicker} from "./Pickers";
 import {caseStatusLabels} from "./businessPresentation";
 
-type Scope={tenantId:string;grantId:string;caseId:string};
+type Scope={grantId:string;caseId:string};
 function portalLink(scope:Scope){
   return "#service-portal?"+new URLSearchParams(scope).toString();
 }
@@ -34,7 +34,7 @@ export function CasePortalGrants({record,parentLocked}:{record:Case;parentLocked
     <QueryNotice query={query}/>
     {query.data?.grants.map(grant=><Card key={grant.grantId} title={grant.subjectIdentity}>
       <p>{grant.revoked?"Отозвано":grant.effective?"Действует":"Недоступно"} · до {dateText(grant.expiresAt)} · v{grant.version.toString()}</p>
-      {!grant.revoked&&<><a href={portalLink({tenantId:grant.tenantId,grantId:grant.grantId,caseId:grant.caseId})}>Ссылка для клиента</a>{" "}
+      {!grant.revoked&&<><a href={portalLink({grantId:grant.grantId,caseId:grant.caseId})}>Ссылка для клиента</a>{" "}
         <Button variant="secondary" disabled={busy} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.support.revokeCasePortalGrant,{
           caseId:record.caseId,grantId:grant.grantId,precondition:{idempotencyKey:mutation.key,expectedVersion:grant.version},
         },record.caseId),refresh)}>Отозвать доступ</Button></>}
@@ -68,10 +68,10 @@ export function ServicePortalScreen({scope}:{scope:Scope}){
   const [reply,setReply]=useState("");
   const query=useQuery(useCallback((signal:AbortSignal)=>api.support.getPortalCase({
     scope,page:{pageSize:25,pageToken:cursor},
-  },{signal}),[scope.tenantId,scope.grantId,scope.caseId,cursor]));
+  },{signal}),[scope.grantId,scope.caseId,cursor]));
   const refresh=async()=>{setReply("");setCursor("");await query.reload();};
   const mutation=useMutation({
-    storageKey:"crm.service.portal-reply.pending.v1."+scope.tenantId+"."+scope.grantId,
+    storageKey:"crm.service.portal-reply.pending.v1."+scope.grantId,
     lookup:async({key},signal)=>(await api.support.getPortalCase({scope,receiptIdempotencyKey:key},{signal})).confirmedMutation,
     refresh,
   });
@@ -115,7 +115,7 @@ function PortalKnowledge({scope}:{scope:Scope}){
   const [cursor,setCursor]=useState("");
   const query=useQuery(useCallback((signal:AbortSignal)=>api.support.searchPortalKnowledge({
     scope,query:search,locale,page:{pageSize:10,pageToken:cursor},
-  },{signal}),[scope.tenantId,scope.grantId,scope.caseId,search,locale,cursor]));
+  },{signal}),[scope.grantId,scope.caseId,search,locale,cursor]));
   return <Card title="База знаний">
     <form onSubmit={event=>{event.preventDefault();setCursor("");setSearch(draft.trim());}}>
       <FormGrid>

@@ -310,7 +310,7 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   for(const [contactPointId,partyId] of [[contactId,party],[unrelatedContactId,otherParty]] as const){
     await fixtureRpc(dispatch,contact.createContactPoint,admin,{contactPointId,partyId,kind:ContactPointKind.EMAIL,value:foreignIdentity,preferred:false,precondition:pre()});
   }
-  const grantId=randomUUID(),scope={tenantId,grantId,caseId};
+  const grantId=randomUUID(),scope={grantId,caseId};
   const grantInput={caseId,grantId,contactPointId:contactId,expectedCaseVersion:11n,expiresAt:{seconds:BigInt(Math.floor(Date.now()/1000)+86400),nanos:0},precondition:pre()};
   assert.equal((await fixtureRpcError(dispatch,c.getPortalCase,tenantB,{scope})).status,404);
   assert.equal((await fixtureRpcError(dispatch,c.issueCasePortalGrant,viewer,grantInput)).status,403);
