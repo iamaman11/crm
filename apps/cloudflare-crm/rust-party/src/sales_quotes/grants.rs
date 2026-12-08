@@ -16,6 +16,7 @@ const CONFLICT: &str = "SALES_QUOTE_GRANT_VERSION_CONFLICT";
 #[derive(Serialize)]
 pub(crate) enum Command {
     Issue(QuoteGrantIssue),
+    IssueExternal(QuoteGrantIssue),
     Revoke,
 }
 
@@ -159,8 +160,9 @@ pub(crate) async fn mutate(
     let now = crate::now_nanos();
     let conflict = || d1_write::rejected(CONFLICT, ErrorCategory::Conflict);
     let missing = || d1_write::rejected("SALES_QUOTE_GRANT_NOT_FOUND", ErrorCategory::NotFound);
+    let external = matches!(&command, Command::IssueExternal(_));
     let (grant, action, previous_version) = match command {
-        Command::Issue(input) => {
+        Command::Issue(input) | Command::IssueExternal(input) => {
             if expected.is_some()
                 || get(ctx.db, &ctx.actor.tenant, grant_id)
                     .await
@@ -175,7 +177,9 @@ pub(crate) async fn mutate(
                 .ok_or_else(|| {
                     d1_write::rejected("SALES_QUOTE_NOT_FOUND", ErrorCategory::NotFound)
                 })?;
-            let member_version =
+            let member_version = if external {
+                0
+            } else {
                 access_members::member_version(ctx.db, &ctx.actor.tenant, &input.subject)
                     .await
                     .map_err(read_failed)?
@@ -184,7 +188,8 @@ pub(crate) async fn mutate(
                             "SALES_QUOTE_GRANT_SUBJECT_INACTIVE",
                             ErrorCategory::Authorization,
                         )
-                    })?;
+                    })?
+            };
             let authority = QuoteGrantAuthority {
                 tenant: ctx.actor.tenant.clone(),
                 quote_id: quote.quote_id,
@@ -226,11 +231,11 @@ pub(crate) async fn mutate(
     let state =
         serde_json::to_string(&grant).map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     let write = bind(ctx.db,
-        "INSERT INTO crm_sales_quote_grant_events(tenant,grant_id,quote_id,version,action,state,actor,request_id,occurred_at_unix_nanos,idempotency_key,digest) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_quote_grant_events WHERE tenant=? AND grant_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_quote_grant_events WHERE tenant=? AND idempotency_key=?) AND (?='revoke' OR (EXISTS(SELECT 1 FROM crm_sales_quote_events q WHERE q.tenant=? AND q.quote_id=? AND q.version=CAST(? AS INTEGER) AND q.revision=CAST(? AS INTEGER) AND q.status='approved' AND q.expires_at_unix_nanos>=CAST(? AS INTEGER) AND q.version=(SELECT MAX(version) FROM crm_sales_quote_events WHERE tenant=q.tenant AND quote_id=q.quote_id)) AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND version=CAST(? AS INTEGER))))",
+        "INSERT INTO crm_sales_quote_grant_events(tenant,grant_id,quote_id,version,action,state,actor,request_id,occurred_at_unix_nanos,idempotency_key,digest) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_quote_grant_events WHERE tenant=? AND grant_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_quote_grant_events WHERE tenant=? AND idempotency_key=?) AND (?='revoke' OR (EXISTS(SELECT 1 FROM crm_sales_quote_events q WHERE q.tenant=? AND q.quote_id=? AND q.version=CAST(? AS INTEGER) AND q.revision=CAST(? AS INTEGER) AND q.status='approved' AND q.expires_at_unix_nanos>=CAST(? AS INTEGER) AND q.version=(SELECT MAX(version) FROM crm_sales_quote_events WHERE tenant=q.tenant AND quote_id=q.quote_id)) AND (json_extract(?,'$.member_version')=0 OR EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND version=CAST(? AS INTEGER)))))",
         &[text(&ctx.actor.tenant),text(grant_id),text(quote_id),number(grant.version),text(action),text(&state),text(&ctx.actor.identity),text(ctx.request_id),number(now),text(ctx.key),text(&digest),
           text(&ctx.actor.tenant),text(grant_id),number(previous_version),text(&ctx.actor.tenant),text(ctx.key),
           text(action),text(&ctx.actor.tenant),text(quote_id),number(grant.quote_version),number(grant.quote_revision),number(grant.expires_at_unix_nanos),
-          text(&ctx.actor.tenant),text(&grant.subject),number(grant.member_version)]) .map_err(read_failed)?.run().await;
+          text(&state),text(&ctx.actor.tenant),text(&grant.subject),number(grant.member_version)]) .map_err(read_failed)?.run().await;
     match d1_write::confirm(write, prior(ctx), CONFLICT, UNCONFIRMED).await? {
         d1_write::Confirmation::Applied => Ok(Saved {
             grant,
@@ -251,7 +256,7 @@ struct CheckRow {
     member_version: Option<String>,
 }
 
-const CURRENT_GRANT: &str = "SELECT g.state,q.revision quote_revision,q.version quote_version,q.status quote_status,CAST(q.expires_at_unix_nanos AS TEXT) quote_expiry,CAST(m.version AS TEXT) member_version FROM crm_sales_quote_grant_events g JOIN crm_sales_quote_heads q ON q.tenant=g.tenant AND q.quote_id=g.quote_id LEFT JOIN crm_users m ON m.tenant_id=g.tenant AND m.email=json_extract(g.state,'$.subject') AND m.active=1 WHERE g.tenant=? AND g.version=(SELECT MAX(version) FROM crm_sales_quote_grant_events WHERE tenant=g.tenant AND grant_id=g.grant_id)";
+const CURRENT_GRANT: &str = "SELECT g.state,q.revision quote_revision,q.version quote_version,q.status quote_status,CAST(q.expires_at_unix_nanos AS TEXT) quote_expiry,CASE WHEN json_extract(g.state,'$.member_version')=0 THEN '0' ELSE CAST(m.version AS TEXT) END member_version FROM crm_sales_quote_grant_events g JOIN crm_sales_quote_heads q ON q.tenant=g.tenant AND q.quote_id=g.quote_id LEFT JOIN crm_users m ON m.tenant_id=g.tenant AND m.email=json_extract(g.state,'$.subject') AND m.active=1 WHERE g.tenant=? AND g.version=(SELECT MAX(version) FROM crm_sales_quote_grant_events WHERE tenant=g.tenant AND grant_id=g.grant_id)";
 
 impl CheckRow {
     fn project(self, tenant: &str, now: i64) -> Result<(QuoteGrant, bool)> {
@@ -309,4 +314,36 @@ pub(crate) async fn check(
                 && grant.action == action
         })
         .map(|(grant, _)| grant))
+}
+
+/// Read only the pinned approved revision, in the same D1 statement as
+/// authorization. Never return staff quote data before checking the grant.
+pub(crate) async fn buyer_quote(
+    db: &D1Database,
+    actor: &Actor,
+    grant_id: &str,
+    version: i64,
+    now: i64,
+) -> Result<Option<super::Event>> {
+    if actor.role != "buyer" || !id(grant_id) || version < 1 {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT {} FROM (SELECT q.* FROM crm_sales_quote_grant_events g JOIN crm_sales_quote_heads q ON q.tenant=g.tenant AND q.quote_id=g.quote_id WHERE g.tenant=? AND g.grant_id=? AND g.version=CAST(? AS INTEGER) AND g.action='issue' AND g.version=(SELECT MAX(n.version) FROM crm_sales_quote_grant_events n WHERE n.tenant=g.tenant AND n.grant_id=g.grant_id) AND json_extract(g.state,'$.subject')=? AND json_extract(g.state,'$.action') IN ('view_quote','accept_quote') AND json_extract(g.state,'$.expires_at_unix_nanos')>CAST(? AS INTEGER) AND q.expires_at_unix_nanos>CAST(? AS INTEGER) AND q.status='approved' AND q.version=json_extract(g.state,'$.quote_version') AND q.revision=json_extract(g.state,'$.quote_revision') AND (json_extract(g.state,'$.member_version')=0 OR EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=g.tenant AND m.email=json_extract(g.state,'$.subject') AND m.active=1 AND m.version=json_extract(g.state,'$.member_version'))))",
+        super::FIELDS,
+    );
+    bind(
+        db,
+        &sql,
+        &[
+            text(&actor.tenant),
+            text(grant_id),
+            number(version),
+            text(&actor.identity),
+            number(now),
+            number(now),
+        ],
+    )?
+    .first::<super::Event>(None)
+    .await
 }

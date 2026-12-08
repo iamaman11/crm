@@ -585,6 +585,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.QuoteService/GetBuyerQuote",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.QuoteService/GetQuote",
         RpcPolicy {
             permission: RpcPermission::Read,

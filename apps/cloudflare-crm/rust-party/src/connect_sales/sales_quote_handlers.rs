@@ -661,6 +661,83 @@ fn grant_wire(value: &crm_sales::quote_grants::QuoteGrant) -> wire::QuoteGrant {
 
 impl wire::QuoteService for SalesQuoteV2Service {
     #[worker::send]
+    async fn get_buyer_quote(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetBuyerQuoteRequest>,
+    ) -> ServiceResult<wire::GetBuyerQuoteResponse> {
+        use sha2::{Digest, Sha256};
+        let input = req.to_owned_message();
+        id(&input.grant_id)?;
+        let event = owner::grants::buyer_quote(
+            &self.d1()?,
+            &self.actor,
+            &input.grant_id,
+            input.expected_grant_version,
+            crate::now_nanos(),
+        )
+        .await
+        .map_err(|error| self.read_error(error))?
+        .ok_or_else(|| ConnectError::permission_denied("SALES_BUYER_GRANT_DENIED"))?;
+        let revision = event
+            .revision_snapshot()
+            .map_err(|error| self.read_error(error))?;
+        let expires_at = timestamp(revision.expires_at_unix_nanos);
+        let value = calculation(revision.calculation)?;
+        let lines = value
+            .lines
+            .into_iter()
+            .map(|line| wire::BuyerQuoteLine {
+                name: line.item_name,
+                unit: line.unit,
+                quantity: line.quantity,
+                unit_amount: line.unit_amount,
+                discount_amount: line.discount_amount,
+                total_amount: line.total_amount,
+                options: line
+                    .configuration
+                    .as_option()
+                    .map(|configuration| {
+                        configuration
+                            .selected_options
+                            .iter()
+                            .map(|option| format!("{}: {}", option.group_label, option.option_label))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                charges: line
+                    .charges
+                    .into_iter()
+                    .map(|charge| wire::BuyerQuoteCharge {
+                        label: charge.label,
+                        amount: charge.amount,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+            .collect();
+        RpcResponse::ok(wire::GetBuyerQuoteResponse {
+            quote: Some(wire::BuyerQuote {
+                quote_id: event.quote_id,
+                quote_version: event.version,
+                quote_revision: event.revision,
+                expires_at: Some(expires_at).into(),
+                lines,
+                gross_amount: value.gross_amount,
+                discount_amount: value.discount_amount,
+                total_amount: value.net_amount,
+                currency_precision: value.currency_precision,
+                taxes_included: value.taxes_included,
+                terms_sha256: format!("{:x}", Sha256::digest(event.snapshot.as_bytes())),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn issue_quote_grant(
         &self,
         _ctx: RequestContext,
@@ -677,13 +754,18 @@ impl wire::QuoteService for SalesQuoteV2Service {
             key: &key,
             request_id: &self.request_id,
         };
-        let command = owner::grants::Command::Issue(crm_sales::quote_grants::QuoteGrantIssue {
+        let issue = crm_sales::quote_grants::QuoteGrantIssue {
             quote_revision: input.quote_revision,
             quote_version: input.quote_version,
             subject: input.subject.clone(),
             action: grant_action(input.action)?,
             expires_at_unix_nanos: required_time(input.expires_at.as_option())?,
-        });
+        };
+        let command = if input.external_recipient {
+            owner::grants::Command::IssueExternal(issue)
+        } else {
+            owner::grants::Command::Issue(issue)
+        };
         let saved =
             owner::grants::mutate(&ctx, &input.grant_id, &input.quote_id, expected, command)
                 .await

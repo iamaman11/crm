@@ -48,6 +48,7 @@ export type Route =
   | {kind:"account";accountId:string}
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string;quoteId?:string}
+  | {kind:"buyer-quote";grantId:string;grantVersion:bigint}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
   | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
   | {kind:"not-found";path:string};
@@ -76,6 +77,13 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
   const question=source.indexOf("?");
   const path=question<0?source:source.slice(0,question);
   const params=new URLSearchParams(question<0?"":source.slice(question+1));
+  if(path.startsWith("buyer/")){
+    const parts=path.split("/");
+    const grantId=parts[1]??"",version=parts[2]??"";
+    if(parts.length!==3||!validTeamId(grantId)||!/^\d{1,18}$/.test(version)||BigInt(version)<1n||question>=0)
+      return {kind:"not-found",path:source};
+    return {kind:"buyer-quote",grantId,grantVersion:BigInt(version)};
+  }
   if(path==="workday"){
     const dates=params.getAll("date");
     const day=dates[0]??"";

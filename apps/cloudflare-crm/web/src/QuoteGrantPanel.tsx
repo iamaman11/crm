@@ -8,6 +8,7 @@ import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from ".
 
 export function QuoteGrantPanel({quote,choices}:{quote:Quote;choices:ReturnType<typeof ownerChoices>}) {
   const [subject,setSubject]=useState("");
+  const [external,setExternal]=useState(false);
   const [action,setAction]=useState(QuoteGrantAction.VIEW_QUOTE);
   const [expiry,setExpiry]=useState("");
   const [cursor,setCursor]=useState("");
@@ -22,10 +23,11 @@ export function QuoteGrantPanel({quote,choices}:{quote:Quote;choices:ReturnType<
   const busy=mutation.busy||mutation.pending;
   return <section aria-label="Ограниченные права на предложение">
     <h4>Ограниченные права на предложение</h4>
-    <p>Только существующий подтверждённый человек, конкретная редакция и одно действие. Это не публичная ссылка и не принятие предложения.</p>
+    <p>Конкретный подписанный получатель, редакция и действие. Ссылка сама по себе не даёт доступа.</p>
     <QueryNotice query={grants}/>
     {grants.data?.grants.map(grant=><div key={grant.grantId}>
       <p>{grant.subject} · {grant.action===QuoteGrantAction.VIEW_QUOTE?"Просмотр":"Принятие"} · редакция {grant.quoteRevision.toString()} · действует до {dateText(grant.expiresAt)} · {grant.revokedAt?"Отозвано":grant.effective===true?"Действует":grant.quoteVersion!==quote.version?"Устаревшая версия":"Не действует"}</p>
+      {grant.effective===true&&<a href={`#buyer/${encodeURIComponent(grant.grantId)}/${grant.version}`} target="_blank" rel="noreferrer">Ссылка покупателю</a>}
       {!grant.revokedAt&&<Button variant="secondary" disabled={busy} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.quotes.revokeQuoteGrant,{
         grantId:grant.grantId,quoteId:quote.quoteId,
         precondition:{idempotencyKey:mutation.key,expectedVersion:grant.version}
@@ -40,14 +42,15 @@ export function QuoteGrantPanel({quote,choices}:{quote:Quote;choices:ReturnType<
         if(!expiresAt)throw Error("Срок действия обязателен");
         const grantId=newId();
         return prepareMutation(api.quotes.issueQuoteGrant,{grantId,quoteId:quote.quoteId,
-          quoteRevision:quote.revision,quoteVersion:quote.version,subject,action,expiresAt,
+          quoteRevision:quote.revision,quoteVersion:quote.version,subject:subject.trim().toLowerCase(),action,expiresAt,externalRecipient:external,
           precondition:{idempotencyKey:mutation.key}},grantId);
       },async()=>{setSubject("");setExpiry("");await grants.reload();});
     }}>
-      <SelectField label="Подтверждённый получатель права" value={subject} onChange={event=>{setSubject(event.target.value);mutation.changed();}} required>
+      <label><input type="checkbox" checked={external} onChange={event=>{setExternal(event.target.checked);setSubject("");mutation.changed();}}/>Внешний получатель без членства в CRM</label>
+      {external?<TextField label="Email покупателя" type="email" value={subject} onChange={event=>{setSubject(event.target.value);mutation.changed();}} required/>:<SelectField label="Подтверждённый получатель права" value={subject} onChange={event=>{setSubject(event.target.value);mutation.changed();}} required>
         <option value="">Выберите человека</option>
         {choices.filter(choice=>choice.eligible&&choice.value.startsWith("actor:")).map(choice=><option key={choice.value} value={choice.value.slice(6)}>{choice.label}</option>)}
-      </SelectField>
+      </SelectField>}
       <SelectField label="Разрешённое действие" value={action} onChange={event=>{setAction(event.target.value===String(QuoteGrantAction.ACCEPT_QUOTE)?QuoteGrantAction.ACCEPT_QUOTE:QuoteGrantAction.VIEW_QUOTE);mutation.changed();}}>
         <option value={QuoteGrantAction.VIEW_QUOTE}>Просмотр</option>
         <option value={QuoteGrantAction.ACCEPT_QUOTE}>Принятие</option>

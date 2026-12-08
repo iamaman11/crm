@@ -460,6 +460,37 @@ pub async fn actor(req: &Request, env: &Env) -> Result<Option<Actor>> {
         return Ok(None);
     };
     let db = env.d1("DB")?;
+    // The signed identity and the exact grant resolve the buyer tenant.
+    // The header is only a selector and never creates a CRM membership.
+    if req.path() == "/crm.sales.v2.QuoteService/GetBuyerQuote" {
+        if identity.starts_with("service:") {
+            return Ok(None);
+        }
+        let Some(grant_id) = req.headers().get("x-crm-buyer-grant")? else {
+            return Ok(None);
+        };
+        if grant_id.len() > 128 || grant_id.is_empty() {
+            return Ok(None);
+        }
+        #[derive(serde::Deserialize)]
+        struct BuyerTenant {
+            tenant: String,
+        }
+        let rows = db
+            .prepare("SELECT DISTINCT tenant FROM crm_sales_quote_grant_events WHERE grant_id=? AND json_extract(state,'$.subject')=? LIMIT 2")
+            .bind(&[JsValue::from_str(&grant_id), JsValue::from_str(&identity)])?
+            .all()
+            .await?
+            .results::<BuyerTenant>()?;
+        if rows.len() != 1 {
+            return Ok(None);
+        }
+        return Ok(rows.into_iter().next().map(|row| Actor {
+            tenant: row.tenant,
+            role: "buyer".to_owned(),
+            identity,
+        }));
+    }
     if let Some(actor) = enrolled(&db, &identity).await? {
         return Ok(Some(actor));
     }
