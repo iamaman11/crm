@@ -8,6 +8,7 @@ import "crm/contact_points/v2/contact_point.proto";
 import "crm/core/v2/operation.proto";
 import "crm/customer_data_operations/v2/customer_data_operations_jobs.proto";
 import "crm/customer_enrichment/v2/config.proto";
+import "google/protobuf/timestamp.proto";
 import "crm/data_quality/v3/quality.proto";
 import "crm/parties/v3/party.proto";
 import "crm/party_relationships/v2/relationship.proto";
@@ -353,6 +354,19 @@ message PrivacyImportRowDisclosure {
   string source_id = 2;
   crm.customer_data_operations.v2.ImportRow row = 3;
 }
+message PrivacyEnrichmentResponseDisclosure {
+  string request_id = 1;
+  string provider_receipt_id = 2;
+  uint32 retry_generation = 3;
+  crm.customer_enrichment.v2.EnrichmentResponseClass response_class = 4;
+  google.protobuf.Timestamp retrieved_at = 5;
+}
+message PrivacyEnrichmentSuggestionDisclosure {
+  string request_id = 1;
+  string provider_receipt_id = 2;
+  uint64 source_version = 3;
+  crm.customer_enrichment.v2.EnrichmentSuggestionComparison suggestion = 4;
+}
 message PrivacyDisclosureBundle {
   string case_id = 1;
   int64 case_version = 2;
@@ -379,6 +393,10 @@ message PrivacyDisclosureBundle {
   repeated crm.customer_enrichment.v2.EnrichmentRequestDraft enrichment_requests = 23;
   repeated PrivacyEnrichmentRequestHistory enrichment_request_history = 24;
   repeated PrivacyImportRowDisclosure import_rows = 25;
+  repeated PrivacyEnrichmentResponseDisclosure enrichment_responses = 26;
+  repeated PrivacyEnrichmentSuggestionDisclosure enrichment_suggestions = 27;
+  repeated crm.customer_enrichment.v2.EnrichmentReviewEvidence enrichment_reviews = 28;
+  repeated crm.customer_enrichment.v2.EnrichmentApplicationEvidence enrichment_applications = 29;
 }
 message GetPrivacyPlanResponse {
   PrivacyCase privacy_case = 1;

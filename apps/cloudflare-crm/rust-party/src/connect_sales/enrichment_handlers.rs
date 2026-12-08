@@ -38,7 +38,7 @@ impl EnrichmentV2Service {
         }
         Ok(value.seconds as u64 * 1000 + value.nanos as u64 / 1_000_000)
     }
-    fn timestamp(ms: u64) -> std::result::Result<Timestamp, ConnectError> {
+    pub(super) fn timestamp(ms: u64) -> std::result::Result<Timestamp, ConnectError> {
         let seconds = i64::try_from(ms / 1000)
             .map_err(|_| ConnectError::internal("invalid stored timestamp"))?;
         if seconds > 253402300799 {
@@ -126,7 +126,7 @@ impl EnrichmentV2Service {
             ..Default::default()
         })
     }
-    fn application_wire(
+    pub(super) fn application_wire(
         saved: &owner::ApplicationSaved,
     ) -> std::result::Result<enrichment_wire::EnrichmentApplicationEvidence, ConnectError> {
         let recorded = saved
@@ -143,7 +143,7 @@ impl EnrichmentV2Service {
         })
     }
 
-    fn review_wire(
+    pub(super) fn review_wire(
         saved: &owner::ReviewSaved,
         now: u64,
     ) -> std::result::Result<enrichment_wire::EnrichmentReviewEvidence, ConnectError> {
@@ -163,6 +163,36 @@ impl EnrichmentV2Service {
             effective: saved.decision.is_effective_at(now),
             ..Default::default()
         })
+    }
+
+    pub(super) fn suggestion_wire(
+        suggestion: &crm_customer_enrichment::Suggestion,
+        now: u64,
+    ) -> std::result::Result<enrichment_wire::EnrichmentSuggestionComparison, ConnectError> {
+        Ok(enrichment_wire::EnrichmentSuggestionComparison {
+            suggestion_id: suggestion.suggestion_id().as_str().to_owned(),
+            proposed_display_name: suggestion.proposed_value().to_owned(),
+            privacy_minimized: suggestion.privacy_minimized(),
+            license_id: suggestion.license_id().to_owned(),
+            confidence_basis_points: suggestion.confidence_basis_points().map(u32::from),
+            fresh_until: Some(Self::timestamp(suggestion.fresh_until_unix_ms())?).into(),
+            expires_at: Some(Self::timestamp(suggestion.expires_at_unix_ms())?).into(),
+            fresh: suggestion.is_fresh_at(now),
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn response_class_wire(
+        receipt: &crm_customer_enrichment::ProviderResponseReceipt,
+    ) -> enrichment_wire::EnrichmentResponseClass {
+        use crm_customer_enrichment::ProviderResponseClass;
+        use enrichment_wire::EnrichmentResponseClass as WireClass;
+        match receipt.response_class() {
+            ProviderResponseClass::Success => WireClass::ENRICHMENT_RESPONSE_CLASS_SUCCESS,
+            ProviderResponseClass::NoMatch => WireClass::ENRICHMENT_RESPONSE_CLASS_NO_MATCH,
+            ProviderResponseClass::RetryableFailure => WireClass::ENRICHMENT_RESPONSE_CLASS_RETRYABLE_FAILURE,
+            ProviderResponseClass::TerminalFailure => WireClass::ENRICHMENT_RESPONSE_CLASS_TERMINAL_FAILURE,
+        }
     }
 
     fn draft_receipt(&self, saved: &owner::RequestSaved) -> core_v2::MutationReceipt {
@@ -620,18 +650,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                     .await
                     .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             {
-                use crm_customer_enrichment::ProviderResponseClass;
-                use enrichment_wire::EnrichmentResponseClass as WireClass;
-                let response_class = match evidence.receipt.response_class() {
-                    ProviderResponseClass::Success => WireClass::ENRICHMENT_RESPONSE_CLASS_SUCCESS,
-                    ProviderResponseClass::NoMatch => WireClass::ENRICHMENT_RESPONSE_CLASS_NO_MATCH,
-                    ProviderResponseClass::RetryableFailure => {
-                        WireClass::ENRICHMENT_RESPONSE_CLASS_RETRYABLE_FAILURE
-                    }
-                    ProviderResponseClass::TerminalFailure => {
-                        WireClass::ENRICHMENT_RESPONSE_CLASS_TERMINAL_FAILURE
-                    }
-                };
+                let response_class = Self::response_class_wire(&evidence.receipt);
                 let party = super::super::parties::stored(&db, tenant, &value.target().resource_id)
                     .await
                     .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
@@ -656,22 +675,10 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                         .get(suggestion.suggestion_id().as_str())
                         .map(Self::application_wire)
                         .transpose()?;
-                    suggestions.push(enrichment_wire::EnrichmentSuggestionComparison {
-                        application: application.into(),
-                        review: review.into(),
-                        suggestion_id: suggestion.suggestion_id().as_str().to_owned(),
-                        proposed_display_name: suggestion.proposed_value().to_owned(),
-                        privacy_minimized: suggestion.privacy_minimized(),
-                        license_id: suggestion.license_id().to_owned(),
-                        confidence_basis_points: suggestion
-                            .confidence_basis_points()
-                            .map(u32::from),
-                        fresh_until: Some(Self::timestamp(suggestion.fresh_until_unix_ms())?)
-                            .into(),
-                        expires_at: Some(Self::timestamp(suggestion.expires_at_unix_ms())?).into(),
-                        fresh: suggestion.is_fresh_at(now),
-                        ..Default::default()
-                    });
+                    let mut wire = Self::suggestion_wire(&suggestion, now)?;
+                    wire.application = application.into();
+                    wire.review = review.into();
+                    suggestions.push(wire);
                 }
                 response_evidence = Some(enrichment_wire::EnrichmentResponseEvidence {
                     provider_receipt_id: evidence.receipt.receipt_id().as_str().to_owned(),

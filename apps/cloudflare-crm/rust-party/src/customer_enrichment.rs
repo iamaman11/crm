@@ -2633,6 +2633,159 @@ pub(super) fn decode_approved_history_disclosure(
     Ok(selected)
 }
 
+#[derive(Default)]
+pub(super) struct PrivacyEnrichmentDisclosure {
+    pub(super) responses: Vec<(crm_customer_enrichment::ProviderResponseReceipt, u32)>,
+    pub(super) suggestions: Vec<crm_customer_enrichment::Suggestion>,
+    pub(super) reviews: Vec<ReviewSaved>,
+    pub(super) applications: Vec<ApplicationSaved>,
+}
+
+impl PrivacyEnrichmentDisclosure {
+    pub(super) fn len(&self) -> usize {
+        self.responses.len() + self.suggestions.len() + self.reviews.len() + self.applications.len()
+    }
+}
+
+// Read the original owner history within the same approved D1 snapshot as
+// the rest of the subject export. Never expose raw provider or staff evidence.
+pub(super) fn prepare_approved_evidence_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+    targets: &[(String, String, u64)],
+) -> Result<Vec<worker::d1::D1PreparedStatement>> {
+    let targets = serde_json::to_string(targets).map_err(|_| invalid_response_evidence())?;
+    let params = [
+        JsValue::from_str(&targets),
+        JsValue::from_str(&actor.tenant),
+        JsValue::from_str(case_id),
+        JsValue::from_str(&case_version.to_string()),
+        JsValue::from_str(&actor.identity),
+    ];
+    let guard = " WHERE v.tenant=? AND v.case_id=? AND v.case_version=?
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant=v.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')";
+    let response = format!(
+        "WITH wanted AS (SELECT value FROM json_each(?))
+         SELECT r.state,r.provider_receipt_id,r.provider_generation,r.provider_response_state,r.suggestion_states
+         FROM crm_enrichment_request_receipts r
+         JOIN crm_enrichment_requests q ON q.tenant=r.tenant AND q.id=json_extract(r.state,'$.request_id')
+         JOIN crm_privacy_approved_party_export_target v ON v.tenant=q.tenant AND v.party_id=q.party_id
+         {guard} AND r.provider_receipt_id IS NOT NULL AND EXISTS(
+          SELECT 1 FROM wanted w WHERE
+           (json_extract(w.value,'$[0]')='customer_enrichment.provider_response_receipt'
+            AND json_extract(w.value,'$[1]')=r.provider_receipt_id)
+           OR (json_extract(w.value,'$[0]')='customer_enrichment.suggestion'
+            AND EXISTS(SELECT 1 FROM json_each(r.suggestion_states) s
+             WHERE json_extract(s.value,'$.suggestion_id')=json_extract(w.value,'$[1]'))))
+         ORDER BY r.provider_receipt_id"
+    );
+    let reviews = format!(
+        "WITH wanted AS (SELECT value FROM json_each(?))
+         SELECT d.request_id,d.response_receipt_id,d.suggestion_id,d.version,d.decision_id,d.state,d.idem_digest,d.trace,
+          s.value AS suggestion_state
+         FROM crm_enrichment_review_decisions d
+         JOIN crm_enrichment_requests q ON q.tenant=d.tenant AND q.id=d.request_id
+         JOIN crm_enrichment_request_receipts r ON r.tenant=d.tenant AND r.provider_receipt_id=d.response_receipt_id
+         JOIN json_each(r.suggestion_states) s ON json_extract(s.value,'$.suggestion_id')=d.suggestion_id
+         JOIN crm_privacy_approved_party_export_target v ON v.tenant=q.tenant AND v.party_id=q.party_id
+         {guard} AND EXISTS(SELECT 1 FROM wanted w WHERE json_extract(w.value,'$[0]')='customer_enrichment.review_decision'
+           AND json_extract(w.value,'$[1]')=d.decision_id) ORDER BY d.decision_id"
+    );
+    let applications = format!(
+        "WITH wanted AS (SELECT value FROM json_each(?))
+         SELECT {APPLICATION_COLUMNS} FROM crm_enrichment_applications a
+         JOIN crm_enrichment_requests q ON q.tenant=a.tenant AND q.id=a.request_id
+         {APPLICATION_JOINS}
+         JOIN crm_privacy_approved_party_export_target v ON v.tenant=q.tenant AND v.party_id=q.party_id
+         {guard} AND EXISTS(SELECT 1 FROM wanted w WHERE json_extract(w.value,'$[0]')='customer_enrichment.application_attempt'
+           AND json_extract(w.value,'$[1]')=a.attempt_id) ORDER BY a.attempt_id"
+    );
+    [&response, &reviews, &applications]
+        .into_iter()
+        .map(|sql| bind(db, sql, &params))
+        .collect()
+}
+
+pub(super) fn decode_approved_evidence_disclosure(
+    results: &[worker::D1Result],
+    tenant: &str,
+    party_id: &str,
+    targets: &[(String, String, u64)],
+) -> Result<PrivacyEnrichmentDisclosure> {
+    use crm_customer_enrichment::{
+        APPLICATION_ATTEMPT_RECORD_TYPE, PROVIDER_RESPONSE_RECEIPT_RECORD_TYPE,
+        REVIEW_DECISION_RECORD_TYPE, SUGGESTION_RECORD_TYPE,
+    };
+    let invalid = invalid_response_evidence;
+    let mut expected = targets
+        .iter()
+        .map(|(kind, id, version)| ((kind.clone(), id.clone()), *version))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut take = |kind: &str, id: &str, version: u64| -> Result<bool> {
+        match expected.remove(&(kind.to_owned(), id.to_owned())) {
+            Some(wanted) if wanted == version => Ok(true),
+            None => Ok(false),
+            _ => Err(invalid()),
+        }
+    };
+    let mut selected = PrivacyEnrichmentDisclosure::default();
+    for row in results[0].results::<StoredProviderResponse>()? {
+        let request = decode_enrichment_request_state(row.state.as_bytes())
+            .map_err(|_| invalid())?;
+        if request.tenant_id().as_str() != tenant || request.target().resource_id != party_id {
+            return Err(invalid());
+        }
+        let evidence = decode_response_evidence(row, &request)?;
+        if take(PROVIDER_RESPONSE_RECEIPT_RECORD_TYPE, evidence.receipt.receipt_id().as_str(), 1)? {
+            selected.responses.push((evidence.receipt, evidence.generation));
+        }
+        for suggestion in evidence.suggestions {
+            if take(
+                SUGGESTION_RECORD_TYPE,
+                suggestion.suggestion_id().as_str(),
+                if suggestion.privacy_minimized() { 2 } else { 1 },
+            )? {
+                selected.suggestions.push(suggestion);
+            }
+        }
+    }
+    #[derive(Deserialize)]
+    struct ReviewRow {
+        #[serde(flatten)]
+        review: StoredReview,
+        suggestion_state: String,
+    }
+    for row in results[1].results::<ReviewRow>()? {
+        let suggestion = decode_persisted_suggestion(row.suggestion_state.as_bytes())?;
+        let saved = decode_review(row.review, false)?;
+        if suggestion.target().resource_id != party_id
+            || suggestion.request_id().as_str() != saved.request_id
+            || suggestion.response_receipt_id().as_str() != saved.response_receipt_id
+            || !saved.decision.matches_suggestion(&suggestion)
+            || !take(REVIEW_DECISION_RECORD_TYPE, saved.decision.decision_id().as_str(), 1)?
+        {
+            return Err(invalid());
+        }
+        selected.reviews.push(saved);
+    }
+    for row in results[2].results::<StoredApplication>()? {
+        let saved = decode_application(row, tenant, false)?;
+        if saved.attempt.target().resource_id != party_id
+            || !take(APPLICATION_ATTEMPT_RECORD_TYPE, saved.attempt.attempt_id().as_str(), 1)?
+        {
+            return Err(invalid());
+        }
+        selected.applications.push(saved);
+    }
+    if !expected.is_empty() || selected.len() != targets.len() {
+        return Err(invalid());
+    }
+    Ok(selected)
+}
+
 pub(super) async fn prepare_privacy_suggestion_minimization(
     db: &D1Database,
     tenant: &str,

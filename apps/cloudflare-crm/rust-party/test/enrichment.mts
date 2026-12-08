@@ -1126,6 +1126,44 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal((await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:draftParty})).body.party?.version,2n);
  // The applied historical suggestion must be physically minimized without
  // destroying its review, application, or original request receipt.
+ const fullExportCase="enrichment-runtime-full-export";
+ await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+   caseId:fullExportCase,kind:PrivacyCaseKind.ACCESS,precondition:{idempotencyKey:fullExportCase+"-create"}});
+ await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+   caseId:fullExportCase,precondition:{expectedVersion:1n,idempotencyKey:fullExportCase+"-submit"}});
+ await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+   caseId:fullExportCase,partyId:runtimeParty,contactPointId:runtimeContact,
+   precondition:{expectedVersion:2n,idempotencyKey:fullExportCase+"-verify"}});
+ await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   caseId:fullExportCase,captureId:fullExportCase+"-observe",expectedCaseVersion:3n,
+   precondition:{idempotencyKey:fullExportCase+"-observe"}});
+ await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   caseId:fullExportCase,captureId:fullExportCase+"-discover",expectedCaseVersion:3n,finalizeFromCaptureId:fullExportCase+"-observe",
+   precondition:{idempotencyKey:fullExportCase+"-discover"}});
+ await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+   caseId:fullExportCase,discoveryCaptureId:fullExportCase+"-discover",jurisdictionCode:"EU",
+   policyAuthorityReference:"fixture-policy-authority",precondition:{expectedVersion:3n,idempotencyKey:fullExportCase+"-plan"}});
+ const fullExportPlan=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:fullExportCase})).body;
+ await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,{
+   caseId:fullExportCase,planId:fullExportPlan.privacyCase?.actionPlanId??"",planDigest:fullExportPlan.planDigest,
+   precondition:{expectedVersion:6n,idempotencyKey:fullExportCase+"-approve"}});
+ const fullExportInput={caseId:fullExportCase,disclosureBundle:{expectedCaseVersion:7n,planDigest:fullExportPlan.planDigest}};
+ const fullExportAudit=await count("SELECT COUNT(*) AS n FROM crm_audit");
+ const fullExport=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,fullExportInput)).body.disclosureBundle;
+ assert.ok(fullExport);
+ assert.equal(fullExport.enrichmentResponses.length,2);
+ assert.ok(fullExport.enrichmentResponses.every(row=>row.requestId===runtimeId));
+ assert.equal(fullExport.enrichmentSuggestions.length,1);
+ assert.equal(fullExport.enrichmentSuggestions[0]?.suggestion?.suggestionId,runtimeSuggestion.suggestionId);
+ assert.equal(fullExport.enrichmentSuggestions[0]?.suggestion?.proposedDisplayName,"Native CI runtime proposal");
+ assert.equal(fullExport.enrichmentReviews[0]?.decisionId,runtimeReview.decisionId);
+ assert.equal(fullExport.enrichmentApplications[0]?.attemptId,runtimeApplied.application?.attemptId);
+ assert.ok(!fullExport.unresolvedItems.some(row=>row.ownerModuleId==="crm.customer-enrichment"));
+ assert.equal(fullExport.manifestItemCount,fullExport.disclosedItemCount+fullExport.unresolvedItems.length);
+ await sendFixtureRpc(dispatch,privacy.getPrivacyPlan,viewer,fullExportInput,403);
+ await sendFixtureRpc(dispatch,privacy.getPrivacyPlan,tenantB,fullExportInput,404);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit"),fullExportAudit);
+ console.log(JSON.stringify({event:"crm.native-w8-enrichment-full-privacy-disclosure",result:"PASS",responses:2,suggestions:1,review:1,application:1,exact_subject:true,read_only:true}));
  const eraseCase="enrichment-runtime-erasure";
  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
    caseId:eraseCase,kind:PrivacyCaseKind.ERASURE,precondition:{idempotencyKey:eraseCase+"-create"}});

@@ -2838,6 +2838,7 @@ pub(super) struct ApprovedDisclosureBundle {
     pub(super) enrichment_requests: Vec<(crm_customer_enrichment::EnrichmentRequest, i64)>,
     pub(super) enrichment_request_history:
         Vec<(String, crm_customer_enrichment::EnrichmentRequest, i64)>,
+    pub(super) enrichment_evidence: super::customer_enrichment::PrivacyEnrichmentDisclosure,
     pub(super) import_rows: Vec<super::customer_data_operations_jobs::PrivacyImportDisclosure>,
     pub(super) unresolved: Vec<crm_customer_privacy::PrivacyAccessExportManifestItem>,
 }
@@ -2890,6 +2891,7 @@ pub(super) async fn approved_disclosure_bundle(
     let mut quality_targets = Vec::new();
     let mut enrichment_targets = Vec::new();
     let mut enrichment_history_targets = Vec::new();
+    let mut enrichment_evidence_targets = Vec::new();
     let mut import_targets = Vec::new();
     let mut unresolved = Vec::new();
     let mut party_version = None;
@@ -2946,6 +2948,18 @@ pub(super) async fn approved_disclosure_bundle(
             "customer_enrichment.request-receipt",
         ) {
             enrichment_history_targets.push(selection);
+        } else if matches!(
+            item.resource_type(),
+            crm_customer_enrichment::PROVIDER_RESPONSE_RECEIPT_RECORD_TYPE
+                | crm_customer_enrichment::SUGGESTION_RECORD_TYPE
+                | crm_customer_enrichment::REVIEW_DECISION_RECORD_TYPE
+                | crm_customer_enrichment::APPLICATION_ATTEMPT_RECORD_TYPE
+        ) && review.disclosure_item(
+            item,
+            crm_customer_enrichment::MODULE_ID,
+            item.resource_type(),
+        ) {
+            enrichment_evidence_targets.push((item.resource_type().to_owned(), selection.0, selection.1));
         } else if review.disclosure_item(
             item,
             crm_customer_data_operations::MODULE_ID,
@@ -2963,8 +2977,7 @@ pub(super) async fn approved_disclosure_bundle(
     // Owner adapters supply the reads. D1 executes the statements in
     // one read-only batch, with the same live case/hold and membership guard.
     // No N+1 owner requests or separately timed payload snapshots.
-    let results = db
-        .batch(vec![
+    let mut statements = vec![
             parties::prepare_approved_disclosure(db, actor, case_id, expected_version)?,
             contact_points::prepare_approved_disclosure(
                 db,
@@ -3029,9 +3042,16 @@ pub(super) async fn approved_disclosure_bundle(
                 expected_version,
                 &import_targets,
             )?,
-        ])
-        .await?;
-    if results.len() != 10 || results.iter().any(|result| !result.success()) {
+        ];
+    statements.extend(super::customer_enrichment::prepare_approved_evidence_disclosure(
+        db,
+        actor,
+        case_id,
+        expected_version,
+        &enrichment_evidence_targets,
+    )?);
+    let results = db.batch(statements).await?;
+    if results.len() != 13 || results.iter().any(|result| !result.success()) {
         return Err(worker::Error::RustError(
             "PRIVACY_DISCLOSURE_BUNDLE_READ_UNCONFIRMED".into(),
         ));
@@ -3163,6 +3183,12 @@ pub(super) async fn approved_disclosure_bundle(
         target.as_str(),
         &import_targets,
     )?;
+    let enrichment_evidence = super::customer_enrichment::decode_approved_evidence_disclosure(
+        &results[10..],
+        &actor.tenant,
+        target.as_str(),
+        &enrichment_evidence_targets,
+    )?;
     if !contact_versions.is_empty()
         || !consent_versions.is_empty()
         || !account_versions.is_empty()
@@ -3178,6 +3204,7 @@ pub(super) async fn approved_disclosure_bundle(
             + quality.len()
             + enrichment_requests.len()
             + enrichment_request_history.len()
+            + enrichment_evidence.len()
             + import_rows.len()
             + unresolved.len()
             != manifest.items().len()
@@ -3195,6 +3222,7 @@ pub(super) async fn approved_disclosure_bundle(
         quality,
         enrichment_requests,
         enrichment_request_history,
+        enrichment_evidence,
         import_rows,
         unresolved,
     }))

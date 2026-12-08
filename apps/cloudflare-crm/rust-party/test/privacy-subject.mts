@@ -952,7 +952,8 @@ export async function verifyPrivacySubject({dispatch,sql,id,pagingPersonId,r3Con
    bundle.accountAssociations.length+bundle.relationships.length+bundle.identityMerges.length+
    bundle.qualityJobs.length+bundle.qualityInputs.length+bundle.qualityOutcomes.length+
    bundle.qualityResults.length+bundle.qualityFindings.length+bundle.qualityObservations.length+
-   bundle.enrichmentRequests.length+bundle.enrichmentRequestHistory.length+bundle.importRows.length);
+   bundle.enrichmentRequests.length+bundle.enrichmentRequestHistory.length+bundle.importRows.length+
+   bundle.enrichmentResponses.length+bundle.enrichmentSuggestions.length+bundle.enrichmentReviews.length+bundle.enrichmentApplications.length);
  assert.ok(bundle.identityMerges.every(item=>!Object.hasOwn(item,"sourcePartyId")&&!Object.hasOwn(item,"survivorPartyId")));
  assert.ok(bundle.qualityJobs.every(item=>item.partyId===pagingPersonId));
  assert.ok(bundle.qualityResults.every(item=>item.partyId===pagingPersonId));

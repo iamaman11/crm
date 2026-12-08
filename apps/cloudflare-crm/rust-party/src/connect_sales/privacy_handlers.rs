@@ -196,6 +196,36 @@ impl PrivacyV2Service {
                 })
             })
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        let now = super::super::now_nanos() as u64 / 1_000_000;
+        let enrichment_responses = saved.enrichment_evidence.responses.iter()
+            .map(|(receipt, generation)| {
+                Ok(privacy_wire::PrivacyEnrichmentResponseDisclosure {
+                    request_id: receipt.request_id().as_str().to_owned(),
+                    provider_receipt_id: receipt.receipt_id().as_str().to_owned(),
+                    retry_generation: *generation,
+                    response_class: EnrichmentV2Service::response_class_wire(receipt).into(),
+                    retrieved_at: Some(EnrichmentV2Service::timestamp(receipt.retrieved_at_unix_ms())?).into(),
+                    ..Default::default()
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        let enrichment_suggestions = saved.enrichment_evidence.suggestions.iter()
+            .map(|suggestion| {
+                Ok(privacy_wire::PrivacyEnrichmentSuggestionDisclosure {
+                    request_id: suggestion.request_id().as_str().to_owned(),
+                    provider_receipt_id: suggestion.response_receipt_id().as_str().to_owned(),
+                    source_version: if suggestion.privacy_minimized() { 2 } else { 1 },
+                    suggestion: Some(EnrichmentV2Service::suggestion_wire(suggestion, now)?).into(),
+                    ..Default::default()
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        let enrichment_reviews = saved.enrichment_evidence.reviews.iter()
+            .map(|review| EnrichmentV2Service::review_wire(review, now))
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        let enrichment_applications = saved.enrichment_evidence.applications.iter()
+            .map(EnrichmentV2Service::application_wire)
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
         let import_rows = saved
             .import_rows
             .iter()
@@ -241,6 +271,7 @@ impl PrivacyV2Service {
                     + saved.quality.len()
                     + enrichment_requests.len()
                     + enrichment_request_history.len()
+                    + saved.enrichment_evidence.len()
                     + import_rows.len(),
             )?,
             account_associations,
@@ -254,6 +285,10 @@ impl PrivacyV2Service {
             quality_observations,
             enrichment_requests,
             enrichment_request_history,
+            enrichment_responses,
+            enrichment_suggestions,
+            enrichment_reviews,
+            enrichment_applications,
             import_rows,
             manifest_payload_complete: unresolved_items.is_empty(),
             unresolved_items,
