@@ -3,7 +3,10 @@
 //! The caller must supply observations from the authorized account scope; this
 //! module never performs transport or asserts delivery.
 
-use crate::{TelegramAccountId, TelegramUserId, TenantId};
+use crate::{
+    ExternalChannelAccount, ExternalChannelKind, ExternalMessageIdentity, ExternalParticipantIdentity,
+    TelegramAccountId, TelegramUserId, TenantId,
+};
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 
 fn invalid(code: &'static str) -> SdkError {
@@ -38,12 +41,17 @@ impl EmailAccountId {
 pub enum CommunicationChannel {
     Telegram,
     Email,
+    WebChat,
+    Sms,
+    Telephony,
+    Social,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ChannelAccountIdentity {
     Telegram(TelegramAccountId),
     Email(EmailAccountId),
+    External(ExternalChannelAccount),
 }
 
 impl ChannelAccountIdentity {
@@ -51,6 +59,12 @@ impl ChannelAccountIdentity {
         match self {
             Self::Telegram(_) => CommunicationChannel::Telegram,
             Self::Email(_) => CommunicationChannel::Email,
+            Self::External(account) => match account.kind() {
+                ExternalChannelKind::WebChat => CommunicationChannel::WebChat,
+                ExternalChannelKind::Sms => CommunicationChannel::Sms,
+                ExternalChannelKind::Telephony => CommunicationChannel::Telephony,
+                ExternalChannelKind::Social => CommunicationChannel::Social,
+            },
         }
     }
 }
@@ -270,6 +284,7 @@ impl EmailMessageId {
 pub enum ChannelParticipantIdentity {
     Telegram(TelegramUserId),
     Email(EmailAddress),
+    External(ExternalParticipantIdentity),
 }
 
 /// Telegram message IDs are unique in the scoped peer conversation, not
@@ -379,6 +394,7 @@ impl EmailObservationKey {
 pub enum ChannelMessageIdentity {
     Telegram(TelegramObservationKey),
     Email(EmailObservationKey),
+    External(ExternalMessageIdentity),
 }
 
 impl ChannelMessageIdentity {
@@ -386,6 +402,7 @@ impl ChannelMessageIdentity {
         match self {
             Self::Telegram(value) => value.scope(),
             Self::Email(value) => value.scope(),
+            Self::External(value) => value.scope().clone(),
         }
     }
 }

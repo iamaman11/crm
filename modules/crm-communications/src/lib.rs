@@ -8,9 +8,13 @@
 
 pub mod channel;
 pub mod domain;
+pub mod external_calendar;
+pub mod external_channel;
 
 pub use channel::*;
 pub use domain::*;
+pub use external_calendar::*;
+pub use external_channel::*;
 
 pub const MODULE_ID: &str = "crm.communications";
 pub const ACCOUNT_RECORD_TYPE: &str = "communications.telegram_account";
