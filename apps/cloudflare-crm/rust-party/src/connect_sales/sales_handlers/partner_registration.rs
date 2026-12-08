@@ -227,7 +227,7 @@ impl SalesV2Service {
                     owner::evidence(&db, &self.tenant, &registration.registration_id, key)
                         .await
                         .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
-                },
+                }
                 None => None,
             },
             None => None,
