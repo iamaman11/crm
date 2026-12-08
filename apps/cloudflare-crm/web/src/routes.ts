@@ -266,7 +266,7 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
          [sources,threads,entries,settings].some(values=>values.length>1)||
          (sources.length>0&&!validTeamId(sourceId))||
          (threads.length>0&&(!sourceId||!/^web-chat-thread-[a-f0-9]{64}$/.test(threadId)))||
-         (entries.length>0&&(!threadId||!/^web-chat-entry-[a-f0-9]{64}$/.test(entryId)))||
+         (entries.length>0&&(!threadId||!(/^web-chat-entry-[a-f0-9]{64}$/.test(entryId)||(entryId.startsWith("reply:")&&validTeamId(entryId.slice(6))))))||
          settings.some(value=>value!=="1")||(settings.length>0&&!!threadId))
         return {kind:"not-found",path:source};
       return {kind:"section",screen:"telegram",partyId:"",accountId:"",webChatSelection:{sourceId,threadId,entryId,manage:settings.length>0}};

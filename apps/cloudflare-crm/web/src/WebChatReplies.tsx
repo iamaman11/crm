@@ -5,7 +5,7 @@ import {api,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {PartyPicker,ContactPointPicker,PartyName} from "./Pickers";
-import {contactHref} from "./routes";
+import {contactHref,serviceHref} from "./routes";
 import styles from "./TelegramScreen.module.css";
 
 type Refresh=()=>Promise<unknown>;
@@ -95,16 +95,14 @@ const labels:Partial<Record<S,string>>={
   [S.REJECTED]:"Источник подтвердил отказ",
   [S.CANCELLED]:"Ответ отменён до отправки",
 };
-const unresolved=(state:S)=>state===S.QUEUED||state===S.STARTED||state===S.UNKNOWN;
-
-function ReplyItem({item,canManage,refresh}:{item:WebChatReply;canManage:boolean;refresh:Refresh}){
+export function WebChatReplyItem({item,canManage,refresh}:{item:WebChatReply;canManage:boolean;refresh:Refresh}){
   const mutation=useMutation({storageKey:"crm.webchat.reply.transition.v1:"+item.replyId,readOnlyRecovery:true,lookup,refresh});
   const cancel=item.state===S.QUEUED,unknown=item.state===S.STARTED;
-  return <li className={styles.bubble}>
+  return <div className={styles.bubble}>
     <strong>{item.employeeIdentity}</strong>
     <p>{item.body}</p>
     <p role="status">{labels[item.state]??"Неизвестное состояние"}</p>
-    <small>{new Date(Number(item.queuedAtUnixNanos/1000000n)).toLocaleString("ru")}</small>
+    <small>Поставлен в очередь: {new Date(Number(item.queuedAtUnixNanos/1000000n)).toLocaleString("ru")}</small>
     {item.state===S.UNKNOWN&&<p>Повторная отправка запрещена. Ожидается сверка исходного ответа.</p>}
     {canManage&&(cancel||unknown)&&<Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>{
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.webChat.transitionWebChatReply>[0])=>api.webChat.transitionWebChatReply(input),{
@@ -113,37 +111,73 @@ function ReplyItem({item,canManage,refresh}:{item:WebChatReply;canManage:boolean
       },item.replyId),refresh);
     }}>{cancel?"Отменить ответ":"Отметить неизвестный результат"}</Button>}
     <MutationNotice state={mutation}/>
-  </li>;
+  </div>;
 }
 
-export function WebChatReplies({thread,identity,admin,refresh}:{thread:WebChatThread;identity:string;admin:boolean;refresh:Refresh}){
-  const [cursor,setCursor]=useState("");
+export function WebChatReplyComposer({thread,refresh}:{thread:WebChatThread;refresh:Refresh}){
   const [body,setBody]=useState("");
   const [replyId,setReplyId]=useState(newId);
-  const query=useQuery(useCallback((signal:AbortSignal)=>api.webChat.listWebChatReplies({threadId:thread.threadId,page:{pageSize:25,pageToken:cursor}},{signal}),[thread.threadId,cursor]));
-  const reload=useCallback(async()=>{await Promise.all([query.reload(),refresh()]);},[query.reload,refresh]);
-  const mutation=useMutation({storageKey:"crm.webchat.reply.queue.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh:reload});
-  const pending=query.data?.replies.some(item=>unresolved(item.state))??false;
-  const disabled=mutation.busy||mutation.pending||query.busy||query.stale||!!query.error||pending||!thread.canQueueReply;
-  return <section aria-label="Ответы сотрудников">
-    <h3>Ответы сотрудников</h3>
-    <QueryNotice query={query}/>
-    <ul className={styles.dialogs}>{!query.error&&!query.busy&&!query.stale&&query.data?.replies.map(item=><ReplyItem key={item.replyId} item={item}
-      canManage={admin||identity===item.employeeIdentity} refresh={reload}/>)}</ul>
-    {!query.error&&!query.busy&&query.data?.replies.length===0&&<p>Ответов сотрудников ещё нет.</p>}
-    <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
-    <Button variant="secondary" onClick={()=>{void reload().catch(()=>{});}}>Сверить результаты ответов</Button>
+  const mutation=useMutation({storageKey:"crm.webchat.reply.queue.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
+  const disabled=mutation.busy||mutation.pending||!thread.canQueueReply;
+  return <section aria-label="Ответ посетителю">
     {thread.canQueueReply?<form className={styles.settingsForm} onSubmit={e=>{
       e.preventDefault();if(disabled||!body.trim())return;
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.webChat.queueWebChatReply>[0])=>api.webChat.queueWebChatReply(input),{
         replyId,threadId:thread.threadId,threadVersion:thread.version,body:body.trim(),precondition:{idempotencyKey:mutation.key},
-      },replyId),async()=>{setBody("");setReplyId(newId());await reload();});
+      },replyId),async()=>{setBody("");setReplyId(newId());await refresh();});
     }}>
       <label>Ответ посетителю<textarea value={body} rows={4} maxLength={16000} disabled={disabled}
         onChange={e=>{setBody(e.target.value);mutation.changed();}}/></label>
       <p>Ответ будет поставлен в очередь. Факт отправки появится только после подтверждения источника.</p>
       <Button type="submit" disabled={disabled||!body.trim()}>Поставить ответ в очередь</Button>
     </form>:<p>Ответ недоступен: проверьте назначение, разрешение сайта и коммуникационные ограничения.</p>}
+    <MutationNotice state={mutation}/>
+  </section>;
+}
+
+export function WebChatCaseLink({thread,admin,refresh}:{thread:WebChatThread;admin:boolean;refresh:Refresh}){
+  const [open,setOpen]=useState(false);
+  const [cursor,setCursor]=useState("");
+  const [selected,setSelected]=useState("");
+  const partyId=thread.partyId??"";
+  const query=useQuery(useCallback((signal:AbortSignal)=>admin&&open&&partyId?
+    api.support.listCases({partyId,page:{pageSize:50,pageToken:cursor}},{signal}):Promise.resolve(undefined),
+  [admin,open,partyId,cursor]));
+  const linked=useQuery(useCallback((signal:AbortSignal)=>thread.caseId?
+    api.support.getCase({caseId:thread.caseId},{signal}):Promise.resolve(undefined),[thread.caseId]));
+  const mutation=useMutation({storageKey:"crm.webchat.case.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
+  const pending=mutation.busy||mutation.pending;
+  const setLink=(caseId:string)=>{
+    if(pending)return;
+    void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.webChat.setWebChatCaseLink>[0])=>api.webChat.setWebChatCaseLink(input),{
+      threadId:thread.threadId,target:caseId?{case:"caseId",value:caseId}:{case:"clear",value:{}},
+      precondition:{idempotencyKey:mutation.key,expectedVersion:thread.version},
+    },thread.threadId),async()=>{setSelected("");setOpen(false);await refresh();});
+  };
+  return <section aria-label="Обращение клиента">
+    {thread.caseId?<><p>Обращение: <a href={serviceHref({caseId:thread.caseId})}>
+      {!linked.busy&&!linked.error&&!linked.stale?linked.data?.case?.subject??"Открыть обращение":"Открыть обращение"}
+    </a></p><QueryNotice query={linked}/></>:<p>Обращение не связано.</p>}
+    {admin&&partyId&&<>
+      <Button variant="secondary" disabled={pending} onClick={()=>{setOpen(v=>!v);setSelected("");setCursor("");}}>
+        {open?"Закрыть выбор обращения":thread.caseId?"Изменить обращение":"Связать с обращением"}
+      </Button>
+      {thread.caseId&&<Button variant="secondary" disabled={pending} onClick={()=>setLink("")}>Убрать связь с обращением</Button>}
+      {open&&<>
+        <QueryNotice query={query}/>
+        <label>Обращение клиента<select value={selected} disabled={pending||query.busy||query.stale||!!query.error}
+          onChange={e=>{setSelected(e.target.value);mutation.changed();}}>
+          <option value="">Выберите обращение</option>
+          {!query.busy&&!query.error&&!query.stale&&query.data?.cases.filter(item=>item.caseId!==thread.caseId)
+            .map(item=><option value={item.caseId} key={item.caseId}>{item.subject}</option>)}
+        </select></label>
+        <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>{setCursor("");setSelected("");}}
+          onNext={()=>{setCursor(query.data?.pageInfo?.nextPageToken??"");setSelected("");}}/>
+        <Button disabled={!selected||pending||query.busy||query.stale||!!query.error} onClick={()=>setLink(selected)}>Сохранить связь с обращением</Button>
+        <p>Связывается только существующее обращение того же подтверждённого клиента. Его статус и история не изменяются.</p>
+      </>}
+    </>}
+    {!partyId&&admin&&<p>Для связи с обращением сначала подтвердите участника CRM.</p>}
     <MutationNotice state={mutation}/>
   </section>;
 }

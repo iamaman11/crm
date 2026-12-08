@@ -8,7 +8,7 @@ import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} 
 import {telegramHref,webChatHref,type WebChatSelection} from "./routes";
 import {navigateTo} from "./navigation";
 import styles from "./TelegramScreen.module.css";
-import {WebChatGrants,WebChatParticipantLink,WebChatReplies} from "./WebChatReplies";
+import {WebChatGrants,WebChatParticipantLink,WebChatReplyItem,WebChatReplyComposer,WebChatCaseLink} from "./WebChatReplies";
 
 const handling:Partial<Record<WebChatHandling,string>>={
   [WebChatHandling.BOT]:"Обслуживается ботом",
@@ -73,14 +73,15 @@ function SourceControl({source,refresh}:{source:WebChatSource;refresh:Refresh}){
   </>;
 }
 
-function Entry({entry}:{entry:WebChatTimelineEntry}){
+function Entry({entry,identity,admin,refresh}:{entry:WebChatTimelineEntry;identity:string;admin:boolean;refresh:Refresh}){
   const value=entry.entry;
+  if(value.case==="reply")return <WebChatReplyItem item={value.value} canManage={admin||identity===value.value.employeeIdentity} refresh={refresh}/>;
   return <div className={styles.bubble}>
     {value.case==="handoff"?<strong>Запрошена передача сотруднику</strong>:value.case==="message"?<>
       <strong>{value.value.origin===WebChatMessageOrigin.BOT?"Бот":"Посетитель"}</strong>
       <p>{value.value.body}</p>
     </>:<p>Неизвестный тип наблюдения</p>}
-    <small>{when(entry.occurredAtUnixNanos)} · № {entry.providerSequence.toString()}</small>
+    <small>{when(entry.occurredAtUnixNanos)}{entry.providerSequence!==undefined?" · № "+entry.providerSequence.toString():""}</small>
   </div>;
 }
 
@@ -132,17 +133,18 @@ function ThreadDetail({sourceId,threadId,entryId,admin,identity,refresh}:{source
       <p>{thread.unread?"Есть непрочитанные сообщения":"Нет непрочитанных сообщений"}</p>
       {!thread.sourceEnabled&&<p>Приём сообщений остановлен. История сохранена.</p>}
       <WebChatParticipantLink thread={thread} admin={admin} refresh={reload}/>
+      <WebChatCaseLink thread={thread} admin={admin} refresh={reload}/>
       <ThreadControls thread={thread} refresh={reload} admin={admin}/>
       {entryId&&<><h3>Найденное сообщение</h3><QueryNotice query={hit}/>
-        {!hit.error&&!hit.busy&&!hit.stale&&hit.data?.entries.map(item=><Entry key={item.entryId} entry={item}/>)}
+        {!hit.error&&!hit.busy&&!hit.stale&&hit.data?.entries.map(item=><Entry key={item.entryId} entry={item} identity={identity} admin={admin} refresh={reload}/>)}
         {!hit.error&&!hit.busy&&hit.data?.entries.length===0&&<p>Сообщение недоступно.</p>}</>}
       <h3>История диалога</h3>
       <Button variant="secondary" onClick={()=>{void reload().catch(()=>{});}}>Обновить переписку</Button>
       <QueryNotice query={timeline}/>
-      {!timeline.error&&!timeline.busy&&!timeline.stale&&timeline.data?.entries.map(item=><Entry key={item.entryId} entry={item}/>)}
+      {!timeline.error&&!timeline.busy&&!timeline.stale&&timeline.data?.entries.filter(item=>item.entryId!==entryId).map(item=><Entry key={item.entryId} entry={item} identity={identity} admin={admin} refresh={reload}/>)}
       <Paging next={timeline.data?.pageInfo?.nextPageToken??""} busy={timeline.busy}
         onFirst={()=>setCursor("")} onNext={()=>setCursor(timeline.data?.pageInfo?.nextPageToken??"")}/>
-      <WebChatReplies thread={thread} admin={admin} identity={identity} refresh={reload}/>
+      <WebChatReplyComposer thread={thread} refresh={reload}/>
     </>}
     {!detail.busy&&!thread&&<p>Диалог недоступен по текущим правам.</p>}
   </Card>;
