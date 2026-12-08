@@ -269,7 +269,7 @@ struct ExistingEvent {
     payload_digest:String,
     idem_key:String,
 }
-async fn existing_event(db:&D1Database,op:&Mutation<'_>,input:&Observation,hash:&str)->Result<Option<Receipt>>{
+async fn existing_event(db:&D1Database,op:&Mutation<'_>,input:&Observation,hash:&str,command:&str)->Result<Option<Receipt>>{
     let existing=statement(db,
         "SELECT e.payload_digest,e.idem_key FROM crm_web_chat_events e JOIN crm_web_chat_source_readers a \
          ON a.tenant=e.tenant AND a.source_id=e.source_id AND a.identity=?2 \
@@ -278,7 +278,21 @@ async fn existing_event(db:&D1Database,op:&Mutation<'_>,input:&Observation,hash:
     )?.first::<ExistingEvent>(None).await.map_err(|_|Error::Storage)?;
     let Some(existing)=existing else {return Ok(None);};
     if existing.payload_digest!=hash{return Err(Error::Conflict);}
-    receipt(db,op.actor,&existing.idem_key).await?.ok_or(Error::Unconfirmed).map(Some)
+    // Reserve the new request key against the exact replay command while
+    // retaining the original committed resource version and request ID.
+    // No transcript, thread revision or business audit is added.
+    let stmt=statement(db,
+        "INSERT INTO crm_web_chat_receipts(tenant,idem_key,source_id,resource_id,resource_version,operation,\
+          actor_identity,command_digest,original_request_id) \
+         SELECT r.tenant,?1,r.source_id,r.resource_id,r.resource_version,r.operation,r.actor_identity,?2,r.original_request_id \
+         FROM crm_web_chat_receipts r JOIN crm_web_chat_sources s ON s.tenant=r.tenant AND s.source_id=r.source_id \
+         JOIN crm_users u ON u.tenant_id=s.tenant AND u.email=s.adapter_identity \
+         WHERE r.tenant=?3 AND r.source_id=?4 AND r.idem_key=?5 AND r.actor_identity=?6 AND r.operation='observe' \
+         AND s.adapter_identity=?6 AND s.enabled=1 AND s.version=CAST(?7 AS INTEGER) AND u.active=1 AND u.role='admin' \
+         ON CONFLICT DO NOTHING",
+        &[j(op.key),j(command),j(&op.actor.tenant),j(&input.source_id),j(&existing.idem_key),
+            j(&op.actor.identity),number(input.source_version)])?;
+    commit(db,op,command,stmt).await.map(Some)
 }
 pub(super) async fn observe(env:&Env,op:&Mutation<'_>,input:Observation)->Result<Receipt>{
     origin(&input.site_origin)?;
@@ -314,7 +328,7 @@ pub(super) async fn observe(env:&Env,op:&Mutation<'_>,input:Observation)->Result
     ]).await.map_err(|_|Error::Storage)?;
     let command=digest(&["observe",&payload,&input.source_version.to_string(),&input.expected.map(|v|v.to_string()).unwrap_or_default()]);
     if let Some(saved)=receipt(&db,op.actor,op.key).await?{return saved.check(&command);}
-    if let Some(saved)=existing_event(&db,op,&input,&payload).await?{return Ok(saved);}
+    if let Some(saved)=existing_event(&db,op,&input,&payload,&command).await?{return Ok(saved);}
     let previous=thread(&db,op.actor,&thread_id).await?;
     if previous.as_ref().map(Thread::version).transpose()?!=input.expected ||
         previous.as_ref().is_some_and(|t|t.participant_source_id!=input.participant_source_id){
@@ -340,7 +354,7 @@ pub(super) async fn observe(env:&Env,op:&Mutation<'_>,input:Observation)->Result
         Ok(saved)=>Ok(saved),
         Err(failure @ (Error::Conflict|Error::Unconfirmed))=>{
             if let Some(saved)=receipt(&db,op.actor,op.key).await?{return saved.check(&command);}
-            existing_event(&db,op,&input,&payload).await?.ok_or(failure)
+            existing_event(&db,op,&input,&payload,&command).await?.ok_or(failure)
         }
         Err(other)=>Err(other),
     }

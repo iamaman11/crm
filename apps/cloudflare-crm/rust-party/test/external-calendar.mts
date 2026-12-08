@@ -50,10 +50,14 @@ export async function verifyExternalCalendar({dispatch,sql,admin,viewer,tenantB,
   assert.equal(created.body.receipt?.resourceVersion,2n);
   const same=await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,first);
   assert.equal(same.body.receipt?.replayed,true);
-  const newKeyReplay=await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,{
-    ...first,precondition:{idempotencyKey:randomUUID()},
-  });
+  const alias={...first,precondition:{idempotencyKey:randomUUID()}};
+  const newKeyReplay=await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,alias);
   assert.equal(newKeyReplay.body.receipt?.originalRequestId,created.body.receipt?.requestId);
+  const aliasReceipt=await fixtureRpc(dispatch,rpc.getExternalCalendarMutationReceipt,knownService,{idempotencyKey:alias.precondition.idempotencyKey});
+  assert.equal(aliasReceipt.body.confirmedMutation?.originalRequestId,created.body.receipt?.requestId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeExternalCalendarEvent,knownService,{
+    ...alias,observationId:"different-alias-observation",
+  })).status,409);
   assert.equal((await fixtureRpcError(dispatch,rpc.observeExternalCalendarEvent,knownService,{
     ...first,precondition:{idempotencyKey:randomUUID()},snapshot:scheduled(1792891800n,60),
   })).status,409);

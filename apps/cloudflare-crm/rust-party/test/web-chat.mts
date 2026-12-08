@@ -44,9 +44,13 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.ok(threadId.startsWith("web-chat-thread-"));
   assert.equal(created.body.receipt?.resourceVersion,1n);
   assert.equal((await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,first)).body.receipt?.replayed,true);
-  const duplicate=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,{...first,precondition:{idempotencyKey:randomUUID()}});
+  const alias={...first,precondition:{idempotencyKey:randomUUID()}};
+  const duplicate=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,alias);
   assert.equal(duplicate.body.threadId,threadId);
   assert.equal(duplicate.body.receipt?.originalRequestId,created.body.receipt?.requestId);
+  const aliasReceipt=await fixtureRpc(dispatch,rpc.getWebChatMutationReceipt,knownService,{idempotencyKey:alias.precondition.idempotencyKey});
+  assert.equal(aliasReceipt.body.confirmedMutation?.originalRequestId,created.body.receipt?.requestId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{...alias,providerEventId:"different-alias-event"})).status,409);
   assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{...first,event:message("message-1",O.VISITOR,"altered body"),precondition:{idempotencyKey:randomUUID()}})).status,409);
   const get=()=>fixtureRpc(dispatch,rpc.getWebChatThread,admin,{threadId});
   assert.equal((await get()).body.thread?.handling,H.BOT);

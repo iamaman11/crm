@@ -371,6 +371,7 @@ async fn existing_observation(
     op: &Mutation<'_>,
     input: &Observe,
     digest: &str,
+    command: &str,
 ) -> Result<Option<Receipt>> {
     let previous = statement(
         db,
@@ -390,10 +391,24 @@ async fn existing_observation(
     if previous.observation_digest != digest {
         return Err(Error::Conflict);
     }
-    receipt(db, op.actor, &previous.idem_key)
-        .await?
-        .ok_or(Error::Unconfirmed)
-        .map(Some)
+    // A provider replay with a new request key must reserve that key,
+    // otherwise a different observation could reuse an acknowledged key.
+    let stmt = statement(
+        db,
+        "INSERT INTO crm_external_calendar_receipts(tenant,idem_key,source_id,operation,resource_version,\
+          actor_identity,command_digest,original_request_id,disposition) \
+         SELECT r.tenant,?1,r.source_id,r.operation,r.resource_version,r.actor_identity,?2,r.original_request_id,r.disposition \
+         FROM crm_external_calendar_receipts r JOIN crm_external_calendar_sources s ON s.tenant=r.tenant AND s.source_id=r.source_id \
+         JOIN crm_users u ON u.tenant_id=s.tenant AND u.email=s.adapter_identity \
+         WHERE r.tenant=?3 AND r.source_id=?4 AND r.idem_key=?5 AND r.actor_identity=?6 AND r.operation='observe' \
+         AND s.adapter_identity=?6 AND s.enabled=1 AND s.version=CAST(?7 AS INTEGER) AND u.active=1 AND u.role='admin' \
+         ON CONFLICT DO NOTHING",
+        &[
+            j(op.key), j(command), j(&op.actor.tenant), j(&input.source_id),
+            j(&previous.idem_key), j(&op.actor.identity), number(input.source_version),
+        ],
+    )?;
+    commit(db, op, command, stmt).await.map(Some)
 }
 
 pub(super) async fn observe(env: &Env, op: &Mutation<'_>, mut input: Observe) -> Result<Receipt> {
@@ -428,7 +443,7 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, mut input: Observe) ->
     if let Some(saved) = receipt(&db, op.actor, op.key).await? {
         return saved.check(&digest);
     }
-    if let Some(saved) = existing_observation(&db, op, &input, &observed_digest).await? {
+    if let Some(saved) = existing_observation(&db, op, &input, &observed_digest, &digest).await? {
         return Ok(saved);
     }
     let prior = current(&db, op.actor, &input.source_id, &input.event_id).await?;
@@ -470,7 +485,7 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, mut input: Observe) ->
             if let Some(saved) = receipt(&db, op.actor, op.key).await? {
                 return saved.check(&digest);
             }
-            existing_observation(&db, op, &input, &observed_digest)
+            existing_observation(&db, op, &input, &observed_digest, &digest)
                 .await?
                 .ok_or(failure)
         }
