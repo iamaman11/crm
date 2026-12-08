@@ -66,13 +66,14 @@ const CANDIDATES: &str = "WITH candidates AS (\
     LEFT JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
     WHERE w.tenant=?1 AND (?3 IS NULL OR l.party_id=?3) \
     UNION ALL \
-    SELECT 'sms',r.record_id,r.source_id,r.thread_id,s.label,NULL,r.occurred_at, \
+    SELECT 'sms',r.record_id,r.source_id,r.thread_id,s.label,l.party_id,r.occurred_at, \
       'sms:'||r.record_id,CAST(t.version AS TEXT) \
     FROM crm_phone_records r JOIN crm_phone_record_bodies b ON b.tenant=r.tenant AND b.record_id=r.record_id \
     JOIN crm_phone_threads t ON t.tenant=r.tenant AND t.thread_id=r.thread_id \
     JOIN crm_phone_sources s ON s.tenant=r.tenant AND s.source_id=r.source_id \
     JOIN crm_phone_source_readers a ON a.tenant=r.tenant AND a.source_id=r.source_id AND a.identity=?2 \
-    WHERE r.tenant=?1 AND r.channel='sms' AND ?3 IS NULL)";
+    LEFT JOIN crm_phone_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
+    WHERE r.tenant=?1 AND r.channel='sms' AND (?3 IS NULL OR l.party_id=?3))";
 
 #[derive(Deserialize)]
 struct SearchRow {

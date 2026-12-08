@@ -441,6 +441,48 @@ impl RpcPolicy {
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     (
+        "/crm.communications.v2.PhoneChannelsService/SetSmsReplyGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListSmsReplyGrants",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/LinkPhoneParticipant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/AssignPhoneThread",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/QueueSmsReply",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/TransitionSmsReply",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListSmsReplies",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.communications.v2.PhoneChannelsService/RegisterPhoneSource",
         RpcPolicy {
             permission: RpcPermission::Write,

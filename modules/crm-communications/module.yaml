@@ -399,6 +399,41 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.PhoneChannelsService.GetPhoneMutationReceipt
+    - id: communications.phone.set-sms-reply-grant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.SetSmsReplyGrant
+    - id: communications.phone.list-sms-reply-grants
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListSmsReplyGrants
+    - id: communications.phone.link-participant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.LinkPhoneParticipant
+    - id: communications.phone.assign-thread
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.AssignPhoneThread
+    - id: communications.phone.queue-sms-reply
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.QueueSmsReply
+    - id: communications.phone.transition-sms-reply
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.TransitionSmsReply
+    - id: communications.phone.list-sms-replies
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListSmsReplies
   events: []
   objects:
     - communications.telegram_account
@@ -427,6 +462,10 @@ provides:
     - communications.phone_source
     - communications.phone_thread
     - communications.phone_event
+    - communications.phone_participant_link
+    - communications.phone_assignment_event
+    - communications.sms_reply_grant
+    - communications.sms_reply
   ui_extensions: []
 consumes:
   capabilities: []
@@ -459,6 +498,10 @@ storage:
     - communications.phone_source
     - communications.phone_thread
     - communications.phone_event
+    - communications.phone_participant_link
+    - communications.phone_assignment_event
+    - communications.sms_reply_grant
+    - communications.sms_reply
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -501,3 +544,7 @@ lifecycle:
     - communications.phone_source
     - communications.phone_thread
     - communications.phone_event
+    - communications.phone_participant_link
+    - communications.phone_assignment_event
+    - communications.sms_reply_grant
+    - communications.sms_reply

@@ -93,13 +93,14 @@ fn write_source(row:owner::Source)->std::result::Result<wire::PhoneSource,Connec
     Ok(wire::PhoneSource{source_id:row.source_id,label:row.label,adapter_identity:row.adapter_identity,
         channel:channel.into(),version,enabled,..Default::default()})
 }
-fn write_thread(row:owner::Thread)->std::result::Result<wire::PhoneThread,ConnectError>{
+fn write_thread(row:owner::Thread,can_queue_sms_reply:bool)->std::result::Result<wire::PhoneThread,ConnectError>{
     let channel=write_channel(row.channel().map_err(error)?);
     let version=row.version().map_err(error)?;
     let last_activity_unix_nanos=row.last_activity().map_err(error)?;
     let source_enabled=row.source_enabled();
     Ok(wire::PhoneThread{thread_id:row.thread_id,source_id:row.source_id,provider_thread_id:row.provider_thread_id,
-        participant_source_id:row.participant_source_id,channel:channel.into(),version,last_activity_unix_nanos,source_enabled,..Default::default()})
+        participant_source_id:row.participant_source_id,channel:channel.into(),version,last_activity_unix_nanos,source_enabled,
+        party_id:row.party_id,contact_point_id:row.contact_point_id,assigned_identity:row.assigned_identity,can_queue_sms_reply,..Default::default()})
 }
 fn write_record(row:owner::Record)->wire::PhoneRecord{
     use wire::phone_record::Value;
@@ -131,7 +132,88 @@ impl PhoneChannelsV2Service{
             replayed:saved.original_request_id!=self.request_id,original_request_id:Some(saved.original_request_id.clone()),..Default::default()})
     }
 }
+fn write_reply(row:owner::Reply)->std::result::Result<wire::SmsReply,ConnectError>{
+    use wire::SmsReplyState as S;
+    let state=match row.state.as_str(){
+        "queued"=>S::SMS_REPLY_STATE_QUEUED,"started"=>S::SMS_REPLY_STATE_STARTED,
+        "unknown"=>S::SMS_REPLY_STATE_UNKNOWN,"confirmed"=>S::SMS_REPLY_STATE_CONFIRMED,
+        "rejected"=>S::SMS_REPLY_STATE_REJECTED,"cancelled"=>S::SMS_REPLY_STATE_CANCELLED,
+        _=>return Err(error(owner::Error::Storage)),
+    };
+    Ok(wire::SmsReply{reply_id:row.reply_id,thread_id:row.thread_id,employee_identity:row.employee_identity,
+        body:row.body.map(|b|b.to_string()),state:state.into(),version:row.version,queued_at_unix_nanos:row.queued_at,
+        provider_receipt_id:row.provider_receipt_id,provider_message_id:row.provider_message_id,..Default::default()})
+}
 impl wire::PhoneChannelsService for PhoneChannelsV2Service{
+    #[worker::send]
+    async fn set_sms_reply_grant(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::SetSmsReplyGrantRequest>)->ServiceResult<wire::SetSmsReplyGrantResponse>{
+        let input=req.to_owned_message();
+        let pre=input.precondition.as_option();
+        let(key,expected)=wire_precondition(pre,pre.and_then(|p|p.expected_version).is_none())?;
+        let saved=owner::set_grant(&self.env,&self.op(&key),&input.source_id,&input.employee_identity,input.enabled,expected).await.map_err(error)?;
+        RpcResponse::ok(wire::SetSmsReplyGrantResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn list_sms_reply_grants(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListSmsReplyGrantsRequest>)->ServiceResult<wire::ListSmsReplyGrantsResponse>{
+        let input=req.to_owned_message();
+        let(cursor,size)=page(input.page.as_option());
+        let result=owner::list_grants(&self.env,&self.actor,&input.source_id,cursor,size).await.map_err(error)?;
+        let grants=result.items.into_iter().map(|row|{
+            let version=row.version().map_err(error)?;
+            let enabled=row.enabled();
+            Ok(wire::SmsReplyGrant{employee_identity:row.employee_identity,enabled,version,..Default::default()})
+        }).collect::<std::result::Result<Vec<_>,ConnectError>>()?;
+        RpcResponse::ok(wire::ListSmsReplyGrantsResponse{grants,page_info:Some(page_info(result.next)).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn link_phone_participant(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::LinkPhoneParticipantRequest>)->ServiceResult<wire::LinkPhoneParticipantResponse>{
+        let input=req.to_owned_message();
+        let(key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let saved=owner::link_participant(&self.env,&self.op(&key),&input.thread_id,&input.party_id,&input.contact_point_id,
+            expected.ok_or_else(||error(owner::Error::Invalid))?).await.map_err(error)?;
+        RpcResponse::ok(wire::LinkPhoneParticipantResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn assign_phone_thread(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::AssignPhoneThreadRequest>)->ServiceResult<wire::AssignPhoneThreadResponse>{
+        let input=req.to_owned_message();
+        let(key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let saved=owner::assign_thread(&self.env,&self.op(&key),&input.thread_id,&input.employee_identity,
+            expected.ok_or_else(||error(owner::Error::Invalid))?).await.map_err(error)?;
+        RpcResponse::ok(wire::AssignPhoneThreadResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn queue_sms_reply(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::QueueSmsReplyRequest>)->ServiceResult<wire::QueueSmsReplyResponse>{
+        let input=req.to_owned_message();
+        let(key,_)=wire_precondition(input.precondition.as_option(),true)?;
+        let saved=owner::queue_reply(&self.env,&self.op(&key),&input.thread_id,&input.reply_id,input.thread_version,
+            zeroize::Zeroizing::new(input.body)).await.map_err(error)?;
+        RpcResponse::ok(wire::QueueSmsReplyResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn transition_sms_reply(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::TransitionSmsReplyRequest>)->ServiceResult<wire::TransitionSmsReplyResponse>{
+        use wire::transition_sms_reply_request::Transition as W;
+        let input=req.to_owned_message();
+        let(key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let transition=match input.transition.as_ref(){
+            Some(W::Begin(_))=>owner::Transition::Begin,
+            Some(W::MarkUnknown(_))=>owner::Transition::Unknown,
+            Some(W::Cancel(_))=>owner::Transition::Cancel,
+            Some(W::Confirm(value))=>owner::Transition::Confirm{receipt_id:value.provider_receipt_id.clone(),message_id:value.provider_message_id.clone()},
+            Some(W::Reject(value))=>owner::Transition::Reject{receipt_id:value.provider_receipt_id.clone()},
+            None=>return Err(error(owner::Error::Invalid)),
+        };
+        let saved=owner::transition_reply(&self.env,&self.op(&key),&input.reply_id,expected.ok_or_else(||error(owner::Error::Invalid))?,transition).await.map_err(error)?;
+        let permit=saved.permit.map(|value|wire::SmsReplyPermit{reply_id:value.reply_id,recipient_e164:value.recipient,body:value.body.to_string(),..Default::default()});
+        RpcResponse::ok(wire::TransitionSmsReplyResponse{receipt:Some(self.receipt(&saved.receipt)?).into(),permit:permit.into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn list_sms_replies(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListSmsRepliesRequest>)->ServiceResult<wire::ListSmsRepliesResponse>{
+        let input=req.to_owned_message();
+        let(cursor,size)=page(input.page.as_option());
+        let result=owner::list_replies(&self.env,&self.actor,&input.thread_id,cursor,size).await.map_err(error)?;
+        RpcResponse::ok(wire::ListSmsRepliesResponse{replies:result.items.into_iter().map(write_reply).collect::<std::result::Result<Vec<_>,ConnectError>>()?,
+            page_info:Some(page_info(result.next)).into(),..Default::default()})
+    }
     #[worker::send]
     async fn register_phone_source(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RegisterPhoneSourceRequest>)->ServiceResult<wire::RegisterPhoneSourceResponse>{
         let input=req.to_owned_message();
@@ -178,14 +260,15 @@ impl wire::PhoneChannelsService for PhoneChannelsV2Service{
     async fn get_phone_thread(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::GetPhoneThreadRequest>)->ServiceResult<wire::GetPhoneThreadResponse>{
         let input=req.to_owned_message();
         let row=owner::get_thread(&self.env,&self.actor,&input.thread_id).await.map_err(error)?;
-        RpcResponse::ok(wire::GetPhoneThreadResponse{thread:Some(write_thread(row)?).into(),..Default::default()})
+        let can_queue=owner::can_queue(&self.env,&self.actor,&row).await.map_err(error)?;
+        RpcResponse::ok(wire::GetPhoneThreadResponse{thread:Some(write_thread(row,can_queue)?).into(),..Default::default()})
     }
     #[worker::send]
     async fn list_phone_threads(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListPhoneThreadsRequest>)->ServiceResult<wire::ListPhoneThreadsResponse>{
         let input=req.to_owned_message();
         let(cursor,size)=page(input.page.as_option());
         let result=owner::list_threads(&self.env,&self.actor,&input.source_id,cursor,size).await.map_err(error)?;
-        RpcResponse::ok(wire::ListPhoneThreadsResponse{threads:result.items.into_iter().map(write_thread).collect::<std::result::Result<Vec<_>,ConnectError>>()?,
+        RpcResponse::ok(wire::ListPhoneThreadsResponse{threads:result.items.into_iter().map(|row|write_thread(row,false)).collect::<std::result::Result<Vec<_>,ConnectError>>()?,
             page_info:Some(page_info(result.next)).into(),..Default::default()})
     }
     #[worker::send]
