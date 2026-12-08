@@ -11,6 +11,9 @@ use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Env, d1::D1PreparedStatement};
 
+mod changes;
+pub(super) use changes::*;
+
 #[derive(Debug)]
 pub(super) enum Error {
     Invalid,
