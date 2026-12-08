@@ -119,6 +119,8 @@ message PhoneThread {
   optional string contact_point_id = 10;
   optional string assigned_identity = 11;
   bool can_queue_sms_reply = 12;
+  optional string case_id = 13;
+  bool unread = 14;
 }
 message GetPhoneThreadRequest {
   string thread_id = 1;
@@ -295,7 +297,59 @@ message ListSmsRepliesResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+message PhoneClearCaseLink {}
+message SetPhoneCaseLinkRequest {
+  string thread_id = 1;
+  oneof target {
+    string case_id = 2;
+    PhoneClearCaseLink clear = 3;
+  }
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message SetPhoneCaseLinkResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message MarkPhoneThreadReadRequest {
+  string thread_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message MarkPhoneThreadReadResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+// Correlated delivery is separate evidence, not an inferred provider status.
+message SmsReplyHistory {
+  SmsReply reply = 1;
+  PhoneRecord provider_observation = 2;
+}
+message PhoneTimelineEntry {
+  string entry_id = 1;
+  // Actual queue time or latest accepted observation time.
+  int64 occurred_at_unix_nanos = 2;
+  oneof value {
+    PhoneRecord observation = 3;
+    SmsReplyHistory sms_reply = 4;
+  }
+}
+message ListPhoneTimelineRequest {
+  string thread_id = 1;
+  crm.core.v2.PageRequest page = 2;
+  optional string entry_id = 3;
+}
+message ListPhoneTimelineResponse {
+  repeated PhoneTimelineEntry entries = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 service PhoneChannelsService {
+  rpc SetPhoneCaseLink(SetPhoneCaseLinkRequest) returns (SetPhoneCaseLinkResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc MarkPhoneThreadRead(MarkPhoneThreadReadRequest) returns (MarkPhoneThreadReadResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListPhoneTimeline(ListPhoneTimelineRequest) returns (ListPhoneTimelineResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc SetSmsReplyGrant(SetSmsReplyGrantRequest) returns (SetSmsReplyGrantResponse) {
     option idempotency_level = IDEMPOTENT;
   }

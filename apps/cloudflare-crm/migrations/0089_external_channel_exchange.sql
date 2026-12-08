@@ -869,7 +869,7 @@ CREATE TABLE crm_phone_receipts (
  source_id TEXT NOT NULL,
  resource_id TEXT NOT NULL,
  thread_id TEXT,
- operation TEXT NOT NULL CHECK(operation IN ('register','set_enabled','observe','reply_grant','link_participant','assign','queue_reply','transition_reply')),
+ operation TEXT NOT NULL CHECK(operation IN ('register','set_enabled','observe','reply_grant','link_participant','assign','queue_reply','transition_reply','case_link','read')),
  resource_version INTEGER NOT NULL CHECK(resource_version>0),
  disposition TEXT CHECK(disposition IN ('advance','replay','older','conflict')),
  actor_identity TEXT NOT NULL,
@@ -933,6 +933,7 @@ CREATE TABLE crm_phone_threads (
  last_activity INTEGER NOT NULL CHECK(last_activity>=0),
  assigned_identity TEXT,
  assignment_version INTEGER NOT NULL DEFAULT 0 CHECK(assignment_version>=0),
+ inbound_count INTEGER NOT NULL DEFAULT 0 CHECK(inbound_count>=0),
  PRIMARY KEY(tenant,thread_id),
  UNIQUE(tenant,source_id,provider_thread_id),
  FOREIGN KEY(tenant,source_id) REFERENCES crm_phone_sources(tenant,source_id)
@@ -1030,9 +1031,11 @@ CREATE TRIGGER crm_phone_event_guard BEFORE INSERT ON crm_phone_events BEGIN
  THEN RAISE(ABORT,'COMMUNICATIONS_PHONE_DISPOSITION_CONFLICT') END;
 END;
 CREATE TRIGGER crm_phone_event_apply AFTER INSERT ON crm_phone_events BEGIN
- INSERT INTO crm_phone_threads(tenant,source_id,thread_id,provider_thread_id,participant_source_id,version,last_activity)
- VALUES(NEW.tenant,NEW.source_id,NEW.thread_id,NEW.provider_thread_id,NEW.participant_source_id,1,NEW.occurred_at)
+ INSERT INTO crm_phone_threads(tenant,source_id,thread_id,provider_thread_id,participant_source_id,version,last_activity,inbound_count)
+ VALUES(NEW.tenant,NEW.source_id,NEW.thread_id,NEW.provider_thread_id,NEW.participant_source_id,1,NEW.occurred_at,
+ CASE WHEN NEW.direction='inbound' AND NEW.base_revision IS NULL THEN 1 ELSE 0 END)
  ON CONFLICT(tenant,thread_id) DO UPDATE SET version=version+1,
+ inbound_count=inbound_count+CASE WHEN NEW.direction='inbound' AND NEW.base_revision IS NULL THEN 1 ELSE 0 END,
  last_activity=CASE WHEN NEW.disposition='advance' THEN max(last_activity,NEW.occurred_at) ELSE last_activity END;
  INSERT INTO crm_phone_receipts(tenant,idem_key,source_id,resource_id,thread_id,operation,resource_version,
  disposition,actor_identity,command_digest,original_request_id)
@@ -1303,3 +1306,115 @@ CREATE TRIGGER crm_sms_reply_update_receipt AFTER UPDATE ON crm_sms_replies BEGI
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.sms.reply.'||NEW.state,
  NEW.reply_id,datetime('now'),NEW.request_id,NEW.actor_identity);
 END;
+
+CREATE TABLE crm_phone_case_links (
+ tenant TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ thread_id TEXT NOT NULL,
+ base_version INTEGER NOT NULL CHECK(base_version>0),
+ case_id TEXT,
+ case_version INTEGER,
+ party_id TEXT NOT NULL,
+ contact_version INTEGER NOT NULL CHECK(contact_version>0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,thread_id,base_version),
+ UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,thread_id) REFERENCES crm_phone_threads(tenant,thread_id),
+ CHECK((case_id IS NULL)=(case_version IS NULL))
+);
+CREATE VIEW crm_phone_current_case_links AS
+ SELECT l.tenant,l.thread_id,l.case_id,l.party_id FROM crm_phone_case_links l
+ WHERE NOT EXISTS(SELECT 1 FROM crm_phone_case_links newer
+ WHERE newer.tenant=l.tenant AND newer.thread_id=l.thread_id AND newer.base_version>l.base_version);
+CREATE TRIGGER crm_phone_case_link_guard BEFORE INSERT ON crm_phone_case_links BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+   AND u.email=NEW.actor_identity AND u.role='admin' AND u.active=1 AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS(SELECT 1 FROM crm_phone_threads t
+   JOIN crm_phone_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id
+   JOIN crm_contact_point_records cp ON cp.tenant=l.tenant AND cp.id=l.contact_point_id
+   WHERE t.tenant=NEW.tenant AND t.thread_id=NEW.thread_id AND t.source_id=NEW.source_id AND t.version=NEW.base_version
+   AND l.party_id=NEW.party_id AND cp.party_id=NEW.party_id AND cp.version=NEW.contact_version)
+ OR (NEW.case_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_support_cases c
+   WHERE c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.party_id=NEW.party_id AND c.version=NEW.case_version))
+ OR NEW.case_id IS (SELECT l.case_id FROM crm_phone_current_case_links l WHERE l.tenant=NEW.tenant AND l.thread_id=NEW.thread_id)
+ THEN RAISE(ABORT,'COMMUNICATIONS_PHONE_CASE_LINK_FENCE') END;
+END;
+CREATE TRIGGER crm_phone_case_link_apply AFTER INSERT ON crm_phone_case_links BEGIN
+ UPDATE crm_phone_threads SET version=version+1 WHERE tenant=NEW.tenant AND thread_id=NEW.thread_id;
+ INSERT INTO crm_phone_receipts(tenant,idem_key,source_id,resource_id,resource_version,operation,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.thread_id,NEW.base_version+1,'case_link',
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.phone.case_link',
+ NEW.thread_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE TRIGGER crm_phone_case_link_no_update BEFORE UPDATE ON crm_phone_case_links
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PHONE_CASE_LINK_IMMUTABLE'); END;
+CREATE TRIGGER crm_phone_case_link_no_delete BEFORE DELETE ON crm_phone_case_links
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PHONE_CASE_LINK_RETAINED'); END;
+
+
+-- Read positions belong to individual humans; marking one does not bump the
+-- shared thread version or mark another employee's history as read.
+CREATE TABLE crm_phone_read_positions (
+ tenant TEXT NOT NULL,
+ thread_id TEXT NOT NULL,
+ identity TEXT NOT NULL,
+ inbound_count INTEGER NOT NULL CHECK(inbound_count>=0),
+ PRIMARY KEY(tenant,thread_id,identity),
+ FOREIGN KEY(tenant,thread_id) REFERENCES crm_phone_threads(tenant,thread_id)
+);
+CREATE TABLE crm_phone_read_events (
+ tenant TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ thread_id TEXT NOT NULL,
+ base_version INTEGER NOT NULL CHECK(base_version>0),
+ inbound_count INTEGER NOT NULL CHECK(inbound_count>=0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,idem_key),
+ FOREIGN KEY(tenant,thread_id) REFERENCES crm_phone_threads(tenant,thread_id)
+);
+CREATE TRIGGER crm_phone_read_guard BEFORE INSERT ON crm_phone_read_events BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+   AND u.active=1 AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS(SELECT 1 FROM crm_phone_threads t WHERE t.tenant=NEW.tenant AND t.source_id=NEW.source_id
+   AND t.thread_id=NEW.thread_id AND t.version=NEW.base_version AND t.inbound_count=NEW.inbound_count)
+ THEN RAISE(ABORT,'COMMUNICATIONS_PHONE_READ_FENCE') END;
+END;
+CREATE TRIGGER crm_phone_read_apply AFTER INSERT ON crm_phone_read_events BEGIN
+ INSERT INTO crm_phone_read_positions(tenant,thread_id,identity,inbound_count)
+ VALUES(NEW.tenant,NEW.thread_id,NEW.actor_identity,NEW.inbound_count)
+ ON CONFLICT(tenant,thread_id,identity) DO UPDATE SET inbound_count=max(inbound_count,excluded.inbound_count);
+ INSERT INTO crm_phone_receipts(tenant,idem_key,source_id,resource_id,operation,resource_version,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.thread_id,'read',NEW.base_version,NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.phone.read',NEW.thread_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE TRIGGER crm_phone_read_no_update BEFORE UPDATE ON crm_phone_read_events
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PHONE_READ_IMMUTABLE'); END;
+CREATE TRIGGER crm_phone_read_no_delete BEFORE DELETE ON crm_phone_read_events
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PHONE_READ_RETAINED'); END;
+
+-- Correlation uses only an explicit confirmed original provider message ID
+-- in the same source, thread and outbound direction. No inference by text,
+-- time or phone number; no deletion of the original evidence.
+CREATE VIEW crm_phone_timeline AS
+ SELECT r.tenant,r.source_id,r.thread_id,r.record_id AS entry_id,r.occurred_at AS sort_at,
+ r.record_id AS observation_id,NULL AS reply_id
+ FROM crm_phone_records r WHERE NOT EXISTS(
+ SELECT 1 FROM crm_sms_replies q WHERE q.tenant=r.tenant AND q.source_id=r.source_id
+ AND q.thread_id=r.thread_id AND q.state='confirmed' AND q.provider_message_id=r.provider_record_id
+ AND r.direction='outbound' AND r.channel='sms')
+ UNION ALL
+ SELECT q.tenant,q.source_id,q.thread_id,'reply:'||q.reply_id,q.queued_at,r.record_id,q.reply_id
+ FROM crm_sms_replies q LEFT JOIN crm_phone_records r
+ ON r.tenant=q.tenant AND r.source_id=q.source_id AND r.thread_id=q.thread_id AND r.direction='outbound'
+ AND r.channel='sms' AND q.state='confirmed' AND r.provider_record_id=q.provider_message_id;
