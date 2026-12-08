@@ -74,6 +74,12 @@ pub(super) enum Command {
         evidence_ref: String,
         occurred_at: i64,
     },
+    ScopedAccept {
+        grant_id: String,
+        grant_version: i64,
+        revision: i64,
+        terms_sha256: String,
+    },
     Expire,
 }
 
@@ -856,6 +862,12 @@ async fn prepare(
                     evidence_ref,
                     occurred_at,
                 } => {
+                    if grants::declined(ctx.db, tenant, quote_id, event.revision)
+                        .await
+                        .map_err(read_failed)?
+                    {
+                        return Err(conflict("SALES_BUYER_DECISION_CONFLICT"));
+                    }
                     let value = QuoteAcceptance {
                         source,
                         evidence_ref,
@@ -913,7 +925,8 @@ pub(super) async fn mutate(
     expected: Option<i64>,
     command: Command,
 ) -> WriteResult<Saved> {
-    if !can_mutate(ctx.actor) {
+    let scoped = matches!(&command, Command::ScopedAccept { .. });
+    if (scoped && ctx.actor.role != "buyer") || (!scoped && !can_mutate(ctx.actor)) {
         return Err(rejected(
             "SALES_QUOTE_MUTATION_DENIED",
             ErrorCategory::Authorization,
@@ -922,6 +935,13 @@ pub(super) async fn mutate(
     if !id(quote_id) || !(8..=120).contains(&ctx.key.len()) {
         return Err(invalid("SALES_QUOTE_REQUEST_INVALID"));
     }
+    if matches!(&command, Command::Accept { source, .. } if source.trim().eq_ignore_ascii_case("scoped_buyer"))
+    {
+        return Err(rejected(
+            "SALES_BUYER_EVIDENCE_RESERVED",
+            ErrorCategory::Authorization,
+        ));
+    }
     let bytes = serde_json::to_vec(&(&ctx.actor.identity, quote_id, expected, &command))
         .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     let digest = format!("{:x}", Sha256::digest(bytes));
@@ -929,6 +949,36 @@ pub(super) async fn mutate(
         return replay(event, &digest);
     }
     let now = now_nanos();
+    let command = match command {
+        Command::ScopedAccept {
+            grant_id,
+            grant_version,
+            revision,
+            terms_sha256,
+        } => {
+            let row = grants::buyer_quote(ctx.db, ctx.actor, &grant_id, grant_version, now)
+                .await
+                .map_err(read_failed)?
+                .ok_or_else(|| {
+                    rejected("SALES_BUYER_GRANT_DENIED", ErrorCategory::Authorization)
+                })?;
+            let grant = row.grant().map_err(read_failed)?;
+            if !row.can_decide(&grant)
+                || grant.quote_id != quote_id
+                || grant.quote_revision != revision
+                || expected != Some(grant.quote_version)
+                || row.terms_hash() != terms_sha256
+            {
+                return Err(conflict("SALES_BUYER_DECISION_CONFLICT"));
+            }
+            Command::Accept {
+                source: "scoped_buyer".to_owned(),
+                evidence_ref: grant_id,
+                occurred_at: now,
+            }
+        }
+        other => other,
+    };
     let next = match prepare(ctx, quote_id, expected, command, now).await {
         Ok(next) => next,
         Err(error) => {
@@ -946,7 +996,7 @@ pub(super) async fn mutate(
         .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     let statement = bind(
         ctx.db,
-        "INSERT INTO crm_sales_quote_events(tenant,quote_id,deal_id,version,revision,action,status,author,actor,expires_at_unix_nanos,occurred_at_unix_nanos,snapshot,source_quote_id,source_revision,rejection_reason,acceptance_evidence,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_quote_events WHERE tenant=? AND quote_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS (SELECT 1 FROM crm_sales_quote_events WHERE tenant=? AND idem_key=?) AND (? NOT IN ('submit','approve','accept') OR NOT EXISTS (SELECT 1 FROM json_each(?, '$.calculation.lines') l WHERE NOT EXISTS (SELECT 1 FROM crm_catalog_item_records i WHERE i.tenant=? AND i.id=json_extract(l.value,'$.price.catalog_item_id') AND i.current_version_id=json_extract(l.value,'$.price.catalog_item_version_id') AND i.published_version_id=i.current_version_id) OR NOT EXISTS (SELECT 1 FROM crm_catalog_price_book_records b WHERE b.tenant=? AND b.id=json_extract(l.value,'$.price.price_book_id') AND b.current_version_id=json_extract(l.value,'$.price.price_book_version_id') AND b.published_version_id=b.current_version_id)))",
+        "INSERT INTO crm_sales_quote_events(tenant,quote_id,deal_id,version,revision,action,status,author,actor,expires_at_unix_nanos,occurred_at_unix_nanos,snapshot,source_quote_id,source_revision,rejection_reason,acceptance_evidence,idem_key,idem_digest,request_id) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_quote_events WHERE tenant=? AND quote_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS (SELECT 1 FROM crm_sales_quote_events WHERE tenant=? AND idem_key=?) AND (? NOT IN ('submit','approve','accept') OR NOT EXISTS (SELECT 1 FROM json_each(?, '$.calculation.lines') l WHERE NOT EXISTS (SELECT 1 FROM crm_catalog_item_records i WHERE i.tenant=? AND i.id=json_extract(l.value,'$.price.catalog_item_id') AND i.current_version_id=json_extract(l.value,'$.price.catalog_item_version_id') AND i.published_version_id=i.current_version_id) OR NOT EXISTS (SELECT 1 FROM crm_catalog_price_book_records b WHERE b.tenant=? AND b.id=json_extract(l.value,'$.price.price_book_id') AND b.current_version_id=json_extract(l.value,'$.price.price_book_version_id') AND b.published_version_id=b.current_version_id))) AND (?<>'accept' OR NOT EXISTS(SELECT 1 FROM crm_sales_buyer_declines WHERE tenant=? AND quote_id=? AND revision=CAST(? AS INTEGER))) AND (?<>'scoped_buyer' OR EXISTS(SELECT 1 FROM crm_sales_buyer_authority g WHERE g.tenant=? AND g.grant_id=? AND g.quote_id=? AND g.quote_revision=CAST(? AS INTEGER) AND g.quote_version=CAST(? AS INTEGER) AND g.subject=? AND g.action='accept_quote' AND g.expires_at>CAST(? AS INTEGER)))",
         &[
             text(&ctx.actor.tenant),
             text(quote_id),
@@ -976,6 +1026,18 @@ pub(super) async fn mutate(
             text(&next.snapshot),
             text(&ctx.actor.tenant),
             text(&ctx.actor.tenant),
+            text(next.action),
+            text(&ctx.actor.tenant),
+            text(quote_id),
+            number(next.revision.revision),
+            text(next.acceptance.as_ref().map(|a| a.source.as_str()).unwrap_or("")),
+            text(&ctx.actor.tenant),
+            text(next.acceptance.as_ref().map(|a| a.evidence_ref.as_str()).unwrap_or("")),
+            text(quote_id),
+            number(next.revision.revision),
+            number(expected.unwrap_or(0)),
+            text(&ctx.actor.identity),
+            number(now),
         ],
     )
     .map_err(read_failed)?;

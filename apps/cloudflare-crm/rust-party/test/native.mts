@@ -342,7 +342,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const quoteAccountId=String((await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id LIKE 'account-aaa-active-%' LIMIT 1","tenant-a"))[0]?.id??"");
  assert.ok(quoteAccountId,"Quote fixture needs an existing active account");
  await fixtureRpc(rpcFetch,sales.createDeal,admin,{dealId:quoteDealId,name:"Quote fixture",accountId:quoteAccountId,stage:{pipelineId:"pipeline.enterprise",stageId:"lead"},precondition:{idempotencyKey:"quote-deal-"+quoteDealId}});
- const orderQuoteFixture=await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,dealId:quoteDealId,accountId:quoteAccountId,base,sourceSha});
+ const orderQuoteFixture=await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,buyer:jwt("native-buyer@example.test"),dealId:quoteDealId,accountId:quoteAccountId,base,sourceSha});
  const settlementOrderId=await verifyOrders({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha,...orderQuoteFixture});
  const settlementOrderEvents=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",settlementOrderId);
  // Preserve the original pre-link W7 settlement fixture for its populated upgrade.

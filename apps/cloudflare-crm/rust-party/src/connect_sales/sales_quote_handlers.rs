@@ -666,10 +666,9 @@ impl wire::QuoteService for SalesQuoteV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, wire::GetBuyerQuoteRequest>,
     ) -> ServiceResult<wire::GetBuyerQuoteResponse> {
-        use sha2::{Digest, Sha256};
         let input = req.to_owned_message();
         id(&input.grant_id)?;
-        let event = owner::grants::buyer_quote(
+        let row = owner::grants::buyer_quote(
             &self.d1()?,
             &self.actor,
             &input.grant_id,
@@ -679,10 +678,32 @@ impl wire::QuoteService for SalesQuoteV2Service {
         .await
         .map_err(|error| self.read_error(error))?
         .ok_or_else(|| ConnectError::permission_denied("SALES_BUYER_GRANT_DENIED"))?;
+        let grant = row.grant().map_err(|error| self.read_error(error))?;
+        let event = &row.event;
         let revision = event
             .revision_snapshot()
             .map_err(|error| self.read_error(error))?;
-        let expires_at = timestamp(revision.expires_at_unix_nanos);
+        let expires_at = timestamp(grant.expires_at_unix_nanos);
+        let outcome = if event.status == QuoteStatus::Accepted {
+            wire::BuyerQuoteOutcome::BUYER_QUOTE_OUTCOME_ACCEPTED
+        } else if row.decline_request_id.is_some() {
+            wire::BuyerQuoteOutcome::BUYER_QUOTE_OUTCOME_DECLINED
+        } else {
+            wire::BuyerQuoteOutcome::BUYER_QUOTE_OUTCOME_UNSPECIFIED
+        };
+        let evidence = receipt_key(input.receipt_idempotency_key.as_deref())?.and_then(|key| {
+            if event.status == QuoteStatus::Accepted && row.accepted_key == key {
+                Some((event.version, event.request_id.clone()))
+            } else if row.decline_key.as_deref() == Some(key)
+                && row.decline_grant_id.as_deref() == Some(grant.grant_id.as_str())
+            {
+                row.decline_request_id
+                    .clone()
+                    .map(|request| (grant.quote_version + 1, request))
+            } else {
+                None
+            }
+        });
         let value = calculation(revision.calculation)?;
         let lines = value
             .lines
@@ -701,7 +722,9 @@ impl wire::QuoteService for SalesQuoteV2Service {
                         configuration
                             .selected_options
                             .iter()
-                            .map(|option| format!("{}: {}", option.group_label, option.option_label))
+                            .map(|option| {
+                                format!("{}: {}", option.group_label, option.option_label)
+                            })
                             .collect()
                     })
                     .unwrap_or_default(),
@@ -719,8 +742,8 @@ impl wire::QuoteService for SalesQuoteV2Service {
             .collect();
         RpcResponse::ok(wire::GetBuyerQuoteResponse {
             quote: Some(wire::BuyerQuote {
-                quote_id: event.quote_id,
-                quote_version: event.version,
+                quote_id: event.quote_id.clone(),
+                quote_version: grant.quote_version,
                 quote_revision: event.revision,
                 expires_at: Some(expires_at).into(),
                 lines,
@@ -729,9 +752,70 @@ impl wire::QuoteService for SalesQuoteV2Service {
                 total_amount: value.net_amount,
                 currency_precision: value.currency_precision,
                 taxes_included: value.taxes_included,
-                terms_sha256: format!("{:x}", Sha256::digest(event.snapshot.as_bytes())),
+                terms_sha256: row.terms_hash(),
+                can_decide: row.can_decide(&grant),
+                outcome: outcome.into(),
                 ..Default::default()
             })
+            .into(),
+            confirmed_mutation: evidence
+                .map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    resource_version: version,
+                    original_request_id,
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn decide_buyer_quote(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::DecideBuyerQuoteRequest>,
+    ) -> ServiceResult<wire::DecideBuyerQuoteResponse> {
+        let input = req.to_owned_message();
+        id(&input.grant_id)?;
+        let accept = match input.outcome {
+            buffa::EnumValue::Known(wire::BuyerQuoteOutcome::BUYER_QUOTE_OUTCOME_ACCEPTED) => true,
+            buffa::EnumValue::Known(wire::BuyerQuoteOutcome::BUYER_QUOTE_OUTCOME_DECLINED) => false,
+            _ => return Err(ConnectError::invalid_argument("SALES_BUYER_OUTCOME_INVALID")),
+        };
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let db = self.d1()?;
+        let ctx = owner::Context {
+            db: &db,
+            actor: &self.actor,
+            key: &key,
+            request_id: &self.request_id,
+        };
+        let saved = owner::grants::decide(
+            &ctx,
+            expected,
+            owner::grants::BuyerDecision {
+                grant_id: input.grant_id,
+                grant_version: input.expected_grant_version,
+                revision: input.quote_revision,
+                terms_sha256: input.terms_sha256,
+                accept,
+            },
+        )
+        .await
+        .map_err(|failure| {
+            diagnostics::mutation_error("DecideBuyerQuote", &self.request_id, failure)
+        })?;
+        RpcResponse::ok(wire::DecideBuyerQuoteResponse {
+            outcome: input.outcome,
+            receipt: Some(diagnostics::receipt(
+                "DecideBuyerQuote",
+                &self.request_id,
+                Some(&saved.original_request_id),
+                saved.version,
+                saved.replayed,
+                None,
+            ))
             .into(),
             ..Default::default()
         })
@@ -1158,8 +1242,19 @@ impl wire::QuoteService for SalesQuoteV2Service {
                 .map_err(|error| self.read_error(error))?,
             None => None,
         };
+        let mut quote = quote_wire(&event, &self.actor, input.revision.is_none())?;
+        quote.buyer_declined =
+            owner::grants::declined(&self.d1()?, &self.actor.tenant, &event.quote_id, event.revision)
+                .await
+                .map_err(|error| self.read_error(error))?;
+        if quote.buyer_declined {
+            if let Some(mut actions) = quote.actions.as_option().cloned() {
+                actions.accept = false;
+                quote.actions = Some(actions).into();
+            }
+        }
         RpcResponse::ok(wire::GetQuoteResponse {
-            quote: Some(quote_wire(&event, &self.actor, input.revision.is_none())?).into(),
+            quote: Some(quote).into(),
             confirmed_mutation: evidence
                 .map(
                     |(version, original_request_id)| core_v2::MutationCommitEvidence {

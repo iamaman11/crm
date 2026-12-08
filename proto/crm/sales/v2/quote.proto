@@ -210,6 +210,7 @@ message Quote {
   QuoteActions actions = 13;
   // Current effective status; historical events retain their recorded status.
   QuoteStatus effective_status = 14;
+  bool buyer_declined = 15;
 }
 
 message QuoteEvent {
@@ -448,6 +449,11 @@ message BuyerQuoteLine {
   repeated string options = 7;
   repeated BuyerQuoteCharge charges = 8;
 }
+enum BuyerQuoteOutcome {
+  BUYER_QUOTE_OUTCOME_UNSPECIFIED = 0;
+  BUYER_QUOTE_OUTCOME_ACCEPTED = 1;
+  BUYER_QUOTE_OUTCOME_DECLINED = 2;
+}
 message BuyerQuote {
   string quote_id = 1;
   int64 quote_version = 2;
@@ -460,15 +466,34 @@ message BuyerQuote {
   uint32 currency_precision = 9;
   bool taxes_included = 10;
   string terms_sha256 = 11;
+  bool can_decide = 12;
+  BuyerQuoteOutcome outcome = 13;
 }
 message GetBuyerQuoteRequest {
   string grant_id = 1;
   int64 expected_grant_version = 2;
+  optional string receipt_idempotency_key = 3;
 }
 message GetBuyerQuoteResponse {
   BuyerQuote quote = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message DecideBuyerQuoteRequest {
+  string grant_id = 1;
+  int64 expected_grant_version = 2;
+  int64 quote_revision = 3;
+  string terms_sha256 = 4;
+  BuyerQuoteOutcome outcome = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message DecideBuyerQuoteResponse {
+  BuyerQuoteOutcome outcome = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
 }
 service QuoteService {
+  rpc DecideBuyerQuote(DecideBuyerQuoteRequest) returns (DecideBuyerQuoteResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc GetBuyerQuote(GetBuyerQuoteRequest) returns (GetBuyerQuoteResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

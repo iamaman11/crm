@@ -585,6 +585,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.QuoteService/DecideBuyerQuote",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
         "/crm.sales.v2.QuoteService/GetBuyerQuote",
         RpcPolicy {
             permission: RpcPermission::Read,
@@ -3117,10 +3123,16 @@ async fn dispatch(
         let Some(rule) = rpc_policy(&path) else {
             return rpc_error(connectrpc::ConnectError::unimplemented("Unknown RPC"));
         };
-        if matches!(
-            rule.permission,
-            RpcPermission::Write | RpcPermission::AdminRead
-        ) && actor.role != "admin"
+        if (actor.role == "buyer"
+            && !matches!(
+                path.as_str(),
+                "/crm.sales.v2.QuoteService/GetBuyerQuote"
+                    | "/crm.sales.v2.QuoteService/DecideBuyerQuote"
+            ))
+            || (matches!(
+                rule.permission,
+                RpcPermission::Write | RpcPermission::AdminRead
+            ) && actor.role != "admin")
         {
             return rpc_error(rule.wire_error(
                 connectrpc::ConnectError::permission_denied("FORBIDDEN"),

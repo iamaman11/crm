@@ -462,7 +462,10 @@ pub async fn actor(req: &Request, env: &Env) -> Result<Option<Actor>> {
     let db = env.d1("DB")?;
     // The signed identity and the exact grant resolve the buyer tenant.
     // The header is only a selector and never creates a CRM membership.
-    if req.path() == "/crm.sales.v2.QuoteService/GetBuyerQuote" {
+    if matches!(
+        req.path().as_str(),
+        "/crm.sales.v2.QuoteService/GetBuyerQuote" | "/crm.sales.v2.QuoteService/DecideBuyerQuote"
+    ) {
         if identity.starts_with("service:") {
             return Ok(None);
         }

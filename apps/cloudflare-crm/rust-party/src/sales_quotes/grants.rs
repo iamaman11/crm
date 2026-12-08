@@ -316,20 +316,48 @@ pub(crate) async fn check(
         .map(|(grant, _)| grant))
 }
 
-/// Read only the pinned approved revision, in the same D1 statement as
-/// authorization. Never return staff quote data before checking the grant.
+/// A read and its grant authority are evaluated in the same D1 statement.
+#[derive(Deserialize)]
+pub(crate) struct BuyerQuoteRead {
+    #[serde(flatten)]
+    pub event: super::Event,
+    pub grant_state: String,
+    pub accepted_key: String,
+    pub decline_key: Option<String>,
+    pub decline_request_id: Option<String>,
+    pub decline_grant_id: Option<String>,
+}
+
+impl BuyerQuoteRead {
+    pub fn grant(&self) -> Result<QuoteGrant> {
+        serde_json::from_str(&self.grant_state).map_err(|_| corrupt())
+    }
+
+    pub fn terms_hash(&self) -> String {
+        format!("{:x}", Sha256::digest(self.event.snapshot.as_bytes()))
+    }
+
+    pub fn can_decide(&self, grant: &QuoteGrant) -> bool {
+        self.event.status == QuoteStatus::Approved
+            && self.decline_request_id.is_none()
+            && grant.action == QuoteGrantAction::AcceptQuote
+            && grant.subject != grant.issued_by
+            && grant.subject != self.event.author
+    }
+}
+
 pub(crate) async fn buyer_quote(
     db: &D1Database,
     actor: &Actor,
     grant_id: &str,
     version: i64,
     now: i64,
-) -> Result<Option<super::Event>> {
+) -> Result<Option<BuyerQuoteRead>> {
     if actor.role != "buyer" || !id(grant_id) || version < 1 {
         return Ok(None);
     }
     let sql = format!(
-        "SELECT {} FROM (SELECT q.* FROM crm_sales_quote_grant_events g JOIN crm_sales_quote_heads q ON q.tenant=g.tenant AND q.quote_id=g.quote_id WHERE g.tenant=? AND g.grant_id=? AND g.version=CAST(? AS INTEGER) AND g.action='issue' AND g.version=(SELECT MAX(n.version) FROM crm_sales_quote_grant_events n WHERE n.tenant=g.tenant AND n.grant_id=g.grant_id) AND json_extract(g.state,'$.subject')=? AND json_extract(g.state,'$.action') IN ('view_quote','accept_quote') AND json_extract(g.state,'$.expires_at_unix_nanos')>CAST(? AS INTEGER) AND q.expires_at_unix_nanos>CAST(? AS INTEGER) AND q.status='approved' AND q.version=json_extract(g.state,'$.quote_version') AND q.revision=json_extract(g.state,'$.quote_revision') AND (json_extract(g.state,'$.member_version')=0 OR EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=g.tenant AND m.email=json_extract(g.state,'$.subject') AND m.active=1 AND m.version=json_extract(g.state,'$.member_version'))))",
+        "SELECT {},grant_state,accepted_key,decline_key,decline_request_id,decline_grant_id FROM (SELECT q.*,g.state grant_state,q.idem_key accepted_key,d.idem_key decline_key,d.request_id decline_request_id,d.grant_id decline_grant_id FROM crm_sales_buyer_authority g JOIN crm_sales_quote_heads q ON q.tenant=g.tenant AND q.quote_id=g.quote_id LEFT JOIN crm_sales_buyer_declines d ON d.tenant=q.tenant AND d.quote_id=q.quote_id AND d.revision=q.revision WHERE g.tenant=? AND g.grant_id=? AND g.version=CAST(? AS INTEGER) AND g.subject=? AND g.expires_at>CAST(? AS INTEGER) AND q.expires_at_unix_nanos>CAST(? AS INTEGER) AND q.revision=g.quote_revision AND ((q.status='approved' AND q.version=g.quote_version) OR (q.status='accepted' AND q.version=g.quote_version+1 AND q.actor=g.subject AND json_extract(q.acceptance_evidence,'$.source')='scoped_buyer' AND json_extract(q.acceptance_evidence,'$.evidence_ref')=g.grant_id)))",
         super::FIELDS,
     );
     bind(
@@ -344,6 +372,158 @@ pub(crate) async fn buyer_quote(
             number(now),
         ],
     )?
-    .first::<super::Event>(None)
+    .first::<BuyerQuoteRead>(None)
     .await
+}
+
+#[derive(Deserialize)]
+struct Decline {
+    digest: String,
+    request_id: String,
+    version: i64,
+}
+
+pub(crate) async fn declined(
+    db: &D1Database,
+    tenant: &str,
+    quote_id: &str,
+    revision: i64,
+) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT digest,request_id,quote_version+1 version FROM crm_sales_buyer_declines WHERE tenant=? AND quote_id=? AND revision=CAST(? AS INTEGER)",
+        &[text(tenant), text(quote_id), number(revision)],
+    )?
+    .first::<Decline>(None)
+    .await?
+    .is_some())
+}
+
+#[derive(Serialize)]
+pub(crate) struct BuyerDecision {
+    pub grant_id: String,
+    pub grant_version: i64,
+    pub revision: i64,
+    pub terms_sha256: String,
+    pub accept: bool,
+}
+
+pub(crate) struct SavedDecision {
+    pub version: i64,
+    pub original_request_id: String,
+    pub replayed: bool,
+}
+
+async fn prior_decline(ctx: &Context<'_>) -> Result<Option<Decline>> {
+    bind(
+        ctx.db,
+        "SELECT digest,request_id,quote_version+1 version FROM crm_sales_buyer_declines WHERE tenant=? AND idem_key=?",
+        &[text(&ctx.actor.tenant), text(ctx.key)],
+    )?
+    .first::<Decline>(None)
+    .await
+}
+
+fn replay_decline(row: Decline, digest: &str) -> d1_write::WriteResult<SavedDecision> {
+    if row.digest != digest {
+        return Err(d1_write::rejected(
+            "SALES_BUYER_DECISION_IDEMPOTENCY_CONFLICT",
+            ErrorCategory::Conflict,
+        ));
+    }
+    Ok(SavedDecision {
+        version: row.version,
+        original_request_id: row.request_id,
+        replayed: true,
+    })
+}
+
+pub(crate) async fn decide(
+    ctx: &Context<'_>,
+    expected: Option<i64>,
+    input: BuyerDecision,
+) -> d1_write::WriteResult<SavedDecision> {
+    let deny = || {
+        d1_write::rejected("SALES_BUYER_GRANT_DENIED", ErrorCategory::Authorization)
+    };
+    let conflict = || {
+        d1_write::rejected("SALES_BUYER_DECISION_CONFLICT", ErrorCategory::Conflict)
+    };
+    let now = crate::now_nanos();
+    let row = buyer_quote(ctx.db, ctx.actor, &input.grant_id, input.grant_version, now)
+        .await
+        .map_err(read_failed)?
+        .ok_or_else(deny)?;
+    let grant = row.grant().map_err(read_failed)?;
+    if grant.action != QuoteGrantAction::AcceptQuote
+        || grant.subject == grant.issued_by
+        || grant.subject == row.event.author
+    {
+        return Err(deny());
+    }
+    if expected != Some(grant.quote_version)
+        || input.revision != grant.quote_revision
+        || input.terms_sha256 != row.terms_hash()
+    {
+        return Err(conflict());
+    }
+    if input.accept {
+        let saved = super::mutate(
+            ctx,
+            &grant.quote_id,
+            expected,
+            super::Command::ScopedAccept {
+                grant_id: input.grant_id,
+                grant_version: input.grant_version,
+                revision: input.revision,
+                terms_sha256: input.terms_sha256,
+            },
+        )
+        .await?;
+        return Ok(SavedDecision {
+            version: saved.event.version,
+            original_request_id: saved.event.request_id,
+            replayed: saved.replayed,
+        });
+    }
+    let bytes = serde_json::to_vec(&(&ctx.actor.identity, expected, &input))
+        .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    if let Some(prior) = prior_decline(ctx).await.map_err(read_failed)? {
+        return replay_decline(prior, &digest);
+    }
+    if !row.can_decide(&grant) {
+        return Err(conflict());
+    }
+    let write = bind(
+        ctx.db,
+        "INSERT INTO crm_sales_buyer_declines(tenant,quote_id,revision,quote_version,grant_id,actor,occurred_at_unix_nanos,idem_key,digest,request_id) SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_sales_buyer_authority g JOIN crm_sales_quote_heads q ON q.tenant=g.tenant AND q.quote_id=g.quote_id WHERE g.tenant=? AND g.grant_id=? AND g.version=CAST(? AS INTEGER) AND g.subject=? AND g.action='accept_quote' AND g.expires_at>CAST(? AS INTEGER) AND q.expires_at_unix_nanos>CAST(? AS INTEGER) AND q.status='approved' AND q.version=g.quote_version AND q.revision=g.quote_revision) AND NOT EXISTS(SELECT 1 FROM crm_sales_buyer_declines WHERE tenant=? AND quote_id=? AND revision=CAST(? AS INTEGER)) AND NOT EXISTS(SELECT 1 FROM crm_sales_buyer_declines WHERE tenant=? AND idem_key=?) AND NOT EXISTS(SELECT 1 FROM crm_sales_quote_events WHERE tenant=? AND idem_key=?)",
+        &[
+            text(&ctx.actor.tenant), text(&grant.quote_id), number(grant.quote_revision),
+            number(grant.quote_version), text(&grant.grant_id), text(&ctx.actor.identity),
+            number(now), text(ctx.key), text(&digest), text(ctx.request_id),
+            text(&ctx.actor.tenant), text(&grant.grant_id), number(grant.version),
+            text(&ctx.actor.identity), number(now), number(now),
+            text(&ctx.actor.tenant), text(&grant.quote_id), number(grant.quote_revision),
+            text(&ctx.actor.tenant), text(ctx.key), text(&ctx.actor.tenant), text(ctx.key),
+        ],
+    )
+    .map_err(read_failed)?
+    .run()
+    .await;
+    match d1_write::confirm(
+        write,
+        prior_decline(ctx),
+        "SALES_BUYER_DECISION_CONFLICT",
+        "SALES_BUYER_DECISION_COMMIT_UNCONFIRMED",
+    )
+    .await?
+    {
+        d1_write::Confirmation::Applied => Ok(SavedDecision {
+            version: grant.quote_version + 1,
+            original_request_id: ctx.request_id.to_owned(),
+            replayed: false,
+        }),
+        d1_write::Confirmation::Replayed(row) => replay_decline(row, &digest),
+    }
 }

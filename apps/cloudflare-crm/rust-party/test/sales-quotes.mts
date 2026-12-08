@@ -3,14 +3,14 @@ import {exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportReques
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {CatalogService,CatalogItemKind,CatalogLifecycle,ConfigurationRuleKind} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
-import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,QuoteGrantAction} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
+import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,QuoteGrantAction,BuyerQuoteOutcome} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture = {
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string; reviewer:string; viewer:string; tenantB:string; dealId:string; accountId:string; base:string; sourceSha:string;
+  admin:string; reviewer:string; viewer:string; tenantB:string; buyer:string; dealId:string; accountId:string; base:string; sourceSha:string;
 };
 const key=()=>({$typeName:"crm.core.v2.MutationPrecondition" as const,idempotencyKey:"quote-"+randomUUID()});
 const ts=(ms:number)=>({$typeName:"google.protobuf.Timestamp" as const,seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1000000});
@@ -259,6 +259,55 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(Number(approvalAudit[0]?.n),3);
   // Create both accepted Order source Quotes while Catalog configuration v1 is
   // still current. Later Catalog edits must not reprice their immutable snapshots.
+  const buyerQuoteId="quote-buyer-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:buyerQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:buyerQuoteId,precondition:pre(1n)});
+  await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId:buyerQuoteId,precondition:pre(2n)});
+  const buyerGrantId="buyer-grant-"+randomUUID();
+  const buyerGrantInput={grantId:buyerGrantId,quoteId:buyerQuoteId,quoteRevision:1n,quoteVersion:3n,
+    subject:"native-buyer@example.test",action:QuoteGrantAction.ACCEPT_QUOTE,externalRecipient:true,
+    expiresAt:ts(Date.now()+60_000),precondition:key()};
+  assert.equal((await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,buyerGrantInput)).body.grant?.memberVersion,0n);
+  const scoped:RpcDispatch=(path,options)=>dispatch(path,{...options,headers:{...options.headers,"x-crm-buyer-grant":buyerGrantId}});
+  const getBuyer={grantId:buyerGrantId,expectedGrantVersion:1n};
+  assert.equal((await fixtureRpcError(scoped,rpc.getBuyerQuote,viewer,getBuyer)).status,401);
+  assert.equal((await fixtureRpcError(scoped,rpc.getBuyerQuote,tenantB,getBuyer)).status,401);
+  const buyerView=(await fixtureRpc(scoped,rpc.getBuyerQuote,f.buyer,getBuyer)).body.quote;
+  assert.ok(buyerView?.canDecide);
+  assert.equal(buyerView.quoteVersion,3n);
+  assert.equal(buyerView.totalAmount?.minorUnits,calc?.netAmount?.minorUnits);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_users WHERE email=?","native-buyer@example.test"))[0]?.n,0);
+  const buyerDecision={...getBuyer,quoteRevision:buyerView.quoteRevision,termsSha256:buyerView.termsSha256,
+    outcome:BuyerQuoteOutcome.ACCEPTED,precondition:pre(3n)};
+  assert.equal((await fixtureRpcError(scoped,rpc.decideBuyerQuote,f.buyer,{...buyerDecision,termsSha256:"0".repeat(64)})).status,409);
+  const buyerAccepted=await fixtureRpc(scoped,rpc.decideBuyerQuote,f.buyer,buyerDecision);
+  assert.equal(buyerAccepted.body.outcome,BuyerQuoteOutcome.ACCEPTED);
+  assert.equal((await fixtureRpc(scoped,rpc.decideBuyerQuote,f.buyer,buyerDecision)).body.receipt?.replayed,true);
+  const buyerProof=(await fixtureRpc(scoped,rpc.getBuyerQuote,f.buyer,{...getBuyer,receiptIdempotencyKey:buyerDecision.precondition.idempotencyKey})).body;
+  assert.equal(buyerProof.confirmedMutation?.originalRequestId,buyerAccepted.body.receipt?.requestId);
+  assert.equal(buyerProof.quote?.outcome,BuyerQuoteOutcome.ACCEPTED);
+  assert.equal((await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:buyerQuoteId})).body.quote?.acceptance?.source,"scoped_buyer");
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_quote_events WHERE tenant=? AND quote_id=? AND action='accept'","tenant-a",buyerQuoteId))[0]?.n,1);
+  await fixtureRpc(dispatch,rpc.revokeQuoteGrant,admin,{grantId:buyerGrantId,quoteId:buyerQuoteId,precondition:pre(1n)});
+  assert.equal((await fixtureRpcError(scoped,rpc.getBuyerQuote,f.buyer,getBuyer)).status,403);
+  const declineQuoteId="quote-buyer-decline-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:declineQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:declineQuoteId,precondition:pre(1n)});
+  await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId:declineQuoteId,precondition:pre(2n)});
+  const declineGrantId="buyer-grant-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,{...buyerGrantInput,grantId:declineGrantId,quoteId:declineQuoteId,precondition:key()});
+  const declineScoped:RpcDispatch=(path,options)=>dispatch(path,{...options,headers:{...options.headers,"x-crm-buyer-grant":declineGrantId}});
+  const declineView=(await fixtureRpc(declineScoped,rpc.getBuyerQuote,f.buyer,{grantId:declineGrantId,expectedGrantVersion:1n})).body.quote;
+  assert.ok(declineView?.canDecide);
+  const declineInput={grantId:declineGrantId,expectedGrantVersion:1n,quoteRevision:1n,termsSha256:declineView.termsSha256,
+    outcome:BuyerQuoteOutcome.DECLINED,precondition:pre(3n)};
+  const declined=await fixtureRpc(declineScoped,rpc.decideBuyerQuote,f.buyer,declineInput);
+  assert.equal(declined.body.outcome,BuyerQuoteOutcome.DECLINED);
+  assert.equal((await fixtureRpc(declineScoped,rpc.decideBuyerQuote,f.buyer,declineInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpc(dispatch,rpc.getQuote,admin,{quoteId:declineQuoteId})).body.quote?.buyerDeclined,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.recordCustomerAcceptance,admin,{quoteId:declineQuoteId,source:"email",evidenceRef:"forbidden-after-decline",occurredAt:ts(Date.now()),precondition:pre(3n)})).status,409);
+  assert.equal((await fixtureRpcError(declineScoped,rpc.decideBuyerQuote,f.buyer,{...declineInput,outcome:BuyerQuoteOutcome.ACCEPTED,precondition:pre(3n)})).status,409);
+  console.log(JSON.stringify({event:"crm.native.scoped-buyer",result:"PASS",signed_subject:true,no_enrollment:true,immutable_revision:true,acceptance_replay:true,revocation:true,decline:true}));
   const cancellationQuoteId="quote-order-cancel-"+randomUUID();
   await fixtureRpc(dispatch,rpc.cloneQuote,admin,{
     quoteId:cancellationQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,
