@@ -37,6 +37,9 @@ export function ContractsScreen({initialAccountId="",initialContractId=""}:{init
   const [createService,setCreateService]=useState(()=>serviceDraft());
   const [obligations,setObligations]=useState("");
   const [renewal,setRenewal]=useState("");
+  const [renewalEnd,setRenewalEnd]=useState("");
+  const [renewalBasis,setRenewalBasis]=useState("");
+  const [renewalReason,setRenewalReason]=useState("");
   const [evidence,setEvidence]=useState("");
   const [reason,setReason]=useState("");
   const [termination,setTermination]=useState("");
@@ -121,7 +124,8 @@ export function ContractsScreen({initialAccountId="",initialContractId=""}:{init
         <p>Заказ: {visible.source.orderId} / v{visible.source.orderVersion.toString()} · Quote: {visible.source.quoteId} / редакция {visible.source.quoteRevision.toString()}</p>
         <p>Итого: {sourceMoney(visible.source,visible.source.netMinor)} · сборы: {sourceMoney(visible.source,visible.source.chargesMinor)}</p>
         {visible.source.lines.map((line,index)=><p key={line.catalogItemVersionId+":"+index.toString()}>
-          {line.itemName} · {line.quantity} · {sourceMoney(visible.source,line.netMinor)} · Catalog {line.catalogItemVersionId} / Price book {line.priceBookVersionId}
+          {line.itemName} · {line.quantity} · {sourceMoney(visible.source,line.netMinor)} · Catalog {line.catalogItemVersionId} / Price book {line.priceBookVersionId} / Price Entry {line.priceEntryId}
+          {line.promotion&&<> · Промоцена: {line.promotion.sourceReference} · v{line.promotion.sourceVersion.toString()}</>}
         </p>)}
       </>}
       <p>Создан: {dateText(visible.createdAt)} · Обновлён: {dateText(visible.updatedAt)}</p>
@@ -132,6 +136,7 @@ export function ContractsScreen({initialAccountId="",initialContractId=""}:{init
         <p>{revision.terms?.terms}</p>
         <p>Обязательства: {revision.terms?.obligations.join("; ")||"—"}</p>
         <p>Продление: {revision.terms?.renewalReference||"—"}</p>
+        {revision.renewedFromRevision!==undefined&&<p>Записанное продление редакции v{revision.renewedFromRevision.toString()}</p>}
         <ServiceTermsSummary value={revision.terms?.serviceTerms?.defaults}/>
         {revision.terms?.serviceTerms?.lines.map(l=><section key={l.line?.lineIndex}><h4>Позиция {(l.line?.lineIndex??0)+1}</h4>{l.agreedPlan&&<p>Тариф {l.agreedPlan.planId} v{l.agreedPlan.version.toString()}</p>}<ServiceTermsSummary value={l.terms}/></section>)}
       </Card>)}
@@ -156,6 +161,23 @@ export function ContractsScreen({initialAccountId="",initialContractId=""}:{init
         <Button disabled={busy||!termination||!reason.trim()} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.contracts.terminateContract,{
           contractId:selected.contractId,effectiveAt:timestamp(termination),reason,precondition:pre()
         },selected.contractId),()=>refresh(selected.contractId))}>Расторгнуть договор</Button>
+      </Card>}
+      {canWrite&&!historical&&selected?.execution&&!selected.termination&&selected.effectiveState!==ContractState.EXPIRED&&<Card title="Продлить договор">
+        <p>Следующий период начинается точно в момент истечения последней редакции: {dateText(selected.revisions.at(-1)?.terms?.expiresAt)}. Условия и коммерческая линия сохраняются. Продление не подтверждает оплату или электронную подпись.</p>
+        <FormGrid>
+          <TextField label="Окончание нового периода" type="datetime-local" value={renewalEnd} onChange={e=>{setRenewalEnd(e.target.value);mutation.changed();}}/>
+          <TextField label="Основание продления" value={renewalBasis} onChange={e=>{setRenewalBasis(e.target.value);mutation.changed();}}/>
+          <TextField label="Причина продления" value={renewalReason} onChange={e=>{setRenewalReason(e.target.value);mutation.changed();}}/>
+        </FormGrid>
+        <Button disabled={busy||!renewalEnd||!renewalBasis.trim()||!renewalReason.trim()} onClick={()=>void mutation.runIntent(()=>{
+          const previous=selected.revisions.at(-1);
+          if(!previous?.terms?.expiresAt)throw Error("Нет точной предыдущей редакции");
+          return prepareMutation(api.contracts.amendContract,{
+            contractId:selected.contractId,renewFromRevision:previous.version,
+            terms:{effectiveFrom:previous.terms.expiresAt,expiresAt:timestamp(renewalEnd),terms:previous.terms.terms,obligations:previous.terms.obligations,serviceTerms:previous.terms.serviceTerms,renewalReference:renewalBasis.trim()},
+            reason:renewalReason.trim(),precondition:pre()
+          },selected.contractId);
+        },async()=>{await refresh(selected.contractId);setRenewalEnd("");setRenewalBasis("");setRenewalReason("");})}>Записать продление</Button>
       </Card>}
       {canWrite&&!historical&&selected?.execution&&!selected.termination&&selected.effectiveState!==ContractState.EXPIRED&&
         <ContractLineTermsEditor key={selected.contractId+":"+selected.version.toString()} contract={selected} disabled={busy}

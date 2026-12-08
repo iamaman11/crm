@@ -78,6 +78,7 @@ enum ContactPointKindState {
     Postal,
     Web,
     Messaging,
+    Social,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +150,7 @@ impl From<ContactPointKind> for ContactPointKindState {
             ContactPointKind::Postal => Self::Postal,
             ContactPointKind::Web => Self::Web,
             ContactPointKind::Messaging => Self::Messaging,
+            ContactPointKind::Social => Self::Social,
         }
     }
 }
@@ -161,6 +163,7 @@ impl From<ContactPointKindState> for ContactPointKind {
             ContactPointKindState::Postal => Self::Postal,
             ContactPointKindState::Web => Self::Web,
             ContactPointKindState::Messaging => Self::Messaging,
+            ContactPointKindState::Social => Self::Social,
         }
     }
 }

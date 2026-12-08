@@ -1,17 +1,23 @@
 #![forbid(unsafe_code)]
 
-//! Typed business domain for Telegram conversations.
+//! Typed business domain for communications.
 //!
 //! This owner stores account metadata, grants, conversation identity, encrypted
 //! messages, scoped reply permits, outbox state and durable update cursors. It
 //! contains no MTProto/Grammers types, network code, UI code or session secrets.
 
+pub mod channel;
 pub mod domain;
 
+pub use channel::*;
 pub use domain::*;
 
 pub const MODULE_ID: &str = "crm.communications";
 pub const ACCOUNT_RECORD_TYPE: &str = "communications.telegram_account";
+pub const EMAIL_ACCOUNT_RECORD_TYPE: &str = "communications.email_account";
+pub const EMAIL_GRANT_RECORD_TYPE: &str = "communications.email_account_grant";
+pub const EMAIL_OBSERVATION_RECORD_TYPE: &str = "communications.email_observation";
+pub const EMAIL_DRAFT_RECORD_TYPE: &str = "communications.email_draft";
 pub const GRANT_RECORD_TYPE: &str = "communications.telegram_account_grant";
 pub const CONVERSATION_RECORD_TYPE: &str = "communications.telegram_conversation";
 pub const MESSAGE_RECORD_TYPE: &str = "communications.telegram_message";

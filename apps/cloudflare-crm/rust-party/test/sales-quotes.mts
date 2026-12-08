@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import {exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest,exportConfigurationProfile,parseConfigurationProfile,configurationImportRequest} from "../../../../packages/client/src/cloudflare.ts";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {CatalogService,CatalogItemKind,CatalogLifecycle,ConfigurationRuleKind} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
-import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
+import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,QuoteGrantAction} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -33,7 +34,8 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal((await fixtureRpc(dispatch,catalog.addPriceEntry,admin,{
     priceEntryId:entryId,priceBookId:bookId,priceBookVersionId:bookVersion,
     catalogItemId:itemId,catalogItemVersionId:itemVersion,unitAmount:{minorUnits:5n,currencyCode:"USD"},
-    quantityMin:"1",customerAccountId:f.accountId,effectiveFrom:ts(Date.now()-3600000),precondition:pre(1n)
+    quantityMin:"1",customerAccountId:f.accountId,effectiveFrom:ts(Date.now()-3600000),effectiveTo:ts(Date.now()+7*86400000),
+    promotion:{sourceReference:"fixture-approved-campaign",sourceVersion:7n},precondition:pre(1n)
   })).status,200);
   assert.equal((await fixtureRpc(dispatch,catalog.publishPriceBook,admin,{priceBookId:bookId,versionId:bookVersion,precondition:pre(1n)})).status,200);
   const configurationId="quote-config-"+randomUUID();
@@ -132,6 +134,8 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(calc?.currencyPrecision,2);
   assert.equal(calc?.reviewRequired,true);
   assert.equal(calc?.lines[0]?.priceEntryId,entryId);
+  assert.equal(calc?.lines[0]?.promotion?.sourceReference,"fixture-approved-campaign");
+  assert.equal(calc?.lines[0]?.promotion?.sourceVersion,7n);
   assert.equal(calc?.lines[0]?.catalogItemVersionId,itemVersion);
   assert.equal(calc?.lines[0]?.priceBookVersionId,bookVersion);
   assert.equal(calc?.lines[0]?.configuration?.configurationVersionId,configurationVersion1);
@@ -149,20 +153,76 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.equal(quoteConfig[0]?.catalog_item_version_id,itemVersion);
   const read=await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId});
   assert.deepEqual(read.body.quote?.calculation?.economics,calc?.economics);
+  assert.deepEqual(read.body.quote?.calculation?.lines[0]?.promotion,calc?.lines[0]?.promotion);
   assert.equal(read.body.canMutate,false);
   assert.equal(read.body.quote?.actions?.revise,false);
   const submit=await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId,precondition:pre(1n)});
   assert.equal(submit.body.quote?.status,QuoteStatus.SUBMITTED);
+  const reviewQueue={allDeals:true,reviewableOnly:true,status:QuoteStatus.SUBMITTED,page:{pageSize:100}};
+  assert.ok((await fixtureRpc(dispatch,rpc.listQuotes,reviewer,reviewQueue)).body.quotes.some(q=>q.quoteId===quoteId));
+  assert.ok(!(await fixtureRpc(dispatch,rpc.listQuotes,admin,reviewQueue)).body.quotes.some(q=>q.quoteId===quoteId));
+  assert.equal((await fixtureRpcError(dispatch,rpc.listQuotes,viewer,reviewQueue)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,admin,{quoteId,precondition:pre(2n)})).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.approveQuote,viewer,{quoteId,precondition:pre(2n)})).status,403);
   const approved=await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId,precondition:pre(2n)});
   assert.equal(approved.body.quote?.status,QuoteStatus.APPROVED);
   assert.equal(approved.body.quote?.acceptance,undefined);
+  assert.deepEqual(approved.body.quote?.calculation?.lines[0]?.promotion,calc?.lines[0]?.promotion);
+  const queue=await fixtureRpc(dispatch,rpc.listQuotes,admin,{allDeals:true,status:QuoteStatus.APPROVED,page:{pageSize:100}});
+  assert.ok(queue.body.quotes.some(q=>q.quoteId===quoteId&&q.revision===1n&&q.version===3n));
+  assert.ok(queue.body.quotes.every(q=>q.status===QuoteStatus.APPROVED));
+  assert.equal((await fixtureRpcError(dispatch,rpc.listQuotes,viewer,{allDeals:true})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listQuotes,admin,{allDeals:true,dealId:f.dealId})).status,400);
+  const filtered=await fixtureRpc(dispatch,rpc.listQuotes,viewer,{dealId:f.dealId,status:QuoteStatus.APPROVED,page:{pageSize:100}});
+  const approvedAdmin=queue.body.quotes.find(q=>q.quoteId===quoteId);
+  const approvedViewer=filtered.body.quotes.find(q=>q.quoteId===quoteId);
+  assert.ok(approvedAdmin&&approvedViewer);
+  assert.equal(approvedViewer.status,approvedAdmin.status);
+  assert.equal(approvedViewer.version,approvedAdmin.version);
+  assert.equal(approvedViewer.revision,approvedAdmin.revision);
+  assert.deepEqual(approvedViewer.calculation,approvedAdmin.calculation);
+  assert.equal(approvedViewer.actions?.accept,false);
+  assert.equal((await fixtureRpc(dispatch,rpc.listQuotes,tenantB,{allDeals:true,status:QuoteStatus.APPROVED,page:{pageSize:100}})).body.quotes.some(q=>q.quoteId===quoteId),false);
+  const grantId="quote-grant-"+randomUUID();
+  const grantInput={grantId,quoteId,quoteRevision:1n,quoteVersion:3n,subject:"native-viewer@example.test",
+    action:QuoteGrantAction.VIEW_QUOTE,expiresAt:ts(Date.now()+60_000),precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueQuoteGrant,viewer,grantInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueQuoteGrant,admin,{...grantInput,expiresAt:ts(Date.now()-1000)})).status,400);
+  const issued=await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,grantInput);
+  assert.equal(issued.body.grant?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,grantInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueQuoteGrant,admin,{...grantInput,action:QuoteGrantAction.ACCEPT_QUOTE})).status,409);
+  const check={grantId,quoteId,expectedGrantVersion:1n,action:QuoteGrantAction.VIEW_QUOTE};
+  assert.equal((await fixtureRpc(dispatch,rpc.checkQuoteGrant,viewer,check)).body.grant?.subject,grantInput.subject);
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,admin,check)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,tenantB,check)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,viewer,{...check,action:QuoteGrantAction.ACCEPT_QUOTE})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getQuoteGrant,viewer,{grantId})).status,403);
+  const grantRead=await fixtureRpc(dispatch,rpc.getQuoteGrant,admin,{grantId,receiptIdempotencyKey:grantInput.precondition.idempotencyKey});
+  assert.equal(grantRead.body.confirmedMutation?.originalRequestId,issued.body.receipt?.requestId);
+  assert.equal(grantRead.body.grant?.effective,true);
+  assert.ok((await fixtureRpc(dispatch,rpc.listQuoteGrants,admin,{quoteId,page:{pageSize:1}})).body.grants.some(g=>g.grantId===grantId));
+  const [revoked,concurrentCheck]=await Promise.all([
+    fixtureRpcRace(dispatch,rpc.revokeQuoteGrant,admin,{grantId,quoteId,precondition:pre(1n)}),
+    fixtureRpcRace(dispatch,rpc.checkQuoteGrant,viewer,check)
+  ]);
+  assert.equal(revoked.status,200);
+  assert.equal(revoked.body?.grant?.version,2n);
+  assert.ok(revoked.body?.grant?.revokedAt);
+  assert.ok([200,403].includes(concurrentCheck.status));
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,viewer,check)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,viewer,{...check,expectedGrantVersion:2n})).status,403);
+  const staleGrantId="quote-grant-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,{...grantInput,grantId:staleGrantId,precondition:key()});
   const acceptance={quoteId,source:"email",evidenceRef:"message-"+randomUUID(),occurredAt:ts(Date.now()),precondition:pre(3n)};
   assert.equal((await fixtureRpcError(dispatch,rpc.recordCustomerAcceptance,admin,{...acceptance,occurredAt:ts(Date.now()-60000)})).status,400);
   assert.equal((await fixtureRpcError(dispatch,rpc.recordCustomerAcceptance,admin,{...acceptance,evidenceRef:""})).status,400);
   const accepted=await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,acceptance);
   assert.equal(accepted.body.quote?.status,QuoteStatus.ACCEPTED);
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkQuoteGrant,viewer,{...check,grantId:staleGrantId})).status,403);
+  assert.equal((await fixtureRpc(dispatch,rpc.getQuoteGrant,admin,{grantId:staleGrantId})).body.grant?.effective,false);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_quote_grant_events g JOIN crm_audit a ON a.tenant_id=g.tenant AND a.subject_id=g.grant_id AND a.request_id=g.request_id WHERE g.tenant=? AND g.grant_id=?","tenant-a",grantId))[0]?.n,2);
+  console.log(JSON.stringify({event:"crm.native.quote-grants",result:"PASS",exact_scope:true,subject:true,revocation:true,stale_quote:true,replay:true,tenant:true}));
   assert.equal(accepted.body.quote?.acceptance?.evidenceRef,acceptance.evidenceRef);
   assert.equal((await fixtureRpc(dispatch,rpc.recordCustomerAcceptance,admin,acceptance)).body.receipt?.replayed,true);
   // Two concurrent requests from the independent reviewer race to approve the same submitted version. Exactly one
@@ -287,8 +347,50 @@ export async function verifySalesQuotes(f:Fixture) {
   const expires=Date.now()+3000;
   await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:expiringId,sourceQuoteId:quoteId,sourceRevision:2n,expiresAt:ts(expires),precondition:key()});
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,expires-Date.now()+100)));
+  const elapsed=(await fixtureRpc(dispatch,rpc.getQuote,viewer,{quoteId:expiringId})).body.quote;
+  assert.equal(elapsed?.status,QuoteStatus.DRAFT);
+  assert.equal(elapsed?.effectiveStatus,QuoteStatus.EXPIRED);
+  assert.ok((await fixtureRpc(dispatch,rpc.listQuotes,admin,{allDeals:true,status:QuoteStatus.EXPIRED,page:{pageSize:100}})).body.quotes.some(q=>q.quoteId===expiringId));
+  assert.ok(!(await fixtureRpc(dispatch,rpc.listQuotes,admin,{allDeals:true,status:QuoteStatus.DRAFT,page:{pageSize:100}})).body.quotes.some(q=>q.quoteId===expiringId));
   assert.equal((await fixtureRpc(dispatch,rpc.expireQuote,admin,{quoteId:expiringId,precondition:pre(1n)})).body.quote?.status,QuoteStatus.EXPIRED);
   await verifyBrowserWrites(f,{bookVersion,itemId,itemVersion,itemSku:item.sku,configurationId,configurationVersionId:configurationVersion2});
+  const exportedConfiguration=(await fixtureRpc(dispatch,catalog.getCatalogConfiguration,admin,{
+    configurationId,versionId:configurationVersion1
+  })).body.configuration;
+  assert.ok(exportedConfiguration?.publishedAt);
+  const portableConfiguration=exportConfigurationProfile([exportedConfiguration]);
+  assert.deepEqual(parseConfigurationProfile(portableConfiguration),[exportedConfiguration]);
+  assert.throws(()=>parseConfigurationProfile(exportConfigurationProfile([exportedConfiguration,exportedConfiguration])));
+  const sameConfiguration=await configurationImportRequest(exportedConfiguration);
+  assert.equal((await fixtureRpcError(dispatch,catalog.createCatalogConfiguration,viewer,sameConfiguration)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,catalog.createCatalogConfiguration,admin,sameConfiguration)).status,409);
+  const transferred={...exportedConfiguration,configurationId:"transfer-config-"+randomUUID(),versionId:"transfer-config-v-"+randomUUID()};
+  const transferCommand=await configurationImportRequest(parseConfigurationProfile(exportConfigurationProfile([transferred]))[0]!);
+  const transfer=(await fixtureRpc(dispatch,catalog.createCatalogConfiguration,admin,transferCommand)).body;
+  assert.equal(transfer.configuration?.publishedAt,undefined);
+  assert.equal(transfer.configuration?.versionNumber,1n);
+  assert.deepEqual(transfer.configuration?.optionGroups,transferred.optionGroups);
+  assert.deepEqual(transfer.configuration?.bundles,transferred.bundles);
+  assert.deepEqual(transfer.configuration?.rules,transferred.rules);
+  const transferReplay=(await fixtureRpc(dispatch,catalog.createCatalogConfiguration,admin,transferCommand)).body;
+  assert.equal(transferReplay.receipt?.replayed,true);
+  assert.equal(transferReplay.receipt?.originalRequestId,transfer.receipt?.originalRequestId);
+  assert.equal((await fixtureRpcError(dispatch,catalog.getCatalogConfiguration,tenantB,{configurationId:transferred.configurationId,versionId:transferred.versionId})).status,404);
+  const configurationItem=(await fixtureRpc(dispatch,catalog.getCatalogItem,admin,{itemId:exportedConfiguration.itemId,versionId:exportedConfiguration.itemVersionId})).body.item;
+  assert.ok(configurationItem?.publishedAt);
+  const foreignItemCommand=await catalogItemImportRequest(parseCatalogItemProfile(exportCatalogItemProfile([configurationItem]))[0]!);
+  await fixtureRpc(dispatch,catalog.createCatalogItem,tenantB,foreignItemCommand);
+  await fixtureRpc(dispatch,catalog.publishCatalogItem,tenantB,{itemId:configurationItem.itemId,versionId:configurationItem.versionId,precondition:pre(1n)});
+  const foreignConfig=(await fixtureRpc(dispatch,catalog.createCatalogConfiguration,tenantB,sameConfiguration)).body.configuration;
+  assert.ok(foreignConfig);
+  assert.equal(foreignConfig.versionId,exportedConfiguration.versionId);
+  assert.equal(foreignConfig.publishedAt,undefined);
+  assert.deepEqual(foreignConfig.optionGroups,exportedConfiguration.optionGroups);
+  assert.deepEqual(foreignConfig.bundles,exportedConfiguration.bundles);
+  assert.deepEqual(foreignConfig.rules,exportedConfiguration.rules);
+  assert.equal((await fixtureRpc(dispatch,catalog.createCatalogConfiguration,tenantB,sameConfiguration)).body.receipt?.replayed,true);
+  assert.deepEqual((await fixtureRpc(dispatch,catalog.getCatalogConfiguration,admin,{configurationId,versionId:configurationVersion1})).body.configuration,exportedConfiguration);
+  console.log(JSON.stringify({event:"crm.catalog.configuration.cross-tenant",result:"PASS",source_sha:f.sourceSha,exact_rules:true,replay:true,source_unchanged:true}));
 
   // A newer catalog item version must invalidate approval of a submitted old revision.
   const staleId="quote-stale-"+randomUUID();
@@ -383,7 +485,13 @@ async function verifyBrowser(f:Fixture,quoteId:string) {
         assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
         const section=page.getByRole("region",{name:"Коммерческие предложения"});
         await section.getByRole("heading",{name:"Коммерческие предложения",exact:true}).waitFor();
-        await section.getByRole("button",{name:new RegExp(quoteId)}).click();
+        const quoteButton=section.getByRole("button",{name:new RegExp(quoteId)});
+        const listLabel=await quoteButton.textContent();
+        await section.getByRole("button",{name:"Доска предложений",exact:true}).click();
+        await section.getByRole("region",{name:"Доска предложений",exact:true}).waitFor();
+        assert.equal(await quoteButton.textContent(),listLabel);
+        await section.getByRole("button",{name:"Список предложений",exact:true}).click();
+        await quoteButton.click();
         await section.getByRole("heading",{name:"История предложения",exact:true}).waitFor();
         await section.getByText("Маржа соответствует установленному порогу.",{exact:true}).first().waitFor();
         await section.getByText(/Валовая маржа:.*25\.00 %/).first().waitFor();
@@ -479,6 +587,35 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
       await validate("cpu-x86,os-linux");
       await catalogPage.getByText("Конфигурация допустима",{exact:true}).waitFor();
       await catalogPage.getByText("Проверенная версия: "+catalog.configurationVersionId+" · товар: "+catalog.itemVersion,{exact:true}).waitFor();
+      const exportConfig=catalogPage.waitForResponse(r=>r.url().endsWith("/crm.catalog.v2.CatalogService/GetCatalogConfiguration")&&r.request().method()==="POST");
+      await catalogPage.getByRole("button",{name:"Экспорт конфигурации",exact:true}).click();
+      const exportConfigResponse=await exportConfig;
+      assert.equal(exportConfigResponse.status(),200);
+      assert.equal(exportConfigResponse.headers()["x-crm-source-sha"],f.sourceSha);
+      const configField=catalogPage.getByLabel("Профиль переноса конфигураций",{exact:true});
+      await catalogPage.waitForFunction(()=>document.querySelector<HTMLTextAreaElement>("#catalog-configuration-profile")?.value.includes('"profileVersion"'));
+      assert.equal(await configField.count(),1,"The accessible configuration field name remains stable after export");
+      const configs=parseConfigurationProfile(await configField.inputValue());
+      assert.equal(configs[0]?.versionId,catalog.configurationVersionId);
+      assert.ok(configs[0]);
+      const copy={...configs[0],configurationId:"browser-transfer-"+randomUUID(),versionId:"browser-transfer-v-"+randomUUID()};
+      await configField.fill(exportConfigurationProfile([copy]));
+      const clickImport=async()=>{
+        const pending=catalogPage.waitForResponse(r=>r.url().endsWith("/crm.catalog.v2.CatalogService/CreateCatalogConfiguration")&&r.request().method()==="POST");
+        await catalogPage.getByRole("button",{name:"Импорт конфигураций в черновики",exact:true}).click();
+        const response=await pending;
+        assert.equal(response.status(),200);
+        assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+      };
+      await clickImport();
+      await catalogPage.getByText(copy.configurationId+" · создан черновик",{exact:false}).waitFor();
+      await clickImport();
+      await catalogPage.getByText(copy.configurationId+" · повтор квитанции",{exact:false}).waitFor();
+      const readCopy=(await fixtureRpc(f.dispatch,CatalogService.method.getCatalogConfiguration,f.admin,{configurationId:copy.configurationId,versionId:copy.versionId})).body.configuration;
+      assert.equal(readCopy?.publishedAt,undefined);
+      assert.deepEqual(readCopy?.rules,copy.rules);
+      assert.deepEqual(readCopy?.bundles,copy.bundles);
+      assert.deepEqual(readCopy?.optionGroups,copy.optionGroups);
       const savedCost=catalogPage.getByRole("region",{name:"Сохранённая себестоимость"});
       await savedCost.getByText(/fixture-cost-v1/).waitFor();
       const sku="COST-"+randomUUID().slice(0,8);
@@ -529,7 +666,15 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
       try {
         await author.section.getByRole("button",{name:"Создать предложение",exact:true}).click();
         await author.section.getByLabel("Версия прайс-листа",{exact:true}).selectOption(catalog.bookVersion);
+        const itemSearch=author.section.getByLabel("Поиск позиции предложения",{exact:true});
+        await itemSearch.fill(catalog.itemSku);
+        await itemSearch.press("Enter");
         await author.section.getByLabel("Позиция каталога 1",{exact:true}).selectOption(catalog.itemVersion);
+        const changedSearch=author.page.waitForResponse(response=>response.url().endsWith("/crm.catalog.v2.CatalogService/ListCatalogItems"));
+        await itemSearch.fill("not-a-catalog-item-"+randomUUID());
+        await itemSearch.press("Enter");
+        assert.equal((await changedSearch).status(),200);
+        assert.equal(await author.section.getByLabel("Позиция каталога 1",{exact:true}).inputValue(),catalog.itemVersion);
         await author.section.getByLabel("Количество 1",{exact:true}).fill("1");
         await author.section.getByLabel("Скидка bps 1",{exact:true}).fill("1000");
         await author.section.getByLabel("Конфигурация 1",{exact:true}).selectOption(catalog.configurationVersionId);
@@ -581,10 +726,28 @@ async function verifyBrowserWrites(f:Fixture, catalog:{bookVersion:string;itemId
       const reviewer=await open(f.reviewer);
       let approveRequest:string;
       try {
-        await reviewer.section.getByRole("button",{name:new RegExp(quoteId)}).click();
+        await reviewer.page.goto(f.base+"/#sales");
+        const queue=reviewer.page.getByRole("region",{name:"Рабочая очередь предложений"});
+        await queue.getByRole("button",{name:"Открыть очередь",exact:true}).click();
+        await queue.getByLabel("Только доступные мне на согласование",{exact:true}).check();
+        await queue.getByRole("link",{name:quoteId,exact:true}).click();
+        await reviewer.section.getByRole("heading",{name:"Предложение "+quoteId,exact:true}).waitFor();
+        await reviewer.page.reload();
+        await reviewer.section.getByRole("heading",{name:"Предложение "+quoteId,exact:true}).waitFor();
         approveRequest=await clickRpc(reviewer.page,reviewer.section.getByRole("button",{name:"Согласовать",exact:true}),"ApproveQuote");
         await reviewer.section.getByRole("button",{name:new RegExp(quoteId+" · Внутренне согласовано")}).waitFor();
         assert.equal((await f.sql("SELECT status,actor,acceptance_evidence FROM crm_sales_quote_events WHERE tenant=? AND request_id=?","tenant-a",approveRequest))[0]?.acceptance_evidence,null);
+        const grants=reviewer.section.getByRole("region",{name:"Ограниченные права на предложение"});
+        await grants.getByLabel("Подтверждённый получатель права",{exact:true}).selectOption("native-viewer@example.test");
+        await grants.getByLabel("Срок действия права",{exact:true}).fill(new Date(Date.now()+60_000).toISOString().slice(0,23));
+        await clickRpc(reviewer.page,grants.getByRole("button",{name:"Выдать ограниченное право",exact:true}),"IssueQuoteGrant");
+        await grants.getByText(/native-viewer@example.test.*Действует/).waitFor();
+        await reviewer.page.reload();
+        await reviewer.section.getByRole("button",{name:new RegExp(quoteId)}).click();
+        await grants.getByText(/native-viewer@example.test.*Действует/).waitFor();
+        await clickRpc(reviewer.page,grants.getByRole("button",{name:"Отозвать право",exact:true}),"RevokeQuoteGrant");
+        await grants.getByText(/native-viewer@example.test.*Отозвано/).waitFor();
+        console.log(JSON.stringify({event:"crm.browser.quote-grant",result:"PASS",issue:true,reload:true,revoke:true}));
       } finally {await reviewer.context.close();}
       const recorder=await open(f.admin);
       let acceptRequest:string;

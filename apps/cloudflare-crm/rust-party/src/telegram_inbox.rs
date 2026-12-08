@@ -128,7 +128,7 @@ pub async fn list_conversations(
         ConversationId::try_new(id).map_err(|_| OwnerConnectionError::InvalidInput)?;
     }
     let db = human_db(env, actor)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?");
     let sql = format!(
         "SELECT {CONVERSATION_COLUMNS} FROM crm_telegram_conversations c \
          JOIN crm_telegram_accounts a ON a.tenant=c.tenant AND a.account_id=c.account_id \
@@ -203,13 +203,150 @@ pub async fn list_conversations(
     })
 }
 
+#[derive(Deserialize)]
+pub struct ChannelInboxRow {
+    pub kind: String,
+    pub record_id: String,
+    pub account_id: String,
+    pub label: String,
+    pub party_id: Option<String>,
+    pub sort_at: String,
+    pub telegram_entry_key: Option<String>,
+}
+
+/// One D1 statement with current account ACL in all branches. Email observations
+/// use the same RFC thread projection as Email Inbox; drafts remain unsent records.
+pub async fn list_channel_inbox(
+    env: &Env,
+    actor: &Actor,
+    search: &str,
+    party_id: Option<&str>,
+    page_token: &str,
+    limit: u32,
+) -> Result<Page<ChannelInboxRow>> {
+    let cursor = Cursor::new(page_token, limit)?;
+    if search.chars().count() > 120 {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    if let Some(party) = party_id {
+        crm_module_sdk::RecordId::try_new(party.to_owned())
+            .map_err(|_| OwnerConnectionError::InvalidInput)?;
+    }
+    if let Some(id) = cursor.id {
+        let (kind, id) = id
+            .split_once(':')
+            .ok_or(OwnerConnectionError::InvalidInput)?;
+        match kind {
+            "telegram" => {
+                ConversationId::try_new(id).map_err(|_| OwnerConnectionError::InvalidInput)?;
+            }
+            "email" => {
+                crm_communications::EmailDraftId::try_new(id)
+                    .map_err(|_| OwnerConnectionError::InvalidInput)?;
+            }
+            "observation" => {
+                let (account, id) = id
+                    .rsplit_once(':')
+                    .ok_or(OwnerConnectionError::InvalidInput)?;
+                crm_communications::EmailAccountId::try_new(account)
+                    .map_err(|_| OwnerConnectionError::InvalidInput)?;
+                if id.len() != 64
+                    || !id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                {
+                    return Err(OwnerConnectionError::InvalidInput);
+                }
+            }
+            _ => return Err(OwnerConnectionError::InvalidInput),
+        }
+    }
+    let db = human_db(env, actor)?;
+    let access = read_grant_exists("?2");
+    let email_threads =
+        super::email_inbox::thread_projection(super::email_inbox::ThreadProjectionScope::Tenant);
+    let sql = format!(
+        "WITH RECURSIVE {email_threads}, candidates AS (\
+         SELECT 'telegram' AS kind,c.conversation_id AS record_id,c.account_id,\
+           COALESCE(NULLIF(c.peer_display_name,''),NULLIF(c.peer_username,''),CAST(c.peer_user_id AS TEXT)) AS label,\
+           c.party_id,COALESCE(c.last_message_at,0) AS sort_at,'telegram:'||c.conversation_id AS sort_id \
+         FROM crm_telegram_conversations c JOIN crm_telegram_accounts a \
+           ON a.tenant=c.tenant AND a.account_id=c.account_id \
+         WHERE c.tenant=?1 AND {access} AND (?3 IS NULL OR c.party_id=?3) \
+           AND (?4='' OR instr(lower(COALESCE(c.peer_display_name,'')),lower(?4))>0 \
+             OR instr(lower(COALESCE(c.peer_username,'')),lower(?4))>0 \
+             OR instr(lower(c.conversation_id),lower(?4))>0 OR instr(lower(c.account_id),lower(?4))>0) \
+         UNION ALL \
+         SELECT 'email',d.draft_id,d.account_id,a.address,d.party_id,d.created_at,'email:'||d.draft_id \
+         FROM crm_email_drafts d JOIN crm_email_accounts a ON a.tenant=d.tenant AND a.account_id=d.account_id \
+         WHERE d.tenant=?1 AND EXISTS(SELECT 1 FROM crm_email_account_access x \
+           WHERE x.tenant=d.tenant AND x.account_id=d.account_id AND x.identity=?2) \
+           AND (?3 IS NULL OR d.party_id=?3) \
+           AND (?4='' OR instr(lower(a.address),lower(?4))>0 OR instr(lower(d.account_id),lower(?4))>0 \
+             OR instr(lower(d.draft_id),lower(?4))>0 OR instr(lower(d.thread_id),lower(?4))>0) \
+         UNION ALL \
+         SELECT 'observation',r.message_key,r.account_id,a.address,NULL,r.occurred_at,'observation:'||r.account_id||':'||r.message_key \
+         FROM email_ranked r JOIN crm_email_accounts a ON a.tenant=?1 AND a.account_id=r.account_id \
+         WHERE r.position=1 AND ?3 IS NULL \
+           AND (?4='' OR instr(lower(a.address),lower(?4))>0 OR instr(lower(r.account_id),lower(?4))>0 \
+             OR EXISTS(SELECT 1 FROM email_thread_members member \
+               WHERE member.account_id=r.account_id AND member.thread_key=r.thread_key \
+                 AND instr(member.message_key,lower(?4))>0)) \
+         ) SELECT kind,record_id,account_id,label,party_id,CAST(sort_at AS TEXT) AS sort_at,NULL AS telegram_entry_key \
+           FROM candidates WHERE (?5 IS NULL OR candidates.sort_at<CAST(?5 AS INTEGER) \
+             OR (candidates.sort_at=CAST(?5 AS INTEGER) AND sort_id<?6)) \
+           ORDER BY candidates.sort_at DESC,sort_id DESC LIMIT ?7"
+    );
+    let mut items = bind(
+        &db,
+        &sql,
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(&actor.identity),
+            optional(party_id),
+            JsValue::from_str(search.trim()),
+            optional(cursor.time),
+            optional(cursor.id),
+            JsValue::from_f64(f64::from(limit + 1)),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .all()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .results::<ChannelInboxRow>()
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let next_page_token = if items.len() > limit as usize {
+        items.truncate(limit as usize);
+        items.last().map(|item| {
+            if item.kind == "observation" {
+                format!(
+                    "{}:{}:{}:{}",
+                    item.sort_at, item.kind, item.account_id, item.record_id
+                )
+            } else {
+                format!("{}:{}:{}", item.sort_at, item.kind, item.record_id)
+            }
+        })
+    } else {
+        None
+    };
+    Ok(Page {
+        items,
+        next_page_token,
+    })
+}
+
+mod content_search;
+pub(crate) use content_search::search_channel_content;
+
 pub async fn get_conversation(
     env: &Env,
     actor: &Actor,
     conversation_id: &ConversationId,
 ) -> Result<ConversationView> {
     let db = human_db(env, actor)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?");
     let sql = format!(
         "SELECT {CONVERSATION_COLUMNS} FROM crm_telegram_conversations c \
          JOIN crm_telegram_accounts a ON a.tenant=c.tenant AND a.account_id=c.account_id \
@@ -254,11 +391,16 @@ pub struct TimelineRow {
     pub actor_membership_version: Option<String>,
     pub reply_permit_id: Option<String>,
     pub message_state: Option<MessageState>,
+    pub media_kind: Option<String>,
+    pub media_source_id: Option<String>,
+    pub media_type: Option<String>,
+    pub media_size_bytes: Option<String>,
     pub outbox_state: Option<OutboxState>,
     pub recorded_at: Option<String>,
     pub edited_at: Option<String>,
     pub deleted_at: Option<String>,
     pub error_code: Option<String>,
+    pub dispatch_attempts: Option<u32>,
     pub retry_after: Option<String>,
     pub updated_at: Option<String>,
     body_ciphertext: Option<Vec<u8>>,
@@ -276,10 +418,20 @@ pub async fn list_messages(
     env: &Env,
     actor: &Actor,
     conversation_id: &ConversationId,
+    content_query: &str,
     page_token: &str,
     limit: u32,
+    exact_entry_key: &str,
 ) -> Result<Page<TimelineView>> {
     let cursor = Cursor::new(page_token, limit)?;
+    let query = if content_query.is_empty() {
+        None
+    } else {
+        Some(
+            crm_communications::ChannelContentQuery::try_new(content_query)
+                .map_err(|_| OwnerConnectionError::InvalidInput)?,
+        )
+    };
     if let Some(id) = cursor.id {
         let (kind, id) = id
             .split_once(':')
@@ -296,10 +448,19 @@ pub async fn list_messages(
             _ => return Err(OwnerConnectionError::InvalidInput),
         }
     }
+    let exact = if exact_entry_key.is_empty() {
+        None
+    } else {
+        if query.is_some() || !page_token.is_empty() {
+            return Err(OwnerConnectionError::InvalidInput);
+        }
+        content_search::validate_timeline_key(exact_entry_key)?;
+        Some(exact_entry_key)
+    };
     // Unknown and inaccessible direct URLs receive the same denial.
     get_conversation(env, actor, conversation_id).await?;
     let db = human_db(env, actor)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?");
     // ACL is applied inside the statement before pagination and decryption.
     // A provider message may have been observed before its exact receipt.
     // Project the late acceptance without rewriting the original observation
@@ -323,7 +484,8 @@ pub async fn list_messages(
            NULL AS outbox_state,CAST(m.recorded_at AS TEXT) AS recorded_at,\
            CAST(m.edited_at AS TEXT) AS edited_at,CAST(m.deleted_at AS TEXT) AS deleted_at,\
            NULL AS error_code,NULL AS retry_after,NULL AS updated_at,\
-           m.body_ciphertext,m.body_nonce,m.encryption_key_version,CAST(m.version AS TEXT) AS version \
+           m.body_ciphertext,m.body_nonce,m.encryption_key_version,CAST(m.version AS TEXT) AS version,m.media_kind,m.media_source_id,m.media_type,\
+           CAST(m.media_size_bytes AS TEXT) AS media_size_bytes,NULL AS dispatch_attempts,receipt.outbox_id AS linked_outbox_id \
            FROM crm_telegram_messages m JOIN accessible c \
            ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id \
            LEFT JOIN crm_telegram_outbox receipt ON receipt.tenant=m.tenant \
@@ -336,7 +498,9 @@ pub async fn list_messages(
            o.actor_identity,CAST(o.actor_membership_version AS TEXT),o.reply_permit_id,\
            NULL,o.state,NULL,NULL,NULL,o.error_code,CAST(o.retry_after AS TEXT),\
            CAST(o.updated_at AS TEXT),o.body_ciphertext,o.body_nonce,o.encryption_key_version,\
-           CAST(o.version AS TEXT) FROM crm_telegram_outbox o JOIN accessible c \
+           CAST(o.version AS TEXT),NULL,NULL,NULL,NULL,\
+           (SELECT count(*) FROM crm_telegram_dispatch_attempts a WHERE a.tenant=o.tenant AND a.outbox_id=o.outbox_id),NULL \
+           FROM crm_telegram_outbox o JOIN accessible c \
            ON c.tenant=o.tenant AND c.conversation_id=o.conversation_id AND c.account_id=o.account_id \
            WHERE NOT EXISTS (SELECT 1 FROM crm_telegram_messages m WHERE m.tenant=o.tenant \
              AND m.conversation_id=o.conversation_id AND m.provider_message_id=o.provider_message_id \
@@ -344,6 +508,7 @@ pub async fn list_messages(
          ) SELECT * FROM entries \
          WHERE (? IS NULL OR CAST(sort_at AS INTEGER)<CAST(? AS INTEGER) \
            OR (CAST(sort_at AS INTEGER)=CAST(? AS INTEGER) AND sort_id<?)) \
+           AND (? IS NULL OR sort_id=? OR 'outbox:'||linked_outbox_id=?) \
          ORDER BY CAST(sort_at AS INTEGER) DESC,sort_id DESC LIMIT ?"
     );
     let [time_present, time_before, time_equal, cursor_id] = cursor.bindings();
@@ -358,6 +523,9 @@ pub async fn list_messages(
             time_before,
             time_equal,
             cursor_id,
+            optional(exact),
+            optional(exact),
+            optional(exact),
             JsValue::from_f64(f64::from(limit + 1)),
         ],
     )
@@ -396,8 +564,18 @@ pub async fn list_messages(
             (None, None, None) if row.message_state == Some(MessageState::Tombstoned) => None,
             _ => return Err(OwnerConnectionError::Storage),
         };
-        items.push(TimelineView { row, body_text });
+        // Cursor is based on inspected rows, even when a page has no hits.
+        // Deleted messages have no searchable text; local outbox remains typed.
+        if query.as_ref().is_none_or(|query| {
+            body_text
+                .as_ref()
+                .is_some_and(|body| query.matches(body.as_str()))
+        }) {
+            items.push(TimelineView { row, body_text });
+        }
     }
+    // Decryption yields to the runtime; check live grants again before disclosure.
+    get_conversation(env, actor, conversation_id).await?;
     Ok(Page {
         items,
         next_page_token,
@@ -415,7 +593,7 @@ pub async fn get_outbox(
     crm_communications::OutboxId::try_new(outbox_id)
         .map_err(|_| OwnerConnectionError::InvalidInput)?;
     let db = human_db(env, actor)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?");
     let sql = format!(
         "SELECT 'outbox' AS kind,o.outbox_id AS id,'outbox:'||o.outbox_id AS sort_id,\
          CAST(o.created_at AS TEXT) AS sort_at,o.account_id,o.conversation_id,\
@@ -425,7 +603,9 @@ pub async fn get_outbox(
          NULL AS message_state,o.state AS outbox_state,NULL AS recorded_at,NULL AS edited_at,\
          NULL AS deleted_at,o.error_code,CAST(o.retry_after AS TEXT) AS retry_after,\
          CAST(o.updated_at AS TEXT) AS updated_at,o.body_ciphertext,o.body_nonce,\
-         o.encryption_key_version,CAST(o.version AS TEXT) AS version \
+         o.encryption_key_version,CAST(o.version AS TEXT) AS version,NULL AS media_kind,\
+         NULL AS media_source_id,NULL AS media_type,NULL AS media_size_bytes,\
+         (SELECT count(*) FROM crm_telegram_dispatch_attempts x WHERE x.tenant=o.tenant AND x.outbox_id=o.outbox_id) AS dispatch_attempts \
          FROM crm_telegram_outbox o JOIN crm_telegram_accounts a \
            ON a.tenant=o.tenant AND a.account_id=o.account_id \
          WHERE o.tenant=? AND o.conversation_id=? AND o.outbox_id=? AND {access}"
@@ -460,6 +640,7 @@ pub async fn get_outbox(
             .ok_or(OwnerConnectionError::Storage)?,
     )
     .await?;
+    get_conversation(env, actor, conversation_id).await?;
     Ok(TimelineView {
         row,
         body_text: Some(body_text),
@@ -487,9 +668,13 @@ async fn conversation_receipt(
          JOIN crm_audit au ON au.tenant_id=r.tenant AND au.subject_id=r.resource_id \
            AND au.request_id=r.original_request_id AND au.action=\
              CASE r.operation WHEN 'conversation.link_party' THEN 'communications.telegram.conversation.link_party' \
-             WHEN 'conversation.assign' THEN 'communications.telegram.conversation.assign' END \
-         WHERE r.tenant=? AND r.operation IN ('conversation.link_party','conversation.assign') AND r.resource_id=? \
-           AND r.idempotency_key=? AND au.actor=? AND (? IS NULL OR r.operation=?) LIMIT 2",
+             WHEN 'conversation.assign' THEN 'communications.telegram.conversation.assign' \
+             WHEN 'conversation.mark_read' THEN 'communications.telegram.conversation.mark_read' END \
+         WHERE r.tenant=? AND r.operation IN ('conversation.link_party','conversation.assign','conversation.mark_read') AND r.resource_id=? \
+           AND r.idempotency_key=? AND au.actor=? AND (? IS NULL OR r.operation=?) \
+           AND EXISTS (SELECT 1 FROM crm_telegram_conversations c \
+             JOIN crm_telegram_account_readers readers ON readers.tenant=c.tenant AND readers.account_id=c.account_id \
+             WHERE c.tenant=r.tenant AND c.conversation_id=r.resource_id AND readers.identity=au.actor) LIMIT 2",
         &[
             JsValue::from_str(&actor.tenant),
             JsValue::from_str(conversation_id.as_str()),
@@ -609,7 +794,7 @@ pub async fn link_party(
     let next = expected_version
         .checked_add(1)
         .ok_or(OwnerConnectionError::VersionConflict)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?");
     let sql = format!(
         "UPDATE crm_telegram_conversations AS c SET party_id=?,contact_point_id=?,\
          party_link_source='manual_review',version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),\
@@ -700,7 +885,7 @@ pub async fn assign_conversation(
     let next = expected_version
         .checked_add(1)
         .ok_or(OwnerConnectionError::VersionConflict)?;
-    let access = read_grant_exists();
+    let access = read_grant_exists("?");
     let sql = format!(
         "UPDATE crm_telegram_conversations AS c SET assigned_kind=?,assigned_id=?,\
          version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),updated_by=?,\
@@ -737,6 +922,103 @@ pub async fn assign_conversation(
     match conversation_receipt(&db, actor, id, key, Some("conversation.assign")).await? {
         Some(row) if row.digest == digest_hex => link_confirmation(row, request_id),
         Some(_) => Err(OwnerConnectionError::VersionConflict),
+        None => Err(OwnerConnectionError::CommitUnconfirmed),
+    }
+}
+
+/// Clear the shared CRM inbox unread count explicitly, never on a read RPC.
+/// The observed version protects new messages arriving while the user reads.
+/// Current resource access is checked again inside the atomic D1 write.
+pub async fn mark_conversation_read(
+    env: &Env,
+    actor: &Actor,
+    id: &ConversationId,
+    expected_version: i64,
+    key: &str,
+    request_id: &str,
+) -> Result<super::telegram_accounts::Confirmation> {
+    use sha2::{Digest, Sha256};
+    if expected_version <= 0 || !(8..=120).contains(&key.len()) {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    let current = get_conversation(env, actor, id).await?;
+    let db = human_db(env, actor)?;
+    let digest = Sha256::digest(
+        serde_json::to_vec(&(
+            "conversation.mark_read",
+            &actor.identity,
+            id.as_str(),
+            expected_version,
+        ))
+        .map_err(|_| OwnerConnectionError::Storage)?,
+    );
+    let digest_hex = format!("{digest:X}");
+    if let Some(row) =
+        conversation_receipt(&db, actor, id, key, Some("conversation.mark_read")).await?
+    {
+        if row.digest != digest_hex {
+            return Err(OwnerConnectionError::VersionConflict);
+        }
+        return link_confirmation(row, request_id);
+    }
+    if current.version.parse::<i64>().ok() != Some(expected_version) {
+        return Err(OwnerConnectionError::VersionConflict);
+    }
+    if current.unread_count == "0" {
+        return Err(OwnerConnectionError::InvalidState);
+    }
+    let next = expected_version
+        .checked_add(1)
+        .ok_or(OwnerConnectionError::VersionConflict)?;
+    let access = read_grant_exists("?");
+    let sql = format!(
+        "UPDATE crm_telegram_conversations AS c SET unread_count=0,version=version+1,\
+         updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),updated_by=?,\
+         updated_request_id=?,last_action='mark_read' WHERE c.tenant=? AND c.conversation_id=? \
+         AND c.version=CAST(? AS INTEGER) AND c.unread_count>0 \
+         AND EXISTS (SELECT 1 FROM crm_telegram_accounts a \
+           WHERE a.tenant=c.tenant AND a.account_id=c.account_id AND {access})"
+    );
+    let update = bind(
+        &db,
+        &sql,
+        &[
+            JsValue::from_str(&super::now_nanos().to_string()),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(request_id),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(id.as_str()),
+            JsValue::from_str(&expected_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let receipt = bind(
+        &db,
+        "INSERT INTO crm_telegram_mutation_receipts \
+         (tenant,operation,idempotency_key,payload_digest,resource_kind,resource_id,resource_version,original_request_id,created_at) \
+         SELECT tenant,'conversation.mark_read',?,?,'conversation',conversation_id,version,updated_request_id,updated_at \
+         FROM crm_telegram_conversations WHERE tenant=? AND conversation_id=? AND updated_request_id=? \
+         AND version=CAST(? AS INTEGER) AND changes()=1",
+        &[
+            JsValue::from_str(key),
+            js_sys::Uint8Array::from(digest.as_slice()).buffer().into(),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(id.as_str()),
+            JsValue::from_str(request_id),
+            JsValue::from_str(&next.to_string()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let _write = db.batch(vec![update, receipt]).await;
+    // Do not return an old success after an intervening access revocation.
+    let latest = get_conversation(env, actor, id).await?;
+    match conversation_receipt(&db, actor, id, key, Some("conversation.mark_read")).await? {
+        Some(row) if row.digest == digest_hex => link_confirmation(row, request_id),
+        Some(_) => Err(OwnerConnectionError::VersionConflict),
+        None if latest.version.parse::<i64>().ok() != Some(expected_version) => {
+            Err(OwnerConnectionError::VersionConflict)
+        }
         None => Err(OwnerConnectionError::CommitUnconfirmed),
     }
 }

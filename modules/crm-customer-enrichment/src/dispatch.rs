@@ -1,9 +1,10 @@
 use crate::{
     EnrichmentRequest, EnrichmentRequestStatus, PartySnapshot, ProviderAdapterCoordinate,
-    ProviderDispatchRequest, ProviderProfileVersion, encode_enrichment_request_state,
+    ProviderDispatchRequest, ProviderProfileVersion, ProviderResponseClass,
+    ProviderResponseReceipt, ProviderResponseReceiptDraft, RawPayloadPolicy,
+    SanitizedProviderResponse,
 };
 use crm_module_sdk::{ActorId, ErrorCategory, RecordId, SdkError};
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const DISPATCH_REPLAY_KEY_DOMAIN: &[u8] = b"crm.customer-enrichment.provider-dispatch/v1";
@@ -103,6 +104,111 @@ pub fn recover_provider_dispatch_attempt(
     )
 }
 
+/// Consume sanitized evidence from the exact trusted adapter invocation. The
+/// caller must persist the resulting request and immutable receipt atomically.
+/// This is not an ingress authenticator: the caller owns adapter authentication,
+/// policy evaluation and receipt reconciliation before retrying an unknown write.
+pub fn record_dispatched_provider_response(
+    request: &mut EnrichmentRequest,
+    dispatch: &ProviderDispatchRequest,
+    profile: &ProviderProfileVersion,
+    response: SanitizedProviderResponse,
+    recorded_at_unix_ms: u64,
+) -> Result<ProviderResponseReceipt, SdkError> {
+    let coordinate = ProviderAdapterCoordinate::try_new(
+        profile.adapter_kind(),
+        profile.adapter_contract_version(),
+    )?;
+    if request.status() != EnrichmentRequestStatus::Dispatched
+        || dispatch.tenant_id != *request.tenant_id()
+        || dispatch.enrichment_request_id != *request.request_id()
+        || dispatch.retry_generation != request.retry_generation()
+        || dispatch.provider_profile_version_id != *request.provider_profile_version_id()
+        || dispatch.mapping_version_id != *request.mapping_version_id()
+        || profile.version_id() != request.provider_profile_version_id()
+        || dispatch.adapter_coordinate != coordinate
+        || dispatch.provider_idempotency_key != provider_dispatch_replay_key(request, &coordinate)
+        || dispatch.party_id.as_str() != request.target().resource_id
+        || u64::try_from(dispatch.party_resource_version).ok()
+            != Some(request.target().resource_version)
+        || u64::try_from(dispatch.deadline_at_unix_ms).ok() != Some(request.deadline_at_unix_ms())
+    {
+        return Err(dispatch_expectation_conflict());
+    }
+    let retrieved_at = u64::try_from(response.retrieved_at_unix_ms).map_err(|_| {
+        SdkError::invalid_argument("response.retrieved_at_unix_ms", "negative time")
+    })?;
+    let observed_at = response
+        .provider_observed_at_unix_ms
+        .map(u64::try_from)
+        .transpose()
+        .map_err(|_| {
+            SdkError::invalid_argument("response.provider_observed_at_unix_ms", "negative time")
+        })?;
+    if retrieved_at < request.updated_at_unix_ms()
+        || retrieved_at > recorded_at_unix_ms
+        || retrieved_at >= request.deadline_at_unix_ms()
+        || recorded_at_unix_ms >= request.expires_at_unix_ms()
+        || !profile.is_effective_at(retrieved_at)
+    {
+        return Err(SdkError::new(
+            "CUSTOMER_ENRICHMENT_RESPONSE_WINDOW_CONFLICT",
+            ErrorCategory::Conflict,
+            false,
+            "The provider response is outside the exact request or profile window.",
+        ));
+    }
+    if profile.raw_payload_policy() == RawPayloadPolicy::DigestOnly
+        && response.protected_evidence_reference.is_some()
+    {
+        return Err(SdkError::new(
+            "CUSTOMER_ENRICHMENT_RESPONSE_EVIDENCE_POLICY_CONFLICT",
+            ErrorCategory::Conflict,
+            false,
+            "The exact profile permits only a digest of provider evidence.",
+        ));
+    }
+    let receipt = ProviderResponseReceipt::record(ProviderResponseReceiptDraft {
+        request_id: request.request_id().clone(),
+        provider_profile_version_id: request.provider_profile_version_id().clone(),
+        mapping_version_id: request.mapping_version_id().clone(),
+        replay_key: response.replay_key,
+        provider_correlation_id: response.provider_correlation_id,
+        response_class: response.response_class,
+        canonical_response_digest: response.canonical_response_digest,
+        provider_observed_at_unix_ms: observed_at,
+        retrieved_at_unix_ms: retrieved_at,
+        metered_units: response.metered_units,
+        protected_evidence_reference: response.protected_evidence_reference,
+    })?;
+    let mut next = request.clone();
+    match receipt.response_class() {
+        ProviderResponseClass::Success | ProviderResponseClass::NoMatch => {
+            next.record_response(receipt.receipt_id().clone(), recorded_at_unix_ms)?;
+        }
+        ProviderResponseClass::RetryableFailure => {
+            next.fail_retryable(
+                response
+                    .safe_provider_code
+                    .as_deref()
+                    .unwrap_or("provider_retryable_failure"),
+                recorded_at_unix_ms,
+            )?;
+        }
+        ProviderResponseClass::TerminalFailure => {
+            next.fail_terminal(
+                response
+                    .safe_provider_code
+                    .as_deref()
+                    .unwrap_or("provider_terminal_failure"),
+                recorded_at_unix_ms,
+            )?;
+        }
+    }
+    *request = next;
+    Ok(receipt)
+}
+
 /// Stable provider-side idempotency key for one exact request dispatch generation and adapter.
 pub fn provider_dispatch_replay_key(
     request: &EnrichmentRequest,
@@ -131,8 +237,7 @@ fn build_dispatch_request(
     actor_id: ActorId,
     at_unix_ms: u64,
 ) -> Result<ProviderDispatchRequest, SdkError> {
-    let state = request_state(request)?;
-    ensure_dispatch_window(&state, at_unix_ms)?;
+    ensure_dispatch_window(request, at_unix_ms)?;
     let adapter_coordinate = ProviderAdapterCoordinate::try_new(
         provider_profile.adapter_kind(),
         provider_profile.adapter_contract_version(),
@@ -151,7 +256,7 @@ fn build_dispatch_request(
         current_display_name: validated_display_name(&party_snapshot.display_name)?,
         provider_idempotency_key,
         credential_handle_aliases: provider_profile.credential_handle_aliases().to_vec(),
-        deadline_at_unix_ms: checked_i64(state.deadline_at_unix_ms, "request deadline")?,
+        deadline_at_unix_ms: checked_i64(request.deadline_at_unix_ms(), "request deadline")?,
     })
 }
 
@@ -161,13 +266,15 @@ fn validate_dispatch_inputs(
     party_snapshot: &PartySnapshot,
     at_unix_ms: u64,
 ) -> Result<(), SdkError> {
-    let state = request_state(request)?;
-    ensure_dispatch_window(&state, at_unix_ms)?;
+    ensure_dispatch_window(request, at_unix_ms)?;
     if provider_profile.version_id() != request.provider_profile_version_id()
         || !provider_profile.is_effective_at(at_unix_ms)
         || !provider_profile
             .supported_target_fields()
             .contains(&request.target().target_field)
+        || !provider_profile
+            .purpose_codes()
+            .contains(&request.policy_evidence().purpose_code)
     {
         return Err(dispatch_profile_conflict());
     }
@@ -191,11 +298,8 @@ fn validate_dispatch_inputs(
     Ok(())
 }
 
-fn ensure_dispatch_window(
-    state: &DispatchRequestStateView,
-    at_unix_ms: u64,
-) -> Result<(), SdkError> {
-    if at_unix_ms >= state.deadline_at_unix_ms || at_unix_ms >= state.expires_at_unix_ms {
+fn ensure_dispatch_window(request: &EnrichmentRequest, at_unix_ms: u64) -> Result<(), SdkError> {
+    if at_unix_ms >= request.deadline_at_unix_ms() || at_unix_ms >= request.expires_at_unix_ms() {
         return Err(SdkError::new(
             "CUSTOMER_ENRICHMENT_DISPATCH_WINDOW_CLOSED",
             ErrorCategory::Conflict,
@@ -204,11 +308,6 @@ fn ensure_dispatch_window(
         ));
     }
     Ok(())
-}
-
-fn request_state(request: &EnrichmentRequest) -> Result<DispatchRequestStateView, SdkError> {
-    serde_json::from_slice(&encode_enrichment_request_state(request)?)
-        .map_err(|error| dispatch_plan_invalid(error.to_string()))
 }
 
 fn validated_display_name(value: &str) -> Result<String, SdkError> {
@@ -281,12 +380,6 @@ fn dispatch_plan_invalid(reference: impl Into<String>) -> SdkError {
         "The provider dispatch could not be prepared safely.",
     )
     .with_internal_reference(reference.into())
-}
-
-#[derive(Debug, Deserialize)]
-struct DispatchRequestStateView {
-    deadline_at_unix_ms: u64,
-    expires_at_unix_ms: u64,
 }
 
 #[cfg(test)]

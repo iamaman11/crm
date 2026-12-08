@@ -84,6 +84,14 @@ enum TelegramMessageOrigin {
   TELEGRAM_MESSAGE_ORIGIN_CRM_REPLY = 2;
 }
 
+// Metadata observed by the provider adapter; no attachment bytes are available.
+enum TelegramMediaKind {
+  TELEGRAM_MEDIA_KIND_UNSPECIFIED = 0;
+  TELEGRAM_MEDIA_KIND_PHOTO = 1;
+  TELEGRAM_MEDIA_KIND_DOCUMENT = 2;
+  TELEGRAM_MEDIA_KIND_UNSUPPORTED = 3;
+}
+
 enum TelegramMessageStatus {
   TELEGRAM_MESSAGE_STATUS_UNSPECIFIED = 0;
   TELEGRAM_MESSAGE_STATUS_RECEIVED = 1;
@@ -155,6 +163,23 @@ message TelegramConversation {
   google.protobuf.Timestamp updated_at = 15;
 }
 
+enum AttachmentAvailability {
+  ATTACHMENT_AVAILABILITY_UNSPECIFIED = 0;
+  ATTACHMENT_AVAILABILITY_METADATA_ONLY = 1;
+  ATTACHMENT_AVAILABILITY_QUARANTINED = 2;
+}
+
+// Exact source observation. The identifier is not a storage/download handle.
+message TelegramAttachmentMetadata {
+  string attachment_id = 1;
+  string source_message_id = 2;
+  string provider_source_id = 3;
+  TelegramMediaKind media_kind = 4;
+  optional string media_type = 5;
+  optional uint64 size_bytes = 6;
+  AttachmentAvailability availability = 7;
+}
+
 message TelegramMessage {
   string message_id = 1;
   string conversation_id = 2;
@@ -174,6 +199,8 @@ message TelegramMessage {
   google.protobuf.Timestamp edited_at = 14;
   google.protobuf.Timestamp deleted_at = 15;
   int64 version = 16;
+  TelegramMediaKind media_kind = 17;
+  TelegramAttachmentMetadata attachment = 18;
 }
 
 message TelegramOutboxItem {
@@ -191,6 +218,8 @@ message TelegramOutboxItem {
   google.protobuf.Timestamp created_at = 11;
   google.protobuf.Timestamp updated_at = 12;
   int64 version = 13;
+  // Durable SENDING fences since the 0082 upgrade, not delivery evidence.
+  uint32 dispatch_attempts = 14;
 }
 
 // A conversation timeline contains either a persisted Telegram message or a
@@ -347,6 +376,36 @@ message ListAccessibleAccountsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+// Read-only cross-channel index of original owner records. Email drafts and
+// stored observations are distinct; neither is evidence of delivery.
+message ChannelInboxEntry {
+  string account_id = 1;
+  string label = 2;
+  optional string party_id = 3;
+  google.protobuf.Timestamp sort_at = 4;
+  oneof target {
+    string telegram_conversation_id = 5;
+    string email_draft_id = 6;
+    string email_observation_id = 7;
+  }
+  // Exact scoped Telegram timeline entry for a content hit.
+  optional string telegram_entry_key = 8;
+}
+
+message ListChannelInboxRequest {
+  crm.core.v2.PageRequest page = 1;
+  string search = 2;
+  optional string party_id = 3;
+  // Literal content search across all authorized channels, exclusive with search.
+  // Page size bounds inspected candidates; empty pages can have a continuation.
+  string content_query = 4;
+}
+
+message ListChannelInboxResponse {
+  repeated ChannelInboxEntry entries = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 message ListConversationsRequest {
   crm.core.v2.PageRequest page = 1;
   optional string account_id = 2;
@@ -377,6 +436,11 @@ message GetConversationResponse {
 message ListMessagesRequest {
   string conversation_id = 1;
   crm.core.v2.PageRequest page = 2;
+  // Literal case-insensitive search of authorized message and local outbox text.
+  // page_size bounds candidate inspection; an empty page may have a continuation.
+  string content_query = 3;
+  // Exact message:<id> or outbox:<id>, exclusive with search and page token.
+  string exact_entry_key = 4;
 }
 
 message ListMessagesResponse {
@@ -391,6 +455,18 @@ message AssignConversationRequest {
 }
 
 message AssignConversationResponse {
+  TelegramConversation conversation = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+// Mark the CRM inbox conversation read at the observed version. This is
+// not an acknowledgement to the external provider.
+message MarkConversationReadRequest {
+  string conversation_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+
+message MarkConversationReadResponse {
   TelegramConversation conversation = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
@@ -413,6 +489,19 @@ message LinkConversationToPartyRequest {
 
 message LinkConversationToPartyResponse {
   TelegramConversation conversation = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+// Check the original durable random-id journal only. Never resend.
+message RecheckReplyOutcomeRequest {
+  string conversation_id = 1;
+  string outbox_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
+message RecheckReplyOutcomeResponse {
+  TelegramOutboxItem outbox_item = 1;
+  // Receipt of the reconciliation request, not of external delivery.
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
@@ -493,10 +582,16 @@ service TelegramAccountService {
 
 // Read-only inbox operations are independent of MTProto runner availability.
 service TelegramInboxService {
+  rpc ListChannelInbox(ListChannelInboxRequest) returns (ListChannelInboxResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc AssignConversation(AssignConversationRequest) returns (AssignConversationResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc LinkConversationToParty(LinkConversationToPartyRequest) returns (LinkConversationToPartyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc MarkConversationRead(MarkConversationReadRequest) returns (MarkConversationReadResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetConversationMutationReceipt(GetConversationMutationReceiptRequest) returns (GetConversationMutationReceiptResponse) {
@@ -504,6 +599,9 @@ service TelegramInboxService {
   }
   rpc GetReplyReceipt(GetReplyReceiptRequest) returns (GetReplyReceiptResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc RecheckReplyOutcome(RecheckReplyOutcomeRequest) returns (RecheckReplyOutcomeResponse) {
+    option idempotency_level = IDEMPOTENT;
   }
   rpc QueueReply(QueueReplyRequest) returns (QueueReplyResponse) {
     option idempotency_level = IDEMPOTENT;
@@ -515,6 +613,342 @@ service TelegramInboxService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+// Email is a local account registry until a real authorized transport is
+// available. An address configured here is not a verified provider identity.
+enum EmailAccountMode {
+  EMAIL_ACCOUNT_MODE_UNSPECIFIED = 0;
+  EMAIL_ACCOUNT_MODE_PERSONAL = 1;
+  EMAIL_ACCOUNT_MODE_SHARED = 2;
+}
+
+enum EmailTransportAvailability {
+  EMAIL_TRANSPORT_AVAILABILITY_UNSPECIFIED = 0;
+  EMAIL_TRANSPORT_AVAILABILITY_UNAVAILABLE = 1;
+}
+
+enum EmailGrantPermission {
+  EMAIL_GRANT_PERMISSION_UNSPECIFIED = 0;
+  EMAIL_GRANT_PERMISSION_READ = 1;
+  EMAIL_GRANT_PERMISSION_REPLY = 2;
+}
+
+message EmailAccount {
+  string account_id = 1;
+  string owner_identity = 2;
+  string address = 3;
+  EmailAccountMode mode = 4;
+  EmailTransportAvailability transport = 5;
+  bool can_read = 6;
+  bool can_reply = 7;
+  int64 version = 8;
+}
+
+message EmailAccountGrant {
+  string grant_id = 1;
+  string account_id = 2;
+  crm.core.v2.ActorOrTeamOwner subject = 3;
+  EmailGrantPermission permission = 4;
+  bool revoked = 5;
+  int64 version = 6;
+}
+
+message CreateEmailAccountRequest {
+  string account_id = 1;
+  string owner_identity = 2;
+  string address = 3;
+  EmailAccountMode mode = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+
+message CreateEmailAccountResponse {
+  string account_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message CreateEmailGrantRequest {
+  string grant_id = 1;
+  string account_id = 2;
+  crm.core.v2.ActorOrTeamOwner subject = 3;
+  EmailGrantPermission permission = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+
+message CreateEmailGrantResponse {
+  string grant_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message RevokeEmailGrantRequest {
+  string account_id = 1;
+  string grant_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
+message RevokeEmailGrantResponse {
+  string grant_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ListEmailAccountsRequest {
+  // Admin-only settings inventory; does not grant access to messages.
+  bool manage = 1;
+  string search = 2;
+  crm.core.v2.PageRequest page = 3;
+  optional string account_id = 4;
+}
+
+message ListEmailAccountsResponse {
+  repeated EmailAccount accounts = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message ListEmailGrantsRequest {
+  string account_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message ListEmailGrantsResponse {
+  repeated EmailAccountGrant grants = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message GetEmailMutationReceiptRequest {
+  string receipt_idempotency_key = 1;
+}
+
+message GetEmailMutationReceiptResponse {
+  string resource_id = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+enum EmailDraftState {
+  EMAIL_DRAFT_STATE_UNSPECIFIED = 0;
+  EMAIL_DRAFT_STATE_LOCAL_ONLY = 1;
+}
+
+// Explicit CRM reference selected after manual review of the recipient.
+message EmailDraftPartyLink {
+  string party_id = 1;
+  string contact_point_id = 2;
+  optional string customer_account_id = 3;
+}
+
+// A local draft has no RFC Message-ID, provider receipt or delivery attempt.
+message EmailDraft {
+  string account_id = 1;
+  string draft_id = 2;
+  string thread_id = 3;
+  optional string parent_draft_id = 4;
+  string recipient = 5;
+  string subject = 6;
+  string author_identity = 7;
+  google.protobuf.Timestamp created_at = 8;
+  EmailDraftState state = 9;
+  int64 version = 10;
+  EmailDraftPartyLink party_link = 11;
+  optional string parent_observation_id = 12;
+}
+
+message CreateEmailDraftRequest {
+  string account_id = 1;
+  string draft_id = 2;
+  optional string parent_draft_id = 3;
+  string recipient = 4;
+  string subject = 5;
+  string body = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+  EmailDraftPartyLink party_link = 8;
+  // Start a local reply to an inbound observation; mutually exclusive with parent_draft_id.
+  optional string parent_observation_id = 9;
+}
+
+message CreateEmailDraftResponse {
+  string draft_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetEmailDraftRequest {
+  string account_id = 1;
+  string draft_id = 2;
+}
+
+message GetEmailDraftResponse {
+  EmailDraft draft = 1;
+  string body = 2;
+}
+
+message ListEmailDraftsRequest {
+  string account_id = 1;
+  optional string thread_id = 2;
+  crm.core.v2.PageRequest page = 3;
+}
+
+message ListEmailDraftsResponse {
+  repeated EmailDraft drafts = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+enum EmailObservationDirection {
+  EMAIL_OBSERVATION_DIRECTION_UNSPECIFIED = 0;
+  EMAIL_OBSERVATION_DIRECTION_INBOUND = 1;
+  EMAIL_OBSERVATION_DIRECTION_OUTBOUND = 2;
+}
+
+enum EmailThreadState {
+  EMAIL_THREAD_STATE_UNSPECIFIED = 0;
+  EMAIL_THREAD_STATE_ROOT = 1;
+  EMAIL_THREAD_STATE_RESOLVED = 2;
+  EMAIL_THREAD_STATE_PENDING_REFERENCE = 3;
+  EMAIL_THREAD_STATE_AMBIGUOUS = 4;
+}
+
+// Stored observations are separate from drafts. An observation does not
+// prove delivery, mailbox ownership, or a new external transport effect.
+message EmailObservation {
+  string observation_id = 1;
+  string account_id = 2;
+  string message_id = 3;
+  string sender = 4;
+  repeated string recipients = 5;
+  string subject = 6;
+  EmailObservationDirection direction = 7;
+  google.protobuf.Timestamp occurred_at = 8;
+  google.protobuf.Timestamp observed_at = 9;
+  // Set only when exact RFC references resolve to one committed root.
+  optional string root_message_id = 10;
+  EmailThreadState thread_state = 11;
+  // Local CRM reader only, not a remote mailbox flag or delivery receipt.
+  bool read_by_me = 12;
+}
+
+message ListEmailThreadsRequest {
+  string account_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+
+message EmailThreadSummary {
+  // Mailbox-scoped keyed thread identity; never a provider identifier.
+  string thread_id = 1;
+  EmailThreadState state = 2;
+  uint64 message_count = 3;
+  EmailObservation latest_observation = 4;
+}
+
+message ListEmailThreadsResponse {
+  repeated EmailThreadSummary threads = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message ListEmailObservationsRequest {
+  string account_id = 1;
+  crm.core.v2.PageRequest page = 2;
+  // Exact case-sensitive RFC Message-ID, including angle brackets.
+  // Empty selects ordinary timeline; exact search cannot use a page token.
+  string exact_message_id = 3;
+  // Literal case-insensitive subject/body/participant search. Exclusive with
+  // exact_message_id. page_size bounds candidate inspection, not hit count;
+  // an empty response may have a next_page_token.
+  string content_query = 4;
+}
+
+message ListEmailObservationsResponse {
+  repeated EmailObservation observations = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message GetEmailObservationRequest {
+  string account_id = 1;
+  string observation_id = 2;
+  // Chronological keyset page within the resolved thread, not the mailbox.
+  crm.core.v2.PageRequest page = 3;
+}
+
+// Opaque, message-scoped metadata identity, never a download handle.
+// The encrypted observation retains the original source reference.
+message EmailObservationAttachmentMetadata {
+  string attachment_id = 1;
+  string source_observation_id = 2;
+  string media_type = 3;
+  optional uint64 size_bytes = 4;
+  AttachmentAvailability availability = 5;
+}
+
+message EmailThreadMessage {
+  EmailObservation observation = 1;
+  string body = 2;
+  repeated string in_reply_to = 3;
+  repeated string references = 4;
+  bool attachment_metadata_observed = 5;
+  repeated EmailObservationAttachmentMetadata attachments = 6;
+}
+
+message GetEmailObservationResponse {
+  EmailObservation observation = 1;
+  string body = 2;
+  repeated string in_reply_to = 3;
+  repeated string references = 4;
+  EmailThreadState thread_state = 5;
+  optional string root_message_id = 6;
+  bool attachment_metadata_observed = 7;
+  repeated EmailObservationAttachmentMetadata attachments = 8;
+  // Exact-reference members only; ambiguous or pending messages stay isolated.
+  repeated EmailThreadMessage thread_messages = 9;
+  crm.core.v2.PageInfo page_info = 10;
+}
+
+message MarkEmailObservationReadRequest {
+  string account_id = 1;
+  string observation_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
+message MarkEmailObservationReadResponse {
+  string observation_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+service EmailInboxService {
+  rpc MarkEmailObservationRead(MarkEmailObservationReadRequest) returns (MarkEmailObservationReadResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListEmailThreads(ListEmailThreadsRequest) returns (ListEmailThreadsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListEmailObservations(ListEmailObservationsRequest) returns (ListEmailObservationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetEmailObservation(GetEmailObservationRequest) returns (GetEmailObservationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CreateEmailDraft(CreateEmailDraftRequest) returns (CreateEmailDraftResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetEmailDraft(GetEmailDraftRequest) returns (GetEmailDraftResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListEmailDrafts(ListEmailDraftsRequest) returns (ListEmailDraftsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CreateEmailAccount(CreateEmailAccountRequest) returns (CreateEmailAccountResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CreateEmailGrant(CreateEmailGrantRequest) returns (CreateEmailGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RevokeEmailGrant(RevokeEmailGrantRequest) returns (RevokeEmailGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListEmailAccounts(ListEmailAccountsRequest) returns (ListEmailAccountsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListEmailGrants(ListEmailGrantsRequest) returns (ListEmailGrantsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetEmailMutationReceipt(GetEmailMutationReceiptRequest) returns (GetEmailMutationReceiptResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
 }

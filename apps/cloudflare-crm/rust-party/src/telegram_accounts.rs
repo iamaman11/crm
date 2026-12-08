@@ -546,10 +546,13 @@ pub(crate) const LIVE_GRANT_PREDICATE: &str = "g.status='active' \
 
 /// SQL fragment for reads with account alias a and the verified human
 /// identity at the single placeholder. Administration is not a read grant.
-pub(crate) fn read_grant_exists() -> String {
-    "EXISTS (SELECT 1 FROM crm_telegram_account_readers r \
-         WHERE r.tenant=a.tenant AND r.account_id=a.account_id AND r.identity=?)"
-        .to_owned()
+/// Use the caller's fixed SQL parameter layout; never take this from input.
+/// Numbered bindings are required in queries composed with other CTEs.
+pub(crate) fn read_grant_exists(identity_parameter: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM crm_telegram_account_readers r \
+         WHERE r.tenant=a.tenant AND r.account_id=a.account_id AND r.identity={identity_parameter})"
+    )
 }
 
 /// This check is for reads and UI projection. A queued send must still

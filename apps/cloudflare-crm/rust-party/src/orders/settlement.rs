@@ -41,6 +41,8 @@ async fn load(db: &D1Database, tenant: &str, order_id: &str) -> Result<Option<Se
             || current.currency_code != initial.currency_code
             || current.currency_precision != initial.currency_precision
             || current.order_version > initial.order_version
+            || current.recorded_minor < 0
+            || current.refunded_minor < 0
         {
             return Err(corrupt());
         }
@@ -212,14 +214,24 @@ pub(crate) async fn apply(
         )
         .map_err(domain)?;
     let state = encode(&settlement).map_err(|_| decode_failed())?;
-    let event = encode(&event).map_err(|_| decode_failed())?;
+    let link = event.fact.return_intent_id.as_deref().unwrap_or_default();
+    let linked_currency = &event.fact.currency_code;
+    let linked_amount = event.fact.amount_minor;
+    let replaced_amount = previous
+        .as_ref()
+        .filter(|old| {
+            old.action != crm_orders::settlement::SettlementAction::Void
+                && old.fact.return_intent_id.as_deref() == Some(link)
+        })
+        .map_or(0, |old| old.fact.amount_minor);
     let tenant = &ctx.actor.tenant;
+    let encoded_event = encode(&event).map_err(|_| decode_failed())?;
     let action = command.action.as_str();
     let source = command.source.as_str();
     let reference = &command.source_reference;
     let write = bind(
         ctx.db,
-        "INSERT INTO crm_order_settlement_events(tenant,order_id,version,order_version,action,source,source_reference,actor,request_id,idempotency_key,digest,state,event) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_order_records WHERE tenant=? AND order_id=? AND version=CAST(? AS INTEGER)) AND COALESCE((SELECT MAX(version) FROM crm_order_settlement_events WHERE tenant=? AND order_id=?),1)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_order_settlement_events WHERE tenant=? AND idempotency_key=?) AND (?<>'record' OR NOT EXISTS(SELECT 1 FROM crm_order_settlement_events WHERE tenant=? AND source=? AND source_reference=? AND action='record'))",
+        "INSERT INTO crm_order_settlement_events(tenant,order_id,version,order_version,action,source,source_reference,actor,request_id,idempotency_key,digest,state,event) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_order_records WHERE tenant=? AND order_id=? AND version=CAST(? AS INTEGER)) AND COALESCE((SELECT MAX(version) FROM crm_order_settlement_events WHERE tenant=? AND order_id=?),1)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_order_settlement_events WHERE tenant=? AND idempotency_key=?) AND (?<>'record' OR NOT EXISTS(SELECT 1 FROM crm_order_settlement_events WHERE tenant=? AND source=? AND source_reference=? AND action='record')) AND (?='' OR ?='void' OR EXISTS(SELECT 1 FROM crm_order_return_intent_heads i WHERE i.tenant=? AND i.order_id=? AND i.intent_id=? AND i.action='request' AND json_extract(i.state,'$.request.kind')='refund' AND json_extract(i.state,'$.request.currency_code')=? AND CAST(? AS INTEGER)<=json_extract(i.state,'$.request.amount_minor')-(i.reconciled_minor-CAST(? AS INTEGER))))",
         &[
             text(tenant),
             text(order_id),
@@ -233,7 +245,7 @@ pub(crate) async fn apply(
             text(ctx.key),
             text(&digest),
             text(&state),
-            text(&event),
+            text(&encoded_event),
             text(tenant),
             text(order_id),
             number(command.expected_order_version),
@@ -246,6 +258,14 @@ pub(crate) async fn apply(
             text(tenant),
             text(source),
             text(reference),
+            text(link),
+            text(action),
+            text(tenant),
+            text(order_id),
+            text(link),
+            text(linked_currency),
+            number(linked_amount),
+            number(replaced_amount),
         ],
     )
     .map_err(write_preparation_failed)?

@@ -209,9 +209,16 @@ pub enum ForecastCategory {
     Omitted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DealCloseClassification {
+    Cancelled,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DealCloseOutcome {
     status: DealStatus,
+    classification: Option<DealCloseClassification>,
     reason_code: ReasonCode,
     closed_at_unix_nanos: i64,
     commercial_fact: Option<crate::CommercialCloseFact>,
@@ -220,6 +227,10 @@ pub struct DealCloseOutcome {
 impl DealCloseOutcome {
     pub const fn status(&self) -> DealStatus {
         self.status
+    }
+
+    pub const fn classification(&self) -> Option<DealCloseClassification> {
+        self.classification
     }
 
     pub fn reason_code(&self) -> &ReasonCode {
@@ -280,6 +291,7 @@ pub struct DealSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DealCloseOutcomeSnapshot {
     pub status: DealStatus,
+    pub classification: Option<DealCloseClassification>,
     pub reason_code: ReasonCode,
     pub closed_at_unix_nanos: i64,
     pub commercial_fact: Option<crate::CommercialCloseFact>,
@@ -537,7 +549,9 @@ impl Deal {
                 ));
             }
             (status, Some(outcome)) => {
-                if outcome.status != status {
+                if outcome.status != status
+                    || (outcome.classification.is_some() && status != DealStatus::Lost)
+                {
                     return Err(invalid(
                         "SALES_CLOSE_OUTCOME_STATUS_MISMATCH",
                         "deal.close_outcome.status",
@@ -573,6 +587,7 @@ impl Deal {
                 Some(DealCloseOutcome {
                     commercial_fact: outcome.commercial_fact,
                     status: outcome.status,
+                    classification: outcome.classification,
                     reason_code: outcome.reason_code,
                     closed_at_unix_nanos: outcome.closed_at_unix_nanos,
                 })
@@ -620,6 +635,7 @@ impl Deal {
                 .as_ref()
                 .map(|outcome| DealCloseOutcomeSnapshot {
                     status: outcome.status,
+                    classification: outcome.classification,
                     reason_code: outcome.reason_code.clone(),
                     closed_at_unix_nanos: outcome.closed_at_unix_nanos,
                     commercial_fact: outcome.commercial_fact.clone(),
@@ -852,6 +868,7 @@ impl Deal {
                 })?;
                 Some(DealCloseOutcome {
                     status: command.target_status,
+                    classification: None,
                     reason_code,
                     closed_at_unix_nanos: command.occurred_at_unix_nanos,
                     commercial_fact: None,
@@ -881,6 +898,72 @@ impl Deal {
         Ok(())
     }
 
+    /// Moving to another pipeline is a distinct, explicit operation. The
+    /// Sales owner checks both catalog revisions, stage criteria and actor.
+    /// No account, owner, commercial facts or roster is recreated.
+    pub fn transfer_stage(
+        &mut self,
+        expected_version: i64,
+        target: DealStage,
+        target_probability: BasisPoints,
+        occurred_at_unix_nanos: i64,
+    ) -> Result<(), SdkError> {
+        self.require_version(expected_version)?;
+        self.require_monotonic_time(occurred_at_unix_nanos)?;
+        if self.status != DealStatus::Open {
+            return Err(conflict(
+                "SALES_DEAL_ALREADY_CLOSED",
+                "a closed deal cannot change pipeline",
+            ));
+        }
+        if self.stage.pipeline_id == target.pipeline_id {
+            return Err(invalid(
+                "SALES_PIPELINE_TRANSFER_UNCHANGED",
+                "deal.target_stage.pipeline_id",
+                "a transfer requires a different pipeline",
+            ));
+        }
+        if matches!(self.probability, ProbabilityEstimate::StageDefault(_)) {
+            self.probability = ProbabilityEstimate::StageDefault(target_probability);
+        }
+        self.stage = target;
+        self.updated_at_unix_nanos = occurred_at_unix_nanos;
+        self.version += 1;
+        Ok(())
+    }
+
+    /// Structural catalog migration is not a commercial transition or a
+    /// completion of the former stage's checklist. Only the owner-approved
+    /// mapping to the new catalog revision may call this operation.
+    pub fn migrate_stage(
+        &mut self,
+        target: DealStage,
+        probability: BasisPoints,
+        occurred_at_unix_nanos: i64,
+    ) -> Result<(), SdkError> {
+        self.require_monotonic_time(occurred_at_unix_nanos)?;
+        if self.status != DealStatus::Open
+            || self.stage.pipeline_id != target.pipeline_id
+            || self.stage.stage_id == target.stage_id
+        {
+            return Err(conflict(
+                "SALES_PIPELINE_MIGRATION_STAGE_INVALID",
+                "migration must remap an open deal within its pipeline",
+            ));
+        }
+        let version = self
+            .version
+            .checked_add(1)
+            .ok_or_else(|| conflict("SALES_DEAL_VERSION_OVERFLOW", "deal version overflow"))?;
+        if matches!(self.probability, ProbabilityEstimate::StageDefault(_)) {
+            self.probability = ProbabilityEstimate::StageDefault(probability);
+        }
+        self.stage = target;
+        self.updated_at_unix_nanos = occurred_at_unix_nanos;
+        self.version = version;
+        Ok(())
+    }
+
     pub fn close(&mut self, command: CloseDeal) -> Result<(), SdkError> {
         self.close_with_credit(command, crate::CloseCreditContext::default())
     }
@@ -889,6 +972,15 @@ impl Deal {
         &mut self,
         command: CloseDeal,
         context: crate::CloseCreditContext,
+    ) -> Result<(), SdkError> {
+        self.close_classified(command, context, None)
+    }
+
+    pub fn close_classified(
+        &mut self,
+        command: CloseDeal,
+        context: crate::CloseCreditContext,
+        classification: Option<DealCloseClassification>,
     ) -> Result<(), SdkError> {
         self.require_version(command.expected_version)?;
         self.require_monotonic_time(command.occurred_at_unix_nanos)?;
@@ -905,6 +997,13 @@ impl Deal {
                 "close outcome must be Won or Lost",
             ));
         }
+        if classification.is_some() && command.outcome != DealStatus::Lost {
+            return Err(invalid(
+                "SALES_CLOSE_CLASSIFICATION_INVALID",
+                "deal.outcome",
+                "cancellation requires a non-won closure",
+            ));
+        }
         let fact = crate::CommercialCloseFact::capture(
             self,
             command.outcome,
@@ -915,6 +1014,7 @@ impl Deal {
         self.close_outcome = Some(DealCloseOutcome {
             commercial_fact: Some(fact),
             status: command.outcome,
+            classification,
             reason_code: command.reason_code,
             closed_at_unix_nanos: command.occurred_at_unix_nanos,
         });
@@ -1143,6 +1243,50 @@ mod tests {
             occurred_at_unix_nanos: 10,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn transfer_changes_only_stage_and_version_and_retains_manual_probability() {
+        let mut deal = open_deal();
+        let before = deal.clone();
+        let target = DealStage::try_new(
+            PipelineId::try_new("pipeline.other").unwrap(),
+            StageId::try_new("qualification").unwrap(),
+            1,
+        )
+        .unwrap();
+        let probability = BasisPoints::try_new(6000).unwrap();
+        assert!(
+            deal.transfer_stage(2, target.clone(), probability, 11)
+                .is_err()
+        );
+        assert_eq!(deal.snapshot(), before.snapshot());
+        deal.transfer_stage(1, target.clone(), probability, 11)
+            .unwrap();
+        assert_eq!(deal.stage(), &target);
+        assert_eq!(deal.deal_id(), before.deal_id());
+        assert_eq!(deal.account(), before.account());
+        assert_eq!(deal.owner(), before.owner());
+        assert_eq!(deal.amount(), before.amount());
+        assert_eq!(deal.probability(), before.probability());
+        assert_eq!(deal.version(), 2);
+        assert!(deal.transfer_stage(2, target, probability, 12).is_err());
+        let mut derived = open_deal();
+        derived.probability = ProbabilityEstimate::StageDefault(probability);
+        derived
+            .transfer_stage(
+                1,
+                DealStage::try_new(
+                    PipelineId::try_new("pipeline.other").unwrap(),
+                    StageId::try_new("qualified").unwrap(),
+                    2,
+                )
+                .unwrap(),
+                BasisPoints::try_new(7000).unwrap(),
+                11,
+            )
+            .unwrap();
+        assert_eq!(derived.probability(), BasisPoints::try_new(7000).unwrap());
     }
 
     #[test]

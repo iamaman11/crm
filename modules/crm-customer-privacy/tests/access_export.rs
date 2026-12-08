@@ -193,3 +193,46 @@ fn erasure_plan_cannot_be_represented_as_access_export() {
         "CUSTOMER_PRIVACY_ACCESS_EXPORT_CONFLICT"
     );
 }
+
+// Real Unix epoch nanoseconds exceed crm.cjson/v1's safe JSON integer range.
+// The typed reference and hash must survive an exact D1-style UTF-8 round trip.
+#[test]
+fn real_epoch_access_export_reference_round_trips_without_precision_loss() {
+    let manifest =
+        PrivacyAccessExportManifest::build(&access_plan(PrivacyCaseKind::Access)).unwrap();
+    let at = 1_798_000_000_123_456_789_i64;
+    let mut reference = PrivacyAccessExportReference::prepare(manifest, at).unwrap();
+    let prepared = encode_access_export_reference(&reference).unwrap();
+    assert_eq!(
+        decode_access_export_reference(&prepared).unwrap(),
+        reference
+    );
+    let prepared_json: serde_json::Value = serde_json::from_slice(&prepared).unwrap();
+    assert_eq!(prepared_json["prepared_at_unix_nanos"], at.to_string());
+    assert!(prepared_json["completed_at_unix_nanos"].is_null());
+
+    let job = reference.export_job_id().clone();
+    reference
+        .complete(
+            &job,
+            FileId::try_new("privacy-export-real-epoch").unwrap(),
+            ACCESS_EXPORT_MANIFEST_MEDIA_TYPE.to_owned(),
+            [7; 32],
+            123,
+            retention_policy(),
+            at + 1,
+        )
+        .unwrap();
+    let bytes = encode_access_export_reference(&reference).unwrap();
+    let decoded = decode_access_export_reference(&bytes).unwrap();
+    assert_eq!(decoded, reference);
+    assert_eq!(decoded.completed_at_unix_nanos(), Some(at + 1));
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["completed_at_unix_nanos"], (at + 1).to_string());
+
+    let text = String::from_utf8(bytes).unwrap();
+    let invalid = text.replace(&format!("\"{at}\""), &at.to_string());
+    assert!(decode_access_export_reference(invalid.as_bytes()).is_err());
+    let invalid = text.replace(&format!("\"{at}\""), &format!("\"0{at}\""));
+    assert!(decode_access_export_reference(invalid.as_bytes()).is_err());
+}

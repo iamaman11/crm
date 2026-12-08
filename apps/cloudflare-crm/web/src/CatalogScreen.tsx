@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useMemo,useState} from "react";
 import type {FormEvent} from "react";
-import {CatalogItemKind,CatalogLifecycle} from "@ultimate-crm/client/cloudflare";
+import {CatalogItemKind,CatalogLifecycle,exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest,exportPriceBookProfile,parsePriceBookProfile,priceBookImportRequests,exportConfigurationProfile,parseConfigurationProfile,configurationImportRequest} from "@ultimate-crm/client/cloudflare";
 import type {
   CatalogItem,PriceBook,ResolvedPrice,CatalogConfiguration,
   ConfigurationOptionGroup,ConfigurationBundle,ConfigurationRule,ConfigurationValidation
@@ -111,6 +111,11 @@ export function CatalogScreen() {
   const [kindFilter,setKindFilter]=useState("");
   const [lifecycleFilter,setLifecycleFilter]=useState("");
   const [bookSearch,setBookSearch]=useState("");
+  const [migrationProfile,setMigrationProfile]=useState("");
+  const [bookProfile,setBookProfile]=useState("");
+  const [configurationProfile,setConfigurationProfile]=useState("");
+  const [migrationBusy,setMigrationBusy]=useState(false);
+  const [migrationResults,setMigrationResults]=useState<{message:string;outcome:"created"|"replayed"|"failed"}[]>([]);
 
   const [kind,setKind]=useState(CatalogItemKind.PRODUCT);
   const [createService,setCreateService]=useState(()=>serviceDraft());
@@ -146,6 +151,8 @@ export function CatalogScreen() {
   const [quantityMax,setQuantityMax]=useState("");
   const [effectiveFrom,setEffectiveFrom]=useState(localDateTime);
   const [effectiveTo,setEffectiveTo]=useState("");
+  const [promotionReference,setPromotionReference]=useState("");
+  const [promotionVersion,setPromotionVersion]=useState("");
   const [customerAccountId,setCustomerAccountId]=useState("");
   const [segmentId,setSegmentId]=useState("");
   const [channelId,setChannelId]=useState("");
@@ -274,6 +281,126 @@ export function CatalogScreen() {
     setEditLifecycle(item.lifecycle);setEditService(serviceDraft(item.serviceTerms));
     setEditCosts(costRows(item.costSchedule));
     setResolved(null);
+  }
+
+  async function exportItemProfile() {
+    if(!canWrite||!selectedItem||migrationBusy)return;
+    const item=selectedItem;
+    setMigrationBusy(true);setError("");setMigrationResults([]);
+    try {
+      const result=await api.catalog.getCatalogItem({itemId:item.itemId,versionId:item.versionId});
+      if(result.item?.itemId!==item.itemId||result.item.versionId!==item.versionId)
+        throw Error("Сервер не подтвердил точную выбранную версию.");
+      setMigrationProfile(exportCatalogItemProfile([result.item]));
+    } catch(cause) {setError(errorText(cause));}
+    finally {setMigrationBusy(false);}
+  }
+
+  async function importItemProfile() {
+    if(!canWrite||migrationBusy)return;
+    setMigrationBusy(true);setError("");setNotice("");setMigrationResults([]);
+    try {
+      const entries=parseCatalogItemProfile(migrationProfile);
+      const requests=await Promise.all(entries.map(catalogItemImportRequest));
+      for(const request of requests){
+        try {
+          const result=await api.catalog.createCatalogItem(request);
+          if(!result.item||!result.receipt)throw Error("Нет подтверждения записи. Повторите тот же профиль.");
+          const message=request.sku+" · "+(result.receipt.replayed?"повтор квитанции":"создан черновик")
+            +" · "+(result.receipt.originalRequestId??result.receipt.requestId);
+          const outcome=result.receipt.replayed?"replayed":"created";
+          setMigrationResults(previous=>[...previous,{message,outcome}]);
+        } catch(cause) {
+          setMigrationResults(previous=>[...previous,{message:request.sku+" · "+errorText(cause),outcome:"failed"}]);
+        }
+      }
+      await refresh();
+    } catch(cause) {setError(errorText(cause));}
+    finally {setMigrationBusy(false);}
+  }
+
+  async function exportBookProfile() {
+    if(!canWrite||!selectedBook?.publishedAt||migrationBusy)return;
+    const book=selectedBook;
+    setMigrationBusy(true);setError("");setMigrationResults([]);
+    try {
+      const entries: NonNullable<Awaited<ReturnType<typeof api.catalog.getPriceBook>>["priceEntries"]>=[];
+      let cursor="";
+      do {
+        const result=await api.catalog.getPriceBook({
+          priceBookId:book.priceBookId,versionId:book.versionId,
+          page:{pageSize:100,pageToken:cursor}
+        });
+        if(result.priceBook?.versionId!==book.versionId||!result.priceBook.publishedAt||!result.pageInfo)
+          throw Error("Нет подтверждения точной версии прайс-листа.");
+        entries.push(...result.priceEntries);
+        const next=result.pageInfo.nextPageToken;
+        if(next&&next===cursor)throw Error("Курсор экспорта не продвинулся.");
+        cursor=next;
+      }while(cursor);
+      setBookProfile(exportPriceBookProfile(book,entries));
+    }catch(cause){setError(errorText(cause));}
+    finally{setMigrationBusy(false);}
+  }
+
+  async function importBookProfile() {
+    if(!canWrite||migrationBusy)return;
+    setMigrationBusy(true);setError("");setNotice("");setMigrationResults([]);
+    try{
+      const requests=await priceBookImportRequests(parsePriceBookProfile(bookProfile));
+      const saved=await api.catalog.createPriceBook(requests.book);
+      if(!saved.priceBook||!saved.receipt)throw Error("Нет подтверждения записи прайс-листа.");
+      setMigrationResults([{message:saved.priceBook.name+" · "+(saved.receipt.replayed?"повтор квитанции":"создан черновик")+" · "+(saved.receipt.originalRequestId??saved.receipt.requestId),outcome:saved.receipt.replayed?"replayed":"created"}]);
+      for(const request of requests.entries){
+        try{
+          const result=await api.catalog.addPriceEntry(request);
+          if(!result.priceEntry||!result.receipt)throw Error("Нет подтверждения записи цены.");
+          const receipt=result.receipt;
+          setMigrationResults(previous=>[...previous,{message:request.priceEntryId+" · "+(receipt.replayed?"повтор квитанции":"цена добавлена")+" · "+(receipt.originalRequestId??receipt.requestId),outcome:receipt.replayed?"replayed":"created"}]);
+        }catch(cause){setMigrationResults(previous=>[...previous,{message:request.priceEntryId+" · "+errorText(cause),outcome:"failed"}]);}
+      }
+      await refresh();
+    }catch(cause){setError(errorText(cause));}
+    finally{setMigrationBusy(false);}
+  }
+
+  async function exportSelectedConfiguration() {
+    if(!canWrite||!selectedConfiguration?.publishedAt||migrationBusy)return;
+    const value=selectedConfiguration;
+    setMigrationBusy(true);setError("");setMigrationResults([]);
+    try{
+      const response=await api.catalog.getCatalogConfiguration({configurationId:value.configurationId,versionId:value.versionId});
+      if(!response.configuration?.publishedAt||response.configuration.versionId!==value.versionId)
+        throw Error("Не подтверждена точная опубликованная конфигурация.");
+      setConfigurationProfile(exportConfigurationProfile([response.configuration]));
+    }catch(cause){setError(errorText(cause));}
+    finally{setMigrationBusy(false);}
+  }
+
+  async function importConfigurations() {
+    if(!canWrite||migrationBusy)return;
+    setMigrationBusy(true);setError("");setNotice("");setMigrationResults([]);
+    try{
+      const values=parseConfigurationProfile(configurationProfile);
+      const requests=await Promise.all(values.map(configurationImportRequest));
+      for(const request of requests){
+        try{
+          const source=values.find(value=>value.versionId===request.versionId);
+          const target=(await api.catalog.getCatalogItem({itemId:request.itemId,versionId:request.itemVersionId})).item;
+          if(!source||!target?.publishedAt||target.family!==source.family||target.category!==source.category)
+            throw Error("Требуется исходная опубликованная версия товара с той же категорией и семейством.");
+          const result=await api.catalog.createCatalogConfiguration(request);
+          if(!result.configuration||!result.receipt)throw Error("Нет подтверждения записи конфигурации.");
+          const receipt=result.receipt;
+          setMigrationResults(previous=>[...previous,{message:request.configurationId+" · "+(receipt.replayed?"повтор квитанции":"создан черновик")+" · "+(receipt.originalRequestId??receipt.requestId),outcome:receipt.replayed?"replayed":"created"}]);
+        }catch(cause){setMigrationResults(previous=>[...previous,{message:request.configurationId+" · "+errorText(cause),outcome:"failed"}]);}
+      }
+      if(selectedItem){
+        const result=await api.catalog.listCatalogConfigurations({itemId:selectedItem.itemId,page:{pageSize:100,pageToken:""}});
+        setConfigurations(sortConfigurationVersions(result.configurations));
+      }
+    }catch(cause){setError(errorText(cause));}
+    finally{setMigrationBusy(false);}
   }
 
   async function createItem(event:FormEvent<HTMLFormElement>) {
@@ -466,13 +593,17 @@ export function CatalogScreen() {
       const from=timestamp(effectiveFrom),to=timestamp(effectiveTo);
       if(!from)throw Error("Укажите начало периода действия цены.");
       if(!/^(0|[1-9][0-9]*)$/.test(amount))throw Error("Цена должна быть целым числом minor units.");
+      const promotion=promotionReference.trim()||promotionVersion.trim()
+        ?{sourceReference:promotionReference.trim(),sourceVersion:BigInt(promotionVersion)}:undefined;
+      if(promotion&&(!promotion.sourceReference||promotion.sourceVersion<1n||promotion.sourceVersion>9223372036854775807n||!to))
+        throw Error("Промоцена требует основания, положительной версии и даты окончания.");
       await api.catalog.addPriceEntry({
         priceEntryId:newId(),priceBookId:selectedBook.priceBookId,
         priceBookVersionId:selectedBook.versionId,catalogItemId:selectedItem.itemId,
         catalogItemVersionId:selectedItem.versionId,
         unitAmount:{minorUnits:BigInt(amount),currencyCode:currency.trim().toUpperCase()},
         quantityMin:quantityMin.trim(),...(quantityMax.trim()?{quantityMax:quantityMax.trim()}:{}),
-        effectiveFrom:from,...(to?{effectiveTo:to}:{}),
+        effectiveFrom:from,...(to?{effectiveTo:to}:{}),...(promotion?{promotion}:{}),
         ...(customerAccountId.trim()?{customerAccountId:customerAccountId.trim()}:{}),
         ...(segmentId.trim()?{segmentId:segmentId.trim()}:{}),
         ...(channelId.trim()?{channelId:channelId.trim()}:{}),
@@ -522,6 +653,49 @@ export function CatalogScreen() {
     {error?<FeedbackPanel tone="danger" title="Операция не выполнена">{error}</FeedbackPanel>:null}
     {notice?<FeedbackPanel tone="success" title="Готово">{notice}</FeedbackPanel>:null}
 
+    {canWrite&&<section className={styles.section}>
+      <h2>Перенос позиций каталога</h2>
+      <p>Порядок переноса: импортируйте и опубликуйте точные версии товаров и услуг; затем перенесите конфигурации и прайс-листы. Клиентские ссылки должны уже существовать в целевом рабочем пространстве. После проверки квитанций и правил опубликуйте нужные черновики вручную.</p>
+      <p>Профиль версии 1: экспорт выбранной точной версии, импорт позиций как новых черновиков в текущем рабочем пространстве. История и внешние доказательства не переносятся. Прайс-листы и конфигурации переносятся отдельно. Повтор того же профиля возвращает исходные квитанции; существующие позиции не перезаписываются. Каждая позиция подтверждается отдельно.</p>
+      <div className={styles.profileField}>
+        <label htmlFor="catalog-item-profile">Профиль переноса каталога</label>
+        <textarea id="catalog-item-profile" rows={8} value={migrationProfile}
+          disabled={busy||migrationBusy} onChange={event=>setMigrationProfile(event.target.value)}/>
+      </div>
+      <div className={styles.actions}>
+        <Button type="button" variant="secondary" disabled={busy||migrationBusy||!selectedItem}
+          onClick={()=>void exportItemProfile()}>Экспорт выбранной версии</Button>
+        <Button type="button" disabled={busy||migrationBusy||!migrationProfile.trim()}
+          onClick={()=>void importItemProfile()}>Импорт черновиков</Button>
+      </div>
+      <h3>Перенос прайс-листа</h3>
+      <p>Экспортируется точная опубликованная версия со всеми ценами. Импорт создаёт черновик с исходными идентификаторами; товары должны быть предварительно опубликованы, а указанные клиенты существовать в рабочем пространстве. История не восстанавливается. Каждая запись подтверждается отдельно.</p>
+      <div className={styles.profileField}>
+        <label htmlFor="catalog-price-book-profile">Профиль переноса прайс-листа</label>
+        <textarea id="catalog-price-book-profile" rows={8} value={bookProfile}
+          disabled={busy||migrationBusy} onChange={event=>setBookProfile(event.target.value)}/>
+      </div>
+      <div className={styles.actions}>
+        <Button type="button" variant="secondary" disabled={busy||migrationBusy||!selectedBook?.publishedAt} onClick={()=>void exportBookProfile()}>Экспорт прайс-листа</Button>
+        <Button type="button" disabled={busy||migrationBusy||!bookProfile.trim()} onClick={()=>void importBookProfile()}>Импорт прайс-листа в черновик</Button>
+      </div>
+      <h3>Перенос конфигураций</h3>
+      <p>Точная опубликованная конфигурация: группы, варианты, комплекты и правила совместимости. Импорт создаёт черновики для уже опубликованных версий товаров, без перезаписи или автоматической публикации.</p>
+      <div className={styles.profileField}>
+        <label htmlFor="catalog-configuration-profile">Профиль переноса конфигураций</label>
+        <textarea id="catalog-configuration-profile" rows={8} value={configurationProfile}
+          disabled={busy||migrationBusy} onChange={event=>setConfigurationProfile(event.target.value)}/>
+      </div>
+      <div className={styles.actions}>
+        <Button type="button" variant="secondary" disabled={busy||migrationBusy||!selectedConfiguration?.publishedAt} onClick={()=>void exportSelectedConfiguration()}>Экспорт конфигурации</Button>
+        <Button type="button" disabled={busy||migrationBusy||!configurationProfile.trim()} onClick={()=>void importConfigurations()}>Импорт конфигураций в черновики</Button>
+      </div>
+      {migrationResults.length>0&&<div role="status">
+        <p>{migrationBusy?"Обработка профиля":"Результат переноса"}: создано {migrationResults.filter(result=>result.outcome==="created").length}, повторено {migrationResults.filter(result=>result.outcome==="replayed").length}, ошибок {migrationResults.filter(result=>result.outcome==="failed").length}.</p>
+        {migrationResults.map((result,index)=><p key={index}>{result.message}</p>)}
+        {!migrationBusy&&migrationResults.some(result=>result.outcome==="failed")&&<p>Проверьте указанные ошибки. Уже подтверждённые записи сохранены; повторите тот же профиль после устранения причины.</p>}
+      </div>}
+    </section>}
     <section className={styles.section}>
       <h2>Товары и услуги</h2>
       <div className={styles.filters}>
@@ -714,6 +888,8 @@ export function CatalogScreen() {
         <label>Количество до (не включая)<input value={quantityMax} onChange={event=>setQuantityMax(event.target.value)} placeholder="без верхней границы"/></label>
         <label>Действует с<input type="datetime-local" required value={effectiveFrom} onChange={event=>setEffectiveFrom(event.target.value)}/></label>
         <label>Действует до<input type="datetime-local" value={effectiveTo} onChange={event=>setEffectiveTo(event.target.value)}/></label>
+        <label>Основание промоцены (необязательно)<input value={promotionReference} onChange={event=>setPromotionReference(event.target.value)} maxLength={240}/></label>
+        <label>Версия основания промоцены<input inputMode="numeric" pattern="[0-9]+" value={promotionVersion} onChange={event=>setPromotionVersion(event.target.value)}/></label>
         <label>Account ID (необязательно)<input value={customerAccountId} onChange={event=>setCustomerAccountId(event.target.value)} placeholder="ID существующего активного клиента"/></label>
         <label>Segment ID (необязательно)<input value={segmentId} onChange={event=>setSegmentId(event.target.value)}/></label>
         <label>Channel ID (необязательно)<input value={channelId} onChange={event=>setChannelId(event.target.value)}/></label>
@@ -750,6 +926,7 @@ export function CatalogScreen() {
         <span>Price Entry: {resolved.priceEntryId}</span>
         <span>Price Book: {resolved.priceBookId} · {resolved.priceBookVersionId}</span>
         <span>Позиция: {resolved.catalogItemId} · {resolved.catalogItemVersionId}</span>
+        {resolved.promotion&&<span>Основание промоцены: {resolved.promotion.sourceReference} · v{resolved.promotion.sourceVersion.toString()}</span>}
         <p>{resolved.matchExplanation}</p>
       </div>:null}
     </section>

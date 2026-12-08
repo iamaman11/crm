@@ -52,7 +52,7 @@ function App() {
     route.kind==="accounts"?<AccountScreen registerBlocker={registerNavigationBlocker} filters={{search:route.search,status:route.status,cursor:route.cursor}}/>:
     route.kind==="account"?<AccountPage registerBlocker={registerNavigationBlocker} accountId={route.accountId}/>:
     route.kind==="account-create"?<AccountCreatePage key={route.partyId} registerBlocker={registerNavigationBlocker} partyId={route.partyId}/>:
-    route.kind==="deal"?<SalesScreen focusedDealId={route.dealId}/>:
+    route.kind==="deal"?<SalesScreen focusedDealId={route.dealId} focusedQuoteId={route.quoteId??""}/>:
     route.kind==="search"?<SearchScreen query={route.query} source={route.source??"all"} cursor={route.cursor??""}/>:
     route.kind==="not-found"?<><PageHeader title="Страница не найдена"/><a href="#accounts">К списку клиентов</a></>:
     route.screen==="parties"?<PartyScreen key={route.partyId} initialPartyId={route.partyId}/>:
@@ -76,11 +76,11 @@ function App() {
     route.screen==="sales"?<SalesScreen
       initialAccountId={route.accountId} initialSearch={route.search??""}
       initialViewId={route.viewId??""} initialPipelineId={route.pipelineId??""} initialOwner={route.owner??""}/>:
-    route.screen==="telegram"?<TelegramScreen key={route.partyId} initialConversationId={route.conversationId??""} partyId={route.partyId}/>:
-    route.screen==="consents"?<ConsentScreen/>:
+    route.screen==="telegram"?<TelegramScreen key={route.partyId} initialConversationId={route.conversationId??""} initialEntryKey={route.telegramEntryKey??""} partyId={route.partyId} emailSelection={route.emailSelection}/>:
+    route.screen==="consents"?<ConsentScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="review"?<ReviewScreen key={route.partyId} initialPartyId={route.partyId}/>:
-    route.screen==="privacy"?<PrivacyScreen/>:
-    route.screen==="enrichment"?<EnrichmentScreen/>:route.screen==="data"?<DataScreen/>:
+    route.screen==="privacy"?<PrivacyScreen key={route.partyId} initialPartyId={route.partyId}/>:
+    route.screen==="enrichment"?<EnrichmentScreen key={route.partyId} initialPartyId={route.partyId}/>:route.screen==="data"?<DataScreen/>:
     route.screen==="service"?<ServiceScreen key={route.caseId??route.partyId+"/"+route.accountId}
       initialPartyId={route.partyId} initialAccountId={route.accountId} focusedCaseId={route.caseId??""}/>:
     route.screen==="knowledge"?<KnowledgeScreen key={route.knowledgeSelection?JSON.stringify(route.knowledgeSelection):""} initialRevision={route.knowledgeSelection}/>:

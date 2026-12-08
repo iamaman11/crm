@@ -349,6 +349,13 @@ impl PriceBookVersion {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PromotionReference {
+    pub source_reference: String,
+    pub source_version: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PriceEntry {
     pub price_entry_id: String,
     pub price_book_id: String,
@@ -364,6 +371,8 @@ pub struct PriceEntry {
     pub customer_account_id: Option<String>,
     pub segment_id: Option<String>,
     pub channel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promotion: Option<PromotionReference>,
 }
 
 impl PriceEntry {
@@ -458,7 +467,30 @@ impl PriceEntry {
             customer_account_id,
             segment_id,
             channel_id,
+            promotion: None,
         })
+    }
+
+    pub fn with_promotion(
+        mut self,
+        promotion: Option<PromotionReference>,
+    ) -> Result<Self, SdkError> {
+        if let Some(value) = &promotion {
+            required_text(
+                &value.source_reference,
+                MAX_NAME_BYTES,
+                "CATALOG_PROMOTION_REFERENCE_INVALID",
+            )?;
+            if value.source_version < 1 || self.effective_to_unix_nanos.is_none() {
+                return Err(failure(
+                    "CATALOG_PROMOTION_REFERENCE_INVALID",
+                    ErrorCategory::InvalidArgument,
+                    "A promotion requires a positive source version and a finite effective interval.",
+                ));
+            }
+        }
+        self.promotion = promotion;
+        Ok(self)
     }
 }
 
@@ -634,6 +666,7 @@ pub struct ResolvedPrice {
     pub effective_from_unix_nanos: i64,
     pub effective_to_unix_nanos: Option<i64>,
     pub match_explanation: String,
+    pub promotion: Option<PromotionReference>,
 }
 
 pub fn resolve_price(
@@ -791,6 +824,7 @@ pub fn resolve_price(
         effective_from_unix_nanos: entry.effective_from_unix_nanos,
         effective_to_unix_nanos: entry.effective_to_unix_nanos,
         match_explanation: explanation,
+        promotion: entry.promotion.clone(),
     })
 }
 
@@ -919,6 +953,51 @@ mod tests {
             segment_id: segment.map(str::to_owned),
             channel_id: channel.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn governed_promotion_is_bound_to_exact_effective_price() {
+        let reference = PromotionReference {
+            source_reference: "approved-campaign".into(),
+            source_version: 7,
+        };
+        let open = entry("open", 90, "1", None, 100, None, None, None, None);
+        assert!(open.with_promotion(Some(reference.clone())).is_err());
+        let candidate = entry("promo", 90, "1", None, 100, Some(200), None, None, None);
+        assert!(
+            candidate
+                .clone()
+                .with_promotion(Some(PromotionReference {
+                    source_version: 0,
+                    ..reference.clone()
+                }))
+                .is_err()
+        );
+        let promotional = candidate.with_promotion(Some(reference.clone())).unwrap();
+        let base = entry("base", 100, "1", None, 200, None, None, None, None);
+        let entries = [promotional, base];
+        let book = book(true);
+        let item = item(CatalogLifecycle::Active, true);
+        let selected = resolve_price(
+            &book,
+            &item,
+            CatalogLifecycle::Active,
+            &entries,
+            &request("1", 199, None, None, None),
+        )
+        .unwrap();
+        assert_eq!(selected.total_amount_minor_units, 90);
+        assert_eq!(selected.promotion, Some(reference));
+        let next = resolve_price(
+            &book,
+            &item,
+            CatalogLifecycle::Active,
+            &entries,
+            &request("1", 200, None, None, None),
+        )
+        .unwrap();
+        assert_eq!(next.total_amount_minor_units, 100);
+        assert!(next.promotion.is_none());
     }
 
     #[test]

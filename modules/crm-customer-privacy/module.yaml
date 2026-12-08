@@ -137,6 +137,51 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_privacy.v2.PrivacyCaseService.PreviewOwnPrivacyScope
+    - id: customer_privacy.scope.capture_own
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.CaptureOwnPrivacyScope
+    - id: customer_privacy.case.submit_own_plan_for_approval
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.SubmitOwnPrivacyPlanForApproval
+    - id: customer_privacy.case.plan.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.GetPrivacyPlan
+    - id: customer_privacy.case.approve
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.ApprovePrivacyPlan
+    - id: customer_privacy.case.erase_approved_contact
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.EraseApprovedContactPoint
+    - id: customer_privacy.case.export.save
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.SavePrivacyExport
+    - id: customer_privacy.case.erase_approved_export
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.EraseApprovedPrivacyExport
+    - id: customer_privacy.case.finish
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.FinishPrivacyCase
+    - id: customer_privacy.scope.capture.get_own
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.GetOwnPrivacyScopeCapture
     - id: customer_privacy.case.get
       version: 2.0.0
       binding:
@@ -147,6 +192,46 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.customer_privacy.v2.PrivacyCaseService.ListPrivacyCases
+    - id: customer_privacy.legal_hold.place
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.PlaceLegalHold
+    - id: customer_privacy.legal_hold.release
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.ReleaseLegalHold
+    - id: customer_privacy.legal_hold.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.GetLegalHold
+    - id: customer_privacy.legal_hold.list_by_subject
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.ListLegalHolds
+    - id: customer_privacy.restriction.place
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.PlaceCommunicationRestriction
+    - id: customer_privacy.restriction.release
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.ReleaseCommunicationRestriction
+    - id: customer_privacy.restriction.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.GetCommunicationRestriction
+    - id: customer_privacy.restriction.list_by_subject
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.customer_privacy.v2.PrivacyCaseService.ListCommunicationRestrictions
   events:
     - id: customer_privacy.case.created
       version: 1.0.0

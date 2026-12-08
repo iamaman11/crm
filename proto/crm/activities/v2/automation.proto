@@ -12,9 +12,20 @@ enum AutomationTrigger {
   AUTOMATION_TRIGGER_INTERACTION_CREATED = 1;
   AUTOMATION_TRIGGER_TASK_OVERDUE = 2;
   AUTOMATION_TRIGGER_DEAL_CREATED = 3;
+  // Original Sales immutable lifecycle event after creation.
+  AUTOMATION_TRIGGER_DEAL_CHANGED = 4;
+  // Immutable Support Case assignment change with an existing Account.
+  AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED = 5;
+  // Comparable adjacent Customer Success snapshots crossing an owner health band.
+  AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED = 6;
+  // Original Task owner reassignment between adjacent committed versions.
+  AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED = 7;
+  // Distinct UTC occurrence of a published one-off or fixed-interval schedule.
+  AUTOMATION_TRIGGER_SCHEDULE_DUE = 8;
+  AUTOMATION_TRIGGER_IMPORT_FINISHED = 9;
 }
 
-// A bounded, immutable, all-of approval policy for Deal-created follow-up.
+// A bounded, immutable approval policy for Deal-created follow-up.
 enum AutomationApprovalMode {
   AUTOMATION_APPROVAL_MODE_UNSPECIFIED = 0;
   AUTOMATION_APPROVAL_MODE_SINGLE = 1;
@@ -27,11 +38,19 @@ message AutomationApprovalPolicy {
   string second_approver = 3;
   int64 delay_seconds = 4;
   int64 expiry_seconds = 5;
+  // Only for PARALLEL: either approval suffices; both rejections reject.
+  bool join_any = 6;
+  // Optional one-hop escalation of an undecided slot before expiry.
+  int64 escalation_slot = 7;
+  string escalation_approver = 8;
+  int64 escalation_after_seconds = 9;
 }
 enum AutomationApprovalDecision {
   AUTOMATION_APPROVAL_DECISION_UNSPECIFIED = 0;
   AUTOMATION_APPROVAL_DECISION_APPROVE = 1;
   AUTOMATION_APPROVAL_DECISION_REJECT = 2;
+  // Transfer an undecided slot, not a vote and not a permission grant.
+  AUTOMATION_APPROVAL_DECISION_DELEGATE = 3;
 }
 enum AutomationApprovalGateStatus {
   AUTOMATION_APPROVAL_GATE_STATUS_UNSPECIFIED = 0;
@@ -59,6 +78,76 @@ message AutomationApprovalGate {
   string pinned_subject = 9;
   string pinned_assignee_email = 10;
   optional int64 pinned_due_at_unix_nanos = 11;
+  bool join_any = 12;
+  string first_delegate = 13;
+  string second_delegate = 14;
+  int64 escalation_slot = 15;
+  string escalation_approver = 16;
+  int64 escalation_due_unix_millis = 17;
+  int64 escalated_at_unix_millis = 18;
+  // Relative deadline for new runs, anchored once at the first effect attempt.
+  int64 pinned_due_after_seconds = 19;
+}
+// Conditions use only frozen source facts. OR of AND groups with explicit
+// negation; incompatible operands and unknown enum values are rejected.
+enum AutomationConditionField {
+  AUTOMATION_CONDITION_FIELD_UNSPECIFIED = 0;
+  AUTOMATION_CONDITION_FIELD_ACCOUNT_ID = 1;
+  AUTOMATION_CONDITION_FIELD_DEAL_ID = 2;
+  AUTOMATION_CONDITION_FIELD_SOURCE_VERSION = 3;
+  AUTOMATION_CONDITION_FIELD_DEAL_EVENT_ACTION = 4;
+  AUTOMATION_CONDITION_FIELD_PREVIOUS_STAGE_ID = 5;
+  AUTOMATION_CONDITION_FIELD_CURRENT_STAGE_ID = 6;
+  AUTOMATION_CONDITION_FIELD_PREVIOUS_STATUS = 7;
+  AUTOMATION_CONDITION_FIELD_CURRENT_STATUS = 8;
+  AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_BAND = 9;
+  AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_BAND = 10;
+  AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_SCORE = 11;
+  AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_SCORE = 12;
+  // Immutable adjacent original owner receipts, source-specific.
+  AUTOMATION_CONDITION_FIELD_PREVIOUS_QUEUE_ID = 13;
+  AUTOMATION_CONDITION_FIELD_CURRENT_QUEUE_ID = 14;
+  AUTOMATION_CONDITION_FIELD_PREVIOUS_OWNER_KIND = 15;
+  AUTOMATION_CONDITION_FIELD_CURRENT_OWNER_KIND = 16;
+  // Exact original actor/team identity; absent assignment is unknown.
+  AUTOMATION_CONDITION_FIELD_PREVIOUS_ASSIGNEE_ID = 17;
+  AUTOMATION_CONDITION_FIELD_CURRENT_ASSIGNEE_ID = 18;
+  AUTOMATION_CONDITION_FIELD_PREVIOUS_TEAM_ID = 19;
+  AUTOMATION_CONDITION_FIELD_CURRENT_TEAM_ID = 20;
+  AUTOMATION_CONDITION_FIELD_IMPORT_OUTCOME = 21;
+  AUTOMATION_CONDITION_FIELD_IMPORT_SUCCEEDED_ROWS = 22;
+  AUTOMATION_CONDITION_FIELD_IMPORT_INVALID_ROWS = 23;
+  AUTOMATION_CONDITION_FIELD_IMPORT_TOTAL_ROWS = 24;
+  AUTOMATION_CONDITION_FIELD_IMPORT_CHECKPOINT = 25;
+}
+enum AutomationConditionOperator {
+  AUTOMATION_CONDITION_OPERATOR_UNSPECIFIED = 0;
+  AUTOMATION_CONDITION_OPERATOR_EQUAL = 1;
+  AUTOMATION_CONDITION_OPERATOR_NOT_EQUAL = 2;
+  AUTOMATION_CONDITION_OPERATOR_AT_LEAST = 3;
+  AUTOMATION_CONDITION_OPERATOR_AT_MOST = 4;
+  AUTOMATION_CONDITION_OPERATOR_IS_MISSING = 5;
+  AUTOMATION_CONDITION_OPERATOR_IS_PRESENT = 6;
+}
+message AutomationConditionPredicate {
+  AutomationConditionField field = 1;
+  AutomationConditionOperator operator = 2;
+  optional string text_operand = 3;
+  optional int64 integer_operand = 4;
+  bool negate = 5;
+}
+message AutomationConditionGroup {
+  repeated AutomationConditionPredicate all_of = 1;
+}
+message AutomationConditions {
+  repeated AutomationConditionGroup any_of = 1;
+}
+// Finite civil-date recurrence using the original Activities date policy.
+enum AutomationCalendarFrequency {
+  AUTOMATION_CALENDAR_FREQUENCY_UNSPECIFIED = 0;
+  AUTOMATION_CALENDAR_FREQUENCY_DAILY = 1;
+  AUTOMATION_CALENDAR_FREQUENCY_WEEKLY = 2;
+  AUTOMATION_CALENDAR_FREQUENCY_MONTHLY = 3;
 }
 message AutomationRule {
   string rule_id = 1;
@@ -70,6 +159,32 @@ message AutomationRule {
   string assignee_email = 6;
   int64 due_after_seconds = 7;
   AutomationApprovalPolicy approval_policy = 8;
+  AutomationConditions conditions = 9;
+  // Durable independent wait for native scheduled triggers; zero means no wait.
+  int64 wait_after_seconds = 10;
+  // Zero preserves the existing five attempts and five-second base backoff.
+  int64 retry_attempt_limit = 11;
+  int64 retry_delay_seconds = 12;
+  // Empty/zero means elapsed UTC seconds. Otherwise pin the existing
+  // Support BusinessCalendar revision and count its business seconds.
+  string wait_calendar_id = 13;
+  int64 wait_calendar_version = 14;
+  string schedule_account_id = 15;
+  int64 schedule_start_millis = 16;
+  // Zero: once; positive: elapsed UTC seconds, anchored to start.
+  int64 schedule_interval_seconds = 17;
+  // Calendar series: preserve the UTC time of day, anchor all dates to start.
+  // Mutually exclusive with elapsed interval; explicit finite count.
+  AutomationCalendarFrequency schedule_calendar_frequency = 18;
+  int64 schedule_calendar_interval = 19;
+  int64 schedule_calendar_count = 20;
+  // Optional IANA zone and local ISO date/time (YYYY-MM-DDTHH:mm:ss).
+  // Finite calendar series only. Ambiguous or skipped local times are rejected.
+  // The server resolves and pins all UTC occurrences at publication.
+  string schedule_timezone = 21;
+  string schedule_local_start = 22;
+  // Explicit Account destination for a tenant-wide terminal import event.
+  string import_account_id = 23;
 }
 
 message PutAutomationRuleRequest {
@@ -82,6 +197,32 @@ message PutAutomationRuleRequest {
   // Absent expected_version creates; present expected_version replaces by CAS.
   crm.core.v2.MutationPrecondition precondition = 7;
   AutomationApprovalPolicy approval_policy = 8;
+  AutomationConditions conditions = 9;
+  // Durable independent wait for native scheduled triggers; zero means no wait.
+  int64 wait_after_seconds = 10;
+  // Zero preserves the existing five attempts and five-second base backoff.
+  int64 retry_attempt_limit = 11;
+  int64 retry_delay_seconds = 12;
+  // Empty/zero means elapsed UTC seconds. Otherwise pin the existing
+  // Support BusinessCalendar revision and count its business seconds.
+  string wait_calendar_id = 13;
+  int64 wait_calendar_version = 14;
+  string schedule_account_id = 15;
+  int64 schedule_start_millis = 16;
+  // Zero: once; positive: elapsed UTC seconds, anchored to start.
+  int64 schedule_interval_seconds = 17;
+  // Calendar series: preserve the UTC time of day, anchor all dates to start.
+  // Mutually exclusive with elapsed interval; explicit finite count.
+  AutomationCalendarFrequency schedule_calendar_frequency = 18;
+  int64 schedule_calendar_interval = 19;
+  int64 schedule_calendar_count = 20;
+  // Optional IANA zone and local ISO date/time (YYYY-MM-DDTHH:mm:ss).
+  // Finite calendar series only. Ambiguous or skipped local times are rejected.
+  // The server resolves and pins all UTC occurrences at publication.
+  string schedule_timezone = 21;
+  string schedule_local_start = 22;
+  // Explicit Account destination for a tenant-wide terminal import event.
+  string import_account_id = 23;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;
@@ -91,6 +232,9 @@ message PutAutomationRuleResponse {
 message GetAutomationRuleRequest {
   string rule_id = 1;
   optional string receipt_idempotency_key = 2;
+  // Omitted: current rule. Present: exact immutable published revision.
+  // Historical reads are independent of current mutation-receipt lookup.
+  optional int64 version = 3;
 }
 message GetAutomationRuleResponse {
   AutomationRule rule = 1;
@@ -104,9 +248,9 @@ message ListAutomationRulesResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
-// Manual signed-admin execution. It is intentionally NOT a Cron or hidden
-// browser callback. Durable run source/intent and original Task receipt allow
-// recovery after a lost acknowledgement.
+// Manual signed-admin claim. Ordinary rules execute synchronously; explicitly
+// deferred rules may continue on native Cron with pinned initiator authority.
+// Durable intent and the original Task receipt allow lost-ack recovery.
 message RunInteractionAutomationRequest {
   string rule_id = 1;
   string interaction_id = 2;
@@ -120,6 +264,7 @@ enum AutomationRunStatus {
   AUTOMATION_RUN_STATUS_PENDING = 1;
   AUTOMATION_RUN_STATUS_COMMITTED = 2;
   AUTOMATION_RUN_STATUS_CANCELLED = 3;
+  AUTOMATION_RUN_STATUS_NO_ACTION = 4;
 }
 // Current server-derived disposition of the immutable claimed intent.
 // A pending ledger entry is not itself proof that the Task did not commit.
@@ -138,6 +283,57 @@ enum AutomationRunDisposition {
   AUTOMATION_RUN_DISPOSITION_CANCELLED = 9;
   AUTOMATION_RUN_DISPOSITION_SOURCE_STALE = 10;
   AUTOMATION_RUN_DISPOSITION_APPROVAL_BLOCKED = 11;
+  // The pinned human publisher no longer has the exact active admin authority.
+  AUTOMATION_RUN_DISPOSITION_AUTHORITY_MISSING = 12;
+  AUTOMATION_RUN_DISPOSITION_CONDITION_FALSE = 13;
+  AUTOMATION_RUN_DISPOSITION_CONDITION_UNKNOWN = 14;
+  AUTOMATION_RUN_DISPOSITION_WAITING_TIME = 15;
+  AUTOMATION_RUN_DISPOSITION_FAILED = 16;
+}
+enum AutomationStepKind {
+  AUTOMATION_STEP_KIND_UNSPECIFIED = 0;
+  AUTOMATION_STEP_KIND_CLAIMED = 1;
+  AUTOMATION_STEP_KIND_WAITING_TIME = 2;
+  AUTOMATION_STEP_KIND_WAIT_RELEASED = 3;
+  AUTOMATION_STEP_KIND_STARTED = 4;
+  AUTOMATION_STEP_KIND_LEASE_EXPIRED = 5;
+  AUTOMATION_STEP_KIND_REJECTED = 6;
+  AUTOMATION_STEP_KIND_RETRYABLE = 7;
+  AUTOMATION_STEP_KIND_UNKNOWN = 8;
+  AUTOMATION_STEP_KIND_COMMITTED = 9;
+  AUTOMATION_STEP_KIND_CANCELLED = 10;
+  AUTOMATION_STEP_KIND_SOURCE_STALE = 11;
+  AUTOMATION_STEP_KIND_CONDITION_FALSE = 12;
+  AUTOMATION_STEP_KIND_CONDITION_UNKNOWN = 13;
+  AUTOMATION_STEP_KIND_APPROVAL_DELEGATED = 14;
+  AUTOMATION_STEP_KIND_APPROVAL_GRANTED = 15;
+  AUTOMATION_STEP_KIND_APPROVAL_REJECTED = 16;
+  AUTOMATION_STEP_KIND_APPROVAL_ESCALATED = 17;
+  AUTOMATION_STEP_KIND_APPROVAL_EXPIRED = 18;
+}
+message AutomationStepEvent {
+  AutomationStepKind kind = 1;
+  int64 attempt = 2;
+  string request_id = 3;
+  int64 at_unix_millis = 4;
+  string error_code = 5;
+}
+enum AutomationConditionOutcome {
+  AUTOMATION_CONDITION_OUTCOME_UNSPECIFIED = 0;
+  AUTOMATION_CONDITION_OUTCOME_MATCHED = 1;
+  AUTOMATION_CONDITION_OUTCOME_FALSE = 2;
+  AUTOMATION_CONDITION_OUTCOME_UNKNOWN = 3;
+}
+message AutomationConditionGroupEvidence {
+  // Same order as the pinned published rule; no raw source values.
+  repeated AutomationConditionOutcome predicate_outcomes = 1;
+}
+message AutomationImportResult {
+  string outcome = 1;
+  int64 total_rows = 2;
+  int64 succeeded_rows = 3;
+  int64 invalid_rows = 4;
+  int64 checkpoint = 5;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -168,6 +364,20 @@ message AutomationRun {
   // Last safe error code from an attempt; never contains raw provider text.
   string last_error_code = 24;
   AutomationApprovalGate approval_gate = 25;
+  int64 wait_until_unix_millis = 26;
+  int64 wait_released_at_unix_millis = 27;
+  repeated AutomationStepEvent step_history = 28;
+  string wait_calendar_id = 29;
+  int64 wait_calendar_version = 30;
+  // For changed records or repeated overdue episodes, source_id identifies
+  // the exact event, source_record_id the original record and source_version its revision.
+  string source_record_id = 31;
+  string source_deal_action = 32;
+  // The exact preceding owner snapshot for a health threshold event.
+  string source_previous_record_id = 33;
+  bool condition_evidence_available = 34;
+  repeated AutomationConditionGroupEvidence condition_evidence = 35;
+  AutomationImportResult import_result = 36;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;
@@ -219,6 +429,9 @@ message DecideAutomationApprovalRequest {
   string expected_task_id = 4;
   AutomationApprovalDecision decision = 5;
   crm.core.v2.MutationPrecondition precondition = 6;
+  string delegate_email = 7;
+  // Unspecified retains the legacy Deal-created approval lookup.
+  AutomationTrigger source_type = 8;
 }
 message AutomationApprovalDecisionEvidence {
   int32 slot = 1;
@@ -226,6 +439,7 @@ message AutomationApprovalDecisionEvidence {
   AutomationApprovalDecision decision = 3;
   int64 decided_at_unix_millis = 4;
   string original_request_id = 5;
+  string delegate_email = 6;
 }
 message DecideAutomationApprovalResponse {
   AutomationRun run = 1;

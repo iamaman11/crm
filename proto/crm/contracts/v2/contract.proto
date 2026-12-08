@@ -94,6 +94,13 @@ message ContractRevision {
   int64 version = 1;
   ContractTerms terms = 2;
   string reason = 3;
+  // Present only for an explicitly recorded contiguous renewal.
+  optional int64 renewed_from_revision = 4;
+}
+// Internal governed price provenance, not an external certification.
+message PromotionReference {
+  string source_reference = 1;
+  int64 source_version = 2;
 }
 message ContractSourceLine {
   string catalog_item_id = 1;
@@ -104,6 +111,8 @@ message ContractSourceLine {
   int64 unit_minor = 6;
   int64 net_minor = 7;
   int64 gross_minor = 8;
+  string price_entry_id = 9;
+  PromotionReference promotion = 10;
 }
 message ContractSource {
   string order_id = 1;
@@ -170,6 +179,8 @@ message AmendContractRequest {
   ContractTerms terms = 2;
   string reason = 3;
   crm.core.v2.MutationPrecondition precondition = 4;
+  // Explicit renewal of this exact previous terms revision, not a payment or signature claim.
+  optional int64 renew_from_revision = 5;
 }
 message AmendContractResponse {
   Contract contract = 1;

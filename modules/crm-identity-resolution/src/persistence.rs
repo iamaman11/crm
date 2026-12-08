@@ -2,7 +2,7 @@ use crate::domain::{
     CanonicalPartyPair, DecisionReasonCode, DuplicateCandidateCase, DuplicateCandidateCaseId,
     DuplicateCandidateCaseSnapshot, DuplicateCandidateCaseStatus, EvidenceReference,
     MatchEvidenceSnapshot, MatchSignal, MatcherProfileCode, PartyReference, SignalKindCode,
-    SignalSourceCode,
+    SignalSourceCode, SupersededCandidateDecision,
 };
 use crm_module_sdk::{ErrorCategory, SdkError};
 use serde::{Deserialize, Serialize};
@@ -10,11 +10,11 @@ use sha2::{Digest, Sha256};
 
 pub const DUPLICATE_CANDIDATE_CASE_STATE_SCHEMA_ID: &str =
     "crm.identity_resolution.candidate_case.state";
-pub const DUPLICATE_CANDIDATE_CASE_STATE_SCHEMA_VERSION: &str = "1.0.0";
+pub const DUPLICATE_CANDIDATE_CASE_STATE_SCHEMA_VERSION: &str = "1.1.0";
 pub const DUPLICATE_CANDIDATE_CASE_STATE_MAXIMUM_BYTES: u64 = 512 * 1024;
 pub const DUPLICATE_CANDIDATE_CASE_STATE_RETENTION_POLICY_ID: &str =
     "crm.identity_resolution.candidate_evidence";
-const DUPLICATE_CANDIDATE_CASE_STATE_DESCRIPTOR: &[u8] = b"crm.identity_resolution.candidate_case.state/v1:case_id,left_party_id,right_party_id,evidence_history[left_party_version,right_party_version,matcher_profile,score_basis_points,signals[kind,source,evidence_ref,contribution_basis_points],generated_at_unix_nanos],status,decision_reason,created_at_unix_nanos,updated_at_unix_nanos,version";
+const DUPLICATE_CANDIDATE_CASE_STATE_DESCRIPTOR: &[u8] = b"crm.identity_resolution.candidate_case.state/v1:case_id,left_party_id,right_party_id,evidence_history[left_party_version,right_party_version,matcher_profile,score_basis_points,signals[kind,source,evidence_ref,contribution_basis_points],generated_at_unix_nanos],status,decision_reason,created_at_unix_nanos,updated_at_unix_nanos,version,superseded_decisions[version,evidence_count,status,reason,decided_at_unix_nanos]";
 
 pub fn duplicate_candidate_case_state_descriptor_hash() -> [u8; 32] {
     Sha256::digest(DUPLICATE_CANDIDATE_CASE_STATE_DESCRIPTOR).into()
@@ -51,6 +51,10 @@ const IDENTITY_JSON_DIAGNOSTIC_FIELDS: &[&str] = &[
     "generated_at_unix_nanos",
     "status",
     "decision_reason",
+    "superseded_decisions",
+    "evidence_count",
+    "reason",
+    "decided_at_unix_nanos",
     "created_at_unix_nanos",
     "updated_at_unix_nanos",
     "version",
@@ -79,11 +83,23 @@ struct DuplicateCandidateCaseStateV1 {
     left_party_id: String,
     right_party_id: String,
     evidence_history: Vec<MatchEvidenceStateV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    superseded_decisions: Vec<SupersededDecisionState>,
     status: DuplicateCandidateCaseStatusState,
     decision_reason: Option<String>,
     created_at_unix_nanos: i64,
     updated_at_unix_nanos: i64,
     version: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SupersededDecisionState {
+    version: i64,
+    evidence_count: usize,
+    status: DuplicateCandidateCaseStatusState,
+    reason: String,
+    decided_at_unix_nanos: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +140,17 @@ impl From<DuplicateCandidateCaseSnapshot> for DuplicateCandidateCaseStateV1 {
                 .evidence_history
                 .into_iter()
                 .map(MatchEvidenceStateV1::from)
+                .collect(),
+            superseded_decisions: value
+                .superseded_decisions
+                .into_iter()
+                .map(|decision| SupersededDecisionState {
+                    version: decision.version,
+                    evidence_count: decision.evidence_count,
+                    status: decision.status.into(),
+                    reason: decision.reason.as_str().to_owned(),
+                    decided_at_unix_nanos: decision.decided_at_unix_nanos,
+                })
                 .collect(),
             status: value.status.into(),
             decision_reason: value
@@ -190,10 +217,31 @@ impl TryFrom<DuplicateCandidateCaseStateV1> for DuplicateCandidateCaseSnapshot {
             .map(|evidence| evidence.into_domain(&pair))
             .collect::<Result<Vec<_>, _>>()?;
 
+        let superseded_decisions = value
+            .superseded_decisions
+            .into_iter()
+            .map(|decision| {
+                let reason = DecisionReasonCode::try_new(decision.reason.clone())
+                    .map_err(|error| persisted_error(error.to_string()))?;
+                if reason.as_str() != decision.reason {
+                    return Err(persisted_error(
+                        "superseded decision reason is not canonical",
+                    ));
+                }
+                Ok(SupersededCandidateDecision {
+                    version: decision.version,
+                    evidence_count: decision.evidence_count,
+                    status: decision.status.into(),
+                    reason,
+                    decided_at_unix_nanos: decision.decided_at_unix_nanos,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             case_id,
             pair,
             evidence_history,
+            superseded_decisions,
             status: value.status.into(),
             decision_reason,
             created_at_unix_nanos: value.created_at_unix_nanos,

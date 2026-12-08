@@ -28,7 +28,7 @@ export async function verifyAccounts({dispatch,sql,id,admin,viewer,tenantB,known
    assert.equal(detail.domainCode,"CUSTOMER_ACCOUNTS_WRITE_UNCONFIRMED");
    assert.equal(detail.requestId,failed.headers.get("x-request-id"));
  };
- const collectAccounts=(input: Partial<Pick<ListAccountsRequest, "status">>)=>collectFixturePages(async pageToken=>{
+ const collectAccounts=(input: Partial<Pick<ListAccountsRequest, "status" | "partyId">>)=>collectFixturePages(async pageToken=>{
    const result=await fixtureRpc(dispatch,account.listAccounts,viewer,{...input,page:{pageSize:1,pageToken}});
    return {items:result.body.accounts,nextPageToken:result.body.pageInfo?.nextPageToken};
  });
@@ -166,7 +166,10 @@ export async function verifyAccounts({dispatch,sql,id,admin,viewer,tenantB,known
  assert.ok(!afterAccounts.body.pageInfo?.nextPageToken);
  assert.equal((await fixtureRpc(dispatch,account.listAccounts,tenantB,{page:{pageSize:1},status:2}))
    .body.accounts.length,0);
- console.log(JSON.stringify({event:"crm.native-g3-account-filtered-pagination",result:"PASS"}));
+ assert.deepEqual((await collectAccounts({partyId:id,status:2})).map(a=>a.accountId),[accountId,accountNextId]);
+ assert.equal((await collectAccounts({partyId:"missing-party"})).length,0);
+ assert.equal((await fixtureRpc(dispatch,account.listAccounts,tenantB,{partyId:id,page:{pageSize:1}})).body.accounts.length,0);
+ console.log(JSON.stringify({event:"crm.native-g3-account-filtered-pagination",result:"PASS",party_filter:true,tenant_isolation:true}));
 
  return {accountId,accountInput,accountCreated,accountNextId,accountRetryInput};
 }

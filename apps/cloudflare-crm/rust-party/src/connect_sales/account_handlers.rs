@@ -139,6 +139,9 @@ impl account_wire::AccountService for AccountV2Service {
                 ));
             }
         };
+        if let Some(party) = req.party_id {
+            Self::valid_id(party)?;
+        }
         let (list, next) = accounts::list_page_typed(
             &self.d1()?,
             &self.actor.tenant,
@@ -146,6 +149,7 @@ impl account_wire::AccountService for AccountV2Service {
             size as usize,
             status,
             wire_search(req.search)?,
+            req.party_id,
         )
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;

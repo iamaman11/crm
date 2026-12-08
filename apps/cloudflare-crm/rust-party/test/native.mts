@@ -34,8 +34,8 @@ import {verifyAutomation} from "./automation.mts";
 import {verifyAutomationApprovals} from "./automation-approvals.mts";
 import {verifyEnrichment} from "./enrichment.mts";
 import {verifyPartyCsv} from "./party-csv.mts";
-import {verifyCustomerDataOperationsJobs} from "./customer-data-operations-jobs.mts";
-import {verifyIdentityResolution} from "./identity-resolution.mts";
+import {verifyCustomerDataOperationsJobs,verifyPrivacyDataOperations,verifyPrivacyImportMinimization} from "./customer-data-operations-jobs.mts";
+import {verifyIdentityResolution,verifyIdentityCandidateScale} from "./identity-resolution.mts";
 import {verifyAccountOverview,verifyAccountBusinessOverview} from "./account-overview.mts";
 import {verifySalesQuotes} from "./sales-quotes.mts";
 import {verifyOrders} from "./orders.mts";
@@ -59,6 +59,7 @@ import {verifySalesCoverage} from "./sales-coverage.mts";
 import {verifySalesAdvance} from "./sales-advance.mts";
 import {verifySalesSearch} from "./sales-search.mts";
 import {verifySalesBoard} from "./sales-board.mts";
+import {verifySalesStageRules} from "./sales-stage-rules.mts";
 import {verifySalesOwner} from "./sales-owner.mts";
 import {verifyPartyAccountSearch} from "./party-account-search.mts";
 import {verifyWorkforce} from "./workforce.mts";
@@ -67,13 +68,14 @@ import {verifyLifecycle} from "./lifecycle.mts";
 import {verifyCustomerReadParity} from "./customer-read-parity.mts";
 import {verifyReceipts} from "./receipts.mts";
 import {verifySalesOpportunity} from "./sales-opportunity.mts";
+import {verifyDealPartners} from "./sales-partners.mts";
 import {verifyForecast} from "./forecast.mts";
 import {verifySalesScale} from "./sales-scale.mts";
 import {verifySalesCommercial} from "./sales-commercial.mts";
 import {verifySalesLifecycle} from "./sales-lifecycle.mts";
 import {registerNativeTests} from "./native-harness.mts";
 
-registerNativeTests(async ({cwd,base,worker,testHarness,sql,statement,batch,partySnapshot,rpcFetch,call,
+registerNativeTests(async ({cwd,base,worker,testHarness,reloadAutomationWorker,sql,statement,batch,partySnapshot,rpcFetch,call,
  sourceSha,admin,viewer,tenantB,knownService,unknownService,jwt})=>{
  const describeQueryPlan=(value: unknown)=>JSON.stringify(value,
    (_key,item)=>typeof item==="bigint"?item.toString():item);
@@ -107,8 +109,12 @@ registerNativeTests(async ({cwd,base,worker,testHarness,sql,statement,batch,part
  await verifyIdentityResolution(rpcFetch,sql,id,pagingPersonId,admin,viewer,tenantB);
 
  const {r3Contact}=await verifyConsent({dispatch:rpcFetch,sql,id,contactId,pagingPersonId,admin,viewer,tenantB,knownService});
- await verifyTelegramAccountStorage({sql,dispatch:rpcFetch,admin});
- await verifyTelegramAccountRpc({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});
+ const runTelegramScheduled=async()=>{
+   const result=await worker.scheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
+   assert.equal(result.outcome,"ok");
+ };
+ await verifyTelegramAccountStorage({sql,dispatch:rpcFetch,admin,runScheduled:runTelegramScheduled});
+ await verifyTelegramAccountRpc({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,runScheduled:runTelegramScheduled});
 
  // Original crm-sales v2: generated binary Connect, original Deal aggregate,
 // one tenant D1, exact money, CAS, receipt replay, and atomic stage->Activity.
@@ -118,7 +124,18 @@ await verifySavedViews({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
 const {dealId,saleCreate,foreignSaleContactId,salesCreated}=await verifySalesCreate({
  dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,contactId,pagingPersonId
 });
+// Capture actual original-owner records before subsequent commercial changes.
+// The isolated 0085 upgrade test inserts these through the pre-0085 schema.
+const commercialUpgradeSeed={
+  party:(await sql("SELECT p.* FROM crm_party_records p JOIN crm_account_records a ON a.tenant=p.tenant AND a.primary_party=p.id WHERE a.tenant=? AND a.id=?","tenant-a",accountId))[0],
+  account:(await sql("SELECT * FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",accountId))[0],
+  pipeline:(await sql("SELECT * FROM crm_sales_pipeline_records WHERE tenant=? AND id=?","tenant-a","pipeline.enterprise"))[0],
+  deal:(await sql("SELECT * FROM crm_sales_deal_records WHERE tenant=? AND id=?","tenant-a",dealId))[0],
+  catalogItem:(await sql("SELECT * FROM crm_catalog_item_records WHERE tenant=? AND id LIKE 'migration-%' AND version=1 ORDER BY id LIMIT 1","tenant-a"))[0]
+};
+assert.ok(commercialUpgradeSeed.party&&commercialUpgradeSeed.account&&commercialUpgradeSeed.pipeline&&commercialUpgradeSeed.deal&&commercialUpgradeSeed.catalogItem);
 await verifySalesOpportunity({dispatch:rpcFetch,sql,statement,batch,admin,viewer,tenantB,saleCreate});
+await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,dealId,customerAccountId:accountId,base,sourceSha});
 const {saleUpdated}=await verifySalesUpdate({
  dispatch:rpcFetch,sql,admin,viewer,knownService,dealId,foreignSaleContactId,saleCreate,salesCreated
 });
@@ -215,7 +232,8 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyCustomerReadParity({dispatch:rpcFetch,sql,admin,viewer,tenantB,id,accountId,contactId,rMid,dealId,linkedTaskId});
  // SK-05: the SAME binary Connect + signed worker + original Activities D1
  // validates completed calls/meetings/notes independently of Sales stage audit.
- const runScheduled=worker.scheduled.bind(worker);
+ const runScheduled=(input:Parameters<typeof worker.scheduled>[0])=>
+   testHarness.getWorker("crm-rust-party-ci-local").scheduled(input);
  const {eventLater,eventEarlier,eventNote,failedId}=await verifyInteractions({
    dispatch:rpcFetch,sql,accountId,accountNextId,dealId,sourceSha,admin,viewer,tenantB,
    runScheduledProbe:async()=>{
@@ -312,7 +330,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifySalesCoverage({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
  await verifySalesCommercial({dispatch:rpcFetch,sql,statement,batch,accountId,admin,viewer,tenantB,forecastReviewer});
  await verifyLifecycle({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB});
- const automationFixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId:dealId,admin,viewer,tenantB,knownService,runScheduled};
+ const automationFixture={dispatch:rpcFetch,sql,accountId,contactId,existingDealId:dealId,admin,viewer,tenantB,knownService,runScheduled,reloadAutomationWorker};
  await verifyAutomation(automationFixture);
  await verifyAutomationApprovals({...automationFixture,jwt});
  await verifySalesLeads({dispatch:rpcFetch,sql,admin,viewer,tenantB});
@@ -327,8 +345,12 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const orderQuoteFixture=await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,dealId:quoteDealId,accountId:quoteAccountId,base,sourceSha});
  const settlementOrderId=await verifyOrders({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha,...orderQuoteFixture});
  const settlementOrderEvents=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",settlementOrderId);
- const settlementEvidenceEvents=await sql("SELECT * FROM crm_order_settlement_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",settlementOrderId);
- await verifyOrderSettlementUpgrade(cwd,settlementOrderEvents,settlementEvidenceEvents);
+ // Preserve the original pre-link W7 settlement fixture for its populated upgrade.
+ const settlementEvidenceEvents=await sql("SELECT * FROM crm_order_settlement_events WHERE tenant=? AND order_id=? AND version<=11 ORDER BY version","tenant-a",settlementOrderId);
+ await verifyOrderSettlementUpgrade(cwd,settlementOrderEvents,settlementEvidenceEvents,{
+   party:commercialUpgradeSeed.party,account:commercialUpgradeSeed.account,pipeline:commercialUpgradeSeed.pipeline,
+   deal:commercialUpgradeSeed.deal,catalogItem:commercialUpgradeSeed.catalogItem
+ });
  const contractFixtureId=await verifyContracts({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha},orderQuoteFixture.approvedUnacceptedQuoteId);
  const contractSeed=(await sql("SELECT tenant,contract_id,version,order_id,order_version,account_id,quote_id,quote_revision,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,idempotency_key,idempotency_digest FROM crm_contract_events WHERE tenant=? AND contract_id=? AND version=1","tenant-a",contractFixtureId))[0];
  assert.ok(contractSeed&&typeof contractSeed.order_id==="string");
@@ -368,10 +390,30 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  // Keep this write-heavy fixture last: it creates a bounded set of Parties and
  // proves the durable CSV job path without changing earlier acceptance fixtures.
  await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer});
+ await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-privacy-data","Privacy data fixture");
+ await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
+   "privacy-data-admin@example.test","tenant-privacy-data","admin",
+   "privacy-data-viewer@example.test","tenant-privacy-data","viewer");
+ await verifyPrivacyDataOperations({dispatch:rpcFetch,sql,
+   admin:jwt("privacy-data-admin@example.test"),viewer:jwt("privacy-data-viewer@example.test")});
+ await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-privacy-import-min","Privacy import minimization fixture");
+ await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
+   "privacy-import-min-admin@example.test","tenant-privacy-import-min","admin",
+   "privacy-import-min-viewer@example.test","tenant-privacy-import-min","viewer");
+ await verifyPrivacyImportMinimization({dispatch:rpcFetch,sql,
+   admin:jwt("privacy-import-min-admin@example.test"),viewer:jwt("privacy-import-min-viewer@example.test")});
  // The scale fixture must run after all tests that assume smaller datasets.
  await verifyConsentCustomerScope({dispatch:rpcFetch,sql,admin,viewer});
+  // Identity scale is independent of the legacy tenant A bounded CSV fixtures.
+  await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-identity-scale","Identity scale fixture");
+  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
+    "identity-scale-admin@example.test","tenant-identity-scale","admin",
+    "identity-scale-viewer@example.test","tenant-identity-scale","viewer");
+  await verifyIdentityCandidateScale(rpcFetch,sql,jwt("identity-scale-admin@example.test"),
+    jwt("identity-scale-viewer@example.test"),viewer);
   // Immutable padding belongs last; previous business acceptance uses its smaller original dataset.
   await verifySearchDiscoveryScale({dispatch:rpcFetch,sql,testHarness,admin,viewer,tenantB,
     reviewer:jwt(reviewerEmail),reviewerEmail,sourceSha,orderId:issuedDocument.source_id,accountId:issuedDocument.account_id});
+  await verifySalesStageRules({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,base,sourceSha});
 
 });

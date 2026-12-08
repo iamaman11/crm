@@ -111,7 +111,269 @@ message ListMappingsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+// Advisory read of exact current target and immutable definitions.
+message PreviewEnrichmentRequest {
+  string party_id = 1;
+  int64 expected_party_version = 2;
+  string provider_profile_version_id = 3;
+  string mapping_version_id = 4;
+  string purpose_code = 5;
+}
+message PreviewEnrichmentResponse {
+  string party_id = 1;
+  uint64 current_party_version = 2;
+  string target_field = 3;
+  string provider_profile_version_id = 4;
+  string mapping_version_id = 5;
+  string purpose_code = 6;
+  bool configuration_ready = 7;
+  repeated string configuration_blockers = 8;
+  // No dispatch authorization or external execution is established by this read.
+  bool policy_approved = 9;
+  bool provider_execution_available = 10;
+  google.protobuf.Timestamp evaluated_at = 11;
+}
+
+// Local request lifecycle. Own-subject evidence is distinct from a
+// final dispatch policy decision or an external provider effect.
+message EnrichmentRequestDraft {
+  string request_id = 1;
+  string party_id = 2;
+  uint64 party_version = 3;
+  string provider_profile_version_id = 4;
+  string mapping_version_id = 5;
+  string purpose_code = 6;
+  string status = 7;
+  int64 version = 8;
+  google.protobuf.Timestamp expires_at = 9;
+  bool policy_approved = 10;
+  bool own_authorization_recorded = 11;
+  bool provider_execution_available = 12;
+  uint32 retry_generation = 13;
+}
+message CreateOwnEnrichmentRequest {
+  PreviewEnrichmentRequest target = 1;
+  string verified_contact_point_id = 2;
+  bool affirmative_authorization = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message CreateOwnEnrichmentResponse {
+  EnrichmentRequestDraft draft = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message CreateEnrichmentDraftRequest {
+  PreviewEnrichmentRequest target = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message CancelEnrichmentDraftRequest {
+  string enrichment_request_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message CreateEnrichmentDraftResponse {
+  EnrichmentRequestDraft draft = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message CancelEnrichmentDraftResponse {
+  EnrichmentRequestDraft draft = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ExpireEnrichmentDraftRequest {
+  string enrichment_request_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message ExpireEnrichmentDraftResponse {
+  EnrichmentRequestDraft draft = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetEnrichmentDraftRequest {
+  string enrichment_request_id = 1;
+  optional string receipt_idempotency_key = 2;
+  optional string review_receipt_idempotency_key = 3;
+  optional string application_receipt_idempotency_key = 4;
+  optional string execution_receipt_idempotency_key = 5;
+}
+enum EnrichmentAuthorizationStatus {
+  ENRICHMENT_AUTHORIZATION_STATUS_UNSPECIFIED = 0;
+  ENRICHMENT_AUTHORIZATION_STATUS_NOT_RECORDED = 1;
+  ENRICHMENT_AUTHORIZATION_STATUS_CURRENT = 2;
+  ENRICHMENT_AUTHORIZATION_STATUS_REQUEST_CLOSED = 3;
+  ENRICHMENT_AUTHORIZATION_STATUS_WINDOW_ELAPSED = 4;
+  ENRICHMENT_AUTHORIZATION_STATUS_CONTACT_CHANGED = 5;
+  ENRICHMENT_AUTHORIZATION_STATUS_SUBJECT_PROOF_INVALID = 6;
+}
+
+// A read of current evidence, never a dispatch decision or external effect.
+message EnrichmentAuthorizationCheck {
+  EnrichmentAuthorizationStatus status = 1;
+  repeated string configuration_blockers = 2;
+  google.protobuf.Timestamp evaluated_at = 3;
+}
+
+enum EnrichmentResponseClass {
+  ENRICHMENT_RESPONSE_CLASS_UNSPECIFIED = 0;
+  ENRICHMENT_RESPONSE_CLASS_SUCCESS = 1;
+  ENRICHMENT_RESPONSE_CLASS_NO_MATCH = 2;
+  ENRICHMENT_RESPONSE_CLASS_RETRYABLE_FAILURE = 3;
+  ENRICHMENT_RESPONSE_CLASS_TERMINAL_FAILURE = 4;
+}
+
+enum EnrichmentReviewKind {
+  ENRICHMENT_REVIEW_KIND_UNSPECIFIED = 0;
+  ENRICHMENT_REVIEW_KIND_ACCEPTED = 1;
+  ENRICHMENT_REVIEW_KIND_REJECTED = 2;
+}
+
+message EnrichmentReviewEvidence {
+  string decision_id = 1;
+  string suggestion_id = 2;
+  int64 version = 3;
+  EnrichmentReviewKind kind = 4;
+  string safe_reason_code = 5;
+  google.protobuf.Timestamp decided_at = 6;
+  bool effective = 7;
+}
+
+message ReviewEnrichmentSuggestionRequest {
+  string enrichment_request_id = 1;
+  string suggestion_id = 2;
+  EnrichmentReviewKind kind = 3;
+  int64 expected_request_version = 4;
+  // No expected version creates the first decision; otherwise CAS the review sequence.
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+
+message ReviewEnrichmentSuggestionResponse {
+  EnrichmentReviewEvidence review = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+// The Worker selects the trusted adapter by the immutable profile. The
+// caller cannot submit a provider URL, credentials, response or candidates.
+message ExecuteEnrichmentRequest {
+  string enrichment_request_id = 1;
+  int64 expected_request_version = 2;
+  uint32 expected_retry_generation = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+
+message ExecuteEnrichmentResponse {
+  EnrichmentRequestDraft draft = 1;
+  // Version one of the immutable execution receipt, independent of the
+  // request aggregate's two transitions (reservation and response).
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message EnrichmentApplicationEvidence {
+  string attempt_id = 1;
+  string suggestion_id = 2;
+  string decision_id = 3;
+  int64 resulting_party_version = 4;
+  google.protobuf.Timestamp applied_at = 5;
+}
+
+message ApplyEnrichmentSuggestionRequest {
+  string enrichment_request_id = 1;
+  string suggestion_id = 2;
+  string decision_id = 3;
+  int64 expected_request_version = 4;
+  int64 expected_review_version = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+
+message ApplyEnrichmentSuggestionResponse {
+  EnrichmentApplicationEvidence application = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message EnrichmentSuggestionComparison {
+  string suggestion_id = 1;
+  string proposed_display_name = 2;
+  string license_id = 3;
+  optional uint32 confidence_basis_points = 4;
+  google.protobuf.Timestamp fresh_until = 5;
+  google.protobuf.Timestamp expires_at = 6;
+  bool fresh = 7;
+  EnrichmentReviewEvidence review = 8;
+  EnrichmentApplicationEvidence application = 9;
+  bool privacy_minimized = 10;
+}
+
+message EnrichmentResponseEvidence {
+  string provider_receipt_id = 1;
+  uint32 retry_generation = 2;
+  EnrichmentResponseClass response_class = 3;
+  google.protobuf.Timestamp retrieved_at = 4;
+  string current_display_name = 5;
+  int64 current_party_version = 6;
+  bool target_version_matches = 7;
+  repeated EnrichmentSuggestionComparison suggestions = 8;
+}
+
+message GetEnrichmentDraftResponse {
+  EnrichmentRequestDraft draft = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  // Only for an explicit current request ID, not a historical receipt lookup.
+  EnrichmentAuthorizationCheck authorization_check = 3;
+  // Canonical committed evidence only; never synthesized from a queued request.
+  EnrichmentResponseEvidence response_evidence = 4;
+  crm.core.v2.MutationCommitEvidence confirmed_review_mutation = 5;
+  EnrichmentReviewEvidence confirmed_review = 6;
+  crm.core.v2.MutationCommitEvidence confirmed_application_mutation = 7;
+  EnrichmentApplicationEvidence confirmed_application = 8;
+  crm.core.v2.MutationCommitEvidence confirmed_execution_mutation = 9;
+}
+enum EnrichmentDraftStatusFilter {
+  ENRICHMENT_DRAFT_STATUS_FILTER_UNSPECIFIED = 0;
+  ENRICHMENT_DRAFT_STATUS_FILTER_CREATED = 1;
+  ENRICHMENT_DRAFT_STATUS_FILTER_CANCELLED = 2;
+  ENRICHMENT_DRAFT_STATUS_FILTER_EXPIRED = 3;
+  ENRICHMENT_DRAFT_STATUS_FILTER_QUEUED = 4;
+  ENRICHMENT_DRAFT_STATUS_FILTER_DISPATCHED = 5;
+  ENRICHMENT_DRAFT_STATUS_FILTER_SUGGESTIONS_MATERIALIZED = 6;
+  ENRICHMENT_DRAFT_STATUS_FILTER_FAILED_RETRYABLE = 7;
+  ENRICHMENT_DRAFT_STATUS_FILTER_FAILED_TERMINAL = 8;
+}
+message ListEnrichmentDraftsRequest {
+  string party_id = 1;
+  crm.core.v2.PageRequest page = 2;
+  EnrichmentDraftStatusFilter status = 3;
+}
+message ListEnrichmentDraftsResponse {
+  repeated EnrichmentRequestDraft drafts = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 service EnrichmentConfigurationService {
+  rpc ExecuteEnrichment(ExecuteEnrichmentRequest) returns (ExecuteEnrichmentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ApplyEnrichmentSuggestion(ApplyEnrichmentSuggestionRequest) returns (ApplyEnrichmentSuggestionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ReviewEnrichmentSuggestion(ReviewEnrichmentSuggestionRequest) returns (ReviewEnrichmentSuggestionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CreateOwnEnrichment(CreateOwnEnrichmentRequest) returns (CreateOwnEnrichmentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CreateEnrichmentDraft(CreateEnrichmentDraftRequest) returns (CreateEnrichmentDraftResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CancelEnrichmentDraft(CancelEnrichmentDraftRequest) returns (CancelEnrichmentDraftResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ExpireEnrichmentDraft(ExpireEnrichmentDraftRequest) returns (ExpireEnrichmentDraftResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetEnrichmentDraft(GetEnrichmentDraftRequest) returns (GetEnrichmentDraftResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListEnrichmentDrafts(ListEnrichmentDraftsRequest) returns (ListEnrichmentDraftsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc PreviewEnrichment(PreviewEnrichmentRequest) returns (PreviewEnrichmentResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc PublishProviderProfile(PublishProviderProfileRequest) returns (PublishProviderProfileResponse) {
     option idempotency_level = IDEMPOTENT;
   }

@@ -99,16 +99,31 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramInboxService.LinkConversationToParty
+    - id: communications.telegram.inbox.mark-read
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.MarkConversationRead
     - id: communications.telegram.inbox.get-conversation-mutation-receipt
       version: 1.0.0
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramInboxService.GetConversationMutationReceipt
+    - id: communications.telegram.inbox.recheck-reply-outcome
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.RecheckReplyOutcome
     - id: communications.telegram.inbox.queue-reply
       version: 1.0.0
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramInboxService.QueueReply
+    - id: communications.inbox.list-channels
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.TelegramInboxService.ListChannelInbox
     - id: communications.telegram.inbox.list-conversations
       version: 1.0.0
       binding:
@@ -124,6 +139,71 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.TelegramInboxService.ListMessages
+    - id: communications.email.create-account
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.CreateEmailAccount
+    - id: communications.email.create-grant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.CreateEmailGrant
+    - id: communications.email.revoke-grant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.RevokeEmailGrant
+    - id: communications.email.list-accounts
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.ListEmailAccounts
+    - id: communications.email.list-grants
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.ListEmailGrants
+    - id: communications.email.get-mutation-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.GetEmailMutationReceipt
+    - id: communications.email.create-draft
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.CreateEmailDraft
+    - id: communications.email.get-draft
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.GetEmailDraft
+    - id: communications.email.list-threads
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.ListEmailThreads
+    - id: communications.email.list-observations
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.ListEmailObservations
+    - id: communications.email.mark-observation-read
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.MarkEmailObservationRead
+    - id: communications.email.get-observation
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.GetEmailObservation
+    - id: communications.email.list-drafts
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.ListEmailDrafts
   events: []
   objects:
     - communications.telegram_account
@@ -133,6 +213,10 @@ provides:
     - communications.telegram_outbox
     - communications.telegram_reply_permit
     - communications.telegram_sync_state
+    - communications.email_account
+    - communications.email_account_grant
+    - communications.email_draft
+    - communications.email_observation
   ui_extensions: []
 consumes:
   capabilities: []
@@ -146,6 +230,10 @@ storage:
     - communications.telegram_outbox
     - communications.telegram_reply_permit
     - communications.telegram_sync_state
+    - communications.email_account
+    - communications.email_account_grant
+    - communications.email_draft
+    - communications.email_observation
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -169,3 +257,7 @@ lifecycle:
     - communications.telegram_outbox
     - communications.telegram_reply_permit
     - communications.telegram_sync_state
+    - communications.email_account
+    - communications.email_account_grant
+    - communications.email_draft
+    - communications.email_observation

@@ -45,6 +45,12 @@ impl ExportSpecificationVersionId {
             &mut hasher,
             &specification.scope.maximum_resources.to_be_bytes(),
         );
+        if let Some(subject) = &specification.scope.privacy_subject {
+            hash_part(&mut hasher, b"privacy-subject-v1");
+            hash_part(&mut hasher, subject.case_id.as_str().as_bytes());
+            hash_part(&mut hasher, &subject.case_version.to_be_bytes());
+            hash_part(&mut hasher, subject.party_id.as_str().as_bytes());
+        }
         hash_part(&mut hasher, b"party-export-profile-v1");
         hash_part(&mut hasher, b"csv-utf8");
         hash_part(&mut hasher, b"canonicalization-v1");
@@ -100,6 +106,28 @@ impl PartyExportField {
 pub struct PartyExportScope {
     kind_filter: Option<PartyExportKindFilter>,
     maximum_resources: u32,
+    privacy_subject: Option<PrivacyExportSubject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivacyExportSubject {
+    case_id: RecordId,
+    case_version: i64,
+    party_id: RecordId,
+}
+
+impl PrivacyExportSubject {
+    pub fn case_id(&self) -> &RecordId {
+        &self.case_id
+    }
+
+    pub const fn case_version(&self) -> i64 {
+        self.case_version
+    }
+
+    pub fn party_id(&self) -> &RecordId {
+        &self.party_id
+    }
 }
 
 impl PartyExportScope {
@@ -117,7 +145,35 @@ impl PartyExportScope {
         Ok(Self {
             kind_filter,
             maximum_resources,
+            privacy_subject: None,
         })
+    }
+
+    pub fn for_privacy_case(
+        case_id: RecordId,
+        case_version: i64,
+        party_id: RecordId,
+    ) -> Result<Self, SdkError> {
+        if case_version <= 0 {
+            return Err(invalid(
+                "CUSTOMER_DATA_EXPORT_PRIVACY_CASE_VERSION_INVALID",
+                "customer_data.export.scope.privacy_subject.case_version",
+                "a positive verified case version is required".to_owned(),
+            ));
+        }
+        Ok(Self {
+            kind_filter: Some(PartyExportKindFilter::Person),
+            maximum_resources: 1,
+            privacy_subject: Some(PrivacyExportSubject {
+                case_id,
+                case_version,
+                party_id,
+            }),
+        })
+    }
+
+    pub fn privacy_subject(&self) -> Option<&PrivacyExportSubject> {
+        self.privacy_subject.as_ref()
     }
 
     pub const fn kind_filter(&self) -> Option<PartyExportKindFilter> {

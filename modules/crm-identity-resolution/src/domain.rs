@@ -478,11 +478,22 @@ pub enum DuplicateCandidateCaseStatus {
     ConfirmedDuplicate,
 }
 
+/// An immutable decision from an earlier review round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupersededCandidateDecision {
+    pub version: i64,
+    pub evidence_count: usize,
+    pub status: DuplicateCandidateCaseStatus,
+    pub reason: DecisionReasonCode,
+    pub decided_at_unix_nanos: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuplicateCandidateCase {
     case_id: DuplicateCandidateCaseId,
     pair: CanonicalPartyPair,
     evidence_history: Vec<MatchEvidenceSnapshot>,
+    superseded_decisions: Vec<SupersededCandidateDecision>,
     status: DuplicateCandidateCaseStatus,
     decision_reason: Option<DecisionReasonCode>,
     created_at_unix_nanos: i64,
@@ -495,6 +506,7 @@ pub struct DuplicateCandidateCaseSnapshot {
     pub case_id: DuplicateCandidateCaseId,
     pub pair: CanonicalPartyPair,
     pub evidence_history: Vec<MatchEvidenceSnapshot>,
+    pub superseded_decisions: Vec<SupersededCandidateDecision>,
     pub status: DuplicateCandidateCaseStatus,
     pub decision_reason: Option<DecisionReasonCode>,
     pub created_at_unix_nanos: i64,
@@ -541,6 +553,7 @@ impl DuplicateCandidateCase {
             case_id,
             pair,
             evidence_history: vec![command.evidence],
+            superseded_decisions: Vec::new(),
             status: DuplicateCandidateCaseStatus::Open,
             decision_reason: None,
             created_at_unix_nanos: command.occurred_at_unix_nanos,
@@ -583,13 +596,35 @@ impl DuplicateCandidateCase {
         }
         validate_evidence_history(&snapshot.pair, &snapshot.evidence_history)?;
 
-        let history_version = i64::try_from(snapshot.evidence_history.len()).map_err(|_| {
-            invalid(
-                "IDENTITY_RESOLUTION_PERSISTED_VERSION_INVALID",
-                "identity_resolution.version",
-                "evidence history length cannot be represented as an aggregate version",
-            )
-        })?;
+        let mut previous_count = 0;
+        for (index, decision) in snapshot.superseded_decisions.iter().enumerate() {
+            let count = decision.evidence_count;
+            if count <= previous_count
+                || count >= snapshot.evidence_history.len()
+                || decision.version != (count + index + 1) as i64
+                || decision.status == DuplicateCandidateCaseStatus::Open
+                || decision.decided_at_unix_nanos
+                    < snapshot.evidence_history[count - 1].generated_at_unix_nanos()
+                || decision.decided_at_unix_nanos
+                    >= snapshot.evidence_history[count].generated_at_unix_nanos()
+            {
+                return Err(invalid(
+                    "IDENTITY_RESOLUTION_PERSISTED_DECISION_INVALID",
+                    "identity_resolution.superseded_decisions",
+                    "superseded decision does not match an immutable prior evidence round",
+                ));
+            }
+            previous_count = count;
+        }
+        let history_version =
+            i64::try_from(snapshot.evidence_history.len() + snapshot.superseded_decisions.len())
+                .map_err(|_| {
+                    invalid(
+                        "IDENTITY_RESOLUTION_PERSISTED_VERSION_INVALID",
+                        "identity_resolution.version",
+                        "evidence history length cannot be represented as an aggregate version",
+                    )
+                })?;
         let expected_version = match snapshot.status {
             DuplicateCandidateCaseStatus::Open => {
                 if snapshot.decision_reason.is_some() {
@@ -642,6 +677,7 @@ impl DuplicateCandidateCase {
             case_id: snapshot.case_id,
             pair: snapshot.pair,
             evidence_history: snapshot.evidence_history,
+            superseded_decisions: snapshot.superseded_decisions,
             status: snapshot.status,
             decision_reason: snapshot.decision_reason,
             created_at_unix_nanos: snapshot.created_at_unix_nanos,
@@ -684,6 +720,59 @@ impl DuplicateCandidateCase {
         validate_evidence_progression(previous, &command.evidence)?;
         let next_version = self.next_version()?;
         self.evidence_history.push(command.evidence);
+        self.updated_at_unix_nanos = command.occurred_at_unix_nanos;
+        self.version = next_version;
+        Ok(())
+    }
+
+    /// Begin a new review only on changed authoritative evidence. The prior
+    /// terminal decision remains immutable and retains its exact version.
+    pub fn supersede_decision(
+        &mut self,
+        command: RefreshDuplicateCandidateEvidence,
+    ) -> Result<(), SdkError> {
+        self.require_version(command.expected_version)?;
+        self.require_strictly_increasing_time(command.occurred_at_unix_nanos)?;
+        if self.status == DuplicateCandidateCaseStatus::Open {
+            return Err(conflict(
+                "IDENTITY_RESOLUTION_CASE_OPEN",
+                "only a terminal review can be superseded",
+            ));
+        }
+        if self.evidence_history.len() >= MAX_EVIDENCE_SNAPSHOTS {
+            return Err(conflict(
+                "IDENTITY_RESOLUTION_EVIDENCE_HISTORY_EXHAUSTED",
+                "the candidate case reached the maximum supported evidence snapshot count",
+            ));
+        }
+        if command.evidence.pair() != &self.pair
+            || command.evidence.generated_at_unix_nanos() <= self.updated_at_unix_nanos
+            || command.evidence.generated_at_unix_nanos() > command.occurred_at_unix_nanos
+        {
+            return Err(invalid(
+                "IDENTITY_RESOLUTION_SUPERSEDING_EVIDENCE_INVALID",
+                "identity_resolution.evidence",
+                "a new review requires later evidence for the same Party pair",
+            ));
+        }
+        validate_evidence_progression(self.current_evidence(), &command.evidence)?;
+        let next_version = self.next_version()?;
+        let reason = self.decision_reason.clone().ok_or_else(|| {
+            conflict(
+                "IDENTITY_RESOLUTION_CASE_DECISION_MISSING",
+                "terminal review requires a decision reason",
+            )
+        })?;
+        self.superseded_decisions.push(SupersededCandidateDecision {
+            version: self.version,
+            evidence_count: self.evidence_history.len(),
+            status: self.status,
+            reason,
+            decided_at_unix_nanos: self.updated_at_unix_nanos,
+        });
+        self.evidence_history.push(command.evidence);
+        self.status = DuplicateCandidateCaseStatus::Open;
+        self.decision_reason = None;
         self.updated_at_unix_nanos = command.occurred_at_unix_nanos;
         self.version = next_version;
         Ok(())
@@ -771,6 +860,7 @@ impl DuplicateCandidateCase {
             case_id: self.case_id.clone(),
             pair: self.pair.clone(),
             evidence_history: self.evidence_history.clone(),
+            superseded_decisions: self.superseded_decisions.clone(),
             status: self.status,
             decision_reason: self.decision_reason.clone(),
             created_at_unix_nanos: self.created_at_unix_nanos,
@@ -789,6 +879,10 @@ impl DuplicateCandidateCase {
 
     pub fn evidence_history(&self) -> &[MatchEvidenceSnapshot] {
         &self.evidence_history
+    }
+
+    pub fn superseded_decisions(&self) -> &[SupersededCandidateDecision] {
+        &self.superseded_decisions
     }
 
     pub fn current_evidence(&self) -> &MatchEvidenceSnapshot {
@@ -857,8 +951,15 @@ fn validate_evidence_progression(
             "refreshed evidence cannot regress either authoritative Party source version",
         ));
     }
+    // The D1 contact-observation profile also pins authoritative
+    // ContactPoint versions in its signal references. A changed witness
+    // can advance evidence without changing the Party master record.
+    let contact_witness_changed = next.matcher_profile().as_str() == "contact_observation_v1"
+        && previous.matcher_profile() == next.matcher_profile()
+        && previous.signals() != next.signals();
     if next.left_party_version() == previous.left_party_version()
         && next.right_party_version() == previous.right_party_version()
+        && !contact_witness_changed
     {
         return Err(invalid(
             "IDENTITY_RESOLUTION_STALE_EVIDENCE_VERSION",
@@ -1123,6 +1224,57 @@ mod tests {
                 .unwrap_err()
                 .code,
             "IDENTITY_RESOLUTION_CASE_TERMINAL"
+        );
+    }
+
+    #[test]
+    fn superseding_decision_preserves_prior_version_and_requires_new_evidence() {
+        let mut value = candidate();
+        value
+            .confirm_duplicate(DecideDuplicateCandidateCase {
+                expected_version: 1,
+                reason: DecisionReasonCode::try_new("review.exact_identity").unwrap(),
+                occurred_at_unix_nanos: 200,
+            })
+            .unwrap();
+        let prior = value.snapshot();
+        assert!(
+            value
+                .supersede_decision(RefreshDuplicateCandidateEvidence {
+                    expected_version: 2,
+                    evidence: prior.evidence_history[0].clone(),
+                    occurred_at_unix_nanos: 300,
+                })
+                .is_err()
+        );
+        assert_eq!(value.snapshot(), prior);
+        value
+            .supersede_decision(RefreshDuplicateCandidateEvidence {
+                expected_version: 2,
+                evidence: evidence("party-a", 6, "party-b", 6, 300),
+                occurred_at_unix_nanos: 310,
+            })
+            .unwrap();
+        assert_eq!(value.version(), 3);
+        assert_eq!(value.status(), DuplicateCandidateCaseStatus::Open);
+        assert_eq!(value.superseded_decisions()[0].version, 2);
+        assert_eq!(value.superseded_decisions()[0].evidence_count, 1);
+        assert_eq!(value.evidence_history()[0], prior.evidence_history[0]);
+        assert_eq!(
+            DuplicateCandidateCase::rehydrate(value.snapshot()).unwrap(),
+            value
+        );
+        value
+            .dismiss(DecideDuplicateCandidateCase {
+                expected_version: 3,
+                reason: DecisionReasonCode::try_new("review.not_duplicate").unwrap(),
+                occurred_at_unix_nanos: 400,
+            })
+            .unwrap();
+        assert_eq!(value.version(), 4);
+        assert_eq!(
+            DuplicateCandidateCase::rehydrate(value.snapshot()).unwrap(),
+            value
         );
     }
 

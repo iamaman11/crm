@@ -41,6 +41,25 @@
   color:var(--crm-text,#17212b);
   font:inherit;
 }
+.profileField {
+  display:grid;
+  min-width:0;
+  gap:.35rem;
+  color:var(--crm-muted,#59636f);
+  font-size:.86rem;
+}
+.profileField textarea {
+  box-sizing:border-box;
+  min-width:0;
+  width:100%;
+  resize:vertical;
+  padding:.65rem;
+  border:1px solid var(--crm-border,#cbd2d9);
+  border-radius:.45rem;
+  background:var(--crm-input,#fff);
+  color:var(--crm-text,#17212b);
+  font:inherit;
+}
 .form button,.actions button { min-height:2.45rem; }
 .list {
   display:grid;

@@ -57,6 +57,13 @@ enum PartyExportKind {
   PARTY_EXPORT_KIND_PERSON = 2;
   PARTY_EXPORT_KIND_ORGANIZATION = 3;
 }
+enum PartyExportField {
+  PARTY_EXPORT_FIELD_UNSPECIFIED = 0;
+  PARTY_EXPORT_FIELD_PARTY_ID = 1;
+  PARTY_EXPORT_FIELD_KIND = 2;
+  PARTY_EXPORT_FIELD_DISPLAY_NAME = 3;
+  PARTY_EXPORT_FIELD_RESOURCE_VERSION = 4;
+}
 enum PartyExportJobStatus {
   PARTY_EXPORT_JOB_STATUS_UNSPECIFIED = 0;
   PARTY_EXPORT_JOB_STATUS_CREATED = 1;
@@ -110,6 +117,10 @@ message ImportJob {
   int64 created_at_unix_nanos = 15;
   int64 updated_at_unix_nanos = 16;
   int64 version = 17;
+  // Immutable original import specification, not the current UI defaults.
+  string source_system_id = 18;
+  ImportParserProfile parser_profile = 19;
+  PartyImportMapping mapping = 20;
 }
 message ImportRowDiagnostic {
   string code = 1;
@@ -128,6 +139,8 @@ message ImportRow {
   uint32 execution_attempts = 10;
   string last_execution_error_code = 11;
   int64 version = 12;
+  // Party version observed at validation, if the source matched it.
+  optional int64 expected_party_version = 13;
 }
 message PartyExportJob {
   string export_job_id = 1;
@@ -145,6 +158,11 @@ message PartyExportJob {
   int64 created_at_unix_nanos = 13;
   int64 updated_at_unix_nanos = 14;
   int64 version = 15;
+  string specification_version_id = 16;
+  repeated PartyExportField fields = 17;
+  optional string privacy_case_id = 18;
+  optional int64 privacy_case_version = 19;
+  optional string privacy_subject_party_id = 20;
 }
 
 message CreatePartyImportSourceArtifactRequest {
@@ -186,6 +204,8 @@ message CreatePartyImportJobFromSourceArtifactRequest {
   PartyImportMapping mapping = 7;
   PartialExecutionPolicy partial_execution_policy = 8;
   crm.core.v2.MutationPrecondition precondition = 9;
+  // Optional pin for a previously selected immutable mapping definition.
+  optional string expected_mapping_version_id = 10;
 }
 message CreatePartyImportJobFromSourceArtifactResponse {
   ImportJob import_job = 1;
@@ -201,6 +221,8 @@ message CreatePartyImportJobRequest {
   PartyImportMapping mapping = 7;
   PartialExecutionPolicy partial_execution_policy = 8;
   crm.core.v2.MutationPrecondition precondition = 9;
+  // Optional pin for a previously selected immutable mapping definition.
+  optional string expected_mapping_version_id = 10;
 }
 message CreatePartyImportJobResponse {
   ImportJob import_job = 1;
@@ -265,6 +287,8 @@ message GetPartyImportJobResponse {
 message ListPartyImportJobsRequest {
   ImportJobStatus status = 1;
   crm.core.v2.PageRequest page = 2;
+  optional string source_id = 3;
+  optional string mapping_version_id = 4;
 }
 message ListPartyImportJobsResponse {
   repeated ImportJob import_jobs = 1;
@@ -285,6 +309,15 @@ message CreatePartyExportJobRequest {
   PartyExportKind kind_filter = 2;
   uint32 maximum_resources = 3;
   crm.core.v2.MutationPrecondition precondition = 4;
+  // Empty retains the frozen full-field profile; party_id is always required.
+  repeated PartyExportField fields = 5;
+  optional string expected_specification_version_id = 6;
+  // Only for a verified access/portability case; server derives the Party.
+  optional string privacy_case_id = 7;
+  optional int64 expected_privacy_case_version = 8;
+  // Required for a Planned case. The case version pins its immutable plan.
+  // This export discloses only the original Party record, not the full manifest.
+  bytes approved_privacy_plan_digest = 9;
 }
 message CreatePartyExportJobResponse {
   PartyExportJob export_job = 1;
@@ -310,13 +343,16 @@ message CancelPartyExportJobResponse {
 }
 message GetPartyExportJobRequest {
   string export_job_id = 1;
+  optional string receipt_idempotency_key = 2;
 }
 message GetPartyExportJobResponse {
   PartyExportJob export_job = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
 message ListPartyExportJobsRequest {
   PartyExportJobStatus status = 1;
   crm.core.v2.PageRequest page = 2;
+  optional string privacy_case_id = 3;
 }
 message ListPartyExportJobsResponse {
   repeated PartyExportJob export_jobs = 1;
@@ -354,7 +390,100 @@ service CustomerDataOperationsSourceService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
 }
+// Internal, source-bound synchronization evidence. Cursor hashes are not
+// provider credentials. A local acknowledgement is not proof of delivery.
+message InboundSyncCheckpoint {
+  string source_id = 1;
+  int64 sequence = 2;
+  string cursor_sha256 = 3;
+  string import_job_id = 4;
+  int64 import_job_version = 5;
+  string mapping_version_id = 6;
+  string artifact_sha256 = 7;
+}
+// Read-only recovery of either immutable sync journal mutation.
+message GetSyncMutationReceiptRequest {
+  string source_id = 1;
+  string receipt_idempotency_key = 2;
+}
+message GetSyncMutationReceiptResponse {
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
+}
+message GetInboundSyncCheckpointRequest {
+  string source_id = 1;
+}
+message GetInboundSyncCheckpointResponse {
+  InboundSyncCheckpoint checkpoint = 1;
+}
+message CommitInboundSyncCheckpointRequest {
+  string source_id = 1;
+  int64 expected_sequence = 2;
+  string previous_cursor_sha256 = 3;
+  string next_cursor_sha256 = 4;
+  string import_job_id = 5;
+  int64 import_job_version = 6;
+  string mapping_version_id = 7;
+  string artifact_sha256 = 8;
+  crm.core.v2.MutationPrecondition precondition = 9;
+}
+message CommitInboundSyncCheckpointResponse {
+  InboundSyncCheckpoint checkpoint = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message OutboundSyncEnvelope {
+  string source_id = 1;
+  string external_id_sha256 = 2;
+  string party_id = 3;
+  int64 party_version = 4;
+  PartyImportKind kind = 5;
+  string display_name = 6;
+  string envelope_sha256 = 7;
+  // No export payload when an original owner redirect is unavailable.
+  string blocked_reason = 8;
+}
+message ListOutboundSyncRecordsRequest {
+  string source_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListOutboundSyncRecordsResponse {
+  repeated OutboundSyncEnvelope records = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message AcknowledgeOutboundSyncRecordRequest {
+  string source_id = 1;
+  string external_id_sha256 = 2;
+  string party_id = 3;
+  int64 party_version = 4;
+  string envelope_sha256 = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message OutboundSyncAcknowledgement {
+  string source_id = 1;
+  string external_id_sha256 = 2;
+  string party_id = 3;
+  int64 party_version = 4;
+  string envelope_sha256 = 5;
+}
+message AcknowledgeOutboundSyncRecordResponse {
+  OutboundSyncAcknowledgement acknowledgement = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
 service CustomerDataOperationsService {
+  rpc GetSyncMutationReceipt(GetSyncMutationReceiptRequest) returns (GetSyncMutationReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetInboundSyncCheckpoint(GetInboundSyncCheckpointRequest) returns (GetInboundSyncCheckpointResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CommitInboundSyncCheckpoint(CommitInboundSyncCheckpointRequest) returns (CommitInboundSyncCheckpointResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListOutboundSyncRecords(ListOutboundSyncRecordsRequest) returns (ListOutboundSyncRecordsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc AcknowledgeOutboundSyncRecord(AcknowledgeOutboundSyncRecordRequest) returns (AcknowledgeOutboundSyncRecordResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc CreatePartyImportJob(CreatePartyImportJobRequest) returns (CreatePartyImportJobResponse) {
     option idempotency_level = IDEMPOTENT;
   }

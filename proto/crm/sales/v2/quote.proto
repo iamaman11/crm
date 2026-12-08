@@ -1,6 +1,7 @@
 syntax = "proto3";
 package crm.sales.v2;
 
+import "crm/contracts/v2/contract.proto";
 import "crm/core/v2/operation.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -116,6 +117,7 @@ message QuoteLineSnapshot {
   repeated QuoteChargeSnapshot charges = 25;
   crm.core.v2.ExactMoney charge_amount = 26;
   crm.core.v2.ExactMoney total_amount = 27;
+  crm.contracts.v2.PromotionReference promotion = 28;
 }
 
 enum MarginAssessment {
@@ -206,6 +208,8 @@ message Quote {
   optional string source_quote_id = 11;
   optional int64 source_revision = 12;
   QuoteActions actions = 13;
+  // Current effective status; historical events retain their recorded status.
+  QuoteStatus effective_status = 14;
 }
 
 message QuoteEvent {
@@ -260,6 +264,12 @@ message GetQuoteResponse {
 message ListQuotesRequest {
   string deal_id = 1;
   crm.core.v2.PageRequest page = 2;
+  // Filter on effective status, including elapsed expiry without a write.
+  optional QuoteStatus status = 3;
+  // Explicit administrative queue scope; mutually exclusive with deal_id.
+  bool all_deals = 4;
+  // Restrict the administrative queue to submissions reviewable by the caller.
+  bool reviewable_only = 5;
 }
 message ListQuotesResponse {
   repeated Quote quotes = 1;
@@ -348,7 +358,95 @@ message ExpireQuoteResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+// A scoped grant is only valid for the exact current approved Quote and
+// enrolled human membership. It is not a bearer token or a public portal.
+enum QuoteGrantAction {
+  QUOTE_GRANT_ACTION_UNSPECIFIED = 0;
+  QUOTE_GRANT_ACTION_VIEW_QUOTE = 1;
+  QUOTE_GRANT_ACTION_ACCEPT_QUOTE = 2;
+}
+message QuoteGrant {
+  string grant_id = 1;
+  string quote_id = 2;
+  int64 quote_revision = 3;
+  int64 quote_version = 4;
+  string subject = 5;
+  int64 member_version = 6;
+  QuoteGrantAction action = 7;
+  google.protobuf.Timestamp expires_at = 8;
+  string issued_by = 9;
+  google.protobuf.Timestamp issued_at = 10;
+  int64 version = 11;
+  optional string revoked_by = 12;
+  google.protobuf.Timestamp revoked_at = 13;
+  // Present for a current authority read; absent on historical mutation receipts.
+  optional bool effective = 14;
+}
+message IssueQuoteGrantRequest {
+  string grant_id = 1;
+  string quote_id = 2;
+  int64 quote_revision = 3;
+  int64 quote_version = 4;
+  string subject = 5;
+  QuoteGrantAction action = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message IssueQuoteGrantResponse {
+  QuoteGrant grant = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RevokeQuoteGrantRequest {
+  string grant_id = 1;
+  string quote_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message RevokeQuoteGrantResponse {
+  QuoteGrant grant = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetQuoteGrantRequest {
+  string grant_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetQuoteGrantResponse {
+  QuoteGrant grant = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListQuoteGrantsRequest {
+  string quote_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListQuoteGrantsResponse {
+  repeated QuoteGrant grants = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message CheckQuoteGrantRequest {
+  string grant_id = 1;
+  string quote_id = 2;
+  int64 expected_grant_version = 3;
+  QuoteGrantAction action = 4;
+}
+message CheckQuoteGrantResponse {
+  // Current check only. Every future mutation must revalidate at its boundary.
+  QuoteGrant grant = 1;
+}
 service QuoteService {
+  rpc IssueQuoteGrant(IssueQuoteGrantRequest) returns (IssueQuoteGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RevokeQuoteGrant(RevokeQuoteGrantRequest) returns (RevokeQuoteGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetQuoteGrant(GetQuoteGrantRequest) returns (GetQuoteGrantResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListQuoteGrants(ListQuoteGrantsRequest) returns (ListQuoteGrantsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CheckQuoteGrant(CheckQuoteGrantRequest) returns (CheckQuoteGrantResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc CreateQuote(CreateQuoteRequest) returns (CreateQuoteResponse) {
     option idempotency_level = IDEMPOTENT;
   }

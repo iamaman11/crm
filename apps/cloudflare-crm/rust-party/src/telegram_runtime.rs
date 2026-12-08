@@ -254,14 +254,16 @@ impl RuntimeClient {
         .await
     }
 
-    pub async fn send_reply(
+    /// Prepare all fallible local serialization and runtime configuration
+    /// before the owner crosses the durable SENDING authorization fence.
+    pub(crate) async fn prepare_reply(
         &self,
         request_id: &str,
         peer_user_id: i64,
         inbound_message_id: i32,
         random_id: i64,
         text: String,
-    ) -> Result<ControlResult> {
+    ) -> Result<PreparedReply<'_>> {
         if peer_user_id <= 0
             || inbound_message_id <= 0
             || random_id == 0
@@ -270,20 +272,28 @@ impl RuntimeClient {
         {
             return Err(RuntimeClientError::InvalidRequest);
         }
-        self.execute_request(
-            request_id,
-            ControlRequest {
-                command: RuntimeCommand::SendReply,
-                after: None,
-                limit: None,
-                peer_user_id: Some(peer_user_id),
-                inbound_message_id: Some(inbound_message_id),
-                random_id: Some(random_id),
-                text: Some(text),
-                accepted_replies: Vec::new(),
-            },
-        )
-        .await
+        let metadata = ControlMetadata::new(request_id, self.scope.generation)
+            .ok_or(RuntimeClientError::InvalidRequest)?;
+        let request = ControlRequest {
+            command: RuntimeCommand::SendReply,
+            after: None,
+            limit: None,
+            peer_user_id: Some(peer_user_id),
+            inbound_message_id: Some(inbound_message_id),
+            random_id: Some(random_id),
+            text: Some(text),
+            accepted_replies: Vec::new(),
+        };
+        let body = SecretBytes(
+            serde_json::to_vec(&request).map_err(|_| RuntimeClientError::InvalidRequest)?,
+        );
+        let array = SecretArray(Uint8Array::from(body.0.as_slice()));
+        self.configure().await?;
+        Ok(PreparedReply {
+            client: self,
+            metadata,
+            body: array,
+        })
     }
 
     pub async fn reply_outcome(&self, request_id: &str, random_id: i64) -> Result<ControlResult> {
@@ -384,6 +394,28 @@ impl RuntimeClient {
             return Err(RuntimeClientError::ResponseMismatch);
         }
         Ok(decoded.result)
+    }
+}
+
+/// Single-use private command. It cannot be cloned or sent twice; the
+/// owner must first commit the D1 SENDING fence. No configure round-trip
+/// occurs between that fence and forwarding the command.
+pub(crate) struct PreparedReply<'a> {
+    client: &'a RuntimeClient,
+    metadata: ControlMetadata,
+    body: SecretArray,
+}
+
+impl PreparedReply<'_> {
+    pub(crate) async fn send(self) -> Result<ControlResult> {
+        self.client
+            .control(
+                CONTROL_PATH,
+                "application/json",
+                &self.metadata,
+                self.body.0.clone().into(),
+            )
+            .await
     }
 }
 

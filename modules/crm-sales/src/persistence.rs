@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const DEAL_STATE_SCHEMA_ID: &str = "crm.sales.deal.state";
-pub const DEAL_STATE_SCHEMA_VERSION: &str = "1.4.0";
+pub const DEAL_STATE_SCHEMA_VERSION: &str = "1.5.0";
 pub const DEAL_STATE_MAXIMUM_BYTES: u64 = 256 * 1024;
 pub const DEAL_STATE_RETENTION_POLICY_ID: &str = "crm.sales.business_record";
-const DEAL_STATE_DESCRIPTOR: &[u8] = b"crm.sales.deal.state/v1.4:deal_id,name,owner,account,primary_contact,stage,status,amount,expected_close_date,probability_basis_points,probability_source,forecast_category,close_outcome,created_at_unix_nanos,updated_at_unix_nanos,version,initial_routing,close_outcome.commercial_fact,opportunity_team";
+const DEAL_STATE_DESCRIPTOR: &[u8] = b"crm.sales.deal.state/v1.5:deal_id,name,owner,account,primary_contact,stage,status,amount,expected_close_date,probability_basis_points,probability_source,forecast_category,close_outcome,created_at_unix_nanos,updated_at_unix_nanos,version,initial_routing,close_outcome.commercial_fact,opportunity_team,close_outcome.classification";
 
 pub fn deal_state_descriptor_hash() -> [u8; 32] {
     Sha256::digest(DEAL_STATE_DESCRIPTOR).into()
@@ -74,6 +74,7 @@ const DEAL_DIAGNOSTIC_FIELDS: &[&str] = &[
     "probability_source",
     "forecast_category",
     "close_outcome",
+    "classification",
     "reason_code",
     "closed_at_unix_nanos",
     "commercial_fact",
@@ -178,6 +179,8 @@ struct DateState {
 #[serde(deny_unknown_fields)]
 struct CloseOutcomeState {
     status: StatusState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    classification: Option<crate::DealCloseClassification>,
     reason_code: String,
     closed_at_unix_nanos: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -375,6 +378,7 @@ impl From<DealCloseOutcomeSnapshot> for CloseOutcomeState {
     fn from(value: DealCloseOutcomeSnapshot) -> Self {
         Self {
             status: value.status.into(),
+            classification: value.classification,
             reason_code: value.reason_code.as_str().to_owned(),
             closed_at_unix_nanos: value.closed_at_unix_nanos,
             commercial_fact: value.commercial_fact,
@@ -388,6 +392,7 @@ impl TryFrom<CloseOutcomeState> for DealCloseOutcomeSnapshot {
     fn try_from(value: CloseOutcomeState) -> Result<Self, Self::Error> {
         Ok(Self {
             status: value.status.into(),
+            classification: value.classification,
             reason_code: ReasonCode::try_new(value.reason_code)?,
             closed_at_unix_nanos: value.closed_at_unix_nanos,
             commercial_fact: value.commercial_fact,

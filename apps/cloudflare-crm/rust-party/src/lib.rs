@@ -55,6 +55,8 @@ mod diagnostics;
 #[cfg(feature = "native")]
 mod documents;
 #[cfg(feature = "native")]
+mod email_inbox;
+#[cfg(feature = "native")]
 mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
@@ -553,6 +555,36 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.QuoteService/IssueQuoteGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/RevokeQuoteGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/GetQuoteGrant",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/ListQuoteGrants",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/CheckQuoteGrant",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.QuoteService/GetQuote",
         RpcPolicy {
             permission: RpcPermission::Read,
@@ -835,6 +867,36 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/GetSyncMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/GetInboundSyncCheckpoint",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/CommitInboundSyncCheckpoint",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/ListOutboundSyncRecords",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/AcknowledgeOutboundSyncRecord",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.customer_data_operations.v2.CustomerDataOperationsService/ListPartyImportJobs",
         RpcPolicy {
             permission: RpcPermission::Read,
@@ -883,6 +945,66 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_enrichment.v2.EnrichmentConfigurationService/ExecuteEnrichment",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_enrichment.v2.EnrichmentConfigurationService/ApplyEnrichmentSuggestion",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_enrichment.v2.EnrichmentConfigurationService/ReviewEnrichmentSuggestion",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_enrichment.v2.EnrichmentConfigurationService/CreateOwnEnrichment",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_enrichment.v2.EnrichmentConfigurationService/CreateEnrichmentDraft",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_enrichment.v2.EnrichmentConfigurationService/CancelEnrichmentDraft",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_enrichment.v2.EnrichmentConfigurationService/ExpireEnrichmentDraft",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_enrichment.v2.EnrichmentConfigurationService/GetEnrichmentDraft",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_enrichment.v2.EnrichmentConfigurationService/ListEnrichmentDrafts",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_enrichment.v2.EnrichmentConfigurationService/PreviewEnrichment",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.customer_enrichment.v2.EnrichmentConfigurationService/PublishProviderProfile",
         RpcPolicy {
             permission: RpcPermission::Write,
@@ -919,6 +1041,54 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_privacy.v2.PrivacyCaseService/PlaceCommunicationRestriction",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/ReleaseCommunicationRestriction",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/GetCommunicationRestriction",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/ListCommunicationRestrictions",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/PlaceLegalHold",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/ReleaseLegalHold",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/GetLegalHold",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/ListLegalHolds",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.customer_privacy.v2.PrivacyCaseService/CreatePrivacyCase",
         RpcPolicy {
             permission: RpcPermission::Write,
@@ -944,6 +1114,60 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.customer_privacy.v2.PrivacyCaseService/PreviewOwnPrivacyScope",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/CaptureOwnPrivacyScope",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/SubmitOwnPrivacyPlanForApproval",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/GetPrivacyPlan",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/SavePrivacyExport",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/ApprovePrivacyPlan",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/EraseApprovedContactPoint",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/EraseApprovedPrivacyExport",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/FinishPrivacyCase",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.customer_privacy.v2.PrivacyCaseService/GetOwnPrivacyScopeCapture",
         RpcPolicy {
             permission: RpcPermission::Read,
         },
@@ -1633,6 +1857,18 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.identity_resolution.v2.IdentityResolutionService/ReviewDuplicateCandidate",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.identity_resolution.v2.IdentityResolutionService/GetDuplicateCandidateCase",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.identity_resolution.v2.IdentityResolutionService/FindSharedEmailCandidates",
         RpcPolicy {
             permission: RpcPermission::Read,
@@ -2089,6 +2325,66 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.DealService/SetPartnerProgram",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/GetPartnerProgram",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/IssueDealPartnerGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/RevokeDealPartnerGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/GetDealPartnerGrant",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/ListDealPartnerGrants",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/RegisterDealPartner",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/DecideDealPartner",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/GetDealPartner",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/ListDealPartners",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.DealService/GetDeal",
         RpcPolicy {
             permission: RpcPermission::Read,
@@ -2461,6 +2757,30 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.orders.v2.OrderService/RequestOrderReturnIntent",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/CancelOrderReturnIntent",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/GetOrderReturnIntent",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/ListOrderReturnIntents",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.orders.v2.OrderService/GetOrderSettlement",
         RpcPolicy {
             permission: RpcPermission::Read,
@@ -2551,6 +2871,84 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.EmailInboxService/CreateEmailDraft",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/GetEmailDraft",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/ListEmailThreads",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/ListEmailObservations",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/MarkEmailObservationRead",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/GetEmailObservation",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/ListEmailDrafts",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/CreateEmailAccount",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/CreateEmailGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/RevokeEmailGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/ListEmailAccounts",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/ListEmailGrants",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/GetEmailMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.communications.v2.TelegramInboxService/AssignConversation",
         RpcPolicy {
             permission: RpcPermission::Write,
@@ -2560,6 +2958,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         "/crm.communications.v2.TelegramInboxService/LinkConversationToParty",
         RpcPolicy {
             permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/MarkConversationRead",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
         },
     ),
     (
@@ -2575,9 +2979,21 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.TelegramInboxService/RecheckReplyOutcome",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
         "/crm.communications.v2.TelegramInboxService/QueueReply",
         RpcPolicy {
             permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.TelegramInboxService/ListChannelInbox",
+        RpcPolicy {
+            permission: RpcPermission::Read,
         },
     ),
     (

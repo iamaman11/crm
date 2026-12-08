@@ -268,7 +268,7 @@ impl DataQualityStewardshipV3Service {
             ..Default::default()
         }
     }
-    fn job_wire(value: &PartyEvaluationJob, version: i64) -> wire::PartyEvaluationJob {
+    pub(super) fn job_wire(value: &PartyEvaluationJob, version: i64) -> wire::PartyEvaluationJob {
         wire::PartyEvaluationJob {
             evaluation_job_ref: Some(wire::PartyEvaluationJobRef {
                 evaluation_job_id: value.job_id().as_str().to_owned(),
@@ -307,7 +307,9 @@ impl DataQualityStewardshipV3Service {
             ..Default::default()
         }
     }
-    fn completeness_wire(value: &PartyCompletenessResult) -> wire::PartyCompletenessResult {
+    pub(super) fn completeness_wire(
+        value: &PartyCompletenessResult,
+    ) -> wire::PartyCompletenessResult {
         wire::PartyCompletenessResult {
             completeness_result_ref: Some(wire::PartyCompletenessResultRef {
                 completeness_result_id: value.result_id().to_owned(),
@@ -342,7 +344,7 @@ impl DataQualityStewardshipV3Service {
             ..Default::default()
         }
     }
-    fn finding_wire(value: &PartyFinding, version: i64) -> wire::DataQualityFinding {
+    pub(super) fn finding_wire(value: &PartyFinding, version: i64) -> wire::DataQualityFinding {
         wire::DataQualityFinding {
             finding_ref: Some(wire::DataQualityFindingRef {
                 finding_id: value.finding_id().to_owned(),
@@ -393,7 +395,9 @@ impl DataQualityStewardshipV3Service {
             ..Default::default()
         }
     }
-    fn observation_wire(value: &PartyFindingObservation) -> wire::DataQualityFindingObservation {
+    pub(super) fn observation_wire(
+        value: &PartyFindingObservation,
+    ) -> wire::DataQualityFindingObservation {
         wire::DataQualityFindingObservation {
             finding_observation_ref: Some(wire::DataQualityFindingObservationRef {
                 finding_observation_id: value.observation_id().to_owned(),

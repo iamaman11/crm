@@ -42,6 +42,12 @@ message CatalogItem {
   crm.contracts.v2.CommercialServiceTerms service_terms = 14;
   CatalogCostSchedule cost_schedule = 15;
 }
+// Portable item-version snapshot; imports create new drafts via the original
+// CatalogService. This is not a backup of transaction or price-book history.
+message CatalogItemMigrationProfile {
+  uint32 profile_version = 1;
+  repeated CatalogItem items = 2;
+}
 message CreateCatalogItemRequest {
   string item_id = 1;
   string version_id = 2;
@@ -154,10 +160,14 @@ message GetPriceBookRequest {
   string price_book_id = 1;
   optional string version_id = 2;
   optional string receipt_idempotency_key = 3;
+  // Admin-only export of an exact immutable published version.
+  crm.core.v2.PageRequest page = 4;
 }
 message GetPriceBookResponse {
   PriceBook price_book = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  repeated PriceEntry price_entries = 3;
+  crm.core.v2.PageInfo page_info = 4;
 }
 message ListPriceBooksRequest {
   crm.core.v2.PageRequest page = 1;
@@ -184,6 +194,13 @@ message PriceEntry {
   optional string customer_account_id = 11;
   optional string segment_id = 12;
   optional string channel_id = 13;
+  crm.contracts.v2.PromotionReference promotion = 14;
+}
+// Portable exact price-book version and entries; import creates a draft.
+message PriceBookMigrationProfile {
+  uint32 profile_version = 1;
+  PriceBook price_book = 2;
+  repeated PriceEntry price_entries = 3;
 }
 message AddPriceEntryRequest {
   string price_entry_id = 1;
@@ -200,6 +217,7 @@ message AddPriceEntryRequest {
   optional string segment_id = 12;
   optional string channel_id = 13;
   crm.core.v2.MutationPrecondition precondition = 14;
+  crm.contracts.v2.PromotionReference promotion = 15;
 }
 message AddPriceEntryResponse {
   PriceEntry price_entry = 1;
@@ -229,6 +247,7 @@ message ResolvedPrice {
   google.protobuf.Timestamp effective_to = 10;
   string match_explanation = 11;
   string unit = 12;
+  crm.contracts.v2.PromotionReference promotion = 13;
 }
 message ResolvePriceResponse {
   ResolvedPrice price = 1;
@@ -279,6 +298,11 @@ message CatalogConfiguration {
   repeated ConfigurationRule rules = 10;
   google.protobuf.Timestamp created_at = 11;
   google.protobuf.Timestamp published_at = 12;
+}
+// Exact published configuration snapshot, imported through the original owner.
+message CatalogConfigurationMigrationProfile {
+  uint32 profile_version = 1;
+  repeated CatalogConfiguration configurations = 2;
 }
 message ConfigurationSelection {
   repeated string option_ids = 1;

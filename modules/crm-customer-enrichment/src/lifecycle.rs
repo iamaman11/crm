@@ -1,4 +1,7 @@
-use crate::{MappingVersionId, ProviderProfileVersionId, TargetField};
+use crate::{
+    EnrichmentPolicyDecision, MappingVersionId, PartyDisplayNameApplicationRequest,
+    PartyDisplayNameApplicationResult, PartySnapshot, ProviderProfileVersionId, TargetField,
+};
 use crm_module_sdk::{
     ActorId, BusinessTransactionId, ErrorCategory, FieldName, FieldViolation, IdempotencyKey,
     SdkError, TenantId,
@@ -205,6 +208,10 @@ pub enum EnrichmentRequestStatus {
 }
 
 impl EnrichmentRequestStatus {
+    pub fn as_str(self) -> &'static str {
+        status_name(self)
+    }
+
     pub const fn is_terminal(self) -> bool {
         matches!(
             self,
@@ -249,6 +256,15 @@ struct RequestIdentity<'a> {
 
 impl EnrichmentRequest {
     pub fn create(draft: EnrichmentRequestDraft) -> Result<Self, SdkError> {
+        if draft.policy_evidence.legal_basis_code == "not_assessed"
+            && draft.policy_evidence.consent_evidence_reference.is_some()
+        {
+            return Err(invalid(
+                "CUSTOMER_ENRICHMENT_UNASSESSED_CONSENT_INVALID",
+                "request.policy_evidence",
+                "an unassessed draft cannot claim consent evidence",
+            ));
+        }
         if draft.created_at_unix_ms >= draft.deadline_at_unix_ms {
             return Err(invalid(
                 "CUSTOMER_ENRICHMENT_REQUEST_DEADLINE_INVALID",
@@ -313,6 +329,12 @@ impl EnrichmentRequest {
 
     pub fn queue(&mut self, at_unix_ms: u64) -> Result<(), SdkError> {
         self.require_time(at_unix_ms)?;
+        if self.policy_evidence.legal_basis_code == "not_assessed" {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_POLICY_NOT_ASSESSED",
+                "a review draft is not authorized for provider dispatch",
+            ));
+        }
         match self.status {
             EnrichmentRequestStatus::Created => {
                 self.status = EnrichmentRequestStatus::Queued;
@@ -337,6 +359,12 @@ impl EnrichmentRequest {
     }
 
     pub fn mark_dispatched(&mut self, at_unix_ms: u64) -> Result<(), SdkError> {
+        if self.policy_evidence.legal_basis_code == "not_assessed" {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_POLICY_NOT_ASSESSED",
+                "a review draft is not authorized for provider dispatch",
+            ));
+        }
         self.transition(
             EnrichmentRequestStatus::Queued,
             EnrichmentRequestStatus::Dispatched,
@@ -442,6 +470,12 @@ impl EnrichmentRequest {
         at_unix_ms: u64,
     ) -> Result<(), SdkError> {
         self.require_time(at_unix_ms)?;
+        if self.policy_evidence.legal_basis_code == "not_assessed" {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_POLICY_NOT_ASSESSED",
+                "an unassessed review draft cannot record provider failure",
+            ));
+        }
         if self.status.is_terminal() {
             return Err(invalid_transition(self.status, "failed"));
         }
@@ -480,6 +514,26 @@ impl EnrichmentRequest {
 
     pub fn request_id(&self) -> &EnrichmentRequestId {
         &self.request_id
+    }
+
+    pub fn requested_by(&self) -> &ActorId {
+        &self.requested_by
+    }
+
+    pub const fn deadline_at_unix_ms(&self) -> u64 {
+        self.deadline_at_unix_ms
+    }
+
+    pub const fn updated_at_unix_ms(&self) -> u64 {
+        self.updated_at_unix_ms
+    }
+
+    pub fn policy_evidence(&self) -> &RequestPolicyEvidence {
+        &self.policy_evidence
+    }
+
+    pub const fn expires_at_unix_ms(&self) -> u64 {
+        self.expires_at_unix_ms
     }
 
     pub fn tenant_id(&self) -> &TenantId {
@@ -693,6 +747,22 @@ impl ProviderResponseReceipt {
 
     pub fn canonical_response_digest(&self) -> &[u8; 32] {
         &self.canonical_response_digest
+    }
+
+    pub fn provider_profile_version_id(&self) -> &ProviderProfileVersionId {
+        &self.provider_profile_version_id
+    }
+
+    pub fn mapping_version_id(&self) -> &MappingVersionId {
+        &self.mapping_version_id
+    }
+
+    pub const fn retrieved_at_unix_ms(&self) -> u64 {
+        self.retrieved_at_unix_ms
+    }
+
+    pub fn protected_evidence_reference(&self) -> Option<&str> {
+        self.protected_evidence_reference.as_deref()
     }
 
     pub const fn response_class(&self) -> ProviderResponseClass {
@@ -913,7 +983,9 @@ impl Suggestion {
     }
 
     pub fn is_fresh_at(&self, at_unix_ms: u64) -> bool {
-        at_unix_ms >= self.effective_at_unix_ms && at_unix_ms < self.fresh_until_unix_ms
+        !self.privacy_minimized()
+            && at_unix_ms >= self.effective_at_unix_ms
+            && at_unix_ms < self.fresh_until_unix_ms
     }
 
     pub fn is_expired_at(&self, at_unix_ms: u64) -> bool {
@@ -930,6 +1002,62 @@ impl Suggestion {
 
     pub fn proposed_value(&self) -> &str {
         &self.proposed_value
+    }
+
+    /// The original value has been removed by the Privacy owner. The
+    /// immutable identity and digest still bind previous reviews and effects.
+    pub fn privacy_minimized(&self) -> bool {
+        self.proposed_value.is_empty()
+    }
+
+    pub fn minimize_for_privacy(&self) -> Self {
+        let mut minimized = self.clone();
+        minimized.proposed_value.clear();
+        minimized
+    }
+
+    pub fn matches_proposed_value(&self, value: &str) -> bool {
+        fixed_digest(
+            b"crm.customer-enrichment.proposed-value/v1",
+            value.as_bytes(),
+        ) == self.proposed_value_digest
+    }
+
+    pub fn request_id(&self) -> &EnrichmentRequestId {
+        &self.request_id
+    }
+
+    pub fn license_id(&self) -> &str {
+        &self.license_id
+    }
+
+    pub const fn confidence_basis_points(&self) -> Option<u16> {
+        self.confidence_basis_points
+    }
+
+    pub const fn fresh_until_unix_ms(&self) -> u64 {
+        self.fresh_until_unix_ms
+    }
+
+    pub fn has_evidence_references(&self) -> bool {
+        !self.evidence_references.is_empty()
+    }
+
+    pub fn matches_request_response(
+        &self,
+        request: &EnrichmentRequest,
+        receipt: &ProviderResponseReceipt,
+    ) -> bool {
+        self.request_id == *request.request_id()
+            && self.response_receipt_id == *receipt.receipt_id()
+            && self.provider_profile_version_id == *request.provider_profile_version_id()
+            && self.mapping_version_id == *request.mapping_version_id()
+            && self.target == *request.target()
+            && self.retrieved_at_unix_ms == receipt.retrieved_at_unix_ms()
+            && self.purpose_code == request.policy_evidence().purpose_code
+            && self.legal_basis_code == request.policy_evidence().legal_basis_code
+            && self.consent_evidence_reference
+                == request.policy_evidence().consent_evidence_reference
     }
 
     pub fn proposed_value_digest(&self) -> &[u8; 32] {
@@ -1089,7 +1217,7 @@ impl ReviewDecision {
         decided_at_unix_ms: u64,
         expires_at_unix_ms: Option<u64>,
     ) -> Result<Self, SdkError> {
-        if suggestion.is_expired_at(decided_at_unix_ms) {
+        if suggestion.privacy_minimized() || suggestion.is_expired_at(decided_at_unix_ms) {
             return Err(conflict(
                 "CUSTOMER_ENRICHMENT_SUGGESTION_EXPIRED",
                 "an expired suggestion cannot be reviewed",
@@ -1172,6 +1300,20 @@ impl ReviewDecision {
 
     pub const fn kind(&self) -> ReviewDecisionKind {
         self.kind
+    }
+
+    pub fn matches_suggestion(&self, suggestion: &Suggestion) -> bool {
+        self.suggestion_id == *suggestion.suggestion_id()
+            && self.target_resource_version == suggestion.target().resource_version
+            && self.proposed_value_digest == *suggestion.proposed_value_digest()
+    }
+
+    pub const fn decided_at_unix_ms(&self) -> u64 {
+        self.decided_at_unix_ms
+    }
+
+    pub fn safe_reason_code(&self) -> &str {
+        &self.safe_reason_code
     }
 }
 
@@ -1317,6 +1459,169 @@ impl ApplicationAttempt {
         })
     }
 
+    /// Build the exact original-owner command from a persisted attempt, never
+    /// from a caller-supplied proposed value. Recheck current policy before every
+    /// new invocation; after an unknown outcome the caller must read the owner
+    /// receipt by target_idempotency_key before deciding to invoke again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn party_display_name_command(
+        &self,
+        request: &EnrichmentRequest,
+        suggestion: &Suggestion,
+        decision: &ReviewDecision,
+        party: &PartySnapshot,
+        actor: ActorId,
+        policy: &EnrichmentPolicyDecision,
+        at_unix_ms: u64,
+    ) -> Result<PartyDisplayNameApplicationRequest, SdkError> {
+        if self.recorded_outcome.is_some()
+            || self.tenant_id != *request.tenant_id()
+            || !matches!(
+                request.status(),
+                EnrichmentRequestStatus::SuggestionsMaterialized
+                    | EnrichmentRequestStatus::Completed
+            )
+            || suggestion.request_id != *request.request_id()
+            || request.response_receipt_id() != Some(suggestion.response_receipt_id())
+            || suggestion.provider_profile_version_id() != request.provider_profile_version_id()
+            || suggestion.mapping_version_id() != request.mapping_version_id()
+            || suggestion.target() != request.target()
+            || suggestion.purpose_code != request.policy_evidence().purpose_code
+            || suggestion.legal_basis_code != request.policy_evidence().legal_basis_code
+            || suggestion.consent_evidence_reference
+                != request.policy_evidence().consent_evidence_reference
+            || self.suggestion_id != *suggestion.suggestion_id()
+            || self.review_decision_id != *decision.decision_id()
+            || self.target != *suggestion.target()
+            || self.proposed_value_digest != *suggestion.proposed_value_digest()
+            || self.target.target_field != TargetField::PartyDisplayName
+            || at_unix_ms < self.planned_at_unix_ms
+        {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_APPLICATION_BINDING_MISMATCH",
+                "the application command requires exact request, review and attempt lineage",
+            ));
+        }
+        // Re-run the same original planning invariants without issuing a new key.
+        let plan = Self::plan(
+            self.tenant_id.clone(),
+            suggestion,
+            decision,
+            self.application_generation,
+            at_unix_ms,
+        )?;
+        if plan.attempt_id != self.attempt_id
+            || plan.target_idempotency_key != self.target_idempotency_key
+            || plan.owner_capability_id != self.owner_capability_id
+            || plan.owner_capability_version != self.owner_capability_version
+        {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_APPLICATION_BINDING_MISMATCH",
+                "the stored attempt differs from the original owner command identity",
+            ));
+        }
+        let EnrichmentPolicyDecision::Allowed { decision_id, .. } = policy else {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_APPLICATION_POLICY_DENIED",
+                "the current policy does not permit owner application",
+            ));
+        };
+        let expected = i64::try_from(self.target.resource_version).map_err(|_| {
+            conflict(
+                "CUSTOMER_ENRICHMENT_APPLICATION_TARGET_VERSION_INVALID",
+                "the expected Party version cannot be represented",
+            )
+        })?;
+        if party.party_id.as_str() != self.target.resource_id
+            || party.resource_version != expected
+            || party.observed_at_unix_ms < 0
+            || u64::try_from(party.observed_at_unix_ms).is_ok_and(|time| time > at_unix_ms)
+        {
+            return Err(conflict(
+                "CUSTOMER_ENRICHMENT_APPLICATION_TARGET_CHANGED",
+                "the authoritative Party snapshot no longer matches the review",
+            ));
+        }
+        Ok(PartyDisplayNameApplicationRequest {
+            tenant_id: self.tenant_id.clone(),
+            actor_id: actor,
+            suggestion_id: self.suggestion_id.clone(),
+            review_decision_id: self.review_decision_id.clone(),
+            application_attempt_id: self.attempt_id.clone(),
+            party_id: party.party_id.clone(),
+            expected_party_resource_version: expected,
+            reviewed_display_name: suggestion.proposed_value().to_owned(),
+            target_idempotency_key: self.target_idempotency_key.as_str().to_owned(),
+            final_authorization_decision_id: bounded_identifier(
+                decision_id.clone(),
+                MAX_EVIDENCE_REFERENCE_BYTES,
+                "application.final_authorization_decision_id",
+                "CUSTOMER_ENRICHMENT_APPLICATION_AUTHORIZATION_INVALID",
+            )?,
+        })
+    }
+
+    /// Convert only a typed original-owner result, with an exact committed
+    /// transaction and next resource version for a successful mutation.
+    pub fn record_party_display_name_result(
+        &mut self,
+        result: PartyDisplayNameApplicationResult,
+        at_unix_ms: u64,
+    ) -> Result<ReplayDisposition, SdkError> {
+        let version = |actual: i64| {
+            u64::try_from(actual)
+                .ok()
+                .filter(|v| *v > 0)
+                .ok_or_else(|| {
+                    conflict(
+                        "CUSTOMER_ENRICHMENT_APPLICATION_TARGET_VERSION_INVALID",
+                        "the original owner returned an invalid Party version",
+                    )
+                })
+        };
+        let outcome = match result {
+            PartyDisplayNameApplicationResult::Applied {
+                business_transaction_id,
+                resulting_party_resource_version,
+            } => {
+                let resulting = version(resulting_party_resource_version)?;
+                if self.target.resource_version.checked_add(1) != Some(resulting) {
+                    return Err(conflict(
+                        "CUSTOMER_ENRICHMENT_APPLICATION_TARGET_VERSION_INVALID",
+                        "the original owner must confirm the exact next Party version",
+                    ));
+                }
+                ApplicationOutcome::Succeeded {
+                    business_transaction_id: BusinessTransactionId::try_new(
+                        business_transaction_id,
+                    )
+                    .map_err(|_| {
+                        conflict(
+                            "CUSTOMER_ENRICHMENT_APPLICATION_TRANSACTION_INVALID",
+                            "the original owner must confirm a valid transaction identity",
+                        )
+                    })?,
+                    resulting_target_version: resulting,
+                }
+            }
+            PartyDisplayNameApplicationResult::StaleTarget {
+                actual_party_resource_version,
+            } => ApplicationOutcome::StaleTarget {
+                actual_target_version: version(actual_party_resource_version)?,
+            },
+            PartyDisplayNameApplicationResult::AuthorizationDenied { .. } => {
+                ApplicationOutcome::AuthorizationDenied
+            }
+            PartyDisplayNameApplicationResult::RetryableFailure { safe_code } => {
+                ApplicationOutcome::RetryableFailure { safe_code }
+            }
+            PartyDisplayNameApplicationResult::TerminalFailure { safe_code } => {
+                ApplicationOutcome::TerminalFailure { safe_code }
+            }
+        };
+        self.record_outcome(outcome, at_unix_ms)
+    }
+
     pub fn record_outcome(
         &mut self,
         outcome: ApplicationOutcome,
@@ -1353,6 +1658,30 @@ impl ApplicationAttempt {
 
     pub fn target_idempotency_key(&self) -> &IdempotencyKey {
         &self.target_idempotency_key
+    }
+
+    pub fn tenant_id(&self) -> &TenantId {
+        &self.tenant_id
+    }
+
+    pub fn target(&self) -> &TargetSnapshot {
+        &self.target
+    }
+
+    pub fn suggestion_id(&self) -> &SuggestionId {
+        &self.suggestion_id
+    }
+
+    pub fn review_decision_id(&self) -> &ReviewDecisionId {
+        &self.review_decision_id
+    }
+
+    pub fn matches_review(&self, suggestion: &Suggestion, decision: &ReviewDecision) -> bool {
+        self.suggestion_id == *suggestion.suggestion_id()
+            && self.review_decision_id == *decision.decision_id()
+            && self.target == *suggestion.target()
+            && self.proposed_value_digest == *suggestion.proposed_value_digest()
+            && decision.matches_suggestion(suggestion)
     }
 
     pub fn recorded_outcome(&self) -> Option<&RecordedApplicationOutcome> {
@@ -1769,6 +2098,20 @@ mod tests {
         assert_eq!(request.retry_generation(), 1);
         request.mark_dispatched(150).unwrap();
         assert!(request.complete(160).is_err());
+    }
+
+    #[test]
+    fn unassessed_review_draft_cannot_queue_or_dispatch() {
+        let mut draft = request();
+        draft.policy_evidence.legal_basis_code = "not_assessed".to_owned();
+        draft.policy_evidence.consent_evidence_reference = None;
+        assert!(draft.queue(110).is_err());
+        assert!(draft.mark_dispatched(120).is_err());
+        assert!(draft.fail_retryable("provider_unavailable", 120).is_err());
+        assert!(draft.fail_terminal("provider_unavailable", 120).is_err());
+        assert_eq!(draft.status(), EnrichmentRequestStatus::Created);
+        draft.cancel(130).unwrap();
+        assert_eq!(draft.status(), EnrichmentRequestStatus::Cancelled);
     }
 
     #[test]

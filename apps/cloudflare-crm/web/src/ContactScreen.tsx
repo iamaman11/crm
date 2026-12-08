@@ -25,7 +25,7 @@ export function ContactScreen({initialPartyId="",focusedContactPointId=""}:{
     if(focusedContactPointId)return undefined; // Direct Get, never a paginated search.
     return api.contactPoints.listContactPoints({page:{pageSize:25,pageToken:cursor},
       ...(partyId?{partyId}:{}),
-      ...(kind?{kind:enumValue(kind,[ContactPointKind.EMAIL,ContactPointKind.PHONE,ContactPointKind.POSTAL,ContactPointKind.WEB,ContactPointKind.MESSAGING],"Способ связи")}:{}),
+      ...(kind?{kind:enumValue(kind,[ContactPointKind.EMAIL,ContactPointKind.PHONE,ContactPointKind.POSTAL,ContactPointKind.WEB,ContactPointKind.MESSAGING,ContactPointKind.SOCIAL],"Способ связи")}:{}),
       ...(status?{status:enumValue(status,[ContactPointStatus.ACTIVE,ContactPointStatus.INACTIVE],"Статус контакта")}:{})
     },{signal});
   },[focusedContactPointId,cursor,partyId,kind,status]));
@@ -65,7 +65,7 @@ export function ContactScreen({initialPartyId="",focusedContactPointId=""}:{
       <option value={ContactPointKind.PHONE}>Телефон</option>
       <option value={ContactPointKind.POSTAL}>Почтовый адрес</option>
       <option value={ContactPointKind.WEB}>Сайт</option>
-      <option value={ContactPointKind.MESSAGING}>Мессенджер</option>
+      <option value={ContactPointKind.MESSAGING}>Мессенджер</option><option value={ContactPointKind.SOCIAL}>Профиль соцсети (URL)</option>
     </SelectField>
     <SelectField label="Статус контактов" value={status} onChange={event=>{setStatus(event.target.value);setCursor("");}}>
       <option value="">Все статусы</option>
@@ -107,12 +107,12 @@ export function ContactScreen({initialPartyId="",focusedContactPointId=""}:{
           }
           const validFrom=timestamp(field(data,"from")),validUntil=timestamp(field(data,"until"));
           return prepareMutation(api.contactPoints.createContactPoint,{contactPointId:draftId,partyId:field(data,"partyId"),
-            kind:enumValue(field(data,"kind"),[ContactPointKind.EMAIL,ContactPointKind.PHONE,ContactPointKind.POSTAL,ContactPointKind.WEB,ContactPointKind.MESSAGING],"Тип контакта"),...common,...(validFrom?{validFrom}:{}),...(validUntil?{validUntil}:{}),
+            kind:enumValue(field(data,"kind"),[ContactPointKind.EMAIL,ContactPointKind.PHONE,ContactPointKind.POSTAL,ContactPointKind.WEB,ContactPointKind.MESSAGING,ContactPointKind.SOCIAL],"Тип контакта"),...common,...(validFrom?{validFrom}:{}),...(validUntil?{validUntil}:{}),
             precondition:{idempotencyKey:mutation.key}},draftId);
         },async()=>{setEditorOpen(false);setSelected(undefined);setDraftId(newId());await refresh();});
       }}><FormGrid>
         {!selected&&<><PartyPicker initialPartyId={partyId}/><SelectField label="Тип контакта" name="kind" defaultValue="1">
-          <option value={ContactPointKind.EMAIL}>Email</option><option value={ContactPointKind.PHONE}>Телефон</option><option value={ContactPointKind.POSTAL}>Почтовый адрес</option><option value={ContactPointKind.WEB}>Сайт</option><option value={ContactPointKind.MESSAGING}>Мессенджер</option>
+          <option value={ContactPointKind.EMAIL}>Email</option><option value={ContactPointKind.PHONE}>Телефон</option><option value={ContactPointKind.POSTAL}>Почтовый адрес</option><option value={ContactPointKind.WEB}>Сайт</option><option value={ContactPointKind.MESSAGING}>Мессенджер</option><option value={ContactPointKind.SOCIAL}>Профиль соцсети (URL)</option>
         </SelectField></>}
         <TextField label="Значение контакта" name="value" defaultValue={selected?.displayValue??""} required/>
         <TextField label="Предпочтительный" name="preferred" type="checkbox" defaultChecked={selected?.preferred??false}/>

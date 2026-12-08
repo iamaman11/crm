@@ -93,6 +93,8 @@ pub struct Revision {
     pub version: i64,
     pub terms: Terms,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewed_from_revision: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +189,7 @@ impl Contract {
                 version: 1,
                 terms,
                 reason: "initial".into(),
+                renewed_from_revision: None,
             }],
             execution: None,
             termination: None,
@@ -278,9 +281,45 @@ impl Contract {
             version,
             terms,
             reason,
+            renewed_from_revision: None,
         });
         self.version = version;
         self.updated_at = now;
+        Ok(())
+    }
+
+    /// Record a contiguous, prospective renewal of the exact latest terms revision.
+    /// The original commercial lineage and all prior revisions remain unchanged.
+    pub fn renew(
+        &mut self,
+        expected: i64,
+        previous_revision: i64,
+        terms: Terms,
+        reason: &str,
+        now: i64,
+    ) -> Result<(), SdkError> {
+        self.next(expected, now)?;
+        let previous = self
+            .revisions
+            .last()
+            .ok_or_else(|| conflict("CONTRACTS_TERMS_MISSING"))?;
+        if previous.version != previous_revision
+            || terms.effective_from != previous.terms.expires_at
+        {
+            return Err(conflict("CONTRACTS_RENEWAL_REVISION_OR_INTERVAL_CONFLICT"));
+        }
+        if terms
+            .renewal_reference
+            .as_deref()
+            .is_none_or(|reference| reference.trim().is_empty())
+        {
+            return Err(invalid("CONTRACTS_RENEWAL_REFERENCE_REQUIRED"));
+        }
+        self.amend(expected, terms, reason, now)?;
+        self.revisions
+            .last_mut()
+            .ok_or_else(|| conflict("CONTRACTS_TERMS_MISSING"))?
+            .renewed_from_revision = Some(previous_revision);
         Ok(())
     }
 
@@ -292,12 +331,12 @@ impl Contract {
         now: i64,
     ) -> Result<(), SdkError> {
         let version = self.next(expected, now)?;
-        let previous = self.latest_terms()?;
         if self.execution.is_none()
             || self.termination.is_some()
             || effective_at < now
-            || effective_at < previous.effective_from
-            || effective_at >= previous.expires_at
+            || self
+                .terms_as_of(effective_at)
+                .is_none_or(|revision| effective_at >= revision.terms.expires_at)
         {
             return Err(conflict("CONTRACTS_TERMINATION_INTERVAL_CONFLICT"));
         }
@@ -359,6 +398,7 @@ mod tests {
                 service_terms: None,
             },
             reason: "initial".into(),
+            renewed_from_revision: None,
         };
         let second = Revision {
             version: 3,
@@ -371,6 +411,7 @@ mod tests {
                 service_terms: None,
             },
             reason: "amend".into(),
+            renewed_from_revision: None,
         };
         let revisions = vec![first.clone(), second.clone()];
         assert!(revision_at(&revisions, 9).is_none());

@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {chromium} from "playwright";
+import {DealService,PartnerContribution,PartnerDecision} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+
+type Fixture={
+  dispatch:RpcDispatch;
+  sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
+  admin:string;viewer:string;tenantB:string;dealId:string;customerAccountId:string;base:string;sourceSha:string;
+};
+const key=()=>({idempotencyKey:"partner-"+randomUUID()});
+const ts=(ms:number)=>({seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1_000_000});
+export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,dealId,customerAccountId,base,sourceSha}:Fixture){
+  const rpc=DealService.method;
+  const deal=(await fixtureRpc(dispatch,rpc.getDeal,viewer,{dealId})).body.deal!;
+  const accounts=await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id<>? AND json_extract(state,'$.status')='active' ORDER BY id LIMIT 2","tenant-a",customerAccountId);
+  assert.equal(accounts.length,2,"Two existing active partner account fixtures required");
+  const register=(partnerAccountId:string,contribution:PartnerContribution)=>({
+    registrationId:"partner-"+randomUUID(),dealId,expectedDealVersion:deal.version,
+    partnerAccountId,contribution,sourceReference:"evidence-"+randomUUID(),precondition:key()
+  });
+  const a=register(String(accounts[0]?.id),PartnerContribution.SOURCE);
+  const b=register(String(accounts[1]?.id),PartnerContribution.SOURCE);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,a)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,tenantB,a)).status,404);
+  assert.equal(deal.accountId,customerAccountId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,admin,{...a,partnerAccountId:customerAccountId})).status,400);
+  const inactive=await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id<>? AND json_extract(state,'$.status')='inactive' ORDER BY id LIMIT 1","tenant-a",customerAccountId);
+  assert.equal(inactive.length,1,"Independent inactive partner fixture required");
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,admin,{...a,partnerAccountId:String(inactive[0]?.id)})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,admin,a)).status,409,"active account alone is not certified");
+  const terms={program:"Reseller",tier:"Gold",certificationReference:"reviewed-certificate",certifiedUntil:ts(Date.now()+3_600_000),source:true,influence:true,active:true};
+  const enroll=(accountId:string)=>({accountId,terms,precondition:key()});
+  const enrollment=enroll(a.partnerAccountId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.setPartnerProgram,viewer,enrollment)).status,403);
+  const enrolled=await fixtureRpc(dispatch,rpc.setPartnerProgram,admin,enrollment);
+  assert.equal(enrolled.body.program?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.setPartnerProgram,admin,enrollment)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerProgram,tenantB,{accountId:a.partnerAccountId})).status,404);
+  await fixtureRpc(dispatch,rpc.setPartnerProgram,admin,enroll(b.partnerAccountId));
+  const first=await fixtureRpc(dispatch,rpc.registerDealPartner,admin,a);
+  assert.equal(first.body.registration?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.registerDealPartner,admin,a)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,admin,{...a,registrationId:"partner-"+randomUUID(),precondition:key()})).status,409);
+  await fixtureRpc(dispatch,rpc.registerDealPartner,admin,b);
+  const decide=(registrationId:string,decision:PartnerDecision)=>({registrationId,dealId,expectedDealVersion:deal.version,
+    decision,reason:"Explicit review of source evidence",precondition:{...key(),expectedVersion:1n}});
+  const outcomes=await Promise.all([
+    fixtureRpcRace(dispatch,rpc.decideDealPartner,admin,decide(a.registrationId,PartnerDecision.ACCEPT)),
+    fixtureRpcRace(dispatch,rpc.decideDealPartner,admin,decide(b.registrationId,PartnerDecision.ACCEPT))
+  ]);
+  assert.deepEqual(outcomes.map(x=>x.status).sort(),[200,409]);
+  const loser=outcomes[0]?.status===200?b:a;
+  const reject=decide(loser.registrationId,PartnerDecision.REJECT);
+  await fixtureRpc(dispatch,rpc.decideDealPartner,admin,reject);
+  assert.equal((await fixtureRpc(dispatch,rpc.decideDealPartner,admin,reject)).body.receipt?.replayed,true);
+  const influence=register(loser.partnerAccountId,PartnerContribution.INFLUENCE);
+  const grantId="partner-grant-"+randomUUID();
+  const issue={grantId,dealId,dealVersion:deal.version,partnerAccountId:loser.partnerAccountId,
+    contribution:PartnerContribution.INFLUENCE,subject:"native-viewer@example.test",
+    expiresAt:ts(Date.now()+60_000),precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueDealPartnerGrant,viewer,issue)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueDealPartnerGrant,admin,{...issue,expiresAt:ts(Date.now()-1000)})).status,400);
+  const granted=await fixtureRpc(dispatch,rpc.issueDealPartnerGrant,admin,issue);
+  assert.equal(granted.body.grant?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.issueDealPartnerGrant,admin,issue)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueDealPartnerGrant,admin,{...issue,subject:"native-a@example.test"})).status,409);
+  assert.equal((await fixtureRpc(dispatch,rpc.getDealPartnerGrant,viewer,{grantId})).body.grant?.subject,issue.subject);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getDealPartnerGrant,tenantB,{grantId})).status,404);
+  assert.equal((await fixtureRpc(dispatch,rpc.listDealPartnerGrants,viewer,{dealId,page:{pageSize:10}})).body.grants.length,1);
+  const scoped={...influence,grant:{grantId,version:1n}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,admin,scoped)).status,403,"a grant cannot be used by a different signed human");
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,tenantB,scoped)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,{...scoped,contribution:PartnerContribution.SOURCE})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,{...scoped,expectedDealVersion:deal.version+1n})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,{...scoped,grant:{grantId,version:2n}})).status,403);
+  const submitted=await fixtureRpc(dispatch,rpc.registerDealPartner,viewer,scoped);
+  assert.equal(submitted.body.registration?.registeredBy,issue.subject);
+  assert.equal(submitted.body.registration?.grant?.grantId,grantId);
+  assert.equal((await fixtureRpc(dispatch,rpc.registerDealPartner,viewer,scoped)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.decideDealPartner,viewer,decide(influence.registrationId,PartnerDecision.ACCEPT))).status,403);
+  const revoke={grantId,dealId,precondition:{...key(),expectedVersion:1n}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.revokeDealPartnerGrant,viewer,revoke)).status,403);
+  const revoked=await fixtureRpc(dispatch,rpc.revokeDealPartnerGrant,admin,revoke);
+  assert.equal(revoked.body.grant?.version,2n);
+  assert.ok(revoked.body.grant?.revokedAt);
+  assert.equal((await fixtureRpc(dispatch,rpc.revokeDealPartnerGrant,admin,revoke)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,{...scoped,registrationId:"partner-"+randomUUID(),precondition:key()})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,scoped)).status,403,"revoked capability cannot be replayed as a new authorized invocation");
+  assert.equal((await fixtureRpc(dispatch,rpc.getDealPartnerGrant,admin,{grantId,receiptIdempotencyKey:issue.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_partner_grant_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.grant_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.grant_id=?","tenant-a",grantId))[0]?.n,2);
+  await fixtureRpc(dispatch,rpc.decideDealPartner,admin,decide(influence.registrationId,PartnerDecision.ACCEPT));
+  console.log(JSON.stringify({event:"crm.native.partner-grant",result:"PASS",subject:true,tenant:true,exact_scope:true,revocation:true,replay:true,decision_denied:true}));
+  const result=(await fixtureRpc(dispatch,rpc.listDealPartners,viewer,{dealId,page:{pageSize:10}})).body.registrations;
+  assert.equal(result.filter(x=>x.contribution===PartnerContribution.SOURCE&&x.decision===PartnerDecision.ACCEPT).length,1);
+  assert.equal(result.filter(x=>x.contribution===PartnerContribution.INFLUENCE&&x.decision===PartnerDecision.ACCEPT).length,1);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getDealPartner,tenantB,{registrationId:a.registrationId})).status,404);
+  const read=await fixtureRpc(dispatch,rpc.getDealPartner,viewer,{registrationId:a.registrationId,receiptIdempotencyKey:a.precondition.idempotencyKey});
+  assert.equal(read.body.confirmedMutation?.resourceVersion,1n);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getDeal,viewer,{dealId})).body.deal,deal);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_partner_registration_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.registration_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.deal_id=?","tenant-a",dealId))[0]?.n,6);
+  console.log(JSON.stringify({event:"crm.native.partner-registration",result:"PASS",source_conflict:true,influence_separate:true,replay:true,tenant:true,audit:true}));
+  // Both operations use the same D1 commit boundary. A registration that
+  // loses to revocation cannot append an event or its audit.
+  const winner=loser===a?b:a;
+  const raceGrantId="partner-grant-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.issueDealPartnerGrant,admin,{...issue,grantId:raceGrantId,partnerAccountId:winner.partnerAccountId,precondition:key()});
+  const raceRegistration={...register(winner.partnerAccountId,PartnerContribution.INFLUENCE),grant:{grantId:raceGrantId,version:1n}};
+  const raceRevoke={grantId:raceGrantId,dealId,precondition:{...key(),expectedVersion:1n}};
+  const [submittedRace,revokedRace]=await Promise.all([
+    fixtureRpcRace(dispatch,rpc.registerDealPartner,viewer,raceRegistration),
+    fixtureRpcRace(dispatch,rpc.revokeDealPartnerGrant,admin,raceRevoke)
+  ]);
+  assert.equal(revokedRace.status,200);
+  assert.ok([200,403,409].includes(submittedRace.status));
+  const effect=await sql("SELECT COUNT(*) n FROM crm_sales_partner_registration_events WHERE tenant=? AND registration_id=?","tenant-a",raceRegistration.registrationId);
+  assert.equal(effect[0]?.n,submittedRace.status===200?1:0);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,{...raceRegistration,registrationId:"partner-"+randomUUID(),precondition:key()})).status,403);
+  console.log(JSON.stringify({event:"crm.native.partner-grant-revoke-race",result:"PASS",no_post_revoke_effect:true,registration_status:submittedRace.status}));
+  const browser=await chromium.launch({headless:true});
+  try {
+    const adminContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":admin},timezoneId:"UTC"});
+    try {
+      const page=await adminContext.newPage();
+      const grantsResponse=page.waitForResponse(response=>response.url().endsWith("/crm.sales.v2.DealService/ListDealPartnerGrants"));
+      await page.goto(base+"/#sales/"+encodeURIComponent(dealId));
+      assert.equal((await grantsResponse).headers()["x-crm-source-sha"],sourceSha);
+      const panel=page.getByRole("region",{name:"Права регистрации партнёров",exact:true});
+      await panel.getByLabel("Организация для права партнёра",{exact:true}).selectOption(winner.partnerAccountId);
+      await panel.getByLabel("Получатель права регистрации",{exact:true}).selectOption(issue.subject);
+      await panel.getByLabel("Срок действия права партнёра",{exact:true}).fill(new Date(Date.now()+60_000).toISOString().slice(0,23));
+      await panel.getByRole("button",{name:"Выдать право регистрации партнёра",exact:true}).click();
+      await panel.getByText(/native-viewer@example.test.*Действует/).waitFor();
+      await page.reload();
+      await panel.getByText(/native-viewer@example.test.*Действует/).waitFor();
+      await panel.getByRole("button",{name:"Отозвать право регистрации",exact:true}).click();
+      await panel.getByText(/native-viewer@example.test.*Действует/).waitFor({state:"detached"});
+    } finally {await adminContext.close();}
+    const viewerContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},timezoneId:"UTC",viewport:{width:390,height:844}});
+    try {
+      const page=await viewerContext.newPage();
+      await page.goto(base+"/#sales/"+encodeURIComponent(dealId));
+      const panel=page.getByRole("region",{name:"Права регистрации партнёров",exact:true});
+      await panel.getByText(/native-viewer@example.test.*Отозвано/).first().waitFor();
+      assert.equal(await panel.getByRole("button",{name:"Подать регистрацию по праву",exact:true}).count(),0);
+      assert.equal(await panel.getByRole("button",{name:"Выдать право регистрации партнёра",exact:true}).count(),0);
+      await page.reload();
+      await panel.getByText(/native-viewer@example.test.*Отозвано/).first().waitFor();
+      assert.equal(await panel.getByRole("button",{name:"Подать регистрацию по праву",exact:true}).count(),0);
+    } finally {await viewerContext.close();}
+  } finally {await browser.close();}
+  console.log(JSON.stringify({event:"crm.browser.partner-grant",result:"PASS",issue:true,revoke:true,reload:true,mobile:true}));
+  // A grant issued on one program revision is invalid after suspension,
+  // even when the signed principal, account and Deal remain unchanged.
+  const expiringGrantId="partner-grant-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.issueDealPartnerGrant,admin,{...issue,grantId:expiringGrantId,partnerAccountId:winner.partnerAccountId,precondition:key()});
+  const paused=await fixtureRpc(dispatch,rpc.setPartnerProgram,admin,{
+    accountId:winner.partnerAccountId,terms:{...terms,active:false},precondition:{...key(),expectedVersion:1n}
+  });
+  assert.equal(paused.body.program?.version,2n);
+  assert.equal((await fixtureRpc(dispatch,rpc.getDealPartnerGrant,viewer,{grantId:expiringGrantId})).body.grant?.effective,false);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,viewer,{
+    ...register(winner.partnerAccountId,PartnerContribution.INFLUENCE),grant:{grantId:expiringGrantId,version:1n}
+  })).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.issueDealPartnerGrant,admin,{...issue,grantId:"partner-grant-"+randomUUID(),partnerAccountId:winner.partnerAccountId,precondition:key()})).status,409);
+  assert.equal((await fixtureRpc(dispatch,rpc.getPartnerProgram,viewer,{accountId:winner.partnerAccountId})).body.program?.terms?.active,false);
+  console.log(JSON.stringify({event:"crm.native.partner-program",result:"PASS",membership:true,role:true,tenant:true,replay:true,revision_revokes_privilege:true}));
+}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
-import {OrderService,OrderOperationOutcome,OrderStatus,OrderSettlementAction,OrderSettlementMatch,OrderSettlementSource} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
+import {OrderService,OrderOperationOutcome,OrderStatus,OrderSettlementAction,OrderSettlementDirection,OrderSettlementMatch,OrderSettlementSource,OrderReturnKind} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
 import {QuoteService} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -43,6 +43,9 @@ export async function verifyOrders(f:Fixture){
   const accepted=await fixtureRpc(dispatch,QuoteService.method.getQuote,admin,{quoteId:f.acceptedQuoteId,revision:1n});
   assert.deepEqual(orderCalculation?.lines[0]?.configuration,accepted.body.quote?.calculation?.lines[0]?.configuration,
     "Order exposes the complete configuration of the accepted Quote revision");
+  assert.equal(orderCalculation?.lines[0]?.promotion?.sourceReference,"fixture-approved-campaign");
+  assert.deepEqual(orderCalculation?.lines[0]?.promotion,accepted.body.quote?.calculation?.lines[0]?.promotion);
+  assert.equal(orderCalculation?.lines[0]?.priceEntryId,accepted.body.quote?.calculation?.lines[0]?.priceEntryId);
   assert.equal(orderCalculation?.grossAmount?.minorUnits,5n);
   assert.equal(orderCalculation?.discountAmount?.minorUnits,1n);
   assert.equal(orderCalculation?.netAmount?.minorUnits,14n);
@@ -183,6 +186,92 @@ export async function verifyOrders(f:Fixture){
   await assert.rejects(sql("UPDATE crm_order_events SET action=? WHERE tenant=? AND order_id=?","tampered","tenant-a",orderId));
   await assert.rejects(sql("DELETE FROM crm_order_events WHERE tenant=? AND order_id=?","tenant-a",orderId));
   await verifySettlement(f,orderId,cancelOrderId);
+  const intentId="return-"+randomUUID();
+  const intentOrder=(await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId})).body.order!;
+  const request={orderId,intentId,expectedOrderVersion:intentOrder.version,kind:OrderReturnKind.REFUND,
+    amount:{minorUnits:8n,currencyCode:"USD"},reason:"Internal refund request",precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderReturnIntent,viewer,request)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderReturnIntent,tenantB,request)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderReturnIntent,admin,{...request,amount:{minorUnits:8n,currencyCode:"EUR"}})).status,400);
+  const beforeSettlement=(await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId})).body.settlement;
+  const requested=await fixtureRpc(dispatch,rpc.requestOrderReturnIntent,admin,request);
+  assert.equal(requested.body.intent?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.requestOrderReturnIntent,admin,request)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderReturnIntent,admin,{...request,reason:"Changed"})).status,409);
+  const competing={...request,intentId:"return-"+randomUUID(),precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderReturnIntent,admin,competing)).status,409);
+  const cancel={orderId,intentId,reason:"Withdrawn",precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.cancelOrderReturnIntent,viewer,cancel)).status,403);
+  const cancelled=await fixtureRpc(dispatch,rpc.cancelOrderReturnIntent,admin,cancel);
+  assert.equal(cancelled.body.intent?.version,2n);
+  assert.ok(cancelled.body.intent?.cancelledAt);
+  assert.equal((await fixtureRpc(dispatch,rpc.cancelOrderReturnIntent,admin,cancel)).body.receipt?.replayed,true);
+  const intentRace=await Promise.all([
+    fixtureRpcRace(dispatch,rpc.requestOrderReturnIntent,admin,competing),
+    fixtureRpcRace(dispatch,rpc.requestOrderReturnIntent,admin,{...competing,intentId:"return-"+randomUUID(),precondition:key()})
+  ]);
+  assert.deepEqual(intentRace.map(result=>result.status).sort(),[200,409]);
+  assert.equal(intentRace.find(result=>result.status===200)?.body?.intent?.version,1n);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getOrderReturnIntent,tenantB,{intentId})).status,404);
+  const recovered=await fixtureRpc(dispatch,rpc.getOrderReturnIntent,viewer,{intentId,receiptIdempotencyKey:request.precondition.idempotencyKey});
+  assert.equal(recovered.body.confirmedMutation?.resourceVersion,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.listOrderReturnIntents,viewer,{orderId,page:{pageSize:10}})).body.intents.length,2);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId})).body.settlement,beforeSettlement);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId})).body.order,intentOrder);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_return_intent_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.intent_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.intent_id=?","tenant-a",intentId))[0]?.n,2);
+  console.log(JSON.stringify({event:"crm.native.order-return-intent",result:"PASS",exact_amount:true,cas:true,replay:true,role_tenant:true,no_external_effect:true}));
+  const linkedId=intentRace.find(result=>result.status===200)?.body?.intent?.intentId;
+  assert.ok(linkedId);
+  const linkedRead=async()=>(await fixtureRpc(dispatch,rpc.getOrderReturnIntent,viewer,{intentId:linkedId})).body.intent;
+  assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,0n);
+  assert.ok(beforeSettlement);
+  const linkRequest={orderId,expectedOrderVersion:intentOrder.version,action:OrderSettlementAction.RECORD,
+    source:OrderSettlementSource.BANK_STATEMENT,sourceReference:"linked-refund/"+randomUUID(),
+    fact:{direction:OrderSettlementDirection.REFUND,returnIntentId:linkedId,amount:{minorUnits:3n,currencyCode:"USD"},
+      occurredAt:ts(Date.now()-1000),evidenceReference:"operator-refund-evidence"},
+    reason:"Recorded partial refund evidence",precondition:pre(beforeSettlement.version)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,viewer,linkRequest)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,tenantB,linkRequest)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{...linkRequest,fact:{...linkRequest.fact,returnIntentId:intentId}})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{...linkRequest,fact:{...linkRequest.fact,amount:{minorUnits:3n,currencyCode:"EUR"}}})).status,409);
+  const partial=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,linkRequest);
+  assert.equal(partial.body.settlement?.events.at(-1)?.fact?.returnIntentId,linkedId);
+  assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,3n);
+  assert.equal((await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,linkRequest)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.cancelOrderReturnIntent,admin,{orderId,intentId:linkedId,reason:"Cannot withdraw recorded evidence",precondition:pre(1n)})).status,409);
+  const secondLink={...linkRequest,sourceReference:"linked-refund/"+randomUUID(),fact:{...linkRequest.fact,amount:{minorUnits:5n,currencyCode:"USD"}},precondition:pre(beforeSettlement.version+1n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{...secondLink,fact:{...secondLink.fact,amount:{minorUnits:6n,currencyCode:"USD"}}})).status,409);
+  await sql("CREATE TRIGGER fixture_fail_linked_refund BEFORE INSERT ON crm_audit WHEN NEW.action='orders.settlement.record' BEGIN SELECT RAISE(ABORT,'fixture linked refund audit failure'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,secondLink)).status,503);
+    assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,3n);
+  }finally{await sql("DROP TRIGGER fixture_fail_linked_refund");}
+  const fullRace=await Promise.all([
+    fixtureRpcRace(dispatch,rpc.applyOrderSettlement,admin,secondLink),
+    fixtureRpcRace(dispatch,rpc.applyOrderSettlement,admin,{...secondLink,sourceReference:"linked-refund-race/"+randomUUID(),precondition:pre(beforeSettlement.version+1n)})
+  ]);
+  assert.deepEqual(fullRace.map(result=>result.status).sort(),[200,409]);
+  const full=fullRace.find(result=>result.status===200)!;
+  const fullSettlement=full.body?.settlement;
+  assert.ok(fullSettlement);
+  const fullReference=fullSettlement.events.at(-1)?.sourceReference;
+  assert.ok(fullReference);
+  assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,8n);
+  const additional={...request,intentId:"return-"+randomUUID(),precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderReturnIntent,admin,additional)).status,409,"Settled amounts remain counted against refund capacity");
+  const corrected=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{...secondLink,sourceReference:fullReference,action:OrderSettlementAction.CORRECT,
+    fact:{...secondLink.fact,returnIntentId:undefined,amount:{minorUnits:4n,currencyCode:"USD"}},
+    precondition:pre(fullSettlement.version)});
+  assert.equal(corrected.body.settlement?.events.at(-1)?.fact?.returnIntentId,linkedId);
+  assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,7n);
+  const voidFirst=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{...linkRequest,action:OrderSettlementAction.VOID,fact:undefined,precondition:pre(corrected.body.settlement!.version)});
+  assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,4n);
+  await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{...secondLink,sourceReference:fullReference,action:OrderSettlementAction.VOID,fact:undefined,precondition:pre(voidFirst.body.settlement!.version)});
+  assert.equal((await linkedRead())?.reconciledAmount?.minorUnits,0n);
+  await fixtureRpc(dispatch,rpc.cancelOrderReturnIntent,admin,{orderId,intentId:linkedId,reason:"Withdrawn after void",precondition:pre(1n)});
+  assert.ok((await linkedRead())?.cancelledAt);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId})).body.order,intentOrder);
+  console.log(JSON.stringify({event:"crm.orders.refund-intent-reconciliation",result:"PASS",partial:true,full:true,correction:true,void:true,capacity:true,immutable_link:true,atomic_audit:true,no_external_effect:true}));
   await verifyLongSettlement(f,cancelOrderId);
   await verifyOrdersBrowser(f,cancelOrderId);
   console.log(JSON.stringify({event:"crm.native.orders",result:"PASS",quote_to_order:true,accepted_quote_snapshot:true,
@@ -298,6 +387,41 @@ async function verifySettlement(f:Fixture,orderId:string,cancelOrderId:string){
   assert.deepEqual(await sql("SELECT version,status FROM crm_order_records WHERE tenant=? AND order_id=?","tenant-a",orderId),[{version:5,status:"fulfilled"}]);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_receipts WHERE tenant=? AND order_id=?","tenant-a",orderId))[0]?.n,5);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,7);
+  const beforeRefund=await read();
+  assert.ok(beforeRefund);
+  const gross=beforeRefund.recordedAmount?.minorUnits;
+  assert.ok(gross!==undefined);
+  const refund={...first,sourceReference:"bank/refund/"+randomUUID(),
+    fact:{...first.fact,direction:OrderSettlementDirection.REFUND,amount:{minorUnits:2n,currencyCode:"USD"}},
+    precondition:pre(beforeRefund.version)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,viewer,refund)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,tenantB,refund)).status,404);
+  const refunded=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,refund);
+  assert.equal(refunded.body.settlement?.recordedAmount?.minorUnits,gross);
+  assert.equal(refunded.body.settlement?.refundedAmount?.minorUnits,2n);
+  assert.equal(refunded.body.settlement?.netRecordedAmount?.minorUnits,gross-2n);
+  assert.equal(refunded.body.settlement?.events.at(-1)?.fact?.direction,OrderSettlementDirection.REFUND);
+  assert.equal((await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,refund)).body.receipt?.replayed,true);
+  const refundVersion=beforeRefund.version+1n;
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,admin,{
+    ...refund,action:OrderSettlementAction.CORRECT,
+    fact:{...refund.fact,direction:OrderSettlementDirection.RECEIPT},precondition:pre(refundVersion)
+  })).status,400);
+  const correctedRefund=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{
+    ...refund,action:OrderSettlementAction.CORRECT,
+    fact:{...refund.fact,amount:{minorUnits:3n,currencyCode:"USD"}},precondition:pre(refundVersion)
+  });
+  assert.equal(correctedRefund.body.settlement?.refundedAmount?.minorUnits,3n);
+  assert.equal(correctedRefund.body.settlement?.netRecordedAmount?.minorUnits,gross-3n);
+  const voidRefund=await fixtureRpc(dispatch,rpc.applyOrderSettlement,admin,{
+    ...review,sourceReference:refund.sourceReference,action:OrderSettlementAction.VOID,precondition:pre(refundVersion+1n)
+  });
+  assert.equal(voidRefund.body.settlement?.refundedAmount?.minorUnits,0n);
+  assert.equal(voidRefund.body.settlement?.netRecordedAmount?.minorUnits,gross);
+  assert.equal((await read())?.netRecordedAmount?.minorUnits,gross);
+  assert.deepEqual(await sql("SELECT version,status FROM crm_order_records WHERE tenant=? AND order_id=?","tenant-a",orderId),[{version:5,status:"fulfilled"}]);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,10);
+  console.log(JSON.stringify({event:"crm.native.order-refund-evidence",result:"PASS",exact_money:true,role_tenant:true,replay:true,immutable_direction:true,correction_void:true,no_payment_claim:true}));
   await assert.rejects(sql("UPDATE crm_order_settlement_events SET state='{}' WHERE tenant=? AND order_id=?","tenant-a",orderId));
   await assert.rejects(sql("DELETE FROM crm_order_settlement_events WHERE tenant=? AND order_id=?","tenant-a",orderId));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
@@ -534,10 +658,90 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.getByText("Исполнен · версия 4",{exact:true}).waitFor();
       assert.deepEqual((await f.sql("SELECT action FROM crm_order_settlement_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",orderId)).map(row=>row.action),["record","correct","review","void"]);
       assert.equal((await f.sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,4);
+      // A separate refund fact is an operator record, not a financial action.
+      const refundReference="browser-refund-"+randomUUID();
+      await page.getByLabel("Действие сверки",{exact:true}).selectOption(String(OrderSettlementAction.RECORD));
+      await page.getByLabel("Направление внешнего расчёта",{exact:true}).selectOption(String(OrderSettlementDirection.REFUND));
+      await page.getByLabel("Внешний идентификатор расчёта",{exact:true}).fill(refundReference);
+      await page.getByLabel("Сумма в минимальных единицах валюты",{exact:true}).fill("2");
+      await page.getByLabel("Валюта расчёта",{exact:true}).fill("USD");
+      await page.getByLabel("Дата внешнего расчёта",{exact:true}).fill(new Date(Date.now()-1000).toISOString());
+      await page.getByLabel("Идентификатор подтверждающего материала",{exact:true}).fill("statement-browser-refund");
+      await page.getByLabel("Обоснование сверки",{exact:true}).fill("Тестовые сведения, не операция возврата");
+      await save();
+      await page.getByText("Зарегистрировано возвратов: 0.02 USD",{exact:true}).waitFor();
+      await page.getByText("Нетто зарегистрированных сведений: -0.02 USD",{exact:true}).waitFor();
       await page.reload();
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
-      await page.getByText(/v5 · Аннулировать/).waitFor();
+      await page.getByText("Зарегистрировано возвратов: 0.02 USD",{exact:true}).waitFor();
+      await page.getByLabel("Действие сверки",{exact:true}).selectOption(String(OrderSettlementAction.VOID));
+      await page.getByLabel("Внешний идентификатор расчёта",{exact:true}).fill(refundReference);
+      await page.getByLabel("Обоснование сверки",{exact:true}).fill("Аннулирование тестового сведения");
+      await save();
+      await page.getByText(/v7 · Аннулировать/).waitFor();
       await page.getByText("Нет активных подтверждений",{exact:true}).waitFor();
+      assert.equal((await f.sql("SELECT COUNT(*) n FROM crm_order_settlement_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.order_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,6);
+      console.log(JSON.stringify({event:"crm.browser.order-refund-evidence",result:"PASS",reload:true,net:true,void:true}));
+      const intentPanel=page.getByRole("region",{name:"Намерения возврата",exact:true});
+      await intentPanel.getByLabel("Сумма намерения (минимальные единицы)",{exact:true}).fill("3");
+      await intentPanel.getByLabel("Причина намерения",{exact:true}).fill("Browser refund intent");
+      await intentPanel.getByRole("button",{name:"Зарегистрировать намерение",exact:true}).click();
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Запрошен · Browser refund intent/).waitFor();
+      await page.reload();
+      await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Запрошен · Browser refund intent/).waitFor();
+      // Exercise the new owner-linked projection through the actual mobile
+      // write path. Corrections/voids must recompute the existing intent.
+      const linkedReference="browser-linked-refund-"+randomUUID();
+      const linkedSecondReference="browser-linked-refund-"+randomUUID();
+      await intentPanel.getByRole("button",{name:"Связать учётные сведения",exact:true}).click();
+      const linkedField=page.getByLabel("Связанный запрос возврата средств (необязательно)",{exact:true});
+      const selectedIntent=await linkedField.inputValue();
+      assert.ok(selectedIntent);
+      const recordLinked=async(reference:string,amount:string)=>{
+        await intentPanel.getByRole("button",{name:"Связать учётные сведения",exact:true}).click();
+        assert.equal(await linkedField.inputValue(),selectedIntent);
+        await page.getByLabel("Внешний идентификатор расчёта",{exact:true}).fill(reference);
+        await page.getByLabel("Сумма в минимальных единицах валюты",{exact:true}).fill(amount);
+        await page.getByLabel("Валюта расчёта",{exact:true}).fill("USD");
+        await page.getByLabel("Дата внешнего расчёта",{exact:true}).fill(new Date(Date.now()-1000).toISOString());
+        await page.getByLabel("Идентификатор подтверждающего материала",{exact:true}).fill("browser-linked-evidence");
+        await page.getByLabel("Обоснование сверки",{exact:true}).fill("Внутренние сведения о возврате");
+        await save();
+      };
+      await recordLinked(linkedReference,"1");
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Частично сверено · Browser refund intent/).waitFor();
+      await recordLinked(linkedSecondReference,"2");
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Полностью сверено · Browser refund intent/).waitFor();
+      assert.equal(await intentPanel.getByRole("button",{name:"Связать учётные сведения",exact:true}).count(),0);
+      assert.equal(await intentPanel.getByRole("button",{name:/^Отменить намерение /}).count(),0);
+      await page.reload();
+      await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Полностью сверено · Browser refund intent/).waitFor();
+      await page.getByLabel("Действие сверки",{exact:true}).selectOption(String(OrderSettlementAction.CORRECT));
+      await page.getByLabel("Направление внешнего расчёта",{exact:true}).selectOption(String(OrderSettlementDirection.REFUND));
+      await page.getByLabel("Внешний идентификатор расчёта",{exact:true}).fill(linkedSecondReference);
+      await page.getByLabel("Сумма в минимальных единицах валюты",{exact:true}).fill("1");
+      await page.getByLabel("Валюта расчёта",{exact:true}).fill("USD");
+      await page.getByLabel("Дата внешнего расчёта",{exact:true}).fill(new Date(Date.now()-1000).toISOString());
+      await page.getByLabel("Идентификатор подтверждающего материала",{exact:true}).fill("browser-linked-correction");
+      await page.getByLabel("Обоснование сверки",{exact:true}).fill("Коррекция учётного сведения");
+      await save();
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Частично сверено · Browser refund intent/).waitFor();
+      await intentPanel.getByText("Сверено: 0.02 USD · Запрос "+selectedIntent,{exact:true}).waitFor();
+      for(const reference of [linkedReference,linkedSecondReference]){
+        await page.getByLabel("Действие сверки",{exact:true}).selectOption(String(OrderSettlementAction.VOID));
+        await page.getByLabel("Внешний идентификатор расчёта",{exact:true}).fill(reference);
+        await page.getByLabel("Обоснование сверки",{exact:true}).fill("Аннулирование учётного сведения");
+        await save();
+        await page.getByText("Зарегистрировано возвратов: "+(reference===linkedReference?"0.01":"0.00")+" USD",{exact:true}).waitFor();
+      }
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Запрошен · Browser refund intent/).waitFor();
+      await intentPanel.getByLabel("Причина отмены намерения",{exact:true}).fill("Withdraw browser intent");
+      await intentPanel.getByRole("button",{name:/^Отменить намерение /}).click();
+      await intentPanel.getByText(/Возврат средств · 0\.03 USD · Отменён · Browser refund intent/).waitFor();
+      await page.getByText("Нет активных подтверждений",{exact:true}).waitFor();
+      console.log(JSON.stringify({event:"crm.browser.order-return-intent",result:"PASS",mobile:true,reload:true,linked_partial:true,linked_full:true,correction:true,void:true,cancel:true,no_external_effect:true}));
     }finally{await adminContext.close();}
 
     const viewerContext=await browser.newContext({

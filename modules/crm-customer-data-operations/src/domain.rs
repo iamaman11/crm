@@ -868,6 +868,26 @@ impl ImportJob {
         &self.mapping_version_id
     }
 
+    /// An inbound cursor may advance only for the exact, fully successful
+    /// immutable import specification. Partial completion is not acceptance.
+    pub fn can_checkpoint_sync(
+        &self,
+        source: &SourceSystemId,
+        expected_version: i64,
+        mapping: &MappingVersionId,
+        artifact_sha256: &str,
+    ) -> bool {
+        self.source.source_system_id() == source
+            && self.version == expected_version
+            && self.mapping_version_id() == mapping
+            && self.source.content_sha256() == artifact_sha256
+            && self.status == ImportJobStatus::Completed
+            && self.invalid_rows == 0
+            && self.valid_rows == self.total_rows
+            && self.succeeded_rows == self.total_rows
+            && self.checkpoint_row_position == self.total_rows
+    }
+
     pub const fn status(&self) -> ImportJobStatus {
         self.status
     }

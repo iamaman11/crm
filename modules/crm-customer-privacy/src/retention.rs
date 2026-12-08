@@ -417,28 +417,15 @@ fn decide_item(
     matching_holds: &[&CustomerDataLegalHold],
 ) -> Result<PrivacyRetentionDecisionItem, PrivacyRetentionError> {
     let approved_action = item.action();
-    let (final_action, reason, legal_hold) = if is_destructive(approved_action)
-        && !matching_holds.is_empty()
-    {
-        (
-            PlannedPrivacyAction::Retain,
-            RetentionDecisionReason::ActiveLegalHold,
-            Some(legal_hold_evidence(matching_holds)?),
-        )
-    } else if let Some(final_action) =
-        mandatory_retention_action(approved_action, item.evidence_class())
-    {
-        (
-            final_action,
-            RetentionDecisionReason::MandatoryRetention,
-            None,
-        )
+    let (final_action, reason) = retention_action(
+        approved_action,
+        item.evidence_class(),
+        !matching_holds.is_empty(),
+    );
+    let legal_hold = if reason == RetentionDecisionReason::ActiveLegalHold {
+        Some(legal_hold_evidence(matching_holds)?)
     } else {
-        (
-            approved_action,
-            RetentionDecisionReason::ApprovedPrivacyAction,
-            None,
-        )
+        None
     };
 
     let mut decision = PrivacyRetentionDecisionItem {
@@ -500,7 +487,9 @@ fn legal_hold_matches_item(
     legal_hold_scope_matches(&hold.scope, item.owner_module_id(), item.data_class())
 }
 
-fn legal_hold_scope_matches(
+/// Shared exact-scope predicate for reference-only previews and retention
+/// adjudication. This predicate alone is never execution authorization.
+pub fn legal_hold_scope_matches(
     scope: &LegalHoldScope,
     owner_module_id: &ModuleId,
     data_class: DataClass,
@@ -519,6 +508,33 @@ fn legal_hold_scope_label(scope: &LegalHoldScope) -> String {
             format!("data_class:{}", retention_data_class_label(*value))
         }
         LegalHoldScope::Owner(value) => format!("owner:{}", value.as_str()),
+    }
+}
+
+/// The same adjudication used by the durable retention decision builder.
+/// A preview has no approved plan and therefore does not grant permission.
+pub fn preview_retention_action(
+    proposed_action: PlannedPrivacyAction,
+    evidence_class: EvidenceClass,
+    matching_active_hold: bool,
+) -> (PlannedPrivacyAction, RetentionDecisionReason) {
+    retention_action(proposed_action, evidence_class, matching_active_hold)
+}
+
+fn retention_action(
+    action: PlannedPrivacyAction,
+    evidence_class: EvidenceClass,
+    matching_active_hold: bool,
+) -> (PlannedPrivacyAction, RetentionDecisionReason) {
+    if is_destructive(action) && matching_active_hold {
+        (
+            PlannedPrivacyAction::Retain,
+            RetentionDecisionReason::ActiveLegalHold,
+        )
+    } else if let Some(final_action) = mandatory_retention_action(action, evidence_class) {
+        (final_action, RetentionDecisionReason::MandatoryRetention)
+    } else {
+        (action, RetentionDecisionReason::ApprovedPrivacyAction)
     }
 }
 

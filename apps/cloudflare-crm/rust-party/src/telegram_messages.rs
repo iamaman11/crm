@@ -162,6 +162,16 @@ async fn message_key(
     account_id: &str,
     version: u32,
 ) -> Result<Zeroizing<[u8; 32]>, OwnerConnectionError> {
+    message_key_for(env, tenant, account_id, version, MESSAGE_AAD_DOMAIN).await
+}
+
+async fn message_key_for(
+    env: &Env,
+    tenant: &str,
+    account_id: &str,
+    version: u32,
+    domain: &str,
+) -> Result<Zeroizing<[u8; 32]>, OwnerConnectionError> {
     if version != MESSAGE_KEY_VERSION {
         return storage_error();
     }
@@ -171,7 +181,7 @@ async fn message_key(
         .to_string();
     let root = decode_hex_key(&master)?;
     master.zeroize();
-    let context = format!("{MESSAGE_AAD_DOMAIN}\0{tenant}\0{account_id}\0{version}");
+    let context = format!("{domain}\0{tenant}\0{account_id}\0{version}");
     Ok(Zeroizing::new(hmac_sha256(
         root.as_ref(),
         context.as_bytes(),
@@ -362,7 +372,110 @@ pub(crate) async fn decrypt_message(
     aes_gcm_decrypt(&key, nonce, &aad, ciphertext).await
 }
 
-fn stable_id(prefix: &str, parts: &[&str]) -> String {
+// Email local storage uses the existing protected root with disjoint key
+// derivation and record-bound associated data. No external provider is used.
+const EMAIL_DRAFT_DOMAIN: &str = "crm-email-draft-v1";
+
+pub(crate) async fn encrypt_email_draft(
+    env: &Env,
+    tenant: &str,
+    account: &str,
+    draft: &str,
+    payload: &str,
+) -> Result<(Vec<u8>, Vec<u8>, u32), OwnerConnectionError> {
+    let key = message_key_for(
+        env,
+        tenant,
+        account,
+        MESSAGE_KEY_VERSION,
+        EMAIL_DRAFT_DOMAIN,
+    )
+    .await?;
+    let nonce = random_nonce()?;
+    let aad = format!("{EMAIL_DRAFT_DOMAIN}\0{tenant}\0{account}\0{draft}");
+    let ciphertext = aes_gcm_encrypt(&key, &nonce, aad.as_bytes(), payload.as_bytes()).await?;
+    Ok((ciphertext, nonce.to_vec(), MESSAGE_KEY_VERSION))
+}
+
+pub(crate) async fn decrypt_email_draft(
+    env: &Env,
+    tenant: &str,
+    account: &str,
+    draft: &str,
+    version: u32,
+    nonce: &[u8],
+    ciphertext: &[u8],
+) -> Result<Zeroizing<String>, OwnerConnectionError> {
+    let key = message_key_for(env, tenant, account, version, EMAIL_DRAFT_DOMAIN).await?;
+    let aad = format!("{EMAIL_DRAFT_DOMAIN}\0{tenant}\0{account}\0{draft}");
+    aes_gcm_decrypt(&key, nonce, aad.as_bytes(), ciphertext).await
+}
+
+pub(crate) async fn email_draft_digest(
+    env: &Env,
+    tenant: &str,
+    account: &str,
+    intent: &str,
+) -> Result<String, OwnerConnectionError> {
+    use std::fmt::Write as _;
+    let key = message_key_for(
+        env,
+        tenant,
+        account,
+        MESSAGE_KEY_VERSION,
+        "crm-email-draft-intent-v1",
+    )
+    .await?;
+    let hash = hmac_sha256(key.as_ref(), intent.as_bytes());
+    let mut result = String::with_capacity(64);
+    for byte in hash {
+        write!(&mut result, "{byte:02x}").map_err(|_| OwnerConnectionError::Storage)?;
+    }
+    Ok(result)
+}
+
+const EMAIL_OBSERVATION_DOMAIN: &str = "crm-email-observation-v1";
+
+pub(crate) async fn decrypt_email_observation(
+    env: &Env,
+    tenant: &str,
+    account: &str,
+    message_key: &str,
+    version: u32,
+    nonce: &[u8],
+    ciphertext: &[u8],
+) -> Result<Zeroizing<String>, OwnerConnectionError> {
+    let key = message_key_for(env, tenant, account, version, EMAIL_OBSERVATION_DOMAIN).await?;
+    let aad = format!("{EMAIL_OBSERVATION_DOMAIN}\0{tenant}\0{account}\0{message_key}");
+    aes_gcm_decrypt(&key, nonce, aad.as_bytes(), ciphertext).await
+}
+
+pub(crate) async fn email_observation_fingerprint(
+    env: &Env,
+    tenant: &str,
+    account: &str,
+    kind: &str,
+    value: &str,
+) -> Result<String, OwnerConnectionError> {
+    use std::fmt::Write as _;
+    let key = message_key_for(
+        env,
+        tenant,
+        account,
+        MESSAGE_KEY_VERSION,
+        "crm-email-observation-index-v1",
+    )
+    .await?;
+    let payload = Zeroizing::new(format!("{kind}\0{value}"));
+    let hash = hmac_sha256(key.as_ref(), payload.as_bytes());
+    let mut result = String::with_capacity(64);
+    for byte in hash {
+        write!(&mut result, "{byte:02x}").map_err(|_| OwnerConnectionError::Storage)?;
+    }
+    Ok(result)
+}
+
+pub(crate) fn stable_id(prefix: &str, parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
         hash.update((part.len() as u64).to_be_bytes());
@@ -414,7 +527,7 @@ async fn queue_receipt(
     conversation_id: &str,
     key: &str,
     digest: &str,
-    replayed: bool,
+    request_id: &str,
 ) -> Result<Option<QueuedReply>, OwnerConnectionError> {
     let row = bind(
         db,
@@ -443,8 +556,8 @@ async fn queue_receipt(
                     .version
                     .parse()
                     .map_err(|_| OwnerConnectionError::Storage)?,
+                replayed: row.original_request_id != request_id,
                 original_request_id: row.original_request_id,
-                replayed,
             },
         })
     })
@@ -582,7 +695,7 @@ pub(crate) async fn recover_reply_receipt(
     validate_reply_input(key, "receipt")?;
     super::telegram_inbox::get_conversation(env, actor, conversation_id).await?;
     let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
-    let access = super::telegram_accounts::read_grant_exists();
+    let access = super::telegram_accounts::read_grant_exists("?");
     let sql = format!(
         "SELECT r.original_request_id,CAST(r.resource_version AS TEXT) AS version \
          FROM crm_telegram_mutation_receipts r JOIN crm_telegram_outbox o \
@@ -705,7 +818,7 @@ pub async fn queue_reply(
         conversation_id.as_str(),
         idempotency_key,
         &digest,
-        true,
+        request_id,
     )
     .await?
     {
@@ -792,13 +905,15 @@ pub async fn queue_reply(
         .is_ok_and(|value| value.meta().ok().flatten().and_then(|meta| meta.changes) == Some(1));
     // The response can be lost after the D1 commit, and concurrent duplicate
     // requests may race. Only the exact immutable receipt proves success.
+    // Its original request ID, not D1 change-count metadata, identifies the
+    // initial commit even if the write acknowledgement was lost.
     if let Some(receipt) = queue_receipt(
         &db,
         actor,
         conversation_id.as_str(),
         idempotency_key,
         &digest,
-        !inserted,
+        request_id,
     )
     .await?
     {
@@ -1072,14 +1187,25 @@ async fn upsert_runtime_message(
     mut message: RuntimeMessage,
     request_id: &str,
 ) -> Result<(), OwnerConnectionError> {
-    if message.peer_user_id <= 0 || message.message_id <= 0 || message.sent_at <= 0 {
+    if message.sent_at <= 0 {
         return Err(OwnerConnectionError::InvalidState);
     }
-    let peer = message.peer_user_id.to_string();
-    let provider_message_id = message.message_id.to_string();
+    let observation = crm_communications::TelegramObservationKey::try_new(
+        tenant,
+        &account.account_id,
+        message.peer_user_id,
+        i64::from(message.message_id),
+    )
+    .map_err(|_| OwnerConnectionError::InvalidState)?;
+    let peer = observation.peer().get().to_string();
+    let provider_message_id = observation.provider_message_id().to_string();
     let conversation_id = stable_id(
         "telegram-conversation",
-        &[tenant, &account.account_id, &peer],
+        &[
+            observation.tenant().as_str(),
+            observation.account().as_str(),
+            &peer,
+        ],
     );
     let outbox = bind(
         db,
@@ -1099,7 +1225,32 @@ async fn upsert_runtime_message(
     .first::<OutboxMessageLink>(None)
     .await
     .map_err(|_| OwnerConnectionError::Storage)?;
-    let text = message.text.take().map(Zeroizing::new);
+    use crate::telegram_runtime_contract::RuntimeMediaKind;
+    let media_kind = if message.deleted {
+        None
+    } else {
+        message.media_kind.map(|kind| match kind {
+            RuntimeMediaKind::Photo => "photo",
+            RuntimeMediaKind::Document => "document",
+            RuntimeMediaKind::Unsupported => "unsupported",
+        })
+    };
+    let attachment = message.attachment.take();
+    if attachment
+        .as_ref()
+        .is_some_and(|metadata| message.deleted || !metadata.valid_for(message.media_kind))
+    {
+        return Err(OwnerConnectionError::InvalidState);
+    }
+    let attachment = attachment.as_ref();
+    let media_source_id = attachment.map(|value| value.source_id.as_str());
+    let media_type = attachment.and_then(|value| value.media_type.as_deref());
+    let media_size = attachment.and_then(|value| value.size_bytes.as_deref());
+    let text = message
+        .text
+        .take()
+        .or_else(|| media_kind.map(|_| String::new()))
+        .map(Zeroizing::new);
     if text.is_none() && !message.deleted && outbox.is_none() {
         return Ok(());
     }
@@ -1242,9 +1393,9 @@ async fn upsert_runtime_message(
                 "INSERT INTO crm_telegram_messages \
                  (tenant,message_id,conversation_id,provider_message_id,sender_user_id,direction,origin,\
                   actor_identity,actor_membership_version,reply_permit_id,state,occurred_at,edited_at,deleted_at,\
-                  body_ciphertext,body_nonce,encryption_key_version,version,recorded_at,recorded_by,request_id) \
+                  body_ciphertext,body_nonce,encryption_key_version,version,recorded_at,recorded_by,request_id,media_kind,media_source_id,media_type,media_size_bytes) \
                  SELECT ?,?,?, ?,CAST(? AS INTEGER),?,?,?,?,?, ?,CAST(? AS INTEGER),CAST(? AS INTEGER),CAST(? AS INTEGER),\
-                  ?,?,CAST(? AS INTEGER),1,CAST(? AS INTEGER),?,? \
+                  ?,?,CAST(? AS INTEGER),1,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER) \
                  WHERE EXISTS (SELECT 1 FROM crm_telegram_accounts a \
                    WHERE a.tenant=? AND a.account_id=? AND a.session_generation=CAST(? AS INTEGER) \
                    AND a.status IN ('active','sync_gap'))",
@@ -1269,6 +1420,10 @@ async fn upsert_runtime_message(
                     JsValue::from_str(&now.to_string()),
                     JsValue::from_str(&recorded_by),
                     JsValue::from_str(&stored_request_id),
+                    media_kind.map_or(JsValue::NULL, JsValue::from_str),
+                    media_source_id.map_or(JsValue::NULL, JsValue::from_str),
+                    media_type.map_or(JsValue::NULL, JsValue::from_str),
+                    media_size.map_or(JsValue::NULL, JsValue::from_str),
                     JsValue::from_str(tenant),
                     JsValue::from_str(&account.account_id),
                     JsValue::from_str(&account.generation),
@@ -1278,14 +1433,12 @@ async fn upsert_runtime_message(
             let update_conversation = bind(
                 db,
                 "UPDATE crm_telegram_conversations SET \
-                 last_message_at=CASE WHEN last_message_at IS NULL OR last_message_at<=CAST(? AS INTEGER) THEN CAST(? AS INTEGER) ELSE last_message_at END,\
-                 last_message_id=CASE WHEN last_message_at IS NULL OR last_message_at<=CAST(? AS INTEGER) THEN ? ELSE last_message_id END,\
+                 last_message_at=CASE WHEN last_message_at IS NULL OR last_message_at<CAST(?1 AS INTEGER) THEN CAST(?1 AS INTEGER) ELSE last_message_at END,\
+                 last_message_id=CASE WHEN last_message_at IS NULL OR last_message_at<CAST(?1 AS INTEGER) OR (last_message_at=CAST(?1 AS INTEGER) AND (last_message_id IS NULL OR last_message_id<?2)) THEN ?2 ELSE last_message_id END,\
                  unread_count=unread_count+?,last_action='inbound_update',version=version+1,\
                  updated_at=MAX(updated_at+1,CAST(? AS INTEGER)),updated_by='service:telegram-runtime',updated_request_id=? \
                  WHERE tenant=? AND conversation_id=? AND changes()=1",
                 &[
-                    JsValue::from_str(&occurred_at.to_string()),
-                    JsValue::from_str(&occurred_at.to_string()),
                     JsValue::from_str(&occurred_at.to_string()),
                     JsValue::from_str(&message_id),
                     JsValue::from_f64(if message.outgoing || message.deleted { 0.0 } else { 1.0 }),
@@ -1309,8 +1462,8 @@ async fn upsert_runtime_message(
         Some(existing) if message.deleted && existing.state != "tombstoned" => {
             let update = bind(
                 db,
-                "UPDATE crm_telegram_messages SET state='tombstoned',body_ciphertext=NULL,body_nonce=NULL,\
-                 encryption_key_version=NULL,deleted_at=CAST(? AS INTEGER),version=version+1,\
+                "UPDATE crm_telegram_messages SET state='tombstoned',body_ciphertext=NULL,body_nonce=NULL,media_kind=NULL,\
+                 media_source_id=NULL,media_type=NULL,media_size_bytes=NULL,encryption_key_version=NULL,deleted_at=CAST(? AS INTEGER),version=version+1,\
                  updated_by='service:telegram-runtime',update_request_id=? \
                  WHERE tenant=? AND message_id=? AND version=CAST(? AS INTEGER) AND state<>'tombstoned' \
                  AND EXISTS (SELECT 1 FROM crm_telegram_accounts a \
@@ -1358,8 +1511,8 @@ async fn upsert_runtime_message(
                 .unwrap_or((None, None, None));
             let update = bind(
                 db,
-                "UPDATE crm_telegram_messages SET state='edited',body_ciphertext=?,body_nonce=?,\
-                 encryption_key_version=CAST(? AS INTEGER),edited_at=CAST(? AS INTEGER),version=version+1,\
+                "UPDATE crm_telegram_messages SET state='edited',body_ciphertext=?,body_nonce=?,media_kind=?,\
+                 media_source_id=?,media_type=?,media_size_bytes=CAST(? AS INTEGER),encryption_key_version=CAST(? AS INTEGER),edited_at=CAST(? AS INTEGER),version=version+1,\
                  updated_by='service:telegram-runtime',update_request_id=? \
                  WHERE tenant=? AND message_id=? AND version=CAST(? AS INTEGER) AND state<>'tombstoned' \
                  AND EXISTS (SELECT 1 FROM crm_telegram_accounts a \
@@ -1368,6 +1521,10 @@ async fn upsert_runtime_message(
                 &[
                     ciphertext.map_or(JsValue::NULL, |value| Uint8Array::from(value.as_slice()).buffer().into()),
                     nonce.map_or(JsValue::NULL, |value| Uint8Array::from(value.as_slice()).buffer().into()),
+                    media_kind.map_or(JsValue::NULL, JsValue::from_str),
+                    media_source_id.map_or(JsValue::NULL, JsValue::from_str),
+                    media_type.map_or(JsValue::NULL, JsValue::from_str),
+                    media_size.map_or(JsValue::NULL, JsValue::from_str),
                     version.map_or(JsValue::NULL, |value| JsValue::from_f64(f64::from(value))),
                     JsValue::from_str(&edited_at.unwrap_or(now).to_string()),
                     JsValue::from_str(request_id),
@@ -1459,6 +1616,7 @@ struct DispatchIntent {
 struct UncertainIntent {
     outbox_id: String,
     random_id: String,
+    version: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1497,6 +1655,7 @@ async fn finish_dispatch(
     generation: &str,
     outbox_id: &str,
     outcome: DispatchResult,
+    expected_version: Option<&str>,
 ) -> Result<(), OwnerConnectionError> {
     let now = now_nanos();
     let (state, provider_id, error, retry_after) = match outcome {
@@ -1539,28 +1698,34 @@ async fn finish_dispatch(
             JsValue::NULL,
         ),
     };
-    // Only an exact random-id outcome is passed here. An unknown may
-    // advance to acceptance or a confirmed timed rejection, never a guess.
+    // Only exact, confirmed FloodWait may exhaust the retry budget. An
+    // unknown remains unknown even at the last fence; reconciliation is
+    // still allowed. Read the durable budget in the transition itself.
     bind(
         db,
-        "UPDATE crm_telegram_outbox SET state=?,provider_message_id=CAST(? AS INTEGER),\
-         error_code=?,lease_expires_at=NULL,\
-         retry_after=CASE WHEN ? IS NULL THEN NULL ELSE MAX(CAST(? AS INTEGER),updated_at+2) END,\
-         version=version+1,updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
-         WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
-         AND outbox_id=? AND (state='sending' OR (state='unknown' AND ? IN ('accepted_by_telegram','retry_scheduled','failed')))",
+        "WITH exhausted(value) AS (SELECT count(*)>=5 FROM crm_telegram_dispatch_attempts \
+           WHERE tenant=?6 AND outbox_id=?9) \
+         UPDATE crm_telegram_outbox SET \
+         state=CASE WHEN ?1='retry_scheduled' AND (SELECT value FROM exhausted) THEN 'failed' ELSE ?1 END,\
+         provider_message_id=CAST(?2 AS INTEGER),\
+         error_code=CASE WHEN ?1='retry_scheduled' AND (SELECT value FROM exhausted) THEN 'retry_exhausted' ELSE ?3 END,\
+         lease_expires_at=NULL,\
+         retry_after=CASE WHEN ?4 IS NULL OR (SELECT value FROM exhausted) THEN NULL ELSE MAX(CAST(?4 AS INTEGER),updated_at+2) END,\
+         version=version+1,updated_at=MAX(updated_at+1,CAST(?5 AS INTEGER)) \
+         WHERE tenant=?6 AND account_id=?7 AND session_generation=CAST(?8 AS INTEGER) \
+         AND outbox_id=?9 AND (state='sending' OR (state='unknown' AND ?1 IN ('accepted_by_telegram','retry_scheduled','failed'))) \
+         AND (?10 IS NULL OR version=CAST(?10 AS INTEGER))",
         &[
             JsValue::from_str(state),
             provider_id,
             error,
-            retry_after.clone(),
             retry_after,
             JsValue::from_str(&now.to_string()),
             JsValue::from_str(tenant),
             JsValue::from_str(account_id),
             JsValue::from_str(generation),
             JsValue::from_str(outbox_id),
-            JsValue::from_str(state),
+            expected_version.map_or(JsValue::NULL, JsValue::from_str),
         ],
     )
     .map_err(|_| OwnerConnectionError::Storage)?
@@ -1698,7 +1863,7 @@ async fn reconcile_dispatch(
     .map_err(|_| OwnerConnectionError::Storage)?;
     let pending = bind(
         db,
-        "SELECT outbox_id,CAST(random_id AS TEXT) AS random_id FROM crm_telegram_outbox \
+        "SELECT outbox_id,CAST(random_id AS TEXT) AS random_id,CAST(version AS TEXT) AS version FROM crm_telegram_outbox \
          WHERE tenant=? AND account_id=? AND session_generation=CAST(? AS INTEGER) \
          AND state='unknown' ORDER BY created_at DESC,outbox_id DESC LIMIT 1",
         &[
@@ -1728,6 +1893,7 @@ async fn reconcile_dispatch(
                 &account.generation,
                 &pending.outbox_id,
                 outcome,
+                Some(&pending.version),
             )
             .await?;
         }
@@ -1737,6 +1903,170 @@ async fn reconcile_dispatch(
         return Ok((outcome != DispatchResult::Unknown).then_some(outcome));
     }
     Ok(None)
+}
+
+#[derive(Deserialize)]
+struct RecheckReceipt {
+    outbox_id: String,
+    actor_identity: String,
+    version: String,
+    request_id: String,
+}
+
+async fn recheck_receipt(
+    db: &D1Database,
+    actor: &Actor,
+    outbox_id: &str,
+    version: &str,
+    key: &str,
+    replayed: bool,
+) -> Result<Option<super::telegram_accounts::Confirmation>, OwnerConnectionError> {
+    let row = bind(
+        db,
+        "SELECT outbox_id,actor_identity,CAST(expected_version AS TEXT) AS version,request_id \
+         FROM crm_telegram_recheck_requests WHERE tenant=? AND idempotency_key=?",
+        &[JsValue::from_str(&actor.tenant), JsValue::from_str(key)],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<RecheckReceipt>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    row.map(|row| {
+        if row.outbox_id != outbox_id
+            || row.actor_identity != actor.identity
+            || row.version != version
+        {
+            return Err(OwnerConnectionError::VersionConflict);
+        }
+        Ok(super::telegram_accounts::Confirmation {
+            version: row
+                .version
+                .parse()
+                .map_err(|_| OwnerConnectionError::Storage)?,
+            original_request_id: row.request_id,
+            replayed,
+        })
+    })
+    .transpose()
+}
+
+/// Reconcile exactly one already-committed unknown intent through the
+/// native journal. This path never invokes send_reply or creates an intent.
+pub async fn recheck_reply_outcome(
+    env: &Env,
+    actor: &Actor,
+    conversation_id: &crm_communications::ConversationId,
+    outbox_id: &str,
+    expected_version: i64,
+    key: &str,
+    request_id: &str,
+) -> Result<super::telegram_accounts::Confirmation, OwnerConnectionError> {
+    use crm_communications::OutboxState;
+    if expected_version <= 0
+        || !(8..=120).contains(&key.len())
+        || !key.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(OwnerConnectionError::InvalidInput);
+    }
+    let view = super::telegram_inbox::get_outbox(env, actor, conversation_id, outbox_id).await?;
+    let account_id = &view.row.account_id;
+    if !account_access(env, actor, account_id).await?.reply {
+        return Err(OwnerConnectionError::NotAuthorized);
+    }
+    let version = expected_version.to_string();
+    let db = env.d1("DB").map_err(|_| OwnerConnectionError::Storage)?;
+    let saved = if let Some(saved) =
+        recheck_receipt(&db, actor, outbox_id, &version, key, true).await?
+    {
+        saved
+    } else {
+        if view.row.version != version {
+            return Err(OwnerConnectionError::VersionConflict);
+        }
+        let result = bind(
+            &db,
+            "INSERT INTO crm_telegram_recheck_requests(tenant,idempotency_key,outbox_id,expected_version,actor_identity,request_id) \
+             VALUES(?,?,?,CAST(? AS INTEGER),?,?) ON CONFLICT DO NOTHING",
+            &[
+                JsValue::from_str(&actor.tenant),
+                JsValue::from_str(key),
+                JsValue::from_str(outbox_id),
+                JsValue::from_str(&version),
+                JsValue::from_str(&actor.identity),
+                JsValue::from_str(request_id),
+            ],
+        )
+        .map_err(|_| OwnerConnectionError::Storage)?
+        .run()
+        .await;
+        let saved = recheck_receipt(&db, actor, outbox_id, &version, key, false).await?;
+        if let Some(mut saved) = saved {
+            saved.replayed = saved.original_request_id != request_id;
+            saved
+        } else {
+            if !account_access(env, actor, account_id).await?.reply {
+                return Err(OwnerConnectionError::NotAuthorized);
+            }
+            return Err(if result.is_ok() {
+                OwnerConnectionError::VersionConflict
+            } else {
+                OwnerConnectionError::CommitUnconfirmed
+            });
+        }
+    };
+    // A replay may re-read the journal but cannot append another request.
+    // The receipt describes the committed request, not the provider result.
+    if view.row.outbox_state != Some(OutboxState::Unknown) || view.row.version != version {
+        return Ok(saved);
+    }
+    let (account, runtime, db) = load_runtime(env, &actor.tenant, account_id).await?;
+    if account.status != "active" {
+        return Err(OwnerConnectionError::InvalidState);
+    }
+    let pending = bind(
+        &db,
+        "SELECT outbox_id,CAST(random_id AS TEXT) AS random_id,CAST(version AS TEXT) AS version \
+         FROM crm_telegram_outbox WHERE tenant=?1 AND account_id=?2 AND conversation_id=?3 \
+         AND outbox_id=?4 AND session_generation=CAST(?5 AS INTEGER) \
+         AND state='unknown' AND version=CAST(?6 AS INTEGER)",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(account_id),
+            JsValue::from_str(conversation_id.as_str()),
+            JsValue::from_str(outbox_id),
+            JsValue::from_str(&account.generation),
+            JsValue::from_str(&version),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<UncertainIntent>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    let Some(pending) = pending else {
+        return Ok(saved);
+    };
+    let random_id = pending
+        .random_id
+        .parse::<i64>()
+        .map_err(|_| OwnerConnectionError::Storage)?;
+    let result = runtime.reply_outcome(request_id, random_id).await?;
+    if !account_access(env, actor, account_id).await?.reply {
+        return Err(OwnerConnectionError::NotAuthorized);
+    }
+    let outcome = classify_dispatch_result(&result, random_id);
+    if outcome != DispatchResult::Unknown {
+        finish_dispatch(
+            &db,
+            &actor.tenant,
+            account_id,
+            &account.generation,
+            outbox_id,
+            outcome,
+            Some(&version),
+        )
+        .await?;
+    }
+    Ok(saved)
 }
 
 async fn cancel_unsent_intent(
@@ -1763,6 +2093,90 @@ async fn cancel_unsent_intent(
     .run()
     .await
     .map_err(|_| OwnerConnectionError::Storage)?;
+    Ok(())
+}
+
+/// Retire the next permanently stale local authorization, even while the
+/// provider is offline. The candidate selection and current authority check
+/// are part of the same D1 write, so no stale snapshot can cancel a newly
+/// authorized item. Never touch SENDING or UNKNOWN.
+async fn cancel_stale_pending(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+) -> Result<bool, OwnerConnectionError> {
+    let result = bind(
+        db,
+        "UPDATE crm_telegram_outbox SET state='cancelled',lease_expires_at=NULL,\
+         retry_after=NULL,error_code='reply_not_authorized',version=version+1,\
+         updated_at=MAX(updated_at+1,CAST(?3 AS INTEGER)) \
+         WHERE tenant=?1 AND account_id=?2 AND state IN ('queued','claimed','retry_scheduled') \
+         AND outbox_id=(SELECT o.outbox_id FROM crm_telegram_outbox o \
+           JOIN crm_telegram_accounts a ON a.tenant=o.tenant AND a.account_id=o.account_id \
+           AND a.session_generation=o.session_generation AND a.status='active' \
+           WHERE o.tenant=?1 AND o.account_id=?2 AND o.state IN ('queued','claimed','retry_scheduled') \
+           AND NOT EXISTS(SELECT 1 FROM crm_telegram_outbox_reply_authority v \
+             WHERE v.tenant=o.tenant AND v.outbox_id=o.outbox_id) \
+           ORDER BY o.created_at,o.outbox_id LIMIT 1)",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(account_id),
+            JsValue::from_str(&now_nanos().to_string()),
+        ],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .run()
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    match result.meta().ok().flatten().and_then(|meta| meta.changes) {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(OwnerConnectionError::Storage),
+    }
+}
+
+#[derive(Deserialize)]
+struct UnsentPolicyCandidate {
+    outbox_id: String,
+    conversation_id: String,
+    peer_user_id: String,
+    version: String,
+}
+
+/// A denied queued intention must be cancellable even when the provider
+/// is offline or waiting. Inspect only the next unsent item for this
+/// account; never touch SENDING or UNKNOWN outcomes.
+async fn cancel_denied_pending(
+    db: &D1Database,
+    tenant: &str,
+    account_id: &str,
+) -> Result<(), OwnerConnectionError> {
+    let candidate = bind(
+        db,
+        "SELECT o.outbox_id,o.conversation_id,CAST(c.peer_user_id AS TEXT) AS peer_user_id,\
+         CAST(o.version AS TEXT) AS version FROM crm_telegram_outbox o \
+         JOIN crm_telegram_conversations c ON c.tenant=o.tenant AND c.conversation_id=o.conversation_id \
+         JOIN crm_telegram_accounts a ON a.tenant=o.tenant AND a.account_id=o.account_id \
+         AND a.session_generation=o.session_generation AND a.status='active' \
+         WHERE o.tenant=? AND o.account_id=? AND o.state IN ('queued','claimed','retry_scheduled') \
+         ORDER BY o.created_at,o.outbox_id LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(account_id)],
+    )
+    .map_err(|_| OwnerConnectionError::Storage)?
+    .first::<UnsentPolicyCandidate>(None)
+    .await
+    .map_err(|_| OwnerConnectionError::Storage)?;
+    if let Some(intent) = candidate {
+        match require_support_policy(db, tenant, &intent.peer_user_id, &intent.conversation_id)
+            .await
+        {
+            Ok(_) => {}
+            Err(OwnerConnectionError::NotAuthorized) => {
+                cancel_unsent_intent(db, tenant, &intent.outbox_id, &intent.version).await?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
     Ok(())
 }
 
@@ -1858,6 +2272,9 @@ async fn dispatch_claimed_intent(
         .random_id
         .parse::<i64>()
         .map_err(|_| OwnerConnectionError::Storage)?;
+    let prepared = runtime
+        .prepare_reply(lease_owner, peer, inbound, random_id, text.to_string())
+        .await?;
     let policy =
         match require_support_policy(db, tenant, &intent.peer_user_id, &intent.conversation_id)
             .await
@@ -1897,9 +2314,7 @@ async fn dispatch_claimed_intent(
     // Exactly one transport invocation after the D1 SENDING fence. A lost
     // response is reconciled by random_id; no second write is inferred.
     let started_at = now_nanos();
-    let response = runtime
-        .send_reply(lease_owner, peer, inbound, random_id, text.to_string())
-        .await;
+    let response = prepared.send().await;
     let outcome = match response.as_ref() {
         // A typed rejection from send_reply occurs before the provider write.
         // The runtime reports actual write outcomes in SendOutcome instead.
@@ -1917,6 +2332,7 @@ async fn dispatch_claimed_intent(
         &account.generation,
         &intent.outbox_id,
         outcome,
+        None,
     )
     .await?;
     worker::console_log!(
@@ -1967,6 +2383,9 @@ async fn dispatch_outbox_account(
     let (account, runtime, db) = load_runtime(env, tenant, account_id).await?;
     if account.status != "active" || account.generation != expected_generation {
         return Ok(false);
+    }
+    if cancel_stale_pending(&db, tenant, account_id).await? {
+        return Ok(true);
     }
     if reclaim_accepted_replies(&db, &runtime, tenant, &account).await? {
         return Ok(true);
@@ -2149,8 +2568,8 @@ struct ScheduledAccount {
     account_id: String,
 }
 
-/// Cron is only a recovery trigger for missed notifications or stopped
-/// containers. All provider recovery and sends run via the same account alarm.
+/// Cron recovers missed notifications and locally cancels denied unsent work.
+/// All provider recovery and sends run via the same account alarm.
 pub(crate) async fn dispatch_scheduled(
     env: &Env,
     scheduled_at: i64,
@@ -2184,7 +2603,12 @@ pub(crate) async fn dispatch_scheduled(
     .results::<ScheduledAccount>()
     .map_err(|_| OwnerConnectionError::Storage)?;
     for account in accounts {
+        // Apply the original Consent policy before any provider dependency.
+        // This is a local cancellation only; the same DO alarm still owns
+        // all provider work and rechecks authorization at the SENDING fence.
         let result = async {
+            cancel_stale_pending(&db, &account.tenant, &account.account_id).await?;
+            cancel_denied_pending(&db, &account.tenant, &account.account_id).await?;
             let (snapshot, runtime, db) =
                 load_runtime(env, &account.tenant, &account.account_id).await?;
             if snapshot.status != "active" {
@@ -2789,6 +3213,8 @@ mod tests {
             sent_at: 100,
             edited_at: None,
             text: None,
+            media_kind: None,
+            attachment: None,
             deleted: true,
         }];
         assert!(validate_page_cursor(Some(previous), &items, Some(next), true, 2).is_ok());

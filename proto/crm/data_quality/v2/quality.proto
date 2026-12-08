@@ -19,11 +19,32 @@ message EvaluatePartyNameRequest {
   string party_id = 1;
 }
 
+// Advisory current source coverage; not a mandatory-field policy or score.
+message ContactCoverage {
+  string kind = 1;
+  uint64 recorded_count = 2;
+  uint64 usable_count = 3;
+  uint64 verified_count = 4;
+  // missing, not_current, unverified, verified_available.
+  string status = 5;
+}
+message CustomerDataCoverage {
+  repeated ContactCoverage contacts = 1;
+  // authored, observed, unknown. No inference of verified identity.
+  string name_provenance = 2;
+  repeated string name_source_ids = 3;
+  int64 evaluated_at_unix_nanos = 4;
+  // Same evidence categories, independently evaluated for the Party kind.
+  string kind_provenance = 5;
+  repeated string kind_source_ids = 6;
+}
+
 message EvaluatePartyNameResponse {
   crm.parties.v3.Party party = 1;
   string rule_set_version = 2;
   repeated QualityRuleResult checks = 3;
   uint32 failed_count = 4;
+  CustomerDataCoverage coverage = 5;
 }
 
 service DataQualityService {

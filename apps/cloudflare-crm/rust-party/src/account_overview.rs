@@ -90,3 +90,64 @@ pub(super) async fn overview(
     .map(Some)
     .map_err(|e| worker::Error::RustError(e.code))
 }
+
+/// A chronological page of immutable original-owner event coordinates.
+/// Use exact decimal timestamps and stable source/id/version tie breakers.
+#[derive(Deserialize)]
+pub(super) struct TimelineRow {
+    pub(super) occurred_key: String,
+    pub(super) source: String,
+    pub(super) resource_id: String,
+    pub(super) resource_version: i64,
+    pub(super) action_code: String,
+}
+
+pub(super) async fn timeline(
+    db: &D1Database,
+    actor: &super::access::Actor,
+    account_id: &str,
+    after: &(String, String, String, i64),
+    size: usize,
+) -> Result<Vec<TimelineRow>> {
+    // All three original read capabilities use the same signed Read policy.
+    // Telegram visibility is an additional per-interaction owner predicate.
+    // Filter account and visibility before global keyset/limit, not after.
+    let interaction_access = super::activity_interactions::interaction_access().replace('?', "?3");
+    let sql = format!(
+        "WITH events AS (
+          SELECT i.occurred_at_key AS occurred_key,'interaction' AS source,i.id AS resource_id,
+           1 AS resource_version,'recorded' AS action_code
+          FROM crm_activity_interactions i WHERE i.tenant=?1 AND i.account_id=?2 AND {interaction_access}
+          UNION ALL
+          SELECT printf('%020lld',e.occurred_at_unix_nanos),'deal',e.deal_id,e.deal_version,e.action
+          FROM crm_sales_deal_events e JOIN crm_sales_deal_records d
+           ON d.tenant=e.tenant AND d.id=e.deal_id
+          WHERE d.tenant=?1 AND d.account_id=?2
+          UNION ALL
+          SELECT printf('%020lld',e.occurred_at*1000000000),'case',e.case_id,e.version,e.kind
+          FROM crm_support_case_events e JOIN crm_support_cases c
+           ON c.tenant=e.tenant AND c.id=e.case_id
+          WHERE c.tenant=?1 AND c.account_id=?2
+         )
+         SELECT occurred_key,source,resource_id,resource_version,action_code FROM events
+         WHERE (?4='' OR (occurred_key,source,resource_id,resource_version)<(?4,?5,?6,CAST(?7 AS INTEGER)))
+         ORDER BY occurred_key DESC,source DESC,resource_id DESC,resource_version DESC LIMIT ?8"
+    );
+    bind(
+        db,
+        &sql,
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(account_id),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(&after.0),
+            JsValue::from_str(&after.1),
+            JsValue::from_str(&after.2),
+            JsValue::from_str(&after.3.to_string()),
+            JsValue::from_f64((size + 1) as f64),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<TimelineRow>()
+}

@@ -451,6 +451,7 @@ mod tests {
             segment_id: None,
             channel_id: None,
             match_explanation: "exact".into(),
+            promotion: None,
             configuration: None,
         };
         let calculation = QuoteCalculation::calculate(

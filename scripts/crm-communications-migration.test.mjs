@@ -1,0 +1,167 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+
+const migrationDir = join(process.cwd(), "apps/cloudflare-crm/migrations");
+const migrationNames = readdirSync(migrationDir).filter(name => name.endsWith(".sql")).sort();
+const target = "0082_telegram_media_metadata.sql";
+const targetIndex = migrationNames.indexOf(target);
+assert.notEqual(targetIndex, -1, "Communications migration 0082 must be in the canonical D1 ledger");
+const readMigration = name => readFileSync(join(migrationDir, name), "utf8");
+const apply = (database, names) => {
+  for (const name of names) database.exec(readMigration(name));
+};
+
+const emailTables = [
+  "crm_email_account_grants",
+  "crm_email_accounts",
+  "crm_email_drafts",
+  "crm_email_mutation_receipts",
+  "crm_email_observation_references",
+  "crm_email_observations",
+  "crm_email_read_marks",
+];
+
+const seedPriorState = database => {
+  database.prepare("INSERT INTO crm_tenants(id,name) VALUES(?,?)")
+    .run("tenant-upgrade", "Communications migration tenant");
+  database.prepare("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)")
+    .run("migration-owner@example.test", "tenant-upgrade", "admin");
+  const partyState = JSON.stringify({
+    party_id: "migration-party",
+    kind: "organization",
+    display_name: "Preserved Communications migration Party",
+    created_at_unix_nanos: 10,
+    updated_at_unix_nanos: 10,
+    version: 1,
+  });
+  database.prepare(
+    "INSERT INTO crm_party_records(tenant,id,state,version,idem_key,idem_digest,request_id,actor,search_name) VALUES(?,?,?,?,?,?,?,?,?)",
+  ).run(
+    "tenant-upgrade", "migration-party", partyState, 1,
+    "migration-party-create", "a".repeat(64), "migration-party-request",
+    "migration-owner@example.test", "Preserved Communications migration Party",
+  );
+  database.prepare(
+    "INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor) VALUES(?,?,?,?,?,?,?)",
+  ).run(
+    "migration-audit", "tenant-upgrade", "migration.seed", "migration-party",
+    "2026-12-01T00:00:00Z", "migration-audit-request", "migration-owner@example.test",
+  );
+};
+
+const snapshot = database => Object.fromEntries(
+  ["crm_tenants", "crm_users", "crm_party_records", "crm_audit"].map(table => [
+    table, database.prepare("SELECT * FROM " + table + " ORDER BY rowid").all(),
+  ]),
+);
+
+const insertEmailAccount = database => {
+  database.prepare(
+    "INSERT INTO crm_email_accounts(tenant,account_id,owner_identity,address,mode,version,created_at,actor_identity,request_id,idempotency_key,payload_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+  ).run(
+    "tenant-upgrade", "email-account", "migration-owner@example.test",
+    "migration@example.test", "personal", 1, 100,
+    "migration-owner@example.test", "email-account-request",
+    "email-account-key", "b".repeat(64),
+  );
+};
+
+const insertObservation = (database, { messageKey, sourceKey, references, occurredAt }) => {
+  database.prepare(
+    "INSERT INTO crm_email_observations(tenant,account_id,message_key,source_key,direction,occurred_at,observed_at,reference_keys,ciphertext,nonce,key_version) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+  ).run(
+    "tenant-upgrade", "email-account", messageKey, sourceKey, "inbound",
+    occurredAt, occurredAt, JSON.stringify(references),
+    Buffer.alloc(16, 7), Buffer.alloc(12, 9), 1,
+  );
+};
+
+test("0082 clean install and populated upgrade preserve prior CRM state and build exact Email thread edges", () => {
+  const fresh = new DatabaseSync(":memory:");
+  const upgrade = new DatabaseSync(":memory:");
+  try {
+    fresh.exec("PRAGMA foreign_keys=ON");
+    apply(fresh, migrationNames);
+    const freshTables = fresh.prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'crm_email_%' ORDER BY name",
+    ).all().map(row => String(row.name));
+    assert.deepEqual(freshTables, emailTables, "fresh install creates the complete local Email schema");
+    assert.deepEqual(fresh.prepare("PRAGMA foreign_key_check").all(), []);
+
+    upgrade.exec("PRAGMA foreign_keys=ON");
+    apply(upgrade, migrationNames.slice(0, targetIndex));
+    seedPriorState(upgrade);
+    const before = snapshot(upgrade);
+    upgrade.exec(readMigration(target));
+    assert.deepEqual(snapshot(upgrade), before,
+      "0082 adds Communications storage without rewriting existing Party, tenant, user or audit history");
+
+    const upgradedTables = upgrade.prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'crm_email_%' ORDER BY name",
+    ).all().map(row => String(row.name));
+    assert.deepEqual(upgradedTables, emailTables);
+    insertEmailAccount(upgrade);
+
+    const parentKey = "a".repeat(64);
+    const childKey = "b".repeat(64);
+    // Child arrives first. The exact missing-parent edge is retained and
+    // becomes resolvable when the parent observation is later committed.
+    insertObservation(upgrade, {
+      messageKey: childKey, sourceKey: "d".repeat(64), references: [parentKey], occurredAt: 200,
+    });
+    insertObservation(upgrade, {
+      messageKey: parentKey, sourceKey: "c".repeat(64), references: [], occurredAt: 100,
+    });
+    assert.deepEqual(upgrade.prepare(
+      "SELECT referenced_message_key,message_key FROM crm_email_observation_references WHERE tenant=? AND account_id=? ORDER BY referenced_message_key,message_key",
+    ).all("tenant-upgrade", "email-account").map(row => ({
+      referenced_message_key: String(row.referenced_message_key),
+      message_key: String(row.message_key),
+    })), [{
+      referenced_message_key: parentKey,
+      message_key: childKey,
+    }], "the trigger projects only exact mailbox-scoped RFC reference edges");
+
+    assert.throws(() => upgrade.prepare(
+      "INSERT INTO crm_email_observation_references(tenant,account_id,referenced_message_key,message_key) VALUES(?,?,?,?)",
+    ).run("tenant-upgrade", "email-account", "e".repeat(64), childKey),
+    /COMMUNICATIONS_EMAIL_REFERENCE_PROJECTION_INVALID/);
+    assert.throws(() => upgrade.prepare(
+      "UPDATE crm_email_observation_references SET referenced_message_key=? WHERE tenant=? AND account_id=? AND message_key=?",
+    ).run("e".repeat(64), "tenant-upgrade", "email-account", childKey),
+    /COMMUNICATIONS_EMAIL_REFERENCE_PROJECTION_IMMUTABLE/);
+    assert.throws(() => upgrade.prepare(
+      "DELETE FROM crm_email_observation_references WHERE tenant=? AND account_id=? AND message_key=?",
+    ).run("tenant-upgrade", "email-account", childKey),
+    /COMMUNICATIONS_EMAIL_REFERENCE_PROJECTION_IMMUTABLE/);
+
+    const mark = upgrade.prepare(
+      "INSERT INTO crm_email_read_marks(tenant,account_id,message_key,actor_identity,idempotency_key,payload_digest,request_id) VALUES(?,?,?,?,?,?,?)",
+    );
+    assert.throws(() => mark.run("tenant-upgrade", "email-account", childKey,
+      "other@example.test", "foreign-read", "f".repeat(64), "foreign-read-request"),
+    /COMMUNICATIONS_EMAIL_READ_SCOPE_INVALID/);
+    mark.run("tenant-upgrade", "email-account", childKey,
+      "migration-owner@example.test", "local-read", "f".repeat(64), "local-read-request");
+    const saved = upgrade.prepare(
+      "SELECT resource_id,resource_version,original_request_id FROM crm_email_mutation_receipts WHERE tenant=? AND idempotency_key=?",
+    ).get("tenant-upgrade", "local-read");
+    assert.equal(saved.resource_id, childKey);
+    assert.equal(saved.resource_version, 1);
+    assert.equal(saved.original_request_id, "local-read-request");
+    assert.equal(upgrade.prepare("SELECT count(*) AS n FROM crm_audit WHERE action='communications.email.observation.read' AND request_id=?")
+      .get("local-read-request").n, 1);
+    assert.throws(() => upgrade.prepare("UPDATE crm_email_read_marks SET request_id=?").run("forged"),
+      /COMMUNICATIONS_EMAIL_READ_MARK_IMMUTABLE/);
+    assert.throws(() => upgrade.prepare("DELETE FROM crm_email_read_marks").run(),
+      /COMMUNICATIONS_EMAIL_READ_MARK_IMMUTABLE/);
+    assert.deepEqual(fresh.prepare("PRAGMA foreign_key_check").all(), []);
+    assert.deepEqual(upgrade.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    fresh.close();
+    upgrade.close();
+  }
+});

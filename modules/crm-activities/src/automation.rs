@@ -4,7 +4,8 @@
 //! No UI/client rule interpreter, generic JSON workflow or second Task owner.
 use crate::domain::{Task, TaskOwner, TaskPriority, TaskStatus};
 use crate::interactions::Interaction;
-use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
+use crm_module_sdk::{ActorId, ErrorCategory, RecordId, SdkError};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -12,6 +13,12 @@ pub enum AutomationTrigger {
     InteractionCreated,
     TaskOverdue,
     DealCreated,
+    DealChanged,
+    CaseAssignmentChanged,
+    HealthThresholdCrossed,
+    TaskAssignmentChanged,
+    ScheduleDue,
+    ImportFinished,
 }
 
 impl AutomationTrigger {
@@ -20,7 +27,424 @@ impl AutomationTrigger {
             Self::InteractionCreated => "interaction_created",
             Self::TaskOverdue => "task_overdue",
             Self::DealCreated => "deal_created",
+            Self::DealChanged => "deal_changed",
+            Self::CaseAssignmentChanged => "case_assignment_changed",
+            Self::HealthThresholdCrossed => "health_threshold_crossed",
+            Self::TaskAssignmentChanged => "task_assignment_changed",
+            Self::ScheduleDue => "schedule_due",
+            Self::ImportFinished => "import_finished",
         }
+    }
+}
+
+/// Conditions refer only to facts already verified by the original source
+/// owner. Missing optional facts are unknown, not empty strings or false.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConditionField {
+    AccountId,
+    DealId,
+    SourceVersion,
+    DealEventAction,
+    PreviousStageId,
+    CurrentStageId,
+    PreviousStatus,
+    CurrentStatus,
+    PreviousHealthBand,
+    CurrentHealthBand,
+    PreviousHealthScore,
+    CurrentHealthScore,
+    PreviousQueueId,
+    CurrentQueueId,
+    PreviousOwnerKind,
+    CurrentOwnerKind,
+    PreviousAssigneeId,
+    CurrentAssigneeId,
+    PreviousTeamId,
+    CurrentTeamId,
+    ImportOutcome,
+    ImportSucceededRows,
+    ImportInvalidRows,
+    ImportTotalRows,
+    ImportCheckpoint,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConditionOperator {
+    Equal,
+    NotEqual,
+    AtLeast,
+    AtMost,
+    IsMissing,
+    IsPresent,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ConditionPredicate {
+    pub field: ConditionField,
+    pub operator: ConditionOperator,
+    pub text_operand: Option<String>,
+    pub integer_operand: Option<i64>,
+    pub negate: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ConditionGroup {
+    pub all_of: Vec<ConditionPredicate>,
+}
+
+/// OR of AND groups, with explicit NOT on each predicate. No executable
+/// expressions, SQL, external facts or arbitrary action identifiers.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RuleConditions {
+    pub any_of: Vec<ConditionGroup>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConditionOutcome {
+    #[default]
+    Matched,
+    False,
+    Unknown,
+}
+
+impl ConditionOutcome {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Matched => "matched",
+            Self::False => "false",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    const fn negate(self) -> Self {
+        match self {
+            Self::Matched => Self::False,
+            Self::False => Self::Matched,
+            Self::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// Facts from one immutable original Sales lifecycle event, never from the
+/// current mutable Deal record.
+#[derive(Clone, Copy, Debug)]
+pub struct DealChangeFacts<'a> {
+    pub action: &'a str,
+    pub previous_stage_id: Option<&'a str>,
+    pub stage_id: &'a str,
+    pub previous_status: Option<&'a str>,
+    pub status: &'a str,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct HealthChangeFacts<'a> {
+    pub previous_band: &'a str,
+    pub current_band: &'a str,
+    pub previous_score: i64,
+    pub current_score: i64,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SourceChangeFacts<'a> {
+    Deal(DealChangeFacts<'a>),
+    Health(HealthChangeFacts<'a>),
+    CaseQueue(AssignmentChangeFacts<'a>),
+    TaskOwner(AssignmentChangeFacts<'a>),
+    Import(ImportResultFacts<'a>),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AssignmentChangeFacts<'a> {
+    pub previous: Option<&'a str>,
+    pub current: Option<&'a str>,
+    pub previous_assignee: Option<&'a str>,
+    pub current_assignee: Option<&'a str>,
+    pub previous_team: Option<&'a str>,
+    pub current_team: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ImportResultFacts<'a> {
+    pub outcome: &'a str,
+    pub total_rows: i64,
+    pub succeeded_rows: i64,
+    pub invalid_rows: i64,
+    pub checkpoint: i64,
+}
+
+impl ConditionPredicate {
+    fn validate(&self) -> Result<(), SdkError> {
+        use ConditionField as Field;
+        use ConditionOperator as Op;
+        let compatible = match (self.field, self.operator) {
+            (
+                Field::AccountId
+                | Field::DealId
+                | Field::PreviousStageId
+                | Field::CurrentStageId
+                | Field::PreviousQueueId
+                | Field::CurrentQueueId
+                | Field::PreviousTeamId
+                | Field::CurrentTeamId,
+                Op::Equal | Op::NotEqual,
+            ) => {
+                self.integer_operand.is_none()
+                    && self.text_operand.as_ref().is_some_and(|value| {
+                        value.trim() == value && RecordId::try_new(value.clone()).is_ok()
+                    })
+            }
+            (Field::PreviousAssigneeId | Field::CurrentAssigneeId, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && self.text_operand.as_ref().is_some_and(|value| {
+                        value.trim() == value && ActorId::try_new(value.clone()).is_ok()
+                    })
+            }
+            (Field::DealEventAction, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && matches!(
+                        self.text_operand.as_deref(),
+                        Some("updated" | "moved" | "closed" | "reopened")
+                    )
+            }
+            (Field::PreviousStatus | Field::CurrentStatus, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && matches!(self.text_operand.as_deref(), Some("open" | "won" | "lost"))
+            }
+            (Field::PreviousOwnerKind | Field::CurrentOwnerKind, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && matches!(self.text_operand.as_deref(), Some("actor" | "team"))
+            }
+            (Field::PreviousHealthBand | Field::CurrentHealthBand, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && matches!(
+                        self.text_operand.as_deref(),
+                        Some("healthy" | "watch" | "at_risk")
+                    )
+            }
+            (
+                Field::PreviousHealthScore | Field::CurrentHealthScore,
+                Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost,
+            ) => {
+                self.text_operand.is_none()
+                    && self
+                        .integer_operand
+                        .is_some_and(|value| (0..=100).contains(&value))
+            }
+            (Field::ImportOutcome, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && matches!(
+                        self.text_operand.as_deref(),
+                        Some("completed" | "partial" | "rejected" | "cancelled")
+                    )
+            }
+            (
+                Field::ImportSucceededRows
+                | Field::ImportInvalidRows
+                | Field::ImportTotalRows
+                | Field::ImportCheckpoint,
+                Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost,
+            ) => {
+                self.text_operand.is_none()
+                    && self
+                        .integer_operand
+                        .is_some_and(|value| (0..=100_000).contains(&value))
+            }
+            (Field::DealId, Op::IsMissing | Op::IsPresent) => {
+                self.text_operand.is_none() && self.integer_operand.is_none()
+            }
+            (Field::SourceVersion, Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost) => {
+                self.text_operand.is_none() && self.integer_operand.is_some_and(|value| value > 0)
+            }
+            _ => false,
+        };
+        if compatible {
+            Ok(())
+        } else {
+            Err(invalid("ACTIVITIES_AUTOMATION_CONDITION_OPERAND_INVALID"))
+        }
+    }
+
+    fn evaluate(
+        &self,
+        account_id: &str,
+        deal_id: Option<&str>,
+        version: i64,
+        change: Option<SourceChangeFacts<'_>>,
+    ) -> ConditionOutcome {
+        use ConditionField as Field;
+        use ConditionOperator as Op;
+        let deal_change = match change {
+            Some(SourceChangeFacts::Deal(facts)) => Some(facts),
+            _ => None,
+        };
+        let health_change = match change {
+            Some(SourceChangeFacts::Health(facts)) => Some(facts),
+            _ => None,
+        };
+        let case_queue = match change {
+            Some(SourceChangeFacts::CaseQueue(facts)) => Some(facts),
+            _ => None,
+        };
+        let task_owner = match change {
+            Some(SourceChangeFacts::TaskOwner(facts)) => Some(facts),
+            _ => None,
+        };
+        let import = match change {
+            Some(SourceChangeFacts::Import(facts)) => Some(facts),
+            _ => None,
+        };
+        let result = match (self.field, self.operator) {
+            (Field::DealId, Op::IsMissing) => Some(deal_id.is_none()),
+            (Field::DealId, Op::IsPresent) => Some(deal_id.is_some()),
+            (
+                field @ (Field::SourceVersion
+                | Field::PreviousHealthScore
+                | Field::CurrentHealthScore
+                | Field::ImportSucceededRows
+                | Field::ImportInvalidRows
+                | Field::ImportTotalRows
+                | Field::ImportCheckpoint),
+                operator,
+            ) => {
+                let fact = match field {
+                    Field::SourceVersion => Some(version),
+                    Field::PreviousHealthScore => health_change.map(|f| f.previous_score),
+                    Field::CurrentHealthScore => health_change.map(|f| f.current_score),
+                    Field::ImportSucceededRows => import.map(|f| f.succeeded_rows),
+                    Field::ImportInvalidRows => import.map(|f| f.invalid_rows),
+                    Field::ImportTotalRows => import.map(|f| f.total_rows),
+                    Field::ImportCheckpoint => import.map(|f| f.checkpoint),
+                    _ => None,
+                };
+                fact.zip(self.integer_operand)
+                    .and_then(|(actual, expected)| match operator {
+                        Op::Equal => Some(actual == expected),
+                        Op::NotEqual => Some(actual != expected),
+                        Op::AtLeast => Some(actual >= expected),
+                        Op::AtMost => Some(actual <= expected),
+                        _ => None,
+                    })
+            }
+            (field, operator) => {
+                let fact = match field {
+                    Field::AccountId => Some(account_id),
+                    Field::DealId => deal_id,
+                    Field::DealEventAction => deal_change.map(|f| f.action),
+                    Field::PreviousStageId => deal_change.and_then(|f| f.previous_stage_id),
+                    Field::CurrentStageId => deal_change.map(|f| f.stage_id),
+                    Field::PreviousStatus => deal_change.and_then(|f| f.previous_status),
+                    Field::CurrentStatus => deal_change.map(|f| f.status),
+                    Field::PreviousHealthBand => health_change.map(|f| f.previous_band),
+                    Field::CurrentHealthBand => health_change.map(|f| f.current_band),
+                    Field::PreviousQueueId => case_queue.and_then(|f| f.previous),
+                    Field::CurrentQueueId => case_queue.and_then(|f| f.current),
+                    Field::PreviousOwnerKind => task_owner.and_then(|f| f.previous),
+                    Field::CurrentOwnerKind => task_owner.and_then(|f| f.current),
+                    Field::PreviousAssigneeId => {
+                        case_queue.or(task_owner).and_then(|f| f.previous_assignee)
+                    }
+                    Field::CurrentAssigneeId => {
+                        case_queue.or(task_owner).and_then(|f| f.current_assignee)
+                    }
+                    Field::PreviousTeamId => {
+                        case_queue.or(task_owner).and_then(|f| f.previous_team)
+                    }
+                    Field::CurrentTeamId => case_queue.or(task_owner).and_then(|f| f.current_team),
+                    Field::ImportOutcome => import.map(|f| f.outcome),
+                    Field::SourceVersion
+                    | Field::PreviousHealthScore
+                    | Field::CurrentHealthScore
+                    | Field::ImportSucceededRows
+                    | Field::ImportInvalidRows
+                    | Field::ImportTotalRows
+                    | Field::ImportCheckpoint => None,
+                };
+                fact.zip(self.text_operand.as_deref())
+                    .and_then(|(actual, expected)| match operator {
+                        Op::Equal => Some(actual == expected),
+                        Op::NotEqual => Some(actual != expected),
+                        _ => None,
+                    })
+            }
+        };
+        let outcome = match result {
+            Some(true) => ConditionOutcome::Matched,
+            Some(false) => ConditionOutcome::False,
+            None => ConditionOutcome::Unknown,
+        };
+        if self.negate {
+            outcome.negate()
+        } else {
+            outcome
+        }
+    }
+}
+
+impl RuleConditions {
+    pub fn decode(value: &str) -> Result<Option<Self>, SdkError> {
+        if value.is_empty() {
+            return Ok(None);
+        }
+        let conditions: Self = serde_json::from_str(value)
+            .map_err(|_| invalid("ACTIVITIES_AUTOMATION_CONDITIONS_INVALID"))?;
+        conditions.validate()?;
+        Ok(Some(conditions))
+    }
+
+    pub fn validate(&self) -> Result<(), SdkError> {
+        if self.any_of.is_empty() || self.any_of.iter().any(|group| group.all_of.is_empty()) {
+            return Err(invalid("ACTIVITIES_AUTOMATION_CONDITIONS_INVALID"));
+        }
+        for group in &self.any_of {
+            for predicate in &group.all_of {
+                predicate.validate()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn evaluate(
+        &self,
+        account: &str,
+        deal: Option<&str>,
+        version: i64,
+        change: Option<SourceChangeFacts<'_>>,
+    ) -> (ConditionOutcome, Vec<Vec<ConditionOutcome>>) {
+        // Evaluate all pure predicates, including those after a decisive result.
+        // Persist only outcomes in published group/predicate order, not raw facts.
+        let evidence: Vec<Vec<_>> = self
+            .any_of
+            .iter()
+            .map(|group| {
+                group
+                    .all_of
+                    .iter()
+                    .map(|predicate| predicate.evaluate(account, deal, version, change))
+                    .collect()
+            })
+            .collect();
+        let mut matched = false;
+        let mut unknown = false;
+        for group in &evidence {
+            if !group.contains(&ConditionOutcome::False) {
+                if group.contains(&ConditionOutcome::Unknown) {
+                    unknown = true;
+                } else {
+                    matched = true;
+                }
+            }
+        }
+        let outcome = if matched {
+            ConditionOutcome::Matched
+        } else if unknown {
+            ConditionOutcome::Unknown
+        } else {
+            ConditionOutcome::False
+        };
+        (outcome, evidence)
     }
 }
 
@@ -36,10 +460,22 @@ pub struct AutomationRule {
     pub priority: TaskPriority,
     pub due_after_seconds: Option<i64>,
     pub enabled: bool,
+    pub conditions: Option<RuleConditions>,
 }
 
 pub enum AutomationSource<'a> {
     InteractionCreated(&'a Interaction),
+    ImportFinished {
+        job_id: &'a str,
+        account_id: &'a str,
+        source_version: i64,
+        facts: ImportResultFacts<'a>,
+    },
+    ScheduleDue {
+        occurrence_id: &'a str,
+        account_id: &'a str,
+        occurrence_millis: i64,
+    },
     TaskOverdue {
         task: &'a Task,
         generated_by_automation: bool,
@@ -48,6 +484,30 @@ pub enum AutomationSource<'a> {
         deal_id: &'a str,
         account_id: &'a str,
         source_version: i64,
+    },
+    DealChanged {
+        deal_id: &'a str,
+        account_id: &'a str,
+        source_version: i64,
+        facts: DealChangeFacts<'a>,
+    },
+    CaseAssignmentChanged {
+        case_id: &'a str,
+        account_id: &'a str,
+        source_version: i64,
+        facts: AssignmentChangeFacts<'a>,
+    },
+    HealthThresholdCrossed {
+        snapshot_id: &'a str,
+        account_id: &'a str,
+        source_version: i64,
+        facts: HealthChangeFacts<'a>,
+    },
+    TaskAssignmentChanged {
+        task_id: &'a str,
+        account_id: &'a str,
+        source_version: i64,
+        facts: AssignmentChangeFacts<'a>,
     },
 }
 
@@ -62,7 +522,20 @@ pub struct PlannedAutomationTask {
     pub subject: String,
     pub target: TaskOwner,
     pub priority: TaskPriority,
-    pub due_at_unix_nanos: Option<i64>,
+    pub due_after_seconds: Option<i64>,
+    pub condition_outcome: ConditionOutcome,
+    pub condition_evidence: Vec<Vec<ConditionOutcome>>,
+}
+
+/// An approved duration is resolved only at the first durable effect attempt.
+pub fn deadline_from_attempt(anchor_millis: i64, seconds: i64) -> Result<i64, SdkError> {
+    if anchor_millis <= 0 || !(1..=31_536_000).contains(&seconds) {
+        return Err(invalid("ACTIVITIES_AUTOMATION_TIME_INVALID"));
+    }
+    anchor_millis
+        .checked_mul(1_000_000)
+        .and_then(|anchor| anchor.checked_add(seconds * 1_000_000_000))
+        .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TIME_OVERFLOW"))
 }
 
 fn invalid(code: &'static str) -> SdkError {
@@ -85,12 +558,72 @@ impl AutomationRule {
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_RULE_INVALID"));
         }
+        if let Some(conditions) = &self.conditions {
+            conditions.validate()?;
+            if conditions
+                .any_of
+                .iter()
+                .flat_map(|group| &group.all_of)
+                .any(|p| {
+                    use ConditionField as Field;
+                    match p.field {
+                        Field::AccountId | Field::DealId | Field::SourceVersion => false,
+                        Field::ImportOutcome
+                        | Field::ImportSucceededRows
+                        | Field::ImportInvalidRows
+                        | Field::ImportTotalRows
+                        | Field::ImportCheckpoint => {
+                            self.trigger != AutomationTrigger::ImportFinished
+                        }
+                        Field::DealEventAction
+                        | Field::PreviousStageId
+                        | Field::CurrentStageId
+                        | Field::PreviousStatus
+                        | Field::CurrentStatus => self.trigger != AutomationTrigger::DealChanged,
+                        Field::PreviousHealthBand
+                        | Field::CurrentHealthBand
+                        | Field::PreviousHealthScore
+                        | Field::CurrentHealthScore => {
+                            self.trigger != AutomationTrigger::HealthThresholdCrossed
+                        }
+                        Field::PreviousQueueId | Field::CurrentQueueId => {
+                            self.trigger != AutomationTrigger::CaseAssignmentChanged
+                        }
+                        Field::PreviousOwnerKind | Field::CurrentOwnerKind => {
+                            self.trigger != AutomationTrigger::TaskAssignmentChanged
+                        }
+                        Field::PreviousAssigneeId
+                        | Field::CurrentAssigneeId
+                        | Field::PreviousTeamId
+                        | Field::CurrentTeamId => !matches!(
+                            self.trigger,
+                            AutomationTrigger::CaseAssignmentChanged
+                                | AutomationTrigger::TaskAssignmentChanged
+                        ),
+                    }
+                })
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_CONDITION_SOURCE_INVALID"));
+            }
+        }
         Ok(())
     }
 
     /// Pure planning, not permission evaluation or execution.
     /// A Task is never eligible when its trusted persisted run provenance
     /// says it was created by automation, so timer rules cannot self-loop.
+    pub fn task_id_for_source(
+        &self,
+        kind: AutomationTrigger,
+        source_id: &str,
+    ) -> Result<RecordId, SdkError> {
+        let identity =
+            serde_json::to_vec(&(self.rule_id.as_str(), self.version, kind.code(), source_id))
+                .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
+        RecordId::try_new(format!("automation-{:x}", Sha256::digest(identity)))
+            .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))
+    }
+
     pub fn plan(
         &self,
         source: AutomationSource<'_>,
@@ -103,7 +636,7 @@ impl AutomationRule {
         if !self.enabled {
             return Ok(None);
         }
-        let (kind, source_id, source_version, account_id, deal_id) = match source {
+        let (kind, source_id, source_version, account_id, deal_id, change) = match source {
             AutomationSource::InteractionCreated(interaction) => {
                 if self.trigger != AutomationTrigger::InteractionCreated {
                     return Ok(None);
@@ -115,6 +648,7 @@ impl AutomationRule {
                     interaction.version,
                     interaction.account_id.clone(),
                     interaction.deal_id.clone(),
+                    None,
                 )
             }
             AutomationSource::DealCreated {
@@ -135,6 +669,179 @@ impl AutomationRule {
                     source_version,
                     account_id.to_owned(),
                     Some(deal_id.to_owned()),
+                    None,
+                )
+            }
+            AutomationSource::DealChanged {
+                deal_id,
+                account_id,
+                source_version,
+                facts,
+            } => {
+                if self.trigger != AutomationTrigger::DealChanged || source_version < 2 {
+                    return Ok(None);
+                }
+                if !matches!(facts.action, "updated" | "moved" | "closed" | "reopened") {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_SOURCE_INVALID"));
+                }
+                RecordId::try_new(deal_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+                RecordId::try_new(account_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ACCOUNT_REQUIRED"))?;
+                (
+                    AutomationTrigger::DealChanged,
+                    deal_id,
+                    source_version,
+                    account_id.to_owned(),
+                    Some(deal_id.to_owned()),
+                    Some(SourceChangeFacts::Deal(facts)),
+                )
+            }
+            AutomationSource::CaseAssignmentChanged {
+                case_id,
+                account_id,
+                source_version,
+                facts,
+            } => {
+                if self.trigger != AutomationTrigger::CaseAssignmentChanged || source_version < 2 {
+                    return Ok(None);
+                }
+                RecordId::try_new(case_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+                RecordId::try_new(account_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ACCOUNT_REQUIRED"))?;
+                (
+                    AutomationTrigger::CaseAssignmentChanged,
+                    case_id,
+                    source_version,
+                    account_id.to_owned(),
+                    None,
+                    Some(SourceChangeFacts::CaseQueue(facts)),
+                )
+            }
+            AutomationSource::HealthThresholdCrossed {
+                snapshot_id,
+                account_id,
+                source_version,
+                facts,
+            } => {
+                if self.trigger != AutomationTrigger::HealthThresholdCrossed || source_version != 1
+                {
+                    return Ok(None);
+                }
+                if !matches!(facts.previous_band, "healthy" | "watch" | "at_risk")
+                    || !matches!(facts.current_band, "healthy" | "watch" | "at_risk")
+                    || facts.previous_band == facts.current_band
+                    || facts.previous_score == facts.current_score
+                    || !(0..=100).contains(&facts.previous_score)
+                    || !(0..=100).contains(&facts.current_score)
+                {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_SOURCE_INVALID"));
+                }
+                RecordId::try_new(snapshot_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+                RecordId::try_new(account_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ACCOUNT_REQUIRED"))?;
+                (
+                    AutomationTrigger::HealthThresholdCrossed,
+                    snapshot_id,
+                    source_version,
+                    account_id.to_owned(),
+                    None,
+                    Some(SourceChangeFacts::Health(facts)),
+                )
+            }
+            AutomationSource::TaskAssignmentChanged {
+                task_id,
+                account_id,
+                source_version,
+                facts,
+            } => {
+                if self.trigger != AutomationTrigger::TaskAssignmentChanged || source_version < 2 {
+                    return Ok(None);
+                }
+                RecordId::try_new(task_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+                RecordId::try_new(account_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ACCOUNT_REQUIRED"))?;
+                (
+                    AutomationTrigger::TaskAssignmentChanged,
+                    task_id,
+                    source_version,
+                    account_id.to_owned(),
+                    None,
+                    Some(SourceChangeFacts::TaskOwner(facts)),
+                )
+            }
+            AutomationSource::ImportFinished {
+                job_id,
+                account_id,
+                source_version,
+                facts,
+            } => {
+                if self.trigger != AutomationTrigger::ImportFinished || source_version <= 0 {
+                    return Ok(None);
+                }
+                RecordId::try_new(job_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+                RecordId::try_new(account_id.to_owned())
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ACCOUNT_REQUIRED"))?;
+                let valid_outcome = match facts.outcome {
+                    "completed" => {
+                        facts.checkpoint == facts.total_rows
+                            && facts.succeeded_rows == facts.total_rows
+                            && facts.invalid_rows == 0
+                    }
+                    "partial" => {
+                        facts.checkpoint == facts.total_rows
+                            && facts.succeeded_rows > 0
+                            && facts.invalid_rows > 0
+                            && facts.succeeded_rows.checked_add(facts.invalid_rows)
+                                == Some(facts.total_rows)
+                    }
+                    "rejected" => {
+                        facts.checkpoint == facts.total_rows
+                            && facts.invalid_rows == facts.total_rows
+                            && facts.succeeded_rows == 0
+                    }
+                    "cancelled" => true,
+                    _ => false,
+                };
+                if !(1..=100_000).contains(&facts.total_rows)
+                    || !(0..=facts.total_rows).contains(&facts.checkpoint)
+                    || !(0..=facts.checkpoint).contains(&facts.succeeded_rows)
+                    || !(0..=facts.total_rows - facts.succeeded_rows).contains(&facts.invalid_rows)
+                    || !valid_outcome
+                {
+                    return Err(invalid("AUTOMATION_IMPORT_RESULT_INVALID"));
+                }
+                (
+                    AutomationTrigger::ImportFinished,
+                    job_id,
+                    source_version,
+                    account_id.to_owned(),
+                    None,
+                    Some(SourceChangeFacts::Import(facts)),
+                )
+            }
+            AutomationSource::ScheduleDue {
+                occurrence_id,
+                account_id,
+                occurrence_millis,
+            } => {
+                if self.trigger != AutomationTrigger::ScheduleDue
+                    || occurrence_millis <= 0
+                    || occurrence_millis > now_nanos / 1_000_000
+                {
+                    return Ok(None);
+                }
+                (
+                    AutomationTrigger::ScheduleDue,
+                    occurrence_id,
+                    occurrence_millis,
+                    account_id.to_owned(),
+                    None,
+                    None,
                 )
             }
             AutomationSource::TaskOverdue {
@@ -164,37 +871,51 @@ impl AutomationRule {
                     task.version(),
                     account.resource_id.clone(),
                     deal_id,
+                    None,
                 )
             }
         };
         // Length-delimited serialization prevents ambiguous concatenated IDs.
         // A published rule version is part of source identity: each revision
         // can consume a source once, while retries of that exact revision stay idempotent.
-        let identity =
-            serde_json::to_vec(&(self.rule_id.as_str(), self.version, kind.code(), source_id))
-                .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
-        let digest = format!("{:x}", Sha256::digest(identity));
-        let due_at_unix_nanos = self
-            .due_after_seconds
-            .map(|seconds| {
-                seconds
-                    .checked_mul(1_000_000_000)
-                    .and_then(|delta| now_nanos.checked_add(delta))
-                    .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_TIME_OVERFLOW"))
-            })
-            .transpose()?;
+        // A Deal may change repeatedly within one rule revision. Use the
+        // immutable owner event composite (Deal id, Deal version), not rowid.
+        // Old created/manual/timer source IDs and their hashes remain exact.
+        let source_id = match kind {
+            AutomationTrigger::DealChanged
+            | AutomationTrigger::CaseAssignmentChanged
+            | AutomationTrigger::TaskAssignmentChanged => {
+                let event = serde_json::to_vec(&(source_id, source_version))
+                    .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
+                let prefix = match kind {
+                    AutomationTrigger::DealChanged => "deal-event",
+                    AutomationTrigger::CaseAssignmentChanged => "case-assignment-event",
+                    _ => "task-assignment-event",
+                };
+                format!("{prefix}-{:x}", Sha256::digest(event))
+            }
+            _ => source_id.to_owned(),
+        };
+        let task_id = self.task_id_for_source(kind, &source_id)?;
+        let (condition_outcome, condition_evidence) = self.conditions.as_ref().map_or(
+            (ConditionOutcome::Matched, Vec::new()),
+            |conditions| {
+                conditions.evaluate(&account_id, deal_id.as_deref(), source_version, change)
+            },
+        );
         Ok(Some(PlannedAutomationTask {
-            task_id: RecordId::try_new(format!("automation-{digest}"))
-                .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?,
-            idempotency_key: format!("automation-{digest}"),
-            source_id: source_id.to_owned(),
+            idempotency_key: task_id.as_str().to_owned(),
+            task_id,
+            source_id,
             source_version,
             account_id,
             deal_id,
             subject: self.task_subject.clone(),
             target: self.target.clone(),
             priority: self.priority,
-            due_at_unix_nanos,
+            due_after_seconds: self.due_after_seconds,
+            condition_outcome,
+            condition_evidence,
         }))
     }
 }
@@ -216,6 +937,7 @@ mod tests {
             priority: TaskPriority::High,
             due_after_seconds: Some(3_600),
             enabled: true,
+            conditions: None,
         }
     }
 
@@ -265,7 +987,8 @@ mod tests {
         assert_eq!(plan.account_id, "account-1");
         assert_eq!(plan.deal_id.as_deref(), Some("deal-1"));
         assert_eq!(plan.source_version, 1);
-        assert_eq!(plan.due_at_unix_nanos, Some(3_600_000_000_020));
+        assert_eq!(plan.due_after_seconds, Some(3_600));
+        assert_eq!(deadline_from_attempt(20, 3_600).unwrap(), 3_600_020_000_000);
         assert!(plan.idempotency_key.len() <= 120);
         let mut revised = rule.clone();
         revised.version = 2;
@@ -432,16 +1155,331 @@ mod tests {
     }
 
     #[test]
-    fn deadline_overflow_is_rejected_without_partial_intent() {
-        let rule = rule(AutomationTrigger::InteractionCreated);
+    fn typed_conditions_distinguish_unknown_false_and_boolean_groups() {
+        let text = |field, operator, value: &str, negate| ConditionPredicate {
+            field,
+            operator,
+            text_operand: Some(value.into()),
+            integer_operand: None,
+            negate,
+        };
+        let account = text(
+            ConditionField::AccountId,
+            ConditionOperator::Equal,
+            "account-1",
+            false,
+        );
+        let missing_deal = text(
+            ConditionField::DealId,
+            ConditionOperator::Equal,
+            "deal-1",
+            true,
+        );
+        let version = ConditionPredicate {
+            field: ConditionField::SourceVersion,
+            operator: ConditionOperator::AtLeast,
+            text_operand: None,
+            integer_operand: Some(2),
+            negate: false,
+        };
+        let mut conditions = RuleConditions {
+            any_of: vec![ConditionGroup {
+                all_of: vec![account.clone(), missing_deal.clone()],
+            }],
+        };
+        assert!(conditions.validate().is_ok());
         assert_eq!(
+            conditions.evaluate("account-1", None, 1, None).0,
+            ConditionOutcome::Unknown
+        );
+        assert_eq!(
+            conditions.evaluate("account-2", None, 1, None).0,
+            ConditionOutcome::False
+        );
+        conditions.any_of.push(ConditionGroup {
+            all_of: vec![account, version],
+        });
+        assert_eq!(
+            conditions.evaluate("account-1", None, 2, None).0,
+            ConditionOutcome::Matched
+        );
+        let invalid = ConditionPredicate {
+            field: ConditionField::SourceVersion,
+            ..missing_deal
+        };
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn health_threshold_uses_typed_before_and_after_facts() {
+        let mut rule = rule(AutomationTrigger::HealthThresholdCrossed);
+        rule.conditions = Some(RuleConditions {
+            any_of: vec![ConditionGroup {
+                all_of: vec![
+                    ConditionPredicate {
+                        field: ConditionField::PreviousHealthScore,
+                        operator: ConditionOperator::AtLeast,
+                        integer_operand: Some(60),
+                        text_operand: None,
+                        negate: false,
+                    },
+                    ConditionPredicate {
+                        field: ConditionField::CurrentHealthBand,
+                        operator: ConditionOperator::Equal,
+                        integer_operand: None,
+                        text_operand: Some("at_risk".into()),
+                        negate: false,
+                    },
+                ],
+            }],
+        });
+        let source = AutomationSource::HealthThresholdCrossed {
+            snapshot_id: "snapshot-2",
+            account_id: "account-1",
+            source_version: 1,
+            facts: HealthChangeFacts {
+                previous_band: "watch",
+                current_band: "at_risk",
+                previous_score: 67,
+                current_score: 55,
+            },
+        };
+        let planned = rule.plan(source, 100).unwrap().unwrap();
+        assert_eq!(planned.condition_outcome, ConditionOutcome::Matched);
+        assert_eq!(planned.source_id, "snapshot-2");
+        assert_eq!(planned.deal_id, None);
+        rule.trigger = AutomationTrigger::DealCreated;
+        assert!(rule.validate().is_err());
+    }
+
+    #[test]
+    fn health_threshold_rejects_unknown_or_non_crossing_facts() {
+        let rule = rule(AutomationTrigger::HealthThresholdCrossed);
+        for facts in [
+            HealthChangeFacts {
+                previous_band: "unknown",
+                current_band: "at_risk",
+                previous_score: 70,
+                current_score: 55,
+            },
+            HealthChangeFacts {
+                previous_band: "watch",
+                current_band: "watch",
+                previous_score: 63,
+                current_score: 65,
+            },
+            HealthChangeFacts {
+                previous_band: "watch",
+                current_band: "healthy",
+                previous_score: 63,
+                current_score: 101,
+            },
+            HealthChangeFacts {
+                previous_band: "watch",
+                current_band: "at_risk",
+                previous_score: 55,
+                current_score: 55,
+            },
+        ] {
+            assert!(
+                rule.plan(
+                    AutomationSource::HealthThresholdCrossed {
+                        snapshot_id: "snapshot-invalid",
+                        account_id: "account-1",
+                        source_version: 1,
+                        facts,
+                    },
+                    100,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn task_assignment_identity_is_versioned_and_never_treated_as_overdue() {
+        let rule = rule(AutomationTrigger::TaskAssignmentChanged);
+        let plan = |source_version| {
             rule.plan(
-                AutomationSource::InteractionCreated(&interaction()),
-                i64::MAX
+                AutomationSource::TaskAssignmentChanged {
+                    task_id: "task-1",
+                    account_id: "account-1",
+                    source_version,
+                    facts: AssignmentChangeFacts {
+                        previous: Some("actor"),
+                        current: Some("team"),
+                        previous_assignee: None,
+                        current_assignee: None,
+                        previous_team: None,
+                        current_team: None,
+                    },
+                },
+                100,
             )
-            .unwrap_err()
-            .code,
+            .unwrap()
+        };
+        assert!(plan(1).is_none());
+        let first = plan(2).unwrap();
+        assert_eq!(first, plan(2).unwrap());
+        assert_ne!(first.task_id, plan(3).unwrap().task_id);
+        assert!(first.source_id.starts_with("task-assignment-event-"));
+        assert_eq!(first.account_id, "account-1");
+    }
+
+    #[test]
+    fn case_assignment_identity_is_revision_scoped_and_account_bound() {
+        let rule = rule(AutomationTrigger::CaseAssignmentChanged);
+        let plan = |source_version| {
+            rule.plan(
+                AutomationSource::CaseAssignmentChanged {
+                    case_id: "case-1",
+                    account_id: "account-1",
+                    source_version,
+                    facts: AssignmentChangeFacts {
+                        previous: Some("queue-1"),
+                        current: Some("queue-2"),
+                        previous_assignee: None,
+                        current_assignee: None,
+                        previous_team: None,
+                        current_team: None,
+                    },
+                },
+                100,
+            )
+            .unwrap()
+        };
+        assert!(plan(1).is_none());
+        let first = plan(2).unwrap();
+        assert_eq!(first, plan(2).unwrap());
+        assert_ne!(first.task_id, plan(3).unwrap().task_id);
+        assert_eq!(first.account_id, "account-1");
+        assert_eq!(first.deal_id, None);
+        assert!(first.source_id.starts_with("case-assignment-event-"));
+    }
+
+    #[test]
+    fn queue_transition_requires_known_original_facts() {
+        let mut rule = rule(AutomationTrigger::CaseAssignmentChanged);
+        rule.conditions = Some(RuleConditions {
+            any_of: vec![ConditionGroup {
+                all_of: vec![ConditionPredicate {
+                    field: ConditionField::PreviousQueueId,
+                    operator: ConditionOperator::Equal,
+                    text_operand: Some("queue-1".into()),
+                    integer_operand: None,
+                    negate: true,
+                }],
+            }],
+        });
+        let plan = rule
+            .plan(
+                AutomationSource::CaseAssignmentChanged {
+                    case_id: "case-1",
+                    account_id: "account-1",
+                    source_version: 2,
+                    facts: AssignmentChangeFacts {
+                        previous: None,
+                        current: Some("queue-2"),
+                        previous_assignee: None,
+                        current_assignee: None,
+                        previous_team: None,
+                        current_team: None,
+                    },
+                },
+                100,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.condition_outcome, ConditionOutcome::Unknown);
+        rule.trigger = AutomationTrigger::TaskAssignmentChanged;
+        assert!(rule.validate().is_err());
+    }
+
+    #[test]
+    fn deal_change_uses_frozen_transition_and_distinct_event_identity() {
+        let mut rule = rule(AutomationTrigger::DealChanged);
+        rule.conditions = Some(RuleConditions {
+            any_of: vec![ConditionGroup {
+                all_of: vec![
+                    ConditionPredicate {
+                        field: ConditionField::PreviousStageId,
+                        operator: ConditionOperator::Equal,
+                        text_operand: Some("lead".into()),
+                        integer_operand: None,
+                        negate: false,
+                    },
+                    ConditionPredicate {
+                        field: ConditionField::CurrentStageId,
+                        operator: ConditionOperator::Equal,
+                        text_operand: Some("qualified".into()),
+                        integer_operand: None,
+                        negate: false,
+                    },
+                ],
+            }],
+        });
+        let plan = |source_version, previous_stage_id, stage_id| {
+            rule.plan(
+                AutomationSource::DealChanged {
+                    deal_id: "deal-1",
+                    account_id: "account-1",
+                    source_version,
+                    facts: DealChangeFacts {
+                        action: "moved",
+                        previous_stage_id,
+                        stage_id,
+                        previous_status: Some("open"),
+                        status: "open",
+                    },
+                },
+                100,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let first = plan(2, Some("lead"), "qualified");
+        assert_eq!(first.condition_outcome, ConditionOutcome::Matched);
+        assert_eq!(first, plan(2, Some("lead"), "qualified"));
+        assert_ne!(first.task_id, plan(4, Some("lead"), "qualified").task_id);
+        assert_eq!(
+            plan(3, Some("qualified"), "lead").condition_outcome,
+            ConditionOutcome::False
+        );
+        assert_eq!(
+            plan(5, None, "qualified").condition_outcome,
+            ConditionOutcome::Unknown
+        );
+    }
+
+    #[test]
+    fn deadline_overflow_is_rejected_at_first_effect_attempt() {
+        let rule = rule(AutomationTrigger::InteractionCreated);
+        let plan = rule
+            .plan(
+                AutomationSource::InteractionCreated(&interaction()),
+                i64::MAX,
+            )
+            .unwrap()
+            .unwrap();
+        let seconds = plan.due_after_seconds.unwrap();
+        assert_eq!(seconds, 3_600);
+        assert_eq!(
+            deadline_from_attempt(i64::MAX, seconds).unwrap_err().code,
             "ACTIVITIES_AUTOMATION_TIME_OVERFLOW"
+        );
+        assert_eq!(
+            deadline_from_attempt(i64::MAX / 1_000_000, seconds)
+                .unwrap_err()
+                .code,
+            "ACTIVITIES_AUTOMATION_TIME_OVERFLOW"
+        );
+        assert_eq!(
+            deadline_from_attempt(0, seconds).unwrap_err().code,
+            "ACTIVITIES_AUTOMATION_TIME_INVALID"
+        );
+        assert_eq!(
+            deadline_from_attempt(1_000, seconds).unwrap(),
+            3_601_000_000_000
         );
     }
 }

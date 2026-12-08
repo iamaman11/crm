@@ -82,7 +82,11 @@ export async function verifyPrivacyIntake({dispatch,sql,admin,viewer,tenantB,kno
  assert.equal(submitReplay.body.privacyCase?.status,2);
  assert.equal((await fixtureRpc(dispatch,privacy.getPrivacyCase,viewer,{caseId})).body.privacyCase?.status,15);
  assert.equal((await sql("SELECT version FROM crm_privacy_case_records WHERE tenant='tenant-a' AND id='"+caseId+"'"))[0]?.version,3);
- assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_case_receipts WHERE tenant='tenant-a'"))[0]?.n,3);
+ assert.equal((await sql(
+   "SELECT COUNT(*) AS n FROM crm_privacy_case_receipts WHERE tenant=? AND original_request_id IN (?,?,?)",
+   "tenant-a",draft.headers.get("x-request-id")!,submitted.headers.get("x-request-id")!,
+   cancelled.headers.get("x-request-id")!))[0]?.n,3,
+   "Only the three committed receipts for this case count; other Privacy cases share the tenant");
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id='"+caseId+"'"))[0]?.n,3);
  assert.deepEqual((await sql("SELECT action,subject_id,request_id,actor FROM crm_audit WHERE "+
    "tenant_id='tenant-a' AND subject_id='"+caseId+"' ORDER BY rowid")),[
@@ -153,9 +157,17 @@ export async function verifyPrivacyIntake({dispatch,sql,admin,viewer,tenantB,kno
  }
  assert.equal((await fixtureRpcError(dispatch,privacy.listPrivacyCases,viewer,{page:{pageSize:101}})).body.code,"invalid_argument");
  const allCases=await collectCases();
- assert.equal(allCases.length,4);
- assert.deepEqual(allCases.map(x=>x.caseId),
-   ["privacy-aaa",caseId,"privacy-zzz",failingTransitionId].sort());
+ const expectedCases=["privacy-aaa",caseId,"privacy-zzz",failingTransitionId].sort();
+ const listedIds=allCases.map(x=>x.caseId);
+ assert.ok(expectedCases.every(id=>listedIds.includes(id)),
+   "Privacy paging must retain every case created by this scenario");
+ const unrelatedCases=listedIds.filter(id=>!expectedCases.includes(id));
+ assert.equal(unrelatedCases.length,1,
+   "the preceding Telegram Communications scenario contributes exactly one independent Privacy case");
+ assert.match(unrelatedCases[0]!,/^privacy-communications-/,
+   "cross-owner Privacy cases remain visible in the original Privacy owner");
+ assert.equal(new Set(listedIds).size,listedIds.length,
+   "keyset pagination must not duplicate Privacy cases");
  assert.equal((await fixtureRpc(dispatch,privacy.listPrivacyCases,tenantB,{page:{pageSize:1}})).body.cases.length,0);
  assert.equal((await fixtureRpc(dispatch,privacy.listPrivacyCases,viewer,{page:{pageSize:1,pageToken:"privacy-zzz"}})).body.cases.length,0);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a' AND subject_id='"+caseId+"'"))[0]?.n,3,

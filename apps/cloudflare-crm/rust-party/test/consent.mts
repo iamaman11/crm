@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { PrivacyCaseService } from "../../../../packages/client/gen/crm/customer_privacy/v2/case_pb.js";
 import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { ConsentAuthorizationService } from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
@@ -44,6 +45,7 @@ const noGrant=await fixtureRpc(dispatch, consent.evaluateConsent, viewer, consen
 assert.equal(noGrant.status,200,formatRpcFailure(noGrant));
 assert.equal(noGrant.body.allowed,false,"no source-backed GRANT is available");
 assert.equal(noGrant.body.reason,4,"NO_APPLICABLE_GRANT");
+assert.deepEqual(noGrant.body.determiningAuthorizationIds,[]);
 const denyInput={authorizationId:"consent-mid-"+randomUUID(),
   ...consentScope,jurisdiction:"eu",
   precondition:{idempotencyKey:"connect-consent-deny-mid"}};
@@ -58,6 +60,9 @@ assert.equal(suppressed.status,200,formatRpcFailure(suppressed));
 assert.equal(suppressed.body.authorization?.effect,2,"DENY only");
 assert.equal(suppressed.body.authorization?.status,1,"ACTIVE");
 assert.equal(suppressed.body.authorization?.partyId,id);
+assert.equal(suppressed.body.authorization?.sourceCode,"crm.access.operator");
+assert.equal(suppressed.body.authorization?.legalBasisCode,"operational.suppression");
+assert.ok((suppressed.body.authorization?.effectiveFromUnixNanos??0n)>0n);
 assert.equal(suppressed.body.receipt?.resourceVersion,1n);
 assert.equal(suppressed.body.receipt?.replayed,false);
 assert.equal(suppressed.body.receipt?.requestId,suppressed.headers.get("x-request-id"));
@@ -70,6 +75,7 @@ const consentDenied=await fixtureRpc(dispatch, consent.evaluateConsent, viewer, 
 assert.equal(consentDenied.status,200,formatRpcFailure(consentDenied));
 assert.equal(consentDenied.body.allowed,false);
 assert.equal(consentDenied.body.reason,2,"ACTIVE_DENY");
+assert.deepEqual(consentDenied.body.determiningAuthorizationIds,[denyInput.authorizationId]);
 const otherScope=await fixtureRpc(dispatch, consent.evaluateConsent, admin, {
   ...consentScope,purpose:"marketing.unrelated"});
 assert.equal(otherScope.status,200);
@@ -148,14 +154,61 @@ console.log(JSON.stringify({event:"crm.native-g3-consents-v2",result:"PASS",
  const granted=await fixtureRpc(dispatch, consent.grantVerifiedEmailConsent, admin, r3Grant);
  assert.equal(granted.status,200,formatRpcFailure(granted));
  assert.equal(granted.body.authorization?.effect,1);
+ assert.equal(granted.body.authorization?.sourceCode,"cloudflare.access.email");
+ assert.equal(granted.body.authorization?.legalBasisCode,"consent.affirmative");
+ assert.ok((granted.body.authorization?.effectiveFromUnixNanos??0n)>0n);
  assert.equal((await fixtureRpc(dispatch, consent.grantVerifiedEmailConsent, admin, r3Grant)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch, consent.evaluateConsent, viewer, r3Scope)).body.allowed,true);
+ const privacy=PrivacyCaseService.method;
+ const restrictionId="w8-restriction-"+randomUUID();
+ const restriction={restrictionId,partyId:id,precondition:{idempotencyKey:"place-"+restrictionId}};
+ assert.equal((await sendFixtureRpc(dispatch,privacy.placeCommunicationRestriction,viewer,restriction,403)).status,403);
+ assert.equal((await sendFixtureRpc(dispatch,privacy.placeCommunicationRestriction,tenantB,restriction,404)).status,404);
+ await sql("CREATE TRIGGER fixture_fail_restriction_audit BEFORE INSERT ON crm_audit "+
+   "WHEN NEW.subject_id='"+restrictionId+"' BEGIN SELECT RAISE(ABORT,'restriction audit unavailable'); END");
+ try{
+   await assertUnconfirmed(await sendFixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,restriction,503),"PRIVACY_RESTRICTION_WRITE_UNCONFIRMED");
+   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_communication_restrictions WHERE tenant=? AND id=?","tenant-a",restrictionId))[0]?.n,0);
+   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_restriction_receipts WHERE tenant=? AND key=?","tenant-a",restriction.precondition.idempotencyKey))[0]?.n,0);
+ }finally{await sql("DROP TRIGGER fixture_fail_restriction_audit");}
+ const restrictionPlaced=await fixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,restriction);
+ assert.equal(restrictionPlaced.status,200,formatRpcFailure(restrictionPlaced));
+ assert.equal(restrictionPlaced.body.restriction?.version,1n);
+ assert.equal((await fixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,restriction)).body.receipt?.replayed,true);
+ assert.equal((await sendFixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,{...restriction,partyId:pagingPersonId},409)).status,409);
+ const restricted=await fixtureRpc(dispatch,consent.evaluateConsent,viewer,r3Scope);
+ assert.equal(restricted.body.allowed,false);assert.equal(restricted.body.reason,2);
+ assert.equal(restricted.body.blockingRestrictionId,restrictionId);
+ assert.deepEqual(restricted.body.determiningAuthorizationIds,[]);
+ const supportRestricted=await fixtureRpc(dispatch,consent.evaluateConsent,viewer,{partyId:id,purpose:"customer_support",channel:5});
+ assert.equal(supportRestricted.body.reason,2);
+ assert.equal(supportRestricted.body.blockingRestrictionId,restrictionId);
+ assert.equal((await fixtureRpc(dispatch,privacy.listCommunicationRestrictions,viewer,{partyId:id,page:{pageSize:1}})).body.restrictions[0]?.restrictionId,restrictionId);
+ assert.equal((await sendFixtureRpc(dispatch,privacy.getCommunicationRestriction,tenantB,{restrictionId},404)).status,404);
+ const releaseRestriction={restrictionId,precondition:{expectedVersion:1n,idempotencyKey:"release-"+restrictionId}};
+ assert.equal((await sendFixtureRpc(dispatch,privacy.releaseCommunicationRestriction,viewer,releaseRestriction,403)).status,403);
+ assert.equal((await sendFixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,{...releaseRestriction,precondition:{...releaseRestriction.precondition,expectedVersion:2n}},409)).status,409);
+ await sql("CREATE TRIGGER fixture_fail_restriction_release_audit BEFORE INSERT ON crm_audit "+
+   "WHEN NEW.subject_id='"+restrictionId+"' BEGIN SELECT RAISE(ABORT,'restriction audit unavailable'); END");
+ try{
+   await assertUnconfirmed(await sendFixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,releaseRestriction,503),"PRIVACY_RESTRICTION_WRITE_UNCONFIRMED");
+   assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,r3Scope)).body.allowed,false);
+ }finally{await sql("DROP TRIGGER fixture_fail_restriction_release_audit");}
+ const restrictionReleased=await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,releaseRestriction);
+ assert.equal(restrictionReleased.body.restriction?.version,2n);
+ assert.equal((await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,releaseRestriction)).body.receipt?.replayed,true);
+ assert.equal((await fixtureRpc(dispatch,privacy.getCommunicationRestriction,viewer,{restrictionId,receiptIdempotencyKey:restriction.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
+ assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,r3Scope)).body.allowed,true);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",restrictionId))[0]?.n,2);
+ console.log(JSON.stringify({event:"crm.native-w8-communication-restriction",result:"PASS",active_grant_denied:true,support_default_denied:true,release_restores_original_policy:true,viewer_denied:true,tenant_isolation:true,cas:true,replay:true,receipt_recovery:true,audit_failure_atomic:true}));
  const r3Withdraw={authorizationId:r3Id,
    precondition:{expectedVersion:1n,idempotencyKey:"r3-withdraw-"+r3Id}};
  assert.equal((await sendFixtureRpc(dispatch, consent.withdrawConsentAuthorization, viewer, r3Withdraw, 403)).status,403);
  const revoked=await fixtureRpc(dispatch, consent.withdrawConsentAuthorization, knownService, r3Withdraw);
  assert.equal(revoked.status,200,formatRpcFailure(revoked));
  assert.equal(revoked.body.authorization?.status,2);
+ assert.equal(revoked.body.authorization?.sourceCode,granted.body.authorization?.sourceCode);
+ assert.ok((revoked.body.authorization?.withdrawnAtUnixNanos??0n)>0n);
  assert.equal((await fixtureRpc(dispatch, consent.withdrawConsentAuthorization, knownService, r3Withdraw)).body.receipt?.replayed,true);
  assert.equal((await sendFixtureRpc(dispatch, consent.withdrawConsentAuthorization, admin, {
    ...r3Withdraw,precondition:{expectedVersion:1n,
@@ -164,6 +217,7 @@ console.log(JSON.stringify({event:"crm.native-g3-consents-v2",result:"PASS",
  const deniedAfter=await fixtureRpc(dispatch, consent.evaluateConsent, viewer, r3Scope);
  assert.equal(deniedAfter.body.allowed,false);
  assert.equal(deniedAfter.body.reason,3);
+ assert.deepEqual(deniedAfter.body.determiningAuthorizationIds,[r3Id]);
  const secondId="r3-consent-renew-"+randomUUID();
  const second={...r3Grant,authorizationId:secondId,
    precondition:{idempotencyKey:"r3-grant2-"+secondId}};
@@ -302,6 +356,8 @@ console.log(JSON.stringify({event:"crm.native-g3-consents-v2",result:"PASS",
  const agentGranted=await fixtureRpc(dispatch, consent.grantVerifiedEmailConsent, knownService, agentGrant);
  assert.equal(agentGranted.status,200,formatRpcFailure(agentGranted));
  assert.equal(agentGranted.body.authorization?.effect,1);
+ assert.equal(agentGranted.body.authorization?.sourceCode,"crm.dev.agent");
+ assert.equal(agentGranted.body.authorization?.legalBasisCode,"consent.test.agent");
  assert.equal((await fixtureRpc(dispatch, consent.grantVerifiedEmailConsent, knownService, agentGrant)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpc(dispatch, consent.evaluateConsent, viewer, agentScope)).body.allowed,true);
  const agentState=string((await sql("SELECT state FROM crm_consent_records WHERE id=?",agentId))[0]?.state);

@@ -1,6 +1,8 @@
 //! Cloudflare native HTTP/D1 boundary for the ORIGINAL crm-sales Deal aggregate.
 //! Stage progression, closing rules, money and version invariants belong to
 //! crm-sales and crm-core-contracts, never the test pilot's crm_deals model.
+pub(super) mod partner_registration;
+
 use super::{
     bind,
     diagnostics::{MutationFailure, ReadFailureReason, ReceiptUncertainty},
@@ -11,8 +13,7 @@ use crm_module_sdk::{ErrorCategory, RecordId, ResourceRef, SdkError};
 use crm_sales::{
     AdvanceDealStage, CloseDeal, CreateDeal, Deal, DealOwner, DealStage, DealStatus,
     ForecastCategory, PipelineId, ProbabilityEstimate, ProbabilitySource, ReasonCode, ReopenDeal,
-    SalesOwnerScope, StageId, StageTransitionPolicy, UpdateDeal, decode_deal_state,
-    encode_deal_state,
+    SalesOwnerScope, StageId, UpdateDeal, decode_deal_state, encode_deal_state,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -79,6 +80,18 @@ pub(super) struct StageInput {
     pub(super) stage_id: String,
     pub(super) status: StatusInput,
     pub(super) close_reason_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) transition_reason_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) transfer: Option<TransferInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) exit_checklist: Option<crm_sales::StageChecklistCompletion>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TransferInput {
+    pub(super) source_catalog_version: i64,
+    pub(super) target_catalog_version: i64,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,9 +100,13 @@ pub(super) struct CloseInput {
     pub(super) outcome: StatusInput,
     pub(super) reason_code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) classification: Option<crm_sales::DealCloseClassification>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) credit_selection: Option<crm_sales::CloseCreditSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) expected_credit_decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) exit_checklist: Option<crm_sales::StageChecklistCompletion>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -198,6 +215,81 @@ pub(super) async fn load(db: &D1Database, tenant: &str, id: &str) -> Result<Opti
     .map(|row| decode(&row.state))
     .transpose()
 }
+pub(super) struct DealTiming {
+    pub catalog_version: i64,
+    pub target_duration_seconds: Option<u32>,
+    pub sla_duration_seconds: Option<u32>,
+    pub entered_at: Option<i64>,
+    pub evaluated_at: i64,
+    pub value: crm_sales::StageTiming,
+}
+
+#[derive(Deserialize)]
+struct DealTimingRow {
+    pipeline_state: Option<String>,
+    entered_at: Option<String>,
+    evaluated_at: String,
+}
+
+/// One statement captures current catalog, exact Deal version and original
+/// stage entry. Ordinary edits/reopening do not create a new entry instant.
+pub(super) async fn stage_timing(
+    db: &D1Database,
+    tenant: &str,
+    deal: &Deal,
+) -> Result<Option<DealTiming>> {
+    if deal.status() != DealStatus::Open {
+        return Ok(None);
+    }
+    let sql = "SELECT p.state AS pipeline_state,         (SELECT CAST(e.occurred_at_unix_nanos AS TEXT) FROM crm_sales_deal_events e          WHERE e.tenant=d.tenant AND e.deal_id=d.id AND e.action IN ('created','moved')          ORDER BY e.deal_version DESC LIMIT 1) AS entered_at,         CAST(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000 AS TEXT) AS evaluated_at         FROM crm_sales_deal_records d LEFT JOIN crm_sales_pipeline_records p           ON p.tenant=d.tenant AND p.id=json_extract(d.state,'$.stage.pipeline_id')         WHERE d.tenant=? AND d.id=? AND d.version=CAST(? AS INTEGER)";
+    let row = bind(
+        db,
+        sql,
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(deal.deal_id().as_str()),
+            JsValue::from_str(&deal.version().to_string()),
+        ],
+    )?
+    .first::<DealTimingRow>(None)
+    .await?
+    .ok_or_else(|| worker::Error::RustError("SALES_STAGE_TIMING_SNAPSHOT_CHANGED".into()))?;
+    // A pre-catalog Deal remains readable. Missing catalog evidence cannot
+    // be used to fabricate an SLA or make an unrelated read unavailable.
+    let Some(state) = row.pipeline_state else {
+        return Ok(None);
+    };
+    let pipeline = crm_sales::SalesPipeline::decode(state.as_bytes())
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let Some(stage) = pipeline.stage(deal.stage().stage_id().as_str()) else {
+        return Ok(None);
+    };
+    let Some(rules) = &stage.rules else {
+        return Ok(None);
+    };
+    if rules.target_duration_seconds.is_none() && rules.sla_duration_seconds.is_none() {
+        return Ok(None);
+    }
+    let parse = |value: &str| {
+        value
+            .parse::<i64>()
+            .map_err(|_| worker::Error::RustError("SALES_STAGE_TIMING_CLOCK_INVALID".into()))
+    };
+    let entered_at = row.entered_at.as_deref().map(parse).transpose()?;
+    let evaluated_at = parse(&row.evaluated_at)?;
+    let value = rules
+        .timing(entered_at, evaluated_at)
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    Ok(Some(DealTiming {
+        catalog_version: pipeline.version,
+        target_duration_seconds: rules.target_duration_seconds,
+        sla_duration_seconds: rules.sla_duration_seconds,
+        entered_at,
+        evaluated_at,
+        value,
+    }))
+}
+
 async fn account_exists(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
     Ok(bind(
         db,
@@ -616,9 +708,14 @@ async fn create_with(
         .as_ref()
         .map(|r| &r.decision.selected_owner)
         .or(input.owner.as_ref());
-    let Some(catalog_stage) =
-        super::sales_pipelines::active_stage(db, tenant, &input.pipeline_id, &input.stage_id)
-            .await?
+    let Some((catalog_stage, pipeline_version)) =
+        super::sales_pipelines::active_stage_with_version(
+            db,
+            tenant,
+            &input.pipeline_id,
+            &input.stage_id,
+        )
+        .await?
     else {
         return Ok(rejected(
             "SALES_STAGE_NOT_IN_CATALOG",
@@ -691,6 +788,9 @@ async fn create_with(
         Ok(x) => x,
         Err(e) => return Ok(rejected_sdk(e)),
     };
+    if let Err(error) = catalog_stage.check_entry(&deal, true) {
+        return Ok(rejected_sdk(error));
+    }
     let saved = encode(&deal)?;
     let mut sql = format!(
         "INSERT INTO crm_sales_deal_records(tenant,id,account_id,state,version,idem_key,idem_digest,request_id,actor,source_lead_id) SELECT ?,?,?,?,?,?,?,?,?,? WHERE 1=1{}",
@@ -718,6 +818,13 @@ async fn create_with(
     if let Some((guard, conversion)) = conversion_guard.as_ref().zip(conversion.as_ref()) {
         guard.append(&mut sql, &mut values, ctx, conversion, account_id.as_str())?;
     }
+    super::sales_pipelines::append_version_guard(
+        &mut sql,
+        &mut values,
+        tenant,
+        deal.stage().pipeline_id().as_str(),
+        pipeline_version,
+    );
     sql.push_str(" ON CONFLICT(tenant,id) DO NOTHING");
     let r = bind(db, &sql, &values)?.run().await;
     if let Some(count) = r.as_ref().ok().and_then(changes).filter(|count| *count > 0) {
@@ -1523,6 +1630,14 @@ async fn stage_mutation(
             ErrorCategory::InvalidArgument,
         ));
     }
+    // A cross-pipeline transfer changes the commercial work assignment
+    // boundary. It is not implied by the scoped same-pipeline Advance grant.
+    if matches!(&input, StageMutation::Move(value) if value.transfer.is_some()) && !admin {
+        return Ok(rejected(
+            "SALES_PIPELINE_TRANSFER_ADMIN_REQUIRED",
+            ErrorCategory::Authorization,
+        ));
+    }
     // Moving a stage and closing a Deal are distinct delegated permissions.
     let permission = match &input {
         StageMutation::Move(_) => crm_sales::OpportunityPermission::Advance,
@@ -1600,6 +1715,43 @@ async fn stage_mutation(
         StageMutation::Move(value) => value.expected_version,
         StageMutation::Close(value) => value.expected_version,
     };
+    let Some(pipeline) =
+        super::sales_pipelines::get(db, tenant, deal.stage().pipeline_id().as_str())
+            .await?
+            .filter(|pipeline| !pipeline.archived)
+    else {
+        return Ok(rejected(
+            "SALES_STAGE_NOT_IN_CATALOG",
+            ErrorCategory::Conflict,
+        ));
+    };
+    let Some(source_stage) = pipeline
+        .stage(deal.stage().stage_id().as_str())
+        .filter(|stage| !stage.archived)
+    else {
+        return Ok(rejected(
+            "SALES_STAGE_NOT_IN_CATALOG",
+            ErrorCategory::Conflict,
+        ));
+    };
+    if let Err(error) = source_stage.check_exit(&deal, admin) {
+        return Ok(rejected_sdk(error));
+    }
+    let completion = match &input {
+        StageMutation::Move(value) => value.exit_checklist.as_ref(),
+        StageMutation::Close(value) => value.exit_checklist.as_ref(),
+    };
+    let evidence = match source_stage.check_exit_checklist(pipeline.version, completion) {
+        Ok(value) => value,
+        Err(error) => return Ok(rejected_sdk(error)),
+    };
+    let evidence_json = evidence
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    let mut transition_reason = None;
+    let mut target_catalog = None;
     let outcome = match input {
         StageMutation::Move(value) => {
             if !matches!(value.status, StatusInput::Open) {
@@ -1608,44 +1760,123 @@ async fn stage_mutation(
                     ErrorCategory::InvalidArgument,
                 ));
             }
-            let Some(catalog_stage) = super::sales_pipelines::active_stage(
-                db,
-                tenant,
-                &value.pipeline_id,
-                &value.stage_id,
-            )
-            .await?
+            let transfer = value.transfer;
+            let destination = if let Some(transfer) = &transfer {
+                if value.pipeline_id == pipeline.pipeline_id
+                    || transfer.source_catalog_version < 1
+                    || transfer.target_catalog_version < 1
+                    || value.close_reason_code.is_some()
+                {
+                    return Ok(rejected(
+                        "SALES_PIPELINE_TRANSFER_INPUT_INVALID",
+                        ErrorCategory::InvalidArgument,
+                    ));
+                }
+                if transfer.source_catalog_version != pipeline.version {
+                    return Ok(rejected(
+                        "SALES_PIPELINE_TRANSFER_CATALOG_STALE",
+                        ErrorCategory::Conflict,
+                    ));
+                }
+                let Some(destination) = super::sales_pipelines::get(db, tenant, &value.pipeline_id)
+                    .await?
+                    .filter(|destination| !destination.archived)
+                else {
+                    return Ok(rejected(
+                        "SALES_PIPELINE_TRANSFER_TARGET_NOT_FOUND",
+                        ErrorCategory::NotFound,
+                    ));
+                };
+                if destination.version != transfer.target_catalog_version {
+                    return Ok(rejected(
+                        "SALES_PIPELINE_TRANSFER_CATALOG_STALE",
+                        ErrorCategory::Conflict,
+                    ));
+                }
+                Some(destination)
+            } else {
+                if value.pipeline_id != pipeline.pipeline_id {
+                    return Ok(rejected(
+                        "SALES_PIPELINE_CHANGE_FORBIDDEN",
+                        ErrorCategory::InvalidArgument,
+                    ));
+                }
+                None
+            };
+            let Some(catalog_stage) = destination
+                .as_ref()
+                .unwrap_or(&pipeline)
+                .stage(&value.stage_id)
+                .filter(|stage| !stage.archived)
             else {
                 return Ok(rejected(
                     "SALES_STAGE_NOT_IN_CATALOG",
                     ErrorCategory::InvalidArgument,
                 ));
             };
+            if let Err(error) = catalog_stage.check_entry(&deal, admin) {
+                return Ok(rejected_sdk(error));
+            }
             let target = match stage(value.pipeline_id, value.stage_id, catalog_stage.ordinal) {
                 Ok(x) => x,
                 Err(code) => return Ok(rejected(code, ErrorCategory::InvalidArgument)),
             };
-            let reason = match value.close_reason_code {
-                Some(code) => match ReasonCode::try_new(code) {
-                    Ok(v) => Some(v),
-                    Err(e) => return Ok(rejected(e.code, ErrorCategory::InvalidArgument)),
-                },
-                None => None,
+            let move_reason = match value
+                .transition_reason_code
+                .map(ReasonCode::try_new)
+                .transpose()
+            {
+                Ok(value) => value,
+                Err(error) => return Ok(rejected_sdk(error)),
             };
             let default_probability =
                 match BasisPoints::try_new(catalog_stage.probability_basis_points) {
                     Ok(value) => value,
                     Err(e) => return Ok(rejected(e.code, ErrorCategory::InvalidArgument)),
                 };
-            deal.advance_stage(AdvanceDealStage {
-                expected_version,
-                target_stage: target,
-                target_stage_probability: Some(default_probability),
-                target_status: DealStatus::Open,
-                close_reason_code: reason,
-                occurred_at_unix_nanos: now_nanos(),
-                policy: StageTransitionPolicy::default(),
-            })
+            if let Some(destination) = destination {
+                if move_reason.is_none() {
+                    return Ok(rejected(
+                        "SALES_STAGE_TRANSITION_REASON_REQUIRED",
+                        ErrorCategory::Conflict,
+                    ));
+                }
+                transition_reason = move_reason;
+                target_catalog = Some((destination.pipeline_id, destination.version));
+                deal.transfer_stage(expected_version, target, default_probability, now_nanos())
+            } else {
+                let reason = match value.close_reason_code {
+                    Some(code) => match ReasonCode::try_new(code) {
+                        Ok(v) => Some(v),
+                        Err(e) => return Ok(rejected(e.code, ErrorCategory::InvalidArgument)),
+                    },
+                    None => None,
+                };
+                let policy = pipeline.transition_policy(source_stage, catalog_stage);
+                if target.ordinal() < source_stage.ordinal && !policy.allow_regression {
+                    return Ok(rejected(
+                        "SALES_STAGE_REGRESSION_FORBIDDEN",
+                        ErrorCategory::Conflict,
+                    ));
+                }
+                if let Err(error) = pipeline.check_transition_reason(
+                    source_stage,
+                    catalog_stage,
+                    move_reason.as_ref(),
+                ) {
+                    return Ok(rejected_sdk(error));
+                }
+                transition_reason = move_reason;
+                deal.advance_stage(AdvanceDealStage {
+                    expected_version,
+                    target_stage: target,
+                    target_stage_probability: Some(default_probability),
+                    target_status: DealStatus::Open,
+                    close_reason_code: reason,
+                    occurred_at_unix_nanos: now_nanos(),
+                    policy,
+                })
+            }
         }
         StageMutation::Close(value) => {
             if matches!(value.outcome, StatusInput::Open) {
@@ -1658,7 +1889,7 @@ async fn stage_mutation(
                 Ok(v) => v,
                 Err(e) => return Ok(rejected_sdk(e)),
             };
-            deal.close_with_credit(
+            deal.close_classified(
                 CloseDeal {
                     expected_version,
                     outcome: value.outcome.into(),
@@ -1670,6 +1901,7 @@ async fn stage_mutation(
                     .map_or_else(crm_sales::CloseCreditContext::default, |value| {
                         value.context.clone()
                     }),
+                value.classification,
             )
         }
     };
@@ -1693,7 +1925,7 @@ async fn stage_mutation(
         }
     };
     let mut update_sql = String::from(
-        "UPDATE crm_sales_deal_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,last_action=? WHERE tenant=? AND id=? AND version=?",
+        "UPDATE crm_sales_deal_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,last_action=?,last_reason_code=?,last_stage_checklist=? WHERE tenant=? AND id=? AND version=?",
     );
     let mut update_values = vec![
         JsValue::from_str(&saved),
@@ -1703,6 +1935,12 @@ async fn stage_mutation(
         JsValue::from_str(trace),
         JsValue::from_str(actor),
         JsValue::from_str("sales_deals.advance"),
+        transition_reason
+            .as_ref()
+            .map_or(JsValue::NULL, |reason| JsValue::from_str(reason.as_str())),
+        evidence_json
+            .as_deref()
+            .map_or(JsValue::NULL, JsValue::from_str),
         JsValue::from_str(tenant),
         JsValue::from_str(id),
         JsValue::from_f64(expected_version as f64),
@@ -1711,6 +1949,22 @@ async fn stage_mutation(
         credit.append_guard(&mut update_sql, &mut update_values, tenant);
     }
     append_delegation_guard(&mut update_sql, &mut update_values, tenant, grant.as_ref());
+    super::sales_pipelines::append_version_guard(
+        &mut update_sql,
+        &mut update_values,
+        tenant,
+        &pipeline.pipeline_id,
+        pipeline.version,
+    );
+    if let Some((id, version)) = &target_catalog {
+        super::sales_pipelines::append_version_guard(
+            &mut update_sql,
+            &mut update_values,
+            tenant,
+            id,
+            *version,
+        );
+    }
     let update = bind(db, &update_sql, &update_values)?;
     let mut writes = vec![update];
     if let Some(task) = &prepared.task {
@@ -1826,24 +2080,28 @@ pub(super) async fn reopen_typed(
     };
     // Reopen only into a live, currently ranked catalog stage.
     // The D1 BEFORE UPDATE guard separately closes the catalog race.
-    let Some(ordinal) = super::sales_pipelines::active_stage_ordinal(
-        db,
-        tenant,
-        deal.stage().pipeline_id().as_str(),
-        deal.stage().stage_id().as_str(),
-    )
-    .await?
+    let Some((catalog_stage, pipeline_version)) =
+        super::sales_pipelines::active_stage_with_version(
+            db,
+            tenant,
+            deal.stage().pipeline_id().as_str(),
+            deal.stage().stage_id().as_str(),
+        )
+        .await?
     else {
         return Ok(rejected(
             "SALES_REOPEN_INACTIVE_STAGE",
             ErrorCategory::Conflict,
         ));
     };
-    if ordinal != deal.stage().ordinal() {
+    if catalog_stage.ordinal != deal.stage().ordinal() {
         return Ok(rejected(
             "SALES_REOPEN_CATALOG_RANK_CONFLICT",
             ErrorCategory::Conflict,
         ));
+    }
+    if let Err(error) = catalog_stage.check_entry(&deal, true) {
+        return Ok(rejected_sdk(error));
     }
     let reason_code = match ReasonCode::try_new(&input.reason_code) {
         Ok(reason) => reason,
@@ -1888,7 +2146,7 @@ pub(super) async fn reopen_typed(
         return Ok(rejected_sdk(e));
     }
     let state = encode(&deal)?;
-    let sql = format!(
+    let mut sql = format!(
         "UPDATE crm_sales_deal_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,last_action='sales_deals.update',last_reason_code=? WHERE tenant=? AND id=? AND version=?{}",
         owner_guard(Some(target))
     );
@@ -1905,6 +2163,13 @@ pub(super) async fn reopen_typed(
         JsValue::from_f64(input.expected_version as f64),
     ];
     owner_parameters(&mut values, tenant, Some(target));
+    super::sales_pipelines::append_version_guard(
+        &mut sql,
+        &mut values,
+        tenant,
+        deal.stage().pipeline_id().as_str(),
+        pipeline_version,
+    );
     let result = bind(db, &sql, &values)?.run().await;
     let count = result.as_ref().ok().and_then(changes);
     if let Some(changed) = count.filter(|value| *value > 0) {
@@ -1919,6 +2184,10 @@ pub(super) struct DealEventRow {
     pub(super) action: String,
     pub(super) pipeline_id: String,
     pub(super) previous_stage_id: Option<String>,
+    pub(super) previous_pipeline_id: Option<String>,
+    pub(super) previous_catalog_version: Option<i64>,
+    pub(super) completed_exit_checklist: Option<String>,
+    pub(super) close_classification: Option<String>,
     pub(super) stage_id: String,
     pub(super) previous_status: Option<String>,
     pub(super) status: String,
@@ -1944,7 +2213,7 @@ pub(super) async fn list_events(
     size: usize,
 ) -> Result<(Vec<DealEventRow>, Option<String>)> {
     let mut rows=bind(db,
-        "SELECT e.deal_version,e.action,e.pipeline_id,e.previous_stage_id,e.stage_id,e.previous_status,e.status,e.reason_code,e.actor,e.request_id,CAST(e.occurred_at_unix_nanos AS TEXT) AS occurred_at_unix_nanos,e.catalog_version,l.task_id AS linked_task_id,e.initial_routing,e.commercial_close_fact,e.opportunity_team_after FROM crm_sales_deal_events e LEFT JOIN crm_sales_link_delivery_records l ON l.tenant=e.tenant AND l.deal_id=e.deal_id AND l.deal_version=e.deal_version WHERE e.tenant=? AND e.deal_id=? AND e.deal_version<CAST(? AS INTEGER) ORDER BY e.deal_version DESC LIMIT ?",
+        "SELECT e.deal_version,e.action,e.pipeline_id,e.previous_stage_id,e.previous_pipeline_id,e.previous_catalog_version,e.completed_exit_checklist,e.close_classification,e.stage_id,e.previous_status,e.status,e.reason_code,e.actor,e.request_id,CAST(e.occurred_at_unix_nanos AS TEXT) AS occurred_at_unix_nanos,e.catalog_version,l.task_id AS linked_task_id,e.initial_routing,e.commercial_close_fact,e.opportunity_team_after FROM crm_sales_deal_events e LEFT JOIN crm_sales_link_delivery_records l ON l.tenant=e.tenant AND l.deal_id=e.deal_id AND l.deal_version=e.deal_version WHERE e.tenant=? AND e.deal_id=? AND e.deal_version<CAST(? AS INTEGER) ORDER BY e.deal_version DESC LIMIT ?",
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(id),

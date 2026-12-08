@@ -88,6 +88,10 @@ impl GroupRow {
     }
 }
 
+mod partner_grants;
+mod partner_programs;
+mod partner_registration;
+
 mod sales_export;
 mod sales_history;
 
@@ -1565,6 +1569,96 @@ pub(super) fn deal_create_input(
 
 impl sale_wire::DealService for SalesV2Service {
     #[worker::send]
+    async fn set_partner_program(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::SetPartnerProgramRequest>,
+    ) -> ServiceResult<sale_wire::SetPartnerProgramResponse> {
+        self.record_partner_program(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn get_partner_program(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetPartnerProgramRequest>,
+    ) -> ServiceResult<sale_wire::GetPartnerProgramResponse> {
+        self.read_partner_program(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn issue_deal_partner_grant(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::IssueDealPartnerGrantRequest>,
+    ) -> ServiceResult<sale_wire::IssueDealPartnerGrantResponse> {
+        self.issue_partner_grant(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn revoke_deal_partner_grant(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::RevokeDealPartnerGrantRequest>,
+    ) -> ServiceResult<sale_wire::RevokeDealPartnerGrantResponse> {
+        self.revoke_partner_grant(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn get_deal_partner_grant(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetDealPartnerGrantRequest>,
+    ) -> ServiceResult<sale_wire::GetDealPartnerGrantResponse> {
+        self.get_partner_grant(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn list_deal_partner_grants(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::ListDealPartnerGrantsRequest>,
+    ) -> ServiceResult<sale_wire::ListDealPartnerGrantsResponse> {
+        self.list_partner_grants(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn register_deal_partner(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::RegisterDealPartnerRequest>,
+    ) -> ServiceResult<sale_wire::RegisterDealPartnerResponse> {
+        self.register_partner(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn decide_deal_partner(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::DecideDealPartnerRequest>,
+    ) -> ServiceResult<sale_wire::DecideDealPartnerResponse> {
+        self.decide_partner(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn get_deal_partner(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetDealPartnerRequest>,
+    ) -> ServiceResult<sale_wire::GetDealPartnerResponse> {
+        self.get_partner(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn list_deal_partners(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::ListDealPartnersRequest>,
+    ) -> ServiceResult<sale_wire::ListDealPartnersResponse> {
+        self.list_partners(req.to_owned_message()).await
+    }
+
+    #[worker::send]
     async fn get_sales_portfolio(
         &self,
         _ctx: RequestContext,
@@ -2907,6 +3001,12 @@ impl sale_wire::DealService for SalesV2Service {
                 pipeline_id: input.pipeline_id,
                 name: input.name,
                 stages: Self::stage_inputs(&input.stages)?,
+                clone_from: input.clone_from.as_option().map(|origin| {
+                    crm_sales::PipelineRevision {
+                        pipeline_id: origin.pipeline_id.clone(),
+                        version: origin.version,
+                    }
+                }),
             },
             &key,
             &self.d1()?,
@@ -2939,6 +3039,15 @@ impl sale_wire::DealService for SalesV2Service {
                 name: input.name,
                 stages: Self::stage_inputs(&input.stages)?,
                 archived: input.archived,
+                migration: input
+                    .migration
+                    .iter()
+                    .map(|mapping| crm_sales::StageMigrationMapping {
+                        source_stage_id: mapping.source_stage_id.clone(),
+                        target_stage_id: mapping.target_stage_id.clone(),
+                        reason_code: mapping.reason_code.clone(),
+                    })
+                    .collect(),
             },
             &key,
             &self.d1()?,
@@ -3527,6 +3636,18 @@ impl sale_wire::DealService for SalesV2Service {
                 stage_id,
                 status,
                 close_reason_code: input.close_reason_code,
+                transition_reason_code: input.transition_reason_code,
+                transfer: input
+                    .transfer
+                    .as_option()
+                    .map(|value| sales_deals::TransferInput {
+                        source_catalog_version: value.source_catalog_version,
+                        target_catalog_version: value.target_catalog_version,
+                    }),
+                exit_checklist: input
+                    .exit_checklist
+                    .as_option()
+                    .map(Self::checklist_completion),
             },
             &key,
             &self.d1()?,
@@ -3637,6 +3758,11 @@ impl sale_wire::DealService for SalesV2Service {
                 expected_version: version.unwrap_or_default(),
                 outcome: status,
                 reason_code: input.reason_code,
+                classification: match input.close_classification {
+                    x if x == sale_wire::DealCloseClassification::DEAL_CLOSE_CLASSIFICATION_UNSPECIFIED => None,
+                    x if x == sale_wire::DealCloseClassification::DEAL_CLOSE_CLASSIFICATION_CANCELLED => Some(crm_sales::DealCloseClassification::Cancelled),
+                    _ => return Err(ConnectError::invalid_argument("SALES_CLOSE_CLASSIFICATION_INVALID")),
+                },
                 credit_selection: input.credit_selection.as_option().map(|value| {
                     crm_sales::CloseCreditSelection {
                         team_id: value.team_id.clone(),
@@ -3645,6 +3771,10 @@ impl sale_wire::DealService for SalesV2Service {
                     }
                 }),
                 expected_credit_decision: input.expected_credit_decision,
+                exit_checklist: input
+                    .exit_checklist
+                    .as_option()
+                    .map(Self::checklist_completion),
             },
             &key,
             &self.d1()?,
@@ -3804,10 +3934,38 @@ impl sale_wire::DealService for SalesV2Service {
                     kind: kind.into(),
                     pipeline_id: row.pipeline_id,
                     previous_stage_id: row.previous_stage_id.unwrap_or_default(),
+                    previous_pipeline_id: row.previous_pipeline_id,
+                    previous_catalog_version: row.previous_catalog_version,
+                    completed_exit_checklist: row
+                        .completed_exit_checklist
+                        .as_deref()
+                        .map(|raw| {
+                            let evidence: crm_sales::StageChecklistEvidence =
+                                serde_json::from_str(raw).map_err(|_| {
+                                    ConnectError::internal("SALES_CHECKLIST_EVENT_INVALID")
+                                })?;
+                            Ok::<_, ConnectError>(sale_wire::StageChecklistEvidence {
+                                catalog_version: evidence.catalog_version,
+                                items: evidence
+                                    .items
+                                    .iter()
+                                    .map(Self::checklist_item_wire)
+                                    .collect(),
+                                ..Default::default()
+                            })
+                        })
+                        .transpose()?
+                        .into(),
                     stage_id: row.stage_id,
                     previous_status: previous_status.into(),
                     status: status(&row.status)?.into(),
                     reason_code: row.reason_code.unwrap_or_default(),
+                    close_classification: match row.close_classification.as_deref() {
+                        None => sale_wire::DealCloseClassification::DEAL_CLOSE_CLASSIFICATION_UNSPECIFIED,
+                        Some("cancelled") => sale_wire::DealCloseClassification::DEAL_CLOSE_CLASSIFICATION_CANCELLED,
+                        Some(_) => return Err(ConnectError::internal("SALES_CLOSE_CLASSIFICATION_INVALID")),
+                    }
+                    .into(),
                     actor: row.actor,
                     request_id: row.request_id,
                     occurred_at: Some(ContactPointV2Service::timestamp(
@@ -3934,7 +4092,42 @@ impl sale_wire::DealService for SalesV2Service {
             }
             _ => None,
         };
+        let timing = sales_deals::stage_timing(&db, &self.tenant, &deal)
+            .await
+            .map_err(|_| {
+                diagnostics::read_failure(
+                    &self.request_id,
+                    diagnostics::Phase::SalesDealRead,
+                    diagnostics::ReadFailureReason::InternalReadError,
+                );
+                ConnectError::unavailable("SALES_STAGE_TIMING_READ_FAILED")
+            })?;
+        let timing = timing.map(|timing| sale_wire::DealStageTiming {
+            catalog_version: timing.catalog_version,
+            target_duration_seconds: timing.target_duration_seconds,
+            sla_duration_seconds: timing.sla_duration_seconds,
+            entered_at: timing
+                .entered_at
+                .map(ContactPointV2Service::timestamp)
+                .into(),
+            evaluated_at: Some(ContactPointV2Service::timestamp(timing.evaluated_at)).into(),
+            elapsed_seconds: timing.value.elapsed_seconds,
+            target_due_at: timing
+                .value
+                .target_due_at
+                .map(ContactPointV2Service::timestamp)
+                .into(),
+            sla_due_at: timing
+                .value
+                .sla_due_at
+                .map(ContactPointV2Service::timestamp)
+                .into(),
+            target_exceeded: timing.value.target_exceeded,
+            sla_breached: timing.value.sla_breached,
+            ..Default::default()
+        });
         RpcResponse::ok(sale_wire::GetDealResponse {
+            stage_timing: timing.into(),
             deal: Some(Self::convert(&deal)?).into(),
             team_distribution: distribution.map(member_handlers::distribution_wire).into(),
             confirmed_mutation: confirmed_mutation.into(),

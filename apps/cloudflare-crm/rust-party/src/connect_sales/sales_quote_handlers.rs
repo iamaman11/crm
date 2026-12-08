@@ -414,6 +414,14 @@ fn calculation(
                 segment_id: p.segment_id,
                 channel_id: p.channel_id,
                 match_explanation: p.match_explanation,
+                promotion: p
+                    .promotion
+                    .map(|value| proto::crm::contracts::v2::PromotionReference {
+                        source_reference: value.source_reference,
+                        source_version: value.source_version,
+                        ..Default::default()
+                    })
+                    .into(),
                 configuration: configuration.into(),
                 charges,
                 charge_amount: Some(money(&charge_amount.to_string(), currency)?).into(),
@@ -454,6 +462,15 @@ fn quote_wire(
     actor: &access::Actor,
     current: bool,
 ) -> std::result::Result<wire::Quote, ConnectError> {
+    quote_wire_at(event, actor, current, crate::now_nanos())
+}
+
+fn quote_wire_at(
+    event: &owner::Event,
+    actor: &access::Actor,
+    current: bool,
+    now: i64,
+) -> std::result::Result<wire::Quote, ConnectError> {
     let snapshot = event
         .revision_snapshot()
         .map_err(|_| ConnectError::internal("SALES_QUOTE_SNAPSHOT_CORRUPT"))?;
@@ -471,15 +488,26 @@ fn quote_wire(
             ..Default::default()
         });
     let writable = owner::can_mutate(actor);
-    let active = snapshot.expires_at_unix_nanos > crate::now_nanos();
+    let active = snapshot.expires_at_unix_nanos > now;
+    let effective_status = if current
+        && !active
+        && matches!(
+            event.status,
+            QuoteStatus::Draft | QuoteStatus::Submitted | QuoteStatus::Approved
+        ) {
+        QuoteStatus::Expired
+    } else {
+        event.status
+    };
     let live = current && writable && active;
-    let review = current && owner::can_review(actor, event);
+    let review = current && owner::can_review_at(actor, event, now);
     Ok(wire::Quote {
         quote_id: event.quote_id.clone(),
         deal_id: event.deal_id.clone(),
         version: event.version,
         revision: event.revision,
         status: status(event.status).into(),
+        effective_status: status(effective_status).into(),
         author: event.author.clone(),
         expires_at: Some(timestamp(snapshot.expires_at_unix_nanos)).into(),
         calculation: Some(calculation(snapshot.calculation)?).into(),
@@ -590,7 +618,247 @@ impl SalesQuoteV2Service {
     }
 }
 
+fn grant_action(
+    value: buffa::EnumValue<wire::QuoteGrantAction>,
+) -> std::result::Result<crm_sales::quote_grants::QuoteGrantAction, ConnectError> {
+    use crm_sales::quote_grants::QuoteGrantAction as Action;
+    match value {
+        buffa::EnumValue::Known(wire::QuoteGrantAction::QUOTE_GRANT_ACTION_VIEW_QUOTE) => {
+            Ok(Action::ViewQuote)
+        }
+        buffa::EnumValue::Known(wire::QuoteGrantAction::QUOTE_GRANT_ACTION_ACCEPT_QUOTE) => {
+            Ok(Action::AcceptQuote)
+        }
+        _ => Err(ConnectError::invalid_argument(
+            "SALES_QUOTE_GRANT_ACTION_INVALID",
+        )),
+    }
+}
+
+fn grant_wire(value: &crm_sales::quote_grants::QuoteGrant) -> wire::QuoteGrant {
+    use crm_sales::quote_grants::QuoteGrantAction as Action;
+    wire::QuoteGrant {
+        grant_id: value.grant_id.clone(),
+        quote_id: value.quote_id.clone(),
+        quote_revision: value.quote_revision,
+        quote_version: value.quote_version,
+        subject: value.subject.clone(),
+        member_version: value.member_version,
+        action: match value.action {
+            Action::ViewQuote => wire::QuoteGrantAction::QUOTE_GRANT_ACTION_VIEW_QUOTE,
+            Action::AcceptQuote => wire::QuoteGrantAction::QUOTE_GRANT_ACTION_ACCEPT_QUOTE,
+        }
+        .into(),
+        expires_at: Some(timestamp(value.expires_at_unix_nanos)).into(),
+        issued_by: value.issued_by.clone(),
+        issued_at: Some(timestamp(value.issued_at_unix_nanos)).into(),
+        version: value.version,
+        revoked_by: value.revoked_by.clone(),
+        revoked_at: value.revoked_at_unix_nanos.map(timestamp).into(),
+        ..Default::default()
+    }
+}
+
 impl wire::QuoteService for SalesQuoteV2Service {
+    #[worker::send]
+    async fn issue_quote_grant(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::IssueQuoteGrantRequest>,
+    ) -> ServiceResult<wire::IssueQuoteGrantResponse> {
+        let input = req.to_owned_message();
+        id(&input.grant_id)?;
+        id(&input.quote_id)?;
+        let (key, expected) = wire_precondition(input.precondition.as_option(), true)?;
+        let db = self.d1()?;
+        let ctx = owner::Context {
+            db: &db,
+            actor: &self.actor,
+            key: &key,
+            request_id: &self.request_id,
+        };
+        let command = owner::grants::Command::Issue(crm_sales::quote_grants::QuoteGrantIssue {
+            quote_revision: input.quote_revision,
+            quote_version: input.quote_version,
+            subject: input.subject.clone(),
+            action: grant_action(input.action)?,
+            expires_at_unix_nanos: required_time(input.expires_at.as_option())?,
+        });
+        let saved =
+            owner::grants::mutate(&ctx, &input.grant_id, &input.quote_id, expected, command)
+                .await
+                .map_err(|failure| {
+                    diagnostics::mutation_error("IssueQuoteGrant", &self.request_id, failure)
+                })?;
+        let receipt = diagnostics::receipt(
+            "IssueQuoteGrant",
+            &self.request_id,
+            Some(&saved.original_request_id),
+            saved.grant.version,
+            saved.replayed,
+            None,
+        );
+        RpcResponse::ok(wire::IssueQuoteGrantResponse {
+            grant: Some(grant_wire(&saved.grant)).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn revoke_quote_grant(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::RevokeQuoteGrantRequest>,
+    ) -> ServiceResult<wire::RevokeQuoteGrantResponse> {
+        let input = req.to_owned_message();
+        id(&input.grant_id)?;
+        id(&input.quote_id)?;
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let db = self.d1()?;
+        let ctx = owner::Context {
+            db: &db,
+            actor: &self.actor,
+            key: &key,
+            request_id: &self.request_id,
+        };
+        let saved = owner::grants::mutate(
+            &ctx,
+            &input.grant_id,
+            &input.quote_id,
+            expected,
+            owner::grants::Command::Revoke,
+        )
+        .await
+        .map_err(|failure| {
+            diagnostics::mutation_error("RevokeQuoteGrant", &self.request_id, failure)
+        })?;
+        let receipt = diagnostics::receipt(
+            "RevokeQuoteGrant",
+            &self.request_id,
+            Some(&saved.original_request_id),
+            saved.grant.version,
+            saved.replayed,
+            None,
+        );
+        RpcResponse::ok(wire::RevokeQuoteGrantResponse {
+            grant: Some(grant_wire(&saved.grant)).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_quote_grant(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetQuoteGrantRequest>,
+    ) -> ServiceResult<wire::GetQuoteGrantResponse> {
+        let input = req.to_owned_message();
+        id(&input.grant_id)?;
+        let db = self.d1()?;
+        let (grant, effective) =
+            owner::grants::current(&db, &self.actor.tenant, &input.grant_id, crate::now_nanos())
+                .await
+                .map_err(|error| self.read_error(error))?
+                .ok_or_else(|| ConnectError::not_found("SALES_QUOTE_GRANT_NOT_FOUND"))?;
+        let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
+            Some(key) => owner::grants::evidence(&db, &self.actor.tenant, &input.grant_id, key)
+                .await
+                .map_err(|error| self.read_error(error))?,
+            None => None,
+        };
+        RpcResponse::ok(wire::GetQuoteGrantResponse {
+            grant: Some(wire::QuoteGrant {
+                effective: Some(effective),
+                ..grant_wire(&grant)
+            })
+            .into(),
+            confirmed_mutation: evidence
+                .map(
+                    |(version, original_request_id)| core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        resource_version: version,
+                        original_request_id,
+                        ..Default::default()
+                    },
+                )
+                .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_quote_grants(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListQuoteGrantsRequest>,
+    ) -> ServiceResult<wire::ListQuoteGrantsResponse> {
+        let input = req.to_owned_message();
+        id(&input.quote_id)?;
+        let (cursor, size) = page(input.page.as_option())?;
+        if !cursor.is_empty() {
+            id(cursor)?;
+        }
+        self.load(&input.quote_id, None).await?;
+        let (grants, next) = owner::grants::list(
+            &self.d1()?,
+            &self.actor.tenant,
+            &input.quote_id,
+            cursor,
+            size,
+        )
+        .await
+        .map_err(|error| self.read_error(error))?;
+        RpcResponse::ok(wire::ListQuoteGrantsResponse {
+            grants: grants
+                .iter()
+                .map(|(grant, effective)| wire::QuoteGrant {
+                    effective: Some(*effective),
+                    ..grant_wire(grant)
+                })
+                .collect(),
+            page_info: Some(page_info(next)).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn check_quote_grant(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::CheckQuoteGrantRequest>,
+    ) -> ServiceResult<wire::CheckQuoteGrantResponse> {
+        let input = req.to_owned_message();
+        id(&input.quote_id)?;
+        id(&input.grant_id)?;
+        if input.expected_grant_version < 1 {
+            return Err(ConnectError::invalid_argument(
+                "SALES_QUOTE_GRANT_VERSION_INVALID",
+            ));
+        }
+        let grant = owner::grants::check(
+            &self.d1()?,
+            &self.actor,
+            &input.quote_id,
+            &input.grant_id,
+            input.expected_grant_version,
+            grant_action(input.action)?,
+            crate::now_nanos(),
+        )
+        .await
+        .map_err(|error| self.read_error(error))?
+        .ok_or_else(|| ConnectError::permission_denied("SALES_QUOTE_GRANT_DENIED"))?;
+        RpcResponse::ok(wire::CheckQuoteGrantResponse {
+            grant: Some(wire::QuoteGrant {
+                effective: Some(true),
+                ..grant_wire(&grant)
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn create_quote(
         &self,
@@ -833,20 +1101,77 @@ impl wire::QuoteService for SalesQuoteV2Service {
         req: ServiceRequest<'_, wire::ListQuotesRequest>,
     ) -> ServiceResult<wire::ListQuotesResponse> {
         let input = req.to_owned_message();
-        id(&input.deal_id)?;
+        let deal_id = if input.all_deals {
+            if !input.deal_id.is_empty() {
+                return Err(ConnectError::invalid_argument(
+                    "SALES_QUOTE_QUEUE_SCOPE_INVALID",
+                ));
+            }
+            if !owner::can_mutate(&self.actor) {
+                return Err(ConnectError::permission_denied("SALES_QUOTE_QUEUE_DENIED"));
+            }
+            None
+        } else {
+            id(&input.deal_id)?;
+            Some(input.deal_id.as_str())
+        };
+        let status = input
+            .status
+            .map(|value| match value {
+                buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_DRAFT) => {
+                    Ok(QuoteStatus::Draft)
+                }
+                buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_SUBMITTED) => {
+                    Ok(QuoteStatus::Submitted)
+                }
+                buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_APPROVED) => {
+                    Ok(QuoteStatus::Approved)
+                }
+                buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_REJECTED) => {
+                    Ok(QuoteStatus::Rejected)
+                }
+                buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_ACCEPTED) => {
+                    Ok(QuoteStatus::Accepted)
+                }
+                buffa::EnumValue::Known(wire::QuoteStatus::QUOTE_STATUS_EXPIRED) => {
+                    Ok(QuoteStatus::Expired)
+                }
+                _ => Err(ConnectError::invalid_argument(
+                    "SALES_QUOTE_QUEUE_STATUS_INVALID",
+                )),
+            })
+            .transpose()?;
         let (cursor, size) = page(input.page.as_option())?;
+        if !cursor.is_empty() {
+            id(cursor)?;
+        }
+        if input.reviewable_only
+            && (!input.all_deals || self.actor.identity.starts_with("service:"))
+        {
+            return Err(ConnectError::invalid_argument(
+                "SALES_QUOTE_REVIEW_QUEUE_SCOPE_INVALID",
+            ));
+        }
+        let now = crate::now_nanos();
         let (events, next) = owner::list(
             &self.d1()?,
             &self.actor.tenant,
-            &input.deal_id,
-            cursor,
-            size,
+            owner::QuoteListQuery {
+                deal_id,
+                status,
+                reviewer: input
+                    .reviewable_only
+                    .then_some(self.actor.identity.as_str()),
+                now,
+                cursor,
+                size,
+            },
         )
         .await
         .map_err(|error| self.read_error(error))?;
         let quotes = events
             .iter()
-            .map(|event| quote_wire(event, &self.actor, true))
+            .map(|event| quote_wire_at(event, &self.actor, true, now))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         RpcResponse::ok(wire::ListQuotesResponse {
             quotes,

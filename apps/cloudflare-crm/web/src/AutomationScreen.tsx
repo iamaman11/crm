@@ -1,12 +1,14 @@
 import {useCallback,useState} from "react";
-import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,MemberRole,
-  AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus} from "@ultimate-crm/client/cloudflare";
+import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
+  AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
+  AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun} from "@ultimate-crm/client/cloudflare";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {taskHref} from "./routes";
 import {allMembers,humanMember} from "./memberCatalog";
+import {AccountPicker} from "./Pickers";
 
 // Exhaustive presentation of the server's typed disposition, not a rule engine.
 function runDisposition(value:AutomationRunDisposition) {
@@ -15,14 +17,24 @@ function runDisposition(value:AutomationRunDisposition) {
       return {title:"Задача подтверждена",detail:"",retry:false};
     case AutomationRunDisposition.RETRY_READY:
       return {title:"Готово к повтору",detail:"Повторяется только сохранённое намерение.",retry:true};
+    case AutomationRunDisposition.CONDITION_FALSE:
+      return {title:"Условие не выполнено",detail:"Решение сохранено; задача не создаётся.",retry:false};
+    case AutomationRunDisposition.CONDITION_UNKNOWN:
+      return {title:"Недостаточно данных",detail:"Неизвестный факт не разрешает выполнение. Решение сохранено.",retry:false};
+    case AutomationRunDisposition.AUTHORITY_MISSING:
+      return {title:"Полномочие отозвано",detail:"Полномочие автора закреплённой версии или инициатора отложенного запуска больше недействительно. Отмените запуск; для новых источников опубликуйте правило от действующего администратора.",retry:false};
     case AutomationRunDisposition.WAITING_ASSIGNEE:
       return {title:"Ожидает ответственного",detail:"Ответственный неактивен. Восстановите доступ и обновите историю.",retry:false};
     case AutomationRunDisposition.RULE_SUPERSEDED:
-      return {title:"Исполнение прекращено",detail:"Версия правила отключена или заменена. Новая задача по этому запуску запрещена.",retry:false};
+      return {title:"Исполнение прекращено",detail:"Правило было отключено после запуска. Новая задача по этому запуску запрещена.",retry:false};
     case AutomationRunDisposition.RECONCILE_RECEIPT:
       return {title:"Требуется сверка подтверждения",detail:"Найдено возможное подтверждение Task. Rust сверит исходное намерение без новой задачи.",retry:true};
     case AutomationRunDisposition.EXECUTING:
       return {title:"Выполняется",detail:"Другой запрос владеет временным правом исполнения.",retry:false};
+    case AutomationRunDisposition.WAITING_TIME:
+      return {title:"Ожидает срока",detail:"Сохранённое намерение продолжится по Cron после указанного срока.",retry:false};
+    case AutomationRunDisposition.FAILED:
+      return {title:"Действие отклонено",detail:"Исходный владелец отклонил намерение. Автоматический повтор запрещён; проверьте причину.",retry:false};
     case AutomationRunDisposition.BACKOFF:
       return {title:"Пауза перед повтором",detail:"Обновите историю после наступления срока следующей попытки.",retry:false};
     case AutomationRunDisposition.ATTEMPTS_EXHAUSTED:
@@ -72,12 +84,34 @@ function triggerLabel(trigger:AutomationTrigger) {
   switch(trigger) {
     case AutomationTrigger.INTERACTION_CREATED: return "Взаимодействие создано";
     case AutomationTrigger.DEAL_CREATED: return "Сделка создана";
+    case AutomationTrigger.DEAL_CHANGED: return "Сделка изменена";
+    case AutomationTrigger.CASE_ASSIGNMENT_CHANGED: return "Назначение обращения изменено";
+    case AutomationTrigger.HEALTH_THRESHOLD_CROSSED: return "Изменилась категория здоровья клиента";
+    case AutomationTrigger.TASK_ASSIGNMENT_CHANGED: return "Владелец задачи изменён";
     case AutomationTrigger.TASK_OVERDUE: return "Задача просрочена";
+    case AutomationTrigger.SCHEDULE_DUE: return "Расписание";
+    case AutomationTrigger.IMPORT_FINISHED: return "Итог импорта данных";
     default: return "Неизвестный источник";
   }
 }
 function automationErrorLabel(code:string) {
   switch(code) {
+    case "AUTOMATION_WAIT_CALENDAR_NOT_FOUND":
+    case "AUTOMATION_WAIT_CALENDAR_INVALID":
+    case "AUTOMATION_WAIT_CALENDAR_DEADLINE_INVALID":
+      return "Закреплённый рабочий календарь недоступен или срок вне его расчётного горизонта. Проверьте версию календаря; этот запуск не будет выполнен.";
+    case "AUTOMATION_HEALTH_SOURCE_MISSING":
+      return "Исходные снимки здоровья клиента не подтверждены. Проверьте историю Customer Success.";
+    case "AUTOMATION_TASK_ASSIGNMENT_SOURCE_MISSING":
+      return "Исходное изменение владельца задачи не подтверждено. Проверьте историю задачи.";
+    case "AUTOMATION_CASE_SOURCE_MISSING":
+      return "Исходное событие назначения обращения не подтверждено. Проверьте историю обращения.";
+    case "AUTOMATION_SCHEDULE_LOCAL_TIME_INVALID":
+      return "Местное время или часовой пояс недопустимы. Укажите однозначное время для всех дат серии.";
+    case "AUTOMATION_SCHEDULE_CALENDAR_INVALID":
+      return "Недопустимый календарный интервал, количество или сочетание параметров расписания.";
+    case "AUTOMATION_SCHEDULE_SOURCE_INVALID":
+      return "Такт расписания не соответствует закреплённой версии правила или клиенту.";
     case "AUTOMATION_TASK_SOURCE_STALE":
       return "Исходная задача завершена или перенесена до создания результата.";
     case "AUTOMATION_TASK_OWNER_UNAVAILABLE":
@@ -105,10 +139,76 @@ function parseRunResource(resourceId:string) {
   let expectedRuleVersion:bigint;
   try { expectedRuleVersion=BigInt(version); } catch { throw Error("Некорректная версия запуска"); }
   const supportedTypes:number[]=[AutomationTrigger.INTERACTION_CREATED,
-    AutomationTrigger.DEAL_CREATED,AutomationTrigger.TASK_OVERDUE];
+    AutomationTrigger.DEAL_CREATED,AutomationTrigger.DEAL_CHANGED,AutomationTrigger.CASE_ASSIGNMENT_CHANGED,AutomationTrigger.HEALTH_THRESHOLD_CROSSED,AutomationTrigger.TASK_ASSIGNMENT_CHANGED,AutomationTrigger.TASK_OVERDUE,AutomationTrigger.SCHEDULE_DUE,AutomationTrigger.IMPORT_FINISHED];
   if(!ruleId||!sourceId||expectedRuleVersion<1n||!supportedTypes.includes(parsedType))
     throw Error("Некорректный исходный запуск");
   return {ruleId,sourceType:parsedType as AutomationTrigger,sourceId,expectedRuleVersion};
+}
+
+type ConditionDraft={field:Field;operator:Op;value:string;negate:boolean};
+const newPredicate=():ConditionDraft=>({field:Field.ACCOUNT_ID,operator:Op.EQUAL,value:"",negate:false});
+const presence=(operator:Op)=>operator===Op.IS_MISSING||operator===Op.IS_PRESENT;
+const healthScoreField=(field:Field)=>field===Field.PREVIOUS_HEALTH_SCORE||field===Field.CURRENT_HEALTH_SCORE;
+const importCountField=(field:Field)=>[Field.IMPORT_SUCCEEDED_ROWS,Field.IMPORT_INVALID_ROWS,Field.IMPORT_TOTAL_ROWS,Field.IMPORT_CHECKPOINT].includes(field);
+const integerField=(field:Field)=>field===Field.SOURCE_VERSION||healthScoreField(field)||importCountField(field);
+function conditionOperators(field:Field) {
+  return [
+    {value:Op.EQUAL,label:"Равно"},
+    {value:Op.NOT_EQUAL,label:"Не равно"},
+    ...(integerField(field)?[{value:Op.AT_LEAST,label:"Не меньше"},{value:Op.AT_MOST,label:"Не больше"}]:[]),
+    ...(field===Field.DEAL_ID?[{value:Op.IS_MISSING,label:"Отсутствует"},{value:Op.IS_PRESENT,label:"Присутствует"}]:[])
+  ];
+}
+
+function scheduleDescription(rule:AutomationRule) {
+  const frequency=rule.scheduleCalendarFrequency;
+  const repeat=frequency!==AutomationCalendarFrequency.UNSPECIFIED?
+    "Календарь "+(rule.scheduleTimezone||"UTC")+": "+({1:"дни",2:"недели",3:"месяцы"}[frequency as 1|2|3]??"неизвестно")+
+      " · Интервал "+rule.scheduleCalendarInterval.toString()+" · Количество "+rule.scheduleCalendarCount.toString():
+    rule.scheduleIntervalSeconds===0n?"Однократно":"Интервал "+rule.scheduleIntervalSeconds.toString()+" сек.";
+  return "Клиент: "+rule.scheduleAccountId+" · Первый срок UTC: "+new Date(Number(rule.scheduleStartMillis)).toISOString()+" · "+repeat+
+    (rule.scheduleTimezone?" · Местный старт: "+rule.scheduleLocalStart:"");
+}
+
+// Explicit read-only inspection; mount the query only on operator request.
+function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
+  const definition=useQuery(useCallback(async(signal:AbortSignal)=>
+    (await api.automations.getAutomationRule({ruleId,version},{signal})).rule,[ruleId,version]));
+  const rule=definition.data;
+  return <section aria-label="Закреплённая версия правила">
+    <QueryNotice query={definition}/>
+    {rule&&<>
+      <h3>Опубликованная версия {rule.version.toString()}</h3>
+      <p>Название задачи: {rule.taskSubject}</p>
+      <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
+        {rule.enabled?" Активно при публикации":" Отключено при публикации"}</p>
+      <p>Срок задачи после начала создания: {rule.dueAfterSeconds.toString()} сек. · Ожидание: {rule.waitAfterSeconds.toString()} сек.</p>
+      {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>Клиент для задачи по импорту: {rule.importAccountId}</p>}
+      {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
+      {rule.waitCalendarId&&<p>Календарь: {rule.waitCalendarId} · v{rule.waitCalendarVersion.toString()}</p>}
+      <p>Повторы: {rule.retryAttemptLimit===0n?"5":rule.retryAttemptLimit.toString()} · Базовая задержка:
+        {" "}{rule.retryDelaySeconds===0n?"5":rule.retryDelaySeconds.toString()} сек.</p>
+      {rule.conditions?<ol>{rule.conditions.anyOf.map((group,index)=><li key={index}>
+        Группа ИЛИ {index+1}<ul>{group.allOf.map((predicate,position)=><li key={position}>
+          {predicate.negate?"НЕ ":""}{Field[predicate.field]} ·
+          {" "}{conditionOperators(predicate.field).find(op=>op.value===predicate.operator)?.label??Op[predicate.operator]}
+          {" "}{predicate.textOperand??predicate.integerOperand?.toString()??""}
+        </li>)}</ul>
+      </li>)}</ol>:<p>Без дополнительных условий.</p>}
+      {rule.approvalPolicy&&<p>{approvalModeLabel(rule.approvalPolicy.mode)} ·
+        {" "}{rule.approvalPolicy.firstApprover}{rule.approvalPolicy.secondApprover&&" / "+rule.approvalPolicy.secondApprover}
+        {" · "}{rule.approvalPolicy.joinAny?"Достаточно одного одобрения":"Все требуемые решения"}
+        {" · "}Ожидание {rule.approvalPolicy.delaySeconds.toString()} сек.; истечение {rule.approvalPolicy.expirySeconds.toString()} сек.</p>}
+      {rule.approvalPolicy&&rule.approvalPolicy.escalationSlot>0n&&<p>Эскалация шага {rule.approvalPolicy.escalationSlot.toString()} через {rule.approvalPolicy.escalationAfterSeconds.toString()} сек. → {rule.approvalPolicy.escalationApprover}</p>}
+    </>}
+  </section>;
+}
+function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
+  const [open,setOpen]=useState(false);
+  return <>
+    <Button variant="secondary" onClick={()=>setOpen(!open)}>{open?"Скрыть версию правила":"Показать версию правила"}</Button>
+    {open&&<PublishedRuleDetails ruleId={ruleId} version={version}/>}
+  </>;
 }
 
 // The screen is ONLY a generated Connect/Rust projection. No browser rule
@@ -121,14 +221,33 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const [subject,setSubject]=useState("");
   const [assignee,setAssignee]=useState("");
   const [delay,setDelay]=useState("0");
+  const [executionWait,setExecutionWait]=useState("0");
+  const [waitCalendar,setWaitCalendar]=useState<{id:string;version:bigint}>();
+  const [calendarCursor,setCalendarCursor]=useState("");
+  const [attemptLimit,setAttemptLimit]=useState("0");
+  const [retryDelay,setRetryDelay]=useState("0");
   const [enabled,setEnabled]=useState(false);
   const [approvalMode,setApprovalMode]=useState(AutomationApprovalMode.UNSPECIFIED);
+  const [joinAny,setJoinAny]=useState(false);
+  const [delegateByRun,setDelegateByRun]=useState<Record<string,string>>({});
   const [firstApprover,setFirstApprover]=useState("");
   const [secondApprover,setSecondApprover]=useState("");
   const [approvalDelay,setApprovalDelay]=useState("0");
   const [approvalExpiry,setApprovalExpiry]=useState("86400");
+  const [escalationSlot,setEscalationSlot]=useState("0");
+  const [escalationApprover,setEscalationApprover]=useState("");
+  const [escalationAfter,setEscalationAfter]=useState("3600");
+  const [conditions,setConditions]=useState<ConditionDraft[][]>([]);
   const [trigger,setTrigger]=useState<AutomationTrigger>(AutomationTrigger.INTERACTION_CREATED);
   const [interactionId,setInteractionId]=useState(initialInteractionId);
+  const [scheduleAccount,setScheduleAccount]=useState("");
+  const [scheduleStart,setScheduleStart]=useState("");
+  const [scheduleInterval,setScheduleInterval]=useState("0");
+  const [calendarFrequency,setCalendarFrequency]=useState(AutomationCalendarFrequency.UNSPECIFIED);
+  const [calendarInterval,setCalendarInterval]=useState("1");
+  const [calendarCount,setCalendarCount]=useState("12");
+  const [scheduleTimezone,setScheduleTimezone]=useState("");
+  const [scheduleLocalStart,setScheduleLocalStart]=useState("");
   const [runFilter,setRunFilter]=useState("");
   const me=useQuery(useCallback(async(signal:AbortSignal)=>
     (await api.members.getMyMembership({}, {signal})).member,[]));
@@ -136,6 +255,11 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
   const members=useQuery(useCallback(allMembers,[]));
   const eligible=members.data?.filter(m=>m.active&&humanMember(m.email))??[];
   const approvers=eligible.filter(m=>m.role===MemberRole.ADMIN);
+  const calendars=useQuery(useCallback(async(signal:AbortSignal)=>
+    api.supportSla.listBusinessCalendars({page:{pageSize:25,pageToken:calendarCursor}},{signal}),[calendarCursor]));
+  const calendarOptions=calendars.data?.calendars.filter(calendar=>calendar.active)??[];
+  const calendarKey=(id:string,version:bigint)=>JSON.stringify([id,version.toString()]);
+  const selectedCalendar=waitCalendar?calendarKey(waitCalendar.id,waitCalendar.version):"";
   const rules=useQuery(useCallback(async(signal:AbortSignal)=>
     api.automations.listAutomationRules({page:{pageSize:25,pageToken:ruleCursor}},{signal}),
   [ruleCursor]));
@@ -190,31 +314,49 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
     refresh:async()=>{await runs.reload();}
   });
   const resetApproval=()=>{
-    setApprovalMode(AutomationApprovalMode.UNSPECIFIED);setFirstApprover("");
+    setApprovalMode(AutomationApprovalMode.UNSPECIFIED);setJoinAny(false);setFirstApprover("");
     setSecondApprover("");setApprovalDelay("0");setApprovalExpiry("86400");
+    setEscalationSlot("0");setEscalationApprover("");setEscalationAfter("3600");
   };
   const reset=()=>{
     setEditing(undefined);setDraftId(newId());setSubject("");setAssignee("");
-    setDelay("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);
-    resetApproval();ruleMutation.changed();
+    setDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(AutomationTrigger.INTERACTION_CREATED);
+    setScheduleAccount("");setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");setScheduleTimezone("");setScheduleLocalStart("");
+    setConditions([]);resetApproval();ruleMutation.changed();
   };
   const beginEdit=(rule:AutomationRule)=>{
     setEditing(rule);setDraftId(rule.ruleId);setSubject(rule.taskSubject);
     setAssignee(rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));
+    setExecutionWait(String(rule.waitAfterSeconds));
+    setWaitCalendar(rule.waitCalendarId?{id:rule.waitCalendarId,version:rule.waitCalendarVersion}:undefined);
+    setAttemptLimit(String(rule.retryAttemptLimit));setRetryDelay(String(rule.retryDelaySeconds));
     setEnabled(rule.enabled);setTrigger(rule.trigger);
+    setScheduleAccount(rule.trigger===AutomationTrigger.IMPORT_FINISHED?rule.importAccountId:rule.scheduleAccountId);setScheduleStart(rule.scheduleStartMillis>0n?new Date(Number(rule.scheduleStartMillis)).toISOString():"");
+    setScheduleInterval(String(rule.scheduleIntervalSeconds));
+    setCalendarFrequency(rule.scheduleCalendarFrequency);
+    setCalendarInterval(String(rule.scheduleCalendarInterval||1n));
+    setCalendarCount(String(rule.scheduleCalendarCount||12n));
+    setScheduleTimezone(rule.scheduleTimezone);setScheduleLocalStart(rule.scheduleLocalStart);
+    setConditions(rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>({
+      field:predicate.field,operator:predicate.operator,value:predicate.textOperand??predicate.integerOperand?.toString()??"",negate:predicate.negate
+    })))??[]);
     setApprovalMode(rule.approvalPolicy?.mode??AutomationApprovalMode.UNSPECIFIED);
+    setJoinAny(rule.approvalPolicy?.joinAny??false);
     setFirstApprover(rule.approvalPolicy?.firstApprover??"");
     setSecondApprover(rule.approvalPolicy?.secondApprover??"");
     setApprovalDelay(String(rule.approvalPolicy?.delaySeconds??0n));
     setApprovalExpiry(String(rule.approvalPolicy?.expirySeconds??86400n));
+    setEscalationSlot(String(rule.approvalPolicy?.escalationSlot??0n));
+    setEscalationApprover(rule.approvalPolicy?.escalationApprover??"");
+    setEscalationAfter(String(rule.approvalPolicy?.escalationAfterSeconds||3600n));
     ruleMutation.changed();
   };
   const pending=ruleMutation.busy||ruleMutation.pending||runMutation.busy||runMutation.pending||
     cancelMutation.busy||cancelMutation.pending||approvalMutation.busy||approvalMutation.pending;
-  const decide=(run:AutomationRun,decision:AutomationApprovalDecision)=>{
+  const decide=(run:AutomationRun,decision:AutomationApprovalDecision,delegateEmail="")=>{
     void approvalMutation.runIntent(()=>prepareMutation(api.automations.decideAutomationApproval,{
-      ruleId:run.ruleId,ruleVersion:run.ruleVersion,sourceId:run.sourceId,
-      expectedTaskId:run.taskId,decision,precondition:{idempotencyKey:approvalMutation.key}
+      ruleId:run.ruleId,ruleVersion:run.ruleVersion,sourceId:run.sourceId,sourceType:run.sourceType,
+      expectedTaskId:run.taskId,decision,delegateEmail,precondition:{idempotencyKey:approvalMutation.key}
     },runResource(run.ruleId,run.sourceType,run.sourceId,run.ruleVersion)),async()=>{await runs.reload();});
   };
   const executeRun=(ruleId:string,sourceId:string,version:bigint)=>
@@ -225,10 +367,10 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
       if(runFilter===ruleId&&runCursor==="")await runs.reload();
       else {setRunFilter(ruleId);setRunCursor("");}
     });
-  return <>
+  return <div style={{minWidth:0,overflowWrap:"anywhere"}}>
     <PageHeader title="Автоматизация"
-      description="Типизированные правила Activities. Создание сделки и просрочка задачи обрабатываются Cron в Rust/D1 даже при закрытом браузере; Interaction сохраняет ручной сценарий."/>
-    <p>Плановый запуск выполняется каждые пять минут. История, повторы, отмена и сверка подтверждений принадлежат одному серверному журналу.</p>
+      description="Настройте, когда создавать задачу, кому её назначить и нужно ли согласование. Автоматические правила работают даже при закрытом CRM."/>
+    <p>Автоматические правила проверяются каждые пять минут. Решения, попытки, отмены и результаты видны в истории запусков.</p>
     <QueryNotice query={me}/>
     <section aria-label="Правила автоматизации">
       <h2>Правила</h2>
@@ -237,11 +379,17 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         <p>ID: {rule.ruleId} · Версия: {rule.version.toString()} ·
           {rule.enabled?" Активно":" Отключено"}</p>
         <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
-          Срок после запуска: {rule.dueAfterSeconds.toString()} сек.</p>
+          Срок после начала создания задачи: {rule.dueAfterSeconds.toString()} сек.</p>
+        {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>Клиент для задачи по импорту: {rule.importAccountId}</p>}
+      {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
+        {rule.waitAfterSeconds>0n&&<p>Ожидание до выполнения: {rule.waitAfterSeconds.toString()} сек.
+          {rule.waitCalendarId?" · Рабочий календарь "+rule.waitCalendarId+" · Версия "+rule.waitCalendarVersion.toString():" · UTC"}</p>}
+        {rule.conditions&&<p>Условия: {rule.conditions.anyOf.length} групп (ИЛИ), внутри каждой — И.</p>}
         {rule.approvalPolicy&&<p>{approvalModeLabel(rule.approvalPolicy.mode)} ·
           {" "}{rule.approvalPolicy.firstApprover}{rule.approvalPolicy.secondApprover&&" / "+rule.approvalPolicy.secondApprover}
           {" · "}Ожидание {rule.approvalPolicy.delaySeconds.toString()} сек.;
           срок согласования {rule.approvalPolicy.expirySeconds.toString()} сек.</p>}
+        {rule.approvalPolicy&&rule.approvalPolicy.escalationSlot>0n&&<p>Эскалация шага {rule.approvalPolicy.escalationSlot.toString()} через {rule.approvalPolicy.escalationAfterSeconds.toString()} сек. → {rule.approvalPolicy.escalationApprover}</p>}
         {isAdmin&&<>
           <Button variant="secondary" disabled={pending}
             onClick={()=>beginEdit(rule)}>Редактировать</Button>{" "}
@@ -267,7 +415,18 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             void ruleMutation.reportError(new Error("Срок должен быть от 0 до 31536000 секунд"));
             return;
           }
-          const gated=trigger===AutomationTrigger.DEAL_CREATED&&approvalMode!==AutomationApprovalMode.UNSPECIFIED;
+          const executionSeconds=Number(executionWait);
+          if(!Number.isSafeInteger(executionSeconds)||executionSeconds<0||executionSeconds>31_536_000){
+            void ruleMutation.reportError(new Error("Ожидание должно быть от 0 до 31536000 секунд"));
+            return;
+          }
+          const attempts=Number(attemptLimit),backoff=Number(retryDelay);
+          if(!Number.isSafeInteger(attempts)||attempts<0||attempts>5||
+            !Number.isSafeInteger(backoff)||backoff<0||backoff>3600){
+            void ruleMutation.reportError(new Error("Число попыток: 0–5, начальная задержка: 0–3600 секунд; 0 — по умолчанию"));
+            return;
+          }
+          const gated=approvalMode!==AutomationApprovalMode.UNSPECIFIED;
           const wait=Number(approvalDelay),expiry=Number(approvalExpiry);
           if(gated&&(!Number.isSafeInteger(wait)||!Number.isSafeInteger(expiry)||wait<0||
             expiry<=wait||expiry>2_592_000||!firstApprover||
@@ -275,14 +434,64 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             void ruleMutation.reportError(new Error("Выберите разных согласующих и допустимые сроки ожидания и истечения."));
             return;
           }
+          const escalate=gated&&escalationSlot!=="0";
+          const escalationSeconds=Number(escalationAfter);
+          if(escalate&&(!escalationApprover||[firstApprover,secondApprover].includes(escalationApprover)||
+            !Number.isSafeInteger(escalationSeconds)||escalationSeconds<1||escalationSeconds>=expiry||
+            (escalationSlot==="2"&&approvalMode===AutomationApprovalMode.SINGLE))){
+            void ruleMutation.reportError(new Error("Эскалация: отдельный администратор и срок до истечения согласования."));
+            return;
+          }
+          if(conditions.some(group=>group.length===0||group.some(predicate=>
+            !presence(predicate.operator)&&(!predicate.value.trim()||
+              (predicate.field===Field.SOURCE_VERSION&&(!/^[1-9][0-9]*$/.test(predicate.value)||
+                BigInt(predicate.value)>9_223_372_036_854_775_807n))||
+              (healthScoreField(predicate.field)&&(!/^(0|[1-9][0-9]?)$|^100$/.test(predicate.value)))||
+              (importCountField(predicate.field)&&(!/^(0|[1-9][0-9]{0,4}|100000)$/.test(predicate.value))))))){
+            void ruleMutation.reportError(new Error("Заполните условия совместимыми идентификаторами, положительными версиями или баллами от 0 до 100."));
+            return;
+          }
+          const scheduled=trigger===AutomationTrigger.SCHEDULE_DUE;
+          const importFinished=trigger===AutomationTrigger.IMPORT_FINISHED;
+          if(importFinished&&!scheduleAccount.trim()){
+            void ruleMutation.reportError(new Error("Выберите клиента для задачи по результату импорта."));return;
+          }
+          const calendarSeries=calendarFrequency!==AutomationCalendarFrequency.UNSPECIFIED;
+          const localSeries=calendarSeries&&scheduleTimezone.trim()!=="";
+          const scheduleMillis=localSeries?0:Date.parse(scheduleStart),interval=calendarSeries?0:Number(scheduleInterval);
+          const civilInterval=Number(calendarInterval),civilCount=Number(calendarCount);
+          if(scheduled&&(!scheduleAccount.trim()||
+            (localSeries?!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(scheduleLocalStart):
+              (!scheduleStart.endsWith("Z")||!Number.isSafeInteger(scheduleMillis)||scheduleMillis<=0||scheduleMillis>8_000_000_000_000))||
+            !Number.isSafeInteger(interval)||interval<0||interval>31_536_000)){
+            void ruleMutation.reportError(new Error("Выберите клиента, укажите дату UTC с Z или местное время с секундами и допустимый интервал повторения."));
+            return;
+          }
+          if(scheduled&&calendarSeries&&(!Number.isSafeInteger(civilInterval)||civilInterval<1||civilInterval>120||
+            !Number.isSafeInteger(civilCount)||civilCount<1||civilCount>256)){
+            void ruleMutation.reportError(new Error("Календарный интервал: 1–120, количество дат: 1–256."));
+            return;
+          }
           const id=editing?.ruleId??draftId;
           void ruleMutation.runIntent(()=>prepareMutation(api.automations.putAutomationRule,{
             ruleId:id,trigger,enabled,
             taskSubject:subject.trim(),assigneeEmail:assignee,
-            dueAfterSeconds:BigInt(seconds),
+            ...(scheduled?{scheduleAccountId:scheduleAccount.trim(),scheduleStartMillis:BigInt(scheduleMillis),scheduleIntervalSeconds:BigInt(interval),
+              ...(calendarSeries?{scheduleCalendarFrequency:calendarFrequency,scheduleCalendarInterval:BigInt(civilInterval),scheduleCalendarCount:BigInt(civilCount),
+                ...(localSeries?{scheduleTimezone:scheduleTimezone.trim(),scheduleLocalStart}:{})}:{})}:{}),
+            ...(importFinished?{importAccountId:scheduleAccount.trim()}:{}),
+            dueAfterSeconds:BigInt(seconds),waitAfterSeconds:BigInt(executionSeconds),
+            retryAttemptLimit:BigInt(attempts),retryDelaySeconds:BigInt(backoff),
+            ...(executionSeconds>0&&waitCalendar?{waitCalendarId:waitCalendar.id,waitCalendarVersion:waitCalendar.version}:{}),
+            ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({allOf:group.map(predicate=>({
+              field:predicate.field,operator:predicate.operator,negate:predicate.negate,
+              ...(presence(predicate.operator)?{}:integerField(predicate.field)?
+                {integerOperand:BigInt(predicate.value)}:{textOperand:predicate.value.trim()})
+            }))}))}}:{}),
             ...(gated?{approvalPolicy:{mode:approvalMode,firstApprover,
               secondApprover:approvalMode===AutomationApprovalMode.SINGLE?"":secondApprover,
-              delaySeconds:BigInt(wait),expirySeconds:BigInt(expiry)}}:{}),
+              delaySeconds:BigInt(wait),expirySeconds:BigInt(expiry),joinAny:approvalMode===AutomationApprovalMode.PARALLEL&&joinAny,
+              ...(escalate?{escalationSlot:BigInt(escalationSlot),escalationApprover,escalationAfterSeconds:BigInt(escalationSeconds)}:{})}}:{}),
             precondition:{idempotencyKey:ruleMutation.key,
               ...(editing?{expectedVersion:editing.version}:{})}
           },id),async()=>{
@@ -292,13 +501,19 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
           });
         }}>
           <h3>{editing?"Изменить правило":"Создать правило"}</h3>
-          <p>Выберите источник и сотрудника. Действие всегда создаётся исходным Rust Task owner.
-            Деактивация правила запрещает новые исполнения; история сохраняется.</p>
+          <p>Выберите событие, название задачи и ответственного. При необходимости добавьте условия, ожидание и согласование.
+            Отключение правила запрещает новые исполнения; история сохраняется.</p>
           <SelectField label="Событие запуска" value={String(trigger)}
             onChange={e=>{const next=Number(e.target.value) as AutomationTrigger;setTrigger(next);
-              if(next!==AutomationTrigger.DEAL_CREATED)resetApproval();ruleMutation.changed();}}>
+              ruleMutation.changed();}}>
             <option value={AutomationTrigger.INTERACTION_CREATED}>Взаимодействие создано (ручной запуск)</option>
+            <option value={AutomationTrigger.SCHEDULE_DUE}>Расписание</option>
+            <option value={AutomationTrigger.IMPORT_FINISHED}>Итог импорта данных</option>
             <option value={AutomationTrigger.DEAL_CREATED}>Сделка создана (автоматически)</option>
+            <option value={AutomationTrigger.DEAL_CHANGED}>Сделка изменена (событие истории Sales)</option>
+            <option value={AutomationTrigger.CASE_ASSIGNMENT_CHANGED}>Ответственный, команда или очередь обращения изменены (связанное обращение)</option>
+            <option value={AutomationTrigger.HEALTH_THRESHOLD_CROSSED}>Изменилась категория здоровья клиента (балл пересёк границу категории)</option>
+            <option value={AutomationTrigger.TASK_ASSIGNMENT_CHANGED}>Владелец задачи изменён (сотрудник или команда)</option>
             <option value={AutomationTrigger.TASK_OVERDUE}>Задача просрочена (автоматически)</option>
           </SelectField>
           <TextField label="Название новой задачи" value={subject} required
@@ -309,15 +524,150 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
             {eligible.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
           </SelectField>
           <QueryNotice query={members}/>
-          <TextField label="Срок после выполнения (секунды; 0 — без срока)"
+          <TextField label="Срок после начала создания задачи (секунды; 0 — без срока)"
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);ruleMutation.changed();}}/>
-          {trigger===AutomationTrigger.DEAL_CREATED&&<fieldset>
-            <legend>Согласование новой сделки</legend>
-            <p>Срок задачи фиксируется при запуске. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока.</p>
+          {trigger===AutomationTrigger.TASK_OVERDUE&&<p>Одна задача на каждый эпизод просрочки. Перенос срока создаёт новый эпизод; редактирование правила само по себе не повторяет запуск. Завершённые задачи не запускают правило.</p>}
+          {trigger===AutomationTrigger.IMPORT_FINISHED&&<>
+            <AccountPicker label="Клиент для задачи по импорту" value={scheduleAccount} onSelect={id=>{setScheduleAccount(id);ruleMutation.changed();}}/>
+            <p>Один итог на импорт: завершён полностью, частично, все строки отклонены или отменён. Клиент — явно выбранное место назначения задачи, не каждый импортированный Party.</p>
+          </>}
+          {trigger===AutomationTrigger.SCHEDULE_DUE&&<>
+            <p>Такты до первой публикации версии не запускаются; пропущенные в период действия версии догоняются по очереди даже после редактирования. Календарная серия сохраняет время суток выбранного часового пояса и исходный день месяца.</p>
+            <AccountPicker label="Клиент для расписания" value={scheduleAccount}
+              onSelect={id=>{setScheduleAccount(id);ruleMutation.changed();}}/>
+            {(calendarFrequency===AutomationCalendarFrequency.UNSPECIFIED||!scheduleTimezone.trim())&&
+              <TextField label="Первый срок UTC (ISO, с Z)" value={scheduleStart} required
+                onChange={event=>{setScheduleStart(event.target.value);ruleMutation.changed();}}/>}
+            <SelectField label="Тип повторения" value={String(calendarFrequency)}
+              onChange={event=>{setCalendarFrequency(Number(event.target.value) as AutomationCalendarFrequency);ruleMutation.changed();}}>
+              <option value="0">Однократно или интервал секунд</option>
+              <option value="1">Календарные дни</option>
+              <option value="2">Календарные недели</option>
+              <option value="3">Календарные месяцы</option>
+            </SelectField>
+            {calendarFrequency===AutomationCalendarFrequency.UNSPECIFIED?
+              <TextField label="Интервал повторения (секунды, 0 — однократно)" type="number" value={scheduleInterval} required
+                onChange={event=>{setScheduleInterval(event.target.value);ruleMutation.changed();}}/>:<>
+              <TextField label="Часовой пояс расписания IANA (пусто — UTC)" value={scheduleTimezone}
+                onChange={event=>{setScheduleTimezone(event.target.value);ruleMutation.changed();}}/>
+              {scheduleTimezone.trim()&&<>
+                <TextField label="Первый местный срок (YYYY-MM-DDTHH:mm:ss)" value={scheduleLocalStart} required
+                  onChange={event=>{setScheduleLocalStart(event.target.value);ruleMutation.changed();}}/>
+                <p>Если местное время пропущено или повторяется при переходе часов, сервер отклоняет всю серию. Выберите однозначное время.</p>
+              </>}
+              <TextField label="Календарный интервал" type="number" value={calendarInterval} required
+                onChange={event=>{setCalendarInterval(event.target.value);ruleMutation.changed();}}/>
+              <TextField label="Количество дат" type="number" value={calendarCount} required
+                onChange={event=>{setCalendarCount(event.target.value);ruleMutation.changed();}}/>
+            </>}
+          </>}
+          <TextField label="Ожидание до выполнения (секунды, 0 — сразу)"
+            type="number" value={executionWait} required
+            onChange={e=>{setExecutionWait(e.target.value);ruleMutation.changed();}}/>
+          {Number(executionWait)>0&&<>
+            <SelectField label="Рабочий календарь ожидания" value={selectedCalendar}
+              onChange={event=>{
+                const selected=calendarOptions.find(calendar=>calendarKey(calendar.calendarId,calendar.version)===event.target.value);
+                setWaitCalendar(selected?{id:selected.calendarId,version:selected.version}:undefined);
+                ruleMutation.changed();
+              }}>
+              <option value="">Обычные секунды (UTC)</option>
+              {waitCalendar&&!calendarOptions.some(calendar=>calendarKey(calendar.calendarId,calendar.version)===selectedCalendar)&&
+                <option value={selectedCalendar}>Закреплённая версия: {waitCalendar.id} · {waitCalendar.version.toString()}</option>}
+              {calendarOptions.map(calendar=><option key={calendarKey(calendar.calendarId,calendar.version)}
+                value={calendarKey(calendar.calendarId,calendar.version)}>{calendar.calendarId} · {calendar.timezone} · v{calendar.version.toString()}</option>)}
+            </SelectField>
+            <QueryNotice query={calendars}/>
+            <Paging next={calendars.data?.pageInfo?.nextPageToken??""} busy={calendars.busy}
+              onFirst={()=>setCalendarCursor("")}
+              onNext={()=>setCalendarCursor(calendars.data?.pageInfo?.nextPageToken??"")}/>
+          </>}
+          <TextField label="Число попыток (0 — стандартные 5)" type="number" value={attemptLimit} required
+            onChange={e=>{setAttemptLimit(e.target.value);ruleMutation.changed();}}/>
+          <TextField label="Начальная задержка повтора (секунды, 0 — стандартные 5)" type="number" value={retryDelay} required
+            onChange={e=>{setRetryDelay(e.target.value);ruleMutation.changed();}}/>
+          <fieldset style={{minInlineSize:0}}>
+            <legend>Условия выполнения</legend>
+            <p>Группы объединяются через ИЛИ, условия внутри группы — через И. Неизвестный факт не разрешает действие.</p>
+            {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>Условия по числовому баллу проверяются только при изменении категории здоровья; изменение балла внутри одной категории не является событием.</p>}
+            {conditions.map((group,groupIndex)=><fieldset key={groupIndex} style={{minInlineSize:0}}>
+              <legend>Группа {groupIndex+1}</legend>
+              {group.map((predicate,predicateIndex)=>{
+                const update=(patch:Partial<ConditionDraft>)=>{
+                  setConditions(old=>old.map((g,i)=>i===groupIndex?g.map((p,j)=>j===predicateIndex?{...p,...patch}:p):g));
+                  ruleMutation.changed();
+                };
+                return <div key={predicateIndex}>
+                  <SelectField label="Факт" value={String(predicate.field)} onChange={event=>
+                    update({field:Number(event.target.value) as Field,operator:Op.EQUAL,value:""})}>
+                    <option value={Field.ACCOUNT_ID}>Клиент</option>
+                    <option value={Field.DEAL_ID}>ID сделки</option>
+                    <option value={Field.SOURCE_VERSION}>Версия источника</option>
+                    {trigger===AutomationTrigger.DEAL_CHANGED&&<>
+                      <option value={Field.DEAL_EVENT_ACTION}>Вид изменения (updated / moved / closed / reopened)</option>
+                      <option value={Field.PREVIOUS_STAGE_ID}>Предыдущий этап</option>
+                      <option value={Field.CURRENT_STAGE_ID}>Новый этап</option>
+                      <option value={Field.PREVIOUS_STATUS}>Предыдущий статус (open / won / lost)</option>
+                      <option value={Field.CURRENT_STATUS}>Новый статус (open / won / lost)</option>
+                    </>}
+                    {(trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED||trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED)&&<>
+                      <option value={Field.PREVIOUS_ASSIGNEE_ID}>Предыдущий сотрудник (ID)</option>
+                      <option value={Field.CURRENT_ASSIGNEE_ID}>Новый сотрудник (ID)</option>
+                      <option value={Field.PREVIOUS_TEAM_ID}>Предыдущая команда (ID)</option>
+                      <option value={Field.CURRENT_TEAM_ID}>Новая команда (ID)</option>
+                    </>}
+                    {trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<>
+                      <option value={Field.PREVIOUS_QUEUE_ID}>Предыдущая очередь обращения</option>
+                      <option value={Field.CURRENT_QUEUE_ID}>Новая очередь обращения</option>
+                    </>}
+                    {trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED&&<>
+                      <option value={Field.PREVIOUS_OWNER_KIND}>Предыдущий тип владельца (actor / team)</option>
+                      <option value={Field.CURRENT_OWNER_KIND}>Новый тип владельца (actor / team)</option>
+                    </>}
+                    {trigger===AutomationTrigger.IMPORT_FINISHED&&<>
+                      <option value={Field.IMPORT_OUTCOME}>Итог (completed / partial / rejected / cancelled)</option>
+                      <option value={Field.IMPORT_SUCCEEDED_ROWS}>Успешные строки</option>
+                      <option value={Field.IMPORT_INVALID_ROWS}>Отклонённые строки</option>
+                      <option value={Field.IMPORT_TOTAL_ROWS}>Всего строк</option>
+                      <option value={Field.IMPORT_CHECKPOINT}>Обработано строк</option>
+                    </>}
+                    {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<>
+                      <option value={Field.PREVIOUS_HEALTH_BAND}>Предыдущая категория (healthy / watch / at_risk)</option>
+                      <option value={Field.CURRENT_HEALTH_BAND}>Новая категория (healthy / watch / at_risk)</option>
+                      <option value={Field.PREVIOUS_HEALTH_SCORE}>Предыдущий балл (0–100)</option>
+                      <option value={Field.CURRENT_HEALTH_SCORE}>Новый балл (0–100)</option>
+                    </>}
+                  </SelectField>
+                  <SelectField label="Сравнение" value={String(predicate.operator)} onChange={event=>
+                    update({operator:Number(event.target.value) as Op,value:""})}>
+                    {conditionOperators(predicate.field).map(option=><option key={option.value} value={option.value}>{option.label}</option>)}
+                  </SelectField>
+                  {!presence(predicate.operator)&&(predicate.field===Field.ACCOUNT_ID?
+                    <AccountPicker label="Клиент условия" required={false} value={predicate.value} onSelect={id=>update({value:id})}/>:
+                    <TextField label="Значение условия" value={predicate.value}
+                      onChange={event=>update({value:event.target.value})}/> )}
+                  <label><input type="checkbox" checked={predicate.negate} onChange={event=>update({negate:event.target.checked})}/> НЕ</label>
+                  <Button type="button" variant="secondary" onClick={()=>{
+                    setConditions(old=>old.map((g,i)=>i===groupIndex?g.filter((_,j)=>j!==predicateIndex):g).filter(g=>g.length>0));
+                    ruleMutation.changed();
+                  }}>Удалить условие</Button>
+                </div>;
+              })}
+              <Button type="button" variant="secondary" onClick={()=>{
+                setConditions(old=>old.map((g,i)=>i===groupIndex?[...g,newPredicate()]:g));ruleMutation.changed();
+              }}>Добавить И</Button>
+            </fieldset>)}
+            <Button type="button" variant="secondary" onClick={()=>{
+              setConditions(old=>[...old,[newPredicate()]]);ruleMutation.changed();
+            }}>Добавить группу ИЛИ</Button>
+          </fieldset>
+          <fieldset style={{minInlineSize:0}}>
+            <legend>Согласование запуска</legend>
+            <p>Срок задачи отсчитывается от первой попытки создания после ожидания и согласования. Повтор не переносит уже зафиксированный срок. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока согласования.</p>
             <SelectField label="Режим согласования" value={String(approvalMode)}
               onChange={e=>{const next=Number(e.target.value) as AutomationApprovalMode;setApprovalMode(next);
-                if(next===AutomationApprovalMode.SINGLE)setSecondApprover("");ruleMutation.changed();}}>
+                if(next===AutomationApprovalMode.SINGLE){setSecondApprover("");if(escalationSlot==="2")setEscalationSlot("0");}if(next!==AutomationApprovalMode.PARALLEL)setJoinAny(false);ruleMutation.changed();}}>
               <option value={AutomationApprovalMode.UNSPECIFIED}>Без согласования</option>
               <option value={AutomationApprovalMode.SINGLE}>Один согласующий</option>
               <option value={AutomationApprovalMode.SERIAL}>Последовательно, два согласующих</option>
@@ -335,12 +685,30 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
                   <option value="">Выберите администратора</option>
                   {approvers.filter(m=>m.email!==firstApprover).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
                 </SelectField>}
+              {approvalMode===AutomationApprovalMode.PARALLEL&&<label><input type="checkbox" checked={joinAny}
+                onChange={event=>{setJoinAny(event.target.checked);ruleMutation.changed();}}/> Достаточно одного одобрения (ANY)</label>}
               <TextField label="Минимальное ожидание от запуска (секунды)" type="number" value={approvalDelay}
                 onChange={e=>{setApprovalDelay(e.target.value);ruleMutation.changed();}}/>
               <TextField label="Истечение от запуска (секунды)" type="number" value={approvalExpiry}
                 onChange={e=>{setApprovalExpiry(e.target.value);ruleMutation.changed();}}/>
+              <SelectField label="Эскалация ожидающего согласования" value={escalationSlot}
+                onChange={e=>{setEscalationSlot(e.target.value);ruleMutation.changed();}}>
+                <option value="0">Нет</option><option value="1">Первый согласующий</option>
+                {approvalMode!==AutomationApprovalMode.SINGLE&&<option value="2">Второй согласующий</option>}
+              </SelectField>
+              {escalationSlot!=="0"&&<>
+                <p>Если выбранный сотрудник не принял решение, оно будет передано резервному согласующему после указанного срока. Срок истечения не продлевается; одобрение по-прежнему необходимо.</p>
+                <SelectField label="Резервный согласующий" value={escalationApprover}
+                  onChange={e=>{setEscalationApprover(e.target.value);ruleMutation.changed();}}>
+                  <option value="">Выберите администратора</option>
+                  {approvers.filter(m=>![firstApprover,secondApprover].includes(m.email))
+                    .map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
+                </SelectField>
+                <TextField label="Эскалация от запуска (секунды)" type="number" value={escalationAfter}
+                  onChange={e=>{setEscalationAfter(e.target.value);ruleMutation.changed();}}/>
+              </>}
             </>}
-          </fieldset>}
+          </fieldset>
           <p><label><input type="checkbox" checked={enabled} onChange={e=>{
             setEnabled(e.target.checked);ruleMutation.changed();
           }}/> Активировать правило</label></p>
@@ -374,27 +742,72 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         const gate=run.approvalGate;
         const email=me.data?.email??"";
         const canDecide=isAdmin&&humanMember(email)&&gate?.status===AutomationApprovalGateStatus.WAITING_APPROVAL&&(
-          (email===gate.firstApprover&&gate.firstDecision===AutomationApprovalDecision.UNSPECIFIED)||
-          (email===gate.secondApprover&&gate.secondDecision===AutomationApprovalDecision.UNSPECIFIED&&
+          (email===(gate.firstDelegate||gate.firstApprover)&&gate.firstDecision===AutomationApprovalDecision.UNSPECIFIED)||
+          (email===(gate.secondDelegate||gate.secondApprover)&&gate.secondDecision===AutomationApprovalDecision.UNSPECIFIED&&
            (gate.mode===AutomationApprovalMode.PARALLEL||gate.firstDecision===AutomationApprovalDecision.APPROVE)));
         return <Card key={run.ruleId+"/"+run.sourceEventId} title={state.title}>
         <p>Правило: {run.ruleId} · Версия: {run.ruleVersion.toString()}</p>
+        <PinnedRuleInspector ruleId={run.ruleId} version={run.ruleVersion}/>
+        {run.conditionEvidenceAvailable?<details><summary>Результаты проверки условий</summary>
+          {run.conditionEvidence.length===0?<p>Правило без условий.</p>:
+            run.conditionEvidence.map((group,index)=><section key={index}>
+              <h4>Группа {index+1}</h4>
+              <ol>{group.predicateOutcomes.map((outcome,predicate)=><li key={predicate}>
+                Условие {predicate+1}: {outcome===AutomationConditionOutcome.MATCHED?"Выполнено":
+                  outcome===AutomationConditionOutcome.FALSE?"Не выполнено":
+                    outcome===AutomationConditionOutcome.UNKNOWN?"Факт неизвестен":"Неизвестный результат"}
+              </li>)}</ol>
+            </section>)}
+        </details>:<p>Для исторического запуска отдельные результаты условий не сохранены.</p>}
         <p>Источник: {triggerLabel(run.sourceType)} · ID: {run.sourceId} · версия: {run.sourceVersion.toString()}</p>
+        {run.sourceType===AutomationTrigger.DEAL_CHANGED&&<p>Сделка: {run.sourceRecordId} · Событие: {run.sourceDealAction}</p>}
+        {run.sourceType===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<p>Обращение: {run.sourceRecordId}</p>}
+        {run.sourceType===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>Снимки здоровья: {run.sourcePreviousRecordId} → {run.sourceRecordId}</p>}
+        {(run.sourceType===AutomationTrigger.TASK_ASSIGNMENT_CHANGED||run.sourceType===AutomationTrigger.TASK_OVERDUE)&&run.sourceRecordId&&<p>Исходная задача: {run.sourceRecordId}</p>}
+        {run.importResult&&<p>Импорт {run.sourceRecordId}: {run.importResult.outcome==="completed"?"Успешно":run.importResult.outcome==="partial"?"Частично":run.importResult.outcome==="rejected"?"Все строки отклонены":"Отменён"} · успешно {run.importResult.succeededRows.toString()} · отклонено {run.importResult.invalidRows.toString()} · всего {run.importResult.totalRows.toString()} · обработано {run.importResult.checkpoint.toString()}</p>}
+        {run.sourceType===AutomationTrigger.SCHEDULE_DUE&&<p>Такт UTC: {new Date(Number(run.sourceVersion)).toISOString()}</p>}
         <p>Оригинальный запрос: {run.originalRequestId}</p>
         {gate&&<section aria-label="Согласование запуска">
           <h3>{approvalStatusLabel(gate.status)}</h3>
           <p>Согласуемая задача: {gate.pinnedSubject} · Исполнитель: {gate.pinnedAssigneeEmail}</p>
+          {gate.pinnedDueAfterSeconds>0n&&<p>Срок задачи после начала создания: {gate.pinnedDueAfterSeconds.toString()} сек.</p>}
           {gate.pinnedDueAtUnixNanos!==undefined&&<p>Срок задачи: {new Date(Number(gate.pinnedDueAtUnixNanos/1_000_000n)).toLocaleString("ru-RU")}</p>}
-          <p>{gate.firstApprover}: {decisionLabel(gate.firstDecision)}</p>
-          {gate.secondApprover&&<p>{gate.secondApprover}: {decisionLabel(gate.secondDecision)}</p>}
+          {gate.mode===AutomationApprovalMode.PARALLEL&&<p>Объединение: {gate.joinAny?"достаточно одного одобрения":"требуются оба одобрения"}</p>}
+          <p>{gate.firstApprover}{gate.firstDelegate&&" → "+gate.firstDelegate}: {decisionLabel(gate.firstDecision)}</p>
+          {gate.secondApprover&&<p>{gate.secondApprover}{gate.secondDelegate&&" → "+gate.secondDelegate}: {decisionLabel(gate.secondDecision)}</p>}
           <p>Не ранее: {new Date(Number(gate.notBeforeUnixMillis)).toLocaleString("ru-RU")} ·
             Истекает: {new Date(Number(gate.expiresAtUnixMillis)).toLocaleString("ru-RU")}</p>
+          {gate.escalationSlot>0n&&<p>Эскалация: шаг {gate.escalationSlot.toString()} → {gate.escalationApprover} ·
+            {gate.escalatedAtUnixMillis>0n?" передано "+new Date(Number(gate.escalatedAtUnixMillis)).toISOString():
+              " срок "+new Date(Number(gate.escalationDueUnixMillis)).toISOString()}</p>}
           {canDecide&&<>
             <Button disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.APPROVE)}>Одобрить запуск</Button>{" "}
             <Button variant="secondary" disabled={pending} onClick={()=>decide(run,AutomationApprovalDecision.REJECT)}>Отклонить запуск</Button>
+            {((email===gate.firstApprover&&!gate.firstDelegate)||(email===gate.secondApprover&&!gate.secondDelegate))&&<>
+              <SelectField label="Передать свой голос действующему администратору" value={delegateByRun[run.taskId]??""}
+                onChange={event=>setDelegateByRun(old=>({...old,[run.taskId]:event.target.value}))}>
+                <option value="">Выберите администратора</option>
+                {approvers.filter(m=>![gate.firstApprover,gate.secondApprover,gate.firstDelegate,gate.secondDelegate,gate.escalationApprover].includes(m.email))
+                  .map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
+              </SelectField>
+              <Button variant="secondary" disabled={pending||!delegateByRun[run.taskId]}
+                onClick={()=>decide(run,AutomationApprovalDecision.DELEGATE,delegateByRun[run.taskId])}>Передать согласование</Button>
+            </>}
           </>}
         </section>}
         <p>Попыток исполнения: {run.attemptCount.toString()} из {run.attemptLimit.toString()}</p>
+        {run.waitCalendarId&&<p>Рабочий календарь ожидания: {run.waitCalendarId} · Версия {run.waitCalendarVersion.toString()}</p>}
+        {run.waitUntilUnixMillis>0n&&<p>Не ранее: {new Date(Number(run.waitUntilUnixMillis)).toISOString()}
+          {run.waitReleasedAtUnixMillis>0n&&" · Ожидание завершено"}</p>}
+        {run.stepHistory.length>0&&<details><summary>История шагов и попыток</summary>
+          <ol>{run.stepHistory.map((step,index)=><li key={index}>
+            {["","Намерение сохранено","Ожидание срока","Ожидание завершено","Попытка начата","Аренда истекла",
+              "Действие отклонено","Повторяемая ошибка","Подтверждение неизвестно","Действие подтверждено","Отмена",
+              "Источник изменён","Условие ложно","Факт неизвестен","Согласование передано","Согласовано","Отклонено","Эскалация согласования","Срок согласования истёк"][step.kind]??"Неизвестный шаг"} ·
+            {" "}{step.attempt.toString()} · {new Date(Number(step.atUnixMillis)).toISOString()} · {step.requestId}
+            {step.errorCode&&" · "+automationErrorLabel(step.errorCode)}
+          </li>)}</ol>
+        </details>}
         {run.lastErrorCode&&<p>Причина последней попытки: {automationErrorLabel(run.lastErrorCode)}</p>}
         {run.disposition===AutomationRunDisposition.BACKOFF&&
           <p>Следующая попытка: {new Date(Number(run.nextAttemptAtUnixMillis)).toLocaleString("ru-RU")}</p>}
@@ -429,5 +842,5 @@ export function AutomationScreen({initialInteractionId=""}:{initialInteractionId
         onFirst={()=>setRunCursor("")}
         onNext={()=>setRunCursor(runs.data?.pageInfo?.nextPageToken??"")}/>
     </section>
-  </>;
+  </div>;
 }

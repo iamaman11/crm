@@ -78,6 +78,143 @@ pub(super) async fn load(db: &D1Database, tenant: &str, id: &str) -> Result<Opti
     .transpose()
 }
 
+pub(super) async fn privacy_minimized(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT account_id AS id FROM crm_privacy_account_minimizations WHERE tenant=? AND account_id=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(id)],
+    )?
+    .first::<Value>(None)
+    .await?
+    .is_some())
+}
+
+// Only a subject-exclusive account and exclusive historical snapshots may
+// have their personal label replaced. Preserve every business reference.
+pub(super) async fn prepare_privacy_minimization(
+    db: &D1Database,
+    tenant: &str,
+    subject: &str,
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    key: &str,
+    at: i64,
+) -> Result<Option<Value>> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    let invalid = || worker::Error::RustError("ACCOUNT_PRIVACY_MINIMIZATION_INVALID".into());
+    let id = attempt.resource_id().as_str();
+    let mut account = load(db, tenant, id).await?.ok_or_else(invalid)?;
+    let source_version = account.version();
+    if u64::try_from(source_version).ok() != Some(attempt.resource_version())
+        || attempt.owner_module_id().as_str() != crm_customer_accounts::MODULE_ID
+        || attempt.resource_type() != "crm.customer-accounts.account"
+        || attempt.action_code() != "anonymize"
+        || privacy_minimized(db, tenant, id).await?
+    {
+        return Err(invalid());
+    }
+    if account.party_associations().len() != 1
+        || account.party_associations()[0].party().as_str() != subject
+    {
+        return Ok(None);
+    }
+    let shared = bind(
+        db,
+        "SELECT 1 AS present FROM crm_account_receipts WHERE tenant=?
+         AND json_extract(state,'$.account_id')=?
+         AND (json_array_length(state,'$.party_associations') IS NOT 1
+          OR json_extract(state,'$.party_associations[0].party_id') IS NOT ?) LIMIT 1",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_str(subject),
+        ],
+    )?
+    .first::<Value>(None)
+    .await?;
+    if shared.is_some() {
+        return Ok(None);
+    }
+    let suffix = format!("{:x}", Sha256::digest(attempt.item_digest()));
+    let mut name = format!("minimized account {}", &suffix[..24]);
+    if name == account.name() {
+        name.push_str("-v");
+    }
+    account
+        .apply_update(UpdateAccount {
+            expected_version: source_version,
+            name,
+            status: account.status(),
+            party_associations: account.party_associations().to_vec(),
+            occurred_at_unix_nanos: at,
+        })
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(|error| worker::Error::RustError(error.code))?;
+    let attempt_state = String::from_utf8(
+        encode_owner_action_attempt_state(attempt)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid())?;
+    let outcome_state = String::from_utf8(
+        encode_owner_action_outcome_state(&outcome)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid())?;
+    Ok(Some(json!({
+        "account_id": id,
+        "source_version": source_version,
+        "result_version": account.version(),
+        "state": state(&account)?,
+        "search_name": crm_core_contracts::nfc_text_key(account.name()),
+        "attempt_state": attempt_state,
+        "outcome_state": outcome_state,
+        "idem_key": key,
+        "idem_digest": hash_input("privacy-minimize", id, &(source_version, account.name()))?
+    })))
+}
+
+pub(super) fn prepare_approved_disclosure(
+    db: &D1Database,
+    actor: &super::access::Actor,
+    case_id: &str,
+    case_version: u64,
+    targets: &[(String, u64)],
+) -> Result<worker::d1::D1PreparedStatement> {
+    let targets = serde_json::to_string(targets)
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    bind(
+        db,
+        "SELECT a.state FROM crm_account_records a
+         JOIN crm_privacy_approved_party_export_target v
+           ON v.tenant=a.tenant AND (a.primary_party=v.party_id OR EXISTS(SELECT 1 FROM json_each(a.state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=v.party_id))
+         JOIN json_each(?) i ON a.id=json_extract(i.value,'$[0]')
+           AND a.version=json_extract(i.value,'$[1]')
+         WHERE a.tenant=? AND v.case_id=? AND v.case_version=?
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=a.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')
+         ORDER BY a.id",
+        &[
+            JsValue::from_str(&targets),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_disclosure(result: &worker::D1Result) -> Result<Vec<Account>> {
+    result
+        .results::<Stored>()?
+        .into_iter()
+        .map(|row| decoded(&row.state))
+        .collect()
+}
+
 /// Typed implementation of accounts.account.get for dependent modules.
 pub(super) async fn identity(
     db: &D1Database,
@@ -263,6 +400,16 @@ pub(super) async fn update_typed(
     let Some(mut account) = current.map_err(storage_failure)? else {
         return Err(rejected("NOT_FOUND", ErrorCategory::NotFound));
     };
+    if privacy_minimized(db, tenant, id)
+        .await
+        .map_err(storage_failure)?
+        && input.name != account.name()
+    {
+        return Err(rejected(
+            "CUSTOMER_ACCOUNTS_PRIVACY_MINIMIZED",
+            ErrorCategory::Conflict,
+        ));
+    }
     let status = match input.status {
         AccountStatusInput::Active => AccountStatus::Active,
         AccountStatusInput::Inactive => AccountStatus::Inactive,
@@ -313,6 +460,7 @@ pub(super) async fn list_page_typed(
     size: usize,
     status: Option<AccountStatus>,
     search: &str,
+    party_id: Option<&str>,
 ) -> Result<(Vec<Account>, Option<String>)> {
     // Original Account persisted state has top-level snake_case status.
     // Select and page the filtered rows in the same tenant-scoped D1 query.
@@ -325,6 +473,12 @@ pub(super) async fn list_page_typed(
     if let Some(value) = filter {
         query.push_str(" AND json_extract(state,'$.status')=?");
         params.push(JsValue::from_str(value));
+    }
+    if let Some(party) = party_id {
+        query.push_str(
+            " AND (primary_party=? OR EXISTS (SELECT 1 FROM json_each(state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=?))",
+        );
+        params.extend([JsValue::from_str(party), JsValue::from_str(party)]);
     }
     if !search.is_empty() {
         query.push_str(" AND (instr(search_name,?)>0 OR instr(id,?)>0)");
@@ -345,7 +499,33 @@ pub(super) async fn list_page_typed(
     let mut accounts = Vec::new();
     for row in rows.iter().take(size) {
         let account = decoded(&row.state)?;
+        if account.account_id().as_str() != row.id
+            || party_id.is_some_and(|party| {
+                !account
+                    .party_associations()
+                    .iter()
+                    .any(|association| association.party().as_str() == party)
+            })
+        {
+            return Err(worker::Error::RustError(
+                "CUSTOMER_ACCOUNTS_PARTY_INDEX_MISMATCH".into(),
+            ));
+        }
         accounts.push(account);
     }
     Ok((accounts, next))
+}
+
+/// Original Account owner read for a verified Privacy subject. Include any
+/// association, not just the primary Party; inactive accounts are retained.
+/// The filter is applied before the keyset page and checked against the
+/// decoded original owner snapshot.
+pub(super) async fn list_by_party_typed(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    after: &str,
+    size: usize,
+) -> Result<(Vec<Account>, Option<String>)> {
+    list_page_typed(db, tenant, after, size, None, "", Some(party_id)).await
 }

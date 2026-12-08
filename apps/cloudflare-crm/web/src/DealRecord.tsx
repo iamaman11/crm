@@ -1,8 +1,9 @@
+import {DealPartners} from "./DealPartners";
 import {useCallback,useState} from "react";
 import {Button,SelectField} from "@ultimate-crm/ui";
 import type {ContactPoint,Deal,DealCapabilities,SalesPipeline,CommercialCloseFact} from "@ultimate-crm/client/cloudflare";
 import {DealEventKind,OpportunityTeamRole} from "@ultimate-crm/client/cloudflare";
-import {ContactPointStatus,DealStatus,ForecastCategory,ProbabilitySource} from "@ultimate-crm/client/cloudflare";
+import {ContactPointStatus,DealStatus,DealCloseClassification,ForecastCategory,ProbabilitySource} from "@ultimate-crm/client/cloudflare";
 import {api,dateText} from "./api";
 import {contactKindLabel} from "./contactLabels";
 import {AccountName} from "./Pickers";
@@ -162,8 +163,8 @@ function CommercialAttribution({fact,currencies,reversal=false}:{fact:Commercial
   </section>;
 }
 
-export function DealHistory({dealId,accountId,pipeline,currencies,choices=[]}:{
-  dealId:string;accountId:string;pipeline:SalesPipeline|undefined;currencies:CurrencyCatalog;choices?:DealOwnerChoices;
+export function DealHistory({dealId,accountId,pipeline,pipelines=[],currencies,choices=[]}:{
+  dealId:string;accountId:string;pipeline:SalesPipeline|undefined;pipelines?:readonly SalesPipeline[];currencies:CurrencyCatalog;choices?:DealOwnerChoices;
 }){
   const [cursor,setCursor]=useState("");
   const history=useQuery(useCallback(
@@ -171,6 +172,7 @@ export function DealHistory({dealId,accountId,pipeline,currencies,choices=[]}:{
     [dealId,cursor]
   ));
   const next=history.data?.pageInfo?.nextPageToken??"";
+  const catalog=(id:string)=>pipelines.find(p=>p.pipelineId===id)??(pipeline?.pipelineId===id?pipeline:undefined);
   return <section aria-label={"История сделки "+dealId}>
     <h4>История сделки</h4>
     {pipeline&&<p>Названия этапов показаны по текущему справочнику воронки; история хранит исходные коды.</p>}
@@ -180,8 +182,12 @@ export function DealHistory({dealId,accountId,pipeline,currencies,choices=[]}:{
         <strong>{eventLabel(event.kind)}</strong>
         {" · версия "}{event.dealVersion.toString()}
         {" · "}{dateText(event.occurredAt)}
-        <p>Этап: {event.previousStageId?stageLabel(pipeline,event.previousStageId)+" → ":""}{stageLabel(pipeline,event.stageId)}</p>
+        {event.previousPipelineId&&event.previousPipelineId!==event.pipelineId&&<p>Перенос: {catalog(event.previousPipelineId)?.name??event.previousPipelineId} → {catalog(event.pipelineId)?.name??event.pipelineId}</p>}
+        <p>Этап: {event.previousStageId?stageLabel(catalog(event.previousPipelineId??event.pipelineId),event.previousStageId)+" → ":""}{stageLabel(catalog(event.pipelineId),event.stageId)}</p>
+        {event.closeClassification===DealCloseClassification.CANCELLED&&<p>Классификация закрытия: отмена</p>}
         {event.reasonCode&&<p>Причина: {event.reasonCode}</p>}
+        {event.completedExitChecklist&&<><p>Подтверждённый чек-лист (версия {event.completedExitChecklist.catalogVersion.toString()}):</p>
+          <ul>{event.completedExitChecklist.items.map(item=><li key={item.itemId}>{item.label}</li>)}</ul></>}
         {event.initialRouting&&<RoutingExplanation decision={event.initialRouting} choices={choices}/>}
         {event.commercialCloseFact?<CommercialAttribution fact={event.commercialCloseFact} currencies={currencies} reversal={event.kind===DealEventKind.REOPENED}/>:((event.kind===DealEventKind.CLOSED||event.kind===DealEventKind.REOPENED)&&<p>Историческая коммерческая атрибуция неизвестна.</p>)}
         {event.opportunityTeamAfter&&<><p>Изменение команды сделки:</p><ul>{event.opportunityTeamAfter.participants.map(member=><li key={member.email}>{member.email} — {opportunityRoleText(member.role)} · версия {member.memberVersion.toString()}</li>)}</ul>{event.opportunityTeamAfter.participants.length===0&&<p>Все делегированные права отозваны.</p>}</>}
@@ -221,7 +227,7 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
     const contact=deal.primaryContactId?
       (await api.contactPoints.getContactPoint({contactPointId:deal.primaryContactId},{signal})).contactPoint:
       undefined;
-    return {deal,contact,capabilities:response.capabilities,teamDistribution:response.teamDistribution};
+    return {deal,contact,capabilities:response.capabilities,teamDistribution:response.teamDistribution,stageTiming:response.stageTiming};
   },[dealId]));
   const deal:Deal|undefined=details.data?.deal;
   const capabilities=details.data?.capabilities;
@@ -245,10 +251,18 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
         <a href={contactHref(details.data.contact.contactPointId,details.data.contact.partyId)}>
           {details.data.contact.displayValue}</a>:"Не выбран"}</p>
       <p>Воронка: {pipeline?.name??deal.stage?.pipelineId??"—"} · этап: {deal.stage?.stageId?stageLabel(pipeline,deal.stage.stageId):"—"}</p>
+      {details.data?.stageTiming&&<section aria-label="Сроки текущего этапа">
+        <h4>Сроки текущего этапа</h4>
+        <p>Версия воронки: {details.data.stageTiming.catalogVersion.toString()} · на {dateText(details.data.stageTiming.evaluatedAt)}</p>
+        <p>Вход в этап: {details.data.stageTiming.enteredAt?dateText(details.data.stageTiming.enteredAt):"История не подтверждена"}</p>
+        {details.data.stageTiming.elapsedSeconds!==undefined&&<p>Время на этапе: {details.data.stageTiming.elapsedSeconds.toString()} сек.</p>}
+        {details.data.stageTiming.targetDurationSeconds!==undefined&&<p>Целевое время: {details.data.stageTiming.targetDurationSeconds} сек. · {details.data.stageTiming.targetDueAt?dateText(details.data.stageTiming.targetDueAt):"Срок неизвестен"}{details.data.stageTiming.targetExceeded?" · превышено":""}</p>}
+        {details.data.stageTiming.slaDurationSeconds!==undefined&&<p>SLA: {details.data.stageTiming.slaDurationSeconds} сек. · {details.data.stageTiming.slaDueAt?dateText(details.data.stageTiming.slaDueAt):"Срок неизвестен"}{details.data.stageTiming.slaBreached?" · нарушен":""}</p>}
+      </section>}
       <p>Сумма: {moneyText(deal.amount,currencies)} · вероятность: {percent(deal.probabilityBasisPoints)}%</p>
       {deal.status===DealStatus.OPEN&&<p>{probabilitySourceText(deal.probabilitySource)} · {forecastCategoryText(deal.forecastCategory)}</p>}
       <p>Ожидаемое закрытие: {inputDate(deal.expectedCloseDate) || "Не назначено"}</p>
-      <p>Статус: {dealStatusText(deal.status)}</p>
+      <p>Статус: {deal.closeClassification===DealCloseClassification.CANCELLED?"Отменена":dealStatusText(deal.status)}</p>
       {deal.closeReasonCode&&<p>Причина закрытия: {deal.closeReasonCode}</p>}
       <p>Создана: {dateText(deal.createdAt)} · обновлена: {dateText(deal.updatedAt)}</p>
       {deal.closedAt&&<p>Закрыта: {dateText(deal.closedAt)}</p>}
@@ -261,8 +275,9 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
           precondition:{expectedVersion:deal.version,idempotencyKey:distribution.key}
         },deal.dealId),async()=>{await details.reload();})}/>}
       <MutationNotice state={distribution}/>
+      <DealPartners key={deal.dealId} deal={deal} canManage={capabilities?.manageOpportunityTeam??false} choices={choices}/>
       <OpportunityTeam deal={deal} canManage={capabilities?.manageOpportunityTeam??false} choices={choices} refresh={details.reload}/>
-      <DealHistory key={"history:"+deal.dealId+":"+deal.version} dealId={deal.dealId} accountId={deal.accountId} pipeline={pipeline} currencies={currencies} choices={choices}/>
+      <DealHistory key={"history:"+deal.dealId+":"+deal.version} dealId={deal.dealId} accountId={deal.accountId} pipeline={pipeline} pipelines={pipelines} currencies={currencies} choices={choices}/>
       <InteractionTimeline accountId={deal.accountId} dealId={deal.dealId}/>
     </>}
   </section>;

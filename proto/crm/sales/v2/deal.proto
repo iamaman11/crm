@@ -14,6 +14,12 @@ enum DealStatus {
   DEAL_STATUS_LOST = 3;
 }
 
+// Cancellation is a non-won closure classification, not a second pipeline state.
+enum DealCloseClassification {
+  DEAL_CLOSE_CLASSIFICATION_UNSPECIFIED = 0;
+  DEAL_CLOSE_CLASSIFICATION_CANCELLED = 1;
+}
+
 enum ProbabilitySource {
   PROBABILITY_SOURCE_UNSPECIFIED = 0;
   PROBABILITY_SOURCE_MANUAL = 1;
@@ -85,6 +91,7 @@ message Deal {
   SalesRoutingDecision initial_routing = 18;
   CommercialCloseFact commercial_close_fact = 19;
   repeated OpportunityParticipant opportunity_team = 20;
+  DealCloseClassification close_classification = 21;
 }
 
 message CommercialDimension {
@@ -164,12 +171,22 @@ message SetOpportunityParticipantResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+message PipelineTransfer {
+  int64 source_catalog_version = 1;
+  int64 target_catalog_version = 2;
+}
+
 message AdvanceStageRequest {
   string deal_id = 1;
   DealStage target_stage = 2;
   DealStatus target_status = 3;
   optional string close_reason_code = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  // A move reason is independent of the close outcome.
+  optional string transition_reason_code = 6;
+  // Explicit administrator transfer; absent means same-pipeline move only.
+  PipelineTransfer transfer = 7;
+  StageChecklistCompletion exit_checklist = 8;
 }
 
 message AdvanceStageResponse {
@@ -205,6 +222,8 @@ message CloseDealRequest {
   crm.core.v2.MutationPrecondition precondition = 4;
   CloseCreditSelection credit_selection = 5;
   optional string expected_credit_decision = 6;
+  StageChecklistCompletion exit_checklist = 7;
+  DealCloseClassification close_classification = 8;
 }
 message CloseDealResponse {
   Deal deal = 1;
@@ -252,6 +271,11 @@ message DealEvent {
   CommercialCloseFact commercial_close_fact = 15;
   // Present only when the roster changed, including an empty revocation.
   OpportunityTeamSnapshot opportunity_team_after = 16;
+  optional string previous_pipeline_id = 17;
+  optional int64 previous_catalog_version = 18;
+  StageChecklistEvidence completed_exit_checklist = 19;
+  // Classification of the close, also retained on its reversal.
+  DealCloseClassification close_classification = 20;
 }
 message ListDealEventsRequest {
   string deal_id = 1;
@@ -275,6 +299,22 @@ message GetDealResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
   DealCapabilities capabilities = 3;
   crm.core.v2.TeamDistributionOptions team_distribution = 4;
+  DealStageTiming stage_timing = 5;
+}
+
+// Read-only timing for an open Deal under the current versioned stage policy.
+// Unknown historical entry produces absent elapsed time and deadlines.
+message DealStageTiming {
+  int64 catalog_version = 1;
+  optional uint32 target_duration_seconds = 2;
+  optional uint32 sla_duration_seconds = 3;
+  google.protobuf.Timestamp entered_at = 4;
+  google.protobuf.Timestamp evaluated_at = 5;
+  optional uint64 elapsed_seconds = 6;
+  google.protobuf.Timestamp target_due_at = 7;
+  google.protobuf.Timestamp sla_due_at = 8;
+  bool target_exceeded = 9;
+  bool sla_breached = 10;
 }
 
 message ListDealsRequest {
@@ -302,12 +342,60 @@ message ListDealsResponse {
   map<string, string> account_names = 4;
 }
 
+// Conditions use existing Deal business facts and signed actor authority.
+message PipelineStageCriteria {
+  bool require_amount = 1;
+  bool require_primary_contact = 2;
+  bool require_expected_close_date = 3;
+  bool admin_only = 4;
+}
+
+// Catalog configuration modes; AdvanceStage never accepts permission overrides.
+enum PipelineStageForwardMode {
+  PIPELINE_STAGE_FORWARD_MODE_UNSPECIFIED = 0;
+  PIPELINE_STAGE_FORWARD_MODE_ANY_LATER = 1;
+  PIPELINE_STAGE_FORWARD_MODE_NEXT_ACTIVE = 2;
+}
+
+enum PipelineStageBackwardMode {
+  PIPELINE_STAGE_BACKWARD_MODE_UNSPECIFIED = 0;
+  PIPELINE_STAGE_BACKWARD_MODE_FORBIDDEN = 1;
+  PIPELINE_STAGE_BACKWARD_MODE_WITH_REASON = 2;
+}
+
+message StageChecklistItem {
+  string item_id = 1;
+  string label = 2;
+}
+
+message StageChecklistCompletion {
+  int64 catalog_version = 1;
+  repeated string completed_item_ids = 2;
+}
+
+message StageChecklistEvidence {
+  int64 catalog_version = 1;
+  repeated StageChecklistItem items = 2;
+}
+
+message PipelineStageRules {
+  PipelineStageCriteria entry = 1;
+  PipelineStageCriteria exit = 2;
+  PipelineStageForwardMode forward_mode = 3;
+  PipelineStageBackwardMode backward_mode = 4;
+  optional bool require_skip_reason = 5;
+  optional uint32 target_duration_seconds = 6;
+  optional uint32 sla_duration_seconds = 7;
+  repeated StageChecklistItem exit_checklist = 8;
+}
+
 // User-managed tenant pipeline. Stage rank is assigned only by the Rust owner.
 message PipelineStageInput {
   string stage_id = 1;
   string name = 2;
   uint32 probability_basis_points = 3;
   bool archived = 4;
+  PipelineStageRules rules = 5;
 }
 
 message PipelineStage {
@@ -316,6 +404,12 @@ message PipelineStage {
   uint32 ordinal = 3;
   uint32 probability_basis_points = 4;
   bool archived = 5;
+  PipelineStageRules rules = 6;
+}
+
+message PipelineRevision {
+  string pipeline_id = 1;
+  int64 version = 2;
 }
 
 message SalesPipeline {
@@ -324,6 +418,7 @@ message SalesPipeline {
   int64 version = 3;
   bool archived = 4;
   repeated PipelineStage stages = 5;
+  PipelineRevision cloned_from = 6;
 }
 
 message CreatePipelineRequest {
@@ -331,11 +426,19 @@ message CreatePipelineRequest {
   string name = 2;
   repeated PipelineStageInput stages = 3;
   crm.core.v2.MutationPrecondition precondition = 4;
+  // Mutually exclusive with stages. Copy the exact current source revision.
+  PipelineRevision clone_from = 5;
 }
 
 message CreatePipelineResponse {
   SalesPipeline pipeline = 1;
   crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message StageMigrationMapping {
+  string source_stage_id = 1;
+  string target_stage_id = 2;
+  string reason_code = 3;
 }
 
 message UpdatePipelineRequest {
@@ -344,6 +447,8 @@ message UpdatePipelineRequest {
   repeated PipelineStageInput stages = 3;
   bool archived = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  // Explicit administrator-approved remapping of stages leaving the active catalog.
+  repeated StageMigrationMapping migration = 6;
 }
 
 message UpdatePipelineResponse {
@@ -1398,7 +1503,208 @@ message GetSalesForecastResponse {
   repeated SalesForecastAction allowed_actions = 6;
 }
 
+// Explicit claims; acceptance records attribution, never commissions or money.
+enum PartnerContribution {
+  PARTNER_CONTRIBUTION_UNSPECIFIED = 0;
+  PARTNER_CONTRIBUTION_SOURCE = 1;
+  PARTNER_CONTRIBUTION_INFLUENCE = 2;
+}
+enum PartnerDecision {
+  PARTNER_DECISION_UNSPECIFIED = 0;
+  PARTNER_DECISION_ACCEPT = 1;
+  PARTNER_DECISION_REJECT = 2;
+}
+message PartnerRegistration {
+  string registration_id = 1;
+  string deal_id = 2;
+  int64 deal_version = 3;
+  string partner_account_id = 4;
+  int64 partner_account_version = 5;
+  int64 version = 6;
+  PartnerContribution contribution = 7;
+  string source_reference = 8;
+  string registered_by = 9;
+  google.protobuf.Timestamp registered_at = 10;
+  PartnerDecision decision = 11;
+  optional string decision_reason = 12;
+  optional string decided_by = 13;
+  google.protobuf.Timestamp decided_at = 14;
+  optional int64 decision_deal_version = 15;
+  optional int64 decision_partner_account_version = 16;
+  PartnerGrantReference grant = 17;
+  optional int64 program_version = 18;
+  optional int64 decision_program_version = 19;
+}
+message RegisterDealPartnerRequest {
+  string registration_id = 1;
+  string deal_id = 2;
+  int64 expected_deal_version = 3;
+  string partner_account_id = 4;
+  PartnerContribution contribution = 5;
+  string source_reference = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+  PartnerGrantReference grant = 8;
+}
+message RegisterDealPartnerResponse {
+  PartnerRegistration registration = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message DecideDealPartnerRequest {
+  string registration_id = 1;
+  string deal_id = 2;
+  int64 expected_deal_version = 3;
+  PartnerDecision decision = 4;
+  string reason = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message DecideDealPartnerResponse {
+  PartnerRegistration registration = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetDealPartnerRequest {
+  string registration_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetDealPartnerResponse {
+  PartnerRegistration registration = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListDealPartnersRequest {
+  string deal_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListDealPartnersResponse {
+  repeated PartnerRegistration registrations = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+// Exact registration authority for an enrolled human and one deal/partner scope.
+message PartnerGrantReference {
+  string grant_id = 1;
+  int64 version = 2;
+}
+message PartnerRegistrationGrant {
+  string grant_id = 1;
+  string deal_id = 2;
+  int64 deal_version = 3;
+  string partner_account_id = 4;
+  int64 partner_account_version = 5;
+  PartnerContribution contribution = 6;
+  string subject = 7;
+  int64 member_version = 8;
+  google.protobuf.Timestamp expires_at = 9;
+  int64 version = 10;
+  string issued_by = 11;
+  google.protobuf.Timestamp issued_at = 12;
+  optional string revoked_by = 13;
+  google.protobuf.Timestamp revoked_at = 14;
+  optional int64 program_version = 15;
+  // Present for a current authority read; absent on historical mutation receipts.
+  optional bool effective = 16;
+}
+message IssueDealPartnerGrantRequest {
+  string grant_id = 1;
+  string deal_id = 2;
+  int64 deal_version = 3;
+  string partner_account_id = 4;
+  PartnerContribution contribution = 5;
+  string subject = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message IssueDealPartnerGrantResponse {
+  PartnerRegistrationGrant grant = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RevokeDealPartnerGrantRequest {
+  string grant_id = 1;
+  string deal_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message RevokeDealPartnerGrantResponse {
+  PartnerRegistrationGrant grant = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetDealPartnerGrantRequest {
+  string grant_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetDealPartnerGrantResponse {
+  PartnerRegistrationGrant grant = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListDealPartnerGrantsRequest {
+  string deal_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListDealPartnerGrantsResponse {
+  repeated PartnerRegistrationGrant grants = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message PartnerProgramTerms {
+  string program = 1;
+  string tier = 2;
+  string certification_reference = 3;
+  google.protobuf.Timestamp certified_until = 4;
+  bool source = 5;
+  bool influence = 6;
+  bool active = 7;
+}
+message PartnerProgram {
+  string account_id = 1;
+  int64 account_version = 2;
+  int64 version = 3;
+  PartnerProgramTerms terms = 4;
+  string actor = 5;
+  google.protobuf.Timestamp updated_at = 6;
+}
+message SetPartnerProgramRequest {
+  string account_id = 1;
+  PartnerProgramTerms terms = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message SetPartnerProgramResponse {
+  PartnerProgram program = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetPartnerProgramRequest {
+  string account_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetPartnerProgramResponse {
+  PartnerProgram program = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
 service DealService {
+  rpc SetPartnerProgram(SetPartnerProgramRequest) returns (SetPartnerProgramResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetPartnerProgram(GetPartnerProgramRequest) returns (GetPartnerProgramResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc IssueDealPartnerGrant(IssueDealPartnerGrantRequest) returns (IssueDealPartnerGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RevokeDealPartnerGrant(RevokeDealPartnerGrantRequest) returns (RevokeDealPartnerGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetDealPartnerGrant(GetDealPartnerGrantRequest) returns (GetDealPartnerGrantResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListDealPartnerGrants(ListDealPartnerGrantsRequest) returns (ListDealPartnerGrantsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc RegisterDealPartner(RegisterDealPartnerRequest) returns (RegisterDealPartnerResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc DecideDealPartner(DecideDealPartnerRequest) returns (DecideDealPartnerResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetDealPartner(GetDealPartnerRequest) returns (GetDealPartnerResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListDealPartners(ListDealPartnersRequest) returns (ListDealPartnersResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc SubmitSalesForecast(SubmitSalesForecastRequest) returns (SubmitSalesForecastResponse) {
     option idempotency_level = IDEMPOTENT;
   }

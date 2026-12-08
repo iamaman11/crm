@@ -1,26 +1,377 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { AutomationService } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import { createHash, randomUUID } from "node:crypto";
+import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
+import {CustomerDataOperationsSourceService,CustomerDataOperationsService,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,ImportJobStatus} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
+import type { ImportJob } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
+import { AutomationConditionField, AutomationConditionOperator, AutomationService, AutomationTrigger } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import { CasePriority, CaseService, SlaService } from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import { CustomerSuccessService, HealthSnapshotStatus } from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
 import { dealCreationInput } from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
-import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
-import { fixtureRpc, fixtureRpcError, fixtureRpcRace } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import { MemberRole, MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import { fixtureRpc, fixtureRpcError, fixtureRpcRace, collectFixturePages } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { formatRpcFailure } from "../../scripts/rpc-error-response.mts";
+import { verifyAutomationUpgrade } from "./automation-upgrade.mts";
 
 type AutomationFixture = {
  dispatch: RpcDispatch;
  sql: (statement: string, ...bindings: (string | number)[]) => Promise<ReadonlyArray<Record<string, unknown>>>;
  accountId: string; contactId: string; existingDealId: string; admin: string; viewer: string; tenantB: string; knownService: string;
  runScheduled: (input:{cron:string;scheduledTime:Date})=>Promise<{outcome:string;noRetry:boolean}>;
+ reloadAutomationWorker: ()=>Promise<void>;
 };
-export async function verifyAutomation({dispatch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,runScheduled}: AutomationFixture) {
+export async function verifyAutomation({dispatch,sql,accountId,contactId,existingDealId,admin,viewer,tenantB,knownService,runScheduled,reloadAutomationWorker}: AutomationFixture) {
  const automation=AutomationService.method;
  const interaction=InteractionService.method;
  const tasks=TaskService.method;
  const member=MemberService.method;
+ // P185 bounded: exact assignment events for account-linked Support Cases.
+ {
+   const suffix=randomUUID(),person="w8-case-"+suffix+"@example.test";
+   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w8-case-"+label+"-"+suffix,
+     ...(expectedVersion===undefined?{}:{expectedVersion})});
+   const c=CaseService.method,teamId="w8-case-team-"+suffix;
+   const q1="w8-case-q1-"+suffix,q2="w8-case-q2-"+suffix,caseId="w8-case-"+suffix;
+   // The shared Sales fixture Account can already be inactive. Use a
+   // dedicated signed Support-compatible Account rather than alter that owner.
+   const partyId="w8-case-party-"+suffix,caseAccountId="w8-case-account-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,PartyService.method.createParty,admin,{
+     partyId,displayName:partyId,kind:PartyKind.ORGANIZATION,precondition:key("party")
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{
+     accountId:caseAccountId,primaryPartyId:partyId,name:caseAccountId,precondition:key("account")
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
+     email:person,role:MemberRole.ADMIN,precondition:key("person")
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,member.createTeam,admin,{
+     teamId,name:teamId,description:"Automation fixture",
+     roster:{memberEmails:["native-a@example.test",person]},precondition:key("team")
+   })).status,200);
+   for(const queueId of [q1,q2]){
+     assert.equal((await fixtureRpc(dispatch,c.createQueue,admin,{
+       queueId,name:queueId,teamId,precondition:key(queueId===q1?"q1":"q2")
+     })).status,200);
+   }
+   assert.equal((await fixtureRpc(dispatch,c.createCase,admin,{
+     caseId,accountId:caseAccountId,subject:"Automation assignment",description:"",
+     priority:CasePriority.NORMAL,queueId:q1,assigneeIdentity:"native-a@example.test",
+     precondition:key("case")
+   })).status,200);
+   // Support only permits active Admins as assignees; the dedicated member
+   // above is intentionally not the Viewer used by other Task fixtures.
+   // One owner event before publication must not be backfilled.
+   assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,{
+     caseId,queueId:q1,assigneeIdentity:person,precondition:key("before",1n)
+   })).body.case?.version,2n);
+   const ruleId="w8-case-rule-"+suffix;
+   const put={ruleId,trigger:5,enabled:true,taskSubject:"Assignment follow-up "+suffix,
+     assigneeEmail:person,dueAfterSeconds:0n,precondition:key("rule")};
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,put)).status,403);
+   const saved=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
+   assert.equal(saved.status,200,formatRpcFailure(saved));
+   assert.equal(saved.body.rule?.trigger,5);
+   const queueRule={...put,ruleId:"w8-case-queue-rule-"+suffix,
+     conditions:{anyOf:[{allOf:[
+       {field:AutomationConditionField.PREVIOUS_QUEUE_ID,operator:AutomationConditionOperator.EQUAL,textOperand:q1},
+       {field:AutomationConditionField.CURRENT_QUEUE_ID,operator:AutomationConditionOperator.EQUAL,textOperand:q2}
+     ]}]},precondition:key("queue-rule")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,queueRule)).status,200);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...queueRule,trigger:AutomationTrigger.TASK_ASSIGNMENT_CHANGED,precondition:key("queue-wrong-source")
+   })).status,400);
+   const caseActorRule={...put,ruleId:"w8-case-actor-rule-"+suffix,
+     conditions:{anyOf:[{allOf:[
+       {field:AutomationConditionField.PREVIOUS_ASSIGNEE_ID,operator:AutomationConditionOperator.EQUAL,textOperand:person},
+       {field:AutomationConditionField.CURRENT_ASSIGNEE_ID,operator:AutomationConditionOperator.EQUAL,textOperand:"native-a@example.test"},
+       {field:AutomationConditionField.CURRENT_TEAM_ID,operator:AutomationConditionOperator.EQUAL,textOperand:teamId}
+     ]}]},precondition:key("case-actor-rule")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,caseActorRule)).status,200);
+   const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+   const rows=()=>sql("SELECT source_version,task_id,source_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_case_id=? ORDER BY source_version","tenant-a",ruleId,caseId);
+   await tick();assert.equal((await rows()).length,0);
+   const change={caseId,queueId:q1,assigneeIdentity:"native-a@example.test",precondition:key("assign",2n)};
+   assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,change)).body.case?.version,3n);
+   assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,change)).body.receipt?.replayed,true);
+   const moved=await fixtureRpc(dispatch,c.assignCase,admin,{
+     caseId,queueId:q2,assigneeIdentity:"native-a@example.test",precondition:key("move",3n)
+   });
+   assert.equal(moved.body.case?.version,4n);
+   assert.equal((await fixtureRpc(dispatch,c.addInternalNote,admin,{
+     caseId,text:"Non-assignment fixture",precondition:key("note",4n)
+   })).body.case?.version,5n);
+   assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,{
+     caseId,queueId:q2,assigneeIdentity:"native-a@example.test",precondition:key("unchanged",5n)
+   })).body.case?.version,6n);
+   await fixtureRpc(dispatch,c.getCase,viewer,{caseId});
+   await tick();await tick();
+   const persisted=await rows();
+   assert.deepEqual(persisted.map(r=>r.source_version),[3,4]);
+   assert.notEqual(persisted[0]?.source_id,persisted[1]?.source_id);
+   for(const row of persisted){
+     const read={ruleId,sourceType:5,sourceId:String(row.source_id),expectedRuleVersion:1n};
+     const result=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read);
+     assert.equal(result.status,200);
+     assert.equal(result.body.run?.sourceRecordId,caseId);
+     assert.equal(result.body.run?.sourceType,5);
+     assert.equal(result.body.run?.status,2);
+     assert.equal((await sql("SELECT account_id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",String(row.task_id)))[0]?.account_id,caseAccountId);
+     assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
+   }
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...put,enabled:false,precondition:key("disable",1n)
+   })).status,200);
+   const queueRuns=await sql("SELECT source_version,condition_outcome,task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_version","tenant-a",queueRule.ruleId);
+   assert.deepEqual(queueRuns.map(row=>[row.source_version,row.condition_outcome]),[[3,"false"],[4,"matched"]]);
+   for(const row of queueRuns)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,row.condition_outcome==="matched"?1:0);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...queueRule,enabled:false,precondition:key("queue-disable",1n)
+   })).status,200);
+   const actorRuns=await sql("SELECT source_version,condition_outcome,task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_version","tenant-a",caseActorRule.ruleId);
+   assert.deepEqual(actorRuns.map(row=>[row.source_version,row.condition_outcome]),[[3,"matched"],[4,"false"]]);
+   for(const row of actorRuns)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,row.condition_outcome==="matched"?1:0);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...caseActorRule,enabled:false,precondition:key("case-actor-disable",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-case-assignment",result:"PASS",exact_assignee_team_predicates:true,queue_transition_predicates:true,
+     original_support_receipts:true,publication_fence:true,assignee_change:true,queue_change:true,
+     unrelated_note_ignored:true,unchanged_assignment_ignored:true,read_ignored:true,replay_once:true,tenant_isolation:true}));
+
+   // P186: owner-scored comparable bands, not an Automation-side rubric.
+   // The dedicated active Account has no contacts or Sales deals. Its normal
+   // Case gives 63 points (watch), an urgent open Case lowers it to at_risk.
+   const cs=CustomerSuccessService.method,healthRule="w8-health-rule-"+suffix;
+   const refresh=async(label:string)=>{
+     const snapshotId="w8-health-"+label+"-"+suffix;
+     const input={snapshotId,accountId:caseAccountId,rubricVersion:"cs-health-v1",precondition:key("health-"+label)};
+     const result=await fixtureRpc(dispatch,cs.refreshHealth,admin,input);
+     assert.equal(result.status,200,formatRpcFailure(result));
+     assert.equal(result.body.snapshot?.status,HealthSnapshotStatus.COMPLETE);
+     assert.ok(result.body.snapshot?.score!==undefined);
+     return {input,snapshot:result.body.snapshot};
+   };
+   const first=await refresh("baseline");
+   assert.equal(first.snapshot.score,63);
+   const healthPut={ruleId:healthRule,trigger:AutomationTrigger.HEALTH_THRESHOLD_CROSSED,enabled:true,
+     taskSubject:"Health risk crossing "+suffix,assigneeEmail:person,dueAfterSeconds:0n,
+     conditions:{anyOf:[{allOf:[
+       {field:AutomationConditionField.PREVIOUS_HEALTH_SCORE,operator:AutomationConditionOperator.AT_LEAST,integerOperand:60n},
+       {field:AutomationConditionField.CURRENT_HEALTH_BAND,operator:AutomationConditionOperator.EQUAL,textOperand:"at_risk"}
+     ]}]},precondition:key("health-rule")};
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...healthPut,trigger:AutomationTrigger.DEAL_CREATED,precondition:key("health-wrong-source")
+   })).status,400);
+   for(const [label,predicate] of [
+     ["negative",{field:AutomationConditionField.CURRENT_HEALTH_SCORE,operator:AutomationConditionOperator.AT_LEAST,integerOperand:-1n}],
+     ["over100",{field:AutomationConditionField.PREVIOUS_HEALTH_SCORE,operator:AutomationConditionOperator.AT_MOST,integerOperand:101n}],
+     ["text-score",{field:AutomationConditionField.CURRENT_HEALTH_SCORE,operator:AutomationConditionOperator.EQUAL,textOperand:"60"}],
+     ["unknown-band",{field:AutomationConditionField.CURRENT_HEALTH_BAND,operator:AutomationConditionOperator.EQUAL,textOperand:"unknown"}],
+     ["ordered-band",{field:AutomationConditionField.PREVIOUS_HEALTH_BAND,operator:AutomationConditionOperator.AT_LEAST,textOperand:"watch"}]
+   ] as const){
+     assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+       ...healthPut,conditions:{anyOf:[{allOf:[predicate]}]},precondition:key("health-invalid-"+label)
+     })).status,400);
+   }
+   const publishedHealth=await fixtureRpc(dispatch,automation.putAutomationRule,admin,healthPut);
+   assert.equal(publishedHealth.status,200,formatRpcFailure(publishedHealth));
+   const healthRows=()=>sql("SELECT source_health_id,source_health_previous_id,task_id,condition_outcome,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY seq","tenant-a",healthRule);
+   await tick();assert.equal((await healthRows()).length,0);
+   const same=await refresh("same");
+   assert.equal(same.snapshot.score,first.snapshot.score);
+   await tick();assert.equal((await healthRows()).length,0);
+   // A real owner mutation changes the score without crossing a band.
+   // NORMAL (4 penalty) -> LOW (2 penalty) changes watch 63 -> watch 65.
+   assert.equal((await fixtureRpc(dispatch,c.changeCasePriority,admin,{
+     caseId,priority:CasePriority.LOW,precondition:key("health-same-band",6n)
+   })).body.case?.version,7n);
+   const sameBand=await refresh("same-band");
+   assert.equal(sameBand.snapshot.score,65);
+   await tick();assert.equal((await healthRows()).length,0);
+   const urgentCase="w8-health-case-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,c.createCase,admin,{
+     caseId:urgentCase,accountId:caseAccountId,subject:"Health crossing fixture",description:"",
+     priority:CasePriority.URGENT,queueId:q1,assigneeIdentity:"native-a@example.test",
+     precondition:key("health-case")
+   })).status,200);
+   const down=await refresh("down");
+   assert.equal(down.snapshot.score,53);
+   assert.equal((await fixtureRpc(dispatch,cs.refreshHealth,admin,down.input)).body.receipt?.replayed,true);
+   const still=await refresh("still");
+   assert.equal(still.snapshot.score,down.snapshot.score);
+   assert.equal((await fixtureRpc(dispatch,c.resolveCase,admin,{
+     caseId:urgentCase,resolutionReason:"Resolved fixture",precondition:key("health-resolve",1n)
+   })).status,200);
+   const up=await refresh("up");
+   assert.equal(up.snapshot.score,65);
+   await tick();await tick();
+   const healthPersisted=await healthRows();
+   assert.deepEqual(healthPersisted.map(r=>[r.source_health_id,r.source_health_previous_id,r.condition_outcome]),[
+     [down.input.snapshotId,sameBand.input.snapshotId,"matched"],
+     [up.input.snapshotId,still.input.snapshotId,"false"]
+   ]);
+   for(const row of healthPersisted){
+     const read={ruleId:healthRule,sourceType:6,sourceId:String(row.source_health_id),expectedRuleVersion:1n};
+     const result=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read);
+     assert.equal(result.status,200);
+     assert.equal(result.body.run?.sourceRecordId,row.source_health_id);
+     assert.equal(result.body.run?.sourcePreviousRecordId,row.source_health_previous_id);
+     assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,row.condition_outcome==="matched"?1:0);
+   }
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...healthPut,enabled:false,precondition:key("health-disable",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-health-threshold",result:"PASS",
+     original_customer_success_snapshots:true,baseline_no_backfill:true,unchanged_no_event:true,same_band_score_change_no_event:true,invalid_operands_rejected:true,
+     downward_crossing_once:true,upward_condition_false:true,exact_predecessor:true,tenant_isolation:true}));
+
+   // P185 also covers reassignment of original Activities Tasks, without
+   // altering its existing owner or treating a repeated read as an event.
+   const taskRule="w8-task-assignment-rule-"+suffix;
+   const sourceTask="w8-task-assignment-source-"+suffix;
+   const taskCreated=await fixtureRpc(dispatch,tasks.createTask,admin,{
+     taskId:sourceTask,accountId:caseAccountId,subject:"Task assignment fixture",
+     priority:2,assigneeEmail:"native-a@example.test",precondition:key("task-source")
+   });
+   assert.equal(taskCreated.status,200,formatRpcFailure(taskCreated));
+   const taskPut={ruleId:taskRule,trigger:7,enabled:true,
+     taskSubject:"Task assignment follow-up "+suffix,assigneeEmail:person,dueAfterSeconds:0n,
+     precondition:key("task-rule")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,taskPut)).status,200);
+   const ownerRule={...taskPut,ruleId:"w8-task-owner-rule-"+suffix,
+     conditions:{anyOf:[{allOf:[
+       {field:AutomationConditionField.PREVIOUS_OWNER_KIND,operator:AutomationConditionOperator.EQUAL,textOperand:"actor"},
+       {field:AutomationConditionField.CURRENT_OWNER_KIND,operator:AutomationConditionOperator.EQUAL,textOperand:"team"}
+     ]}]},precondition:key("owner-rule")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,ownerRule)).status,200);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...ownerRule,conditions:{anyOf:[{allOf:[{field:AutomationConditionField.CURRENT_OWNER_KIND,
+       operator:AutomationConditionOperator.EQUAL,textOperand:"invented"}]}]},precondition:key("owner-invalid-kind")
+   })).status,400);
+   const exactOwnerRule={...taskPut,ruleId:"w8-task-exact-owner-"+suffix,
+     conditions:{anyOf:[{allOf:[
+       {field:AutomationConditionField.PREVIOUS_ASSIGNEE_ID,operator:AutomationConditionOperator.EQUAL,textOperand:person},
+       {field:AutomationConditionField.CURRENT_TEAM_ID,operator:AutomationConditionOperator.EQUAL,textOperand:teamId}
+     ]}]},precondition:key("exact-owner")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,exactOwnerRule)).status,200);
+   const taskRows=()=>sql("SELECT source_version,source_id,task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_task_assignment_id=? ORDER BY source_version","tenant-a",taskRule,sourceTask);
+   await tick();assert.equal((await taskRows()).length,0);
+   const assignTask={taskId:sourceTask,assigneeEmail:person,precondition:key("task-assign",1n)};
+   assert.equal((await fixtureRpcError(dispatch,tasks.updateTask,viewer,assignTask)).status,403);
+   const changedTask=await fixtureRpc(dispatch,tasks.updateTask,admin,assignTask);
+   assert.equal(changedTask.status,200,formatRpcFailure(changedTask));
+   assert.equal(changedTask.body.task?.version,2n);
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,admin,assignTask)).body.receipt?.replayed,true);
+   const changedTeam=await fixtureRpc(dispatch,tasks.updateTask,admin,{
+     taskId:sourceTask,ownerTeamId:teamId,precondition:key("task-team",2n)
+   });
+   assert.equal(changedTeam.status,200,formatRpcFailure(changedTeam));
+   assert.equal(changedTeam.body.task?.version,3n);
+   const ordinaryUpdate=await fixtureRpc(dispatch,tasks.updateTask,admin,{
+     taskId:sourceTask,subject:{operation:{case:"set",value:"Ordinary subject change"}},precondition:key("task-title",3n)
+   });
+   assert.equal(ordinaryUpdate.status,200,formatRpcFailure(ordinaryUpdate));
+   assert.equal(ordinaryUpdate.body.task?.version,4n);
+   await fixtureRpc(dispatch,tasks.getTask,admin,{taskId:sourceTask});
+   await fixtureRpc(dispatch,tasks.getTask,admin,{taskId:sourceTask});
+   await tick();await tick();
+   const assignments=await taskRows();
+   assert.deepEqual(assignments.map(r=>r.source_version),[2,3]);
+   assert.notEqual(assignments[0]?.source_id,assignments[1]?.source_id);
+   for(const row of assignments){
+     const read={ruleId:taskRule,sourceType:7,sourceId:String(row.source_id),expectedRuleVersion:1n};
+     const result=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read);
+     assert.equal(result.status,200);
+     assert.equal(result.body.run?.sourceRecordId,sourceTask);
+     assert.equal(result.body.run?.status,2);
+     assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
+   }
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...taskPut,enabled:false,precondition:key("task-rule-disable",1n)
+   })).status,200);
+   const ownerRuns=await sql("SELECT source_version,condition_outcome,task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_version","tenant-a",ownerRule.ruleId);
+   assert.deepEqual(ownerRuns.map(row=>[row.source_version,row.condition_outcome]),[[2,"false"],[3,"matched"]]);
+   for(const row of ownerRuns)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,row.condition_outcome==="matched"?1:0);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...ownerRule,enabled:false,precondition:key("owner-disable",1n)
+   })).status,200);
+   const exactOwnerRuns=await sql("SELECT source_version,condition_outcome,task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_version","tenant-a",exactOwnerRule.ruleId);
+   assert.deepEqual(exactOwnerRuns.map(row=>[row.source_version,row.condition_outcome]),[[2,"false"],[3,"matched"]]);
+   for(const row of exactOwnerRuns)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,row.condition_outcome==="matched"?1:0);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...exactOwnerRule,enabled:false,precondition:key("exact-owner-disable",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-task-assignment",result:"PASS",exact_assignee_team_predicates:true,owner_kind_transition_predicates:true,
+     original_task_receipts:true,actor_reassignment:true,team_reassignment:true,
+     read_and_subject_ignored:true,replay_once:true,tenant_isolation:true}));
+
+   // Approval is also available for an actual overdue timer. Use a dedicated
+   // Account condition so the rule cannot authorize unrelated fixture Tasks.
+   const overdueRuleId="w8-overdue-gate-"+suffix;
+   const overduePut={ruleId:overdueRuleId,trigger:AutomationTrigger.TASK_OVERDUE,enabled:true,
+     taskSubject:"Approved overdue follow-up",assigneeEmail:person,dueAfterSeconds:0n,
+     conditions:{anyOf:[{allOf:[{field:AutomationConditionField.ACCOUNT_ID,
+       operator:AutomationConditionOperator.EQUAL,textOperand:caseAccountId}]}]},
+     approvalPolicy:{mode:1,firstApprover:"native-a@example.test",secondApprover:"",delaySeconds:0n,expirySeconds:3600n},
+     precondition:key("overdue-gate")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,overduePut)).status,200);
+   const dueSeconds=BigInt(Math.floor(Date.now()/1000)-10);
+   const sources=["w8-overdue-approved-"+suffix,"w8-overdue-stale-"+suffix];
+   for(const [index,taskId] of sources.entries()){
+     assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{
+       taskId,accountId:caseAccountId,subject:"Overdue gate "+index,priority:2,
+       assigneeEmail:person,dueAt:{seconds:dueSeconds,nanos:0},precondition:key("overdue-source-"+index)
+     })).status,200);
+   }
+   await tick();await tick();
+   const read=(sourceId:string)=>({ruleId:overdueRuleId,sourceType:AutomationTrigger.TASK_OVERDUE,
+     sourceId,expectedRuleVersion:1n});
+   const get=async(sourceId:string)=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read(sourceId))).body.run;
+   const approvedRun=await get(sources[0]!),stale=await get(sources[1]!);
+   assert.ok(approvedRun?.approvalGate&&stale?.approvalGate);
+   assert.equal(approvedRun.approvalGate.status,1);assert.equal(stale.approvalGate.status,1);
+   const receipts=(id:string)=>sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",id);
+   assert.equal((await receipts(approvedRun.taskId))[0]?.n,0);
+   assert.equal((await receipts(stale.taskId))[0]?.n,0);
+   const vote=(sourceId:string,taskId:string,label:string)=>({ruleId:overdueRuleId,sourceType:AutomationTrigger.TASK_OVERDUE,
+     sourceId,ruleVersion:1n,expectedTaskId:taskId,decision:1,precondition:key(label)});
+   const input=vote(sources[0]!,approvedRun.taskId,"overdue-vote");
+   assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,viewer,input)).status,403);
+   assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,tenantB,input)).status,404);
+   assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,input)).status,200);
+   assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,input)).body.receipt?.replayed,true);
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,admin,{
+     taskId:sources[1]!,dueAt:{operation:{case:"set",value:{seconds:dueSeconds+86400n,nanos:0}}},
+     precondition:key("overdue-reschedule",1n)
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,
+     vote(sources[1]!,stale.taskId,"stale-vote"))).status,200);
+   await reloadAutomationWorker();
+   await tick();await tick();
+   assert.equal((await get(sources[0]!))?.status,2);
+   assert.equal((await receipts(approvedRun.taskId))[0]?.n,1);
+   const fenced=await get(sources[1]!);
+   assert.equal(fenced?.disposition,10);assert.equal(fenced?.attemptCount,0n);
+   assert.equal((await receipts(stale.taskId))[0]?.n,0);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...overduePut,enabled:false,precondition:key("overdue-gate-disable",1n)
+   })).status,200);
+   // Remove the old due source from later overdue-rule discovery.
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,admin,{
+     taskId:sources[0]!,dueAt:{operation:{case:"set",value:{seconds:dueSeconds+86400n,nanos:0}}},
+     precondition:key("overdue-cleanup",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-overdue-approval",result:"PASS",
+     real_timer:true,zero_before_vote:true,viewer_denied:true,tenant_denied:true,
+     receipt_replay:true,reload:true,approved_once:true,rescheduled_source_fenced:true}));
+ }
  // SK-08A: preserve the signed manual Interaction workflow while scheduled
  // Deal and Task sources use the same durable run ledger and original Task owner.
  {
@@ -119,6 +470,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      .body.runs.some(x=>x.taskId===taskId&&x.status===2));
    assert.equal((await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,{ruleId,page:{pageSize:25}}))
      .body.runs.length,0);
+   await verifyAutomationUpgrade(sql,ruleId,taskId);
    // A pending run preserves the exact snapshot after human revocation. It
    // cannot create a Task until that human is reactivated by signed Access.
    const second="automation-second-"+suffix;
@@ -207,6 +559,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      }
    }finally{await sql("DROP TRIGGER fixture_fail_automation_task");}
    assert.ok(failed);
+   assert.equal(failed.stepHistory.filter(step=>step.kind===4).length,5);
+   assert.equal(failed.stepHistory.filter(step=>step.kind===8).length,5);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",failed.taskId))[0]?.n,0);
    const cancelInput={ruleId,interactionId:exhausted,expectedRuleVersion:1n,precondition:rkey("cancel-exhausted")};
    assert.equal((await fixtureRpcError(dispatch,automation.cancelAutomationRun,viewer,cancelInput)).status,403);
@@ -301,6 +655,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(unreconciled.body.confirmedMutation,undefined);
    assert.ok(unreconciled.body.run);
    const reconcileTask=unreconciled.body.run.taskId;
+   const reconcileDeadline=()=>sql("SELECT a.task_due_anchor_millis,a.task_due_delay_seconds,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) AS due_nanos FROM crm_activity_automation_runs a JOIN crm_activity_task_records t ON t.tenant=a.tenant AND t.id=a.task_id WHERE a.tenant=? AND a.task_id=?","tenant-a",reconcileTask);
+   const originalDeadline=await reconcileDeadline();
+   assert.ok(Number(originalDeadline[0]?.task_due_anchor_millis)>0);
+   assert.equal(BigInt(String(originalDeadline[0]?.due_nanos)),BigInt(String(originalDeadline[0]?.task_due_anchor_millis))*1_000_000n+BigInt(String(originalDeadline[0]?.task_due_delay_seconds))*1_000_000_000n);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",
      "tenant-a",reconcileTask))[0]?.n,1);
    const disabled=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
@@ -319,6 +677,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(reconciled.status,200,formatRpcFailure(reconciled));
    assert.equal(reconciled.body.run?.disposition,1);
    assert.equal(reconciled.body.receipt?.replayed,true);
+   assert.deepEqual(await reconcileDeadline(),originalDeadline,"receipt-only recovery preserves the exact first-attempt deadline");
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
      ruleId,interactionId:reconcileSource,receiptIdempotencyKey:reconcileInput.precondition.idempotencyKey
    })).body.confirmedMutation?.resourceVersion,1n);
@@ -667,9 +1026,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await sql(
      "SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_type='task_overdue' AND source_id=?",
      "tenant-a",overdueRuleId,rescheduledSourceId))[0]?.n,0);
-   // A new published rule version is a distinct source identity. The same
-   // still-overdue Task may be consumed once by that new version, but repeated
-   // ticks of either version remain idempotent.
+   // An edit cannot re-arm a consumed overdue episode. A real deadline
+   // change can, even without publishing a new rule version.
    const revisedRule=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ruleId:overdueRuleId,trigger:2,enabled:true,
      taskSubject:"Overdue follow-up revision "+suffix,assigneeEmail:person,
@@ -679,16 +1037,61 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(revisedRule.status,200,formatRpcFailure(revisedRule));
    await tick();
    await tick();
-   const versionedRuns=await sql(
-     "SELECT rule_version,task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_type='task_overdue' AND source_id=? ORDER BY rule_version",
+   const versionedRuns=()=>sql(
+     "SELECT rule_version,source_id,source_overdue_episode,task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_type='task_overdue' AND source_overdue_task_id=? ORDER BY seq",
      "tenant-a",overdueRuleId,overdueSourceId);
-   assert.equal(versionedRuns.length,2,"each published rule version may consume a Task source once");
-   assert.deepEqual(versionedRuns.map(row=>row.rule_version),[1,2]);
-   assert.equal(versionedRuns[1]?.status,"committed");
-   assert.notEqual(versionedRuns[0]?.task_id,versionedRuns[1]?.task_id);
-   assert.equal((await sql(
-     "SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",
-     "tenant-a",String(versionedRuns[1]?.task_id)))[0]?.n,1);
+   const initialEpisodes=await versionedRuns();
+   assert.equal(initialEpisodes.length,1,"editing a rule cannot duplicate a reminder for the same overdue episode");
+   assert.equal(initialEpisodes[0]?.rule_version,1);
+   const secondDue=BigInt(Math.floor((Date.now()+180_000)/1000));
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,knownService,{
+     taskId:overdueSourceId,dueAt:{operation:{case:"set",value:{seconds:secondDue,nanos:0}}},
+     precondition:{expectedVersion:1n,idempotencyKey:"automation-overdue-second-deadline-"+suffix}
+   })).status,200);
+   await tick();
+   assert.deepEqual(await versionedRuns(),initialEpisodes,"future deadline cannot trigger early");
+   const secondTick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Number(secondDue*1000n))})).outcome,"ok");
+   await Promise.all([secondTick(),secondTick()]);await secondTick();
+   const episodes=await versionedRuns();
+   assert.equal(episodes.length,2);
+   assert.deepEqual(episodes.map(row=>row.rule_version),[1,2]);
+   assert.deepEqual(episodes.map(row=>row.source_overdue_episode),[1,2]);
+   assert.equal(episodes[1]?.status,"committed");
+   assert.notEqual(episodes[0]?.task_id,episodes[1]?.task_id);
+   assert.notEqual(episodes[0]?.source_id,episodes[1]?.source_id);
+   const secondRead={ruleId:overdueRuleId,sourceType:2,sourceId:String(episodes[1]?.source_id),expectedRuleVersion:2n};
+   const secondRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,secondRead)).body.run;
+   assert.equal(secondRun?.sourceRecordId,overdueSourceId);
+   assert.equal(secondRun?.taskId,episodes[1]?.task_id);
+   await reloadAutomationWorker();await secondTick();
+   assert.deepEqual(await versionedRuns(),episodes);
+   for(const episode of episodes)assert.equal((await sql(
+     "SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(episode.task_id)))[0]?.n,1);
+   const thirdDue=secondDue+120n;
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,knownService,{
+     taskId:overdueSourceId,dueAt:{operation:{case:"set",value:{seconds:thirdDue,nanos:0}}},
+     precondition:{expectedVersion:2n,idempotencyKey:"automation-overdue-third-deadline-"+suffix}
+   })).status,200);
+   const thirdTick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Number(thirdDue*1000n))})).outcome,"ok");
+   await thirdTick();await thirdTick();
+   const thirdEpisodes=await versionedRuns();
+   assert.equal(thirdEpisodes.length,3);
+   assert.deepEqual(thirdEpisodes.map(row=>row.rule_version),[1,2,2]);
+   assert.deepEqual(thirdEpisodes.map(row=>row.source_overdue_episode),[1,2,3]);
+   assert.equal(thirdEpisodes[2]?.status,"committed");
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(thirdEpisodes[2]?.task_id)))[0]?.n,1);
+   assert.equal((await fixtureRpc(dispatch,tasks.updateTask,knownService,{
+     taskId:overdueSourceId,subject:{operation:{case:"set",value:"Unrelated subject edit"}},
+     precondition:{expectedVersion:3n,idempotencyKey:"automation-overdue-subject-"+suffix}
+   })).status,200);
+   await thirdTick();assert.deepEqual(await versionedRuns(),thirdEpisodes,"unrelated edit does not re-arm");
+   assert.equal((await fixtureRpc(dispatch,tasks.completeTask,knownService,{
+     taskId:overdueSourceId,precondition:{expectedVersion:4n,idempotencyKey:"automation-overdue-complete-"+suffix}
+   })).status,200);
+   await thirdTick();assert.deepEqual(await versionedRuns(),thirdEpisodes,"completed Task is no longer an overdue source");
+   console.log(JSON.stringify({event:"crm.native-w8-overdue-episodes",result:"PASS",rule_edit_no_duplicate:true,same_revision_rearms:true,
+     actual_reschedule_rearms:true,before_due_no_effect:true,unrelated_edit_no_rearm:true,completed_source_fenced:true,
+     replay_once:true,signed_source_readback:true,reload:true}));
 
    console.log(JSON.stringify({event:"crm.native-sk08a-autonomous-dispatch",result:"PASS",
      real_worker_scheduled:true,deal_created:true,task_overdue:true,closed_browser_independent:true,
@@ -696,6 +1099,659 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      original_task_owner:true,system_actor_audited:true,receipt_recovery:true,
      operator_cancellation:true,stale_source_fenced:true,rescheduled_source_ignored:true,
      concurrent_cron:true,late_scheduled_time_catch_up:true,versioned_rule_identity:true,journal_error_code:true}));
+ }
+
+ // Typed condition decisions are durable even when no Task is authorized.
+ {
+   const suffix=randomUUID(),person="w8-condition-"+suffix+"@example.test";
+   const key=(label:string)=>({idempotencyKey:"w8-condition-"+label+"-"+suffix});
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
+     email:person,role:1,precondition:key("person")
+   })).status,200);
+   const baseRule={trigger:3,enabled:true,taskSubject:"W8 typed condition",assigneeEmail:person,dueAfterSeconds:0n};
+   const predicate={field:1,operator:1,textOperand:accountId};
+   const publish=async(label:string,textOperand:string)=>{
+     const ruleId="w8-condition-"+label+"-"+suffix;
+     const conditions={anyOf:[{allOf:[{...predicate,textOperand}]},
+       ...(label==="yes"?[{allOf:[{...predicate,textOperand:"different-account"},{...predicate,textOperand:accountId}]}]:[])]};
+     const put={...baseRule,ruleId,conditions,precondition:key(label)};
+     const saved=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
+     assert.equal(saved.status,200,formatRpcFailure(saved));
+     const read=await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId});
+     assert.deepEqual(read.body.rule,saved.body.rule);
+     return ruleId;
+   };
+   const yes=await publish("yes",accountId),no=await publish("no","different-account");
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,ruleId:"w8-invalid-"+suffix,conditions:{anyOf:[{allOf:[{...predicate,field:3}]}]},
+     precondition:key("invalid")
+   })).status,400);
+   const dealId="w8-condition-deal-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(dealId,accountId,contactId),name:"W8 condition source",precondition:key("deal")
+   })).status,200);
+   const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+   await tick();await tick();
+   const get=(ruleId:string)=>fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
+     ruleId,sourceType:3,sourceId:dealId,expectedRuleVersion:1n
+   });
+   const matched=(await get(yes)).body.run,skipped=(await get(no)).body.run;
+   assert.ok(matched&&skipped);
+   assert.equal(matched.status,2);
+   assert.equal(matched.conditionEvidenceAvailable,true);
+   assert.deepEqual(matched.conditionEvidence.map(group=>group.predicateOutcomes),[[1],[2,1]]);
+   assert.equal(skipped.conditionEvidenceAvailable,true);
+   assert.deepEqual(skipped.conditionEvidence.map(group=>group.predicateOutcomes),[[2]]);
+   assert.equal(skipped.status,4);
+   assert.equal(skipped.disposition,13);
+   assert.equal(skipped.attemptCount,0n);
+   assert.equal(skipped.canCancel,false);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",skipped.taskId))[0]?.n,0);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",no,dealId))[0]?.n,1);
+   const unknownRule="w8-condition-unknown-"+suffix,sourceId="w8-condition-interaction-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,trigger:1,ruleId:unknownRule,conditions:{anyOf:[{allOf:[{field:2,operator:1,textOperand:dealId,negate:true}]}]},
+     precondition:key("unknown")
+   })).status,200);
+   // No linked deal: NOT unknown remains unknown, never true.
+   assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,{
+     interactionId:sourceId,accountId,kind:1,text:"W8 unknown fact",occurredAt:{seconds:1700000000n,nanos:0},precondition:key("source")
+   })).status,200);
+   const request={ruleId:unknownRule,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("run")};
+   const unknown=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
+   assert.equal(unknown.status,200,formatRpcFailure(unknown));
+   assert.equal(unknown.body.run?.status,4);assert.equal(unknown.body.run?.disposition,14);
+   assert.equal(unknown.body.run?.conditionEvidenceAvailable,true);
+   assert.deepEqual(unknown.body.run?.conditionEvidence.map(group=>group.predicateOutcomes),[[3]]);
+   assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request)).body.receipt?.replayed,true);
+   const read=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
+     ruleId:unknownRule,interactionId:sourceId,receiptIdempotencyKey:request.precondition.idempotencyKey
+   });
+   assert.equal(read.body.confirmedMutation?.originalRequestId,unknown.body.receipt?.originalRequestId);
+   const evidenceRows=()=>sql("SELECT condition_evidence_json FROM crm_activity_automation_runs WHERE tenant=? AND rule_id IN (?,?,?) ORDER BY rule_id","tenant-a",yes,no,unknownRule);
+   const evidenceBefore=await evidenceRows();
+   assert.equal(evidenceBefore.length,3);
+   await reloadAutomationWorker();
+   await tick();
+   assert.deepEqual(await evidenceRows(),evidenceBefore);
+   assert.deepEqual((await get(yes)).body.run?.conditionEvidence,matched.conditionEvidence);
+   assert.deepEqual((await get(no)).body.run?.conditionEvidence,skipped.conditionEvidence);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
+     ruleId:unknownRule,interactionId:sourceId
+   })).body.run?.conditionEvidence,unknown.body.run?.conditionEvidence);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-conditions",result:"PASS",predicate_evidence:true,all_predicates_evaluated:true,evidence_reload:true,typed_operands:true,
+     durable_no_action:true,unknown_negation:true,source_replay:true,viewer_readback:true}));
+
+   // Cross a real scheduler tenant-page boundary. All extra tenants are empty
+   // isolated fixtures; the effect in tenant-a still uses its signed Deal/Task owners.
+   const prefix="000-w8-cursor-"+suffix+"-";
+   const dummyTenants=Array.from({length:51},(_,index)=>prefix+String(index).padStart(3,"0"));
+   const cursor=async()=>String((await sql("SELECT tenant FROM crm_activity_automation_schedule_cursor WHERE id=1"))[0]?.tenant??"");
+   assert.equal(await cursor(),"","previous fixture traversal must have wrapped");
+   await sql("INSERT INTO crm_tenants(id,name) VALUES "+dummyTenants.map(()=>"(?, 'W8 scheduler cursor fixture')").join(","),...dummyTenants);
+   const elapsed:number[]=[];
+   try {
+     const ordered=(await sql("SELECT id FROM crm_tenants ORDER BY id")).map(row=>String(row.id));
+     const targetIndex=ordered.indexOf("tenant-a");
+     assert.ok(targetIndex>=51,"target must be beyond the first scheduler page");
+     const scaledDeal="w8-cursor-deal-"+suffix;
+     assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+       ...dealCreationInput(scaledDeal,accountId,contactId),name:"W8 cursor source",precondition:key("cursor-deal")
+     })).status,200);
+     const readPhysical=()=>sql("SELECT task_id,status,attempt_count FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",yes,scaledDeal);
+     const pageSize=50;
+     for(let offset=0;offset<ordered.length;offset+=pageSize){
+       const started=performance.now();
+       await tick();
+       elapsed.push(Math.round(performance.now()-started));
+       const end=Math.min(offset+pageSize,ordered.length);
+       assert.equal(await cursor(),end===ordered.length?"":ordered[end-1]);
+       const rows=await readPhysical();
+       if(end<=targetIndex)assert.deepEqual(rows,[],"no effect before its tenant is reached");
+       else{
+         assert.equal(rows.length,1);assert.equal(rows[0]?.status,"committed");
+         assert.equal(rows[0]?.attempt_count,1);
+       }
+     }
+     const persisted=(await readPhysical())[0];
+     assert.ok(persisted);
+     await tick();
+     assert.deepEqual(await readPhysical(),[persisted]);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(persisted.task_id)))[0]?.n,1);
+     // A repeat page traversal or a signed read cannot create another effect.
+     const auditBefore=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",String(persisted.task_id)))[0]?.n;
+     const paged=await collectFixturePages(async pageToken=>{
+       const {body}=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:yes,page:{pageSize:1,pageToken}});
+       return {items:body.runs,nextPageToken:body.pageInfo?.nextPageToken};
+     });
+     assert.equal(paged.length,2);
+     assert.equal(new Set(paged.map(run=>run.sourceEventId)).size,2);
+     assert.ok(paged.some(run=>run.taskId===persisted.task_id));
+     assert.equal((await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,{ruleId:yes,page:{pageSize:1}})).body.runs.length,0);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",String(persisted.task_id)))[0]?.n,auditBefore);
+     console.log(JSON.stringify({event:"crm.native-w8-automation-tenant-continuation",result:"PASS",
+       tenants:ordered.length,batch:pageSize,ticks:elapsed.length,elapsed_ms:elapsed,
+       later_tenant_effect_once:true,filtered_pagination:true,read_only:true,tenant_isolation:true}));
+   } finally {
+     // Exact fixture identities avoid D1's short LIKE-pattern limit and
+     // cannot delete any other tenant.
+     await sql("DELETE FROM crm_tenants WHERE id IN ("+dummyTenants.map(()=>"?").join(",")+")",...dummyTenants);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_tenants WHERE id IN ("+dummyTenants.map(()=>"?").join(",")+")",...dummyTenants))[0]?.n,0);
+   }
+   // The next actual Cron wraps the cursor even after the disposable page is removed.
+   await tick();
+   assert.equal(await cursor(),"");
+   for(const [ruleId,textOperand,label] of [[yes,accountId,"yes"],[no,"different-account","no"]] as const){
+     assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+       ...baseRule,ruleId,enabled:false,conditions:{anyOf:[{allOf:[{...predicate,textOperand}]}]},
+       precondition:{...key("disable-"+label),expectedVersion:1n}
+     })).status,200);
+   }
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,trigger:1,ruleId:unknownRule,enabled:false,conditions:{anyOf:[{allOf:[{field:2,operator:1,textOperand:dealId,negate:true}]}]},
+     precondition:{...key("disable-unknown"),expectedVersion:1n}
+   })).status,200);
+ }
+
+ // Original immutable Sales lifecycle events, with old/new field operands.
+ // Every owner revision is a separate source even for the same Deal.
+ {
+   const suffix=randomUUID(),ruleId="w8-change-rule-"+suffix,dealId="w8-change-deal-"+suffix;
+   const person="w8-change-person-"+suffix+"@example.test";
+   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w8-change-"+label+"-"+suffix,
+     ...(expectedVersion===undefined?{}:{expectedVersion})});
+   const sales=DealService.method;
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
+     email:person,role:1,precondition:key("person")
+   })).status,200);
+   const pipelineId="w8-change-pipeline-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,sales.createPipeline,admin,{
+     pipelineId,name:"W8 changes",stages:[{stageId:"lead",name:"Lead",probabilityBasisPoints:1000},
+       {stageId:"qualified",name:"Qualified",probabilityBasisPoints:5000}],precondition:key("pipeline")
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,sales.createDeal,admin,{
+     ...dealCreationInput(dealId,accountId,contactId),stage:{pipelineId,stageId:"lead",ordinal:1},
+     precondition:key("deal")
+   })).status,200);
+   const put={ruleId,trigger:4,enabled:true,taskSubject:"W8 immutable deal change",assigneeEmail:person,dueAfterSeconds:0n,
+     conditions:{anyOf:[{allOf:[{field:4,operator:1,textOperand:"moved"},
+       {field:5,operator:1,textOperand:"lead"},{field:6,operator:1,textOperand:"qualified"}]},
+       {allOf:[{field:4,operator:1,textOperand:"closed"},{field:7,operator:1,textOperand:"open"},
+         {field:8,operator:1,textOperand:"lost"}]},
+       {allOf:[{field:4,operator:1,textOperand:"reopened"},{field:7,operator:1,textOperand:"lost"},
+         {field:8,operator:1,textOperand:"open"}]}]},
+     precondition:key("rule")};
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...put,trigger:3,precondition:key("invalid-source")
+   })).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...put,conditions:{anyOf:[{allOf:[{field:4,operator:1,textOperand:"invented"}]}]},precondition:key("invalid-action")
+   })).status,400);
+   const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
+   assert.equal(published.status,200,formatRpcFailure(published));assert.equal(published.body.rule?.trigger,4);
+   const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+   const list=async()=>(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId,page:{pageSize:25}})).body.runs;
+   await tick();assert.deepEqual(await list(),[],"creation before publication must not be consumed");
+   const move=async(stageId:string,version:bigint,label:string)=>{
+     const input={dealId,targetStage:{pipelineId,stageId},targetStatus:1,precondition:key(label,version)};
+     const saved=await fixtureRpc(dispatch,sales.advanceStage,admin,input);
+     assert.equal(saved.status,200,formatRpcFailure(saved));
+     assert.equal((await fixtureRpc(dispatch,sales.advanceStage,admin,input)).body.receipt?.replayed,true);
+   };
+   await move("qualified",1n,"first");
+   // A later original update is already committed before Cron reads the
+   // first event. Its mutable current state must not replace the first facts.
+   assert.equal((await fixtureRpc(dispatch,sales.updateDeal,admin,{
+     dealId,name:{operation:{case:"set",value:"Changed name after move"}},precondition:key("edit",2n)
+   })).status,200);
+   const closeInput={dealId,outcome:3,reasonCode:"w8.cancelled",precondition:key("close",3n)};
+   assert.equal((await fixtureRpc(dispatch,sales.closeDeal,admin,closeInput)).status,200);
+   assert.equal((await fixtureRpc(dispatch,sales.closeDeal,admin,closeInput)).body.receipt?.replayed,true);
+   const reopenInput={dealId,reasonCode:"w8.revisit",precondition:key("reopen",4n)};
+   assert.equal((await fixtureRpc(dispatch,sales.reopenDeal,admin,reopenInput)).status,200);
+   assert.equal((await fixtureRpc(dispatch,sales.reopenDeal,admin,reopenInput)).body.receipt?.replayed,true);
+   await tick();await tick();
+   const runs=await list();
+   assert.equal(runs.length,4);
+   const first=runs.find(run=>run.sourceVersion===2n),edit=runs.find(run=>run.sourceVersion===3n);
+   const closed=runs.find(run=>run.sourceVersion===4n),reopened=runs.find(run=>run.sourceVersion===5n);
+   assert.ok(first&&edit&&closed&&reopened);
+   assert.equal(closed.sourceDealAction,"closed");assert.equal(closed.status,2);
+   assert.equal(reopened.sourceDealAction,"reopened");assert.equal(reopened.status,2);
+   assert.equal(new Set(runs.map(run=>run.sourceEventId)).size,4);
+   assert.equal(new Set(runs.map(run=>run.taskId)).size,4);
+   for(const run of [closed,reopened]){
+     assert.equal(run.sourceRecordId,dealId);assert.equal(run.attemptCount,1n);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",run.taskId))[0]?.n,1);
+   }
+   assert.equal(first.status,2);assert.equal(first.sourceType,4);assert.equal(first.sourceRecordId,dealId);
+   assert.equal(first.sourceDealAction,"moved");
+   assert.equal(edit.disposition,13);assert.equal(edit.attemptCount,0n);
+   assert.notEqual(first.sourceEventId,edit.sourceEventId);assert.notEqual(first.sourceId,edit.sourceId);
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
+     ruleId,sourceType:4,sourceId:first.sourceId,expectedRuleVersion:1n
+   })).body.run?.taskId,first.taskId);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,{
+     ruleId,sourceType:4,sourceId:first.sourceId,expectedRuleVersion:1n
+   })).status,404);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",first.taskId))[0]?.n,1);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",edit.taskId))[0]?.n,0);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...put,enabled:false,precondition:key("disable",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-deal-lifecycle",result:"PASS",original_events:true,
+     old_new_fields:true,closed_reopened_status:true,distinct_event_revisions:true,duplicate_event_once:true,foreign_event_denied:true}));
+ }
+
+ // A distinct native schedule consumes UTC occurrences, not Deal events.
+ {
+   const suffix=randomUUID(),ruleId="w8-schedule-"+suffix;
+   const key=(label:string)=>({idempotencyKey:"w8-schedule-"+label+"-"+suffix});
+   const start=Date.now()+120_000;
+   const put={ruleId,trigger:AutomationTrigger.SCHEDULE_DUE,enabled:true,
+     taskSubject:"W8 schedule "+suffix,assigneeEmail:"native-a@example.test",dueAfterSeconds:0n,
+     scheduleAccountId:accountId,scheduleStartMillis:BigInt(start),scheduleIntervalSeconds:60n,
+     precondition:key("publish")};
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,put)).status,403);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...put,scheduleAccountId:"missing-account",precondition:key("missing")
+   })).status,400);
+   const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
+   assert.equal(published.status,200,formatRpcFailure(published));
+   assert.equal(published.body.rule?.scheduleStartMillis,BigInt(start));
+   const once={...put,ruleId:"w8-once-"+suffix,scheduleIntervalSeconds:0n,precondition:key("once")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,once)).status,200);
+   const tick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
+   const rows=(id:string)=>sql("SELECT source_schedule_millis,task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_schedule_millis","tenant-a",id);
+   await tick(start-1);assert.deepEqual(await rows(ruleId),[]);assert.deepEqual(await rows(once.ruleId),[]);
+   await Promise.all([tick(start),tick(start)]);await tick(start);
+   assert.deepEqual((await rows(ruleId)).map(row=>row.source_schedule_millis),[start]);
+   assert.deepEqual((await rows(once.ruleId)).map(row=>row.source_schedule_millis),[start]);
+   await reloadAutomationWorker();
+   await tick(start+180_000);await tick(start+180_000);await tick(start+180_000);await tick(start+180_000);
+   const runs=await rows(ruleId);
+   assert.deepEqual(runs.map(row=>row.source_schedule_millis),[start,start+60_000,start+120_000,start+180_000]);
+   assert.equal((await rows(once.ruleId)).length,1);
+   for(const row of [...runs,...await rows(once.ruleId)]){
+     assert.equal(row.status,"committed");
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
+   }
+   const read={ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,sourceId:"schedule-"+start,expectedRuleVersion:1n};
+   const saved=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read);
+   assert.equal(saved.body.run?.sourceType,AutomationTrigger.SCHEDULE_DUE);
+   assert.equal(saved.body.run?.sourceVersion,BigInt(start));
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
+   for(const rule of [put,once])assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...rule,enabled:false,precondition:{...key("disable-"+rule.ruleId),expectedVersion:1n}
+   })).status,200);
+   await tick(start+240_000);assert.equal((await rows(ruleId)).length,4);
+   console.log(JSON.stringify({event:"crm.native-w8-schedule",result:"PASS",distinct_timer_source:true,
+     before_at_due:true,one_off:true,anchored_recurrence:true,bounded_catchup:true,duplicate_tick:true,
+     native_reload:true,original_task_receipts:true,tenant_isolation:true,disable_fence:true}));
+ }
+
+ // A native wait is independent of approval and persists across rule revisions.
+ {
+   const suffix=randomUUID(),person="w8-wait-"+suffix+"@example.test";
+   const key=(label:string)=>({idempotencyKey:"w8-wait-"+label+"-"+suffix});
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
+     email:person,role:1,precondition:key("person")
+   })).status,200);
+   const ruleId="w8-wait-rule-"+suffix;
+   const baseRule={ruleId,trigger:3,enabled:true,taskSubject:"Pinned wait "+suffix,
+     assigneeEmail:person,dueAfterSeconds:60n,waitAfterSeconds:120n};
+   const saved=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...baseRule,precondition:key("rule")});
+   assert.equal(saved.status,200,formatRpcFailure(saved));
+   const dealId="w8-wait-deal-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(dealId,accountId,contactId),name:"W8 native wait",precondition:key("deal")
+   })).status,200);
+   const tick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
+   const start=Date.now()+60_000;
+   await tick(start);
+   const get=()=>fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,sourceType:3,sourceId:dealId,expectedRuleVersion:1n});
+   const pending=(await get()).body.run;
+   assert.ok(pending);assert.equal(pending.disposition,15);assert.equal(pending.attemptCount,0n);
+   const due=Number(pending.waitUntilUnixMillis);
+   assert.equal(due,start+120_000);
+   const revision=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,taskSubject:"New version "+suffix,waitAfterSeconds:0n,
+     precondition:{...key("revision"),expectedVersion:1n}
+   });
+   assert.equal(revision.status,200,formatRpcFailure(revision));
+   const pinnedRead={ruleId,version:1n};
+   const physicalRules=()=>sql("SELECT version,state,request_id FROM crm_activity_automation_rule_versions WHERE tenant=? AND rule_id=? ORDER BY version","tenant-a",ruleId);
+   const auditCount=()=>sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",ruleId);
+   const rulesBefore=await physicalRules(),auditBefore=await auditCount();
+   assert.equal(rulesBefore.length,2);
+   const exact=(await fixtureRpc(dispatch,automation.getAutomationRule,viewer,pinnedRead)).body;
+   assert.deepEqual(exact.rule,saved.body.rule);
+   assert.equal(exact.confirmedMutation,undefined);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId})).body.rule,revision.body.rule);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRule,admin,{ruleId,version:2n})).body.rule,revision.body.rule);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRule,viewer,{ruleId,version:0n})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRule,viewer,{ruleId,version:99n})).status,404);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRule,tenantB,pinnedRead)).status,404);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRule,viewer,{
+     ...pinnedRead,receiptIdempotencyKey:key("rule").idempotencyKey
+   })).status,400);
+   assert.deepEqual(await physicalRules(),rulesBefore);
+   assert.deepEqual(await auditCount(),auditBefore);
+   await tick(due-1);
+   const beforeReload=(await get()).body.run;
+   assert.equal(beforeReload?.disposition,15);
+   assert.ok(beforeReload);
+   const readStoredRun=()=>sql("SELECT * FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",pending.taskId);
+   const readReceiptCount=()=>sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId);
+   const persistedBefore=await readStoredRun();
+   assert.equal(persistedBefore.length,1);
+   assert.equal(persistedBefore[0]?.task_due_delay_seconds,60);
+   assert.equal(persistedBefore[0]?.task_due_anchor_millis,0);
+   assert.equal((await readReceiptCount())[0]?.n,0);
+   await reloadAutomationWorker();
+   assert.deepEqual(await readStoredRun(),persistedBefore,"native reload must preserve the exact durable run");
+   assert.deepEqual((await get()).body.run,beforeReload,"signed readback must preserve pinned version, wait and history");
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,pinnedRead)).body,exact);
+   assert.deepEqual(await physicalRules(),rulesBefore);
+   assert.deepEqual(await auditCount(),auditBefore);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-rule-revision-read",result:"PASS",
+     current_and_historical_distinct:true,exact_original_rule:true,tenant_isolation:true,read_only:true,
+     missing_version_denied:true,invalid_version_denied:true,native_reload:true}));
+   await tick(due-1);
+   assert.equal((await get()).body.run?.disposition,15);
+   assert.equal((await readReceiptCount())[0]?.n,0);
+   await tick(due);await tick(due+1);
+   const completed=(await get()).body.run;
+   assert.equal(completed?.status,2);assert.equal(completed?.ruleVersion,1n);
+   assert.equal(completed?.waitReleasedAtUnixMillis,BigInt(due));
+   assert.equal(completed?.attemptCount,1n);
+   assert.deepEqual(completed?.stepHistory.map(step=>step.kind),[1,2,3,4,9]);
+   const deadline=(await sql("SELECT a.task_due_anchor_millis,a.task_due_delay_seconds,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) AS due_nanos FROM crm_activity_automation_runs a JOIN crm_activity_task_records t ON t.tenant=a.tenant AND t.id=a.task_id WHERE a.tenant=? AND a.task_id=?","tenant-a",pending.taskId))[0];
+   assert.ok(Number(deadline?.task_due_anchor_millis)>=Number(persistedBefore[0]?.created_at_unix_millis));
+   assert.equal(BigInt(String(deadline?.due_nanos)),BigInt(String(deadline?.task_due_anchor_millis))*1_000_000n+60_000_000_000n);
+   await reloadAutomationWorker();await tick(due+2);
+   assert.deepEqual((await sql("SELECT a.task_due_anchor_millis,a.task_due_delay_seconds,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) AS due_nanos FROM crm_activity_automation_runs a JOIN crm_activity_task_records t ON t.tenant=a.tenant AND t.id=a.task_id WHERE a.tenant=? AND a.task_id=?","tenant-a",pending.taskId))[0],deadline);
+   console.log(JSON.stringify({event:"crm.native-w8-relative-effect-deadline",result:"PASS",pinned_duration:true,not_anchored_while_waiting:true,exact_first_attempt_anchor:true,reload_replay:true}));
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId))[0]?.n,1);
+   assert.equal((await sql("SELECT json_extract(task_intent,'$.subject') subject FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",pending.taskId))[0]?.subject,baseRule.taskSubject);
+   // A new waiting v3 run is irrevocably fenced by explicit disable, unlike
+   // an ordinary enabled revision. Re-enable starts only newly eligible sources.
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,precondition:{...key("waiting-revision"),expectedVersion:2n}
+   })).status,200);
+   const fencedDeal="w8-wait-fenced-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(fencedDeal,accountId,contactId),name:"W8 disable fence",precondition:key("fenced-deal")
+   })).status,200);
+   await tick(due+60_000);
+   const fencedRead={ruleId,sourceType:3,sourceId:fencedDeal,expectedRuleVersion:3n};
+   const fenced=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,fencedRead)).body.run;
+   assert.ok(fenced);assert.equal(fenced.disposition,15);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,enabled:false,precondition:{...key("disable"),expectedVersion:3n}
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,precondition:{...key("reenable"),expectedVersion:4n}
+   })).status,200);
+   await tick(Number(fenced.waitUntilUnixMillis));await tick(Number(fenced.waitUntilUnixMillis)+1);
+   const afterFence=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,fencedRead)).body.run;
+   assert.equal(afterFence?.disposition,4);assert.equal(afterFence?.attemptCount,0n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",fenced.taskId))[0]?.n,0);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",ruleId,fencedDeal))[0]?.n,1);
+   assert.equal((await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,{
+     ...fencedRead,precondition:key("cancel-fenced")
+   })).status,200);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...baseRule,enabled:false,precondition:{...key("disable-final"),expectedVersion:5n}
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-wait",result:"PASS",before_due_no_effect:true,
+     pinned_version:true,native_worker_reload:true,persisted_run_equal:true,signed_history_readback:true,
+     at_due_once:true,duplicate_tick:true,disable_reenable_fence:true}));
+ }
+
+ // The accepted versioned Support calendar, not a second timezone engine.
+ {
+   const suffix=randomUUID(),calendarId="w8-calendar-"+suffix,ruleId="w8-calendar-rule-"+suffix;
+   const key=(label:string)=>({idempotencyKey:"w8-calendar-"+label+"-"+suffix});
+   const start=new Date(Date.UTC(new Date().getUTCFullYear()+1,0,1,15,30));
+   while(start.getUTCDay()!==5)start.setUTCDate(start.getUTCDate()+1);
+   const holiday=new Date(start);holiday.setUTCDate(holiday.getUTCDate()+3);
+   const due=new Date(start);due.setUTCDate(due.getUTCDate()+4);due.setUTCHours(8,30,0,0);
+   const calendar={calendarId,active:true,timezone:"Europe/Warsaw",weekly:Array.from({length:5},(_,i)=>({
+     weekday:i+1,windows:[{startMinute:540,endMinute:1020}]
+   })),exceptions:[{localDate:holiday.toISOString().slice(0,10),windows:[]}],precondition:key("calendar")};
+   const s=SlaService.method;
+   assert.equal((await fixtureRpc(dispatch,s.saveBusinessCalendar,admin,calendar)).body.calendar?.version,1n);
+   const foreignId="w8-foreign-calendar-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,s.saveBusinessCalendar,tenantB,{
+     ...calendar,calendarId:foreignId,precondition:key("foreign")
+   })).body.calendar?.version,1n);
+   const person="w8-calendar-person-"+suffix+"@example.test";
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
+     email:person,role:1,precondition:key("person")
+   })).status,200);
+   const put={ruleId,trigger:3,enabled:true,taskSubject:"W8 business calendar wait",assigneeEmail:person,dueAfterSeconds:0n,
+     waitAfterSeconds:3600n,waitCalendarId:calendarId,waitCalendarVersion:1n,precondition:key("rule")};
+   for(const [label,patch] of [
+     ["foreign",{waitCalendarId:foreignId}],["missing",{waitCalendarVersion:999n}],
+     ["incompatible",{waitAfterSeconds:0n}],["no-version",{waitCalendarVersion:0n}]
+   ] as const){
+     assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+       ...put,...patch,precondition:key(label)
+     })).status,400);
+   }
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,put)).status,403);
+   const published=(await fixtureRpc(dispatch,automation.putAutomationRule,admin,put)).body;
+   assert.equal(published.rule?.waitCalendarId,calendarId);
+   assert.equal(published.rule?.waitCalendarVersion,1n);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,put)).body.receipt?.replayed,true);
+   // New Support revision changes both timezone and schedule BEFORE the event
+   // is claimed; the rule must still use its explicitly pinned v1.
+   assert.equal((await fixtureRpc(dispatch,s.saveBusinessCalendar,admin,{
+     ...calendar,timezone:"UTC",weekly:Array.from({length:7},(_,i)=>({weekday:i+1,windows:[{startMinute:0,endMinute:1440}]})),
+     exceptions:[],precondition:{...key("calendar-v2"),expectedVersion:1n}
+   })).body.calendar?.version,2n);
+   const dealId="w8-calendar-deal-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(dealId,accountId,contactId),name:"W8 business calendar source",precondition:key("deal")
+   })).status,200);
+   const tick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
+   const read={ruleId,sourceType:3,sourceId:dealId,expectedRuleVersion:1n};
+   const get=async()=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read)).body.run;
+   await tick(start.getTime());
+   const pending=await get();assert.ok(pending);
+   assert.equal(pending.disposition,15);assert.equal(pending.attemptCount,0n);
+   assert.equal(pending.waitUntilUnixMillis,BigInt(due.getTime()));
+   assert.equal(pending.waitCalendarId,calendarId);assert.equal(pending.waitCalendarVersion,1n);
+   await tick(due.getTime()-1);
+   assert.equal((await get())?.attemptCount,0n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId))[0]?.n,0);
+   await tick(due.getTime());await tick(due.getTime()+1);
+   assert.equal((await get())?.status,2);
+   assert.equal((await get())?.waitReleasedAtUnixMillis,BigInt(due.getTime()));
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId))[0]?.n,1);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
+
+   // Cross the IANA spring offset transition using the same immutable v1.
+   // Friday 16:30 local plus 60 business minutes reaches Monday 09:30
+   // local; the Monday UTC deadline is an hour earlier after DST.
+   const sunday=new Date(Date.UTC(start.getUTCFullYear(),2,31,15,30));
+   while(sunday.getUTCDay()!==0)sunday.setUTCDate(sunday.getUTCDate()-1);
+   const dstStart=new Date(sunday);dstStart.setUTCDate(dstStart.getUTCDate()-2);
+   const dstDue=new Date(sunday);dstDue.setUTCDate(dstDue.getUTCDate()+1);dstDue.setUTCHours(7,30,0,0);
+   const dstDeal="w8-dst-deal-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(dstDeal,accountId,contactId),name:"W8 DST source",precondition:key("dst-deal")
+   })).status,200);
+   await tick(dstStart.getTime());
+   const dstRun=async()=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,sourceId:dstDeal})).body.run;
+   const dstPending=await dstRun();assert.ok(dstPending);
+   assert.equal(dstPending.waitUntilUnixMillis,BigInt(dstDue.getTime()));
+   await tick(dstDue.getTime()-1);assert.equal((await dstRun())?.attemptCount,0n);
+   await tick(dstDue.getTime());await tick(dstDue.getTime()+1);
+   assert.equal((await dstRun())?.status,2);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",dstPending.taskId))[0]?.n,1);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...put,enabled:false,precondition:{...key("disable"),expectedVersion:1n}
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-automation-business-calendar",result:"PASS",pinned_support_revision:true,
+     iana_timezone:true,weekend_holiday:true,dst_transition:true,before_at_after:true,one_receipt:true,foreign_calendar_denied:true}));
+ }
+ // No callback between committed source and enabled revision edit.
+ {
+   const suffix=randomUUID(),person="w8-window-"+suffix+"@example.test";
+   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w8-window-"+label+"-"+suffix,...(expectedVersion?{expectedVersion}:{})});
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{email:person,role:1,precondition:key("person")})).status,200);
+   const ruleId="w8-window-rule-"+suffix;
+   const put={ruleId,trigger:3,enabled:true,taskSubject:"Old revision "+suffix,assigneeEmail:person,dueAfterSeconds:0n};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...put,precondition:key("v1")})).status,200);
+   const before="w8-window-before-"+suffix,after="w8-window-after-"+suffix;
+   const create=async(id:string,label:string)=>assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(id,accountId,contactId),name:label,precondition:key(label)
+   })).status,200);
+   await create(before,"old-source");
+   const rows=()=>sql("SELECT source_id,rule_version,task_id,status,json_extract(task_intent,'$.subject') AS subject FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY rule_version,source_id","tenant-a",ruleId);
+   assert.deepEqual(await rows(),[]);
+   const next={...put,taskSubject:"New revision "+suffix};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...next,precondition:key("v2",1n)})).status,200);
+   await create(after,"new-source");
+   await reloadAutomationWorker();
+   const tick=async(at=Date.now())=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
+   await tick();await tick();
+   const observed=await rows();
+   assert.deepEqual(observed.map(x=>[x.source_id,x.rule_version,x.status,x.subject]),[[before,1,"committed",put.taskSubject],[after,2,"committed",next.taskSubject]]);
+   for(const row of observed)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
+   await reloadAutomationWorker();await tick();assert.deepEqual(await rows(),observed);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...next,enabled:false,precondition:key("disable",2n)})).status,200);
+   // A real due instant passes without calling the callback, then the rule
+   // is edited. Old due occurrence is claimed from the old publication.
+   const timerId="w8-window-timer-"+suffix,start=Date.now()+1500;
+   const timer={ruleId:timerId,trigger:8,enabled:true,taskSubject:"Old due "+suffix,assigneeEmail:person,dueAfterSeconds:0n,
+     scheduleAccountId:accountId,scheduleStartMillis:BigInt(start),scheduleIntervalSeconds:0n};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...timer,precondition:key("timer-v1")})).status,200);
+   await new Promise(resolve=>setTimeout(resolve,Math.max(0,start-Date.now()+30)));
+   const timerRows=()=>sql("SELECT rule_version,source_schedule_millis,task_id,status,json_extract(task_intent,'$.subject') AS subject FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY rule_version","tenant-a",timerId);
+   assert.deepEqual(await timerRows(),[]);
+   const newStart=Date.now()+120_000,newTimer={...timer,taskSubject:"New due "+suffix,scheduleStartMillis:BigInt(newStart)};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...newTimer,precondition:key("timer-v2",1n)})).status,200);
+   await reloadAutomationWorker();await tick();await tick();
+   assert.deepEqual((await timerRows()).map(x=>[x.rule_version,x.source_schedule_millis,x.status,x.subject]),[[1,start,"committed",timer.taskSubject]]);
+   await tick(newStart);await tick(newStart);
+   const timerObserved=await timerRows();
+   assert.deepEqual(timerObserved.map(x=>[x.rule_version,x.source_schedule_millis,x.status,x.subject]),[[1,start,"committed",timer.taskSubject],[2,newStart,"committed",newTimer.taskSubject]]);
+   for(const row of timerObserved)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...newTimer,enabled:false,precondition:key("timer-disable",2n)})).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-publication-windows",result:"PASS",unclaimed_event_kept:true,unclaimed_due_kept:true,old_new_boundaries:true,reload:true,one_receipt_per_source:true}));
+ }
+
+ // P189: actual signed import owner RPCs and the native scheduled callback.
+ {
+   const suffix=randomUUID(),person="w8-import-"+suffix+"@example.test";
+   const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w8-import-"+label+"-"+suffix,...(expectedVersion===undefined?{}:{expectedVersion})});
+   const jobs=CustomerDataOperationsService.method,source=CustomerDataOperationsSourceService.method;
+   assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{email:person,role:1,precondition:key("person")})).status,200);
+   const importPartyId="w8-import-party-"+suffix,importAccountId="w8-import-account-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId:importPartyId,displayName:importPartyId,kind:PartyKind.ORGANIZATION,precondition:key("destination-party")})).status,200);
+   assert.equal((await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId:importAccountId,primaryPartyId:importPartyId,name:importAccountId,precondition:key("destination-account")})).status,200);
+   const registered=await fixtureRpc(dispatch,PartyCsvService.method.registerPartyImportSource,admin,{displayName:"W8 terminal import "+suffix,precondition:key("register")});
+   const sourceId=registered.body.source?.sourceId;assert.ok(sourceId);
+   const sha=(bytes:Uint8Array)=>new Uint8Array(createHash("sha256").update(bytes).digest());
+   const create=async(label:string,lines:string[])=>{
+     const bytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+lines.join("\r\n")+"\r\n");
+     const artifact=(await fixtureRpc(dispatch,source.createPartyImportSourceArtifact,admin,{expectedSizeBytes:BigInt(bytes.length),expectedSha256:sha(bytes),precondition:key(label+"-artifact")})).body.sourceArtifact;
+     assert.ok(artifact);
+     assert.equal((await fixtureRpc(dispatch,source.appendPartyImportSourceChunk,admin,{artifactId:artifact.artifactId,chunkIndex:1,chunkSha256:sha(bytes),chunkBytes:bytes,precondition:key(label+"-chunk")})).status,200);
+     assert.equal((await fixtureRpc(dispatch,source.finalizePartyImportSourceArtifact,admin,{artifactId:artifact.artifactId,precondition:key(label+"-final")})).status,200);
+     const jobId="w8-import-"+label+"-"+suffix;
+     const created=await fixtureRpc(dispatch,source.createPartyImportJobFromSourceArtifact,admin,{importJobId:jobId,artifactId:artifact.artifactId,sourceId,sourceName:"W8 import "+suffix,sourceSystemId:sourceId,
+       parserProfile:{format:ImportSourceFormat.CSV,encoding:ImportTextEncoding.UTF8,delimiterAscii:44,quoteAscii:34,headerMode:ImportHeaderMode.REQUIRED_FIRST_ROW,parserVersion:ImportParserVersion.CSV_V1,canonicalizationVersion:ImportCanonicalizationVersion.V1},
+       mapping:{partyKindColumn:"kind",displayNameColumn:"display_name",sourceExternalIdColumn:"party_id"},
+       partialExecutionPolicy:PartialExecutionPolicy.ALL_VALID_ROWS,precondition:key(label+"-job")});
+     assert.equal(created.status,200,formatRpcFailure(created));assert.ok(created.body.importJob);
+     let job: ImportJob=created.body.importJob;
+     for(let start=1;start<=job.totalRows;){
+       const result=await fixtureRpc(dispatch,jobs.validatePartyImportRows,admin,{importJobId:jobId,startRowPosition:start,maxRows:20,expectedVersion:job.version,precondition:key(label+"-validate-"+start)});
+       assert.equal(result.status,200,formatRpcFailure(result));assert.ok(result.body.importJob);assert.ok(result.body.importRows.length);
+       start+=result.body.importRows.length;job=result.body.importJob;
+     }
+     const finalized=await fixtureRpc(dispatch,jobs.finalizePartyImportValidation,admin,{importJobId:jobId,expectedVersion:job.version,precondition:key(label+"-validated")});
+     assert.equal(finalized.status,200,formatRpcFailure(finalized));assert.ok(finalized.body.importJob);return finalized.body.importJob;
+   };
+   const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
+   const ruleId="w8-import-rule-"+suffix;
+   const put={ruleId,trigger:AutomationTrigger.IMPORT_FINISHED,enabled:true,taskSubject:"Review partial import "+suffix,assigneeEmail:person,dueAfterSeconds:0n,importAccountId,
+     conditions:{anyOf:[{allOf:[{field:AutomationConditionField.IMPORT_OUTCOME,operator:AutomationConditionOperator.EQUAL,textOperand:"partial"},
+       {field:AutomationConditionField.IMPORT_INVALID_ROWS,operator:AutomationConditionOperator.AT_LEAST,integerOperand:1n}]}]}};
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...put,precondition:key("viewer")})).status,403);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...put,importAccountId:"missing-"+suffix,precondition:key("missing-account")})).status,400);
+   const rule=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...put,precondition:key("rule")});
+   assert.equal(rule.status,200,formatRpcFailure(rule));assert.equal(rule.body.rule?.importAccountId,importAccountId);
+   const job=await create("partial",Array.from({length:21},(_,i)=>"w8-ext-"+suffix+"-"+i+","+(i===20?"unsupported-kind":"person")+",Import Party "+i));
+   assert.equal(job.invalidRows,1);assert.equal(job.validRows,20);
+   const execute=(version:bigint,label:string)=>({importJobId:job.importJobId,expectedVersion:version,precondition:key(label)});
+   const batch=await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,execute(job.version,"batch1"));
+   assert.equal(batch.status,200,formatRpcFailure(batch));const executing=batch.body.importJob;assert.ok(executing);
+   assert.equal(executing.checkpointRowPosition,20);
+   const physical=()=>sql("SELECT version,outcome,total_rows,succeeded_rows,invalid_rows,checkpoint,original_request_id,receipt_key FROM crm_activity_automation_import_results WHERE tenant=? AND job_id=?","tenant-a",job.importJobId);
+   await tick();assert.deepEqual(await physical(),[]);
+   const last=execute(executing.version,"batch2");
+   // Abort the terminal receipt projection itself: the original terminal
+   // job transition must roll back together with receipt and event.
+   await sql("CREATE TRIGGER fixture_fail_import_result BEFORE INSERT ON crm_activity_automation_import_results BEGIN SELECT RAISE(ABORT,'fixture terminal event unavailable'); END;");
+   try {assert.ok((await fixtureRpcError(dispatch,jobs.startPartyImportExecution,admin,last)).status>=400);}
+   finally {await sql("DROP TRIGGER fixture_fail_import_result");}
+   assert.deepEqual(await physical(),[]);
+   const recovery=(await fixtureRpc(dispatch,jobs.getPartyImportJob,admin,{importJobId:job.importJobId})).body.importJob;
+   assert.equal(recovery?.checkpointRowPosition,20);assert.equal(recovery?.status,ImportJobStatus.EXECUTING);
+   const completed=await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,last);
+   assert.equal(completed.status,200,formatRpcFailure(completed));assert.equal(completed.body.importJob?.status,ImportJobStatus.COMPLETED);
+   const evidence=await physical();assert.equal(evidence.length,1);
+   assert.deepEqual([evidence[0]?.outcome,evidence[0]?.total_rows,evidence[0]?.succeeded_rows,evidence[0]?.invalid_rows,evidence[0]?.checkpoint],["partial",21,20,1,21]);
+   assert.equal((await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,last)).status,200);
+   assert.deepEqual(await physical(),evidence);
+   // Change the enabled rule before Cron. The original published condition
+   // and account destination must be retained for this terminal event.
+   const next={...put,taskSubject:"New rule "+suffix,conditions:{anyOf:[{allOf:[{field:AutomationConditionField.IMPORT_OUTCOME,operator:AutomationConditionOperator.EQUAL,textOperand:"completed"}]}]}};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...next,precondition:key("edit",1n)})).status,200);
+   await reloadAutomationWorker();await Promise.all([tick(),tick()]);await tick();
+   const read={ruleId,sourceType:AutomationTrigger.IMPORT_FINISHED,sourceId:job.importJobId,expectedRuleVersion:1n};
+   const run=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read)).body.run;assert.ok(run);
+   assert.equal(run.status,2);assert.equal(run.sourceVersion,completed.body.importJob?.version);
+   assert.equal(run.sourceRecordId,job.importJobId);
+   assert.equal(run.importResult?.outcome,"partial");assert.equal(run.importResult?.invalidRows,1n);assert.equal(run.importResult?.succeededRows,20n);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
+   const effect=()=>sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",run.taskId);
+   assert.equal((await effect())[0]?.n,1);
+   assert.equal((await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:run.taskId})).body.task?.subject,put.taskSubject);
+   await reloadAutomationWorker();await tick();assert.equal((await effect())[0]?.n,1);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read)).body.run,run);
+   const full=await create("full",["w8-full-"+suffix+",person,Complete import"]);
+   assert.equal((await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,{importJobId:full.importJobId,expectedVersion:full.version,precondition:key("full-execute")})).status,200);
+   const rejected=await create("rejected",["w8-rejected-"+suffix+",unsupported-kind,Rejected import"]);
+   assert.equal(rejected.invalidRows,1);assert.equal(rejected.validRows,0);
+   assert.equal((await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,{importJobId:rejected.importJobId,expectedVersion:rejected.version,precondition:key("rejected-execute")})).status,200);
+   const cancelled=await create("cancel",Array.from({length:21},(_,i)=>"w8-cancel-"+suffix+"-"+i+",person,Cancel import "+i));
+   const cancelBatch=await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,{importJobId:cancelled.importJobId,expectedVersion:cancelled.version,precondition:key("cancel-batch")});
+   assert.equal(cancelBatch.status,200,formatRpcFailure(cancelBatch));assert.ok(cancelBatch.body.importJob);
+   assert.equal(cancelBatch.body.importJob.checkpointRowPosition,20);
+   await tick();
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_import_results WHERE tenant=? AND job_id=?","tenant-a",cancelled.importJobId))[0]?.n,0);
+   assert.equal((await fixtureRpc(dispatch,jobs.cancelPartyImportJob,admin,{importJobId:cancelled.importJobId,expectedVersion:cancelBatch.body.importJob.version,precondition:key("cancel-execute")})).status,200);
+   await tick();await tick();
+   const fullRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,sourceId:full.importJobId,expectedRuleVersion:2n})).body.run;
+   assert.equal(fullRun?.importResult?.outcome,"completed");assert.equal(fullRun?.status,2);assert.ok(fullRun);
+   assert.equal((await sql("SELECT account_id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",fullRun.taskId))[0]?.account_id,importAccountId);
+   const rejectedRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,sourceId:rejected.importJobId,expectedRuleVersion:2n})).body.run;
+   assert.ok(rejectedRun);assert.equal(rejectedRun.importResult?.outcome,"rejected");
+   assert.equal(rejectedRun.importResult?.invalidRows,1n);assert.equal(rejectedRun.importResult?.succeededRows,0n);
+   assert.equal(rejectedRun.attemptCount,0n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",rejectedRun.taskId))[0]?.n,0);
+   const cancelledRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,sourceId:cancelled.importJobId,expectedRuleVersion:2n})).body.run;
+   assert.equal(cancelledRun?.importResult?.outcome,"cancelled");assert.equal(cancelledRun?.attemptCount,0n);
+   assert.equal(cancelledRun?.importResult?.succeededRows,20n);assert.equal(cancelledRun?.importResult?.checkpoint,20n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",cancelledRun!.taskId))[0]?.n,0);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...next,enabled:false,precondition:key("disable",2n)})).status,200);
+   console.log(JSON.stringify({event:"crm.native-w8-import-terminal-result",result:"PASS",signed_original_import:true,nonterminal_no_event:true,partial_counts:true,terminal_receipt_atomic:true,fault_recovery:true,original_rule_revision:true,full_and_cancelled_distinct:true,rejected_distinct:true,cancelled_partial_counts:true,destination_readback:true,condition_no_action:true,tenant_isolation:true,duplicate_tick_once:true,reload:true}));
  }
 
 }

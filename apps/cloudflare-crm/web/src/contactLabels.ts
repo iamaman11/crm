@@ -8,6 +8,7 @@ export function contactKindLabel(kind:ContactPointKind):string {
     case ContactPointKind.POSTAL:return "Почтовый адрес";
     case ContactPointKind.WEB:return "Сайт";
     case ContactPointKind.MESSAGING:return "Мессенджер";
+    case ContactPointKind.SOCIAL:return "Профиль соцсети";
     default:return "Неизвестный способ связи";
   }
 }

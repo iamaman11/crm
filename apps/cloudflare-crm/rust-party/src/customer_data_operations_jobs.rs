@@ -8,7 +8,7 @@ use crm_parties::PartyKind as DomainPartyKind;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
@@ -911,6 +911,18 @@ async fn row_exists_for_source_digest(
       &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_str(digest_value)])?
       .first::<ExistingRow>(None).await?.map(|row| row.present).is_some())
 }
+async fn row_exists_for_target(
+    db: &D1Database,
+    tenant: &str,
+    job_id: &str,
+    party_id: &str,
+) -> Result<bool> {
+    Ok(bind(db,
+      "SELECT 1 AS present FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? AND status='valid' AND json_extract(state,'$.prepared_party.party_id')=? LIMIT 1",
+      &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_str(party_id)])?
+      .first::<ExistingRow>(None).await?.map(|row| row.present).is_some())
+}
+
 async fn row_exists_for_id(
     db: &D1Database,
     tenant: &str,
@@ -956,12 +968,28 @@ fn party_kind(kind: PartyImportKind) -> DomainPartyKind {
         PartyImportKind::Organization => DomainPartyKind::Organization,
     }
 }
+pub(super) struct ImportRowReadback {
+    pub row: ImportRow,
+    pub expected_party_version: Option<i64>,
+}
+
+fn import_row_readback(record: ImportRowRecord) -> Result<ImportRowReadback> {
+    Ok(ImportRowReadback {
+        row: decode_import_row_state(record.state.as_bytes()).map_err(sdk_error)?,
+        expected_party_version: record.expected_party_version,
+    })
+}
+
 pub(super) async fn validate_import_rows(
     db: &D1Database,
     actor: &access::Actor,
     input: ValidateImportRowsInput<'_>,
-) -> Result<std::result::Result<(ImportJob, Vec<ImportRow>, bool, String), parties::MutationFailure>>
-{
+) -> Result<
+    std::result::Result<
+        (ImportJob, Vec<ImportRowReadback>, bool, String),
+        parties::MutationFailure,
+    >,
+> {
     let ValidateImportRowsInput {
         job_id,
         start_row,
@@ -991,7 +1019,7 @@ pub(super) async fn validate_import_rows(
         let records = import_rows(db, &actor.tenant, job_id, start_row, max_rows).await?;
         let rows = records
             .into_iter()
-            .map(|r| decode_import_row_state(r.state.as_bytes()).map_err(sdk_error))
+            .map(import_row_readback)
             .collect::<Result<Vec<_>>>()?;
         return Ok(Ok((job, rows, true, old.original_request_id)));
     }
@@ -1178,7 +1206,19 @@ pub(super) async fn validate_import_rows(
                 source_digest_value.as_deref().unwrap_or_default(),
             )
             .await?;
+            let explicit_target = job
+                .mapping()
+                .target_party_id_column()
+                .and_then(|column| columns.get(column))
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
             let candidate = if let Some(mapped_id) = mapped {
+                if explicit_target.as_ref().is_some_and(|id| id != &mapped_id) {
+                    diagnostics.push(diagnostic(
+                        "IMPORT_SOURCE_TARGET_MAPPING_CONFLICT",
+                        job.mapping().target_party_id_column().unwrap_or("party_id"),
+                    ));
+                }
                 match parties::stored_versioned(db, &actor.tenant, &mapped_id).await? {
                     Some((party, version))
                         if Some(party.kind()) == kind.map(party_kind)
@@ -1207,12 +1247,7 @@ pub(super) async fn validate_import_rows(
                     }
                 }
             } else {
-                let target_column = job
-                    .mapping()
-                    .target_party_id_column()
-                    .and_then(|column| columns.get(column))
-                    .map(|v| v.trim().to_owned());
-                let derived = if let Some(value) = target_column.filter(|v| !v.is_empty()) {
+                let derived = if let Some(value) = explicit_target {
                     value
                 } else {
                     base_row
@@ -1232,7 +1267,10 @@ pub(super) async fn validate_import_rows(
                 }
                 derived
             };
-            if !candidate.is_empty() && !seen_target_ids.insert(candidate.clone()) {
+            if !candidate.is_empty()
+                && (!seen_target_ids.insert(candidate.clone())
+                    || row_exists_for_target(db, &actor.tenant, job_id, &candidate).await?)
+            {
                 diagnostics.push(diagnostic(
                     "IMPORT_TARGET_PARTY_CONFLICT",
                     job.mapping().target_party_id_column().unwrap_or("party_id"),
@@ -1289,7 +1327,10 @@ pub(super) async fn validate_import_rows(
               source_digest_value.as_deref().map(JsValue::from_str).unwrap_or(JsValue::NULL),
               expected_party_version.map(|v|JsValue::from_f64(v as f64)).unwrap_or(JsValue::NULL),
               JsValue::from_f64(row.version() as f64),JsValue::from_str(request_id)])?);
-        rows_out.push(row);
+        rows_out.push(ImportRowReadback {
+            row,
+            expected_party_version,
+        });
     }
     job.record_validation_batch(RecordImportValidationBatch {
         expected_version,
@@ -1334,7 +1375,7 @@ pub(super) async fn validate_import_rows(
             let records = import_rows(db, &actor.tenant, job_id, start_row, max_rows).await?;
             let rows = records
                 .into_iter()
-                .map(|r| decode_import_row_state(r.state.as_bytes()).map_err(sdk_error))
+                .map(import_row_readback)
                 .collect::<Result<Vec<_>>>()?;
             return Ok(Ok((current, rows, true, old.original_request_id)));
         }
@@ -1776,16 +1817,26 @@ pub(super) async fn list_import_rows(
     status: Option<&str>,
     cursor: u32,
     page_size: u32,
-) -> Result<Vec<ImportRow>> {
-    let limit = page_size.clamp(1, 100);
-    let rows=bind(db,
+) -> Result<(Vec<ImportRowReadback>, Option<u32>)> {
+    let size = page_size.clamp(1, 100) as usize;
+    let mut rows=bind(db,
       "SELECT row_position,state,expected_party_version,version FROM crm_customer_data_import_rows WHERE tenant=? AND job_id=? AND (?='' OR status=?) AND row_position>? ORDER BY row_position LIMIT ?",
       &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_str(status.unwrap_or("")),
-        JsValue::from_str(status.unwrap_or("")),JsValue::from_f64(cursor as f64),JsValue::from_f64(limit as f64)])?
+        JsValue::from_str(status.unwrap_or("")),JsValue::from_f64(cursor as f64),JsValue::from_f64((size+1) as f64)])?
       .all().await?.results::<ImportRowRecord>()?;
-    rows.into_iter()
-        .map(|r| decode_import_row_state(r.state.as_bytes()).map_err(sdk_error))
-        .collect()
+    let more = rows.len() > size;
+    rows.truncate(size);
+    let next = if more {
+        rows.last().map(|record| record.row_position)
+    } else {
+        None
+    };
+    Ok((
+        rows.into_iter()
+            .map(import_row_readback)
+            .collect::<Result<Vec<_>>>()?,
+        next,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1816,6 +1867,437 @@ pub(super) struct ExportChunkSnapshot {
     pub content_sha256: String,
     pub total_size_bytes: u64,
 }
+// The existing PrivacyAccessExportReference identifies one immutable actual
+// disclosure file, not completion of every item in the Privacy case.
+pub(super) struct SavedPrivacyExport {
+    pub(super) reference: crm_customer_privacy::PrivacyAccessExportReference,
+    pub(super) payload: String,
+    pub(super) idem_key: String,
+    pub(super) original_request_id: String,
+}
+
+#[derive(Deserialize)]
+struct PrivacyExportRow {
+    reference_state: String,
+    payload: String,
+    idem_key: String,
+    request_id: String,
+}
+
+pub(super) async fn saved_privacy_export(
+    db: &D1Database,
+    actor: &access::Actor,
+    version: u64,
+    expected: &crm_customer_privacy::PrivacyAccessExportReference,
+) -> Result<Option<SavedPrivacyExport>> {
+    let Some(row) = bind(
+        db,
+        "SELECT e.reference_state,e.payload,e.idem_key,e.request_id FROM crm_customer_data_privacy_exports e
+         JOIN crm_customer_data_privacy_export_current v
+          ON v.tenant=e.tenant AND v.id=e.id
+         WHERE e.tenant=? AND e.id=? AND e.case_version=?
+          AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=e.tenant
+           AND u.email=? AND u.active=1 AND u.role='admin')",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(expected.export_job_id().as_str()),
+            JsValue::from_str(&version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )?
+    .first::<PrivacyExportRow>(None)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let reference =
+        crm_customer_privacy::decode_access_export_reference(row.reference_state.as_bytes())
+            .map_err(sdk_error)?;
+    let invalid = || worker::Error::RustError("PRIVACY_EXPORT_INTEGRITY_FAILED".into());
+    let artifact = reference.artifact().ok_or_else(invalid)?;
+    let hash: [u8; 32] = Sha256::digest(row.payload.as_bytes()).into();
+    if reference.manifest() != expected.manifest()
+        || reference.export_job_id() != expected.export_job_id()
+        || reference.target_idempotency_key() != expected.target_idempotency_key()
+        || artifact.content_sha256() != &hash
+        || artifact.size_bytes() != row.payload.len() as u64
+    {
+        return Err(invalid());
+    }
+    Ok(Some(SavedPrivacyExport {
+        reference,
+        payload: row.payload,
+        idem_key: row.idem_key,
+        original_request_id: row.request_id,
+    }))
+}
+
+pub(super) async fn persist_privacy_export(
+    db: &D1Database,
+    actor: &access::Actor,
+    version: u64,
+    mut reference: crm_customer_privacy::PrivacyAccessExportReference,
+    payload: &str,
+    key: &str,
+    trace: &str,
+) -> Result<std::result::Result<(SavedPrivacyExport, bool), parties::MutationFailure>> {
+    use crm_customer_privacy::{ACCESS_EXPORT_MANIFEST_MEDIA_TYPE, encode_access_export_reference};
+    let job_id = reference.export_job_id().clone();
+    let file_id = crm_module_sdk::FileId::try_new(format!(
+        "privacy-export-artifact-{}",
+        hex(reference.manifest().digest())
+    ))
+    .map_err(|_| worker::Error::RustError("PRIVACY_EXPORT_FILE_ID_INVALID".into()))?;
+    let hash: [u8; 32] = Sha256::digest(payload.as_bytes()).into();
+    reference
+        .complete(
+            &job_id,
+            file_id,
+            ACCESS_EXPORT_MANIFEST_MEDIA_TYPE.to_owned(),
+            hash,
+            payload.len() as u64,
+            crm_module_sdk::RetentionPolicyId::try_new("customer_privacy_access_export")
+                .map_err(|_| worker::Error::RustError("PRIVACY_EXPORT_RETENTION_INVALID".into()))?,
+            now_nanos(),
+        )
+        .map_err(sdk_error)?;
+    let state = String::from_utf8(encode_access_export_reference(&reference).map_err(sdk_error)?)
+        .map_err(|_| worker::Error::RustError("PRIVACY_EXPORT_ENCODING_INVALID".into()))?;
+    // D1's row limit is 2 MB; reuse the current export byte limit and never
+    // silently truncate a disclosure. Metadata is bounded by the same domain.
+    if payload.is_empty()
+        || payload.len() > MAX_EXPORT_ARTIFACT_BYTES
+        || state.len().saturating_add(payload.len()) > 1_900_000
+    {
+        return Ok(Err(precondition("PRIVACY_EXPORT_ARTIFACT_TOO_LARGE")));
+    }
+    let artifact = reference
+        .artifact()
+        .ok_or_else(|| worker::Error::RustError("PRIVACY_EXPORT_ARTIFACT_MISSING".into()))?;
+    let result = bind(
+        db,
+        "INSERT INTO crm_customer_data_privacy_exports
+         (tenant,id,case_id,case_version,party_id,file_id,content_sha256,size_bytes,
+          reference_state,payload,idem_key,request_id,actor)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(job_id.as_str()),
+            JsValue::from_str(reference.manifest().privacy_case_id().as_str()),
+            JsValue::from_str(&version.to_string()),
+            JsValue::from_str(reference.manifest().canonical_party_id().as_str()),
+            JsValue::from_str(artifact.file_id().as_str()),
+            JsValue::from_str(&hex(hash)),
+            JsValue::from_str(&payload.len().to_string()),
+            JsValue::from_str(&state),
+            JsValue::from_str(payload),
+            JsValue::from_str(key),
+            JsValue::from_str(trace),
+            JsValue::from_str(&actor.identity),
+        ],
+    )?
+    .run()
+    .await;
+    // D1 changes can include audit-trigger writes. Only the original
+    // request recorded on the authoritative file establishes first execution.
+    // Always read the committed file through the live authorization boundary;
+    // a lost response or competing identical request never creates a second file.
+    if let Some(saved) = saved_privacy_export(db, actor, version, &reference).await? {
+        if saved.idem_key != key {
+            return Ok(Err(conflict("PRIVACY_EXPORT_KEY_CONFLICT")));
+        }
+        let replayed = saved.original_request_id != trace;
+        return Ok(Ok((saved, replayed)));
+    }
+    let used_key = bind(
+        db,
+        "SELECT 1 AS present FROM crm_customer_data_privacy_exports WHERE tenant=? AND idem_key=? AND id<>?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(key),
+            JsValue::from_str(job_id.as_str()),
+        ],
+    )?
+    .first::<ExistingRow>(None)
+    .await?;
+    if used_key.is_some() {
+        return Ok(Err(conflict("PRIVACY_EXPORT_KEY_CONFLICT")));
+    }
+    if result.is_err() {
+        return Ok(Err(precondition(
+            "PRIVACY_EXPORT_WRITE_UNCONFIRMED_OR_REVOKED",
+        )));
+    }
+    Ok(Err(precondition("PRIVACY_EXPORT_AUTHORIZATION_CHANGED")))
+}
+
+pub(super) const PRIVACY_DISCLOSURE_ARTIFACT: &str =
+    "crm.customer-data-operations.privacy-disclosure-artifact";
+
+pub(super) struct PrivacyExportErasureInput<'a> {
+    pub(super) attempt: &'a crm_customer_privacy::PrivacyOwnerActionAttempt,
+    pub(super) case_version: u64,
+    pub(super) party_id: &'a str,
+    pub(super) key: &'a str,
+    pub(super) trace: &'a str,
+}
+
+pub(super) struct PrivacyExportErasureEvidence {
+    pub(super) attempt: crm_customer_privacy::PrivacyOwnerActionAttempt,
+    pub(super) outcome: crm_customer_privacy::PrivacyOwnerActionOutcome,
+    pub(super) request_id: String,
+    pub(super) replayed: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct PrivacyExportErasureRow {
+    pub(super) file_id: String,
+    party_id: String,
+    erase_case_id: String,
+    erase_case_version: u64,
+    pub(super) erase_key: String,
+    erase_digest: String,
+    erase_request_id: String,
+    erase_actor: String,
+    erase_attempt_state: String,
+    erase_outcome_state: String,
+    erased: i64,
+}
+
+fn privacy_export_erasure_digest(
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    version: u64,
+    actor: &str,
+) -> String {
+    hex(Sha256::digest(
+        serde_json::to_vec(&(attempt.digest(), version, actor))
+            .expect("static privacy erasure coordinates"),
+    ))
+}
+
+impl PrivacyExportErasureRow {
+    pub(super) fn evidence(
+        &self,
+        expected: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+        version: u64,
+        party_id: &str,
+    ) -> Result<PrivacyExportErasureEvidence> {
+        use crm_customer_privacy::{
+            PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus,
+            decode_owner_action_attempt_state, decode_owner_action_outcome_state,
+        };
+        let invalid = || worker::Error::RustError("PRIVACY_EXPORT_ERASURE_RECEIPT_INVALID".into());
+        let attempt = decode_owner_action_attempt_state(self.erase_attempt_state.as_bytes())
+            .map_err(sdk_error)?;
+        let outcome = decode_owner_action_outcome_state(self.erase_outcome_state.as_bytes())
+            .map_err(sdk_error)?;
+        if &attempt != expected
+            || self.file_id != attempt.resource_id().as_str()
+            || self.party_id != party_id
+            || self.erase_case_id != attempt.privacy_case_id().as_str()
+            || self.erase_case_version != version
+            || self.erased != 1
+            || self.erase_request_id.is_empty()
+            || self.erase_digest
+                != privacy_export_erasure_digest(expected, version, &self.erase_actor)
+            || outcome
+                != PrivacyOwnerActionOutcome::record(
+                    &attempt,
+                    PrivacyOwnerOutcomeStatus::Succeeded,
+                    None,
+                    outcome.recorded_at_unix_nanos(),
+                )
+                .map_err(sdk_error)?
+        {
+            return Err(invalid());
+        }
+        Ok(PrivacyExportErasureEvidence {
+            attempt,
+            outcome,
+            request_id: self.erase_request_id.clone(),
+            replayed: true,
+        })
+    }
+}
+
+pub(super) async fn privacy_export_erasure_rows(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    version: u64,
+) -> Result<Vec<PrivacyExportErasureRow>> {
+    bind(
+        db,
+        "SELECT file_id,party_id,erase_case_id,erase_case_version,erase_key,erase_digest,
+          erase_request_id,erase_actor,erase_attempt_state,erase_outcome_state,payload IS NULL AS erased
+         FROM crm_customer_data_privacy_exports WHERE tenant=? AND erase_case_id=? AND erase_case_version=?
+         ORDER BY file_id",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&version.to_string()),
+        ],
+    )?
+    .all()
+    .await?
+    .results()
+}
+
+type ExportErasureResult =
+    std::result::Result<PrivacyExportErasureEvidence, super::d1_write::OwnerFailure>;
+
+async fn privacy_export_erasure_receipt(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: &PrivacyExportErasureInput<'_>,
+) -> Result<Option<ExportErasureResult>> {
+    use super::d1_write::OwnerFailure;
+    let row = bind(
+        db,
+        "SELECT file_id,party_id,erase_case_id,erase_case_version,erase_key,erase_digest,
+          erase_request_id,erase_actor,erase_attempt_state,erase_outcome_state,payload IS NULL AS erased
+         FROM crm_customer_data_privacy_exports WHERE tenant=? AND erase_key=?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.key),
+        ],
+    )?
+    .first::<PrivacyExportErasureRow>(None)
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    if row.erase_digest
+        != privacy_export_erasure_digest(input.attempt, input.case_version, &actor.identity)
+    {
+        return Ok(Some(Err(OwnerFailure::domain(
+            "IDEMPOTENCY_CONFLICT",
+            ErrorCode::Aborted,
+        ))));
+    }
+    Ok(Some(Ok(row.evidence(
+        input.attempt,
+        input.case_version,
+        input.party_id,
+    )?)))
+}
+
+pub(super) async fn erase_privacy_export(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: PrivacyExportErasureInput<'_>,
+) -> Result<ExportErasureResult> {
+    use super::d1_write::{self, OwnerFailure};
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    if let Some(saved) = privacy_export_erasure_receipt(db, actor, &input).await? {
+        return Ok(saved);
+    }
+    #[derive(Deserialize)]
+    struct FileRow {
+        reference_state: String,
+        payload: Option<String>,
+    }
+    let file_id = input.attempt.resource_id().as_str();
+    let Some(row) = bind(
+        db,
+        "SELECT reference_state,payload FROM crm_customer_data_privacy_exports
+         WHERE tenant=? AND party_id=? AND file_id=?",
+        &[
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.party_id),
+            JsValue::from_str(file_id),
+        ],
+    )?
+    .first::<FileRow>(None)
+    .await?
+    else {
+        return Ok(Err(OwnerFailure::domain("NOT_FOUND", ErrorCode::NotFound)));
+    };
+    let Some(payload) = row.payload else {
+        return Ok(Err(OwnerFailure::domain(
+            "PRIVACY_EXPORT_ALREADY_ERASED",
+            ErrorCode::Aborted,
+        )));
+    };
+    let reference =
+        crm_customer_privacy::decode_access_export_reference(row.reference_state.as_bytes())
+            .map_err(sdk_error)?;
+    let invalid = || worker::Error::RustError("PRIVACY_EXPORT_ERASURE_SOURCE_INVALID".into());
+    let artifact = reference.artifact().ok_or_else(invalid)?;
+    let hash: [u8; 32] = Sha256::digest(payload.as_bytes()).into();
+    if reference.manifest().tenant_id().as_str() != actor.tenant
+        || reference.manifest().canonical_party_id().as_str() != input.party_id
+        || artifact.file_id().as_str() != file_id
+        || artifact.content_sha256() != &hash
+        || artifact.size_bytes() != payload.len() as u64
+        || input.attempt.resource_version() != 1
+    {
+        return Err(invalid());
+    }
+    let outcome = PrivacyOwnerActionOutcome::record(
+        input.attempt,
+        PrivacyOwnerOutcomeStatus::Succeeded,
+        None,
+        now_nanos(),
+    )
+    .map_err(sdk_error)?;
+    let attempt_state =
+        String::from_utf8(encode_owner_action_attempt_state(input.attempt).map_err(sdk_error)?)
+            .map_err(|_| invalid())?;
+    let outcome_state =
+        String::from_utf8(encode_owner_action_outcome_state(&outcome).map_err(sdk_error)?)
+            .map_err(|_| invalid())?;
+    let digest = privacy_export_erasure_digest(input.attempt, input.case_version, &actor.identity);
+    let write = bind(
+        db,
+        "UPDATE crm_customer_data_privacy_exports SET payload=NULL,erase_case_id=?,
+          erase_case_version=?,erase_attempt_state=?,erase_outcome_state=?,erase_key=?,
+          erase_digest=?,erase_request_id=?,erase_actor=?
+         WHERE tenant=? AND party_id=? AND file_id=? AND payload IS NOT NULL",
+        &[
+            JsValue::from_str(input.attempt.privacy_case_id().as_str()),
+            JsValue::from_str(&input.case_version.to_string()),
+            JsValue::from_str(&attempt_state),
+            JsValue::from_str(&outcome_state),
+            JsValue::from_str(input.key),
+            JsValue::from_str(&digest),
+            JsValue::from_str(input.trace),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(input.party_id),
+            JsValue::from_str(file_id),
+        ],
+    )?
+    .run()
+    .await;
+    let lookup = || privacy_export_erasure_receipt(db, actor, &input);
+    match d1_write::confirm(
+        write,
+        lookup(),
+        "PRIVACY_EXPORT_ERASURE_CONFLICT",
+        "PRIVACY_EXPORT_ERASURE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(d1_write::Confirmation::Applied) => {}
+        Ok(d1_write::Confirmation::Replayed(saved)) => {
+            return Ok(saved.map(|mut evidence| {
+                evidence.replayed = evidence.request_id != input.trace;
+                evidence
+            }));
+        }
+        Err(failure) => return Ok(Err(OwnerFailure::Write(failure))),
+    }
+    let mut saved =
+        match d1_write::require_receipt(lookup(), "PRIVACY_EXPORT_ERASURE_UNCONFIRMED").await {
+            Ok(Ok(saved)) => saved,
+            Ok(Err(failure)) | Err(failure) => return Ok(Err(failure)),
+        };
+    saved.replayed = saved.request_id != input.trace;
+    Ok(Ok(saved))
+}
+
 fn export_job_status_text(status: PartyExportJobStatus) -> &'static str {
     match status {
         PartyExportJobStatus::Created => "created",
@@ -1857,15 +2339,110 @@ pub(super) async fn get_export_job(
 ) -> Result<Option<PartyExportJob>> {
     read_export_job(db, tenant, id).await
 }
+pub(super) async fn privacy_export_scope(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: i64,
+    creation_plan_digest: Option<&[u8]>,
+) -> Result<std::result::Result<PartyExportScope, parties::MutationFailure>> {
+    let tenant = actor.tenant.as_str();
+    let Some(case) = super::customer_privacy::stored(db, tenant, case_id).await? else {
+        return Ok(Err(missing("PRIVACY_CASE_NOT_FOUND")));
+    };
+    let Ok(version) = u64::try_from(case_version) else {
+        return Ok(Err(invalid("PRIVACY_CASE_VERSION_INVALID")));
+    };
+    if case.version() != version {
+        return Ok(Err(conflict("PRIVACY_CASE_VERSION_CONFLICT")));
+    }
+    let party_id = if case.status() == crm_customer_privacy::PrivacyCaseStatus::Planned {
+        if creation_plan_digest.is_some_and(|digest| digest.len() != 32) {
+            return Ok(Err(invalid("PRIVACY_EXPORT_PLAN_DIGEST_REQUIRED")));
+        }
+        match super::customer_privacy::approved_party_export_target(
+            db,
+            actor,
+            case_id,
+            version,
+            creation_plan_digest,
+        )
+        .await?
+        {
+            Ok(id) => id,
+            Err(failure) => return Ok(Err(failure)),
+        }
+    } else {
+        if creation_plan_digest.is_some_and(|digest| !digest.is_empty()) {
+            return Ok(Err(precondition("PRIVACY_EXPORT_APPROVAL_REQUIRED")));
+        }
+        match case.party_export_subject(version) {
+            Ok(id) => id.clone(),
+            Err(error) => return Ok(Err(precondition(error.code()))),
+        }
+    };
+    if super::identity_resolution::has_active_lineage(db, tenant, party_id.as_str()).await? {
+        return Ok(Err(precondition(
+            "PRIVACY_SCOPE_CANONICAL_GENERATION_REQUIRED",
+        )));
+    }
+    let scope = PartyExportScope::for_privacy_case(case.case_id().clone(), case_version, party_id)
+        .map_err(sdk_error)?;
+    Ok(Ok(scope))
+}
+
+fn export_creation_digest(export_job_id: &str, specification: &PartyExportSpecification) -> String {
+    if specification.profile().fields().len() == 4
+        && specification.scope().privacy_subject().is_none()
+    {
+        let kind_filter = specification.scope().kind_filter();
+        let maximum_resources = specification.scope().maximum_resources();
+        digest(&format!(
+            "{export_job_id}:{kind_filter:?}:{maximum_resources}"
+        ))
+    } else {
+        digest(
+            &json!([
+                "export-specification-v1",
+                export_job_id,
+                specification.version_id().as_str()
+            ])
+            .to_string(),
+        )
+    }
+}
+
+pub(super) async fn export_creation_proof(
+    db: &D1Database,
+    tenant: &str,
+    job: &PartyExportJob,
+    key: &str,
+) -> Result<Option<String>> {
+    let Some(row) = operation_receipt(db, tenant, key).await? else {
+        return Ok(None);
+    };
+    let expected = export_creation_digest(job.job_id().as_str(), job.specification());
+    if row.operation != "export.job.create" || row.digest != expected {
+        return Ok(None);
+    }
+    let result: ReceiptResult = serde_json::from_str(&row.result_state)
+        .map_err(|_| worker::Error::RustError("CUSTOMER_DATA_EXPORT_RECEIPT_INVALID".into()))?;
+    if result.job_id.as_deref() != Some(job.job_id().as_str()) || row.original_request_id.is_empty()
+    {
+        return Ok(None);
+    }
+    Ok(Some(row.original_request_id))
+}
+
 pub(super) async fn create_export_job(
     db: &D1Database,
     actor: &access::Actor,
     export_job_id: &str,
-    kind_filter: Option<PartyExportKindFilter>,
-    maximum_resources: u32,
+    specification: PartyExportSpecification,
     key: &str,
     request_id: &str,
 ) -> Result<std::result::Result<(PartyExportJob, bool, String), parties::MutationFailure>> {
+    let maximum_resources = specification.scope().maximum_resources();
     if !source_key(key)
         || export_job_id.is_empty()
         || maximum_resources == 0
@@ -1874,9 +2451,7 @@ pub(super) async fn create_export_job(
         return Ok(Err(invalid("CUSTOMER_DATA_EXPORT_JOB_DECLARATION_INVALID")));
     }
     let operation = "export.job.create";
-    let operation_digest = digest(&format!(
-        "{export_job_id}:{kind_filter:?}:{maximum_resources}"
-    ));
+    let operation_digest = export_creation_digest(export_job_id, &specification);
     if let Some(old) = operation_receipt(db, &actor.tenant, key).await? {
         let result = match receipt_replay(&old, operation, &operation_digest) {
             Ok(v) => v,
@@ -1890,18 +2465,6 @@ pub(super) async fn create_export_job(
             })?;
         return Ok(Ok((job, true, old.original_request_id)));
     }
-    let scope = PartyExportScope::try_new(kind_filter, maximum_resources).map_err(sdk_error)?;
-    let profile = PartyExportProfile::v1(
-        vec![
-            PartyExportField::PartyId,
-            PartyExportField::Kind,
-            PartyExportField::DisplayName,
-            PartyExportField::ResourceVersion,
-        ],
-        "crm.customer_data.export_job.d1.v2",
-    )
-    .map_err(sdk_error)?;
-    let specification = PartyExportSpecification::try_new(scope, profile).map_err(sdk_error)?;
     let job = PartyExportJob::create(
         ExportJobId::try_new(export_job_id.to_owned()).map_err(sdk_error)?,
         specification,
@@ -2050,6 +2613,18 @@ async fn insert_export_job_state(
         ],
     )
 }
+/// Check the exact original selection without loading any artifact bytes.
+async fn ordinary_export_restricted(db: &D1Database, tenant: &str, job_id: &str) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT 1 AS present FROM crm_customer_data_restricted_export_jobs WHERE tenant=? AND job_id=? LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(job_id)],
+    )?
+    .first::<ExistingRow>(None)
+    .await?
+    .is_some())
+}
+
 pub(super) async fn start_export_execution(
     db: &D1Database,
     actor: &access::Actor,
@@ -2071,6 +2646,21 @@ pub(super) async fn start_export_execution(
         let job = read_export_job(db, &actor.tenant, job_id)
             .await?
             .ok_or_else(|| worker::Error::RustError("CUSTOMER_DATA_EXPORT_JOB_NOT_FOUND".into()))?;
+        if let Some(subject) = job.specification().scope().privacy_subject() {
+            let current = privacy_export_scope(
+                db,
+                actor,
+                subject.case_id().as_str(),
+                subject.case_version(),
+                None,
+            )
+            .await?;
+            match current {
+                Ok(scope) if &scope == job.specification().scope() => {}
+                Ok(_) => return Ok(Err(conflict("PRIVACY_EXPORT_SUBJECT_CHANGED"))),
+                Err(failure) => return Ok(Err(failure)),
+            }
+        }
         return Ok(Ok((job, true, old.original_request_id)));
     }
     let Some(record) = export_job_record(db, &actor.tenant, job_id).await? else {
@@ -2079,6 +2669,24 @@ pub(super) async fn start_export_execution(
     let mut job = decode_export_job_state(record.state.as_bytes()).map_err(sdk_error)?;
     if job.version() != expected_version {
         return Ok(Err(conflict("CUSTOMER_DATA_EXPORT_JOB_VERSION_CONFLICT")));
+    }
+    if let Some(subject) = job.specification().scope().privacy_subject() {
+        let current = privacy_export_scope(
+            db,
+            actor,
+            subject.case_id().as_str(),
+            subject.case_version(),
+            None,
+        )
+        .await?;
+        match current {
+            Ok(scope) if &scope == job.specification().scope() => {}
+            Ok(_) => return Ok(Err(conflict("PRIVACY_EXPORT_SUBJECT_CHANGED"))),
+            Err(failure) => return Ok(Err(failure)),
+        }
+    }
+    if ordinary_export_restricted(db, &actor.tenant, job_id).await? {
+        return Ok(Err(precondition("PRIVACY_PROCESSING_RESTRICTED")));
     }
     let mut statements = Vec::new();
     let mut expected_db_version = expected_version;
@@ -2118,19 +2726,54 @@ pub(super) async fn start_export_execution(
                 worker::Error::RustError("CUSTOMER_DATA_EXPORT_SELECTION_LIMIT_INVALID".into())
             })?
             .min(MAX_EXPORT_SELECTION);
-        let (rows, _) = parties::list_page_typed(
-            db,
-            &actor.tenant,
-            "",
-            maximum_resources + 1,
-            kind_filter,
-            "",
-        )
-        .await?;
+        let rows = if let Some(subject) = job.specification().scope().privacy_subject() {
+            let Some(party) =
+                parties::stored(db, &actor.tenant, subject.party_id().as_str()).await?
+            else {
+                return Ok(Err(missing("PRIVACY_EXPORT_SUBJECT_NOT_FOUND")));
+            };
+            if party.kind() != DomainPartyKind::Person {
+                return Ok(Err(precondition("PRIVACY_EXPORT_SUBJECT_INVALID")));
+            }
+            vec![party]
+        } else {
+            parties::list_page_typed(
+                db,
+                &actor.tenant,
+                "",
+                maximum_resources + 1,
+                kind_filter,
+                "",
+            )
+            .await?
+            .0
+        };
         if rows.len() > maximum_resources {
             return Ok(Err(precondition(
                 "CUSTOMER_DATA_EXPORT_SCOPE_LIMIT_EXCEEDED",
             )));
+        }
+        if job.specification().scope().privacy_subject().is_none() {
+            let party_ids = rows
+                .iter()
+                .map(|party| party.party_id().as_str())
+                .collect::<Vec<_>>();
+            let ids = serde_json::to_string(&party_ids)
+                .map_err(|error| worker::Error::RustError(error.to_string()))?;
+            if bind(
+                db,
+                "SELECT 1 AS present FROM crm_privacy_communication_restrictions
+                 WHERE tenant=? AND status='active'
+                 AND json_extract(state,'$.scope')='processing_and_communication'
+                 AND party_id IN (SELECT value FROM json_each(?)) LIMIT 1",
+                &[JsValue::from_str(&actor.tenant), JsValue::from_str(&ids)],
+            )?
+            .first::<ExistingRow>(None)
+            .await?
+            .is_some()
+            {
+                return Ok(Err(precondition("PRIVACY_PROCESSING_RESTRICTED")));
+            }
         }
         let mut selection = Vec::new();
         let mut projected_export_bytes = export_header(&job)?.len();
@@ -2535,12 +3178,14 @@ pub(super) async fn list_export_jobs(
     db: &D1Database,
     tenant: &str,
     status: Option<&str>,
+    privacy_case: Option<&str>,
     cursor: &str,
     page_size: u32,
 ) -> Result<Vec<PartyExportJob>> {
     let rows=bind(db,
-      "SELECT state FROM crm_customer_data_export_jobs WHERE tenant=? AND (?='' OR status=?) AND id>? ORDER BY id LIMIT ?",
+      "SELECT state FROM crm_customer_data_export_jobs WHERE tenant=? AND (?='' OR status=?) AND (?='' OR json_extract(state,'$.specification.scope.privacy_subject.case_id')=?) AND id>? ORDER BY id LIMIT ?",
       &[JsValue::from_str(tenant),JsValue::from_str(status.unwrap_or("")),JsValue::from_str(status.unwrap_or("")),
+        JsValue::from_str(privacy_case.unwrap_or("")),JsValue::from_str(privacy_case.unwrap_or("")),
         JsValue::from_str(cursor),JsValue::from_f64(page_size.clamp(1,100) as f64)])?
       .all().await?.results::<StateOnly>()?;
     rows.into_iter()
@@ -2549,10 +3194,11 @@ pub(super) async fn list_export_jobs(
 }
 pub(super) async fn get_export_artifact_chunk(
     db: &D1Database,
-    tenant: &str,
+    actor: &access::Actor,
     job_id: &str,
     chunk_index: u32,
 ) -> Result<Option<ExportChunkSnapshot>> {
+    let tenant = actor.tenant.as_str();
     let Some(job) = read_export_job(db, tenant, job_id).await? else {
         return Ok(None);
     };
@@ -2562,9 +3208,43 @@ pub(super) async fn get_export_artifact_chunk(
     let Some(artifact) = job.artifact() else {
         return Ok(None);
     };
+    // Artifact bytes must not outlive the authorization to disclose them.
+    if let Some(subject) = job.specification().scope().privacy_subject() {
+        let current = privacy_export_scope(
+            db,
+            actor,
+            subject.case_id().as_str(),
+            subject.case_version(),
+            None,
+        )
+        .await?;
+        if !matches!(current, Ok(scope) if &scope == job.specification().scope()) {
+            return Ok(None);
+        }
+    }
     let Some(chunk)=bind(db,
-      "SELECT chunk_index,chunk_sha256,chunk_hex,size_bytes FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? AND chunk_index=?",
-      &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_f64(chunk_index as f64)])?
+      "SELECT k.chunk_index,k.chunk_sha256,k.chunk_hex,k.size_bytes
+       FROM crm_customer_data_export_chunks k
+       JOIN crm_customer_data_export_jobs j ON j.tenant=k.tenant AND j.id=k.job_id
+       WHERE k.tenant=? AND k.job_id=? AND k.chunk_index=? AND j.status='completed'
+       AND NOT EXISTS(SELECT 1 FROM crm_customer_data_restricted_export_jobs r
+        WHERE r.tenant=j.tenant AND r.job_id=j.id)
+       AND (json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL OR EXISTS(
+         SELECT 1 FROM crm_privacy_case_records c
+         WHERE c.tenant=j.tenant
+          AND c.id=json_extract(j.state,'$.specification.scope.privacy_subject.case_id')
+          AND c.version=json_extract(j.state,'$.specification.scope.privacy_subject.case_version')
+          AND json_extract(c.state,'$.kind') IN ('access','portability_export')
+          AND json_extract(c.state,'$.subject_binding.canonical_party_id')=json_extract(j.state,'$.specification.scope.privacy_subject.party_id')
+          AND (json_extract(c.state,'$.status.code')='subject_verified'
+           OR (EXISTS(SELECT 1 FROM crm_privacy_approved_party_export_target v
+            WHERE v.tenant=c.tenant AND v.case_id=c.id AND v.case_version=c.version)
+            AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=c.tenant
+             AND u.email=? AND u.active=1 AND u.role='admin')))
+          AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records i WHERE i.tenant=c.tenant
+            AND i.status='active' AND (i.source_party=json_extract(c.state,'$.subject_binding.canonical_party_id')
+             OR i.survivor_party=json_extract(c.state,'$.subject_binding.canonical_party_id')))))",
+      &[JsValue::from_str(tenant),JsValue::from_str(job_id),JsValue::from_f64(chunk_index as f64),JsValue::from_str(&actor.identity)])?
       .first::<ExportChunkRecord>(None).await? else{return Ok(None)};
     let bytes = unhex(&chunk.chunk_hex)?;
     if bytes.len() != chunk.size_bytes as usize || hex(Sha256::digest(&bytes)) != chunk.chunk_sha256
@@ -2611,17 +3291,46 @@ pub(super) async fn list_import_job_details(
     db: &D1Database,
     tenant: &str,
     status: Option<&str>,
+    source_id: Option<&str>,
+    mapping_version_id: Option<&str>,
     cursor: &str,
     page_size: u32,
 ) -> Result<Vec<(ImportJob, String, String)>> {
-    let rows=bind(db,
-      "SELECT artifact_id,source_id,state FROM crm_customer_data_import_jobs WHERE tenant=? AND (?='' OR status=?) AND id>? ORDER BY id LIMIT ?",
-      &[JsValue::from_str(tenant),JsValue::from_str(status.unwrap_or("")),JsValue::from_str(status.unwrap_or("")),
-        JsValue::from_str(cursor),JsValue::from_f64(page_size.clamp(1,100) as f64)])?
-      .all().await?.results::<ImportJobListRecord>()?;
+    let mut sql = String::from(
+        "SELECT artifact_id,source_id,state FROM crm_customer_data_import_jobs WHERE tenant=?",
+    );
+    let mut values = vec![JsValue::from_str(tenant)];
+    for (predicate, value) in [
+        (" AND status=?", status),
+        (" AND source_id=?", source_id),
+        (
+            " AND json_extract(state,'$.mapping_version_id')=?",
+            mapping_version_id,
+        ),
+    ] {
+        if let Some(value) = value {
+            sql.push_str(predicate);
+            values.push(JsValue::from_str(value));
+        }
+    }
+    sql.push_str(" AND id>? ORDER BY id LIMIT ?");
+    values.push(JsValue::from_str(cursor));
+    values.push(JsValue::from_f64(f64::from(page_size.clamp(1, 100) + 1)));
+    let rows = bind(db, &sql, &values)?
+        .all()
+        .await?
+        .results::<ImportJobListRecord>()?;
     rows.into_iter()
         .map(|record| {
             let job = decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
+            if source_id.is_some_and(|id| id != record.source_id)
+                || mapping_version_id.is_some_and(|id| id != job.mapping_version_id().as_str())
+                || job.source().source_system_id().as_str() != record.source_id
+            {
+                return Err(worker::Error::RustError(
+                    "CUSTOMER_DATA_IMPORT_MAPPING_INDEX_MISMATCH".into(),
+                ));
+            }
             Ok((job, record.artifact_id, record.source_id))
         })
         .collect()
@@ -2644,4 +3353,1973 @@ pub(super) async fn export_artifact_chunk_count(
     .await?;
     row.map(|value| u32::try_from(value.count).unwrap_or(0))
         .ok_or_else(|| worker::Error::RustError("CUSTOMER_DATA_EXPORT_CHUNK_COUNT_MISSING".into()))
+}
+
+#[derive(Deserialize)]
+struct PrivacyImportRow {
+    job_id: String,
+    row_position: u32,
+    row_id: String,
+    version: i64,
+    state: String,
+    status: String,
+    source_id: String,
+    source_external_id_sha256: Option<String>,
+    #[serde(default)]
+    minimization_state: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PrivacySelectionRow {
+    job_id: String,
+    manifest_position: u32,
+    party_resource_version: i64,
+    state: String,
+    #[serde(flatten)]
+    execution: PrivacyExportExecutionRow,
+}
+
+#[derive(Deserialize)]
+struct PrivacyExportExecutionRow {
+    outcome_state: Option<String>,
+    stage_state: Option<String>,
+    stage_sha256: Option<String>,
+    chunk_index: Option<u32>,
+    chunk_sha256: Option<String>,
+    chunk_hex: Option<String>,
+    size_bytes: Option<i64>,
+}
+
+/// Exact per-subject export evidence. Mixed jobs and entire mixed artifacts
+/// remain outside the scope; a row's stage, outcome and emitted chunk are
+/// linked by the original immutable selection manifest.
+fn privacy_export_execution_inventory(
+    tenant: &str,
+    item: &PartyExportSelectionItem,
+    row: PrivacyExportExecutionRow,
+) -> Result<Vec<crm_customer_privacy::ScopeResource>> {
+    use crm_customer_privacy::{EvidenceClass, ScopeResource};
+    use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
+
+    let invalid =
+        || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_EXPORT_EVIDENCE_INVALID".into());
+    let Some(outcome_state) = row.outcome_state else {
+        if row.stage_state.is_some() || row.stage_sha256.is_some() || row.chunk_index.is_some() {
+            return Err(invalid());
+        }
+        return Ok(Vec::new());
+    };
+    let outcome =
+        decode_export_execution_outcome_state(outcome_state.as_bytes()).map_err(sdk_error)?;
+    if outcome.job_id() != item.job_id() || outcome.manifest_position() != item.manifest_position()
+    {
+        return Err(invalid());
+    }
+    let reference = |kind, id: &str, evidence, retention| {
+        ScopeResource::new(
+            kind,
+            RecordId::try_new(id).map_err(|_| invalid())?,
+            1,
+            DataClass::Personal,
+            evidence,
+            RetentionPolicyId::try_new(retention).map_err(|_| invalid())?,
+        )
+        .map_err(|_| invalid())
+    };
+    let mut resources = vec![reference(
+        "crm.customer-data-operations.export-execution-outcome",
+        outcome.outcome_id().as_str(),
+        EvidenceClass::ImmutableRequiredEvidence,
+        EXPORT_EXECUTION_OUTCOME_STATE_RETENTION_POLICY_ID,
+    )?];
+    match outcome.kind() {
+        PartyExportExecutionOutcomeKind::Emitted {
+            artifact_chunk_index,
+            chunk_sha256,
+            chunk_size_bytes,
+        } => {
+            let stage = decode_export_execution_stage_state(
+                row.stage_state.as_deref().ok_or_else(invalid)?.as_bytes(),
+            )
+            .map_err(sdk_error)?;
+            let PartyExportExecutionStageKind::Emitted {
+                row_utf8,
+                row_sha256,
+                ..
+            } = stage.kind()
+            else {
+                return Err(invalid());
+            };
+            let bytes = unhex(row.chunk_hex.as_deref().ok_or_else(invalid)?)?;
+            if stage.job_id() != item.job_id()
+                || stage.manifest_position() != item.manifest_position()
+                || row.stage_sha256.as_deref() != Some(row_sha256.as_str())
+                || row.chunk_index != Some(*artifact_chunk_index)
+                || row.chunk_sha256.as_deref() != Some(chunk_sha256.as_str())
+                || row.size_bytes.and_then(|size| u64::try_from(size).ok())
+                    != Some(*chunk_size_bytes)
+                || bytes.len() as u64 != *chunk_size_bytes
+                || bytes.as_slice() != row_utf8.as_bytes()
+                || row_sha256 != chunk_sha256
+                || hex(Sha256::digest(&bytes)) != *chunk_sha256
+            {
+                return Err(invalid());
+            }
+            resources.push(reference(
+                "crm.customer-data-operations.export-execution-stage",
+                stage.stage_id().as_str(),
+                EvidenceClass::RetainMinimizedEvidence,
+                EXPORT_EXECUTION_STAGE_STATE_RETENTION_POLICY_ID,
+            )?);
+            // The opaque chunk reference is tied to the exact original
+            // outcome, not a content hash that may leak personal data.
+            let opaque = format!(
+                "export-row-chunk-{}",
+                digest(
+                    &json!([
+                        "customer-data-export-row-chunk/v1",
+                        tenant,
+                        item.job_id().as_str(),
+                        item.manifest_position(),
+                        artifact_chunk_index,
+                    ])
+                    .to_string()
+                )
+            );
+            resources.push(reference(
+                "crm.customer-data-operations.export-row-chunk",
+                &opaque,
+                EvidenceClass::DestroyableSubjectData,
+                EXPORT_EXECUTION_STAGE_STATE_RETENTION_POLICY_ID,
+            )?);
+        }
+        PartyExportExecutionOutcomeKind::Excluded(_) => {
+            if row.stage_state.is_some() || row.stage_sha256.is_some() || row.chunk_index.is_some()
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(resources)
+}
+
+// A shared job or artifact can be linked to a subject without granting
+// access to that shared object. The reference has its own subject coordinate.
+struct PrivacySourceInventory {
+    resources: Vec<crm_customer_privacy::ScopeResource>,
+    pages: u32,
+    digest: [u8; 32],
+    jobs: BTreeMap<String, u64>,
+    artifacts: BTreeSet<String>,
+    unresolved_source_data: bool,
+}
+
+fn privacy_shared_reference(
+    tenant: &str,
+    party_id: &str,
+    kind: &str,
+    identity: &str,
+    version: u64,
+    retention: &crm_module_sdk::RetentionPolicyId,
+) -> Result<crm_customer_privacy::ScopeResource> {
+    use crm_customer_privacy::{EvidenceClass, ScopeResource};
+    use crm_module_sdk::{DataClass, RecordId};
+    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_REFERENCE_INVALID".into());
+    let opaque = format!(
+        "data-evidence-{}",
+        digest(
+            &json!([
+                "customer-data-subject-shared-reference/v1",
+                tenant,
+                party_id,
+                kind,
+                identity
+            ])
+            .to_string()
+        )
+    );
+    ScopeResource::new(
+        format!("crm.customer-data-operations.{kind}"),
+        RecordId::try_new(opaque).map_err(|_| invalid())?,
+        version,
+        DataClass::Personal,
+        EvidenceClass::ImmutableRequiredEvidence,
+        retention.clone(),
+    )
+    .map_err(|_| invalid())
+}
+
+#[derive(Deserialize)]
+struct PrivacyOperationReceipt {
+    key: String,
+    operation: String,
+    digest: String,
+    result_state: String,
+    original_request_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrivacyReceiptTarget {
+    artifact_id: Option<String>,
+    job_id: Option<String>,
+    next_row_position: Option<u32>,
+    checkpoint: Option<u32>,
+}
+
+async fn privacy_shared_operation_receipts(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    source: &PrivacySourceInventory,
+    exports: &BTreeSet<String>,
+    retention: &crm_module_sdk::RetentionPolicyId,
+) -> Result<(Vec<crm_customer_privacy::ScopeResource>, u32, [u8; 32])> {
+    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_RECEIPT_INVALID".into());
+    let mut resources = Vec::new();
+    let mut pages = 0u32;
+    let mut evidence = Sha256::new();
+    evidence.update(b"customer-data-privacy-operation-receipts/v1");
+    let mut after = String::new();
+    let jobs =
+        serde_json::to_string(&source.jobs.keys().collect::<Vec<_>>()).map_err(|_| invalid())?;
+    let artifacts = serde_json::to_string(&source.artifacts).map_err(|_| invalid())?;
+    let exports_json = serde_json::to_string(exports).map_err(|_| invalid())?;
+    loop {
+        let rows = bind(
+            db,
+            "SELECT key,operation,digest,result_state,original_request_id
+             FROM crm_customer_data_operation_receipts
+             WHERE tenant=? AND key>? AND (
+                (operation IN ('source.artifact.create','source.chunk.append','source.artifact.finalize')
+                 AND json_extract(result_state,'$.artifact_id') IN (SELECT value FROM json_each(?)))
+                OR (operation LIKE 'import.%'
+                 AND json_extract(result_state,'$.job_id') IN (SELECT value FROM json_each(?)))
+                OR (operation LIKE 'export.%'
+                 AND json_extract(result_state,'$.job_id') IN (SELECT value FROM json_each(?))))
+             ORDER BY key LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(&after),
+                JsValue::from_str(&artifacts),
+                JsValue::from_str(&jobs),
+                JsValue::from_str(&exports_json),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<PrivacyOperationReceipt>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let target: PrivacyReceiptTarget =
+                serde_json::from_str(&row.result_state).map_err(|_| invalid())?;
+            let valid = match row.operation.as_str() {
+                "source.artifact.create" | "source.chunk.append" | "source.artifact.finalize" => {
+                    target
+                        .artifact_id
+                        .as_ref()
+                        .is_some_and(|id| source.artifacts.contains(id))
+                        && target.job_id.is_none()
+                        && target.next_row_position.is_none()
+                        && target.checkpoint.is_none()
+                }
+                "import.job.create" | "import.validation.finalize" | "import.job.cancel" => {
+                    target
+                        .job_id
+                        .as_ref()
+                        .is_some_and(|id| source.jobs.contains_key(id))
+                        && target.artifact_id.is_none()
+                        && target.next_row_position.is_none()
+                        && target.checkpoint.is_none()
+                }
+                "import.rows.validate" | "import.execution.start" => {
+                    target
+                        .job_id
+                        .as_ref()
+                        .is_some_and(|id| source.jobs.contains_key(id))
+                        && target.artifact_id.is_none()
+                        && match row.operation.as_str() {
+                            "import.rows.validate" => {
+                                target
+                                    .next_row_position
+                                    .is_some_and(|position| position > 0)
+                                    && target.checkpoint.is_none()
+                            }
+                            _ => target.checkpoint.is_some() && target.next_row_position.is_none(),
+                        }
+                }
+                "export.job.create" | "export.job.cancel" | "export.execution.start" => {
+                    target
+                        .job_id
+                        .as_ref()
+                        .is_some_and(|id| exports.contains(id))
+                        && target.artifact_id.is_none()
+                        && target.next_row_position.is_none()
+                        && (target.checkpoint.is_some()
+                            == (row.operation == "export.execution.start"))
+                }
+                _ => false,
+            };
+            if !valid
+                || row.key <= after
+                || row.original_request_id.is_empty()
+                || ExternalPartyIdentifierDigest::try_from_sha256(&row.digest).is_err()
+            {
+                return Err(invalid());
+            }
+            resources.push(privacy_shared_reference(
+                tenant,
+                party_id,
+                "operation-receipt-reference",
+                &row.key,
+                1,
+                retention,
+            )?);
+            evidence.update(
+                serde_json::to_vec(&(
+                    &row.key,
+                    &row.operation,
+                    &row.digest,
+                    &row.result_state,
+                    &row.original_request_id,
+                ))
+                .map_err(|_| invalid())?,
+            );
+            after = row.key;
+        }
+        if terminal {
+            break;
+        }
+    }
+    Ok((resources, pages, evidence.finalize().into()))
+}
+
+/// Re-enter the original immutable CSV/parser/mapping boundary for every
+/// tenant import job, even when no source identity is registered yet.
+/// Includes rows before validation without assigning a Party from a name
+/// or a proposed target.
+/// Only opaque row references are returned; no shared source file is exposed.
+async fn privacy_source_row_inventory(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    before: &PrivacyDataCensus,
+) -> Result<PrivacySourceInventory> {
+    use crm_customer_privacy::{EvidenceClass, ScopeResource};
+    use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
+
+    #[derive(Deserialize)]
+    struct JobRow {
+        id: String,
+        artifact_id: String,
+        source_id: String,
+        state: String,
+    }
+
+    let invalid =
+        || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_SOURCE_EVIDENCE_INVALID".into());
+    let mut pages = 0u32;
+    let mut unresolved_source_data = before.unbound > 0;
+    let mut observed_jobs = 0u64;
+    let mut observed_versions = 0u64;
+    let retention =
+        RetentionPolicyId::try_new(IMPORT_ROW_STATE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
+    let mut resources = Vec::new();
+    let mut evidence = Sha256::new();
+    evidence.update(b"customer-data-privacy-source-rows/v3");
+    let mut subject_jobs = BTreeMap::new();
+    let mut subject_artifacts = BTreeSet::new();
+    let mut after_job = String::new();
+    loop {
+        let jobs = bind(
+            db,
+            "SELECT id,artifact_id,source_id,state FROM crm_customer_data_import_jobs
+             WHERE tenant=? AND id>? ORDER BY id LIMIT 100",
+            &[JsValue::from_str(tenant), JsValue::from_str(&after_job)],
+        )?
+        .all()
+        .await?
+        .results::<JobRow>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = jobs.len() < 100;
+        for row in jobs {
+            let job = decode_import_job_state(row.state.as_bytes()).map_err(sdk_error)?;
+            if row.id <= after_job
+                || job.job_id().as_str() != row.id
+                || job.source().source_system_id().as_str() != row.source_id
+                || job
+                    .source()
+                    .source_artifact_id()
+                    .is_none_or(|id| id.as_str() != row.artifact_id)
+            {
+                return Err(invalid());
+            }
+            let version = u64::try_from(job.version()).map_err(|_| invalid())?;
+            if version == 0 {
+                return Err(invalid());
+            }
+            observed_jobs = observed_jobs.checked_add(1).ok_or_else(invalid)?;
+            observed_versions = observed_versions.checked_add(version).ok_or_else(invalid)?;
+            let bytes = source_bytes(db, tenant, &row.artifact_id, true).await?;
+            if hex(Sha256::digest(&bytes)) != job.source().content_sha256() {
+                return Err(invalid());
+            }
+            let parsed =
+                parse_import_source(&bytes, job.source().parser_profile()).map_err(sdk_error)?;
+            if parsed.row_count() != job.source().row_count() {
+                return Err(invalid());
+            }
+            let before_rows = resources.len();
+            // The mapping is pinned to the original immutable bytes. Every
+            // row is either exactly attributed or explicitly unresolved.
+            let mut candidates = Vec::new();
+            let mut digests = BTreeSet::new();
+            for source_row in parsed.rows() {
+                let external = job
+                    .mapping()
+                    .source_external_id_column()
+                    .and_then(|column| source_row.columns.get(column))
+                    .and_then(|value| ExternalPartyIdentifierDigest::for_identifier(value).ok());
+                let Some(external) = external else {
+                    unresolved_source_data = true;
+                    continue;
+                };
+                let digest = external.as_str().to_owned();
+                digests.insert(digest.clone());
+                candidates.push((source_row.row_position, digest));
+            }
+            let digests = digests.into_iter().collect::<Vec<_>>();
+            let identities =
+                parties::source_identities_for_privacy(db, tenant, &row.source_id, &digests)
+                    .await?;
+            for (position, digest_value) in candidates {
+                match identities.get(&digest_value) {
+                    None => {
+                        unresolved_source_data = true;
+                        continue;
+                    }
+                    Some(owner) if owner != party_id => continue,
+                    Some(_) => {}
+                }
+                let opaque = format!(
+                    "import-source-row-{}",
+                    digest(
+                        &json!([
+                            "customer-data-import-source-row/v1",
+                            tenant,
+                            job.job_id().as_str(),
+                            position,
+                        ])
+                        .to_string()
+                    )
+                );
+                resources.push(
+                    ScopeResource::new(
+                        "crm.customer-data-operations.import-source-row",
+                        RecordId::try_new(opaque).map_err(|_| invalid())?,
+                        1,
+                        DataClass::Personal,
+                        EvidenceClass::RetainMinimizedEvidence,
+                        retention.clone(),
+                    )
+                    .map_err(|_| invalid())?,
+                );
+            }
+            if resources.len() != before_rows {
+                if subject_jobs.insert(row.id.clone(), version).is_some() {
+                    return Err(invalid());
+                }
+                subject_artifacts.insert(row.artifact_id.clone());
+                evidence.update(
+                    serde_json::to_vec(&(
+                        &row.source_id,
+                        &row.id,
+                        job.source().content_sha256(),
+                        job.mapping_version_id().as_str(),
+                        version,
+                    ))
+                    .map_err(|_| invalid())?,
+                );
+            }
+            after_job = row.id;
+        }
+        if terminal {
+            break;
+        }
+    }
+    if observed_jobs != before.jobs || observed_versions != before.job_versions {
+        return Err(worker::Error::RustError(
+            "CUSTOMER_DATA_PRIVACY_SOURCE_INVENTORY_CHANGED".into(),
+        ));
+    }
+    evidence.update([u8::from(unresolved_source_data)]);
+    Ok(PrivacySourceInventory {
+        resources,
+        pages,
+        digest: evidence.finalize().into(),
+        jobs: subject_jobs,
+        artifacts: subject_artifacts,
+        unresolved_source_data,
+    })
+}
+
+// Independent roots, not joined projection counts. All versioned owner
+// records advance monotonically; immutable evidence only grows. Do not
+// expose other subjects' counts in the scope or its public digest.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+struct PrivacyDataCensus {
+    jobs: u64,
+    job_versions: u64,
+    unbound: u64,
+    artifacts: u64,
+    finalized_artifacts: u64,
+    artifact_chunks: u64,
+    bindings: u64,
+    binding_versions: u64,
+    import_rows: u64,
+    import_row_versions: u64,
+    export_jobs: u64,
+    export_job_versions: u64,
+    selections: u64,
+    stages: u64,
+    outcomes: u64,
+    export_chunks: u64,
+    receipts: u64,
+    inbound: u64,
+    outbound: u64,
+    sync_receipts: u64,
+    privacy_exports: u64,
+    privacy_export_erasures: u64,
+}
+
+async fn privacy_data_census(db: &D1Database, tenant: &str) -> Result<PrivacyDataCensus> {
+    bind(
+        db,
+        "SELECT
+         (SELECT COUNT(*) FROM crm_customer_data_import_jobs WHERE tenant=?1) AS jobs,
+         (SELECT COALESCE(SUM(version),0) FROM crm_customer_data_import_jobs WHERE tenant=?1) AS job_versions,
+         (SELECT COUNT(*) FROM crm_customer_data_source_artifacts a
+           WHERE a.tenant=?1 AND NOT EXISTS(SELECT 1 FROM crm_customer_data_import_jobs j
+             WHERE j.tenant=a.tenant AND j.artifact_id=a.id)) AS unbound,
+         (SELECT COUNT(*) FROM crm_customer_data_source_artifacts WHERE tenant=?1) AS artifacts,
+         (SELECT COUNT(*) FROM crm_customer_data_source_artifacts WHERE tenant=?1 AND finalized=1) AS finalized_artifacts,
+         (SELECT COUNT(*) FROM crm_customer_data_source_chunks WHERE tenant=?1) AS artifact_chunks,
+         (SELECT COUNT(*) FROM crm_party_source_identities WHERE tenant=?1) AS bindings,
+         (SELECT COALESCE(SUM(party_version),0) FROM crm_party_source_identities WHERE tenant=?1) AS binding_versions,
+         (SELECT COUNT(*) FROM crm_customer_data_import_rows WHERE tenant=?1) AS import_rows,
+         (SELECT COALESCE(SUM(version),0) FROM crm_customer_data_import_rows WHERE tenant=?1) AS import_row_versions,
+         (SELECT COUNT(*) FROM crm_customer_data_export_jobs WHERE tenant=?1) AS export_jobs,
+         (SELECT COALESCE(SUM(version),0) FROM crm_customer_data_export_jobs WHERE tenant=?1) AS export_job_versions,
+         (SELECT COUNT(*) FROM crm_customer_data_export_selection WHERE tenant=?1) AS selections,
+         (SELECT COUNT(*) FROM crm_customer_data_export_stages WHERE tenant=?1) AS stages,
+         (SELECT COUNT(*) FROM crm_customer_data_export_outcomes WHERE tenant=?1) AS outcomes,
+         (SELECT COUNT(*) FROM crm_customer_data_export_chunks WHERE tenant=?1) AS export_chunks,
+         (SELECT COUNT(*) FROM crm_customer_data_operation_receipts WHERE tenant=?1) AS receipts,
+         (SELECT COUNT(*) FROM crm_customer_data_sync_inbound WHERE tenant=?1) AS inbound,
+         (SELECT COUNT(*) FROM crm_customer_data_sync_outbound WHERE tenant=?1) AS outbound,
+         (SELECT COUNT(*) FROM crm_customer_data_sync_receipts WHERE tenant=?1) AS sync_receipts,
+         (SELECT COUNT(*) FROM crm_customer_data_privacy_exports WHERE tenant=?1) AS privacy_exports,
+         (SELECT COUNT(*) FROM crm_customer_data_privacy_exports WHERE tenant=?1 AND payload IS NULL) AS privacy_export_erasures",
+        &[JsValue::from_str(tenant)],
+    )?
+    .first::<PrivacyDataCensus>(None)
+    .await?
+    .ok_or_else(|| {
+        worker::Error::RustError("CUSTOMER_DATA_PRIVACY_CENSUS_INVALID".into())
+    })
+}
+
+/// Reference-only inventory of original Customer Data owner records.
+/// Shared objects have opaque subject references rather than raw IDs.
+/// Unbound uploads or unresolved source rows prevent a complete proof.
+/// Scope completeness is not authority to disclose or destroy shared bytes.
+/// Remove the prepared name from a terminal original-owner row. Shared source
+/// files are independent manifest items, never silently reported as erased.
+pub(super) async fn prepare_privacy_import_minimization(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    at: i64,
+) -> Result<Option<serde_json::Value>> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_IMPORT_INVALID".into());
+    let id = attempt.resource_id().as_str();
+    if attempt.tenant_id().as_str() != tenant
+        || attempt.owner_module_id().as_str() != MODULE_ID
+        || attempt.resource_type() != "crm.customer-data-operations.import-row"
+        || attempt.action_code() != "anonymize"
+    {
+        return Err(invalid());
+    }
+    let row = bind(
+        db,
+        "SELECT r.job_id,r.row_position,r.row_id,r.version,r.state,r.status,j.source_id,
+          r.source_external_id_sha256
+         FROM crm_customer_data_import_rows r
+         JOIN crm_customer_data_import_jobs j ON j.tenant=r.tenant AND j.id=r.job_id
+         WHERE r.tenant=? AND r.row_id=? AND (
+           (r.status='succeeded' AND json_extract(r.state,'$.target_party_id')=?)
+           OR (r.status IN ('valid','failed_retryable') AND j.status='cancelled'
+             AND json_extract(r.state,'$.prepared_party.party_id')=?
+             AND EXISTS(SELECT 1 FROM crm_party_source_identities b
+              WHERE b.tenant=r.tenant AND b.source_id=j.source_id
+               AND b.external_id_sha256=r.source_external_id_sha256
+               AND b.party_id=json_extract(r.state,'$.prepared_party.party_id'))))
+          AND NOT EXISTS(SELECT 1 FROM crm_privacy_import_row_minimizations m
+           WHERE m.tenant=r.tenant AND m.job_id=r.job_id AND m.row_id=r.row_id)",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_str(party_id),
+            JsValue::from_str(party_id),
+        ],
+    )?
+    .first::<PrivacyImportRow>(None)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let value = decode_import_row_state(row.state.as_bytes()).map_err(sdk_error)?;
+    let mut snapshot = value.snapshot();
+    let prepared = snapshot.prepared_party.as_ref().ok_or_else(invalid)?;
+    if value.job_id().as_str() != row.job_id
+        || value.row_id().as_str() != id
+        || value.row_position() != row.row_position
+        || value.version() != row.version
+        || u64::try_from(row.version).ok() != Some(attempt.resource_version())
+        || import_row_status_text(value.status()) != row.status
+        || prepared.party_id().as_str() != party_id
+    {
+        return Err(invalid());
+    }
+    snapshot.prepared_party = Some(
+        PreparedPartyRow::try_new(
+            prepared.party_id().clone(),
+            prepared.kind(),
+            "privacy_minimized",
+        )
+        .map_err(sdk_error)?,
+    );
+    snapshot.version = row.version.checked_add(1).ok_or_else(invalid)?;
+    let minimized = ImportRow::rehydrate(snapshot).map_err(sdk_error)?;
+    let state = String::from_utf8(encode_import_row_state(&minimized).map_err(sdk_error)?)
+        .map_err(|_| invalid())?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(sdk_error)?;
+    let attempt_state =
+        String::from_utf8(encode_owner_action_attempt_state(attempt).map_err(sdk_error)?)
+            .map_err(|_| invalid())?;
+    let outcome_state =
+        String::from_utf8(encode_owner_action_outcome_state(&outcome).map_err(sdk_error)?)
+            .map_err(|_| invalid())?;
+    Ok(Some(json!({
+        "job_id": row.job_id,
+        "row_id": id,
+        "source_version": row.version,
+        "result_version": minimized.version(),
+        "original_sha256": hex(Sha256::digest(row.state.as_bytes())),
+        "state": state,
+        "attempt_state": attempt_state,
+        "outcome_state": outcome_state
+    })))
+}
+
+pub(super) struct PrivacyImportDisclosure {
+    pub(super) source_id: String,
+    pub(super) readback: ImportRowReadback,
+}
+
+pub(super) fn prepare_approved_import_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+    targets: &[(String, u64)],
+) -> Result<worker::d1::D1PreparedStatement> {
+    let targets = serde_json::to_string(targets)
+        .map_err(|_| worker::Error::RustError("CUSTOMER_DATA_PRIVACY_SCOPE_INVALID".into()))?;
+    bind(
+        db,
+        "SELECT r.job_id,r.row_position,r.row_id,r.version,r.state,r.status,j.source_id,
+          r.source_external_id_sha256,r.expected_party_version
+         FROM crm_customer_data_import_rows r
+         JOIN crm_customer_data_import_jobs j ON j.tenant=r.tenant AND j.id=r.job_id
+         JOIN crm_privacy_approved_party_export_target v ON v.tenant=r.tenant
+         JOIN json_each(?) i ON r.row_id=json_extract(i.value,'$[0]') AND r.version=json_extract(i.value,'$[1]')
+         WHERE r.tenant=? AND v.case_id=? AND v.case_version=?
+           AND ((r.status='succeeded' AND json_extract(r.state,'$.target_party_id')=v.party_id)
+            OR (r.status IN ('valid','failed_retryable','invalid')
+              AND (r.status='invalid' OR json_extract(r.state,'$.prepared_party.party_id')=v.party_id)
+              AND EXISTS(SELECT 1 FROM crm_party_source_identities b
+                WHERE b.tenant=r.tenant AND b.source_id=j.source_id
+                  AND b.external_id_sha256=r.source_external_id_sha256 AND b.party_id=v.party_id)))
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=r.tenant
+             AND u.email=? AND u.active=1 AND u.role='admin')
+         ORDER BY r.row_id",
+        &[
+            JsValue::from_str(&targets),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_import_disclosure(
+    result: &worker::D1Result,
+    party_id: &str,
+    targets: &[(String, u64)],
+) -> Result<Vec<PrivacyImportDisclosure>> {
+    #[derive(Deserialize)]
+    struct DisclosureRow {
+        #[serde(flatten)]
+        row: PrivacyImportRow,
+        expected_party_version: Option<i64>,
+    }
+    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_SCOPE_INVALID".into());
+    let mut expected = targets.iter().cloned().collect::<BTreeMap<_, _>>();
+    let mut selected = Vec::new();
+    for record in result.results::<DisclosureRow>()? {
+        let row = record.row;
+        let value = decode_import_row_state(row.state.as_bytes()).map_err(sdk_error)?;
+        let snapshot = value.snapshot();
+        if value.job_id().as_str() != row.job_id
+            || value.row_id().as_str() != row.row_id
+            || value.row_position() != row.row_position
+            || value.version() != row.version
+            || expected.remove(&row.row_id) != u64::try_from(row.version).ok()
+            || import_row_status_text(value.status()) != row.status
+            || value.source_external_id_sha256().map(|id| id.as_str())
+                != row.source_external_id_sha256.as_deref()
+            || (value.status() == ImportRowStatus::Invalid
+                && (value.prepared_party().is_some() || snapshot.target_party_id.is_some()))
+            || (value.status() != ImportRowStatus::Invalid
+                && value
+                    .prepared_party()
+                    .is_none_or(|party| party.party_id().as_str() != party_id))
+            || (value.status() == ImportRowStatus::Succeeded
+                && snapshot
+                    .target_party_id
+                    .as_ref()
+                    .is_none_or(|id| id.as_str() != party_id))
+        {
+            return Err(invalid());
+        }
+        selected.push(PrivacyImportDisclosure {
+            source_id: row.source_id,
+            readback: ImportRowReadback {
+                row: value,
+                expected_party_version: record.expected_party_version,
+            },
+        });
+    }
+    if !expected.is_empty() {
+        return Err(invalid());
+    }
+    Ok(selected)
+}
+
+pub(super) async fn privacy_scope_inventory(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<(
+    Vec<crm_customer_privacy::ScopeResource>,
+    crm_customer_privacy::ContributionCompletenessProof,
+)> {
+    use crm_customer_privacy::{ContributionCompletenessProof, EvidenceClass, ScopeResource};
+    use crm_module_sdk::{DataClass, RecordId, RetentionPolicyId};
+
+    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_SCOPE_INVALID".into());
+    let census_before = privacy_data_census(db, tenant).await?;
+    let import_retention =
+        RetentionPolicyId::try_new(IMPORT_ROW_STATE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
+    let selection_retention =
+        RetentionPolicyId::try_new(EXPORT_SELECTION_ITEM_STATE_RETENTION_POLICY_ID)
+            .map_err(|_| invalid())?;
+    let mut resources = Vec::new();
+    let mut pages = 0u32;
+    let mut after_job = String::new();
+    let mut after_position = 0u32;
+    loop {
+        let rows = bind(
+            db,
+            "SELECT r.job_id,r.row_position,r.row_id,r.version,r.state,r.status,j.source_id,r.source_external_id_sha256,
+             m.state AS minimization_state
+             FROM crm_customer_data_import_rows r
+             JOIN crm_customer_data_import_jobs j ON j.tenant=r.tenant AND j.id=r.job_id
+             LEFT JOIN crm_privacy_import_row_minimizations m ON m.tenant=r.tenant AND m.job_id=r.job_id AND m.row_id=r.row_id
+             WHERE r.tenant=? AND (
+               (r.status='succeeded' AND json_extract(r.state,'$.target_party_id')=?)
+               OR (r.status IN ('valid','failed_retryable')
+                 AND json_extract(r.state,'$.prepared_party.party_id')=?
+                 AND EXISTS(SELECT 1 FROM crm_party_source_identities b
+                   WHERE b.tenant=r.tenant AND b.source_id=j.source_id
+                     AND b.external_id_sha256=r.source_external_id_sha256
+                     AND b.party_id=json_extract(r.state,'$.prepared_party.party_id')))
+               OR (r.status='invalid' AND EXISTS(SELECT 1 FROM crm_party_source_identities b
+                   WHERE b.tenant=r.tenant AND b.source_id=j.source_id
+                     AND b.external_id_sha256=r.source_external_id_sha256 AND b.party_id=?)))
+               AND (r.job_id>? OR (r.job_id=? AND r.row_position>?))
+             ORDER BY r.job_id,r.row_position LIMIT ?",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(party_id),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after_job),
+                JsValue::from_str(&after_job),
+                JsValue::from_f64(f64::from(after_position)),
+                JsValue::from_f64(100.0),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<PrivacyImportRow>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let value = decode_import_row_state(row.state.as_bytes()).map_err(sdk_error)?;
+            let snapshot = value.snapshot();
+            if value.job_id().as_str() != row.job_id
+                || value.row_id().as_str() != row.row_id
+                || value.row_position() != row.row_position
+                || value.version() != row.version
+                || import_row_status_text(value.status()) != row.status
+                || value.source_external_id_sha256().map(|id| id.as_str())
+                    != row.source_external_id_sha256.as_deref()
+                || (value.status() != ImportRowStatus::Invalid
+                    && value
+                        .prepared_party()
+                        .is_none_or(|party| party.party_id().as_str() != party_id))
+                || (row.job_id.as_str(), row.row_position) <= (after_job.as_str(), after_position)
+            {
+                return Err(invalid());
+            }
+            match value.status() {
+                ImportRowStatus::Succeeded => {
+                    if snapshot
+                        .target_party_id
+                        .as_ref()
+                        .is_none_or(|id| id.as_str() != party_id)
+                    {
+                        return Err(invalid());
+                    }
+                }
+                ImportRowStatus::Valid
+                | ImportRowStatus::FailedRetryable
+                | ImportRowStatus::Invalid => {
+                    // An explicit target or conflicting value is not identity.
+                    // For invalid rows expose only a reference to the diagnostic
+                    // addressed to the exact original source binding.
+                    if value.status() == ImportRowStatus::Invalid
+                        && (value.prepared_party().is_some() || snapshot.target_party_id.is_some())
+                    {
+                        return Err(invalid());
+                    }
+                    // Re-enter the original source owner for exact evidence.
+                    let source_hash = row
+                        .source_external_id_sha256
+                        .as_deref()
+                        .ok_or_else(invalid)?;
+                    let job = read_import_job(db, tenant, &row.job_id)
+                        .await?
+                        .ok_or_else(invalid)?;
+                    if job.source().source_system_id().as_str() != row.source_id
+                        || parties::source_identity(db, tenant, &row.source_id, source_hash)
+                            .await?
+                            .as_deref()
+                            != Some(party_id)
+                    {
+                        return Err(invalid());
+                    }
+                }
+                _ => return Err(invalid()),
+            }
+            let evidence = if let Some(minimization) = row.minimization_state.as_ref() {
+                let proof: serde_json::Value =
+                    serde_json::from_str(minimization).map_err(|_| invalid())?;
+                if proof["result_version"].as_i64() != Some(row.version)
+                    || proof["state"].as_str() != Some(row.state.as_str())
+                    || value
+                        .prepared_party()
+                        .is_none_or(|party| party.display_name() != "privacy_minimized")
+                {
+                    return Err(invalid());
+                }
+                EvidenceClass::ImmutableRequiredEvidence
+            } else if value.status() == ImportRowStatus::Invalid {
+                // Invalid rows contain only canonical diagnostic codes and
+                // source digests; the separate raw source row still needs work.
+                EvidenceClass::ImmutableRequiredEvidence
+            } else {
+                EvidenceClass::RetainMinimizedEvidence
+            };
+            resources.push(
+                ScopeResource::new(
+                    "crm.customer-data-operations.import-row",
+                    RecordId::try_new(row.row_id).map_err(|_| invalid())?,
+                    u64::try_from(row.version).map_err(|_| invalid())?,
+                    DataClass::Personal,
+                    evidence,
+                    import_retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after_job = row.job_id;
+            after_position = row.row_position;
+        }
+        if terminal {
+            break;
+        }
+    }
+    let import_cursor = (after_job, after_position);
+    let mut source = privacy_source_row_inventory(db, tenant, party_id, &census_before).await?;
+    resources.append(&mut source.resources);
+    pages = pages.checked_add(source.pages).ok_or_else(invalid)?;
+    for (job_id, version) in &source.jobs {
+        resources.push(privacy_shared_reference(
+            tenant,
+            party_id,
+            "import-job-reference",
+            job_id,
+            *version,
+            &import_retention,
+        )?);
+    }
+    for artifact in &source.artifacts {
+        resources.push(privacy_shared_reference(
+            tenant,
+            party_id,
+            "source-artifact-reference",
+            artifact,
+            1,
+            &import_retention,
+        )?);
+    }
+    let mut subject_exports = BTreeSet::new();
+    let mut after_job = String::new();
+    loop {
+        // Original export selection has UNIQUE(tenant,job_id,party_id).
+        // Each matching job therefore supplies at most one selection item.
+        let rows = bind(
+            db,
+            "SELECT s.job_id,s.manifest_position,s.party_resource_version,s.state,
+              o.state AS outcome_state,e.state AS stage_state,e.row_sha256 AS stage_sha256,
+              c.chunk_index,c.chunk_sha256,c.chunk_hex,c.size_bytes
+             FROM crm_customer_data_export_selection s
+             LEFT JOIN crm_customer_data_export_outcomes o ON o.tenant=s.tenant AND o.job_id=s.job_id AND o.manifest_position=s.manifest_position
+             LEFT JOIN crm_customer_data_export_stages e ON e.tenant=s.tenant AND e.job_id=s.job_id AND e.manifest_position=s.manifest_position
+             LEFT JOIN crm_customer_data_export_chunks c ON c.tenant=o.tenant AND c.job_id=o.job_id
+              AND c.chunk_index=json_extract(o.state,'$.artifact_chunk_index')
+             WHERE s.tenant=? AND s.party_id=? AND s.job_id>?
+             ORDER BY s.job_id LIMIT ?",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after_job),
+                JsValue::from_f64(100.0),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<PrivacySelectionRow>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let item =
+                decode_export_selection_item_state(row.state.as_bytes()).map_err(sdk_error)?;
+            if item.job_id().as_str() != row.job_id
+                || item.party_id().as_str() != party_id
+                || item.manifest_position() != row.manifest_position
+                || item.party_resource_version() != row.party_resource_version
+                || row.job_id <= after_job
+            {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    "crm.customer-data-operations.export-selection-item",
+                    RecordId::try_new(item.item_id().as_str()).map_err(|_| invalid())?,
+                    u64::try_from(item.version()).map_err(|_| invalid())?,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    selection_retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            let emitted = row.execution.chunk_index.is_some();
+            resources.extend(privacy_export_execution_inventory(
+                tenant,
+                &item,
+                row.execution,
+            )?);
+            let job = read_export_job(db, tenant, &row.job_id)
+                .await?
+                .ok_or_else(invalid)?;
+            if job.job_id().as_str() != row.job_id {
+                return Err(invalid());
+            }
+            if job.specification().scope().privacy_subject().is_none() {
+                resources.push(privacy_shared_reference(
+                    tenant,
+                    party_id,
+                    "export-job-reference",
+                    &row.job_id,
+                    u64::try_from(job.version()).map_err(|_| invalid())?,
+                    &selection_retention,
+                )?);
+                if emitted && let Some(artifact) = job.artifact() {
+                    resources.push(privacy_shared_reference(
+                        tenant,
+                        party_id,
+                        "export-artifact-reference",
+                        artifact.artifact_id().as_str(),
+                        1,
+                        &selection_retention,
+                    )?);
+                }
+            } else if job
+                .specification()
+                .scope()
+                .privacy_subject()
+                .is_some_and(|subject| subject.party_id().as_str() != party_id)
+            {
+                return Err(invalid());
+            }
+            subject_exports.insert(row.job_id.clone());
+            after_job = row.job_id;
+        }
+        if terminal {
+            break;
+        }
+    }
+    let selection_cursor = after_job;
+    let mut after_job = String::new();
+    #[derive(Deserialize)]
+    struct BoundExportRow {
+        id: String,
+        version: i64,
+        state: String,
+    }
+    loop {
+        let rows = bind(
+            db,
+            "SELECT id,version,state FROM crm_customer_data_export_jobs
+             WHERE tenant=? AND json_extract(state,'$.specification.scope.privacy_subject.party_id')=?
+              AND id>? ORDER BY id LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after_job),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<BoundExportRow>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let job = decode_export_job_state(row.state.as_bytes()).map_err(sdk_error)?;
+            if job.job_id().as_str() != row.id
+                || job.version() != row.version
+                || row.id <= after_job
+                || job
+                    .specification()
+                    .scope()
+                    .privacy_subject()
+                    .is_none_or(|subject| subject.party_id().as_str() != party_id)
+            {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    "crm.customer-data-operations.subject-export-job",
+                    RecordId::try_new(row.id.clone()).map_err(|_| invalid())?,
+                    u64::try_from(row.version).map_err(|_| invalid())?,
+                    DataClass::Personal,
+                    EvidenceClass::RetainMinimizedEvidence,
+                    RetentionPolicyId::try_new(EXPORT_JOB_STATE_RETENTION_POLICY_ID)
+                        .map_err(|_| invalid())?,
+                )
+                .map_err(|_| invalid())?,
+            );
+            if let Some(artifact) = job.artifact() {
+                let items = export_selection_items(db, tenant, &row.id).await?;
+                if items.len() != 1 || items[0].party_id().as_str() != party_id {
+                    return Err(invalid());
+                }
+                let chunks = export_chunks(db, tenant, &row.id).await?;
+                let mut bytes = Vec::new();
+                for (index, chunk) in chunks.iter().enumerate() {
+                    let part = unhex(&chunk.chunk_hex)?;
+                    if chunk.chunk_index as usize != index
+                        || part.len() as u64 != chunk.size_bytes as u64
+                        || hex(Sha256::digest(&part)) != chunk.chunk_sha256
+                    {
+                        return Err(invalid());
+                    }
+                    bytes.extend_from_slice(&part);
+                }
+                if bytes.len() as u64 != artifact.size_bytes()
+                    || hex(Sha256::digest(&bytes)) != artifact.content_sha256()
+                {
+                    return Err(invalid());
+                }
+                resources.push(
+                    ScopeResource::new(
+                        "crm.customer-data-operations.subject-export-artifact",
+                        RecordId::try_new(artifact.artifact_id().as_str())
+                            .map_err(|_| invalid())?,
+                        1,
+                        DataClass::Personal,
+                        EvidenceClass::DestroyableSubjectData,
+                        RetentionPolicyId::try_new(artifact.retention_policy_id())
+                            .map_err(|_| invalid())?,
+                    )
+                    .map_err(|_| invalid())?,
+                );
+            }
+            subject_exports.insert(row.id.clone());
+            after_job = row.id;
+        }
+        if terminal {
+            break;
+        }
+    }
+    let (operation_receipts, receipt_pages, receipt_digest) = privacy_shared_operation_receipts(
+        db,
+        tenant,
+        party_id,
+        &source,
+        &subject_exports,
+        &import_retention,
+    )
+    .await?;
+    resources.extend(operation_receipts);
+    pages = pages.checked_add(receipt_pages).ok_or_else(invalid)?;
+    // Sync journals are immutable operational evidence. Inbound checkpoints
+    // are shared across a job: disclose only a subject-specific opaque
+    // reference, never the source cursor or the shared job/artifact itself.
+    let sync_retention =
+        RetentionPolicyId::try_new(SYNC_EVIDENCE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
+    let mut inbound_after_source = String::new();
+    let mut inbound_after_sequence = 0i64;
+    #[derive(Deserialize)]
+    struct InventoryInbound {
+        source_id: String,
+        sequence: i64,
+        cursor_sha256: String,
+        previous_cursor_sha256: String,
+        import_job_id: String,
+        import_job_version: i64,
+        mapping_version_id: String,
+        artifact_sha256: String,
+        idem_digest: String,
+        request_id: String,
+        receipt_state: Option<String>,
+        receipt_digest: Option<String>,
+        receipt_trace: Option<String>,
+    }
+    loop {
+        let rows = bind(
+            db,
+            "SELECT i.source_id,i.sequence,i.cursor_sha256,i.previous_cursor_sha256,
+             i.import_job_id,i.import_job_version,i.mapping_version_id,i.artifact_sha256,
+             i.idem_digest,i.request_id,r.state AS receipt_state,r.digest AS receipt_digest,
+             r.original_request_id AS receipt_trace
+             FROM crm_customer_data_sync_inbound i
+             LEFT JOIN crm_customer_data_sync_receipts r ON r.tenant=i.tenant AND r.key=i.idem_key
+             WHERE i.tenant=? AND EXISTS(
+               SELECT 1 FROM crm_customer_data_import_rows p
+               WHERE p.tenant=i.tenant AND p.job_id=i.import_job_id AND p.status='succeeded'
+               AND json_extract(p.state,'$.target_party_id')=?)
+             AND (i.source_id,i.sequence)>(?,?)
+             ORDER BY i.source_id,i.sequence LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&inbound_after_source),
+                JsValue::from_f64(inbound_after_sequence as f64),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<InventoryInbound>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let evidence: InboundCheckpoint =
+                serde_json::from_str(row.receipt_state.as_deref().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
+            let source = SourceSystemId::try_new(row.source_id.clone()).map_err(|_| invalid())?;
+            let mapping =
+                MappingVersionId::try_new(row.mapping_version_id.clone()).map_err(|_| invalid())?;
+            let job = read_import_job(db, tenant, &row.import_job_id)
+                .await?
+                .ok_or_else(invalid)?;
+            let expected_digest = digest(
+                &json!([
+                    "sync-inbound-v1",
+                    row.source_id,
+                    row.sequence.checked_sub(1).ok_or_else(invalid)?,
+                    row.previous_cursor_sha256,
+                    row.cursor_sha256,
+                    row.import_job_id,
+                    row.import_job_version,
+                    row.mapping_version_id,
+                    row.artifact_sha256
+                ])
+                .to_string(),
+            );
+            if row.sequence <= 0
+                || (row.source_id.as_str(), row.sequence)
+                    <= (inbound_after_source.as_str(), inbound_after_sequence)
+                || ExternalPartyIdentifierDigest::try_from_sha256(&row.cursor_sha256).is_err()
+                || ExternalPartyIdentifierDigest::try_from_sha256(&row.artifact_sha256).is_err()
+                || row.idem_digest != expected_digest
+                || row.receipt_digest.as_deref() != Some(row.idem_digest.as_str())
+                || row.receipt_trace.as_deref() != Some(row.request_id.as_str())
+                || evidence.source_id != row.source_id
+                || evidence.sequence != row.sequence
+                || evidence.cursor_sha256 != row.cursor_sha256
+                || evidence.import_job_id != row.import_job_id
+                || evidence.import_job_version != row.import_job_version
+                || evidence.mapping_version_id != row.mapping_version_id
+                || evidence.artifact_sha256 != row.artifact_sha256
+                || !job.can_checkpoint_sync(
+                    &source,
+                    row.import_job_version,
+                    &mapping,
+                    &row.artifact_sha256,
+                )
+            {
+                return Err(invalid());
+            }
+            let opaque = format!(
+                "sync-evidence-{}",
+                digest(
+                    &json!([
+                        "customer-data-sync-inbound-subject/v1",
+                        tenant,
+                        party_id,
+                        row.source_id,
+                        row.sequence,
+                        row.import_job_id
+                    ])
+                    .to_string()
+                )
+            );
+            resources.push(
+                ScopeResource::new(
+                    "crm.customer-data-operations.sync-inbound-subject-reference",
+                    RecordId::try_new(opaque).map_err(|_| invalid())?,
+                    u64::try_from(row.sequence).map_err(|_| invalid())?,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    sync_retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            inbound_after_source = row.source_id;
+            inbound_after_sequence = row.sequence;
+        }
+        if terminal {
+            break;
+        }
+    }
+    let mut after_source = String::new();
+    let mut after_external = String::new();
+    let mut after_version = 0i64;
+    #[derive(Deserialize)]
+    struct InventoryOutbound {
+        source_id: String,
+        external_id_sha256: String,
+        party_id: String,
+        party_version: i64,
+        envelope_sha256: String,
+        idem_digest: String,
+        request_id: String,
+        receipt_state: Option<String>,
+        receipt_digest: Option<String>,
+        receipt_trace: Option<String>,
+    }
+    loop {
+        let rows = bind(
+            db,
+            "SELECT o.source_id,o.external_id_sha256,o.party_id,o.party_version,o.envelope_sha256,
+             o.idem_digest,o.request_id,r.state AS receipt_state,r.digest AS receipt_digest,
+             r.original_request_id AS receipt_trace
+             FROM crm_customer_data_sync_outbound o
+             LEFT JOIN crm_customer_data_sync_receipts r ON r.tenant=o.tenant AND r.key=o.idem_key
+             WHERE o.tenant=? AND o.party_id=?
+              AND (o.source_id,o.external_id_sha256,o.party_version)>(?,?,?)
+             ORDER BY o.source_id,o.external_id_sha256,o.party_version LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after_source),
+                JsValue::from_str(&after_external),
+                JsValue::from_f64(after_version as f64),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<InventoryOutbound>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let evidence: OutboundAcknowledgement =
+                serde_json::from_str(row.receipt_state.as_deref().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
+            let expected_digest = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
+            if row.idem_digest != expected_digest
+                || row.receipt_digest.as_deref() != Some(row.idem_digest.as_str())
+                || row.receipt_trace.as_deref() != Some(row.request_id.as_str())
+                || evidence.source_id != row.source_id
+                || evidence.external_id_sha256 != row.external_id_sha256
+                || evidence.party_id != row.party_id
+                || evidence.party_version != row.party_version
+                || evidence.envelope_sha256 != row.envelope_sha256
+                || row.party_id != party_id
+                || row.party_version <= 0
+                || ExternalPartyIdentifierDigest::try_from_sha256(&row.external_id_sha256).is_err()
+                || ExternalPartyIdentifierDigest::try_from_sha256(&row.envelope_sha256).is_err()
+                || (
+                    row.source_id.as_str(),
+                    row.external_id_sha256.as_str(),
+                    row.party_version,
+                ) <= (
+                    after_source.as_str(),
+                    after_external.as_str(),
+                    after_version,
+                )
+            {
+                return Err(invalid());
+            }
+            let opaque = format!(
+                "sync-evidence-{}",
+                digest(
+                    &json!([
+                        "customer-data-sync-ack/v1",
+                        tenant,
+                        party_id,
+                        row.source_id,
+                        row.external_id_sha256,
+                        row.party_version
+                    ])
+                    .to_string()
+                )
+            );
+            resources.push(
+                ScopeResource::new(
+                    "crm.customer-data-operations.sync-outbound-acknowledgement",
+                    RecordId::try_new(opaque).map_err(|_| invalid())?,
+                    u64::try_from(row.party_version).map_err(|_| invalid())?,
+                    DataClass::Personal,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    sync_retention.clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after_source = row.source_id;
+            after_external = row.external_id_sha256;
+            after_version = row.party_version;
+        }
+        if terminal {
+            break;
+        }
+    }
+    #[derive(Deserialize)]
+    struct SavedFile {
+        id: String,
+        file_id: String,
+        reference_state: String,
+        content_sha256: String,
+        size_bytes: u64,
+        erased: i64,
+    }
+    let mut after_file = String::new();
+    loop {
+        let files = bind(
+            db,
+            "SELECT id,file_id,reference_state,content_sha256,size_bytes,payload IS NULL AS erased
+             FROM crm_customer_data_privacy_exports WHERE tenant=? AND party_id=?
+              AND id>? ORDER BY id LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after_file),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<SavedFile>()?;
+        pages = pages.checked_add(1).ok_or_else(invalid)?;
+        let terminal = files.len() < 100;
+        for file in files {
+            let reference = crm_customer_privacy::decode_access_export_reference(
+                file.reference_state.as_bytes(),
+            )
+            .map_err(sdk_error)?;
+            let artifact = reference.artifact().ok_or_else(invalid)?;
+            if reference.export_job_id().as_str() != file.id
+                || reference.manifest().tenant_id().as_str() != tenant
+                || reference.manifest().canonical_party_id().as_str() != party_id
+                || artifact.file_id().as_str() != file.file_id
+                || hex(artifact.content_sha256()) != file.content_sha256
+                || artifact.size_bytes() != file.size_bytes
+            {
+                return Err(invalid());
+            }
+            resources.push(
+                ScopeResource::new(
+                    PRIVACY_DISCLOSURE_ARTIFACT,
+                    RecordId::try_new(file.file_id).map_err(|_| invalid())?,
+                    if file.erased == 1 { 2 } else { 1 },
+                    DataClass::Personal,
+                    if file.erased == 1 {
+                        EvidenceClass::ImmutableRequiredEvidence
+                    } else {
+                        EvidenceClass::DestroyableSubjectData
+                    },
+                    artifact.retention_policy_id().clone(),
+                )
+                .map_err(|_| invalid())?,
+            );
+            after_file = file.id;
+        }
+        if terminal {
+            break;
+        }
+    }
+    let count = u64::try_from(resources.len()).map_err(|_| invalid())?;
+    let census_after = privacy_data_census(db, tenant).await?;
+    if census_before != census_after
+        || census_after.inbound.checked_add(census_after.outbound)
+            != Some(census_after.sync_receipts)
+    {
+        return Err(worker::Error::RustError(
+            "CUSTOMER_DATA_PRIVACY_INVENTORY_CHANGED_OR_INCOMPLETE".into(),
+        ));
+    }
+    let complete = !source.unresolved_source_data;
+    let digest: [u8; 32] = Sha256::digest(
+        serde_json::to_vec(&(
+            "customer-data-subject-reference-preview-v7",
+            tenant,
+            party_id,
+            import_cursor,
+            source.digest,
+            source.unresolved_source_data,
+            receipt_digest,
+            selection_cursor,
+            after_job,
+            (inbound_after_source, inbound_after_sequence),
+            (after_source, after_external, after_version),
+            after_file,
+            pages,
+            count,
+        ))
+        .map_err(|_| invalid())?,
+    )
+    .into();
+    let proof = ContributionCompletenessProof::new(complete, pages, count, count, digest)
+        .map_err(|_| invalid())?;
+    Ok((resources, proof))
+}
+
+// Source-scoped synchronization journals. Existing import jobs retain all
+// row/conflict outcomes; acknowledgements never mutate original Parties.
+use super::d1_write::{Confirmation, OwnerFailure, Receipt};
+
+#[derive(Clone, Debug, serde::Serialize, Deserialize)]
+pub(super) struct InboundCheckpoint {
+    pub(super) source_id: String,
+    pub(super) sequence: i64,
+    pub(super) cursor_sha256: String,
+    pub(super) import_job_id: String,
+    pub(super) import_job_version: i64,
+    pub(super) mapping_version_id: String,
+    pub(super) artifact_sha256: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, Deserialize)]
+pub(super) struct OutboundAcknowledgement {
+    pub(super) source_id: String,
+    pub(super) external_id_sha256: String,
+    pub(super) party_id: String,
+    pub(super) party_version: i64,
+    pub(super) envelope_sha256: String,
+}
+
+pub(super) struct SyncSaved<T> {
+    pub(super) evidence: T,
+    pub(super) replayed: bool,
+    pub(super) original_request_id: String,
+}
+
+pub(super) struct InboundSyncInput {
+    pub(super) source_id: SourceSystemId,
+    pub(super) expected_sequence: i64,
+    pub(super) previous_cursor: String,
+    pub(super) next_cursor: ExternalPartyIdentifierDigest,
+    pub(super) import_job_id: ImportJobId,
+    pub(super) import_job_version: i64,
+    pub(super) mapping_version: MappingVersionId,
+    pub(super) artifact_sha256: ExternalPartyIdentifierDigest,
+}
+
+pub(super) struct OutboundSyncRecord {
+    pub(super) identity: OutboundAcknowledgement,
+    pub(super) kind: DomainPartyKind,
+    pub(super) display_name: String,
+    pub(super) blocked_reason: Option<&'static str>,
+}
+
+#[derive(Deserialize)]
+struct SyncBinding {
+    external_id_sha256: String,
+    party_id: String,
+    party_version: i64,
+}
+
+fn sync_invalid() -> worker::Error {
+    worker::Error::RustError("CUSTOMER_DATA_SYNC_EVIDENCE_INVALID".into())
+}
+
+async fn sync_replay<T: serde::de::DeserializeOwned>(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    hash: &str,
+) -> Result<Option<std::result::Result<SyncSaved<T>, OwnerFailure>>> {
+    let row = bind(
+        db,
+        "SELECT digest,state,original_request_id FROM crm_customer_data_sync_receipts WHERE tenant=? AND key=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<Receipt>(None)
+    .await?;
+    row.map(|row| {
+        if row.digest != hash {
+            return Ok(Err(OwnerFailure::domain(
+                "IDEMPOTENCY_CONFLICT",
+                ErrorCode::Aborted,
+            )));
+        }
+        let evidence = serde_json::from_str(&row.state).map_err(|_| sync_invalid())?;
+        let original_request_id = row.original_request_id.ok_or_else(sync_invalid)?;
+        Ok(Ok(SyncSaved {
+            evidence,
+            replayed: true,
+            original_request_id,
+        }))
+    })
+    .transpose()
+}
+
+#[derive(Deserialize)]
+pub(super) struct SyncReceiptProof {
+    pub(super) resource_version: i64,
+    pub(super) original_request_id: String,
+}
+
+// Recover the original committed coordinate, not the latest source cursor.
+// Both journal rows and receipts are immutable and committed together.
+pub(super) async fn sync_receipt_proof(
+    db: &D1Database,
+    tenant: &str,
+    source: &str,
+    key: &str,
+) -> Result<Option<SyncReceiptProof>> {
+    let rows = bind(
+        db,
+        "SELECT i.sequence AS resource_version,r.original_request_id
+         FROM crm_customer_data_sync_receipts r JOIN crm_customer_data_sync_inbound i
+           ON i.tenant=r.tenant AND i.source_id=json_extract(r.state,'$.source_id')
+           AND i.sequence=json_extract(r.state,'$.sequence')
+           AND i.idem_key=r.key AND i.idem_digest=r.digest
+           AND i.request_id=r.original_request_id
+         WHERE r.tenant=? AND r.key=? AND i.source_id=?
+         UNION ALL
+         SELECT o.party_version AS resource_version,r.original_request_id
+         FROM crm_customer_data_sync_receipts r JOIN crm_customer_data_sync_outbound o
+           ON o.tenant=r.tenant AND o.source_id=json_extract(r.state,'$.source_id')
+           AND o.external_id_sha256=json_extract(r.state,'$.external_id_sha256')
+           AND o.party_version=json_extract(r.state,'$.party_version')
+           AND o.idem_key=r.key AND o.idem_digest=r.digest
+           AND o.request_id=r.original_request_id
+         WHERE r.tenant=? AND r.key=? AND o.source_id=?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(key),
+            JsValue::from_str(source),
+            JsValue::from_str(tenant),
+            JsValue::from_str(key),
+            JsValue::from_str(source),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<SyncReceiptProof>()?;
+    let mut rows = rows.into_iter();
+    let proof = rows.next();
+    if rows.next().is_some()
+        || proof.as_ref().is_some_and(|item| {
+            item.resource_version <= 0 || item.original_request_id.trim().is_empty()
+        })
+    {
+        return Err(sync_invalid());
+    }
+    Ok(proof)
+}
+
+pub(super) async fn inbound_checkpoint(
+    db: &D1Database,
+    tenant: &str,
+    source: &str,
+) -> Result<Option<InboundCheckpoint>> {
+    if !parties::import_source_exists(db, tenant, source).await? {
+        return Ok(None);
+    }
+    let row = bind(
+        db,
+        "SELECT source_id,sequence,cursor_sha256,import_job_id,import_job_version,mapping_version_id,artifact_sha256
+         FROM crm_customer_data_sync_inbound WHERE tenant=? AND source_id=? ORDER BY sequence DESC LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(source)],
+    )?
+    .first::<InboundCheckpoint>(None)
+    .await?;
+    Ok(Some(row.unwrap_or_else(|| InboundCheckpoint {
+        source_id: source.to_owned(),
+        sequence: 0,
+        cursor_sha256: String::new(),
+        import_job_id: String::new(),
+        import_job_version: 0,
+        mapping_version_id: String::new(),
+        artifact_sha256: String::new(),
+    })))
+}
+
+pub(super) async fn commit_inbound_sync(
+    db: &D1Database,
+    actor: &access::Actor,
+    input: InboundSyncInput,
+    key: &str,
+    trace: &str,
+) -> Result<std::result::Result<SyncSaved<InboundCheckpoint>, OwnerFailure>> {
+    let tenant = actor.tenant.as_str();
+    let source = input.source_id.as_str();
+    let next = input.next_cursor.as_str();
+    let hash = digest(
+        &json!([
+            "sync-inbound-v1",
+            source,
+            input.expected_sequence,
+            input.previous_cursor,
+            next,
+            input.import_job_id.as_str(),
+            input.import_job_version,
+            input.mapping_version.as_str(),
+            input.artifact_sha256.as_str()
+        ])
+        .to_string(),
+    );
+    if let Some(saved) = sync_replay(db, tenant, key, &hash).await? {
+        return Ok(saved);
+    }
+    if input.expected_sequence < 0
+        || input.expected_sequence >= 9_007_199_254_740_991
+        || input.import_job_version <= 0
+        || input.previous_cursor == next
+        || (input.expected_sequence == 0 && !input.previous_cursor.is_empty())
+        || (input.expected_sequence > 0
+            && ExternalPartyIdentifierDigest::try_from_sha256(&input.previous_cursor).is_err())
+    {
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_CURSOR_INVALID",
+            ErrorCode::InvalidArgument,
+        )));
+    }
+    let Some(current) = inbound_checkpoint(db, tenant, source).await? else {
+        return Ok(Err(OwnerFailure::domain(
+            "IMPORT_SOURCE_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    if current.sequence != input.expected_sequence || current.cursor_sha256 != input.previous_cursor
+    {
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_CURSOR_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let Some((job, _, indexed_source)) =
+        get_import_job_details(db, tenant, input.import_job_id.as_str()).await?
+    else {
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    if indexed_source != source
+        || !job.can_checkpoint_sync(
+            &input.source_id,
+            input.import_job_version,
+            &input.mapping_version,
+            input.artifact_sha256.as_str(),
+        )
+    {
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_IMPORT_INCOMPLETE_OR_CONFLICT",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let evidence = InboundCheckpoint {
+        source_id: source.to_owned(),
+        sequence: input.expected_sequence + 1,
+        cursor_sha256: next.to_owned(),
+        import_job_id: input.import_job_id.as_str().to_owned(),
+        import_job_version: input.import_job_version,
+        mapping_version_id: input.mapping_version.as_str().to_owned(),
+        artifact_sha256: input.artifact_sha256.as_str().to_owned(),
+    };
+    let result = bind(
+        db,
+        "INSERT INTO crm_customer_data_sync_inbound(tenant,source_id,sequence,cursor_sha256,previous_cursor_sha256,import_job_id,import_job_version,mapping_version_id,artifact_sha256,idem_key,idem_digest,request_id,actor)
+         SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE
+           COALESCE((SELECT MAX(sequence) FROM crm_customer_data_sync_inbound WHERE tenant=? AND source_id=?),0)=?
+           AND COALESCE((SELECT cursor_sha256 FROM crm_customer_data_sync_inbound WHERE tenant=? AND source_id=? ORDER BY sequence DESC LIMIT 1),'')=?
+         ON CONFLICT DO NOTHING",
+        &[
+            JsValue::from_str(tenant), JsValue::from_str(source),
+            JsValue::from_f64(evidence.sequence as f64), JsValue::from_str(next),
+            JsValue::from_str(&input.previous_cursor), JsValue::from_str(&evidence.import_job_id),
+            JsValue::from_f64(evidence.import_job_version as f64), JsValue::from_str(&evidence.mapping_version_id),
+            JsValue::from_str(&evidence.artifact_sha256), JsValue::from_str(key), JsValue::from_str(&hash),
+            JsValue::from_str(trace), JsValue::from_str(&actor.identity),
+            JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_f64(input.expected_sequence as f64),
+            JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(&input.previous_cursor),
+        ],
+    )?.run().await;
+    match super::d1_write::confirm(
+        result,
+        sync_replay(db, tenant, key, &hash),
+        "CUSTOMER_DATA_SYNC_CURSOR_CONFLICT",
+        "CUSTOMER_DATA_SYNC_INBOUND_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(Confirmation::Applied) => Ok(Ok(SyncSaved {
+            evidence,
+            replayed: false,
+            original_request_id: trace.to_owned(),
+        })),
+        Ok(Confirmation::Replayed(saved)) => Ok(saved),
+        Err(failure) => Ok(Err(OwnerFailure::Write(failure))),
+    }
+}
+
+async fn outbound_envelope(
+    db: &D1Database,
+    tenant: &str,
+    source: &str,
+    binding: SyncBinding,
+) -> Result<OutboundSyncRecord> {
+    let external = ExternalPartyIdentifierDigest::try_from_sha256(&binding.external_id_sha256)
+        .map_err(sdk_error)?;
+    let Some((party, version)) = parties::stored_versioned(db, tenant, &binding.party_id).await?
+    else {
+        return Err(sync_invalid());
+    };
+    if party.party_id().as_str() != binding.party_id
+        || party.version() != version
+        || version != binding.party_version
+        || parties::source_identity(db, tenant, source, external.as_str())
+            .await?
+            .as_deref()
+            != Some(binding.party_id.as_str())
+    {
+        return Err(sync_invalid());
+    }
+    let blocked_reason =
+        if super::customer_privacy::active_processing_restriction(db, tenant, &binding.party_id)
+            .await?
+        {
+            Some("PRIVACY_PROCESSING_RESTRICTED")
+        } else if super::identity_resolution::has_active_lineage(db, tenant, &binding.party_id)
+            .await?
+        {
+            Some("CUSTOMER_DATA_SYNC_CANONICAL_REDIRECT_REQUIRED")
+        } else {
+            None
+        };
+    let blocked = blocked_reason.is_some();
+    let kind = match party.kind() {
+        DomainPartyKind::Person => "person",
+        DomainPartyKind::Organization => "organization",
+    };
+    let envelope_sha256 = if blocked {
+        String::new()
+    } else {
+        digest(
+            &json!([
+                "sync-outbound-v1",
+                tenant,
+                source,
+                external.as_str(),
+                binding.party_id,
+                version,
+                kind,
+                party.display_name()
+            ])
+            .to_string(),
+        )
+    };
+    Ok(OutboundSyncRecord {
+        identity: OutboundAcknowledgement {
+            source_id: source.to_owned(),
+            external_id_sha256: binding.external_id_sha256,
+            party_id: binding.party_id,
+            party_version: version,
+            envelope_sha256,
+        },
+        kind: party.kind(),
+        display_name: if blocked {
+            String::new()
+        } else {
+            party.display_name().to_owned()
+        },
+        blocked_reason,
+    })
+}
+
+pub(super) async fn list_outbound_sync(
+    db: &D1Database,
+    tenant: &str,
+    source: &str,
+    after: &str,
+    size: usize,
+) -> Result<(Vec<OutboundSyncRecord>, String)> {
+    let mut rows = bind(
+        db,
+        "SELECT b.external_id_sha256,b.party_id,p.version AS party_version
+         FROM crm_party_source_identities b
+         JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
+         WHERE b.tenant=? AND b.source_id=? AND b.external_id_sha256>?
+          AND NOT EXISTS(SELECT 1 FROM crm_customer_data_sync_outbound a
+            WHERE a.tenant=b.tenant AND a.source_id=b.source_id AND a.external_id_sha256=b.external_id_sha256
+              AND a.party_version=p.version)
+         ORDER BY b.external_id_sha256 LIMIT ?",
+        &[
+            JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(after),
+            JsValue::from_f64((size+1) as f64),
+        ],
+    )?.all().await?.results::<SyncBinding>()?;
+    let next = if rows.len() > size {
+        rows.truncate(size);
+        rows.last()
+            .map(|row| row.external_id_sha256.clone())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        records.push(outbound_envelope(db, tenant, source, row).await?);
+    }
+    Ok((records, next))
+}
+
+pub(super) async fn acknowledge_outbound_sync(
+    db: &D1Database,
+    actor: &access::Actor,
+    evidence: OutboundAcknowledgement,
+    key: &str,
+    trace: &str,
+) -> Result<std::result::Result<SyncSaved<OutboundAcknowledgement>, OwnerFailure>> {
+    let tenant = actor.tenant.as_str();
+    let hash = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
+    if let Some(saved) = sync_replay(db, tenant, key, &hash).await? {
+        return Ok(saved);
+    }
+    let source = evidence.source_id.as_str();
+    let external = evidence.external_id_sha256.as_str();
+    let row = bind(
+        db,
+        "SELECT b.external_id_sha256,b.party_id,p.version AS party_version
+         FROM crm_party_source_identities b JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
+         WHERE b.tenant=? AND b.source_id=? AND b.external_id_sha256=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(external)],
+    )?.first::<SyncBinding>(None).await?;
+    let Some(row) = row else {
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_BINDING_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    if row.party_id != evidence.party_id || row.party_version != evidence.party_version {
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_OUTBOUND_VERSION_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let live = outbound_envelope(db, tenant, source, row).await?;
+    if let Some(reason) = live.blocked_reason {
+        return Ok(Err(OwnerFailure::domain(
+            reason,
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    if live.identity.envelope_sha256 != evidence.envelope_sha256 {
+        return Ok(Err(OwnerFailure::domain(
+            "CUSTOMER_DATA_SYNC_ENVELOPE_CONFLICT",
+            ErrorCode::Aborted,
+        )));
+    }
+    let result = bind(
+        db,
+        "INSERT INTO crm_customer_data_sync_outbound(tenant,source_id,external_id_sha256,party_id,party_version,envelope_sha256,idem_key,idem_digest,request_id,actor)
+         SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(
+          SELECT 1 FROM crm_party_source_identities b JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
+          WHERE b.tenant=? AND b.source_id=? AND b.external_id_sha256=? AND b.party_id=? AND p.version=?
+            AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=b.tenant AND m.status='active'
+             AND (m.source_party=b.party_id OR m.survivor_party=b.party_id))
+            AND NOT EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions p
+             WHERE p.tenant=b.tenant AND p.party_id=b.party_id AND p.status='active'
+             AND json_extract(p.state,'$.scope')='processing_and_communication'))
+         ON CONFLICT DO NOTHING",
+        &[
+            JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(external),
+            JsValue::from_str(&evidence.party_id), JsValue::from_f64(evidence.party_version as f64),
+            JsValue::from_str(&evidence.envelope_sha256), JsValue::from_str(key), JsValue::from_str(&hash),
+            JsValue::from_str(trace), JsValue::from_str(&actor.identity),
+            JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(external),
+            JsValue::from_str(&evidence.party_id), JsValue::from_f64(evidence.party_version as f64),
+        ],
+    )?.run().await;
+    match super::d1_write::confirm(
+        result,
+        sync_replay(db, tenant, key, &hash),
+        "CUSTOMER_DATA_SYNC_OUTBOUND_VERSION_CONFLICT",
+        "CUSTOMER_DATA_SYNC_OUTBOUND_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(Confirmation::Applied) => Ok(Ok(SyncSaved {
+            evidence,
+            replayed: false,
+            original_request_id: trace.to_owned(),
+        })),
+        Ok(Confirmation::Replayed(saved)) => Ok(saved),
+        Err(failure) => Ok(Err(OwnerFailure::Write(failure))),
+    }
 }

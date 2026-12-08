@@ -292,6 +292,16 @@ fn configuration_validation_wire(
     }
 }
 
+fn promotion_wire(
+    value: &crm_catalog::PromotionReference,
+) -> proto::crm::contracts::v2::PromotionReference {
+    proto::crm::contracts::v2::PromotionReference {
+        source_reference: value.source_reference.clone(),
+        source_version: value.source_version,
+        ..Default::default()
+    }
+}
+
 fn entry_wire(value: &PriceEntry) -> catalog_wire::PriceEntry {
     catalog_wire::PriceEntry {
         price_entry_id: value.price_entry_id.clone(),
@@ -318,6 +328,7 @@ fn entry_wire(value: &PriceEntry) -> catalog_wire::PriceEntry {
         customer_account_id: value.customer_account_id.clone(),
         segment_id: value.segment_id.clone(),
         channel_id: value.channel_id.clone(),
+        promotion: value.promotion.as_ref().map(promotion_wire).into(),
         ..Default::default()
     }
 }
@@ -748,9 +759,49 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             }
             None => None,
         };
+        let (price_entries, page_info) = if let Some(page) = input.page.as_option() {
+            if self.actor.role != "admin" {
+                return Err(ConnectError::permission_denied(
+                    "CATALOG_PRICE_EXPORT_FORBIDDEN",
+                ));
+            }
+            if version.is_none() || book.published_at_unix_nanos.is_none() {
+                return Err(ConnectError::invalid_argument(
+                    "CATALOG_PRICE_EXPORT_PUBLISHED_VERSION_REQUIRED",
+                ));
+            }
+            let size = if page.page_size == 0 {
+                25
+            } else {
+                page.page_size as usize
+            };
+            if size > 100 {
+                return Err(ConnectError::invalid_argument("page_size exceeds 100"));
+            }
+            let after = if page.page_token.is_empty() {
+                String::new()
+            } else {
+                CatalogV2Service::valid_id(&page.page_token)?
+            };
+            let (entries, next) =
+                catalog::export_price_entries(&self.d1()?, &self.actor.tenant, &book, &after, size)
+                    .await
+                    .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
+            (
+                entries.iter().map(entry_wire).collect(),
+                Some(core_v2::PageInfo {
+                    next_page_token: next.unwrap_or_default(),
+                    ..Default::default()
+                }),
+            )
+        } else {
+            (Vec::new(), None)
+        };
         RpcResponse::ok(catalog_wire::GetPriceBookResponse {
             price_book: Some(book_wire(&book)).into(),
             confirmed_mutation: read_evidence(&self.request_id, evidence).into(),
+            price_entries,
+            page_info: page_info.into(),
             ..Default::default()
         })
     }
@@ -832,6 +883,14 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
             input.segment_id.clone(),
             input.channel_id.clone(),
         )
+        .and_then(|entry| {
+            entry.with_promotion(input.promotion.as_option().map(|value| {
+                crm_catalog::PromotionReference {
+                    source_reference: value.source_reference.clone(),
+                    source_version: value.source_version,
+                }
+            }))
+        })
         .map_err(|error| ConnectError::invalid_argument(error.code))?;
         let saved = catalog::add_price_entry(
             &self.d1()?,
@@ -922,6 +981,7 @@ impl catalog_wire::CatalogService for catalog::CatalogV2Service {
                     .into(),
                 match_explanation: price.match_explanation,
                 unit: price.unit,
+                promotion: price.promotion.as_ref().map(promotion_wire).into(),
                 ..Default::default()
             })
             .into(),

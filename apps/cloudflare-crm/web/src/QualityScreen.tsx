@@ -5,7 +5,7 @@ import {MemberRole} from "@ultimate-crm/client/cloudflare";
 import {api} from "./api";
 import styles from "./QualityScreen.module.css";
 import {allMembers,humanMember} from "./memberCatalog";
-import {partyHref} from "./routes";
+import {partyHref,scopeHref} from "./routes";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 
 export type DataQualityGovernanceClient=typeof api.dataQualityGovernance;
@@ -59,6 +59,9 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
     if(!initialPartyId)return undefined;
     return (await api.partyRecords.getParty({partyId:initialPartyId},{signal})).party;
   },[initialPartyId]));
+  const coverage=useQuery(useCallback(async(signal:AbortSignal)=>
+    initialPartyId?api.dataQuality.evaluatePartyName({partyId:initialPartyId},{signal}):undefined,
+    [initialPartyId]));
   const latestRules=useQuery(useCallback((signal:AbortSignal)=>
     dataQuality.getLatestPartyRuleSetVersion({}, {signal}),[dataQuality]));
   const latestProfile=useQuery(useCallback((signal:AbortSignal)=>
@@ -285,6 +288,26 @@ export function QualityScreen({initialPartyId="",dataQuality}:{initialPartyId?:s
   };
   return <>
     <PageHeader title="Качество данных" description="Версионированные правила, полнота Party и очередь исправлений. Источник Party и список сотрудников принадлежат исходным владельцам."/>
+    {initialPartyId&&<Card title="Текущее покрытие источников">
+      <QueryNotice query={coverage}/>
+      <Button variant="secondary" disabled={coverage.busy} onClick={()=>void coverage.reload()}>Обновить покрытие</Button>
+      {coverage.data?.coverage&&<div>
+        <p>Проверка источников на момент чтения, не оценка обязательности контактов и не доказательство личности.</p>
+        <p>Имя: {coverage.data.coverage.nameProvenance==="authored"?"Авторство именованного источника установлено":
+          coverage.data.coverage.nameProvenance==="observed"?"Значение наблюдалось источником":"Происхождение неизвестно"}.
+          {" "}<a href={partyHref(initialPartyId)}>Исходная карточка</a></p>
+        {coverage.data.coverage.nameSourceIds.length>0&&<p>Источники имени: {coverage.data.coverage.nameSourceIds.join(", ")}</p>}
+        <p>Тип участника: {coverage.data.coverage.kindProvenance==="authored"?"Авторство именованного источника установлено":
+          coverage.data.coverage.kindProvenance==="observed"?"Значение наблюдалось источником":"Происхождение неизвестно"}.</p>
+        {coverage.data.coverage.kindSourceIds.length>0&&<p>Источники типа: {coverage.data.coverage.kindSourceIds.join(", ")}</p>}
+        <ul>{coverage.data.coverage.contacts.map(c=><li key={c.kind}>
+          {({email:"Email",phone:"Телефон",postal:"Адрес",web:"Сайт",messaging:"Мессенджеры",social:"Профили соцсетей"} as Record<string,string>)[c.kind]??c.kind}:
+          {" "}{({missing:"Нет записей",not_current:"Нет действующих контактов",unverified:"Не подтверждено",verified_available:"Есть подтверждённый контакт"} as Record<string,string>)[c.status]??"Неизвестно"}.
+          {" "}Записано {c.recordedCount.toString()}, действующих {c.usableCount.toString()}, подтверждено {c.verifiedCount.toString()}.
+        </li>)}</ul>
+        <a href={scopeHref("contacts",initialPartyId)}>Открыть исходные контакты</a>
+      </div>}
+    </Card>}
     <section aria-label="Версии правил и полноты">
       <h2>Правила качества и профиль полноты</h2>
       <QueryNotice query={latestRules}/><QueryNotice query={latestProfile}/>

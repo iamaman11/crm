@@ -1139,6 +1139,9 @@ pub(super) async fn mutate_finding(
         return Err(error("DATA_QUALITY_FINDING_VERSION_CONFLICT"));
     }
     let current = decode_finding_state(old.state.as_bytes()).map_err(|e| error(e.code))?;
+    if action == "waive" && privacy_finding_minimized(db, &actor.tenant, finding_id).await? {
+        return Err(error("DATA_QUALITY_FINDING_STEWARDSHIP_INVALID"));
+    }
     let now = super::now_nanos().max(current.updated_at());
     let updated = match action {
         "assign" => {
@@ -1235,8 +1238,143 @@ pub(super) struct RuleCheck {
     pub(super) passed: bool,
     pub(super) reason_code: String,
 }
+pub(super) struct ContactCoverage {
+    pub(super) kind: &'static str,
+    pub(super) recorded: u64,
+    pub(super) usable: u64,
+    pub(super) verified: u64,
+}
+impl ContactCoverage {
+    pub(super) fn status(&self) -> &'static str {
+        if self.recorded == 0 {
+            "missing"
+        } else if self.usable == 0 {
+            "not_current"
+        } else if self.verified == 0 {
+            "unverified"
+        } else {
+            "verified_available"
+        }
+    }
+}
+
+pub(super) struct CustomerCoverage {
+    pub(super) contacts: Vec<ContactCoverage>,
+    pub(super) name_provenance: &'static str,
+    pub(super) name_source_ids: Vec<String>,
+    pub(super) kind_provenance: &'static str,
+    pub(super) kind_source_ids: Vec<String>,
+    pub(super) evaluated_at_unix_nanos: i64,
+}
+
+/// Keep current evidence isolated by field; observing one field cannot
+/// establish authorship of another, even for the same source and version.
+fn field_coverage(
+    observations: &[parties::SourceFieldObservationSummary],
+    field_path: &str,
+) -> (&'static str, Vec<String>) {
+    use crm_identity_resolution::NameProvenance;
+
+    let mut provenance = NameProvenance::Unknown;
+    let mut source_ids = std::collections::BTreeSet::new();
+    for row in observations
+        .iter()
+        .filter(|row| row.field_path == field_path)
+    {
+        provenance = provenance.max(NameProvenance::from_observation(
+            row.current_value_observed == 1,
+            row.current_value_created_from_source == 1,
+        ));
+        if row.current_value_observed == 1 {
+            source_ids.insert(row.source_id.clone());
+        }
+    }
+    (provenance.as_str(), source_ids.into_iter().collect())
+}
+
+/// Advisory source coverage, not the persisted completeness score. The
+/// original contact owner decodes and filters tenant/Party before every page.
+/// No missing field is inferred from a truncated page or preferred flag.
+async fn customer_coverage(
+    db: &D1Database,
+    tenant: &str,
+    party: &Party,
+) -> Result<CustomerCoverage> {
+    use crm_contact_points::{ContactPointKind, ContactPointStatus};
+
+    let now = super::now_nanos();
+    let mut contacts: Vec<_> = ["email", "phone", "postal", "web", "messaging", "social"]
+        .into_iter()
+        .map(|kind| ContactCoverage {
+            kind,
+            recorded: 0,
+            usable: 0,
+            verified: 0,
+        })
+        .collect();
+    let mut cursor = String::new();
+    loop {
+        let (page, next) = super::contact_points::list_page_typed(
+            db,
+            tenant,
+            &cursor,
+            100,
+            super::contact_points::ContactListFilters {
+                party: Some(party.party_id().as_str()),
+                kind: None,
+                status: None,
+            },
+        )
+        .await?;
+        for point in page {
+            let index = match point.kind() {
+                ContactPointKind::Email => 0,
+                ContactPointKind::Phone => 1,
+                ContactPointKind::Postal => 2,
+                ContactPointKind::Web => 3,
+                ContactPointKind::Messaging => 4,
+                ContactPointKind::Social => 5,
+            };
+            let count = &mut contacts[index];
+            count.recorded += 1;
+            if point.status() == ContactPointStatus::Active && point.is_valid_at(now) {
+                count.usable += 1;
+                if point.verification().is_verified() {
+                    count.verified += 1;
+                }
+            }
+        }
+        let Some(next) = next else {
+            break;
+        };
+        cursor = next;
+    }
+    let observations = parties::source_field_observations(db, tenant, party).await?;
+    let (name_provenance, name_source_ids) = field_coverage(&observations, "display_name");
+    let (kind_provenance, kind_source_ids) = field_coverage(&observations, "kind");
+    // Reject a Party mutation during a multi-owner read rather than present
+    // old evidence as current. Contact coverage remains a read-time advisory.
+    if parties::stored(db, tenant, party.party_id().as_str())
+        .await?
+        .is_none_or(|current| current.version() != party.version())
+    {
+        return Err(worker::Error::RustError(
+            "DATA_QUALITY_COVERAGE_SOURCE_CHANGED".into(),
+        ));
+    }
+    Ok(CustomerCoverage {
+        contacts,
+        name_provenance,
+        name_source_ids,
+        kind_provenance,
+        kind_source_ids,
+        evaluated_at_unix_nanos: now,
+    })
+}
+
 pub(super) struct Evaluation {
     pub(super) party: Party,
+    pub(super) coverage: CustomerCoverage,
     pub(super) rule_set_version: String,
     pub(super) checks: Vec<RuleCheck>,
     pub(super) failed_count: u32,
@@ -1277,10 +1415,534 @@ pub(super) async fn evaluate_typed(
             reason_code: result.reason_code().to_owned(),
         })
         .collect();
+    let coverage = customer_coverage(db, tenant, &party).await?;
     Ok(Some(Evaluation {
         party,
+        coverage,
         rule_set_version: rules.version_id().as_str().to_owned(),
         checks,
         failed_count,
     }))
+}
+
+#[derive(Deserialize)]
+struct PrivacyQualityRow {
+    id: String,
+    version: String,
+    state: String,
+    #[serde(default)]
+    needs_minimization: i64,
+}
+
+/// Current reference-only contribution from the original Data Quality
+/// owner. Shared rule/profile definitions are not subject records. Include
+/// every persisted evaluation and observation, not just the latest result.
+// Original owner payloads for all six supported quality resource kinds.
+// Selection is exact manifest identity/version and the same live D1 guard.
+// This is retained evidence, not a fabricated replacement evaluation input.
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MinimizedQualityInput {
+    receipt_kind: String,
+    pub(super) job_id: String,
+    pub(super) party_id: String,
+    kind: EvaluatedPartyKind,
+    pub(super) party_resource_version: i64,
+    pub(super) captured_at: String,
+    original_sha256: String,
+}
+
+impl MinimizedQualityInput {
+    fn decode(state: &str) -> Result<Self> {
+        let invalid = || error("DATA_QUALITY_MINIMIZED_INPUT_INVALID");
+        let value: Self = serde_json::from_str(state).map_err(|_| invalid())?;
+        let captured = value.captured_at.parse::<i64>().map_err(|_| invalid())?;
+        if value.receipt_kind != "privacy_minimized_v1"
+            || record_id(&value.job_id).is_err()
+            || record_id(&value.party_id).is_err()
+            || value.party_resource_version <= 0
+            || captured < 0
+            || captured.to_string() != value.captured_at
+            || value.original_sha256.len() != 64
+            || !value
+                .original_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || serde_json::to_string(&value).map_err(|_| invalid())? != state
+        {
+            return Err(invalid());
+        }
+        Ok(value)
+    }
+}
+
+pub(super) async fn prepare_privacy_input_minimization(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    at: i64,
+) -> Result<Value> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    #[derive(Deserialize)]
+    struct InputRow {
+        state: String,
+        version: i64,
+    }
+    let invalid = || error("DATA_QUALITY_MINIMIZATION_SOURCE_INVALID");
+    if attempt.tenant_id().as_str() != tenant
+        || attempt.owner_module_id().as_str() != crm_data_quality::MODULE_ID
+        || attempt.resource_type() != "crm.data-quality.evaluation-input"
+        || attempt.resource_version() != 1
+        || attempt.action_code() != "anonymize"
+    {
+        return Err(invalid());
+    }
+    let job_id = attempt.resource_id().as_str();
+    let row = bind(
+        db,
+        "SELECT i.state,i.privacy_version AS version FROM crm_data_quality_evaluation_inputs i
+         JOIN crm_data_quality_evaluation_jobs j ON j.tenant=i.tenant AND j.id=i.job_id
+         WHERE i.tenant=? AND i.job_id=? AND j.party_id=?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(job_id),
+            JsValue::from_str(party_id),
+        ],
+    )?
+    .first::<InputRow>(None)
+    .await?
+    .ok_or_else(invalid)?;
+    if row.version != 1 {
+        return Err(invalid());
+    }
+    let input = decode_party_evaluation_input_state(row.state.as_bytes())
+        .map_err(|failure| error(failure.code))?;
+    if input.job_id().as_str() != job_id || input.party_id().as_str() != party_id {
+        return Err(invalid());
+    }
+    let minimized = MinimizedQualityInput {
+        receipt_kind: "privacy_minimized_v1".to_owned(),
+        job_id: job_id.to_owned(),
+        party_id: party_id.to_owned(),
+        kind: input.kind(),
+        party_resource_version: input.party_resource_version(),
+        captured_at: input.captured_at().to_string(),
+        original_sha256: format!("{:x}", Sha256::digest(row.state.as_bytes())),
+    };
+    let state = serde_json::to_string(&minimized).map_err(|_| invalid())?;
+    MinimizedQualityInput::decode(&state)?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(|failure| error(failure.code))?;
+    let attempt_state =
+        String::from_utf8(encode_owner_action_attempt_state(attempt).map_err(|e| error(e.code))?)
+            .map_err(|_| invalid())?;
+    let outcome_state =
+        String::from_utf8(encode_owner_action_outcome_state(&outcome).map_err(|e| error(e.code))?)
+            .map_err(|_| invalid())?;
+    Ok(serde_json::json!({
+        "job_id": job_id,
+        "source_version": 1,
+        "result_version": 2,
+        "state": state,
+        "attempt_state": attempt_state,
+        "outcome_state": outcome_state
+    }))
+}
+
+async fn privacy_finding_minimized(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT state FROM crm_privacy_quality_finding_minimizations WHERE tenant=? AND finding_id=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(id)],
+    )?
+    .first::<StoredState>(None)
+    .await?
+    .is_some())
+}
+
+/// Retain the original decision and observation, but remove free-text
+/// waiver evidence from the current finding and its historical receipts.
+pub(super) async fn prepare_privacy_finding_minimization(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    at: i64,
+) -> Result<Value> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    let invalid = || error("DATA_QUALITY_MINIMIZATION_SOURCE_INVALID");
+    let id = attempt.resource_id().as_str();
+    let row = finding_row(db, tenant, id).await?.ok_or_else(invalid)?;
+    let finding = decode_finding_state(row.state.as_bytes()).map_err(|e| error(e.code))?;
+    if attempt.tenant_id().as_str() != tenant
+        || attempt.owner_module_id().as_str() != crm_data_quality::MODULE_ID
+        || attempt.resource_type() != "crm.data-quality.finding"
+        || u64::try_from(row.version).ok() != Some(attempt.resource_version())
+        || attempt.action_code() != "anonymize"
+        || finding.tenant_id().as_str() != tenant
+        || finding.party_id().as_str() != party_id
+        || finding.finding_id() != id
+        || privacy_finding_minimized(db, tenant, id).await?
+    {
+        return Err(invalid());
+    }
+    let minimized = if finding.waiver_reason().is_some() {
+        finding
+            .waive(
+                finding.current_observation_id(),
+                "privacy_minimized",
+                finding.updated_at(),
+            )
+            .map_err(|e| error(e.code))?
+    } else {
+        finding
+    };
+    let state = encode_finding(&minimized)?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(|e| error(e.code))?;
+    let attempt_state =
+        String::from_utf8(encode_owner_action_attempt_state(attempt).map_err(|e| error(e.code))?)
+            .map_err(|_| invalid())?;
+    let outcome_state =
+        String::from_utf8(encode_owner_action_outcome_state(&outcome).map_err(|e| error(e.code))?)
+            .map_err(|_| invalid())?;
+    Ok(serde_json::json!({
+        "finding_id": id,
+        "source_version": row.version,
+        "result_version": row.version.checked_add(1).ok_or_else(invalid)?,
+        "state": state,
+        "attempt_state": attempt_state,
+        "outcome_state": outcome_state
+    }))
+}
+
+pub(super) enum PrivacyQualityDisclosure {
+    Job(PartyEvaluationJob, i64),
+    Input(PartyEvaluationInputSnapshot),
+    MinimizedInput(MinimizedQualityInput),
+    Outcome(PartyRuleOutcome),
+    Completeness(PartyCompletenessResult),
+    Finding(PartyFinding, i64),
+    Observation(PartyFindingObservation),
+}
+
+impl PrivacyQualityDisclosure {
+    pub(super) fn coordinate(&self) -> (&'static str, &str, &str, i64) {
+        match self {
+            Self::Job(value, version) => (
+                "crm.data-quality.evaluation-job",
+                value.job_id().as_str(),
+                value.party_id().as_str(),
+                *version,
+            ),
+            Self::Input(value) => (
+                "crm.data-quality.evaluation-input",
+                value.job_id().as_str(),
+                value.party_id().as_str(),
+                1,
+            ),
+            Self::MinimizedInput(value) => (
+                "crm.data-quality.evaluation-input",
+                &value.job_id,
+                &value.party_id,
+                2,
+            ),
+            Self::Outcome(value) => (
+                "crm.data-quality.rule-outcome",
+                value.outcome_id(),
+                value.party_id().as_str(),
+                1,
+            ),
+            Self::Completeness(value) => (
+                "crm.data-quality.completeness-result",
+                value.result_id(),
+                value.party_id().as_str(),
+                1,
+            ),
+            Self::Finding(value, version) => (
+                "crm.data-quality.finding",
+                value.finding_id(),
+                value.party_id().as_str(),
+                *version,
+            ),
+            Self::Observation(value) => (
+                "crm.data-quality.finding-observation",
+                value.observation_id(),
+                value.party_id().as_str(),
+                1,
+            ),
+        }
+    }
+}
+
+pub(super) fn prepare_approved_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+    targets: &[(String, String, u64)],
+) -> Result<D1PreparedStatement> {
+    let targets =
+        serde_json::to_string(targets).map_err(|_| error("DATA_QUALITY_PRIVACY_TARGET_INVALID"))?;
+    // D1 permits at most five SELECT terms per compound statement.
+    // Keep both owner projections in the same authorized read statement.
+    bind(
+        db,
+        "WITH wanted AS (
+          SELECT v.tenant,v.party_id,json_extract(i.value,'$[0]') AS kind,
+           json_extract(i.value,'$[1]') AS id,json_extract(i.value,'$[2]') AS version
+          FROM crm_privacy_approved_party_export_target v JOIN json_each(?) i
+          WHERE v.tenant=? AND v.case_id=? AND v.case_version=?
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=v.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')),
+         evaluations AS (
+         SELECT w.kind,w.id,w.version,j.state FROM wanted w
+          JOIN crm_data_quality_evaluation_jobs j ON j.tenant=w.tenant AND j.party_id=w.party_id
+           AND j.id=w.id AND j.version=w.version WHERE w.kind='crm.data-quality.evaluation-job'
+         UNION ALL SELECT w.kind,w.id,w.version,i.state FROM wanted w
+          JOIN crm_data_quality_evaluation_inputs i ON i.tenant=w.tenant AND i.job_id=w.id
+          JOIN crm_data_quality_evaluation_jobs j ON j.tenant=i.tenant AND j.id=i.job_id AND j.party_id=w.party_id
+          WHERE w.kind='crm.data-quality.evaluation-input' AND w.version=i.privacy_version
+         UNION ALL SELECT w.kind,w.id,w.version,o.state FROM wanted w
+          JOIN crm_data_quality_rule_outcomes o ON o.tenant=w.tenant AND o.outcome_id=w.id
+          JOIN crm_data_quality_evaluation_jobs j ON j.tenant=o.tenant AND j.id=o.job_id AND j.party_id=w.party_id
+          WHERE w.kind='crm.data-quality.rule-outcome' AND w.version=1),
+         stewardship AS (
+         SELECT w.kind,w.id,w.version,c.state FROM wanted w
+          JOIN crm_data_quality_completeness_results c ON c.tenant=w.tenant AND c.id=w.id
+          JOIN crm_data_quality_evaluation_jobs j ON j.tenant=c.tenant AND j.id=c.job_id AND j.party_id=w.party_id
+          WHERE w.kind='crm.data-quality.completeness-result' AND w.version=1
+         UNION ALL SELECT w.kind,w.id,w.version,f.state FROM wanted w
+          JOIN crm_data_quality_findings f ON f.tenant=w.tenant AND f.party_id=w.party_id
+           AND f.id=w.id AND f.version=w.version WHERE w.kind='crm.data-quality.finding'
+         UNION ALL SELECT w.kind,w.id,w.version,o.state FROM wanted w
+          JOIN crm_data_quality_finding_observations o ON o.tenant=w.tenant AND o.id=w.id
+          JOIN crm_data_quality_findings f ON f.tenant=o.tenant AND f.id=o.finding_id AND f.party_id=w.party_id
+          WHERE w.kind='crm.data-quality.finding-observation' AND w.version=1)
+         SELECT kind,id,version,state FROM evaluations
+         UNION ALL SELECT kind,id,version,state FROM stewardship
+         ORDER BY kind,id",
+        &[
+            JsValue::from_str(&targets),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_disclosure(
+    result: &worker::D1Result,
+) -> Result<Vec<PrivacyQualityDisclosure>> {
+    #[derive(Deserialize)]
+    struct Row {
+        kind: String,
+        id: String,
+        version: i64,
+        state: String,
+    }
+    result
+        .results::<Row>()?
+        .into_iter()
+        .map(|row| {
+            let bytes = row.state.as_bytes();
+            let value = match row.kind.as_str() {
+                "crm.data-quality.evaluation-job" => PrivacyQualityDisclosure::Job(
+                    decode_party_evaluation_job_state(bytes).map_err(|e| error(e.code))?,
+                    row.version,
+                ),
+                "crm.data-quality.evaluation-input" if row.version == 1 => {
+                    PrivacyQualityDisclosure::Input(
+                        decode_party_evaluation_input_state(bytes).map_err(|e| error(e.code))?,
+                    )
+                }
+                "crm.data-quality.evaluation-input" if row.version == 2 => {
+                    PrivacyQualityDisclosure::MinimizedInput(MinimizedQualityInput::decode(
+                        &row.state,
+                    )?)
+                }
+                "crm.data-quality.rule-outcome" => PrivacyQualityDisclosure::Outcome(
+                    decode_rule_outcome_state(bytes).map_err(|e| error(e.code))?,
+                ),
+                "crm.data-quality.completeness-result" => PrivacyQualityDisclosure::Completeness(
+                    decode_party_completeness_result_state(bytes).map_err(|e| error(e.code))?,
+                ),
+                "crm.data-quality.finding" => PrivacyQualityDisclosure::Finding(
+                    decode_finding_state(bytes).map_err(|e| error(e.code))?,
+                    row.version,
+                ),
+                "crm.data-quality.finding-observation" => PrivacyQualityDisclosure::Observation(
+                    decode_finding_observation_state(bytes).map_err(|e| error(e.code))?,
+                ),
+                _ => return Err(error("DATA_QUALITY_PRIVACY_TYPE_INVALID")),
+            };
+            let (kind, id, _, version) = value.coordinate();
+            if kind != row.kind || id != row.id || version != row.version {
+                return Err(error("DATA_QUALITY_PRIVACY_DISCLOSURE_MISMATCH"));
+            }
+            Ok(value)
+        })
+        .collect()
+}
+
+pub(super) async fn privacy_scope_inventory(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+) -> Result<(Vec<crm_customer_privacy::ScopeResource>, u32)> {
+    use crm_customer_privacy::{EvidenceClass, ScopeResource};
+    use crm_data_quality as quality;
+    use crm_module_sdk::{DataClass, RetentionPolicyId};
+
+    // Each fixed query uses the original owner's foreign keys and applies
+    // the tenant and subject predicates before the ordered keyset limit.
+    // Immutable child records have version 1; Party version is not a
+    // substitute for their resource version.
+    let queries = [
+        (
+            "evaluation-job",
+            "SELECT id,CAST(version AS TEXT) AS version,state FROM crm_data_quality_evaluation_jobs WHERE tenant=? AND party_id=? AND id>? ORDER BY id LIMIT ?",
+            quality::PARTY_EVALUATION_JOB_STATE_RETENTION_POLICY_ID,
+        ),
+        (
+            "evaluation-input",
+            "SELECT i.job_id AS id,CAST(i.privacy_version AS TEXT) AS version,i.state FROM crm_data_quality_evaluation_inputs i JOIN crm_data_quality_evaluation_jobs j ON j.tenant=i.tenant AND j.id=i.job_id WHERE j.tenant=? AND j.party_id=? AND i.job_id>? ORDER BY i.job_id LIMIT ?",
+            quality::PARTY_EVALUATION_INPUT_STATE_RETENTION_POLICY_ID,
+        ),
+        (
+            "rule-outcome",
+            "SELECT o.outcome_id AS id,'1' AS version,o.state FROM crm_data_quality_rule_outcomes o JOIN crm_data_quality_evaluation_jobs j ON j.tenant=o.tenant AND j.id=o.job_id WHERE j.tenant=? AND j.party_id=? AND o.outcome_id>? ORDER BY o.outcome_id LIMIT ?",
+            quality::RULE_OUTCOME_STATE_RETENTION_POLICY_ID,
+        ),
+        (
+            "completeness-result",
+            "SELECT c.id,'1' AS version,c.state FROM crm_data_quality_completeness_results c JOIN crm_data_quality_evaluation_jobs j ON j.tenant=c.tenant AND j.id=c.job_id WHERE j.tenant=? AND j.party_id=? AND c.id>? ORDER BY c.id LIMIT ?",
+            quality::PARTY_COMPLETENESS_RESULT_STATE_RETENTION_POLICY_ID,
+        ),
+        (
+            "finding",
+            "SELECT f.id,CAST(f.version AS TEXT) AS version,f.state,
+             CASE WHEN EXISTS(SELECT 1 FROM crm_privacy_quality_finding_minimizations m WHERE m.tenant=f.tenant AND m.finding_id=f.id) THEN 0
+             WHEN json_extract(f.state,'$.waiver_reason') IS NOT NULL OR EXISTS(
+              SELECT 1 FROM crm_data_quality_receipts r WHERE r.tenant=f.tenant
+               AND json_extract(r.state,'$.finding_id')=f.id
+               AND json_extract(json_extract(r.state,'$.state'),'$.waiver_reason') IS NOT NULL)
+             THEN 1 ELSE 0 END AS needs_minimization
+             FROM crm_data_quality_findings f WHERE f.tenant=? AND f.party_id=? AND f.id>? ORDER BY f.id LIMIT ?",
+            quality::FINDING_STATE_RETENTION_POLICY_ID,
+        ),
+        (
+            "finding-observation",
+            "SELECT o.id,'1' AS version,o.state FROM crm_data_quality_finding_observations o JOIN crm_data_quality_findings f ON f.tenant=o.tenant AND f.id=o.finding_id WHERE f.tenant=? AND f.party_id=? AND o.id>? ORDER BY o.id LIMIT ?",
+            quality::FINDING_OBSERVATION_STATE_RETENTION_POLICY_ID,
+        ),
+    ];
+    let mut resources = Vec::new();
+    let mut pages = 0u32;
+    for (kind, sql, retention_id) in queries {
+        let retention = RetentionPolicyId::try_new(retention_id)
+            .map_err(|_| error("DATA_QUALITY_PRIVACY_RETENTION_INVALID"))?;
+        let mut after = String::new();
+        loop {
+            let rows = bind(
+                db,
+                sql,
+                &[
+                    JsValue::from_str(tenant),
+                    JsValue::from_str(party_id),
+                    JsValue::from_str(&after),
+                    JsValue::from_f64(100.0),
+                ],
+            )?
+            .all()
+            .await?
+            .results::<PrivacyQualityRow>()?;
+            pages = pages
+                .checked_add(1)
+                .ok_or_else(|| error("DATA_QUALITY_PRIVACY_PAGE_OVERFLOW"))?;
+            let terminal = rows.len() < 100;
+            for row in rows {
+                let state = row.state.as_bytes();
+                // Validate original typed snapshots against the indexed
+                // identity and tenant before projecting only references.
+                let matches = match kind {
+                    "evaluation-job" => {
+                        let value =
+                            decode_party_evaluation_job_state(state).map_err(|e| error(e.code))?;
+                        value.job_id().as_str() == row.id && value.party_id().as_str() == party_id
+                    }
+                    "evaluation-input" if row.version == "1" => {
+                        let value = decode_party_evaluation_input_state(state)
+                            .map_err(|e| error(e.code))?;
+                        value.job_id().as_str() == row.id && value.party_id().as_str() == party_id
+                    }
+                    "evaluation-input" if row.version == "2" => {
+                        let value = MinimizedQualityInput::decode(&row.state)?;
+                        value.job_id == row.id && value.party_id == party_id
+                    }
+                    "rule-outcome" => {
+                        let value = decode_rule_outcome_state(state).map_err(|e| error(e.code))?;
+                        value.outcome_id() == row.id && value.party_id().as_str() == party_id
+                    }
+                    "completeness-result" => {
+                        let value = decode_party_completeness_result_state(state)
+                            .map_err(|e| error(e.code))?;
+                        value.result_id() == row.id && value.party_id().as_str() == party_id
+                    }
+                    "finding" => {
+                        let value = decode_finding_state(state).map_err(|e| error(e.code))?;
+                        value.finding_id() == row.id
+                            && value.party_id().as_str() == party_id
+                            && value.tenant_id().as_str() == tenant
+                    }
+                    "finding-observation" => {
+                        let value =
+                            decode_finding_observation_state(state).map_err(|e| error(e.code))?;
+                        value.observation_id() == row.id
+                            && value.party_id().as_str() == party_id
+                            && value.tenant_id().as_str() == tenant
+                    }
+                    _ => false,
+                };
+                if !matches || row.id <= after {
+                    return Err(error("DATA_QUALITY_PRIVACY_SCOPE_MISMATCH"));
+                }
+                let evidence = if (kind == "finding" && row.needs_minimization == 1)
+                    || (kind == "evaluation-input" && row.version == "1")
+                {
+                    EvidenceClass::RetainMinimizedEvidence
+                } else {
+                    EvidenceClass::ImmutableRequiredEvidence
+                };
+                resources.push(
+                    ScopeResource::new(
+                        format!("crm.data-quality.{kind}"),
+                        record_id(&row.id)?,
+                        row.version
+                            .parse::<u64>()
+                            .map_err(|_| error("DATA_QUALITY_PRIVACY_VERSION_INVALID"))?,
+                        DataClass::Personal,
+                        evidence,
+                        retention.clone(),
+                    )
+                    .map_err(|e| error(e.code()))?,
+                );
+                after = row.id;
+            }
+            if terminal {
+                break;
+            }
+        }
+    }
+    Ok((resources, pages))
 }

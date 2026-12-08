@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { PartyRelationshipService } from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
 import type { ListPartyRelationshipsRequest } from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
@@ -198,5 +199,35 @@ console.log(JSON.stringify({event:"crm.native-g3-relationship-v2",
    filtered_pagination:true,temporal_patch:true,replay_after_interleaving:true,
    no_extra_audit:true,published_active:true}));
 
+ // C37: original typed parent/subsidiary edges; no duplicate hierarchy table.
+ const groupIds=["parent","subsidiary","grandchild","new-parent"].map(role=>"w8-hierarchy-"+role+"-"+randomUUID());
+ for(const partyId of groupIds){
+   assert.equal((await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,kind:2,displayName:"Hierarchy "+partyId,
+     precondition:{idempotencyKey:"create-"+partyId}})).body.party?.partyId,partyId);
+ }
+ const [parent,child,grandchild,newParent]=groupIds;
+ assert.ok(parent&&child&&grandchild&&newParent);
+ const edge=(fromPartyId:string,toPartyId:string)=>({
+   relationshipId:"w8-hierarchy-edge-"+randomUUID(),fromPartyId,toPartyId,
+   type:{code:"parent_subsidiary",directionality:1,fromRole:"parent",toRole:"subsidiary"},
+   precondition:{idempotencyKey:"w8-edge-"+randomUUID()}
+ });
+ const first=edge(parent,child),second=edge(child,grandchild),cycle=edge(grandchild,parent),replacement=edge(newParent,child);
+ assert.equal((await fixtureRpc(dispatch,rel.createPartyRelationship,admin,first)).body.relationship?.version,1n);
+ assert.equal((await fixtureRpc(dispatch,rel.createPartyRelationship,admin,second)).body.relationship?.version,1n);
+ assert.equal((await fixtureRpcError(dispatch,rel.createPartyRelationship,admin,cycle)).body.code,"failed_precondition");
+ assert.equal((await fixtureRpcError(dispatch,rel.createPartyRelationship,admin,replacement)).body.code,"failed_precondition");
+ assert.equal((await fixtureRpcError(dispatch,rel.createPartyRelationship,tenantB,edge(parent,child))).status,400);
+ assert.equal((await fixtureRpc(dispatch,rel.updatePartyRelationship,admin,{relationshipId:first.relationshipId,status:2,
+   precondition:{expectedVersion:1n,idempotencyKey:"w8-hierarchy-deactivate-"+randomUUID()}})).body.relationship?.version,2n);
+ assert.equal((await fixtureRpc(dispatch,rel.createPartyRelationship,admin,replacement)).body.relationship?.version,1n);
+ assert.deepEqual((await collectRelationships({partyId:child,status:1})).map(rel=>rel.relationshipId).sort(),
+   [second.relationshipId,replacement.relationshipId].sort());
+ assert.equal((await fixtureRpcError(dispatch,rel.updatePartyRelationship,admin,{relationshipId:first.relationshipId,status:1,
+   precondition:{expectedVersion:2n,idempotencyKey:"w8-hierarchy-reactivate-"+randomUUID()}})).body.code,"failed_precondition");
+ assert.equal((await fixtureRpc(dispatch,rel.getPartyRelationship,viewer,{relationshipId:first.relationshipId})).body.relationship?.status,2);
+ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_party_relationship_records WHERE tenant=? AND id=?","tenant-a",cycle.relationshipId))[0]?.n,0);
+ console.log(JSON.stringify({event:"crm.native-w8-parent-subsidiary",result:"PASS",cycle_denied:true,multiple_parent_denied:true,
+   deactivation_replacement:true,original_history_retained:true,tenant_isolation:true}));
  return {rMid,rLast,midRelation,midCreated};
 }

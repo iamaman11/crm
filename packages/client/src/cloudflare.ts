@@ -1,119 +1,262 @@
+import { create, fromJsonString, toJsonString } from "@bufbuild/protobuf";
+import { CatalogItemMigrationProfileSchema, CreateCatalogItemRequestSchema, PriceBookMigrationProfileSchema, CreatePriceBookRequestSchema, AddPriceEntryRequestSchema, CatalogConfigurationMigrationProfileSchema, CreateCatalogConfigurationRequestSchema } from "../gen/crm/catalog/v2/catalog_pb.js";
+import type { CatalogItem, CreateCatalogItemRequest, PriceBook, PriceEntry, PriceBookMigrationProfile, CreatePriceBookRequest, AddPriceEntryRequest, CatalogConfiguration, CreateCatalogConfigurationRequest } from "../gen/crm/catalog/v2/catalog_pb.js";
 import { createClient, ConnectError, Code } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-web";
-import { DomainErrorDetailSchema, MutationCommitOutcome } from "../gen/crm/core/v2/operation_pb";
-import { PartyService as PartyV3 } from "../gen/crm/parties/v3/party_pb";
-import { AccountService } from "../gen/crm/accounts/v2/account_pb";
-import { ContactPointService } from "../gen/crm/contact_points/v2/contact_point_pb";
-import { PartyRelationshipService } from "../gen/crm/party_relationships/v2/relationship_pb";
-import { TaskService } from "../gen/crm/activities/v2/task_pb";
-import { MemberService } from "../gen/crm/access/v2/member_pb";
-import { InteractionService } from "../gen/crm/activities/v2/interaction_pb";
-import { AutomationService } from "../gen/crm/activities/v2/automation_pb";
-import { DataQualityService } from "../gen/crm/data_quality/v2/quality_pb";
-import { DataQualityDefinitionService, DataQualityEvaluationService, DataQualityFindingService } from "../gen/crm/data_quality/v3/quality_pb";
-import { KnowledgeService } from "../gen/crm/knowledge/v2/article_pb";
-import { DocumentService } from "../gen/crm/documents/v2/document_pb";
-import { IdentityResolutionService } from "../gen/crm/identity_resolution/v2/identity_pb";
-import { ConsentAuthorizationService } from "../gen/crm/consents/v2/consent_pb";
-import { TelegramAccountService, TelegramInboxService } from "../gen/crm/communications/v2/telegram_pb";
-import { LeadService } from "../gen/crm/sales/v2/lead_pb";
-import { DealService as DealServiceV2 } from "../gen/crm/sales/v2/deal_pb";
+import { DomainErrorDetailSchema, MutationCommitOutcome } from "../gen/crm/core/v2/operation_pb.js";
+import { PartyService as PartyV3 } from "../gen/crm/parties/v3/party_pb.js";
+import { AccountService } from "../gen/crm/accounts/v2/account_pb.js";
+import { ContactPointService } from "../gen/crm/contact_points/v2/contact_point_pb.js";
+import { PartyRelationshipService } from "../gen/crm/party_relationships/v2/relationship_pb.js";
+import { TaskService } from "../gen/crm/activities/v2/task_pb.js";
+import { MemberService } from "../gen/crm/access/v2/member_pb.js";
+import { InteractionService } from "../gen/crm/activities/v2/interaction_pb.js";
+import { AutomationService } from "../gen/crm/activities/v2/automation_pb.js";
+import { DataQualityService } from "../gen/crm/data_quality/v2/quality_pb.js";
+import { DataQualityDefinitionService, DataQualityEvaluationService, DataQualityFindingService } from "../gen/crm/data_quality/v3/quality_pb.js";
+import { KnowledgeService } from "../gen/crm/knowledge/v2/article_pb.js";
+import { DocumentService } from "../gen/crm/documents/v2/document_pb.js";
+import { IdentityResolutionService } from "../gen/crm/identity_resolution/v2/identity_pb.js";
+import { ConsentAuthorizationService } from "../gen/crm/consents/v2/consent_pb.js";
+import { EmailInboxService, TelegramAccountService, TelegramInboxService } from "../gen/crm/communications/v2/telegram_pb.js";
+import { LeadService } from "../gen/crm/sales/v2/lead_pb.js";
+import { DealService as DealServiceV2 } from "../gen/crm/sales/v2/deal_pb.js";
 
-import { PrivacyCaseService } from "../gen/crm/customer_privacy/v2/case_pb";
-import { EnrichmentConfigurationService } from "../gen/crm/customer_enrichment/v2/config_pb";
-import { PartyCsvService } from "../gen/crm/customer_data_operations/v2/party_csv_pb";
-import { CustomerDataOperationsSourceService, CustomerDataOperationsService, CustomerDataExportService } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb";
-import { Customer360Service } from "../gen/crm/customer_360/v2/customer_360_pb";
-import { QuoteService } from "../gen/crm/sales/v2/quote_pb";
-import { CatalogService } from "../gen/crm/catalog/v2/catalog_pb";
-import { CaseDepthService, CaseService, SlaService } from "../gen/crm/support/v2/case_pb";
-import { SupportRoutingService } from "../gen/crm/support/v2/routing_pb";
-import { CustomerSuccessService } from "../gen/crm/customer_success/v2/customer_success_pb";
-import { OrderService } from "../gen/crm/orders/v2/order_pb";
-import { ContractService } from "../gen/crm/contracts/v2/contract_pb";
-import { SubscriptionService } from "../gen/crm/contracts/v2/subscription_pb";
+import { PrivacyCaseService, PrivacyContactDisclosureSchema, PrivacyConsentDisclosureSchema, PrivacyDisclosureBundleSchema } from "../gen/crm/customer_privacy/v2/case_pb.js";
+import type { PrivacyContactDisclosure, PrivacyConsentDisclosure, PrivacyDisclosureBundle } from "../gen/crm/customer_privacy/v2/case_pb.js";
+import { EnrichmentConfigurationService } from "../gen/crm/customer_enrichment/v2/config_pb.js";
+import { PartyCsvService } from "../gen/crm/customer_data_operations/v2/party_csv_pb.js";
+import { CustomerDataOperationsSourceService, CustomerDataOperationsService, CustomerDataExportService } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
+import { Customer360Service } from "../gen/crm/customer_360/v2/customer_360_pb.js";
+import { QuoteService } from "../gen/crm/sales/v2/quote_pb.js";
+import { CatalogService } from "../gen/crm/catalog/v2/catalog_pb.js";
+import { CaseDepthService, CaseService, SlaService } from "../gen/crm/support/v2/case_pb.js";
+import { SupportRoutingService } from "../gen/crm/support/v2/routing_pb.js";
+import { CustomerSuccessService } from "../gen/crm/customer_success/v2/customer_success_pb.js";
+import { OrderService } from "../gen/crm/orders/v2/order_pb.js";
+import { ContractService } from "../gen/crm/contracts/v2/contract_pb.js";
+import { SubscriptionService } from "../gen/crm/contracts/v2/subscription_pb.js";
 
-export type { Party } from "../gen/crm/parties/v3/party_pb";
-export type { Account } from "../gen/crm/accounts/v2/account_pb";
-export type { ContactPoint } from "../gen/crm/contact_points/v2/contact_point_pb";
-export type { PartyRelationship } from "../gen/crm/party_relationships/v2/relationship_pb";
-export type { Task } from "../gen/crm/activities/v2/task_pb";
-export type { Member, Team } from "../gen/crm/access/v2/member_pb";
-export type { Interaction } from "../gen/crm/activities/v2/interaction_pb";
-export type { AutomationRule, AutomationRun, AutomationApprovalGate } from "../gen/crm/activities/v2/automation_pb";
-export { AutomationTrigger, AutomationRunStatus, AutomationRunDisposition, AutomationApprovalMode,
-  AutomationApprovalDecision, AutomationApprovalGateStatus } from "../gen/crm/activities/v2/automation_pb";
-export type { Lead } from "../gen/crm/sales/v2/lead_pb";
-export { LeadStatus } from "../gen/crm/sales/v2/lead_pb";
-export type { Deal, DealCapabilities, OpportunityParticipant } from "../gen/crm/sales/v2/deal_pb";
-export { OpportunityTeamRole } from "../gen/crm/sales/v2/deal_pb";
-export type { SalesQuota, SalesQuotaConfiguration, SalesQuotaScope, SalesQuotaFactCursor, GetSalesQuotaPerformanceResponse } from "../gen/crm/sales/v2/deal_pb";
-export { SalesForecastDecision, SalesForecastAction } from "../gen/crm/sales/v2/deal_pb";
-export type { SalesForecastRevision, SalesForecastAdjustment } from "../gen/crm/sales/v2/deal_pb";
-export type { SalesPerformanceReport, GetSalesPerformanceReportResponse, PreviewSalesPerformanceReportResponse, SalesForecastSource } from "../gen/crm/sales/v2/deal_pb";
-export type { ExportSalesAnalyticsRequest, ExportSalesAnalyticsResponse } from "../gen/crm/sales/v2/deal_pb";
-export { SalesAnalyticsExportKind } from "../gen/crm/sales/v2/deal_pb";
-export type { GetSalesScorecardRequest, GetSalesScorecardResponse, SalesScorecardCell, SalesScorecardBucket, SalesScorecardDetailRequest, SalesScorecardDetail } from "../gen/crm/sales/v2/deal_pb";
-export { SalesForecastDisposition, SalesQuotaCadence, SalesPerformanceComparisonStatus, SalesScorecardAxis } from "../gen/crm/sales/v2/deal_pb";
-export type { CommercialCloseFact, DealEvent } from "../gen/crm/sales/v2/deal_pb";
-export type { SalesTerritory, SalesAccountAssignment } from "../gen/crm/sales/v2/deal_pb";
-export { SalesOverlayRole, SalesDispatchMode, SalesCapacityOverflow, SalesRoutingSource } from "../gen/crm/sales/v2/deal_pb";
-export type { SalesRoutingRule, SalesRoutingRuleConfiguration, SalesRoutingCriteria, SalesRoutingDecision, PreviewSalesRoutingRequest, PreviewSalesRoutingResponse } from "../gen/crm/sales/v2/deal_pb";
-export type { SalesPipeline, SalesDealView } from "../gen/crm/sales/v2/deal_pb";
-export type { AccountOverview } from "../gen/crm/customer_360/v2/customer_360_pb";
-export type { ImportJob, ImportRow, PartyExportJob, PartyImportSourceArtifact, ImportParserProfile, PartyImportMapping } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb";
-export { ImportJobStatus, ImportRowStatus, PartialExecutionPolicy, ImportSourceFormat, ImportTextEncoding, ImportHeaderMode, ImportParserVersion, ImportCanonicalizationVersion, PartyExportKind, PartyExportJobStatus } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb";
-export type { Quote, QuoteChargeInput, QuoteChargeSnapshot, QuoteConfigurationSnapshot, QuoteConfigurationOptionSnapshot, QuoteLineRevisionChange } from "../gen/crm/sales/v2/quote_pb";
-export { QuoteStatus, QuoteChargeKind, QuoteChargeSourceKind, MarginAssessment } from "../gen/crm/sales/v2/quote_pb";
-export type { CatalogItem, PriceBook, ResolvedPrice, CatalogConfiguration, ConfigurationOption, ConfigurationOptionGroup, ConfigurationBundle, ConfigurationRule, ConfigurationSnapshot, ConfigurationValidation, ConfigurationConflict, CreateCatalogConfigurationRequest, CreateCatalogConfigurationResponse, PublishCatalogConfigurationRequest, PublishCatalogConfigurationResponse, GetCatalogConfigurationRequest, GetCatalogConfigurationResponse, ListCatalogConfigurationsRequest, ListCatalogConfigurationsResponse, ValidateCatalogConfigurationRequest, ValidateCatalogConfigurationResponse } from "../gen/crm/catalog/v2/catalog_pb";
-export type { Case, SupportQueue, CaseRelationship, CaseSwarmEvent, KnowledgeSuggestionEvent, FeedbackSurvey, CaseFeedback, CaseFeedbackEvidence, ReportMilestone, ReportClock, ReportMilestoneSummary, ReportClockSummary, FeedbackMeasurementSummary } from "../gen/crm/support/v2/case_pb";
-export type { SkillRequirement, SupportSkill, MemberRoutingProfile, QueueRoutingPolicy, RoutingCandidate, CaseRoutingDecision } from "../gen/crm/support/v2/routing_pb";
-export { RoutingStrategy, RoutingExclusionReason } from "../gen/crm/support/v2/routing_pb";
-export type { HealthSnapshot, CustomerSuccessHistoryEntry, StakeholderMap, CustomerReview, RiskPlaybook, SuccessPlan, RenewalCommercialPeriod, CommercialRenewalOutcome } from "../gen/crm/customer_success/v2/customer_success_pb";
-export type { Order, OrderSettlement, OrderSettlementEvent } from "../gen/crm/orders/v2/order_pb";
-export type { Contract, ContractTerms, RegisteredServiceInstance, CommercialServiceTerms, ContractServiceTerms, ContractSourceLine, ServiceSlaPolicyReference } from "../gen/crm/contracts/v2/contract_pb";
-export { ContractState, ServiceEvidenceKind, WarrantyCoverageStatus, WarrantyStartKind, WarrantyDurationUnit } from "../gen/crm/contracts/v2/contract_pb";
-export type { Subscription, SubscriptionPlanRevision, SubscriptionEvent, CheckEntitlementResponse } from "../gen/crm/contracts/v2/subscription_pb";
-export { SubscriptionState, SubscriptionTransition, EntitlementStatus } from "../gen/crm/contracts/v2/subscription_pb";
-export { OrderStatus, OrderOperationKind, OrderOperationStatus, OrderOperationOutcome, OrderSettlementAction, OrderSettlementSource, OrderSettlementMatch } from "../gen/crm/orders/v2/order_pb";
-export type { PrivacyCase } from "../gen/crm/customer_privacy/v2/case_pb";
-export type { ArticleContent, ArticleRevision } from "../gen/crm/knowledge/v2/article_pb";
-export type { ProviderProfileVersion, MappingVersion } from "../gen/crm/customer_enrichment/v2/config_pb";
-export type { ConsentAuthorization } from "../gen/crm/consents/v2/consent_pb";
+export type { Party } from "../gen/crm/parties/v3/party_pb.js";
+export type { Account } from "../gen/crm/accounts/v2/account_pb.js";
+export type { ContactPoint } from "../gen/crm/contact_points/v2/contact_point_pb.js";
+export type { PartyRelationship } from "../gen/crm/party_relationships/v2/relationship_pb.js";
+export type { Task } from "../gen/crm/activities/v2/task_pb.js";
+export type { Member, Team } from "../gen/crm/access/v2/member_pb.js";
+export type { Interaction } from "../gen/crm/activities/v2/interaction_pb.js";
+export type { AutomationRule, AutomationRun, AutomationApprovalGate } from "../gen/crm/activities/v2/automation_pb.js";
+export { AutomationTrigger, AutomationCalendarFrequency, AutomationRunStatus, AutomationRunDisposition, AutomationApprovalMode,
+  AutomationApprovalDecision, AutomationApprovalGateStatus, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome } from "../gen/crm/activities/v2/automation_pb.js";
+export type { Lead } from "../gen/crm/sales/v2/lead_pb.js";
+export { LeadStatus } from "../gen/crm/sales/v2/lead_pb.js";
+export type { Deal, DealCapabilities, OpportunityParticipant } from "../gen/crm/sales/v2/deal_pb.js";
+export { OpportunityTeamRole } from "../gen/crm/sales/v2/deal_pb.js";
+export type { SalesQuota, SalesQuotaConfiguration, SalesQuotaScope, SalesQuotaFactCursor, GetSalesQuotaPerformanceResponse } from "../gen/crm/sales/v2/deal_pb.js";
+export { SalesForecastDecision, SalesForecastAction } from "../gen/crm/sales/v2/deal_pb.js";
+export type { SalesForecastRevision, SalesForecastAdjustment } from "../gen/crm/sales/v2/deal_pb.js";
+export type { SalesPerformanceReport, GetSalesPerformanceReportResponse, PreviewSalesPerformanceReportResponse, SalesForecastSource } from "../gen/crm/sales/v2/deal_pb.js";
+export type { ExportSalesAnalyticsRequest, ExportSalesAnalyticsResponse } from "../gen/crm/sales/v2/deal_pb.js";
+export { SalesAnalyticsExportKind } from "../gen/crm/sales/v2/deal_pb.js";
+export type { GetSalesScorecardRequest, GetSalesScorecardResponse, SalesScorecardCell, SalesScorecardBucket, SalesScorecardDetailRequest, SalesScorecardDetail } from "../gen/crm/sales/v2/deal_pb.js";
+export { SalesForecastDisposition, SalesQuotaCadence, SalesPerformanceComparisonStatus, SalesScorecardAxis } from "../gen/crm/sales/v2/deal_pb.js";
+export type { CommercialCloseFact, DealEvent } from "../gen/crm/sales/v2/deal_pb.js";
+export type { SalesTerritory, SalesAccountAssignment } from "../gen/crm/sales/v2/deal_pb.js";
+export { SalesOverlayRole, SalesDispatchMode, SalesCapacityOverflow, SalesRoutingSource } from "../gen/crm/sales/v2/deal_pb.js";
+export type { SalesRoutingRule, SalesRoutingRuleConfiguration, SalesRoutingCriteria, SalesRoutingDecision, PreviewSalesRoutingRequest, PreviewSalesRoutingResponse } from "../gen/crm/sales/v2/deal_pb.js";
+export type { SalesPipeline, SalesDealView } from "../gen/crm/sales/v2/deal_pb.js";
+export { PipelineStageForwardMode, PipelineStageBackwardMode } from "../gen/crm/sales/v2/deal_pb.js";
+export type { AccountOverview } from "../gen/crm/customer_360/v2/customer_360_pb.js";
+export { AccountTimelineSource } from "../gen/crm/customer_360/v2/customer_360_pb.js";
+export type { ImportJob, ImportRow, PartyExportJob, PartyImportSourceArtifact, ImportParserProfile, PartyImportMapping } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
+export { ImportJobStatus, ImportRowStatus, PartialExecutionPolicy, ImportSourceFormat, ImportTextEncoding, ImportHeaderMode, ImportParserVersion, ImportCanonicalizationVersion, PartyExportKind, PartyExportJobStatus, PartyExportField } from "../gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
+export type { Quote, QuoteChargeInput, QuoteChargeSnapshot, QuoteConfigurationSnapshot, QuoteConfigurationOptionSnapshot, QuoteLineRevisionChange } from "../gen/crm/sales/v2/quote_pb.js";
+export { QuoteStatus, QuoteChargeKind, QuoteChargeSourceKind, MarginAssessment, QuoteGrantAction } from "../gen/crm/sales/v2/quote_pb.js";
+export type { CatalogItem, PriceBook, ResolvedPrice, CatalogConfiguration, ConfigurationOption, ConfigurationOptionGroup, ConfigurationBundle, ConfigurationRule, ConfigurationSnapshot, ConfigurationValidation, ConfigurationConflict, CreateCatalogConfigurationRequest, CreateCatalogConfigurationResponse, PublishCatalogConfigurationRequest, PublishCatalogConfigurationResponse, GetCatalogConfigurationRequest, GetCatalogConfigurationResponse, ListCatalogConfigurationsRequest, ListCatalogConfigurationsResponse, ValidateCatalogConfigurationRequest, ValidateCatalogConfigurationResponse } from "../gen/crm/catalog/v2/catalog_pb.js";
+export type { Case, SupportQueue, CaseRelationship, CaseSwarmEvent, KnowledgeSuggestionEvent, FeedbackSurvey, CaseFeedback, CaseFeedbackEvidence, ReportMilestone, ReportClock, ReportMilestoneSummary, ReportClockSummary, FeedbackMeasurementSummary } from "../gen/crm/support/v2/case_pb.js";
+export type { SkillRequirement, SupportSkill, MemberRoutingProfile, QueueRoutingPolicy, RoutingCandidate, CaseRoutingDecision } from "../gen/crm/support/v2/routing_pb.js";
+export { RoutingStrategy, RoutingExclusionReason } from "../gen/crm/support/v2/routing_pb.js";
+export type { HealthSnapshot, CustomerSuccessHistoryEntry, StakeholderMap, CustomerReview, RiskPlaybook, SuccessPlan, RenewalCommercialPeriod, CommercialRenewalOutcome } from "../gen/crm/customer_success/v2/customer_success_pb.js";
+export type { Order, OrderSettlement, OrderSettlementEvent } from "../gen/crm/orders/v2/order_pb.js";
+export type { Contract, ContractTerms, RegisteredServiceInstance, CommercialServiceTerms, ContractServiceTerms, ContractSourceLine, ServiceSlaPolicyReference } from "../gen/crm/contracts/v2/contract_pb.js";
+export { ContractState, ServiceEvidenceKind, WarrantyCoverageStatus, WarrantyStartKind, WarrantyDurationUnit } from "../gen/crm/contracts/v2/contract_pb.js";
+export type { Subscription, SubscriptionPlanRevision, SubscriptionEvent, CheckEntitlementResponse } from "../gen/crm/contracts/v2/subscription_pb.js";
+export { SubscriptionState, SubscriptionTransition, EntitlementStatus } from "../gen/crm/contracts/v2/subscription_pb.js";
+export { OrderStatus, OrderOperationKind, OrderOperationStatus, OrderOperationOutcome, OrderSettlementAction, OrderSettlementSource, OrderSettlementMatch, OrderSettlementDirection, OrderReturnKind } from "../gen/crm/orders/v2/order_pb.js";
+export type { PrivacyCase } from "../gen/crm/customer_privacy/v2/case_pb.js";
+export type { ArticleContent, ArticleRevision } from "../gen/crm/knowledge/v2/article_pb.js";
+export type { ProviderProfileVersion, MappingVersion } from "../gen/crm/customer_enrichment/v2/config_pb.js";
+export type { ConsentAuthorization } from "../gen/crm/consents/v2/consent_pb.js";
 export type {
   TelegramAccount, TelegramAccountGrant, TelegramConversation, TelegramMessage,
-  TelegramOutboxItem, TelegramConversationEntry,
-} from "../gen/crm/communications/v2/telegram_pb";
-export type { ActorOrTeamOwner, MutationReceipt, TimestampPatch, TeamDistributionOptions, TeamDistributionScope } from "../gen/crm/core/v2/operation_pb";
+  TelegramOutboxItem, TelegramConversationEntry, TelegramAttachmentMetadata,
+} from "../gen/crm/communications/v2/telegram_pb.js";
+export type { EmailAccount, EmailAccountGrant, EmailDraft, EmailObservation, EmailThreadMessage, EmailThreadSummary } from "../gen/crm/communications/v2/telegram_pb.js";
+export { EmailAccountMode, EmailTransportAvailability, EmailGrantPermission, EmailDraftState, EmailObservationDirection, EmailThreadState } from "../gen/crm/communications/v2/telegram_pb.js";
+export type { ActorOrTeamOwner, MutationReceipt, TimestampPatch, TeamDistributionOptions, TeamDistributionScope } from "../gen/crm/core/v2/operation_pb.js";
 
-export { AccountStatus } from "../gen/crm/accounts/v2/account_pb";
-export { PartyKind } from "../gen/crm/parties/v3/party_pb";
-export { ContactPointKind, ContactPointStatus } from "../gen/crm/contact_points/v2/contact_point_pb";
-export { RelationshipDirectionality, RelationshipStatus } from "../gen/crm/party_relationships/v2/relationship_pb";
-export { TaskPriority, TaskStatus } from "../gen/crm/activities/v2/task_pb";
-export { MemberRole } from "../gen/crm/access/v2/member_pb";
-export { InteractionKind } from "../gen/crm/activities/v2/interaction_pb";
-export { DealStatus, DealEventKind, ProbabilitySource, ForecastCategory } from "../gen/crm/sales/v2/deal_pb";
-export { CommunicationChannel, ConsentEffect, ConsentStatus, EvaluationReason } from "../gen/crm/consents/v2/consent_pb";
+export { AccountStatus, AccountPartyRole } from "../gen/crm/accounts/v2/account_pb.js";
+export { PartyKind } from "../gen/crm/parties/v3/party_pb.js";
+export { ContactPointKind, ContactPointStatus } from "../gen/crm/contact_points/v2/contact_point_pb.js";
+export { RelationshipDirectionality, RelationshipStatus } from "../gen/crm/party_relationships/v2/relationship_pb.js";
+export { TaskPriority, TaskStatus } from "../gen/crm/activities/v2/task_pb.js";
+export { MemberRole } from "../gen/crm/access/v2/member_pb.js";
+export { InteractionKind } from "../gen/crm/activities/v2/interaction_pb.js";
+export { DealStatus, DealCloseClassification, DealEventKind, ProbabilitySource, ForecastCategory, PartnerContribution, PartnerDecision } from "../gen/crm/sales/v2/deal_pb.js";
+export { CommunicationChannel, ConsentEffect, ConsentStatus, EvaluationReason } from "../gen/crm/consents/v2/consent_pb.js";
 export {
   TelegramAccountMode, TelegramAccountStatus, TelegramAccountPermission,
   TelegramAccountGrantStatus, TelegramConnectionPhase,
   TelegramConversationStatus, TelegramConversationLinkSource,
-  TelegramMessageDirection, TelegramMessageOrigin, TelegramMessageStatus, TelegramOutboxStatus,
-} from "../gen/crm/communications/v2/telegram_pb";
-export { PrivacyCaseKind, PrivacyCaseStatus } from "../gen/crm/customer_privacy/v2/case_pb";
-export { RawPayloadPolicy } from "../gen/crm/customer_enrichment/v2/config_pb";
-export { CatalogItemKind, CatalogLifecycle } from "../gen/crm/catalog/v2/catalog_pb";
-export { CasePriority, CaseStatus, CommercialTermsSource, ReportObservationState, ReportClockState, FeedbackEvidenceSource, FeedbackEvidenceOutcome, FeedbackMeasurement } from "../gen/crm/support/v2/case_pb";
-export { ArticleRevisionStatus } from "../gen/crm/knowledge/v2/article_pb";
-export { DocumentKind, DocumentStatus, DocumentSourceKind } from "../gen/crm/documents/v2/document_pb";
-export type { CommercialDocument, DocumentTemplate, DocumentPartyDetails, DocumentSource, DocumentEvent, DocumentLine } from "../gen/crm/documents/v2/document_pb";
+  TelegramMessageDirection, TelegramMessageOrigin, TelegramMessageStatus, TelegramMediaKind, TelegramOutboxStatus, AttachmentAvailability,
+} from "../gen/crm/communications/v2/telegram_pb.js";
+export { PrivacyCaseKind, PrivacyCaseStatus, PrivacyScopeAdvisoryAction, PrivacyRestrictionScope } from "../gen/crm/customer_privacy/v2/case_pb.js";
+export { RawPayloadPolicy, EnrichmentDraftStatusFilter, EnrichmentAuthorizationStatus, EnrichmentResponseClass, EnrichmentReviewKind } from "../gen/crm/customer_enrichment/v2/config_pb.js";
+export { CatalogItemKind, CatalogLifecycle } from "../gen/crm/catalog/v2/catalog_pb.js";
+export function exportCatalogItemProfile(items: CatalogItem[]): string {
+  return toJsonString(CatalogItemMigrationProfileSchema,
+    create(CatalogItemMigrationProfileSchema, { profileVersion: 1, items }), { prettySpaces: 2 });
+}
+
+export function parseCatalogItemProfile(source: string): CatalogItem[] {
+  const profile = fromJsonString(CatalogItemMigrationProfileSchema, source);
+  if (profile.profileVersion !== 1 || profile.items.length === 0) {
+    throw new Error("Unsupported or empty catalog migration profile");
+  }
+  const ids = new Set<string>();
+  const versions = new Set<string>();
+  const skus = new Set<string>();
+  for (const item of profile.items) {
+    if (!item.itemId || !item.versionId || item.versionNumber < 1n || !item.sku ||
+        ids.has(item.itemId) || versions.has(item.versionId) || skus.has(item.sku)) {
+      throw new Error("Catalog migration profile contains missing or duplicate identities");
+    }
+    ids.add(item.itemId);
+    versions.add(item.versionId);
+    skus.add(item.sku);
+  }
+  return profile.items;
+}
+
+async function catalogImportKey(prefix: string, identities: string[]): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(identities));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return prefix + Array.from(new Uint8Array(digest),
+    byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function catalogItemImportRequest(item: CatalogItem): Promise<CreateCatalogItemRequest> {
+  const key = await catalogImportKey("catalog-import-v1-", [item.itemId, item.versionId]);
+  return create(CreateCatalogItemRequestSchema, {
+    itemId: item.itemId, versionId: item.versionId, kind: item.kind, sku: item.sku,
+    name: item.name, description: item.description, category: item.category,
+    family: item.family, unit: item.unit, lifecycle: item.lifecycle,
+    ...(item.serviceTerms ? { serviceTerms: item.serviceTerms } : {}),
+    ...(item.costSchedule ? { costSchedule: item.costSchedule } : {}),
+    precondition: { idempotencyKey: key }
+  });
+}
+export function exportPriceBookProfile(book: PriceBook, entries: PriceEntry[]): string {
+  return toJsonString(PriceBookMigrationProfileSchema,
+    create(PriceBookMigrationProfileSchema, {profileVersion: 1, priceBook: book, priceEntries: entries}),
+    {prettySpaces: 2});
+}
+
+export function parsePriceBookProfile(source: string): PriceBookMigrationProfile {
+  const profile = fromJsonString(PriceBookMigrationProfileSchema, source);
+  const book = profile.priceBook;
+  if (profile.profileVersion !== 1 || !book?.priceBookId || !book.versionId ||
+      book.versionNumber < 1n || !book.publishedAt || !profile.priceEntries.length) {
+    throw Error("Expected an exact published price-book migration profile");
+  }
+  const ids = new Set<string>();
+  for (const entry of profile.priceEntries) {
+    if (!entry.priceEntryId || ids.has(entry.priceEntryId) ||
+        entry.priceBookId !== book.priceBookId || entry.priceBookVersionId !== book.versionId ||
+        !entry.catalogItemId || !entry.catalogItemVersionId || !entry.unitAmount ||
+        !entry.quantityMin || !entry.effectiveFrom) {
+      throw Error("Price-book profile contains inconsistent or duplicate entries");
+    }
+    ids.add(entry.priceEntryId);
+  }
+  return profile;
+}
+
+export async function priceBookImportRequests(profile: PriceBookMigrationProfile): Promise<{
+  book: CreatePriceBookRequest; entries: AddPriceEntryRequest[];
+}> {
+  const book = profile.priceBook;
+  if (!book) throw Error("Price-book profile missing book");
+  const bookKey = await catalogImportKey("catalog-book-import-v1-", [book.priceBookId, book.versionId]);
+  const entries = await Promise.all(profile.priceEntries.map(async entry => create(AddPriceEntryRequestSchema, {
+    priceEntryId: entry.priceEntryId, priceBookId: entry.priceBookId,
+    priceBookVersionId: entry.priceBookVersionId, catalogItemId: entry.catalogItemId,
+    catalogItemVersionId: entry.catalogItemVersionId, unitAmount: entry.unitAmount,
+    quantityMin: entry.quantityMin, quantityMax: entry.quantityMax,
+    effectiveFrom: entry.effectiveFrom, effectiveTo: entry.effectiveTo,
+    customerAccountId: entry.customerAccountId, segmentId: entry.segmentId, channelId: entry.channelId,
+    promotion: entry.promotion,
+    precondition: {idempotencyKey: await catalogImportKey("catalog-entry-import-v1-", [entry.priceBookId, entry.priceBookVersionId, entry.priceEntryId]), expectedVersion: 1n}
+  })));
+  return {book: create(CreatePriceBookRequestSchema, {
+    priceBookId: book.priceBookId, versionId: book.versionId, name: book.name,
+    minimumMarginBps: book.minimumMarginBps, precondition: {idempotencyKey: bookKey}
+  }), entries};
+}
+export function exportConfigurationProfile(configurations: CatalogConfiguration[]): string {
+  return toJsonString(CatalogConfigurationMigrationProfileSchema,
+    create(CatalogConfigurationMigrationProfileSchema, {profileVersion: 1, configurations}),
+    {prettySpaces: 2});
+}
+
+export function parseConfigurationProfile(source: string): CatalogConfiguration[] {
+  const profile = fromJsonString(CatalogConfigurationMigrationProfileSchema, source);
+  if (profile.profileVersion !== 1 || !profile.configurations.length)
+    throw Error("Unsupported or empty configuration migration profile");
+  const ids = new Set<string>();
+  const versions = new Set<string>();
+  for (const value of profile.configurations) {
+    if (!value.configurationId || !value.versionId || !value.itemId || !value.itemVersionId ||
+        value.versionNumber < 1n || !value.publishedAt ||
+        ids.has(value.configurationId) || versions.has(value.versionId))
+      throw Error("Expected unique exact published configuration versions");
+    ids.add(value.configurationId);
+    versions.add(value.versionId);
+  }
+  return profile.configurations;
+}
+
+export async function configurationImportRequest(value: CatalogConfiguration): Promise<CreateCatalogConfigurationRequest> {
+  const key = await catalogImportKey("catalog-config-import-v1-", [value.configurationId, value.versionId]);
+  return create(CreateCatalogConfigurationRequestSchema, {
+    configurationId: value.configurationId, versionId: value.versionId,
+    itemId: value.itemId, itemVersionId: value.itemVersionId,
+    optionGroups: value.optionGroups, bundles: value.bundles, rules: value.rules,
+    precondition: {idempotencyKey: key}
+  });
+}
+export { CasePriority, CaseStatus, CommercialTermsSource, ReportObservationState, ReportClockState, FeedbackEvidenceSource, FeedbackEvidenceOutcome, FeedbackMeasurement } from "../gen/crm/support/v2/case_pb.js";
+export { ArticleRevisionStatus } from "../gen/crm/knowledge/v2/article_pb.js";
+export { DocumentKind, DocumentStatus, DocumentSourceKind } from "../gen/crm/documents/v2/document_pb.js";
+export type { CommercialDocument, DocumentTemplate, DocumentPartyDetails, DocumentSource, DocumentEvent, DocumentLine } from "../gen/crm/documents/v2/document_pb.js";
 export {
   HealthBand, HealthSnapshotStatus, OnboardingMilestoneCommand, OnboardingMilestoneStatus,
   OnboardingStatus, RenewalReadinessStatus, RenewalRisk, RenewalStage, SuccessPlanStatus,
   StakeholderRole, CustomerReviewKind, RiskDecision,
   RenewalOpportunityKind, RenewalSourceKind, RenewalDecision, RenewalQueueSort, RenewalLinkFilter, CommercialRenewalStatus,
-} from "../gen/crm/customer_success/v2/customer_success_pb";
+} from "../gen/crm/customer_success/v2/customer_success_pb.js";
+
+// Export the exact generated schema, including int64 and bytes JSON encodings.
+export function serializePrivacyContactDisclosure(disclosure: PrivacyContactDisclosure): string {
+  return toJsonString(PrivacyContactDisclosureSchema, disclosure);
+}
+
+export function serializePrivacyConsentDisclosure(disclosure: PrivacyConsentDisclosure): string {
+  return toJsonString(PrivacyConsentDisclosureSchema, disclosure);
+}
+
+export function serializePrivacyDisclosureBundle(bundle: PrivacyDisclosureBundle): string {
+  return toJsonString(PrivacyDisclosureBundleSchema, bundle);
+}
 
 // One generated binary Connect client for the single Rust Worker.
 // Cloudflare Access supplies identity. Browser NEVER supplies tenant/actor.
@@ -138,6 +281,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     consents: createClient(ConsentAuthorizationService, transport),
     telegramAccounts: createClient(TelegramAccountService, transport),
     telegramInbox: createClient(TelegramInboxService, transport),
+    emailInbox: createClient(EmailInboxService, transport),
     leads: createClient(LeadService, transport),
     deals: createClient(DealServiceV2, transport),
     privacy: createClient(PrivacyCaseService, transport),

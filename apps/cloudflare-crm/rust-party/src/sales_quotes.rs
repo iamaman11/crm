@@ -18,6 +18,8 @@ use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
+pub(super) mod grants;
+
 const UNCONFIRMED: &str = "SALES_QUOTE_COMMIT_UNCONFIRMED";
 const FIELDS: &str = "quote_id,deal_id,version,revision,action,status,author,actor,CAST(expires_at_unix_nanos AS TEXT) expires_at,CAST(occurred_at_unix_nanos AS TEXT) occurred_at,snapshot,source_quote_id,source_revision,rejection_reason,acceptance_evidence,idem_digest,request_id";
 
@@ -199,6 +201,10 @@ pub(super) fn can_mutate(actor: &Actor) -> bool {
 }
 
 pub(super) fn can_review(actor: &Actor, event: &Event) -> bool {
+    can_review_at(actor, event, now_nanos())
+}
+
+pub(super) fn can_review_at(actor: &Actor, event: &Event, now: i64) -> bool {
     can_mutate(actor)
         && !actor.identity.starts_with("service:")
         && actor.identity != event.author
@@ -206,7 +212,7 @@ pub(super) fn can_review(actor: &Actor, event: &Event) -> bool {
         && event
             .expires_at
             .parse::<i64>()
-            .is_ok_and(|expiry| now_nanos() < expiry)
+            .is_ok_and(|expiry| now < expiry)
 }
 
 async fn prior(ctx: &Context<'_>) -> Result<Option<Event>> {
@@ -271,21 +277,61 @@ pub(super) async fn evidence(
     Ok(row.map(|event| (event.version, event.request_id)))
 }
 
+pub(super) struct QuoteListQuery<'a> {
+    pub deal_id: Option<&'a str>,
+    pub status: Option<QuoteStatus>,
+    pub reviewer: Option<&'a str>,
+    pub now: i64,
+    pub cursor: &'a str,
+    pub size: usize,
+}
+
 pub(super) async fn list(
     db: &D1Database,
     tenant: &str,
-    deal_id: &str,
-    cursor: &str,
-    size: usize,
+    query: QuoteListQuery<'_>,
 ) -> Result<(Vec<Event>, Option<String>)> {
-    let mut events = bind(
-        db,
-        &format!("SELECT {FIELDS} FROM crm_sales_quote_heads WHERE tenant=? AND deal_id=? AND quote_id>? ORDER BY quote_id LIMIT ?"),
-        &[text(tenant), text(deal_id), text(cursor), number((size + 1) as i64)],
-    )?
-    .all()
-    .await?
-    .results::<Event>()?;
+    let QuoteListQuery {
+        deal_id,
+        status,
+        reviewer,
+        now,
+        cursor,
+        size,
+    } = query;
+    let mut sql =
+        format!("SELECT {FIELDS} FROM crm_sales_quote_heads WHERE tenant=? AND quote_id>?");
+    let mut values = vec![text(tenant), text(cursor)];
+    if let Some(deal_id) = deal_id {
+        sql.push_str(" AND deal_id=?");
+        values.push(text(deal_id));
+    }
+    if let Some(status) = status {
+        if status == QuoteStatus::Expired {
+            sql.push_str(" AND (status='expired' OR (status IN ('draft','submitted','approved') AND expires_at_unix_nanos<=CAST(? AS INTEGER)))");
+            values.push(number(now));
+        } else {
+            sql.push_str(" AND status=?");
+            values.push(text(status_name(status)));
+            if matches!(
+                status,
+                QuoteStatus::Draft | QuoteStatus::Submitted | QuoteStatus::Approved
+            ) {
+                sql.push_str(" AND expires_at_unix_nanos>CAST(? AS INTEGER)");
+                values.push(number(now));
+            }
+        }
+    }
+    if let Some(reviewer) = reviewer {
+        sql.push_str(
+            " AND status='submitted' AND author<>? AND expires_at_unix_nanos>CAST(? AS INTEGER)",
+        );
+        values.push(text(reviewer));
+        values.push(number(now));
+    }
+    sql.push_str(" ORDER BY quote_id LIMIT ?");
+    values.push(number((size + 1) as i64));
+    let mut events = bind(db, &sql, &values)?.all().await?.results::<Event>()?;
     let next = if events.len() > size {
         events.pop();
         events.last().map(|event| event.quote_id.clone())
@@ -563,6 +609,12 @@ async fn price_draft(
                 segment_id: draft.segment_id.clone(),
                 channel_id: draft.channel_id.clone(),
                 match_explanation: price.match_explanation,
+                promotion: price
+                    .promotion
+                    .map(|value| crm_sales::quotes::QuotePromotionSnapshot {
+                        source_reference: value.source_reference,
+                        source_version: value.source_version,
+                    }),
                 configuration,
             },
             line.discount_bps,

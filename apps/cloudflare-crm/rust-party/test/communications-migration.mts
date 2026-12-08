@@ -11,8 +11,8 @@ type Sql = (
 ) => Promise<ReadonlyArray<Record<string, unknown>>>;
 
 export async function verifyTelegramAccountStorage({
-  sql, dispatch, admin,
-}: { sql: Sql; dispatch: RpcDispatch; admin: string }) {
+  sql, dispatch, admin, runScheduled,
+}: { sql: Sql; dispatch: RpcDispatch; admin: string; runScheduled: () => Promise<void> }) {
   const accountId = "telegram-session-" + randomUUID();
   const identity = "native-" + accountId + "@example.test";
   const staffIdentity = "staff-" + accountId + "@example.test";
@@ -506,6 +506,11 @@ export async function verifyTelegramAccountStorage({
     lateOutboxId,
   ))[0]?.state, "queued", "old inbound messages do not impose a reply window");
 
+  const hasPinnedAuthority = async (id: string) => Number((await sql(
+    "SELECT count(*) AS n FROM crm_telegram_outbox_reply_authority WHERE tenant='tenant-a' AND outbox_id=?",id,
+  ))[0]?.n)===1;
+  assert.equal(await hasPinnedAuthority(lateOutboxId),true);
+
   // The D1 boundary must reject stale team membership/version both when the
   // adapter claims a queued reply and again immediately before provider send.
   const staleTeamOutboxId = "telegram-outbox-stale-team-" + accountId;
@@ -527,6 +532,8 @@ export async function verifyTelegramAccountStorage({
     staleTeamOutboxId,
   ));
 
+  assert.equal(await hasPinnedAuthority(staleTeamOutboxId),false);
+  assert.equal(await hasPinnedAuthority(lateOutboxId),false);
   const staleMemberOutboxId = "telegram-outbox-stale-member-" + accountId;
   await insertTeamOutbox(
     staleMemberOutboxId, "reply-stale-member-" + accountId, 9102, 2, 540,
@@ -548,6 +555,8 @@ export async function verifyTelegramAccountStorage({
       "WHERE tenant='tenant-a' AND outbox_id=?",
     staleMemberOutboxId,
   ));
+
+  assert.equal(await hasPinnedAuthority(staleMemberOutboxId),false);
 
   // Revoking and reissuing the same employee grant must not revive an old
   // queued intent. The original outbox remains bound to grantId/version 1.
@@ -633,6 +642,17 @@ export async function verifyTelegramAccountStorage({
       "WHERE tenant='tenant-a' AND outbox_id=?",
     stalePermitOutboxId,
   ));
+
+  assert.equal(await hasPinnedAuthority(staleGrantOutboxId),false);
+  assert.equal(await hasPinnedAuthority(stalePermitOutboxId),false);
+  // Real scheduled Worker retires the oldest stale authorization without
+  // a provider call. The unrelated SENDING intent must remain reconcilable.
+  await runScheduled();
+  const retired=(await sql("SELECT state,error_code FROM crm_telegram_outbox WHERE tenant='tenant-a' AND outbox_id=?",staleTeamOutboxId))[0];
+  assert.deepEqual(retired,{state:"cancelled",error_code:"reply_not_authorized"});
+  assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_telegram_dispatch_attempts WHERE tenant='tenant-a' AND outbox_id=?",staleTeamOutboxId))[0]?.n),0);
+  assert.equal((await sql("SELECT state FROM crm_telegram_outbox WHERE tenant='tenant-a' AND outbox_id=?",outboxId))[0]?.state,"sending");
+  console.log(JSON.stringify({event:"crm.native-communications-stale-authorization",result:"PASS",team_version:true,member_version:true,permit_revoked:true,grant_revoked:true,scheduled_cancellation:true,started_preserved:true}));
 
   // A provider acceptance that arrives after the account lease expires is still
   // recorded; it must not be discarded or retried as a second send.

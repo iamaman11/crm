@@ -372,6 +372,75 @@ impl PrivacyCase {
         Ok(())
     }
 
+    /// A verified restriction request may authorize the connected communication
+    /// control before complete discovery. This does not complete the case.
+    pub fn communication_restriction_subject(
+        &self,
+        expected_version: u64,
+    ) -> Result<&RecordId, PrivacyDomainError> {
+        validate_expected_version(expected_version, self.version)?;
+        self.require_status(
+            "privacy_case",
+            "restrict_communication",
+            PrivacyCaseStatus::SubjectVerified,
+        )?;
+        if self.kind != PrivacyCaseKind::RestrictProcessing {
+            return Err(self.invalid_transition("privacy_case", "restrict_communication"));
+        }
+        let subject = self
+            .subject_binding
+            .as_ref()
+            .ok_or(PrivacyDomainError::InvalidArgument {
+                field: "subject_binding",
+                safe_message: "a verified subject is required",
+            })?;
+        if subject.identity_resolution_generation != 1
+            || subject.canonical_party_id != subject.submitted_party_id
+        {
+            return Err(PrivacyDomainError::InvalidArgument {
+                field: "subject_binding",
+                safe_message: "the original canonical subject is required",
+            });
+        }
+        Ok(&subject.canonical_party_id)
+    }
+
+    /// A bounded export of the original Party record is not a full access or
+    /// portability result. Other owners must still contribute their own data.
+    pub fn party_export_subject(
+        &self,
+        expected_version: u64,
+    ) -> Result<&RecordId, PrivacyDomainError> {
+        validate_expected_version(expected_version, self.version)?;
+        self.require_status(
+            "privacy_case",
+            "export_party",
+            PrivacyCaseStatus::SubjectVerified,
+        )?;
+        if !matches!(
+            self.kind,
+            PrivacyCaseKind::Access | PrivacyCaseKind::PortabilityExport
+        ) {
+            return Err(self.invalid_transition("privacy_case", "export_party"));
+        }
+        let subject = self
+            .subject_binding
+            .as_ref()
+            .ok_or(PrivacyDomainError::InvalidArgument {
+                field: "subject_binding",
+                safe_message: "a verified subject is required",
+            })?;
+        if subject.identity_resolution_generation != 1
+            || subject.canonical_party_id != subject.submitted_party_id
+        {
+            return Err(PrivacyDomainError::InvalidArgument {
+                field: "subject_binding",
+                safe_message: "the original canonical subject is required",
+            });
+        }
+        Ok(&subject.canonical_party_id)
+    }
+
     pub fn begin_scoping(
         &mut self,
         expected_version: u64,

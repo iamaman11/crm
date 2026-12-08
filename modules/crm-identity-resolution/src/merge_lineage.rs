@@ -7,7 +7,8 @@ const MAX_DECISION_REFERENCE_BYTES: usize = 512;
 const MAX_REASON_CODE_BYTES: usize = 128;
 const MAX_FIELD_PATH_BYTES: usize = 256;
 const MAX_SURVIVORSHIP_SELECTIONS: usize = 128;
-const MAX_CANONICAL_RESOLUTION_HOPS: usize = 64;
+/// Semantic maximum path length, shared with the native D1 lineage guard.
+pub const MAX_CANONICAL_RESOLUTION_HOPS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MergeOperationId(RecordId);
@@ -164,6 +165,69 @@ impl SurvivorshipSelection {
 
     pub fn evidence_ref(&self) -> &EvidenceReference {
         &self.evidence_ref
+    }
+}
+
+/// A named source's observation is not authorship or independent identity proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NameProvenance {
+    Unknown,
+    Observed,
+    Authored,
+}
+
+impl NameProvenance {
+    pub fn from_observation(observed: bool, authored: bool) -> Self {
+        if authored {
+            Self::Authored
+        } else if observed {
+            Self::Observed
+        } else {
+            Self::Unknown
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Observed => "observed",
+            Self::Authored => "authored",
+        }
+    }
+}
+
+pub const NAME_AUTHORSHIP_RULE_V1: &str = "prefer_source_authorship_v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamePreference {
+    First,
+    Second,
+    EqualValues,
+    Conflict,
+    IncompatibleKinds,
+}
+
+/// Rule v1 is deliberately conservative: only unique current authorship
+/// establishes precedence. Observation alone never resolves a conflict.
+pub fn name_preference(
+    first: NameProvenance,
+    second: NameProvenance,
+    same_kind: bool,
+    same_value: bool,
+) -> NamePreference {
+    if !same_kind {
+        return NamePreference::IncompatibleKinds;
+    }
+    if same_value {
+        return NamePreference::EqualValues;
+    }
+    match (
+        first == NameProvenance::Authored,
+        second == NameProvenance::Authored,
+    ) {
+        (true, false) => NamePreference::First,
+        (false, true) => NamePreference::Second,
+        _ => NamePreference::Conflict,
     }
 }
 
@@ -834,6 +898,21 @@ impl SdkErrorFieldViolationExt for SdkError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_authorship_rule_does_not_infer_identity_or_observation_priority() {
+        use NamePreference::*;
+        use NameProvenance::*;
+        assert_eq!(name_preference(Authored, Observed, true, false), First);
+        assert_eq!(name_preference(Unknown, Authored, true, false), Second);
+        assert_eq!(name_preference(Authored, Authored, true, false), Conflict);
+        assert_eq!(name_preference(Observed, Unknown, true, false), Conflict);
+        assert_eq!(name_preference(Authored, Unknown, true, true), EqualValues);
+        assert_eq!(
+            name_preference(Authored, Unknown, false, false),
+            IncompatibleKinds
+        );
+    }
 
     fn party(value: &str) -> PartyReference {
         PartyReference::try_new(value).unwrap()

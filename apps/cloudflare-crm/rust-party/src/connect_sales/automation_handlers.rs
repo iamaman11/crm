@@ -4,6 +4,10 @@
 //! manual Interaction→Task execution.
 use super::*;
 use crate::activity_automation as automation;
+use crm_activities::automation::{
+    ConditionField, ConditionGroup, ConditionOperator, ConditionOutcome, ConditionPredicate,
+    RuleConditions,
+};
 
 impl auto_wire::AutomationService for AutomationV2Service {
     #[worker::send]
@@ -29,6 +33,24 @@ impl auto_wire::AutomationService for AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CREATED,
             ) => "deal_created",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
+            ) => "deal_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED,
+            ) => "case_assignment_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED,
+            ) => "health_threshold_crossed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED,
+            ) => "task_assignment_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
+            ) => "schedule_due",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_IMPORT_FINISHED,
+            ) => "import_finished",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_TRIGGER_NOT_ENABLED",
@@ -66,6 +88,39 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 .unwrap_or_default(),
             approval_delay_seconds: policy.map(|value| value.delay_seconds).unwrap_or_default(),
             approval_expiry_seconds: policy.map(|value| value.expiry_seconds).unwrap_or_default(),
+            approval_join_any: if policy.is_some_and(|value| value.join_any) {
+                1
+            } else {
+                0
+            },
+            approval_escalation_slot: policy.map(|value| value.escalation_slot).unwrap_or_default(),
+            approval_escalation_approver: policy
+                .map(|value| value.escalation_approver.clone())
+                .unwrap_or_default(),
+            approval_escalation_after_seconds: policy
+                .map(|value| value.escalation_after_seconds)
+                .unwrap_or_default(),
+            conditions_json: Self::conditions_input(input.conditions.as_option())?,
+            wait_after_seconds: input.wait_after_seconds,
+            retry_attempt_limit: input.retry_attempt_limit,
+            retry_delay_seconds: input.retry_delay_seconds,
+            wait_calendar_id: input.wait_calendar_id,
+            wait_calendar_version: input.wait_calendar_version,
+            schedule_account_id: input.schedule_account_id,
+            import_account_id: input.import_account_id,
+            schedule_start_millis: input.schedule_start_millis,
+            schedule_interval_seconds: input.schedule_interval_seconds,
+            schedule_calendar_frequency: match input.schedule_calendar_frequency {
+                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_UNSPECIFIED) => 0,
+                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_DAILY) => 1,
+                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_WEEKLY) => 2,
+                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_MONTHLY) => 3,
+                _ => return Err(ConnectError::invalid_argument("AUTOMATION_SCHEDULE_CALENDAR_INVALID")),
+            },
+            schedule_calendar_interval: input.schedule_calendar_interval,
+            schedule_calendar_count: input.schedule_calendar_count,
+            schedule_timezone: input.schedule_timezone,
+            schedule_local_start: input.schedule_local_start,
         };
         let saved = automation::put(
             &self.d1()?,
@@ -101,9 +156,39 @@ impl auto_wire::AutomationService for AutomationV2Service {
         let decision = match input.decision {
             buffa::EnumValue::Known(Decision::AUTOMATION_APPROVAL_DECISION_APPROVE) => "approve",
             buffa::EnumValue::Known(Decision::AUTOMATION_APPROVAL_DECISION_REJECT) => "reject",
+            buffa::EnumValue::Known(Decision::AUTOMATION_APPROVAL_DECISION_DELEGATE) => "delegate",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_APPROVAL_DECISION_INVALID",
+                ));
+            }
+        };
+        use auto_wire::AutomationTrigger as Trigger;
+        let source_type = match input.source_type {
+            buffa::EnumValue::Known(
+                Trigger::AUTOMATION_TRIGGER_UNSPECIFIED | Trigger::AUTOMATION_TRIGGER_DEAL_CREATED,
+            ) => "deal_created",
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_DEAL_CHANGED) => "deal_changed",
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED) => {
+                "case_assignment_changed"
+            }
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED) => {
+                "health_threshold_crossed"
+            }
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED) => {
+                "task_assignment_changed"
+            }
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_TASK_OVERDUE) => "task_overdue",
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_INTERACTION_CREATED) => {
+                "interaction_created"
+            }
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_SCHEDULE_DUE) => "schedule_due",
+            buffa::EnumValue::Known(Trigger::AUTOMATION_TRIGGER_IMPORT_FINISHED) => {
+                "import_finished"
+            }
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "AUTOMATION_APPROVAL_SOURCE_INVALID",
                 ));
             }
         };
@@ -113,9 +198,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
             automation::ApprovalDecisionInput {
                 rule_id: &input.rule_id,
                 rule_version: input.rule_version,
+                source_type,
                 source_id: &input.source_id,
                 task_id: &input.expected_task_id,
                 decision,
+                delegate_email: &input.delegate_email,
             },
             &key,
             &self.request_id,
@@ -144,9 +231,18 @@ impl auto_wire::AutomationService for AutomationV2Service {
         let input = req.to_owned_message();
         let id = automation::rule_id(&input.rule_id)?;
         let db = self.d1()?;
-        let rule = automation::get(&db, &self.actor.tenant, id.as_str())
-            .await?
-            .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RULE_NOT_FOUND"))?;
+        if input.version.is_some() && input.receipt_idempotency_key.is_some() {
+            return Err(ConnectError::invalid_argument(
+                "ACTIVITIES_AUTOMATION_HISTORICAL_RECEIPT_LOOKUP_INVALID",
+            ));
+        }
+        let rule = match input.version {
+            Some(version) => {
+                automation::get_version(&db, &self.actor.tenant, id.as_str(), version).await?
+            }
+            None => automation::get(&db, &self.actor.tenant, id.as_str()).await?,
+        }
+        .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RULE_NOT_FOUND"))?;
         let confirmed_mutation = match receipt_key(input.receipt_idempotency_key.as_deref())? {
             None => None,
             Some(key) => {
@@ -382,6 +478,262 @@ impl auto_wire::AutomationService for AutomationV2Service {
 }
 
 impl AutomationV2Service {
+    fn conditions_input(
+        value: Option<&auto_wire::AutomationConditions>,
+    ) -> std::result::Result<String, ConnectError> {
+        use auto_wire::{AutomationConditionField as Field, AutomationConditionOperator as Op};
+        let Some(value) = value else {
+            return Ok(String::new());
+        };
+        let invalid = || ConnectError::invalid_argument("ACTIVITIES_AUTOMATION_CONDITIONS_INVALID");
+        let mut groups = Vec::new();
+        for group in &value.any_of {
+            let mut predicates = Vec::new();
+            for predicate in &group.all_of {
+                let field = match predicate.field {
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_ACCOUNT_ID) => {
+                        ConditionField::AccountId
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_DEAL_ID) => {
+                        ConditionField::DealId
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_SOURCE_VERSION) => {
+                        ConditionField::SourceVersion
+                    }
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_DEAL_EVENT_ACTION,
+                    ) => ConditionField::DealEventAction,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_STAGE_ID,
+                    ) => ConditionField::PreviousStageId,
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_STAGE_ID) => {
+                        ConditionField::CurrentStageId
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_STATUS) => {
+                        ConditionField::PreviousStatus
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_STATUS) => {
+                        ConditionField::CurrentStatus
+                    }
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_BAND,
+                    ) => ConditionField::PreviousHealthBand,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_BAND,
+                    ) => ConditionField::CurrentHealthBand,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_SCORE,
+                    ) => ConditionField::PreviousHealthScore,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_SCORE,
+                    ) => ConditionField::CurrentHealthScore,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_QUEUE_ID,
+                    ) => ConditionField::PreviousQueueId,
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_QUEUE_ID) => {
+                        ConditionField::CurrentQueueId
+                    }
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_OWNER_KIND,
+                    ) => ConditionField::PreviousOwnerKind,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_OWNER_KIND,
+                    ) => ConditionField::CurrentOwnerKind,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_ASSIGNEE_ID,
+                    ) => ConditionField::PreviousAssigneeId,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_ASSIGNEE_ID,
+                    ) => ConditionField::CurrentAssigneeId,
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_TEAM_ID) => {
+                        ConditionField::PreviousTeamId
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_TEAM_ID) => {
+                        ConditionField::CurrentTeamId
+                    }
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_IMPORT_OUTCOME) => {
+                        ConditionField::ImportOutcome
+                    }
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_SUCCEEDED_ROWS,
+                    ) => ConditionField::ImportSucceededRows,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_INVALID_ROWS,
+                    ) => ConditionField::ImportInvalidRows,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_TOTAL_ROWS,
+                    ) => ConditionField::ImportTotalRows,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_CHECKPOINT,
+                    ) => ConditionField::ImportCheckpoint,
+                    _ => return Err(invalid()),
+                };
+                let operator = match predicate.operator {
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_EQUAL) => {
+                        ConditionOperator::Equal
+                    }
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_NOT_EQUAL) => {
+                        ConditionOperator::NotEqual
+                    }
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_AT_LEAST) => {
+                        ConditionOperator::AtLeast
+                    }
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_AT_MOST) => {
+                        ConditionOperator::AtMost
+                    }
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_IS_MISSING) => {
+                        ConditionOperator::IsMissing
+                    }
+                    buffa::EnumValue::Known(Op::AUTOMATION_CONDITION_OPERATOR_IS_PRESENT) => {
+                        ConditionOperator::IsPresent
+                    }
+                    _ => return Err(invalid()),
+                };
+                predicates.push(ConditionPredicate {
+                    field,
+                    operator,
+                    text_operand: predicate.text_operand.clone(),
+                    integer_operand: predicate.integer_operand,
+                    negate: predicate.negate,
+                });
+            }
+            groups.push(ConditionGroup { all_of: predicates });
+        }
+        let conditions = RuleConditions { any_of: groups };
+        conditions
+            .validate()
+            .map_err(|error| ConnectError::invalid_argument(error.code))?;
+        serde_json::to_string(&conditions)
+            .map_err(|_| ConnectError::internal("AUTOMATION_CONDITION_ENCODING_FAILED"))
+    }
+    fn conditions(
+        value: &str,
+    ) -> std::result::Result<Option<auto_wire::AutomationConditions>, ConnectError> {
+        use auto_wire::{AutomationConditionField as Field, AutomationConditionOperator as Op};
+        let conditions = RuleConditions::decode(value)
+            .map_err(|_| ConnectError::internal("AUTOMATION_CONDITION_ENCODING_FAILED"))?;
+        Ok(
+            conditions.map(|conditions| auto_wire::AutomationConditions {
+                any_of: conditions
+                    .any_of
+                    .into_iter()
+                    .map(|group| auto_wire::AutomationConditionGroup {
+                        all_of: group
+                            .all_of
+                            .into_iter()
+                            .map(|predicate| auto_wire::AutomationConditionPredicate {
+                                field: match predicate.field {
+                                    ConditionField::AccountId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_ACCOUNT_ID
+                                    }
+                                    ConditionField::DealId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_DEAL_ID
+                                    }
+                                    ConditionField::SourceVersion => {
+                                        Field::AUTOMATION_CONDITION_FIELD_SOURCE_VERSION
+                                    }
+                                    ConditionField::DealEventAction => {
+                                        Field::AUTOMATION_CONDITION_FIELD_DEAL_EVENT_ACTION
+                                    }
+                                    ConditionField::PreviousStageId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_STAGE_ID
+                                    }
+                                    ConditionField::CurrentStageId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_STAGE_ID
+                                    }
+                                    ConditionField::PreviousStatus => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_STATUS
+                                    }
+                                    ConditionField::CurrentStatus => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_STATUS
+                                    }
+                                    ConditionField::PreviousHealthBand => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_BAND
+                                    }
+                                    ConditionField::CurrentHealthBand => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_BAND
+                                    }
+                                    ConditionField::PreviousHealthScore => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_HEALTH_SCORE
+                                    }
+                                    ConditionField::CurrentHealthScore => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_SCORE
+                                    }
+                                    ConditionField::PreviousQueueId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_QUEUE_ID
+                                    }
+                                    ConditionField::CurrentQueueId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_QUEUE_ID
+                                    }
+                                    ConditionField::PreviousOwnerKind => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_OWNER_KIND
+                                    }
+                                    ConditionField::CurrentOwnerKind => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_OWNER_KIND
+                                    }
+                                    ConditionField::PreviousAssigneeId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_ASSIGNEE_ID
+                                    }
+                                    ConditionField::CurrentAssigneeId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_ASSIGNEE_ID
+                                    }
+                                    ConditionField::PreviousTeamId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_TEAM_ID
+                                    }
+                                    ConditionField::CurrentTeamId => {
+                                        Field::AUTOMATION_CONDITION_FIELD_CURRENT_TEAM_ID
+                                    }
+                                    ConditionField::ImportOutcome => {
+                                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_OUTCOME
+                                    }
+                                    ConditionField::ImportSucceededRows => {
+                                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_SUCCEEDED_ROWS
+                                    }
+                                    ConditionField::ImportInvalidRows => {
+                                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_INVALID_ROWS
+                                    }
+                                    ConditionField::ImportTotalRows => {
+                                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_TOTAL_ROWS
+                                    }
+                                    ConditionField::ImportCheckpoint => {
+                                        Field::AUTOMATION_CONDITION_FIELD_IMPORT_CHECKPOINT
+                                    }
+                                }
+                                .into(),
+                                operator: match predicate.operator {
+                                    ConditionOperator::Equal => {
+                                        Op::AUTOMATION_CONDITION_OPERATOR_EQUAL
+                                    }
+                                    ConditionOperator::NotEqual => {
+                                        Op::AUTOMATION_CONDITION_OPERATOR_NOT_EQUAL
+                                    }
+                                    ConditionOperator::AtLeast => {
+                                        Op::AUTOMATION_CONDITION_OPERATOR_AT_LEAST
+                                    }
+                                    ConditionOperator::AtMost => {
+                                        Op::AUTOMATION_CONDITION_OPERATOR_AT_MOST
+                                    }
+                                    ConditionOperator::IsMissing => {
+                                        Op::AUTOMATION_CONDITION_OPERATOR_IS_MISSING
+                                    }
+                                    ConditionOperator::IsPresent => {
+                                        Op::AUTOMATION_CONDITION_OPERATOR_IS_PRESENT
+                                    }
+                                }
+                                .into(),
+                                text_operand: predicate.text_operand,
+                                integer_operand: predicate.integer_operand,
+                                negate: predicate.negate,
+                                ..Default::default()
+                            })
+                            .collect(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+        )
+    }
     fn source_identity(
         source_type: buffa::EnumValue<auto_wire::AutomationTrigger>,
         source_id: &str,
@@ -408,6 +760,24 @@ impl AutomationV2Service {
             buffa::EnumValue::Known(
                 auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CREATED,
             ) => "deal_created",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
+            ) => "deal_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED,
+            ) => "case_assignment_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED,
+            ) => "health_threshold_crossed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED,
+            ) => "task_assignment_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
+            ) => "schedule_due",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_IMPORT_FINISHED,
+            ) => "import_finished",
             _ => {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_AUTOMATION_SOURCE_TYPE_REQUIRED",
@@ -441,6 +811,7 @@ impl AutomationV2Service {
             None => Ok(Decision::AUTOMATION_APPROVAL_DECISION_UNSPECIFIED),
             Some("approve") => Ok(Decision::AUTOMATION_APPROVAL_DECISION_APPROVE),
             Some("reject") => Ok(Decision::AUTOMATION_APPROVAL_DECISION_REJECT),
+            Some("delegate") => Ok(Decision::AUTOMATION_APPROVAL_DECISION_DELEGATE),
             _ => Err(ConnectError::internal(
                 "AUTOMATION_APPROVAL_DECISION_INVALID",
             )),
@@ -456,6 +827,7 @@ impl AutomationV2Service {
             decision: Self::approval_decision(Some(&row.decision))?.into(),
             decided_at_unix_millis: row.decided_at_unix_millis,
             original_request_id: row.request_id.clone(),
+            delegate_email: row.delegate_email.clone(),
             ..Default::default()
         })
     }
@@ -484,6 +856,13 @@ impl AutomationV2Service {
             mode: Self::approval_mode(&row.mode)?.into(),
             first_approver: row.first_approver.clone(),
             second_approver: row.second_approver.clone(),
+            join_any: row.join_any == 1,
+            first_delegate: row.first_delegate.clone(),
+            second_delegate: row.second_delegate.clone(),
+            escalation_slot: row.escalation_slot,
+            escalation_approver: row.escalation_approver.clone(),
+            escalation_due_unix_millis: row.escalation_due_unix_millis,
+            escalated_at_unix_millis: row.escalated_at_unix_millis,
             first_decision: Self::approval_decision(row.first_decision.as_deref())?.into(),
             second_decision: Self::approval_decision(row.second_decision.as_deref())?.into(),
             not_before_unix_millis: row.not_before_unix_millis,
@@ -492,6 +871,7 @@ impl AutomationV2Service {
             pinned_subject: row.pinned_subject.clone(),
             pinned_assignee_email: row.pinned_assignee_email.clone(),
             pinned_due_at_unix_nanos: row.pinned_due_at_unix_nanos,
+            pinned_due_after_seconds: row.pinned_due_after_seconds,
             ..Default::default()
         })
     }
@@ -504,6 +884,18 @@ impl AutomationV2Service {
             }
             "task_overdue" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_OVERDUE,
             "deal_created" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CREATED,
+            "deal_changed" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
+            "case_assignment_changed" => {
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED
+            }
+            "health_threshold_crossed" => {
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED
+            }
+            "task_assignment_changed" => {
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED
+            }
+            "schedule_due" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
+            "import_finished" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_IMPORT_FINISHED,
             _ => {
                 return Err(ConnectError::internal(
                     "ACTIVITIES_AUTOMATION_TRIGGER_INVALID",
@@ -518,6 +910,28 @@ impl AutomationV2Service {
             task_subject: row.task_subject.clone(),
             assignee_email: row.assignee_email.clone(),
             due_after_seconds: row.due_after_seconds,
+            conditions: Self::conditions(&row.conditions_json)?.into(),
+            wait_after_seconds: row.wait_after_seconds,
+            retry_attempt_limit: row.retry_attempt_limit,
+            retry_delay_seconds: row.retry_delay_seconds,
+            wait_calendar_id: row.wait_calendar_id.clone(),
+            wait_calendar_version: row.wait_calendar_version,
+            schedule_account_id: row.schedule_account_id.clone(),
+            import_account_id: row.import_account_id.clone(),
+            schedule_start_millis: row.schedule_start_millis,
+            schedule_interval_seconds: row.schedule_interval_seconds,
+            schedule_calendar_frequency: match row.schedule_calendar_frequency {
+                0 => auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_UNSPECIFIED,
+                1 => auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_DAILY,
+                2 => auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_WEEKLY,
+                3 => auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_MONTHLY,
+                _ => return Err(ConnectError::internal("AUTOMATION_SCHEDULE_CALENDAR_INVALID")),
+            }
+            .into(),
+            schedule_calendar_interval: row.schedule_calendar_interval,
+            schedule_calendar_count: row.schedule_calendar_count,
+            schedule_timezone: row.schedule_timezone.clone(),
+            schedule_local_start: row.schedule_local_start.clone(),
             approval_policy: if row.approval_mode == "none" {
                 None
             } else {
@@ -527,6 +941,10 @@ impl AutomationV2Service {
                     second_approver: row.second_approver.clone(),
                     delay_seconds: row.approval_delay_seconds,
                     expiry_seconds: row.approval_expiry_seconds,
+                    join_any: row.approval_join_any == 1,
+                    escalation_slot: row.approval_escalation_slot,
+                    escalation_approver: row.approval_escalation_approver.clone(),
+                    escalation_after_seconds: row.approval_escalation_after_seconds,
                     ..Default::default()
                 })
             }
@@ -534,10 +952,48 @@ impl AutomationV2Service {
             ..Default::default()
         })
     }
+    fn step_event(
+        row: &automation::StepEventRow,
+    ) -> std::result::Result<auto_wire::AutomationStepEvent, ConnectError> {
+        use auto_wire::AutomationStepKind as Kind;
+        let kind = match row.kind.as_str() {
+            "claimed" => Kind::AUTOMATION_STEP_KIND_CLAIMED,
+            "waiting_time" => Kind::AUTOMATION_STEP_KIND_WAITING_TIME,
+            "wait_released" => Kind::AUTOMATION_STEP_KIND_WAIT_RELEASED,
+            "started" => Kind::AUTOMATION_STEP_KIND_STARTED,
+            "lease_expired" => Kind::AUTOMATION_STEP_KIND_LEASE_EXPIRED,
+            "rejected" => Kind::AUTOMATION_STEP_KIND_REJECTED,
+            "retryable" => Kind::AUTOMATION_STEP_KIND_RETRYABLE,
+            "unknown" => Kind::AUTOMATION_STEP_KIND_UNKNOWN,
+            "committed" => Kind::AUTOMATION_STEP_KIND_COMMITTED,
+            "cancelled" => Kind::AUTOMATION_STEP_KIND_CANCELLED,
+            "source_stale" => Kind::AUTOMATION_STEP_KIND_SOURCE_STALE,
+            "condition_false" => Kind::AUTOMATION_STEP_KIND_CONDITION_FALSE,
+            "condition_unknown" => Kind::AUTOMATION_STEP_KIND_CONDITION_UNKNOWN,
+            "approval_delegated" => Kind::AUTOMATION_STEP_KIND_APPROVAL_DELEGATED,
+            "approval_escalated" => Kind::AUTOMATION_STEP_KIND_APPROVAL_ESCALATED,
+            "approval_expired" => Kind::AUTOMATION_STEP_KIND_APPROVAL_EXPIRED,
+            "approval_granted" => Kind::AUTOMATION_STEP_KIND_APPROVAL_GRANTED,
+            "approval_rejected" => Kind::AUTOMATION_STEP_KIND_APPROVAL_REJECTED,
+            _ => return Err(ConnectError::internal("AUTOMATION_STEP_KIND_INVALID")),
+        };
+        Ok(auto_wire::AutomationStepEvent {
+            kind: kind.into(),
+            attempt: row.attempt,
+            request_id: row.request_id.clone(),
+            at_unix_millis: row.at_unix_millis,
+            error_code: row.error_code.clone(),
+            ..Default::default()
+        })
+    }
+
     fn run(
         row: &automation::RunRow,
     ) -> std::result::Result<auto_wire::AutomationRun, ConnectError> {
         let status = match row.status.as_str() {
+            "pending" if row.condition_outcome != "matched" => {
+                auto_wire::AutomationRunStatus::AUTOMATION_RUN_STATUS_NO_ACTION
+            }
             "pending" if row.cancel_request_id.is_some() => {
                 auto_wire::AutomationRunStatus::AUTOMATION_RUN_STATUS_CANCELLED
             }
@@ -554,6 +1010,15 @@ impl AutomationV2Service {
         let disposition = match row.disposition()? {
             RunDisposition::Committed => WireDisposition::AUTOMATION_RUN_DISPOSITION_COMMITTED,
             RunDisposition::RetryReady => WireDisposition::AUTOMATION_RUN_DISPOSITION_RETRY_READY,
+            RunDisposition::ConditionFalse => {
+                WireDisposition::AUTOMATION_RUN_DISPOSITION_CONDITION_FALSE
+            }
+            RunDisposition::ConditionUnknown => {
+                WireDisposition::AUTOMATION_RUN_DISPOSITION_CONDITION_UNKNOWN
+            }
+            RunDisposition::AuthorityMissing => {
+                WireDisposition::AUTOMATION_RUN_DISPOSITION_AUTHORITY_MISSING
+            }
             RunDisposition::WaitingAssignee => {
                 WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_ASSIGNEE
             }
@@ -563,6 +1028,8 @@ impl AutomationV2Service {
             RunDisposition::ReconcileReceipt => {
                 WireDisposition::AUTOMATION_RUN_DISPOSITION_RECONCILE_RECEIPT
             }
+            RunDisposition::Failed => WireDisposition::AUTOMATION_RUN_DISPOSITION_FAILED,
+            RunDisposition::WaitingTime => WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_TIME,
             RunDisposition::Executing => WireDisposition::AUTOMATION_RUN_DISPOSITION_EXECUTING,
             RunDisposition::Backoff => WireDisposition::AUTOMATION_RUN_DISPOSITION_BACKOFF,
             RunDisposition::AttemptsExhausted => {
@@ -580,19 +1047,100 @@ impl AutomationV2Service {
             }
             "task_overdue" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_OVERDUE,
             "deal_created" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CREATED,
+            "deal_changed" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
+            "case_assignment_changed" => {
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED
+            }
+            "health_threshold_crossed" => {
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED
+            }
+            "task_assignment_changed" => {
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED
+            }
+            "schedule_due" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
+            "import_finished" => auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_IMPORT_FINISHED,
             _ => {
                 return Err(ConnectError::internal(
                     "ACTIVITIES_AUTOMATION_TRIGGER_INVALID",
                 ));
             }
         };
+        let condition_evidence = row.condition_evidence()?;
+        let condition_evidence_available = condition_evidence.is_some();
+        let condition_evidence = condition_evidence
+            .unwrap_or_default()
+            .into_iter()
+            .map(|group| auto_wire::AutomationConditionGroupEvidence {
+                predicate_outcomes: group
+                    .into_iter()
+                    .map(|outcome| {
+                        use auto_wire::AutomationConditionOutcome as Outcome;
+                        match outcome {
+                            ConditionOutcome::Matched => {
+                                Outcome::AUTOMATION_CONDITION_OUTCOME_MATCHED
+                            }
+                            ConditionOutcome::False => Outcome::AUTOMATION_CONDITION_OUTCOME_FALSE,
+                            ConditionOutcome::Unknown => {
+                                Outcome::AUTOMATION_CONDITION_OUTCOME_UNKNOWN
+                            }
+                        }
+                        .into()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+            .collect();
+        #[derive(serde::Deserialize)]
+        struct ImportResult {
+            outcome: String,
+            total_rows: i64,
+            succeeded_rows: i64,
+            invalid_rows: i64,
+            checkpoint: i64,
+        }
+        let import_result = row
+            .import_result_json
+            .as_deref()
+            .map(|value| {
+                let result: ImportResult = serde_json::from_str(value)
+                    .map_err(|_| ConnectError::internal("AUTOMATION_IMPORT_RESULT_INVALID"))?;
+                Ok::<_, ConnectError>(auto_wire::AutomationImportResult {
+                    outcome: result.outcome,
+                    total_rows: result.total_rows,
+                    succeeded_rows: result.succeeded_rows,
+                    invalid_rows: result.invalid_rows,
+                    checkpoint: result.checkpoint,
+                    ..Default::default()
+                })
+            })
+            .transpose()?;
         Ok(auto_wire::AutomationRun {
+            import_result: import_result.into(),
+            condition_evidence_available,
+            condition_evidence,
             rule_id: row.rule_id.clone(),
             rule_version: row.rule_version,
             source_event_id: row.source_event_id.clone(),
             interaction_id: row.interaction_id.clone(),
             source_type: source_type.into(),
             source_id: row.source_id.clone(),
+            source_record_id: if !row.source_import_job_id.is_empty() {
+                row.source_import_job_id.clone()
+            } else if !row.source_overdue_task_id.is_empty() {
+                row.source_overdue_task_id.clone()
+            } else if !row.source_task_assignment_id.is_empty() {
+                row.source_task_assignment_id.clone()
+            } else if !row.source_health_id.is_empty() {
+                row.source_health_id.clone()
+            } else if !row.source_case_id.is_empty() {
+                row.source_case_id.clone()
+            } else if row.source_deal_id.is_empty() {
+                row.source_id.clone()
+            } else {
+                row.source_deal_id.clone()
+            },
+            source_deal_action: row.source_deal_action.clone(),
+            source_previous_record_id: row.source_health_previous_id.clone(),
             source_version: row.source_version,
             last_error_code: row.last_error_code.clone().unwrap_or_default(),
             task_id: row.task_id.clone(),
@@ -604,7 +1152,16 @@ impl AutomationV2Service {
             completed_at_unix_millis: row.completed_at_unix_millis.unwrap_or_default(),
             disposition: disposition.into(),
             attempt_count: row.attempt_count,
-            attempt_limit: automation::MAX_ATTEMPTS,
+            wait_until_unix_millis: row.wait_until_unix_millis,
+            wait_released_at_unix_millis: row.wait_released_at_unix_millis,
+            wait_calendar_id: row.wait_calendar_id.clone(),
+            wait_calendar_version: row.wait_calendar_version,
+            step_history: row
+                .step_history()?
+                .iter()
+                .map(Self::step_event)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            attempt_limit: row.attempt_limit,
             next_attempt_at_unix_millis: row.next_attempt_at_unix_millis,
             lease_until_unix_millis: row.lease_until_unix_millis,
             can_cancel: row.can_cancel(),

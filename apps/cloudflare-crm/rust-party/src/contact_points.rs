@@ -24,6 +24,7 @@ pub(super) enum KindInput {
     Postal,
     Web,
     Messaging,
+    Social,
 }
 impl From<KindInput> for ContactPointKind {
     fn from(value: KindInput) -> Self {
@@ -33,6 +34,7 @@ impl From<KindInput> for ContactPointKind {
             KindInput::Postal => Self::Postal,
             KindInput::Web => Self::Web,
             KindInput::Messaging => Self::Messaging,
+            KindInput::Social => Self::Social,
         }
     }
 }
@@ -115,6 +117,23 @@ pub(super) fn signed_human_email(identity: &str) -> Option<&str> {
     }
 }
 
+pub(super) fn has_signed_human_email_proof(
+    point: &ContactPoint,
+    party_id: &str,
+    email: &str,
+    at: i64,
+) -> bool {
+    point.party_ref().as_str() == party_id
+        && point.kind() == ContactPointKind::Email
+        && point.status() == ContactPointStatus::Active
+        && point.normalized_value() == email
+        && point.is_valid_at(at)
+        && point
+            .verification()
+            .evidence()
+            .is_some_and(|evidence| evidence.evidence_ref().starts_with("access-email:"))
+}
+
 fn digest<T: Serialize>(operation: &str, id: &str, input: &T) -> Result<String> {
     let bytes = serde_json::to_vec(&json!([operation, id, input]))
         .map_err(|e| worker::Error::RustError(e.to_string()))?;
@@ -129,6 +148,48 @@ fn encode(point: &ContactPoint) -> Result<String> {
 pub(super) fn decode(value: &str) -> Result<ContactPoint> {
     decode_contact_point_state(value.as_bytes()).map_err(|e| worker::Error::RustError(e.code))
 }
+// Historical responses are minimized irreversibly by the original owner.
+// The distinct strict receipt codec retains commit identity, not endpoint data.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MinimizedContactReceipt {
+    receipt_kind: String,
+    contact_point_id: String,
+    version: i64,
+}
+
+fn minimized_receipt(state: &str) -> Option<MinimizedContactReceipt> {
+    serde_json::from_str::<MinimizedContactReceipt>(state)
+        .ok()
+        .filter(|receipt| {
+            receipt.receipt_kind == "privacy_minimized_v1"
+                && receipt.version > 0
+                && ContactPointId::try_new(&receipt.contact_point_id).is_ok()
+        })
+}
+
+pub(super) fn receipt_identity(state: &str) -> Result<(String, i64)> {
+    if let Some(receipt) = minimized_receipt(state) {
+        return Ok((receipt.contact_point_id, receipt.version));
+    }
+    let point = decode(state)?;
+    Ok((
+        point.contact_point_id().as_str().to_owned(),
+        point.version(),
+    ))
+}
+
+pub(super) fn redact_state(
+    point: &mut ContactPoint,
+    expected_version: i64,
+    at: i64,
+) -> Result<String> {
+    point
+        .redact(expected_version, at)
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    encode(point)
+}
+
 async fn previous(db: &D1Database, tenant: &str, idem: &str) -> Result<Option<Receipt>> {
     bind(
         db,
@@ -143,6 +204,66 @@ pub(super) async fn load(db: &D1Database, tenant: &str, id: &str) -> Result<Opti
         db,
         "SELECT state FROM crm_contact_point_records WHERE tenant = ? AND id = ?",
         &[JsValue::from_str(tenant), JsValue::from_str(id)],
+    )?
+    .first::<Stored>(None)
+    .await?
+    .map(|row| decode(&row.state))
+    .transpose()
+}
+// The approved Party view rechecks the case, live identity proof version,
+// canonical lineage and holds in the same statement that reads the endpoint.
+pub(super) fn prepare_approved_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+    targets: &[(String, u64)],
+) -> Result<worker::d1::D1PreparedStatement> {
+    let targets = serde_json::to_string(targets)
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    bind(
+        db,
+        "SELECT p.state FROM crm_contact_point_records p
+         JOIN crm_privacy_approved_party_export_target v
+           ON v.tenant=p.tenant AND v.party_id=p.party_id
+         JOIN json_each(?) i ON p.id=json_extract(i.value,'$[0]')
+           AND p.version=json_extract(i.value,'$[1]')
+         WHERE p.tenant=? AND v.case_id=? AND v.case_version=?
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=p.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')
+         ORDER BY p.id",
+        &[
+            JsValue::from_str(&targets),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_disclosure(result: &worker::D1Result) -> Result<Vec<ContactPoint>> {
+    result
+        .results::<Stored>()?
+        .into_iter()
+        .map(|row| decode(&row.state))
+        .collect()
+}
+
+pub(super) async fn load_for_approved_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+    contact_id: &str,
+    source_version: u64,
+) -> Result<Option<ContactPoint>> {
+    prepare_approved_disclosure(
+        db,
+        actor,
+        case_id,
+        case_version,
+        &[(contact_id.to_owned(), source_version)],
     )?
     .first::<Stored>(None)
     .await?
@@ -178,6 +299,17 @@ fn storage_failure(_: worker::Error) -> MutationFailure {
 fn replay(receipt: Receipt, digest: &str, id: &str) -> WriteResult<MutationOutcome> {
     if receipt.digest != digest {
         return Err(rejected("IDEMPOTENCY_CONFLICT", ErrorCategory::Conflict));
+    }
+    if let Some(minimized) = minimized_receipt(&receipt.state) {
+        if minimized.contact_point_id != id {
+            return Err(rejected("IDEMPOTENCY_CONFLICT", ErrorCategory::Conflict));
+        }
+        // Do not re-execute, resurrect or return historical personal values.
+        // GetContactPoint can still prove the exact original committed version.
+        return Err(rejected(
+            "CONTACT_POINTS_RECEIPT_MINIMIZED",
+            ErrorCategory::Conflict,
+        ));
     }
     let contact_point = decode(&receipt.state).map_err(|_| MutationFailure::CommitUnconfirmed {
         code: UNCONFIRMED,
@@ -491,6 +623,7 @@ pub(super) async fn list_page_typed(
             KindInput::Postal => "postal",
             KindInput::Web => "web",
             KindInput::Messaging => "messaging",
+            KindInput::Social => "social",
         };
         query.push_str(" AND json_extract(state,'$.kind')=?");
         params.push(JsValue::from_str(value));

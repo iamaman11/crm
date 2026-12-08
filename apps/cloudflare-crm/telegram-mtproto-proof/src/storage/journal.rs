@@ -24,6 +24,10 @@ pub(super) struct MessageRecord {
     text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     archived_text_hash: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media_kind: Option<crate::runtime_contract::RuntimeMediaKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attachment: Option<crate::runtime_contract::RuntimeAttachment>,
     deleted: bool,
 }
 
@@ -101,7 +105,9 @@ impl IndexPartition {
                 || message.sent_at <= 0
                 || message.edited_at.is_some_and(|date| date < message.sent_at)
                 || message.text.is_some()
-                || (message.deleted && message.archived_text_hash.is_some())
+                || !valid_attachment(message)
+                || (message.deleted
+                    && (message.archived_text_hash.is_some() || message.media_kind.is_some()))
             {
                 return Err(StoreError::Corrupt);
             }
@@ -277,7 +283,10 @@ pub(super) fn validate_records(snapshot: &Snapshot) -> Result<(), StoreError> {
                 || message.sent_at <= 0
                 || message.edited_at.is_some_and(|date| date < message.sent_at)
                 || (message.deleted
-                    && (message.text.is_some() || message.archived_text_hash.is_some()))
+                    && (message.text.is_some()
+                        || message.archived_text_hash.is_some()
+                        || message.media_kind.is_some()))
+                || !valid_attachment(message)
                 || (message.text.is_some() && message.archived_text_hash.is_some())
                 || (message.archived_text_hash.is_some()
                     && !snapshot
@@ -421,7 +430,9 @@ impl ProofJournal {
                     .filter(|(_, message)| {
                         !message.outgoing
                             && !message.deleted
-                            && (message.text.is_some() || message.archived_text_hash.is_some())
+                            && (message.text.is_some()
+                                || message.archived_text_hash.is_some()
+                                || message.media_kind.is_some())
                     })
                     .map(|(_, message)| InboundIdentity {
                         peer_user_id: message.peer_user_id,
@@ -492,6 +503,8 @@ impl ProofJournal {
                         sent_at: message.sent_at,
                         edited_at: message.edited_at,
                         text: message.text.clone(),
+                        media_kind: message.media_kind,
+                        attachment: message.attachment.clone(),
                         deleted: message.deleted,
                     })
                     .collect::<Vec<_>>();
@@ -828,7 +841,7 @@ impl ProofJournal {
                         .messages
                         .get(&message_key(inbound.peer_user_id, inbound.message_id))
                         .is_some_and(|message| {
-                            !message.outgoing && (message.deleted || message.text.is_some() || message.archived_text_hash.is_some())
+                            !message.outgoing && (message.deleted || message.text.is_some() || message.archived_text_hash.is_some() || message.media_kind.is_some())
                         })
                     || snapshot.replies.values().any(|reply| match reply.state {
                         ReplyState::Accepted { .. } | ReplyState::Sending | ReplyState::Unknown => false,
@@ -943,6 +956,8 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
                 edited_at: *edited_at,
                 text: Some(text.to_string()),
                 archived_text_hash: None,
+                media_kind: None,
+                attachment: None,
                 deleted: false,
             },
         ),
@@ -952,6 +967,9 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
             outgoing,
             sent_at,
             edited_at,
+            media_kind,
+            attachment,
+            caption,
         } => upsert_message(
             snapshot,
             *peer_user_id,
@@ -963,8 +981,10 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
                 outgoing: *outgoing,
                 sent_at: *sent_at,
                 edited_at: *edited_at,
-                text: None,
+                text: caption.as_ref().map(|value| value.to_string()),
                 archived_text_hash: None,
+                media_kind: Some(*media_kind),
+                attachment: attachment.clone(),
                 deleted: false,
             },
         ),
@@ -980,6 +1000,8 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
                 text.zeroize();
             }
             message.archived_text_hash = None;
+            message.media_kind = None;
+            message.attachment = None;
             if !message.deleted {
                 message.change_revision = snapshot
                     .revision
@@ -1025,6 +1047,13 @@ fn apply_event(snapshot: &mut Snapshot, event: &RecoveryEvent) -> Result<(), Sto
     }
 }
 
+fn valid_attachment(message: &MessageRecord) -> bool {
+    message
+        .attachment
+        .as_ref()
+        .is_none_or(|metadata| !message.deleted && metadata.valid_for(message.media_kind))
+}
+
 fn upsert_message(
     snapshot: &mut Snapshot,
     peer_user_id: i64,
@@ -1037,6 +1066,7 @@ fn upsert_message(
         || next.message_id != id
         || next.sent_at <= 0
         || next.edited_at.is_some_and(|date| date < next.sent_at)
+        || !valid_attachment(&next)
     {
         return Err(StoreError::InvalidState);
     }
@@ -1048,17 +1078,28 @@ fn upsert_message(
         if current.deleted || current.edited_at > next.edited_at {
             return Ok(());
         }
-        if current.edited_at == next.edited_at {
+        // Older journals recorded unsupported content without metadata.
+        // Enrich only that empty, non-deleted legacy observation on replay.
+        let legacy_unsupported = current.media_kind.is_none()
+            && current.text.is_none()
+            && current.archived_text_hash.is_none()
+            && next.media_kind.is_some();
+        if current.edited_at == next.edited_at && !legacy_unsupported {
             if let Some(hash) = current.archived_text_hash {
-                return if next
-                    .text
-                    .as_deref()
-                    .is_some_and(|text| text_hash(text) == hash)
+                return if current.media_kind == next.media_kind
+                    && (current.attachment == next.attachment || current.attachment.is_none())
+                    && next
+                        .text
+                        .as_deref()
+                        .is_some_and(|text| text_hash(text) == hash)
                 {
                     Ok(())
                 } else {
                     Err(StoreError::InvalidState)
                 };
+            }
+            if current.attachment.is_none() {
+                next.attachment = None;
             }
             next.change_revision = current.change_revision;
             return if current == &next {
@@ -1081,6 +1122,163 @@ mod tests {
     use super::*;
     use crate::{ProofScope, ProofStore};
     use zeroize::Zeroizing;
+
+    #[tokio::test]
+    async fn lost_ack_at_native_send_boundary_reconciles_without_second_effect() {
+        use crate::reply::{SendGate, invoke_fenced_reply};
+        use std::{cell::Cell, future::pending};
+
+        let directory = super::super::tests::private_directory();
+        let scope = ProofScope::new(10, 1, 1).unwrap();
+        let key = || Zeroizing::new([3; 32]);
+        let (session, mut journal) = ProofStore::create(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        journal
+            .initialize(10, RecoveryCursor::new(10, 0, 100, 1).unwrap())
+            .unwrap();
+        journal
+            .0
+            .change(|snapshot| {
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::Text {
+                        peer_user_id: 20,
+                        message_id: 17,
+                        outgoing: false,
+                        sent_at: 101,
+                        edited_at: None,
+                        text: Zeroizing::new("test inbound".into()),
+                    },
+                )
+            })
+            .unwrap();
+        let inbound = InboundIdentity {
+            peer_user_id: 20,
+            message_id: 17,
+        };
+        let intent = ReplyIntent::new(20, 17, 91, Zeroizing::new("test reply".into())).unwrap();
+        let effects = Cell::new(0);
+        let mut gate = SendGate::Ready;
+        // The injected provider effect occurs once, then the response never
+        // arrives. Drop the exact production send-boundary future at this point.
+        {
+            let (notify, effect) = tokio::sync::oneshot::channel();
+            let effects = &effects;
+            let call = invoke_fenced_reply(
+                &mut gate,
+                &mut journal,
+                10,
+                inbound,
+                &intent,
+                || async move {
+                    effects.set(effects.get() + 1);
+                    notify.send(()).unwrap();
+                    pending::<SendOutcome>().await
+                },
+            );
+            tokio::pin!(call);
+            tokio::select! {
+                result = &mut call => panic!("unexpected send completion: {result:?}"),
+                result = effect => result.unwrap(),
+            }
+        }
+        assert_eq!(effects.get(), 1);
+        assert_eq!(gate, SendGate::AwaitingReceipt(91));
+        drop(session);
+        drop(journal);
+
+        let (_session, mut journal) = ProofStore::restore(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        assert_eq!(journal.outcome(91).unwrap(), Some(SendOutcome::Unknown));
+        let mut gate = SendGate::Ready;
+        // Restart cannot send the uncertain intention again.
+        let replay = invoke_fenced_reply(&mut gate, &mut journal, 10, inbound, &intent, || async {
+            effects.set(effects.get() + 1);
+            SendOutcome::Accepted { message_id: 18 }
+        })
+        .await;
+        assert_eq!(replay, Err(ProviderError::JournalUnconfirmed));
+        assert_eq!(effects.get(), 1);
+        journal.observe_mapping(999, 19).unwrap();
+        assert_eq!(journal.outcome(91).unwrap(), Some(SendOutcome::Unknown));
+        journal.observe_mapping(91, 18).unwrap();
+        journal.observe_mapping(91, 18).unwrap();
+        assert!(journal.observe_mapping(91, 19).is_err());
+        assert_eq!(
+            journal.outcome(91).unwrap(),
+            Some(SendOutcome::Accepted { message_id: 18 })
+        );
+        assert_eq!(journal.accepted_replies(10).unwrap().len(), 1);
+        assert_eq!(effects.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn revoked_session_blocks_native_send_boundary_before_provider_effect() {
+        use crate::reply::{SendGate, invoke_fenced_reply};
+        use std::cell::Cell;
+
+        let directory = super::super::tests::private_directory();
+        let scope = ProofScope::new(10, 1, 1).unwrap();
+        let key = || Zeroizing::new([3; 32]);
+        let (session, mut journal) = ProofStore::create(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        journal
+            .initialize(10, RecoveryCursor::new(10, 0, 100, 1).unwrap())
+            .unwrap();
+        journal
+            .0
+            .change(|snapshot| {
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::Text {
+                        peer_user_id: 20,
+                        message_id: 17,
+                        outgoing: false,
+                        sent_at: 101,
+                        edited_at: None,
+                        text: Zeroizing::new("test inbound".into()),
+                    },
+                )
+            })
+            .unwrap();
+        let inbound = InboundIdentity {
+            peer_user_id: 20,
+            message_id: 17,
+        };
+        let effects = Cell::new(0);
+        let mut gate = SendGate::Ready;
+        let first = ReplyIntent::new(20, 17, 91, Zeroizing::new("first reply".into())).unwrap();
+        let accepted =
+            invoke_fenced_reply(&mut gate, &mut journal, 10, inbound, &first, || async {
+                effects.set(effects.get() + 1);
+                SendOutcome::Accepted { message_id: 18 }
+            })
+            .await;
+        assert_eq!(accepted, Ok(SendOutcome::Accepted { message_id: 18 }));
+        assert_eq!(gate, SendGate::Ready);
+        let next = ReplyIntent::new(20, 17, 92, Zeroizing::new("second reply".into())).unwrap();
+
+        // The real logout barrier commits after preparation but before the
+        // native journal permits another provider write.
+        session.begin_revocation().unwrap();
+        let blocked = invoke_fenced_reply(&mut gate, &mut journal, 10, inbound, &next, || async {
+            effects.set(effects.get() + 1);
+            SendOutcome::Accepted { message_id: 19 }
+        })
+        .await;
+        assert_eq!(blocked, Err(ProviderError::JournalUnconfirmed));
+        assert_eq!(gate, SendGate::JournalUnconfirmed);
+        assert_eq!(effects.get(), 1);
+        drop(session);
+        drop(journal);
+        assert!(matches!(
+            ProofStore::restore(directory.path(), scope, key()),
+            Err(StoreError::RevocationPending)
+        ));
+    }
 
     #[test]
     fn committed_intention_survives_restart_and_unknown_never_resends() {
@@ -1367,6 +1565,70 @@ mod tests {
         journal
             .mark_sending_at(10, next_inbound, &next, 133)
             .unwrap();
+    }
+
+    #[test]
+    fn unavailable_media_caption_survives_projection_and_delete() {
+        use crate::runtime_contract::RuntimeMediaKind;
+        let directory = super::super::tests::private_directory();
+        let scope = ProofScope::new(10, 1, 1).unwrap();
+        let key = || Zeroizing::new([3; 32]);
+        let (_session, mut journal) = ProofStore::create(directory.path(), scope, key())
+            .unwrap()
+            .into_parts();
+        journal
+            .initialize(10, RecoveryCursor::new(10, 0, 100, 1).unwrap())
+            .unwrap();
+        let event = || RecoveryEvent::UnsupportedMessage {
+            peer_user_id: 20,
+            message_id: 17,
+            outgoing: false,
+            sent_at: 101,
+            edited_at: None,
+            media_kind: RuntimeMediaKind::Document,
+            attachment: Some(crate::runtime_contract::RuntimeAttachment {
+                source_id: "9223372036854775807".into(),
+                media_type: Some("application/pdf".into()),
+                size_bytes: Some("12345".into()),
+            }),
+            caption: Some(Zeroizing::new("caption".into())),
+        };
+        journal
+            .0
+            .change(|snapshot| apply_event(snapshot, &event()))
+            .unwrap();
+        let (items, cursor, _, _) = journal.messages_after(None, 10).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].media_kind, Some(RuntimeMediaKind::Document));
+        assert_eq!(
+            items[0].attachment.as_ref().unwrap().source_id,
+            "9223372036854775807"
+        );
+        assert_eq!(items[0].text.as_deref(), Some("caption"));
+        journal.acknowledge_messages(cursor.unwrap()).unwrap();
+        journal
+            .0
+            .change(|snapshot| apply_event(snapshot, &event()))
+            .unwrap();
+        assert!(journal.messages_after(cursor, 10).unwrap().0.is_empty());
+        journal
+            .0
+            .change(|snapshot| {
+                apply_event(
+                    snapshot,
+                    &RecoveryEvent::Deleted {
+                        peer_user_id: 20,
+                        message_id: 17,
+                    },
+                )
+            })
+            .unwrap();
+        let (items, _, _, _) = journal.messages_after(cursor, 10).unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].deleted);
+        assert!(items[0].media_kind.is_none());
+        assert!(items[0].attachment.is_none());
+        assert!(items[0].text.is_none());
     }
 
     #[test]

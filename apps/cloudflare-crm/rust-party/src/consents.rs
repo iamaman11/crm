@@ -90,6 +90,7 @@ pub(super) struct ConsentDecision {
     pub(super) allowed: bool,
     pub(super) reason: CommunicationAuthorizationReason,
     pub(super) determining_ids: Vec<String>,
+    pub(super) blocking_restriction_id: Option<String>,
 }
 pub(super) use super::d1_write::OwnerFailure as OperationFailure;
 use super::d1_write::Receipt;
@@ -139,6 +140,69 @@ pub(super) async fn stored(
     .first::<Row>(None)
     .await?;
     row.map(|found| decode(&found.state)).transpose()
+}
+
+/// Read the exact current original authorization under the approved case
+/// and live membership in the same statement as the payload selection.
+pub(super) fn prepare_approved_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+    targets: &[(String, u64)],
+) -> Result<worker::d1::D1PreparedStatement> {
+    let targets = serde_json::to_string(targets)
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    bind(
+        db,
+        "SELECT a.state FROM crm_consent_records a
+         JOIN crm_privacy_approved_party_export_target v
+           ON v.tenant=a.tenant AND v.party_id=a.party_id
+         JOIN json_each(?) i ON a.id=json_extract(i.value,'$[0]')
+           AND a.version=json_extract(i.value,'$[1]')
+         WHERE a.tenant=? AND v.case_id=? AND v.case_version=?
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=a.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')
+         ORDER BY a.id",
+        &[
+            JsValue::from_str(&targets),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_disclosure(
+    result: &worker::D1Result,
+) -> Result<Vec<ConsentAuthorization>> {
+    result
+        .results::<Row>()?
+        .into_iter()
+        .map(|row| decode(&row.state))
+        .collect()
+}
+
+pub(super) async fn load_for_approved_disclosure(
+    db: &D1Database,
+    actor: &access::Actor,
+    case_id: &str,
+    case_version: u64,
+    authorization_id: &str,
+    source_version: u64,
+) -> Result<Option<ConsentAuthorization>> {
+    prepare_approved_disclosure(
+        db,
+        actor,
+        case_id,
+        case_version,
+        &[(authorization_id.to_owned(), source_version)],
+    )?
+    .first::<Row>(None)
+    .await?
+    .map(|row| decode(&row.state))
+    .transpose()
 }
 
 async fn party_exists(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
@@ -736,6 +800,23 @@ pub(super) async fn evaluate_typed(
         .collect();
     let decision = evaluate_communication_authorization(&scope, applicable.iter().copied())
         .map_err(|e| worker::Error::RustError(e.code))?;
+    // Same frozen consumer decision contract: ActiveDeny also blocks
+    // operational support, unlike NoApplicableGrant. Do not invent a
+    // Consent authorization; return the separate original Privacy reference.
+    let blocking_restriction_id = super::customer_privacy::active_communication_restriction(
+        db,
+        tenant,
+        scope.party_ref.as_str(),
+    )
+    .await?;
+    if blocking_restriction_id.is_some() {
+        return Ok(Ok(ConsentDecision {
+            allowed: false,
+            reason: CommunicationAuthorizationReason::ActiveDeny,
+            determining_ids: Vec::new(),
+            blocking_restriction_id,
+        }));
+    }
     Ok(Ok(ConsentDecision {
         allowed: decision.allowed,
         reason: decision.reason,
@@ -744,6 +825,7 @@ pub(super) async fn evaluate_typed(
             .iter()
             .map(|id| id.as_str().to_owned())
             .collect(),
+        blocking_restriction_id: None,
     }))
 }
 pub(super) async fn list_page_typed(

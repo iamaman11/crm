@@ -703,6 +703,22 @@ pub fn action_plan_state_descriptor_hash() -> [u8; 32] {
     Sha256::digest(ACTION_PLAN_STATE_DESCRIPTOR).into()
 }
 
+/// Reference-only classification for a known resource. The complete plan
+/// builder uses the same rules, but this result cannot authorize execution.
+pub fn preview_resource_action(
+    case_kind: PrivacyCaseKind,
+    owner_module_id: &ModuleId,
+    resource: &ScopeResource,
+) -> Result<(PlannedPrivacyAction, PrivacyPlanReason), PrivacyPlanningError> {
+    classify_action(
+        case_kind,
+        resource.evidence_class(),
+        false,
+        owner_module_id,
+        resource.resource_id(),
+    )
+}
+
 fn classify_action(
     case_kind: PrivacyCaseKind,
     evidence_class: EvidenceClass,

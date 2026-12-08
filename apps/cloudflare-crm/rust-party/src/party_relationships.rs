@@ -144,6 +144,136 @@ pub(super) async fn load(
     .map(|row| decoded(&row.state))
     .transpose()
 }
+pub(super) async fn privacy_minimized(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT state FROM crm_privacy_relationship_minimizations WHERE tenant=? AND relationship_id=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(id)],
+    )?
+    .first::<Row>(None)
+    .await?
+    .is_some())
+}
+
+pub(super) async fn prepare_privacy_minimization(
+    db: &D1Database,
+    tenant: &str,
+    subject: &str,
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    key: &str,
+    at: i64,
+) -> Result<Option<Value>> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    let invalid = || worker::Error::RustError("RELATIONSHIP_PRIVACY_MINIMIZATION_INVALID".into());
+    let id = attempt.resource_id().as_str();
+    let relationship = load(db, tenant, id).await?.ok_or_else(invalid)?;
+    let source_version = relationship.version();
+    let other = if relationship.from_party_ref().as_str() == subject {
+        relationship.to_party_ref().as_str()
+    } else if relationship.to_party_ref().as_str() == subject {
+        relationship.from_party_ref().as_str()
+    } else {
+        return Err(invalid());
+    };
+    if u64::try_from(source_version).ok() != Some(attempt.resource_version())
+        || attempt.owner_module_id().as_str() != crm_party_relationships::MODULE_ID
+        || attempt.resource_type() != "crm.party-relationships.party-relationship"
+        || attempt.action_code() != "anonymize"
+        || privacy_minimized(db, tenant, id).await?
+        || at < relationship.updated_at_unix_nanos()
+    {
+        return Err(invalid());
+    }
+    // A counterparty hold must preserve this shared business relationship.
+    if bind(
+        db,
+        "SELECT state FROM crm_privacy_legal_holds WHERE tenant=? AND party_id=? AND status='active' LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(other)],
+    )?
+    .first::<Row>(None)
+    .await?
+    .is_some()
+    {
+        return Ok(None);
+    }
+    // Match the existing owner privacy policy: retain topology and semantics,
+    // retire the relationship, and remove temporal validity.
+    let mut snapshot = relationship.snapshot();
+    snapshot.status = PartyRelationshipStatus::Inactive;
+    snapshot.valid_from_unix_nanos = None;
+    snapshot.valid_until_unix_nanos = None;
+    snapshot.updated_at_unix_nanos = at;
+    snapshot.version = source_version.checked_add(1).ok_or_else(invalid)?;
+    let minimized = PartyRelationship::rehydrate(snapshot)
+        .map_err(|error| worker::Error::RustError(error.code))?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(|error| worker::Error::RustError(error.code))?;
+    let attempt_state = String::from_utf8(
+        encode_owner_action_attempt_state(attempt)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid())?;
+    let outcome_state = String::from_utf8(
+        encode_owner_action_outcome_state(&outcome)
+            .map_err(|error| worker::Error::RustError(error.code))?,
+    )
+    .map_err(|_| invalid())?;
+    Ok(Some(json!({
+        "relationship_id": id,
+        "source_version": source_version,
+        "result_version": minimized.version(),
+        "state": encoded(&minimized)?,
+        "attempt_state": attempt_state,
+        "outcome_state": outcome_state,
+        "idem_key": key,
+        "idem_digest": digest("privacy-minimize", id, &attempt_state)?
+    })))
+}
+
+pub(super) fn prepare_approved_disclosure(
+    db: &D1Database,
+    actor: &super::access::Actor,
+    case_id: &str,
+    case_version: u64,
+    targets: &[(String, u64)],
+) -> Result<worker::d1::D1PreparedStatement> {
+    let targets = serde_json::to_string(targets)
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    bind(
+        db,
+        "SELECT r.state FROM crm_party_relationship_records r
+         JOIN crm_privacy_approved_party_export_target v
+           ON v.tenant=r.tenant AND (r.from_party=v.party_id OR r.to_party=v.party_id)
+         JOIN json_each(?) i ON r.id=json_extract(i.value,'$[0]')
+           AND r.version=json_extract(i.value,'$[1]')
+         WHERE r.tenant=? AND v.case_id=? AND v.case_version=?
+           AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=r.tenant
+            AND u.email=? AND u.active=1 AND u.role='admin')
+         ORDER BY r.id",
+        &[
+            JsValue::from_str(&targets),
+            JsValue::from_str(&actor.tenant),
+            JsValue::from_str(case_id),
+            JsValue::from_str(&case_version.to_string()),
+            JsValue::from_str(&actor.identity),
+        ],
+    )
+}
+
+pub(super) fn decode_approved_disclosure(
+    result: &worker::D1Result,
+) -> Result<Vec<PartyRelationship>> {
+    result
+        .results::<Row>()?
+        .into_iter()
+        .map(|row| decoded(&row.state))
+        .collect()
+}
+
 async fn party_exists(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
     Ok(bind(
         db,
@@ -154,6 +284,49 @@ async fn party_exists(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
     .await?
     .is_some())
 }
+// Active parent/subsidiary topology is checked before mutation and again
+// by D1 in the owner transaction. All other configurable relationships
+// retain their original semantics. UNION terminates even on legacy cycles.
+async fn hierarchy_conflict(
+    db: &D1Database,
+    tenant: &str,
+    relationship: &PartyRelationship,
+) -> Result<bool> {
+    if relationship.relationship_type().code() != "parent_subsidiary"
+        || relationship.status() != PartyRelationshipStatus::Active
+    {
+        return Ok(false);
+    }
+    let from = relationship.from_party_ref().as_str();
+    let to = relationship.to_party_ref().as_str();
+    let id = relationship.party_relationship_id().as_str();
+    let row = bind(
+        db,
+        "WITH RECURSIVE descendants(party_id) AS (
+           SELECT ? UNION SELECT r.to_party FROM crm_party_relationship_records r
+           JOIN descendants d ON r.from_party=d.party_id
+           WHERE r.tenant=? AND r.id<>? AND json_extract(r.state,'$.status')='active'
+             AND json_extract(r.state,'$.relationship_type.code')='parent_subsidiary'
+         )
+         SELECT 1 AS present WHERE EXISTS(SELECT 1 FROM descendants WHERE party_id=?)
+          OR EXISTS(SELECT 1 FROM crm_party_relationship_records r WHERE r.tenant=? AND r.id<>?
+           AND r.to_party=? AND json_extract(r.state,'$.status')='active'
+           AND json_extract(r.state,'$.relationship_type.code')='parent_subsidiary')",
+        &[
+            JsValue::from_str(to),
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_str(from),
+            JsValue::from_str(tenant),
+            JsValue::from_str(id),
+            JsValue::from_str(to),
+        ],
+    )?
+    .first::<Value>(None)
+    .await?;
+    Ok(row.is_some())
+}
+
 // ONE persistence implementation, shared by native Connect and the blocked
 // historical HTTP surface; original crm-party-relationships owns all rules.
 pub(super) async fn create_typed(
@@ -260,6 +433,12 @@ pub(super) async fn create_typed(
             )));
         }
     };
+    if hierarchy_conflict(db, tenant, &relationship).await? {
+        return Ok(Err(MutationFailure::domain(
+            "PARTY_RELATIONSHIPS_HIERARCHY_CONFLICT",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
     let stored = encoded(&relationship)?;
     let r=bind(db,"INSERT INTO crm_party_relationship_records(tenant,id,from_party,to_party,state,version,idem_key,idem_digest,request_id,actor) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
         &[JsValue::from_str(tenant),
@@ -333,6 +512,12 @@ pub(super) async fn update_typed(
             ErrorCode::NotFound,
         )));
     };
+    if privacy_minimized(db, tenant, id).await? {
+        return Ok(Err(MutationFailure::domain(
+            "PARTY_RELATIONSHIPS_PRIVACY_MINIMIZED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
     let from = input
         .valid_from
         .resolve(relationship.valid_from_unix_nanos());
@@ -353,6 +538,12 @@ pub(super) async fn update_typed(
             } else {
                 ErrorCode::InvalidArgument
             },
+        )));
+    }
+    if hierarchy_conflict(db, tenant, &relationship).await? {
+        return Ok(Err(MutationFailure::domain(
+            "PARTY_RELATIONSHIPS_HIERARCHY_CONFLICT",
+            ErrorCode::FailedPrecondition,
         )));
     }
     let stored = encoded(&relationship)?;

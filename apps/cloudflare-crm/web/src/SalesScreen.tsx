@@ -1,7 +1,9 @@
+import {QuoteGrantPanel} from "./QuoteGrantPanel";
 import {useCallback,useEffect,useRef,useState} from "react";
+import type {ReactNode} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
-import {DealStatus,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment} from "@ultimate-crm/client/cloudflare";
+import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogItem,PriceBook,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
+import {DealStatus,DealCloseClassification,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,MemberRole,PipelineStageForwardMode,PipelineStageBackwardMode} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
@@ -14,22 +16,66 @@ import {navigateTo} from "./navigation";
 import {minorUnits,decimalUnits,moneyText,basisPoints,percent,weightedMoneyText} from "./money";
 import {allPipelines} from "./salesPipelineCatalog";
 import styles from "./App.module.css";
-import {allOwners,ownerValue,ownerWire,ownerLabel} from "./ownerCatalog";
+import {allOwners,ownerValue,ownerWire,ownerLabel,type ownerChoices} from "./ownerCatalog";
 import {allTerritories} from "./SalesCoverage";
 import {RoutingExplanation} from "./SalesRouting";
 
 type EditorMode="create"|"edit"|"advance"|"close"|"reopen"|null;
-type StageDraft={stageId:string;name:string;probability:string;archived:boolean};
+type StageCriteriaDraft={requireAmount:boolean;requirePrimaryContact:boolean;requireExpectedCloseDate:boolean;adminOnly:boolean};
+type StageDraft={stageId:string;name:string;probability:string;archived:boolean;entry:StageCriteriaDraft;exit:StageCriteriaDraft;allowSkip:boolean;allowRegression:boolean;requireSkipReason:boolean;targetSeconds:string;slaSeconds:string;exitChecklist:{itemId:string;label:string}[]};
+const emptyStageCriteria=():StageCriteriaDraft=>({requireAmount:false,requirePrimaryContact:false,requireExpectedCloseDate:false,adminOnly:false});
+const stageRuleFields:ReadonlyArray<{key:keyof StageCriteriaDraft;label:string}>=[
+  {key:"requireAmount",label:"Сумма сделки"},
+  {key:"requirePrimaryContact",label:"Основной контакт"},
+  {key:"requireExpectedCloseDate",label:"Плановая дата завершения"},
+  {key:"adminOnly",label:"Только администратор"}
+];
+const newStageDraft=(name:string,probability:string):StageDraft=>({
+  stageId:newId(),name,probability,archived:false,entry:emptyStageCriteria(),exit:emptyStageCriteria(),allowSkip:true,allowRegression:false,requireSkipReason:false,targetSeconds:"",slaSeconds:"",exitChecklist:[]
+});
+function readStageCriteria(value:StageCriteriaDraft|undefined):StageCriteriaDraft{
+  return value?{
+    requireAmount:value.requireAmount,requirePrimaryContact:value.requirePrimaryContact,
+    requireExpectedCloseDate:value.requireExpectedCloseDate,adminOnly:value.adminOnly
+  }:emptyStageCriteria();
+}
+function optionalDuration(value:string):number|undefined{
+  if(!value.trim())return undefined;
+  const seconds=Number(value);
+  if(!Number.isInteger(seconds)||seconds<=0||seconds>4294967295)throw Error("Укажите положительное целое число секунд");
+  return seconds;
+}
+function stageRulesWire(stage:StageDraft){
+  const target=optionalDuration(stage.targetSeconds),sla=optionalDuration(stage.slaSeconds);
+  if(target!==undefined&&sla!==undefined&&target>sla)throw Error("Целевое время не может превышать SLA");
+  const entry=Object.values(stage.entry).some(Boolean)?stage.entry:undefined;
+  const exit=Object.values(stage.exit).some(Boolean)?stage.exit:undefined;
+  return entry||exit||!stage.allowSkip||stage.allowRegression||stage.requireSkipReason||target!==undefined||sla!==undefined||stage.exitChecklist.length>0?{
+    ...(entry?{entry}:{}),...(exit?{exit}:{}),...(!stage.allowSkip?{forwardMode:PipelineStageForwardMode.NEXT_ACTIVE}:{}),
+    ...(stage.allowRegression?{backwardMode:PipelineStageBackwardMode.WITH_REASON}:{}),
+    ...(stage.requireSkipReason?{requireSkipReason:true}:{}),
+    ...(target!==undefined?{targetDurationSeconds:target}:{}),...(sla!==undefined?{slaDurationSeconds:sla}:{}),
+    ...(stage.exitChecklist.length?{exitChecklist:stage.exitChecklist.map(item=>({itemId:item.itemId,label:item.label.trim()}))}:{})
+  }:undefined;
+}
 // A no-op cursor reset must retain referential identity so useQuery does not
 // abort and reissue every stage read on route/catalog reconciliation.
 const EMPTY_STAGE_CURSORS:Readonly<Record<string,string>>=Object.freeze({});
 function stageDrafts(pipeline?:SalesPipeline):StageDraft[] {
   return pipeline?.stages.map(stage=>({
     stageId:stage.stageId,name:stage.name,probability:percent(stage.probabilityBasisPoints),
-    archived:stage.archived
+    archived:stage.archived,
+    entry:readStageCriteria(stage.rules?.entry),
+    exit:readStageCriteria(stage.rules?.exit),
+    allowSkip:stage.rules?.forwardMode!==PipelineStageForwardMode.NEXT_ACTIVE,
+    allowRegression:stage.rules?.backwardMode===PipelineStageBackwardMode.WITH_REASON,
+    requireSkipReason:stage.rules?.requireSkipReason??false,
+    targetSeconds:stage.rules?.targetDurationSeconds?.toString()??"",
+    slaSeconds:stage.rules?.slaDurationSeconds?.toString()??"",
+    exitChecklist:stage.rules?.exitChecklist.map(item=>({itemId:item.itemId,label:item.label}))??[]
   }))??[
-    {stageId:newId(),name:"Первичный контакт",probability:"10",archived:false},
-    {stageId:newId(),name:"Квалификация",probability:"40",archived:false}
+    newStageDraft("Первичный контакт","10"),
+    newStageDraft("Квалификация","40")
   ];
 }
 async function allSalesViews(signal:AbortSignal):Promise<SalesDealView[]> {
@@ -45,9 +91,9 @@ async function allSalesViews(signal:AbortSignal):Promise<SalesDealView[]> {
   } while(cursor);
   return all;
 }
-export function SalesScreen({initialAccountId="",initialSearch="",initialViewId="",initialPipelineId="",focusedDealId="",initialOwner=""}:{
+export function SalesScreen({initialAccountId="",initialSearch="",initialViewId="",initialPipelineId="",focusedDealId="",focusedQuoteId="",initialOwner=""}:{
   initialAccountId?:string;initialSearch?:string;initialViewId?:string;
-  initialPipelineId?:string;focusedDealId?:string;initialOwner?:string;
+  initialPipelineId?:string;focusedDealId?:string;focusedQuoteId?:string;initialOwner?:string;
 }) {
   const [stageCursors,setStageCursors]=useState<Readonly<Record<string,string>>>(EMPTY_STAGE_CURSORS);
   // Native DnD is presentation only: the existing confirmed advance form
@@ -56,6 +102,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     dealId:string;pipelineId:string;stageId:string
   }|null>(null);
   const [droppedStageId,setDroppedStageId]=useState("");
+  const [transferPipelineId,setTransferPipelineId]=useState("");
   const [allDealsCursor,setAllDealsCursor]=useState("");
   const [status,setStatus]=useState("");
   const [owner,setOwner]=useState(initialOwner);
@@ -113,6 +160,8 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   const [expandedDeal,setExpandedDeal]=useState("");
   const [detailRevision,setDetailRevision]=useState(0);
   const [pipelineEditor,setPipelineEditor]=useState<SalesPipeline|"new"|null>(null);
+  const [stageMigration,setStageMigration]=useState<Record<string,{targetStageId:string;reasonCode:string}>>({});
+  const [pipelineCloneSource,setPipelineCloneSource]=useState<SalesPipeline|undefined>();
   const [pipelineDraftId,setPipelineDraftId]=useState<string>(newId);
   const [pipelineName,setPipelineName]=useState("");
   const [pipelineArchived,setPipelineArchived]=useState(false);
@@ -308,9 +357,10 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     setAdvance(mode==="edit"?undefined:value);
     setCreditTeam("");setCreditTerritory("");
     setDroppedStageId(mode==="advance"?droppedOn:"");
+    setTransferPipelineId("");
     setEditorMode(mode);mutation.changed();
   };
-  const editPipeline=async(pipeline?:SalesPipeline)=>{
+  const editPipeline=async(pipeline?:SalesPipeline,clone=false)=>{
     if(pipelineMutation.busy||pipelineMutation.pending)return;
     try {
       // A catalog mutation may have committed before the React list re-renders.
@@ -318,10 +368,13 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       // never with a stale render's SalesPipeline snapshot.
       const current=pipeline?(await api.deals.getPipeline({pipelineId:pipeline.pipelineId})).pipeline:undefined;
       if(pipeline&&!current)throw Error("Воронка не найдена");
-      setPipelineEditor(current??"new");
-      setPipelineDraftId(current?.pipelineId??newId());
-      setPipelineName(current?.name??"");
-      setPipelineArchived(current?.archived??false);
+      const source=clone?current:undefined;
+      setPipelineCloneSource(source);
+      setStageMigration({});
+      setPipelineEditor(source?"new":current??"new");
+      setPipelineDraftId(source?newId():current?.pipelineId??newId());
+      setPipelineName(source?source.name+" — копия":current?.name??"");
+      setPipelineArchived(source?false:current?.archived??false);
       setStageEdits(stageDrafts(current));
       setPipelineDirty(false);
       pipelineMutation.changed();
@@ -344,7 +397,14 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   };
   const columns=activePipeline?.stages??[];
   const advancePipeline=pipelines.find(p=>p.pipelineId===advance?.stage?.pipelineId);
-  const nextStages=!advancePipeline?.archived?advancePipeline?.stages.filter(s=>!s.archived&&s.ordinal>(advance?.stage?.ordinal??0))??[]:[];
+  const sourceStage=advancePipeline?.stages.find(s=>s.stageId===advance?.stage?.stageId);
+  const forwardStages=advancePipeline?.stages.filter(s=>!s.archived&&s.ordinal>(sourceStage?.ordinal??0))??[];
+  const transferPipelines=pipelines.filter(p=>!p.archived&&p.pipelineId!==advancePipeline?.pipelineId&&p.stages.some(s=>!s.archived));
+  const transferPipeline=transferPipelines.find(p=>p.pipelineId===transferPipelineId);
+  const nextStages=transferPipeline?transferPipeline.stages.filter(s=>!s.archived):!advancePipeline?.archived&&sourceStage?[
+    ...(sourceStage.rules?.forwardMode===PipelineStageForwardMode.NEXT_ACTIVE?forwardStages.slice(0,1):forwardStages),
+    ...(sourceStage.rules?.backwardMode===PipelineStageBackwardMode.WITH_REASON?advancePipeline?.stages.filter(s=>!s.archived&&s.ordinal<sourceStage.ordinal)??[]:[])
+  ]:[];
   const readyStage=!activePipeline?.archived?activePipeline?.stages.find(s=>!s.archived):undefined;
   // Do not interpret monetary values until the authoritative catalog arrives.
   if(!pipelinesQuery.data)return <>
@@ -376,13 +436,15 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         onAdvance={()=>void open(focusedDealId,"advance")}
         onClose={()=>void open(focusedDealId,"close")}
         onReopen={()=>void open(focusedDealId,"reopen")}/>
-      <QuotePanel key={focusedDealId} dealId={focusedDealId}/>
+      <QuotePanel key={focusedDealId+":"+focusedQuoteId} dealId={focusedDealId} initialQuoteId={focusedQuoteId} choices={ownerChoices}/>
     </section>:<>
     <PageHeader title="Сделки" description="Сначала все сделки из всех воронок. Выберите воронку для Kanban: количество по этапам вычисляется на сервере, колонки имеют независимую пагинацию." actions={<>
       <Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
         onClick={()=>void editPipeline()}>Создать воронку</Button>{" "}
       {activePipeline&&<Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
         onClick={()=>void editPipeline(activePipeline)}>Настроить воронку</Button>}{" "}
+       {activePipeline&&<Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
+         onClick={()=>void editPipeline(activePipeline,true)}>Копировать воронку</Button>}{" "}
       <Button disabled={mutation.busy||mutation.pending||editorRead.busy||!activePipeline||!readyStage} onClick={()=>{
         setSelected(undefined);setAdvance(undefined);setFormAccountId(accountId);
         setProbabilityChoice(String(ProbabilitySource.STAGE_DEFAULT));
@@ -393,6 +455,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     <QueryNotice query={pipelinesQuery}/>
     <p><a href="#insights">Портфельная аналитика всех воронок, прогноз и операционные риски</a>
       {" · "}<a href="#workday">Рабочий день</a></p>
+    <QuoteWorkQueue/>
     <section aria-label="Сохранённые представления">
       <h2>Сохранённые представления</h2>
       <p>Именованные фильтры доступны в этом рабочем пространстве. Применение
@@ -659,7 +722,9 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         const source=columns.find(s=>s.stageId===draggingDeal?.stageId);
         const acceptsDrop=!!draggingDeal&&draggingDeal.pipelineId===activePipeline.pipelineId&&
           !activePipeline.archived&&!stage.archived&&!!source&&
-          stage.ordinal>source.ordinal;
+          (stage.ordinal>source.ordinal&&(source.rules?.forwardMode!==PipelineStageForwardMode.NEXT_ACTIVE||
+            columns.find(s=>!s.archived&&s.ordinal>source.ordinal)?.stageId===stage.stageId)||
+            stage.ordinal<source.ordinal&&source.rules?.backwardMode===PipelineStageBackwardMode.WITH_REASON);
         return <section key={stage.stageId} aria-label={"Этап "+stage.name}
           className={styles.boardColumn+(acceptsDrop?" "+styles.boardDropReady:"")}
           onDragOver={event=>{
@@ -732,7 +797,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     {activePipeline&&!query.busy&&query.data?.every(entry=>entry.totalCount===0n)&&<p>В выбранной воронке сделок пока нет.</p>}
 
     <RecordPanel open={pipelineEditor!==null} dirty={pipelineDirty}
-      title={pipelineEditor==="new"?"Новая воронка":"Настройка воронки"}
+      title={pipelineCloneSource?"Копирование воронки":pipelineEditor==="new"?"Новая воронка":"Настройка воронки"}
       onClose={()=>{
         if(pipelineMutation.busy||pipelineMutation.pending)return;
         if(!pipelineDirty||window.confirm("Несохранённые изменения воронки будут потеряны. Закрыть?"))
@@ -741,13 +806,18 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       <form onChange={()=>{pipelineMutation.changed();setPipelineDirty(true);}} onSubmit={e=>{
         e.preventDefault();
         void pipelineMutation.runIntent(()=>{
-          const stages=stageEdits.map(stage=>({
-            stageId:stage.stageId,name:stage.name,
-            probabilityBasisPoints:basisPoints(stage.probability),archived:stage.archived
-          }));
+          const stages=stageEdits.map(stage=>{
+            const rules=stageRulesWire(stage);
+            return {
+              stageId:stage.stageId,name:stage.name,
+              probabilityBasisPoints:basisPoints(stage.probability),archived:stage.archived,
+              ...(rules?{rules}:{})
+            };
+          });
           if(pipelineEditor==="new")return prepareMutation(
             api.deals.createPipeline,{
-              pipelineId:pipelineDraftId,name:pipelineName,stages,
+              pipelineId:pipelineDraftId,name:pipelineName,
+              ...(pipelineCloneSource?{cloneFrom:{pipelineId:pipelineCloneSource.pipelineId,version:pipelineCloneSource.version}}:{stages}),
               precondition:{idempotencyKey:pipelineMutation.key}
             },pipelineDraftId
           );
@@ -755,6 +825,11 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
             api.deals.updatePipeline,{
               pipelineId:pipelineEditor.pipelineId,name:pipelineName,stages,
               archived:pipelineArchived,
+              migration:pipelineEditor.stages.flatMap(source=>{
+                const mapping=stageMigration[source.stageId];
+                return !source.archived&&!stages.some(stage=>stage.stageId===source.stageId&&!stage.archived)&&mapping?.targetStageId?
+                  [{sourceStageId:source.stageId,targetStageId:mapping.targetStageId,reasonCode:mapping.reasonCode}]:[];
+              }),
               precondition:{idempotencyKey:pipelineMutation.key,
                 expectedVersion:pipelineEditor.version}
             },pipelineEditor.pipelineId
@@ -776,6 +851,19 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           <input type="checkbox" checked={pipelineArchived} onChange={e=>setPipelineArchived(e.target.checked)}/>
           Архивировать воронку
         </label>}
+        {pipelineEditor&&pipelineEditor!=="new"&&!pipelineArchived&&pipelineEditor.stages.filter(source=>!source.archived&&!stageEdits.some(stage=>stage.stageId===source.stageId&&!stage.archived)).map(source=><fieldset key={source.stageId}>
+          <legend>Миграция активных сделок: {source.name}</legend>
+          <p>Если стадия занята, выберите согласованный этап назначения. Сделки и новая конфигурация сохраняются одной операцией; исторические закрытые сделки не перемещаются.</p>
+          <SelectField label={"Новый этап для "+source.name} value={stageMigration[source.stageId]?.targetStageId??""}
+            onChange={event=>{setStageMigration(previous=>({...previous,[source.stageId]:{targetStageId:event.target.value,reasonCode:previous[source.stageId]?.reasonCode??""}}));pipelineMutation.changed();}}>
+            <option value="">Не перемещать сделки</option>
+            {stageEdits.filter(stage=>!stage.archived).map(stage=><option key={stage.stageId} value={stage.stageId}>{stage.name}</option>)}
+          </SelectField>
+          {stageMigration[source.stageId]?.targetStageId&&<TextField label={"Причина миграции "+source.name}
+            value={stageMigration[source.stageId]?.reasonCode??""} required
+            onChange={event=>{setStageMigration(previous=>({...previous,[source.stageId]:{targetStageId:previous[source.stageId]?.targetStageId??"",reasonCode:event.target.value}}));pipelineMutation.changed();}}/>}
+        </fieldset>)}
+        {pipelineCloneSource?<p>Источник: {pipelineCloneSource.name}, версия {pipelineCloneSource.version.toString()}. Копируются этапы и правила, без сделок, назначений и прав. Настройте копию после сохранения.</p>:<>
         <h3>Этапы</h3>
         {stageEdits.map((stage,index)=><Card key={stage.stageId} title={"Этап "+(index+1)}>
           <TextField label={"Название этапа "+(index+1)} value={stage.name}
@@ -784,6 +872,33 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
             value={stage.probability} onChange={e=>changeStage(index,{probability:e.target.value})} required/>
           <label><input type="checkbox" checked={stage.archived}
             onChange={e=>changeStage(index,{archived:e.target.checked})}/> Архивировать этап</label>
+          {(["entry","exit"] as const).map(direction=><fieldset key={direction}>
+            <legend>{direction==="entry"?"Условия входа":"Условия выхода"}</legend>
+            {stageRuleFields.map(({key,label})=><label key={key}>
+              <input type="checkbox" checked={stage[direction][key]}
+                onChange={e=>changeStage(index,{[direction]:{...stage[direction],[key]:e.target.checked}})}/> {label}
+            </label>)}
+          </fieldset>)}
+          <label><input type="checkbox" checked={stage.allowSkip}
+            onChange={e=>changeStage(index,{allowSkip:e.target.checked})}/> Разрешать пропуск последующих этапов</label>
+          <label><input type="checkbox" checked={stage.allowRegression}
+            onChange={e=>changeStage(index,{allowRegression:e.target.checked})}/> Разрешать возврат к предыдущему этапу</label>
+          <label><input type="checkbox" checked={stage.requireSkipReason}
+            onChange={e=>changeStage(index,{requireSkipReason:e.target.checked})}/> Требовать причину при пропуске этапа</label>
+          <TextField label={"Целевое время этапа "+(index+1)+" (сек.)"} type="number" value={stage.targetSeconds}
+            onChange={event=>changeStage(index,{targetSeconds:event.target.value})}/>
+          <TextField label={"SLA этапа "+(index+1)+" (сек.)"} type="number" value={stage.slaSeconds}
+            onChange={event=>changeStage(index,{slaSeconds:event.target.value})}/>
+          <p>Пустое поле — срок не установлен. 3600 секунд = час, 86400 = сутки.</p>
+          <fieldset>
+            <legend>Обязательный чек-лист выхода из этапа {index+1}</legend>
+            {stage.exitChecklist.map((item,itemIndex)=><div key={item.itemId}>
+              <TextField label={"Пункт "+(itemIndex+1)+" этапа "+(index+1)} value={item.label} required
+                onChange={event=>changeStage(index,{exitChecklist:stage.exitChecklist.map(value=>value.itemId===item.itemId?{...value,label:event.target.value}:value)})}/>
+              <Button type="button" variant="secondary" onClick={()=>changeStage(index,{exitChecklist:stage.exitChecklist.filter(value=>value.itemId!==item.itemId)})}>Удалить пункт {itemIndex+1}</Button>
+            </div>)}
+            <Button type="button" variant="secondary" onClick={()=>changeStage(index,{exitChecklist:[...stage.exitChecklist,{itemId:newId(),label:""}]})}>Добавить пункт этапа {index+1}</Button>
+          </fieldset>
           <Button type="button" variant="secondary" disabled={index===0}
             onClick={()=>shiftStage(index,-1)}>Выше</Button>{" "}
           <Button type="button" variant="secondary" disabled={index===stageEdits.length-1}
@@ -793,9 +908,11 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
             Удалить этап</Button>
         </Card>)}
         <Button type="button" variant="secondary" disabled={stageEdits.length>=24} onClick={()=>{
-          setStageEdits(before=>[...before,{stageId:newId(),name:"",probability:"10",archived:false}]);
+          setStageEdits(before=>[...before,newStageDraft("","10")]);
           pipelineMutation.changed();setPipelineDirty(true);
         }}>Добавить этап</Button>{" "}
+        </>}
+        {pipelineEditor&&pipelineEditor!=="new"&&pipelineEditor.clonedFrom&&<p>Копия исходной воронки, версия {pipelineEditor.clonedFrom.version.toString()}.</p>}
         <Button type="submit" disabled={pipelineMutation.busy||pipelineMutation.pending}>Сохранить воронку</Button>{" "}
         <Button type="button" variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending} onClick={()=>{
           if(!pipelineDirty||window.confirm("Несохранённые изменения воронки будут потеряны. Закрыть?"))
@@ -822,28 +939,44 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
               dealId:advance.dealId,reasonCode:field(data,"reason"),...(owner?{owner}:{}),precondition
             },advance.dealId);
           }
+          const items=sourceStage?.rules?.exitChecklist??[];
+          const checked=items.filter(item=>data.get("stageChecklist:"+item.itemId)==="on");
+          if(items.length&&(!advancePipeline||checked.length!==items.length))throw Error("Подтвердите все обязательные пункты этапа");
+          const checklist=items.length&&advancePipeline?{exitChecklist:{
+            catalogVersion:advancePipeline.version,completedItemIds:checked.map(item=>item.itemId)
+          }}:{};
           if(editorMode==="close"){
             if(!creditReady||!closeCredit)throw Error("Обновите коммерческую атрибуцию");
             return prepareMutation(api.deals.closeDeal,{
               dealId:advance.dealId,
-              outcome:enumValue(field(data,"targetStatus"),
+              outcome:field(data,"targetStatus")==="cancelled"?DealStatus.LOST:enumValue(field(data,"targetStatus"),
                 [DealStatus.WON,DealStatus.LOST],"Результат сделки"),
+              ...(field(data,"targetStatus")==="cancelled"?{closeClassification:DealCloseClassification.CANCELLED}:{}),
               reasonCode:field(data,"reason"),precondition,
               creditSelection:closeCredit.selection,
-              expectedCreditDecision:closeCredit.response.expectedDecision
+              expectedCreditDecision:closeCredit.response.expectedDecision,...checklist
             },advance.dealId);
           }
           const currentStage=advance.stage;
           if(!currentStage)throw Error("У сделки отсутствует текущий этап");
           const next=nextStages.find(s=>s.stageId===field(data,"nextStage"));
           if(!next)throw Error("Выберите доступный следующий этап");
+          const transitionReason=field(data,"transitionReason").trim();
+          const skipped=forwardStages.some(s=>s.ordinal<next.ordinal);
+          if(!transitionReason&&(transferPipeline||next.ordinal<currentStage.ordinal||(skipped&&sourceStage?.rules?.requireSkipReason)))
+            throw Error("Укажите причину переноса, возврата или пропуска этапа");
+          if(transferPipeline&&!advancePipeline)throw Error("Исходная воронка недоступна");
           return prepareMutation(api.deals.advanceStage,{
             dealId:advance.dealId,
             targetStage:{
-              pipelineId:currentStage.pipelineId,stageId:next.stageId,
+              pipelineId:transferPipeline?.pipelineId??currentStage.pipelineId,stageId:next.stageId,
               ordinal:next.ordinal
             },
-            targetStatus:DealStatus.OPEN,precondition
+            targetStatus:DealStatus.OPEN,precondition,...checklist,
+            ...(transitionReason?{transitionReasonCode:transitionReason}:{}),
+            ...(transferPipeline&&advancePipeline?{transfer:{
+              sourceCatalogVersion:advancePipeline.version,targetCatalogVersion:transferPipeline.version
+            }}:{})
           },advance.dealId);
         },async()=>{setEditorMode(null);setAdvance(undefined);setDetailRevision(v=>v+1);await refreshSales();});
       }}><fieldset className={styles.intentFields} disabled={mutation.busy||mutation.pending}><FormGrid>
@@ -853,6 +986,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         <SelectField label="Результат сделки" name="targetStatus" defaultValue={DealStatus.WON}>
           <option value={DealStatus.WON}>Выиграна</option>
           <option value={DealStatus.LOST}>Проиграна</option>
+          <option value="cancelled">Отменена</option>
         </SelectField>
         <TextField label="Причина закрытия" name="reason" required/>
         <section aria-label="Предварительная коммерческая атрибуция">
@@ -887,13 +1021,27 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           {ownerChoices.filter(c=>c.eligible).map(c=><option value={c.value} key={c.value}>{c.label}</option>)}
         </SelectField>
       </>:<>
-        <SelectField label="Следующий этап" name="nextStage"
+        {editCapabilities?.manageOpportunityTeam&&transferPipelines.length>0&&<SelectField label="Целевая воронка" value={transferPipelineId}
+          onChange={event=>{setTransferPipelineId(event.target.value);mutation.changed();}}>
+          <option value="">Текущая воронка</option>
+          {transferPipelines.map(p=><option key={p.pipelineId} value={p.pipelineId}>{p.name}</option>)}
+        </SelectField>}
+        <SelectField key={transferPipelineId} label="Следующий этап" name="nextStage"
           defaultValue={nextStages.some(s=>s.stageId===droppedStageId)?droppedStageId:nextStages[0]?.stageId??""} required>
           {nextStages.map(stage=><option value={stage.stageId} key={stage.stageId}>
             {stage.name}</option>)}
         </SelectField>
-        {nextStages.length===0&&<p>Следующих этапов нет. Сделку можно завершить на текущем этапе.</p>}
-      </>}</FormGrid></fieldset>
+        <TextField label="Причина перехода" name="transitionReason"/>
+        <p>Причина обязательна при переносе в другую воронку, возврате к предыдущему этапу и при настроенном требовании для пропуска. Используйте код без пробелов, например customer.reconsidered.</p>
+        {nextStages.length===0&&<p>Доступных переходов нет. Сделку можно завершить на текущем этапе.</p>}
+      </>}
+      {editorMode!=="reopen"&&!!sourceStage?.rules?.exitChecklist.length&&<fieldset>
+        <legend>Обязательные пункты выхода из этапа</legend>
+        {sourceStage.rules.exitChecklist.map(item=><label key={item.itemId}>
+          <input type="checkbox" name={"stageChecklist:"+item.itemId} required/> {item.label}
+        </label>)}
+      </fieldset>}
+      </FormGrid></fieldset>
         <Button type="submit" disabled={mutation.busy||mutation.pending||editorMode==="advance"&&nextStages.length===0||editorMode==="close"&&!creditReady}>
           {editorMode==="close"?"Завершить сделку":
              editorMode==="reopen"?"Открыть повторно":"Сохранить этап"}
@@ -1069,6 +1217,53 @@ function quoteStatusLabel(status:QuoteStatus) {
     default:return "Не определено";
   }
 }
+const quoteStatuses=[QuoteStatus.DRAFT,QuoteStatus.SUBMITTED,QuoteStatus.APPROVED,QuoteStatus.REJECTED,QuoteStatus.ACCEPTED,QuoteStatus.EXPIRED] as const;
+
+function QuoteQueueRows({quotes,board,render}:{quotes:Quote[];board:boolean;render:(quote:Quote)=>ReactNode}) {
+  if(!board)return <div aria-label="Список предложений">{quotes.map(quote=><p key={quote.quoteId}>{render(quote)}</p>)}</div>;
+  return <div className={styles.board} role="region" aria-label="Доска предложений" tabIndex={0}>
+    {quoteStatuses.map(status=><section key={status} className={styles.boardColumn} aria-label={quoteStatusLabel(status)}>
+      <h4>{quoteStatusLabel(status)}</h4>
+      {quotes.filter(quote=>quote.effectiveStatus===status).map(quote=><p key={quote.quoteId}>{render(quote)}</p>)}
+    </section>)}
+  </div>;
+}
+
+function QuoteWorkQueue(){
+  const membership=useQuery(useCallback(async signal=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const admin=membership.data?.active===true&&membership.data.role===MemberRole.ADMIN;
+  const [open,setOpen]=useState(false);
+  const [status,setStatus]=useState<QuoteStatus|undefined>(QuoteStatus.SUBMITTED);
+  const [cursor,setCursor]=useState("");
+  const [board,setBoard]=useState(false);
+  const [reviewableOnly,setReviewableOnly]=useState(false);
+  const query=useQuery(useCallback(signal=>admin&&open?api.quotes.listQuotes({
+    allDeals:true,reviewableOnly,...(status===undefined?{}:{status}),page:{pageSize:25,pageToken:cursor}
+  },{signal}):Promise.resolve(undefined),[admin,open,status,cursor,reviewableOnly]));
+  if(!admin)return null;
+  return <section aria-label="Рабочая очередь предложений">
+    <h2>Рабочая очередь предложений</h2>
+    <Button variant="secondary" onClick={()=>setOpen(value=>!value)}>{open?"Скрыть очередь":"Открыть очередь"}</Button>
+    {open&&<>
+      <SelectField label="Состояние предложений в очереди" value={status??""} onChange={event=>{
+        setStatus(quoteStatuses.find(value=>String(value)===event.target.value));setReviewableOnly(false);setCursor("");
+      }}>
+        <option value="">Все состояния</option>
+        {quoteStatuses.map(value=><option key={value} value={value}>{quoteStatusLabel(value)}</option>)}
+      </SelectField>
+      <label><input type="checkbox" checked={reviewableOnly} onChange={event=>{setReviewableOnly(event.target.checked);if(event.target.checked)setStatus(QuoteStatus.SUBMITTED);setCursor("");}}/> Только доступные мне на согласование</label>
+      <Button variant="secondary" onClick={()=>setBoard(value=>!value)}>{board?"Список очереди":"Доска очереди"}</Button>
+      <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload().catch(()=>{})}>Обновить очередь</Button>
+      <QueryNotice query={query}/>
+      <p>Оба представления используют одну страницу и фактический статус предложений. Истечение срока не изменяет историю записи.</p>
+      <QuoteQueueRows quotes={query.data?.quotes??[]} board={board} render={quote=><>
+        <a href={dealHref(quote.dealId,quote.quoteId)}>{quote.quoteId}</a> · {quoteStatusLabel(quote.effectiveStatus)} · редакция {quote.revision.toString()} · {dateText(quote.expiresAt)}
+      </>}/>
+      {query.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}>Следующая страница очереди</Button>}
+      {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>Первая страница очереди</Button>}
+    </>}
+  </section>;
+}
 function marginAssessmentText(value:MarginAssessment){
   switch(value){
     case MarginAssessment.COMPLIANT:return "Маржа соответствует установленному порогу.";
@@ -1085,7 +1280,8 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
   // Formatting only. Exact totals, rounding and discount amounts are supplied by Rust.
   const currencies=new Map([[c.currencyCode,c.currencyPrecision]]);
   return <div>
-    <p>Редакция {quote.revision.toString()}, версия {quote.version.toString()} · {quoteStatusLabel(quote.status)}</p>
+    <p>Редакция {quote.revision.toString()}, версия {quote.version.toString()} · {quoteStatusLabel(quote.status)}
+      {quote.effectiveStatus!==quote.status&&" · Фактически: "+quoteStatusLabel(quote.effectiveStatus)}</p>
     <p><a href={documentsHref(c.lines[0]?.customerAccountId??"",{kind:"quote",id:quote.quoteId})}>Документы предложения</a></p>
     <p>Автор: {quote.author} · Действует до: {dateText(quote.expiresAt)}</p>
     <p>До скидки: {moneyText(c.grossAmount,currencies)} · Скидка: {moneyText(c.discountAmount,currencies)} · Начисления: {moneyText(c.chargesAmount,currencies)} · Итого: <strong>{moneyText(c.netAmount,currencies)}</strong></p>
@@ -1110,6 +1306,7 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
       {line.configuration&&<p>Конфигурация: {line.configuration.configurationId} · {line.configuration.configurationVersionId} · товар {line.configuration.catalogItemVersionId}; опции: {line.configuration.selectedOptions.map(option=>option.optionLabel).join(", ")||"нет"}; bundles: {line.configuration.selectedBundleIds.join(", ")||"нет"}</p>}
       {line.charges.map(charge=><p key={charge.chargeId}>Начисление {charge.kind===QuoteChargeKind.TAX?"налог":"сбор"} «{charge.label}»: {moneyText(charge.amount,currencies)} · источник {charge.sourceReference} v{charge.sourceVersion.toString()} · доказательство {charge.evidenceRef} · {charge.roundingPolicy}</p>)}
       {c.economics?.lines[index]?.cost?<p>Себестоимость строки: {moneyText(c.economics.lines[index]?.costAmount,currencies)} · маржа: {moneyText(c.economics.lines[index]?.grossMarginAmount,currencies)} · единица: {moneyText(c.economics.lines[index]?.cost?.unitAmount,currencies)} / {line.unit} · источник: {c.economics.lines[index]?.cost?.sourceReference} · версия: {c.economics.lines[index]?.cost?.catalogItemVersionId} · {dateText(c.economics.lines[index]?.cost?.effectiveFrom)} — {c.economics.lines[index]?.cost?.effectiveTo?dateText(c.economics.lines[index]?.cost?.effectiveTo):"без окончания"}</p>:<p>Себестоимость строки неизвестна.</p>}
+      {line.promotion&&<p>Промоцена: {line.promotion.sourceReference} · v{line.promotion.sourceVersion.toString()}</p>}
       <p>{line.matchExplanation}</p>
     </details>)}
     {quote.rejectionReason&&<p>Причина отклонения: {quote.rejectionReason}</p>}
@@ -1118,12 +1315,20 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
   </div>;
 }
 
-function QuotePanel({dealId}:{dealId:string}) {
+function QuotePanel({dealId,initialQuoteId,choices}:{dealId:string;initialQuoteId:string;choices:ReturnType<typeof ownerChoices>}) {
+  const [quoteBoard,setQuoteBoard]=useState(false);
   const [cursor,setCursor]=useState("");
   const [historyCursor,setHistoryCursor]=useState("");
-  const [selectedId,setSelectedId]=useState("");
+  const [selectedId,setSelectedId]=useState(initialQuoteId);
   const [mode,setMode]=useState<"create"|"revise"|null>(null);
   const [bookVersion,setBookVersion]=useState("");
+  const [itemSearch,setItemSearch]=useState("");
+  const [bookSearch,setBookSearch]=useState("");
+  const [itemCursor,setItemCursor]=useState("");
+  const [bookCursor,setBookCursor]=useState("");
+  const [chosenItems,setChosenItems]=useState<CatalogItem[]>([]);
+  const [chosenBook,setChosenBook]=useState<PriceBook>();
+  const [configurationCursors,setConfigurationCursors]=useState<Record<string,string>>({});
   const [currency,setCurrency]=useState("USD");
   const [expiry,setExpiry]=useState("");
   const [lines,setLines]=useState<QuoteLineDraft[]>([emptyQuoteLine()]);
@@ -1140,15 +1345,35 @@ function QuotePanel({dealId}:{dealId:string}) {
   const [before,setBefore]=useState("");
   const [after,setAfter]=useState("");
   const quotes=useQuery(useCallback(signal=>api.quotes.listQuotes({dealId,page:{pageSize:25,pageToken:cursor}},{signal}),[dealId,cursor]));
-  const detail=useQuery(useCallback(async signal=>selectedId?api.quotes.getQuote({quoteId:selectedId},{signal}):undefined,[selectedId]));
-  const history=useQuery(useCallback(async signal=>selectedId?api.quotes.listQuoteHistory({quoteId:selectedId,page:{pageSize:50,pageToken:historyCursor}},{signal}):undefined,[selectedId,historyCursor]));
-  const catalog=useQuery(useCallback(async signal=>{
-    const items=await api.catalog.listCatalogItems({page:{pageSize:100,pageToken:""},search:""},{signal});
-    const books=await api.catalog.listPriceBooks({page:{pageSize:100,pageToken:""},search:""},{signal});
-    return {items:items.items,books:books.priceBooks};
-  },[]));
+  const detail=useQuery(useCallback(async signal=>{
+    if(!selectedId)return undefined;
+    const value=await api.quotes.getQuote({quoteId:selectedId},{signal});
+    if(value.quote?.dealId!==dealId)throw Error("Предложение не относится к этой сделке");
+    return value;
+  },[selectedId,dealId]));
+  const selectedQuote=detail.data?.quote;
+  const q=selectedQuote&&selectedQuote.quoteId===selectedId&&selectedQuote.dealId===dealId?selectedQuote:undefined;
+  const currentQuote=!!q;
+  const history=useQuery(useCallback(async signal=>currentQuote?api.quotes.listQuoteHistory({quoteId:selectedId,page:{pageSize:50,pageToken:historyCursor}},{signal}):undefined,[currentQuote,selectedId,historyCursor]));
+  const itemPage=useQuery(useCallback(signal=>api.catalog.listCatalogItems({
+    page:{pageSize:100,pageToken:itemCursor},lifecycle:CatalogLifecycle.ACTIVE,search:itemSearch
+  },{signal}),[itemCursor,itemSearch]));
+  const bookPage=useQuery(useCallback(signal=>api.catalog.listPriceBooks({
+    page:{pageSize:100,pageToken:bookCursor},search:bookSearch
+  },{signal}),[bookCursor,bookSearch]));
   const comparison=useReadAction<Awaited<ReturnType<typeof api.quotes.compareQuoteRevisions>>>();
-  const q=detail.data?.quote;
+  const revisionCalculation=mode==="revise"?q?.calculation:undefined;
+  const revisionCatalog=useQuery(useCallback(async signal=>{
+    if(!revisionCalculation)return undefined;
+    const refs=new Map(revisionCalculation.lines.map(line=>[line.catalogItemVersionId,line]));
+    const items=await Promise.all([...refs.values()].map(async line=>
+      (await api.catalog.getCatalogItem({itemId:line.catalogItemId,versionId:line.catalogItemVersionId},{signal})).item));
+    const first=revisionCalculation.lines[0];
+    const book=first?(await api.catalog.getPriceBook({
+      priceBookId:first.priceBookId,versionId:first.priceBookVersionId
+    },{signal})).priceBook:undefined;
+    return {items:items.filter((item):item is CatalogItem=>!!item),book};
+  },[revisionCalculation]));
   const refresh=async()=>{
     await quotes.reload();
     if(selectedId){await detail.reload();await history.reload();}
@@ -1160,12 +1385,18 @@ function QuotePanel({dealId}:{dealId:string}) {
   });
   const blocked=mutation.busy||mutation.pending;
   const canWrite=!!quotes.data?.canMutate&&!quotes.stale;
-  const availableItems=(catalog.data?.items??[]).filter(item=>item.publishedAt&&item.lifecycle===CatalogLifecycle.ACTIVE);
-  const availableBooks=(catalog.data?.books??[]).filter(book=>book.publishedAt);
-  const loadConfigurations=useCallback(async(itemId:string)=>{
-    const page=await api.catalog.listCatalogConfigurations({itemId,page:{pageSize:100,pageToken:""}});
-    setConfigurationsByItem(old=>({...old,[itemId]:page.configurations}));
-    return page.configurations;
+  const availableItems=[...new Map([
+    ...(revisionCatalog.data?.items??[]),...chosenItems.filter(item=>lines.some(line=>line.itemVersion===item.versionId)),...(itemPage.data?.items??[])
+  ].filter(item=>item.publishedAt&&item.lifecycle===CatalogLifecycle.ACTIVE).map(item=>[item.versionId,item])).values()];
+  const availableBooks=[...new Map([
+    ...(revisionCatalog.data?.book?[revisionCatalog.data.book]:[]),...(chosenBook?[chosenBook]:[]),...(bookPage.data?.priceBooks??[])
+  ].filter(book=>book.publishedAt).map(book=>[book.versionId,book])).values()];
+  const loadConfigurations=useCallback(async(itemId:string,cursor="")=>{
+    const page=await api.catalog.listCatalogConfigurations({itemId,page:{pageSize:100,pageToken:cursor}});
+    setConfigurationsByItem(old=>({...old,[itemId]:[...new Map([
+      ...(cursor?old[itemId]??[]:[]),...page.configurations
+    ].map(value=>[value.versionId,value])).values()]}));
+    setConfigurationCursors(old=>({...old,[itemId]:page.pageInfo?.nextPageToken??""}));
   },[]);
   function selectQuote(id:string){
     setSelectedId(id);setHistoryCursor("");setBefore("");setAfter("");setCloneRevision("");setMode(null);
@@ -1173,6 +1404,8 @@ function QuotePanel({dealId}:{dealId:string}) {
     mutation.changed();
   }
   function edit(next:"create"|"revise"){
+    setChosenItems([]);setChosenBook(undefined);
+    setItemSearch("");setBookSearch("");setItemCursor("");setBookCursor("");
     if(next==="revise"&&q?.calculation){
       const c=q.calculation;
       setBookVersion(c.lines[0]?.priceBookVersionId??"");setCurrency(c.currencyCode);
@@ -1196,9 +1429,8 @@ function QuotePanel({dealId}:{dealId:string}) {
           taxEvidenceRef:tax?.evidenceRef??"",feeEvidenceRef:fee?.evidenceRef??""
         };
       }));
-      for(const line of c.lines){
-        const item=availableItems.find(value=>value.versionId===line.catalogItemVersionId);
-        if(item)void loadConfigurations(item.itemId);
+      for(const itemId of new Set(c.lines.map(line=>line.catalogItemId))){
+        void loadConfigurations(itemId).catch(mutation.reportError);
       }
       setSegment(c.lines[0]?.segmentId??"");setChannel(c.lines[0]?.channelId??"");
     }else{
@@ -1220,7 +1452,10 @@ function QuotePanel({dealId}:{dealId:string}) {
     }
     if(patch.itemVersion){
       const item=availableItems.find(value=>value.versionId===patch.itemVersion);
-      if(item)void loadConfigurations(item.itemId);
+      if(item){
+        setChosenItems(old=>[...old.filter(value=>value.versionId!==item.versionId),item]);
+        void loadConfigurations(item.itemId).catch(mutation.reportError);
+      }
     }
   }
   async function validateLineConfiguration(index:number){
@@ -1246,6 +1481,10 @@ function QuotePanel({dealId}:{dealId:string}) {
   }
   async function saveDraft(){
     if(!mode||!canWrite||blocked)return;
+    if(itemPage.busy||bookPage.busy||itemPage.error||bookPage.error||(mode==="revise"&&(revisionCatalog.busy||revisionCatalog.error))){
+      mutation.reportError(Error("Дождитесь подтверждённой загрузки каталога."));
+      return;
+    }
     const book=availableBooks.find(b=>b.versionId===bookVersion);
     if(!book){mutation.reportError(Error("Выберите опубликованную версию прайс-листа."));return;}
     try{
@@ -1341,17 +1580,24 @@ function QuotePanel({dealId}:{dealId:string}) {
     <QueryNotice query={quotes}/>
     <Button variant="secondary" disabled={blocked} onClick={()=>void quotes.reload().catch(()=>{})}>Обновить предложения</Button>{" "}
     {canWrite&&<Button disabled={blocked} onClick={()=>edit("create")}>Создать предложение</Button>}
-    {quotes.data?.quotes.map(quote=><p key={quote.quoteId}>
+    <Button variant="secondary" disabled={blocked} onClick={()=>setQuoteBoard(value=>!value)}>{quoteBoard?"Список предложений":"Доска предложений"}</Button>
+    <QuoteQueueRows quotes={quotes.data?.quotes??[]} board={quoteBoard} render={quote=>
       <Button variant="secondary" disabled={blocked} onClick={()=>selectQuote(quote.quoteId)}>
-        {quote.quoteId} · {quoteStatusLabel(quote.status)} · редакция {quote.revision.toString()}
-      </Button></p>)}
+        {quote.quoteId} · {quoteStatusLabel(quote.effectiveStatus)} · редакция {quote.revision.toString()}
+      </Button>}/>
     {quotes.data?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={blocked} onClick={()=>setCursor(quotes.data?.pageInfo?.nextPageToken??"")}>Следующие предложения</Button>}
     {cursor&&<Button variant="secondary" disabled={blocked} onClick={()=>setCursor("")}>Первая страница</Button>}
     {mode&&canWrite&&<form onSubmit={event=>{event.preventDefault();void saveDraft();}}>
       <h3>{mode==="create"?"Новое предложение":"Новая редакция предложения"}</h3>
-      <QueryNotice query={catalog}/>
-      <fieldset disabled={blocked||catalog.busy||!!catalog.error}><FormGrid>
-        <SelectField label="Версия прайс-листа" value={bookVersion} onChange={e=>{setBookVersion(e.target.value);mutation.changed();}} required>
+      <QueryNotice query={itemPage}/><QueryNotice query={bookPage}/>
+      {mode==="revise"&&<QueryNotice query={revisionCatalog}/>}
+      <fieldset disabled={blocked}><FormGrid>
+        <SearchField label="Поиск прайс-листа предложения" submitted={bookSearch} onSearch={value=>{setBookSearch(value);setBookCursor("");}}/>
+        {bookCursor&&<Button type="button" variant="secondary" disabled={bookPage.busy} onClick={()=>setBookCursor("")}>Первая страница прайс-листов</Button>}
+        {bookPage.data?.pageInfo?.nextPageToken&&<Button type="button" variant="secondary" disabled={bookPage.busy} onClick={()=>setBookCursor(bookPage.data?.pageInfo?.nextPageToken??"")}>Следующая страница прайс-листов</Button>}
+        <SelectField label="Версия прайс-листа" value={bookVersion} onChange={e=>{
+          setBookVersion(e.target.value);setChosenBook(availableBooks.find(book=>book.versionId===e.target.value));mutation.changed();
+        }} disabled={bookPage.busy||!!bookPage.error} required>
           <option value="">Выберите версию</option>
           {availableBooks.map(b=><option key={b.versionId} value={b.versionId}>{b.name} · {b.versionNumber.toString()} · {b.versionId}</option>)}
         </SelectField>
@@ -1360,6 +1606,9 @@ function QuotePanel({dealId}:{dealId:string}) {
         <TextField label="Срок действия предложения" type="datetime-local" value={expiry} onChange={e=>{setExpiry(e.target.value);mutation.changed();}} required/>
         <TextField label="Сегмент (необязательно)" value={segment} onChange={e=>{setSegment(e.target.value);mutation.changed();}}/>
         <TextField label="Канал (необязательно)" value={channel} onChange={e=>{setChannel(e.target.value);mutation.changed();}}/>
+        <SearchField label="Поиск позиции предложения" submitted={itemSearch} onSearch={value=>{setItemSearch(value);setItemCursor("");}}/>
+        {itemCursor&&<Button type="button" variant="secondary" disabled={itemPage.busy} onClick={()=>setItemCursor("")}>Первая страница позиций</Button>}
+        {itemPage.data?.pageInfo?.nextPageToken&&<Button type="button" variant="secondary" disabled={itemPage.busy} onClick={()=>setItemCursor(itemPage.data?.pageInfo?.nextPageToken??"")}>Следующая страница позиций</Button>}
         {lines.map((line,index)=>{
           const item=availableItems.find(value=>value.versionId===line.itemVersion);
           const selectedConfiguration=(configurationsByItem[item?.itemId??""]??[])
@@ -1369,7 +1618,7 @@ function QuotePanel({dealId}:{dealId:string}) {
           const selectedBundleIds=line.selectedBundleIds.split(",").map(value=>value.trim()).filter(Boolean);
           const validation=configurationValidations[line.rowId];
           return <div key={line.rowId}>
-          <SelectField label={"Позиция каталога "+(index+1)} value={line.itemVersion} onChange={e=>patchLine(index,{itemVersion:e.target.value})} required>
+          <SelectField label={"Позиция каталога "+(index+1)} value={line.itemVersion} onChange={e=>patchLine(index,{itemVersion:e.target.value})} disabled={itemPage.busy||!!itemPage.error} required>
             <option value="">Выберите товар или услугу</option>
             {availableItems.map(item=><option key={item.versionId} value={item.versionId}>{item.name} · {item.versionNumber.toString()} · {item.versionId}</option>)}
           </SelectField>
@@ -1384,6 +1633,7 @@ function QuotePanel({dealId}:{dealId:string}) {
                 {configuration.configurationId} · v{configuration.versionNumber.toString()} · {configuration.publishedAt?"опубликована":"черновик"}
               </option>)}
           </SelectField>
+          {item&&configurationCursors[item.itemId]&&<Button type="button" variant="secondary" onClick={()=>void loadConfigurations(item.itemId,configurationCursors[item.itemId]).catch(mutation.reportError)}>Другие конфигурации позиции {index+1}</Button>}
           {selectedConfiguration?.optionGroups.map(group=>{
              const groupOptionIds=new Set(group.options.map(option=>option.optionId));
              const selectedInGroup=selectedOptionIds.filter(optionId=>groupOptionIds.has(optionId));
@@ -1489,6 +1739,7 @@ function QuotePanel({dealId}:{dealId:string}) {
     {q&&<div>
       <h3>Предложение {q.quoteId}</h3>
       <QuoteSnapshot quote={q}/>
+      {canWrite&&<QuoteGrantPanel key={q.quoteId} quote={q} choices={choices}/>}
       {actions?.revise&&<Button disabled={blocked} onClick={()=>edit("revise")}>Создать редакцию</Button>}{" "}
       {actions?.submit&&<Button disabled={blocked} onClick={()=>void transition("submit")}>Отправить на согласование</Button>}{" "}
       {actions?.approve&&<Button disabled={blocked} onClick={()=>void transition("approve")}>Согласовать</Button>}{" "}

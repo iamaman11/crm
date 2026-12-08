@@ -5,6 +5,7 @@ import {CommunicationChannel,ConsentEffect,ConsentStatus,EvaluationReason} from 
 import {enumValue} from "./enumFields";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {PartyPicker,PartyName,ContactPointPicker} from "./Pickers";
+import {partyHref} from "./routes";
 const reasonLabels:Partial<Record<EvaluationReason,string>>={
   [EvaluationReason.UNSPECIFIED]:"Не указано",
   [EvaluationReason.ACTIVE_GRANT]:"Действующее согласие",
@@ -12,9 +13,22 @@ const reasonLabels:Partial<Record<EvaluationReason,string>>={
   [EvaluationReason.WITHDRAWN]:"Согласие отозвано",
   [EvaluationReason.NO_APPLICABLE_GRANT]:"Подходящего согласия нет"
 };
-function ScopeFields() {
-  const [selectedPartyId,setSelectedPartyId]=useState("");
-  return <><PartyPicker onSelect={setSelectedPartyId}/><ContactPointPicker key={selectedPartyId} partyId={selectedPartyId} label="Контакт (необязательно)"/>
+const channelLabels:Partial<Record<CommunicationChannel,string>>={
+  [CommunicationChannel.EMAIL]:"Email",[CommunicationChannel.PHONE]:"Телефон",
+  [CommunicationChannel.SMS]:"SMS",[CommunicationChannel.POSTAL]:"Почта",
+  [CommunicationChannel.MESSAGING]:"Мессенджер",[CommunicationChannel.PUSH]:"Push"
+};
+const sourceLabels:Record<string,string>={
+  "crm.access.operator":"Запрет оператора",
+  "cloudflare.access.email":"Подписанное подтверждение email владельцем",
+  "crm.dev.agent":"Тестовый сервисный агент"
+};
+function dateOf(nanos:bigint) {
+  return nanos>0n?new Date(Number(nanos/1000000n)).toLocaleString("ru-RU"):"Не указано";
+}
+function ScopeFields({initialPartyId=""}:{initialPartyId?:string}) {
+  const [selectedPartyId,setSelectedPartyId]=useState(initialPartyId);
+  return <><PartyPicker initialPartyId={initialPartyId} onSelect={setSelectedPartyId}/><ContactPointPicker key={selectedPartyId} partyId={selectedPartyId} label="Контакт (необязательно)"/>
     <TextField label="Цель" name="purpose" defaultValue="marketing" required/>
     <SelectField label="Канал" name="channel" defaultValue="1">
       <option value={CommunicationChannel.EMAIL}>Email</option><option value={CommunicationChannel.PHONE}>Телефон</option><option value={CommunicationChannel.SMS}>SMS</option>
@@ -29,57 +43,65 @@ function scope(data:FormData) {
 function ConsentDecision({data}:{data:Awaited<ReturnType<typeof api.consents.evaluateConsent>>}) {
   return <FeedbackPanel tone={data.allowed?"success":"warning"}
     title={data.allowed?"Контакт разрешён":"Контакт не разрешён"}>
-    {reasonLabels[data.reason]??"Неизвестная причина"}
+    <p>{data.blockingRestrictionId?"Действующее ограничение коммуникаций (Privacy)":reasonLabels[data.reason]??"Неизвестная причина"}</p>
+    {data.blockingRestrictionId&&<p>ID ограничения: {data.blockingRestrictionId}</p>}
+    {data.determiningAuthorizationIds.length>0&&<p>Записи, определившие решение: {data.determiningAuthorizationIds.join(", ")}</p>}
   </FeedbackPanel>;
 }
-export function ConsentScreen() {
+export function ConsentScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   const [cursor,setCursor]=useState("");
-  const [partyId,setPartyId]=useState("");
-  const [grantPartyId,setGrantPartyId]=useState("");
+  const [partyId,setPartyId]=useState(initialPartyId);
+  const [grantPartyId,setGrantPartyId]=useState(initialPartyId);
   const [grantContactId,setGrantContactId]=useState("");
   const [evaluatedAuthorizationId,setEvaluatedAuthorizationId]=useState("");
+  const [evaluationVisible,setEvaluationVisible]=useState(false);
   const [draftId,setDraftId]=useState(newId);
   const [composer,setComposer]=useState<"grant"|"suppress"|null>(null);
   const evaluation=useReadAction<Awaited<ReturnType<typeof api.consents.evaluateConsent>>>();
   const query=useQuery(useCallback((signal:AbortSignal)=>api.consents.listConsentAuthorizations({page:{pageSize:25,pageToken:cursor},
     ...(partyId?{partyId}:{})},{signal}),[cursor,partyId]));
+  const refresh=async()=>{setEvaluationVisible(false);await query.reload();};
   const mutation=useMutation({
     storageKey:"crm.consents.pending.v1",
     lookup:async({resourceId,key},signal)=>(await api.consents.getConsentAuthorization({
       authorizationId:resourceId,receiptIdempotencyKey:key
     },{signal})).confirmedMutation,
-    refresh:query.reload
+    refresh
   });
   return <>
-    <PageHeader title="Коммуникации" description="Проверка разрешений, отзыв и запрет. Подписанный Access-владелец выдаёт личное согласие; сервисный администратор dev может проводить отдельный тестовый сценарий." actions={<RecordActions><Button disabled={mutation.busy||mutation.pending} onClick={()=>{setComposer("grant");mutation.changed();}}>Выдать согласие</Button><Button disabled={mutation.busy||mutation.pending} variant="secondary" onClick={()=>{setComposer("suppress");mutation.changed();}}>Запретить коммуникацию</Button></RecordActions>}/>
+    <PageHeader title="Коммуникации" description="Проверка разрешений, отзыв и запрет. Подписанный Access-владелец выдаёт личное согласие; сервисный администратор dev может проводить отдельный тестовый сценарий." actions={<RecordActions><Button disabled={mutation.busy||mutation.pending} onClick={()=>{setGrantPartyId(initialPartyId);setGrantContactId("");setComposer("grant");mutation.changed();}}>Выдать согласие</Button><Button disabled={mutation.busy||mutation.pending} variant="secondary" onClick={()=>{setComposer("suppress");mutation.changed();}}>Запретить коммуникацию</Button></RecordActions>}/>
+    {initialPartyId&&<p><a href={partyHref(initialPartyId)}>К карточке участника</a></p>}
     <Card title="Проверить возможность контакта"><form onSubmit={e=>{
       e.preventDefault();const data=new FormData(e.currentTarget);
-      setEvaluatedAuthorizationId("");
+      setEvaluatedAuthorizationId("");setEvaluationVisible(true);
       void evaluation.run(signal=>api.consents.evaluateConsent(scope(data),{signal}));
-    }}><FormGrid><ScopeFields/></FormGrid><Button type="submit" disabled={evaluation.busy}>Проверить разрешение</Button></form>
-      {!evaluatedAuthorizationId&&!evaluation.busy&&evaluation.error&&<FeedbackPanel tone="danger" title={evaluation.error}/>}
-      {!evaluatedAuthorizationId&&!evaluation.busy&&evaluation.data&&<ConsentDecision data={evaluation.data}/>}
+    }}><FormGrid><ScopeFields initialPartyId={initialPartyId}/></FormGrid><Button type="submit" disabled={evaluation.busy}>Проверить разрешение</Button></form>
+      {!evaluatedAuthorizationId&&evaluationVisible&&!evaluation.busy&&evaluation.error&&<FeedbackPanel tone="danger" title={evaluation.error}/>}
+      {!evaluatedAuthorizationId&&evaluationVisible&&!evaluation.busy&&evaluation.data&&<ConsentDecision data={evaluation.data}/>}
     </Card>
     <PartyPicker label="Фильтр по участнику" required={false} value={partyId} onSelect={id=>{setPartyId(id);setCursor("");}}/>
     <QueryNotice query={query}/>
     {query.data?.authorizations.map(a=><Card key={a.authorizationId} title={a.effect===ConsentEffect.DENY?"Запрет":a.effect===ConsentEffect.GRANT?"Согласие":"Неизвестный тип"}>
       <p><PartyName partyId={a.partyId}/> · {a.purpose} · {a.jurisdiction}</p><p>{a.status===ConsentStatus.ACTIVE?"Действует":a.status===ConsentStatus.WITHDRAWN?"Отозвано":"Неизвестный статус"} · версия {a.version.toString()}</p>
+      <p>Канал: {channelLabels[a.channel]??"Неизвестный"} · Область: {a.contactPointId??"Участник целиком"}</p>
+      <p>Источник: {sourceLabels[a.sourceCode]??(a.sourceCode||"Неизвестный")} · Основание: {a.legalBasisCode||"Не указано"}</p>
+      <p>Действует с: {dateOf(a.effectiveFromUnixNanos)}{a.expiresAtUnixNanos!==undefined&&<> · Истекает: {dateOf(a.expiresAtUnixNanos)}</>}{a.withdrawnAtUnixNanos!==undefined&&<> · Отозвано: {dateOf(a.withdrawnAtUnixNanos)}</>}</p>
       <Button variant="secondary" disabled={evaluation.busy} onClick={()=>{
-        setEvaluatedAuthorizationId(a.authorizationId);
+        setEvaluatedAuthorizationId(a.authorizationId);setEvaluationVisible(true);
         void evaluation.run(signal=>api.consents.evaluateConsent({partyId:a.partyId,
           ...(a.contactPointId?{contactPointId:a.contactPointId}:{}),
           purpose:a.purpose,channel:a.channel},{signal}));
       }}>Проверить разрешение</Button>
-      {evaluatedAuthorizationId===a.authorizationId&&!evaluation.busy&&evaluation.error&&
+      {evaluatedAuthorizationId===a.authorizationId&&evaluationVisible&&!evaluation.busy&&evaluation.error&&
         <FeedbackPanel tone="danger" title={evaluation.error}/>}
-      {evaluatedAuthorizationId===a.authorizationId&&!evaluation.busy&&evaluation.data&&
+      {evaluatedAuthorizationId===a.authorizationId&&evaluationVisible&&!evaluation.busy&&evaluation.data&&
         <ConsentDecision data={evaluation.data}/>}
       {a.effect===ConsentEffect.GRANT&&a.status===ConsentStatus.ACTIVE&&<Button variant="danger" disabled={mutation.busy||mutation.pending}
         onClick={()=>void mutation.runIntent(
           ()=>prepareMutation(api.consents.withdrawConsentAuthorization,{
             authorizationId:a.authorizationId,
             precondition:{idempotencyKey:mutation.key,expectedVersion:a.version}
-          },a.authorizationId),query.reload
+          },a.authorizationId),refresh
         )}>Отозвать согласие</Button>}
     </Card>)}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
@@ -92,10 +114,10 @@ export function ConsentScreen() {
           contactPointId:field(data,"verifiedContactId"),purpose:field(data,"grantPurpose"),
           jurisdiction:field(data,"grantJurisdiction"),
           precondition:{idempotencyKey:mutation.key}
-        },draftId),async()=>{setComposer(null);setGrantPartyId("");setGrantContactId("");setDraftId(newId());await query.reload();});
+        },draftId),async()=>{setComposer(null);setGrantPartyId("");setGrantContactId("");setDraftId(newId());await refresh();});
       }}>
         <FormGrid>
-          <PartyPicker onSelect={id=>{setGrantPartyId(id);setGrantContactId("");}}/>
+          <PartyPicker initialPartyId={initialPartyId} onSelect={id=>{setGrantPartyId(id);setGrantContactId("");}}/>
           <ContactPointPicker key={grantPartyId} partyId={grantPartyId} name="verifiedContactId"
             label="Подтверждённый email" onSelect={setGrantContactId} emailOnly verifiedOnly required/>
           <TextField label="Цель согласия" name="grantPurpose" defaultValue="marketing" required/>
@@ -110,8 +132,8 @@ export function ConsentScreen() {
       void mutation.runIntent(()=>prepareMutation(api.consents.suppressCommunication,{
         authorizationId:draftId,...scope(data),
         jurisdiction:field(data,"jurisdiction"),precondition:{idempotencyKey:mutation.key}
-      },draftId),async()=>{setComposer(null);setDraftId(newId());await query.reload();});
-    }}><FormGrid><ScopeFields/><TextField label="Юрисдикция" name="jurisdiction" defaultValue="EU" required/></FormGrid>
+      },draftId),async()=>{setComposer(null);setDraftId(newId());await refresh();});
+    }}><FormGrid><ScopeFields initialPartyId={initialPartyId}/><TextField label="Юрисдикция" name="jurisdiction" defaultValue="EU" required/></FormGrid>
       <Button type="submit" disabled={mutation.busy||mutation.pending} variant="danger">Запретить контакт</Button>
     </form><MutationNotice state={mutation}/></RecordPanel>
     {composer===null&&<MutationNotice state={mutation}/>}

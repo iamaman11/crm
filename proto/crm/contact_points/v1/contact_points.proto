@@ -13,6 +13,8 @@ enum ContactPointKind {
   CONTACT_POINT_KIND_POSTAL = 3;
   CONTACT_POINT_KIND_WEB = 4;
   CONTACT_POINT_KIND_MESSAGING = 5;
+  // Social profile URL, not a messaging or verified ownership claim.
+  CONTACT_POINT_KIND_SOCIAL = 6;
 }
 
 // Endpoint lifecycle state. This does not express consent, legal basis,

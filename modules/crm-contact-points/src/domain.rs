@@ -55,6 +55,7 @@ pub enum ContactPointKind {
     Postal,
     Web,
     Messaging,
+    Social,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -609,6 +610,9 @@ fn normalize_value(kind: ContactPointKind, value: &str) -> Result<(String, Strin
         ContactPointKind::Postal => normalize_postal(value),
         ContactPointKind::Web => normalize_web(value),
         ContactPointKind::Messaging => normalize_messaging(value),
+        // Social profiles are operator-classified absolute public URLs,
+        // never implicit Messaging endpoints or proof of ownership.
+        ContactPointKind::Social => normalize_web(value),
     }
 }
 
@@ -865,6 +869,10 @@ mod tests {
 
         let messaging = create(ContactPointKind::Messaging, "Telegram:@Ada");
         assert_eq!(messaging.normalized_value(), "telegram:@Ada");
+        let social = create(ContactPointKind::Social, "https://EXAMPLE.test/profile");
+        assert_eq!(social.normalized_value(), "https://example.test/profile");
+        assert_eq!(social.kind(), ContactPointKind::Social);
+        assert!(normalize_value(ContactPointKind::Social, "chat:private").is_err());
 
         let postal = create(ContactPointKind::Postal, "  Vilnius   LT  ");
         assert_eq!(postal.normalized_value(), "Vilnius LT");
@@ -1318,6 +1326,7 @@ mod tests {
     #[test]
     fn kind_order_is_stable_for_persisted_and_query_normalization() {
         let mut kinds = vec![
+            ContactPointKind::Social,
             ContactPointKind::Messaging,
             ContactPointKind::Email,
             ContactPointKind::Web,
@@ -1333,6 +1342,7 @@ mod tests {
                 ContactPointKind::Postal,
                 ContactPointKind::Web,
                 ContactPointKind::Messaging,
+                ContactPointKind::Social,
             ]
         );
         assert_eq!(

@@ -112,6 +112,17 @@ pub fn decode_suggestion_state(bytes: &[u8]) -> Result<Suggestion, SdkError> {
     )
 }
 
+/// Only original-owner history may use the redacted representation.
+pub fn decode_minimized_suggestion_state(bytes: &[u8]) -> Result<Suggestion, SdkError> {
+    decode::<Suggestion, SuggestionStateV1>(
+        bytes,
+        SUGGESTION_STATE_MAXIMUM_BYTES,
+        "minimized suggestion",
+        |state| state.validate_with_minimization(true),
+        encode_suggestion_state,
+    )
+}
+
 pub fn encode_review_decision_state(value: &ReviewDecision) -> Result<Vec<u8>, SdkError> {
     encode(
         value,
@@ -261,6 +272,21 @@ impl EnrichmentRequestStateV1 {
             ));
         }
         validate_policy_evidence(&self.policy_evidence)?;
+        if self.policy_evidence.legal_basis_code == "not_assessed"
+            && (!matches!(
+                self.status,
+                EnrichmentRequestStatus::Created
+                    | EnrichmentRequestStatus::Cancelled
+                    | EnrichmentRequestStatus::Expired
+            ) || self.policy_evidence.consent_evidence_reference.is_some()
+                || self.response_receipt_id.is_some()
+                || self.last_safe_failure_code.is_some()
+                || self.retry_generation != 0)
+        {
+            return Err(persisted_error(
+                "unassessed request contains provider execution or consent evidence",
+            ));
+        }
         if self.created_at_unix_ms >= self.deadline_at_unix_ms
             || self.deadline_at_unix_ms > self.expires_at_unix_ms
             || self.updated_at_unix_ms < self.created_at_unix_ms
@@ -446,6 +472,10 @@ struct SuggestionIdentityState<'a> {
 
 impl SuggestionStateV1 {
     fn validate(&self) -> Result<(), SdkError> {
+        self.validate_with_minimization(false)
+    }
+
+    fn validate_with_minimization(&self, minimized: bool) -> Result<(), SdkError> {
         validate_derived_id(&self.request_id, "enrichment-request-", "request")?;
         validate_derived_id(
             &self.response_receipt_id,
@@ -469,7 +499,7 @@ impl SuggestionStateV1 {
             .collect::<Vec<_>>()
             .join(" ");
         if normalized != self.proposed_value
-            || self.proposed_value.is_empty()
+            || self.proposed_value.is_empty() != minimized
             || self.proposed_value.len() > 320
             || self.proposed_value.chars().any(char::is_control)
         {
@@ -477,8 +507,10 @@ impl SuggestionStateV1 {
                 "persisted suggestion proposed value is not canonical",
             ));
         }
-        if fixed_digest(PROPOSED_VALUE_DIGEST_DOMAIN, self.proposed_value.as_bytes())
-            != self.proposed_value_digest
+        if (!minimized
+            && fixed_digest(PROPOSED_VALUE_DIGEST_DOMAIN, self.proposed_value.as_bytes())
+                != self.proposed_value_digest)
+            || (minimized && self.proposed_value_digest.iter().all(|byte| *byte == 0))
         {
             return Err(persisted_error(
                 "persisted suggestion proposed-value digest does not match its value",
@@ -1105,6 +1137,41 @@ mod tests {
             decode_application_attempt_state(&application).unwrap(),
             values.application
         );
+    }
+
+    #[test]
+    fn unassessed_draft_cannot_rehydrate_provider_execution_state() {
+        let values = fixture();
+        let draft = EnrichmentRequest::create(EnrichmentRequestDraft {
+            tenant_id: TenantId::try_new("tenant-a").unwrap(),
+            requested_by: ActorId::try_new("reviewer-1").unwrap(),
+            idempotency_key: IdempotencyKey::try_new("draft-key-1").unwrap(),
+            target: values.request.target().clone(),
+            provider_profile_version_id: values.request.provider_profile_version_id().clone(),
+            mapping_version_id: values.request.mapping_version_id().clone(),
+            requested_fields: vec![TargetField::PartyDisplayName],
+            policy_evidence: RequestPolicyEvidence::try_new(
+                "customer_profile_enrichment",
+                "not_assessed",
+                None,
+                "1.0.0",
+            )
+            .unwrap(),
+            created_at_unix_ms: 100,
+            deadline_at_unix_ms: 500,
+            expires_at_unix_ms: 1_000,
+        })
+        .unwrap();
+        let bytes = encode_enrichment_request_state(&draft).unwrap();
+        assert_eq!(decode_enrichment_request_state(&bytes).unwrap(), draft);
+        // Keep the genuine derived identity unchanged and alter only status.
+        let mut state: EnrichmentRequestStateV1 = serde_json::from_slice(&bytes).unwrap();
+        state.status = EnrichmentRequestStatus::Queued;
+        assert!(state.validate().is_err());
+        state.status = EnrichmentRequestStatus::Cancelled;
+        assert!(state.validate().is_ok());
+        state.retry_generation = 1;
+        assert!(state.validate().is_err());
     }
 
     #[test]

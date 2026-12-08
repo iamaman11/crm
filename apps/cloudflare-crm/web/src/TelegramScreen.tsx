@@ -1,18 +1,19 @@
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FeedbackPanel,PageHeader} from "@ultimate-crm/ui";
 import {
-  TelegramMessageDirection,TelegramMessageStatus,TelegramOutboxStatus,
+  TelegramMessageDirection,TelegramMessageStatus,TelegramMediaKind,TelegramOutboxStatus,
   MemberRole,ContactPointKind,ContactPointStatus,TelegramAccountGrantStatus,
   type TelegramConversationEntry,type TelegramConversation,
 } from "@ultimate-crm/client/cloudflare";
-import {api,dateText} from "./api";
+import {api,dateText,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {navigateTo} from "./navigation";
 import {PartyPicker,PartyName} from "./Pickers";
-import {telegramHref} from "./routes";
+import {emailHref,telegramHref,type EmailSelection} from "./routes";
 import {allOwners,ownerValue,ownerWire} from "./ownerCatalog";
 import styles from "./TelegramScreen.module.css";
 import {TelegramAccounts} from "./TelegramAccounts";
+import {EmailScreen} from "./EmailScreen";
 
 const replyLabels:Partial<Record<TelegramOutboxStatus,string>>={
   [TelegramOutboxStatus.QUEUED]:"В очереди",
@@ -31,6 +32,7 @@ function replyFailure(code:string|undefined):string{
     case "reauth_required":return "Требуется повторная авторизация аккаунта";
     case "peer_suppressed":return "Клиент запретил сообщения";
     case "provider_held":return "Telegram отклонил отправку";
+    case "retry_exhausted":return "Лимит подтверждённых повторов исчерпан; проверьте сообщение перед новым действием";
     default:return code?"Операция не подтверждена":"";
   }
 }
@@ -44,13 +46,46 @@ function entryKey(value:TelegramConversationEntry):string{
     default:return "";
   }
 }
-function Message({item}:{item:TelegramConversationEntry}){
+function ReplyRecheck({conversationId,outboxId,version,refresh}:{conversationId:string;outboxId:string;version:bigint;refresh:()=>Promise<unknown>}){
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState("");
+  const [key,setKey]=useState(newId);
+  return <>
+    <Button variant="secondary" disabled={busy} onClick={()=>{
+      if(busy)return;
+      setBusy(true);setNotice("");
+      void (async()=>{
+        try {
+          const result=await api.telegramInbox.recheckReplyOutcome({conversationId,outboxId,precondition:{idempotencyKey:key,expectedVersion:version}});
+          if(!result.receipt)throw Error("Запрос сверки не подтверждён.");
+          setKey(newId());
+          setNotice(result.outboxItem?.status===TelegramOutboxStatus.UNKNOWN?
+            "Подтверждение пока отсутствует. Повторная отправка не выполнялась.":"Состояние сверено; обновите переписку при необходимости.");
+          await refresh();
+        }catch(error){setNotice(api.describeError(error));}
+        finally{setBusy(false);}
+      })();
+    }}>Сверить результат отправки</Button>
+    {notice&&<p role="status">{notice}</p>}
+  </>;
+}
+function Message({item,canReply,refresh}:{item:TelegramConversationEntry;canReply:boolean;refresh:()=>Promise<unknown>}){
   if(item.entry.case==="message"){
     const value=item.entry.value;
     const outgoing=value.direction===TelegramMessageDirection.OUTBOUND;
     return <li className={outgoing?styles.outgoing:styles.incoming}>
       <div className={styles.bubble}>
         <p>{value.status===TelegramMessageStatus.TOMBSTONED?"Сообщение удалено":value.bodyText}</p>
+        {value.mediaKind!==TelegramMediaKind.UNSPECIFIED&&<small>{
+          value.mediaKind===TelegramMediaKind.PHOTO?"Фото: файл недоступен в CRM":
+          value.mediaKind===TelegramMediaKind.DOCUMENT?"Документ: файл недоступен в CRM":
+          "Содержимое недоступно в CRM"
+        }</small>}
+        {value.attachment&&<small>
+          {value.attachment.mediaType??"Тип файла неизвестен"}
+          {value.attachment.sizeBytes!==undefined?" · "+value.attachment.sizeBytes.toString()+" байт":" · Размер неизвестен"}
+          {" · Только метаданные; скачивание недоступно"}
+        </small>}
         <small>{dateText(value.occurredAt)}{value.status===TelegramMessageStatus.EDITED?" · изменено":""}
           {value.actorIdentity?" · "+value.actorIdentity:""}</small>
       </div>
@@ -62,9 +97,12 @@ function Message({item}:{item:TelegramConversationEntry}){
       <p>{value.bodyText}</p>
       <small>{dateText(value.createdAt)} · {replyLabels[value.status]??"Неизвестный статус"}
         {value.actorIdentity?" · "+value.actorIdentity:""}
+        {" · Попыток обработки: "+value.dispatchAttempts}
         {value.retryAfter?" · Повтор не ранее "+dateText(value.retryAfter):""}</small>
       {value.status===TelegramOutboxStatus.UNKNOWN?
-        <small>Проверьте исходное сообщение в официальном Telegram. Не отправляйте его повторно до сверки.</small>:
+        <><small>Проверьте исходное сообщение в официальном Telegram. Не отправляйте его повторно до сверки.</small>
+          {canReply&&<ReplyRecheck conversationId={value.conversationId} outboxId={value.outboxId} version={value.version} refresh={refresh}/>}
+        </>:
         value.errorCode&&<small>{replyFailure(value.errorCode)} · {value.errorCode}</small>}
     </div></li>;
   }
@@ -170,6 +208,22 @@ function ConversationAssignment({conversation,refresh}:{conversation:TelegramCon
     <MutationNotice state={mutation}/>
   </section>;
 }
+function MarkConversationRead({conversation,refresh,disabled}:{conversation:TelegramConversation;refresh:()=>Promise<unknown>;disabled:boolean}){
+  const mutation=useMutation({storageKey:"crm.telegram.mark-read.pending.v1:"+conversation.conversationId,
+    readOnlyRecovery:true,
+    lookup:async({resourceId,key},signal)=>(await api.telegramInbox.getConversationMutationReceipt({
+      conversationId:resourceId,receiptIdempotencyKey:key
+    },{signal})).confirmedMutation,refresh});
+  return <section aria-label="Непрочитанные сообщения CRM">
+    <p>Непрочитанные в CRM: {conversation.unreadCount.toString()}</p>
+    <Button variant="secondary" disabled={disabled||conversation.unreadCount===0n||mutation.pending||mutation.busy}
+      onClick={()=>void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.telegramInbox.markConversationRead>[0])=>api.telegramInbox.markConversationRead(input),{
+        conversationId:conversation.conversationId,
+        precondition:{idempotencyKey:mutation.key,expectedVersion:conversation.version}
+      },conversation.conversationId),refresh)}>Отметить прочитанным в CRM</Button>
+    <MutationNotice state={mutation}/>
+  </section>;
+}
 // Foreground read polling only. An unfinished read is not restarted by a
 // timer; writes and provider synchronization remain server-owned.
 function useForegroundRefresh(enabled:boolean,reload:()=>Promise<unknown>){
@@ -186,14 +240,16 @@ function useForegroundRefresh(enabled:boolean,reload:()=>Promise<unknown>){
     return ()=>{window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
   },[enabled,reload]);
 }
-function Chat({conversationId,onChanged}:{conversationId:string;onChanged:()=>Promise<unknown>}){
+function Chat({conversationId,entryKey:exactEntryKey,partyId,onChanged}:{conversationId:string;entryKey:string;partyId:string;onChanged:()=>Promise<unknown>}){
   const [cursor,setCursor]=useState("");
   const [text,setText]=useState("");
+  const [searchDraft,setSearchDraft]=useState("");
+  const [search,setSearch]=useState("");
   const conversation=useQuery(useCallback((signal:AbortSignal)=>
     api.telegramInbox.getConversation({conversationId},{signal}),[conversationId]));
   const history=useQuery(useCallback((signal:AbortSignal)=>
-    api.telegramInbox.listMessages({conversationId,page:{pageSize:50,pageToken:cursor}},{signal}),
-    [conversationId,cursor]));
+    api.telegramInbox.listMessages({conversationId,contentQuery:search,exactEntryKey,page:{pageSize:50,pageToken:cursor}},{signal}),
+    [conversationId,cursor,search,exactEntryKey]));
   const mutation=useMutation({
     storageKey:"crm.telegram.reply.pending.v1:"+conversationId,
     readOnlyRecovery:true,
@@ -217,14 +273,26 @@ function Chat({conversationId,onChanged}:{conversationId:string;onChanged:()=>Pr
         onClick={()=>void reload().catch(()=>{})}>Обновить</Button>
     </div>
     <QueryNotice query={conversation}/>
+    {current&&<MarkConversationRead key={current.conversationId} conversation={current}
+      disabled={conversation.busy||conversation.stale||history.busy||!!history.error||!!cursor||!!search||!!exactEntryKey}
+      refresh={async()=>{await Promise.all([conversation.reload(),onChanged()]);}}/>}
     {current&&<LinkParty key={current.conversationId} conversation={current} refresh={conversation.reload}/>}
     {current&&<ConversationAssignment key={current.conversationId} conversation={current} refresh={conversation.reload}/>}
+    {current&&exactEntryKey&&<Button variant="secondary" onClick={()=>navigateTo(telegramHref({conversationId,...(partyId?{partyId}:{})}))}>Вся переписка</Button>}
+    {current&&!exactEntryKey&&<form className={styles.search} onSubmit={event=>{event.preventDefault();setSearch(searchDraft.trim());setCursor("");}}>
+      <input aria-label="Поиск сообщений" placeholder="Текст сообщения" maxLength={120} value={searchDraft}
+        onChange={event=>setSearchDraft(event.target.value)}/>
+      <Button type="submit" disabled={history.busy||!searchDraft.trim()}>Найти</Button>
+      <Button type="button" variant="secondary" onClick={()=>{setSearchDraft("");setSearch("");setCursor("");}}>Сбросить</Button>
+    </form>}
     <QueryNotice query={history}/>
     {history.data?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={history.busy}
-      onClick={()=>setCursor(history.data?.pageInfo?.nextPageToken??"")}>Предыдущие сообщения</Button>}
-    {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>К последним сообщениям</Button>}
-    <ol className={styles.timeline}>{entries.map(item=><Message key={entryKey(item)} item={item}/>)}</ol>
-    {current&&!history.busy&&!history.error&&entries.length===0&&<p>Нет сообщений на этой странице.</p>}
+      onClick={()=>setCursor(history.data?.pageInfo?.nextPageToken??"")}>{search?"Продолжить поиск":"Предыдущие сообщения"}</Button>}
+    {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>{search?"К началу поиска":"К последним сообщениям"}</Button>}
+    <ol className={styles.timeline}>{entries.map(item=><Message key={entryKey(item)} item={item} canReply={canReply} refresh={reload}/>)}</ol>
+    {current&&!history.busy&&!history.error&&entries.length===0&&<p>{search?
+      (history.data?.pageInfo?.nextPageToken?"На этой странице совпадений нет. Продолжите поиск.":"На этой странице совпадений нет. Поиск завершён."):
+      "Нет сообщений на этой странице."}</p>}
     <form className={styles.composer} onSubmit={event=>{
       event.preventDefault();
       if(!canReply||mutation.pending||mutation.busy||!text.trim()||[...text].length>4096)return;
@@ -247,8 +315,57 @@ function Chat({conversationId,onChanged}:{conversationId:string;onChanged:()=>Pr
     <MutationNotice state={mutation}/>
   </section>;
 }
-export function TelegramScreen({initialConversationId,partyId=""}:{initialConversationId:string;partyId?:string}){
+export function TelegramScreen({initialConversationId,initialEntryKey="",partyId="",emailSelection}:{
+  initialConversationId:string;initialEntryKey?:string;partyId?:string;emailSelection?:EmailSelection|undefined;
+}){
+  if(emailSelection)return <>
+    <PageHeader title="Email" description="Локальные записи и черновики" actions={
+      <Button variant="secondary" onClick={()=>navigateTo(telegramHref({}))}>Telegram</Button>
+    }/>
+    <EmailScreen selection={emailSelection}/>
+  </>;
+  return <TelegramChannel initialConversationId={initialConversationId} initialEntryKey={initialEntryKey} partyId={partyId}/>;
+}
+function ChannelIndex({partyId}:{partyId:string}){
+  const [input,setInput]=useState("");
+  const [search,setSearch]=useState("");
+  const [cursor,setCursor]=useState("");
+  const [mode,setMode]=useState<"metadata"|"content">("metadata");
+  const [activeMode,setActiveMode]=useState<"metadata"|"content">("metadata");
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.telegramInbox.listChannelInbox({
+    ...(activeMode==="content"?{contentQuery:search}:{search}),...(partyId?{partyId}:{}),page:{pageSize:25,pageToken:cursor}
+  },{signal}),[search,activeMode,partyId,cursor]));
+  return <section aria-label="Общий поиск Communications"><Card title="Общий Inbox">
+    <p>Диалоги Telegram, сохранённые письма и локальные черновики Email. Поиск по реквизитам или содержимому всех доступных каналов.</p>
+    {partyId&&<p>Клиент: <PartyName partyId={partyId}/></p>}
+    <form className={styles.search} onSubmit={event=>{event.preventDefault();setSearch(input.trim());setActiveMode(input.trim()?mode:"metadata");setCursor("");}}>
+      <label>Область поиска<select aria-label="Область поиска" value={mode} onChange={event=>setMode(event.target.value==="content"?"content":"metadata")}>
+        <option value="metadata">Диалоги и реквизиты</option>
+        <option value="content">Содержимое сообщений</option>
+      </select></label>
+      <input aria-label="Поиск по каналам" value={input} maxLength={120} onChange={event=>setInput(event.target.value)}/>
+      <Button type="submit" variant="secondary">Найти по каналам</Button>
+    </form>
+    <QueryNotice query={query}/>
+    <ul className={styles.dialogs}>{!query.error&&!query.busy&&query.data?.entries.map(item=>{
+      if(item.target.case!=="telegramConversationId"&&item.target.case!=="emailDraftId"&&item.target.case!=="emailObservationId")return null;
+      const telegram=item.target.case==="telegramConversationId",observed=item.target.case==="emailObservationId";
+      const href=telegram?telegramHref({conversationId:item.target.value,...(partyId?{partyId}:{}),...(item.telegramEntryKey?{entryKey:item.telegramEntryKey}:{})}):
+        emailHref({accountId:item.accountId,...(observed?{observationId:item.target.value}:{draftId:item.target.value})});
+      return <li key={item.target.case+":"+item.accountId+":"+item.target.value+":"+(item.telegramEntryKey??"")}><a href={href}>
+        <strong>{item.label}</strong>{" · "}{telegram?"Telegram":observed?"Email — сохранённая цепочка":"Email — локальный черновик, не отправлено"}{" · "}{dateText(item.sortAt)}
+      </a></li>;
+    })}</ul>
+    {!query.error&&!query.busy&&query.data?.entries.length===0&&<p>{activeMode==="content"?
+      (query.data.pageInfo?.nextPageToken?"На этой странице совпадений нет. Продолжите поиск.":"На этой странице совпадений нет. Поиск завершён."):
+      "Нет доступных записей."}</p>}
+    <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy}
+      onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+  </Card></section>;
+}
+function TelegramChannel({initialConversationId,initialEntryKey,partyId}:{initialConversationId:string;initialEntryKey:string;partyId:string}){
   const [settings,setSettings]=useState(false);
+  const [showChannels,setShowChannels]=useState(false);
   const [accountId,setAccountId]=useState("");
   const [accountCursor,setAccountCursor]=useState("");
   const [searchDraft,setSearchDraft]=useState("");
@@ -263,7 +380,12 @@ export function TelegramScreen({initialConversationId,partyId=""}:{initialConver
   },{signal}),[accountId,search,cursor,partyId,mine]));
   useForegroundRefresh(!settings&&!cursor,conversations.reload);
   return <>
-    <PageHeader title="Telegram" description="Рабочие личные диалоги" actions={<Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>}/>
+    <PageHeader title="Telegram" description="Рабочие личные диалоги" actions={<>
+      {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(emailHref())}>Email</Button>}
+      {!settings&&<Button variant="secondary" onClick={()=>setShowChannels(value=>!value)}>{showChannels?"Скрыть общий Inbox":"Общий Inbox"}</Button>}
+      <Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>
+    </>}/>
+    {!settings&&showChannels&&<ChannelIndex key={partyId} partyId={partyId}/>}
     {settings?<TelegramAccounts onChanged={accounts.reload}/>:<div className={styles.layout}>
       <Card title="Диалоги">
         {partyId&&<p>Клиент: <PartyName partyId={partyId}/>{" · "}<a href={telegramHref({})}>Все диалоги</a></p>}
@@ -295,7 +417,7 @@ export function TelegramScreen({initialConversationId,partyId=""}:{initialConver
         <Paging next={conversations.data?.pageInfo?.nextPageToken??""} busy={conversations.busy}
           onNext={()=>setCursor(conversations.data?.pageInfo?.nextPageToken??"")} onFirst={()=>setCursor("")}/>
       </Card>
-      {initialConversationId?<Chat key={initialConversationId} conversationId={initialConversationId} onChanged={conversations.reload}/>:
+      {initialConversationId?<Chat key={initialConversationId+":"+initialEntryKey} conversationId={initialConversationId} entryKey={initialEntryKey} partyId={partyId} onChanged={conversations.reload}/>:
         <FeedbackPanel tone="warning" title="Выберите диалог"/>}
     </div>}
   </>;

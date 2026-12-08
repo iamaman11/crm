@@ -513,6 +513,9 @@ impl ContactPointV2Service {
             DomainContactPointKind::Messaging => {
                 contact_wire::ContactPointKind::CONTACT_POINT_KIND_MESSAGING
             }
+            DomainContactPointKind::Social => {
+                contact_wire::ContactPointKind::CONTACT_POINT_KIND_SOCIAL
+            }
         };
         let status = match point.status() {
             DomainContactPointStatus::Active => {
@@ -875,6 +878,16 @@ struct TelegramInboxV2Service {
 impl OwnedService for TelegramInboxV2Service {
     const OWNER: &'static str = crm_communications::MODULE_ID;
 }
+struct EmailInboxV2Service {
+    env: Arc<Env>,
+    actor: access::Actor,
+    request_id: String,
+}
+
+impl OwnedService for EmailInboxV2Service {
+    const OWNER: &'static str = crm_communications::MODULE_ID;
+}
+
 impl ConsentV2Service {
     fn d1(&self) -> std::result::Result<D1Database, ConnectError> {
         self.env
@@ -947,6 +960,11 @@ impl ConsentV2Service {
             status: status.into(),
             jurisdiction: item.jurisdiction().as_str().to_owned(),
             version: item.version(),
+            source_code: item.source().as_str().to_owned(),
+            legal_basis_code: item.legal_basis().as_str().to_owned(),
+            effective_from_unix_nanos: item.effective_from_unix_nanos(),
+            expires_at_unix_nanos: item.expires_at_unix_nanos(),
+            withdrawn_at_unix_nanos: item.withdrawn_at_unix_nanos(),
             ..Default::default()
         }
     }
@@ -1496,6 +1514,16 @@ impl SalesV2Service {
                 .close_outcome()
                 .map(|outcome| ContactPointV2Service::timestamp(outcome.closed_at_unix_nanos()))
                 .into(),
+            close_classification: match deal
+                .close_outcome()
+                .and_then(|value| value.classification())
+            {
+                Some(crm_sales::DealCloseClassification::Cancelled) => {
+                    sale_wire::DealCloseClassification::DEAL_CLOSE_CLASSIFICATION_CANCELLED
+                }
+                None => sale_wire::DealCloseClassification::DEAL_CLOSE_CLASSIFICATION_UNSPECIFIED,
+            }
+            .into(),
             close_reason_code: deal
                 .close_outcome()
                 .map_or(String::new(), |x| x.reason_code().as_str().to_owned()),
@@ -1530,6 +1558,87 @@ impl SalesV2Service {
             .map_err(|_| ConnectError::invalid_argument("SALES_PIPELINE_ID_INVALID"))?;
         Ok(())
     }
+    fn stage_criteria(value: &sale_wire::PipelineStageCriteria) -> crm_sales::StageCriteria {
+        crm_sales::StageCriteria {
+            require_amount: value.require_amount,
+            require_primary_contact: value.require_primary_contact,
+            require_expected_close_date: value.require_expected_close_date,
+            admin_only: value.admin_only,
+        }
+    }
+
+    fn stage_criteria_wire(value: &crm_sales::StageCriteria) -> sale_wire::PipelineStageCriteria {
+        sale_wire::PipelineStageCriteria {
+            require_amount: value.require_amount,
+            require_primary_contact: value.require_primary_contact,
+            require_expected_close_date: value.require_expected_close_date,
+            admin_only: value.admin_only,
+            ..Default::default()
+        }
+    }
+
+    fn stage_rules(
+        rules: &sale_wire::PipelineStageRules,
+    ) -> std::result::Result<crm_sales::StageRules, ConnectError> {
+        use sale_wire::{
+            PipelineStageBackwardMode as Backward, PipelineStageForwardMode as Forward,
+        };
+        let allow_skip = match rules.forward_mode {
+            x if x == Forward::PIPELINE_STAGE_FORWARD_MODE_UNSPECIFIED => None,
+            x if x == Forward::PIPELINE_STAGE_FORWARD_MODE_ANY_LATER => Some(true),
+            x if x == Forward::PIPELINE_STAGE_FORWARD_MODE_NEXT_ACTIVE => Some(false),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "SALES_STAGE_FORWARD_MODE_INVALID",
+                ));
+            }
+        };
+        let allow_regression = match rules.backward_mode {
+            x if x == Backward::PIPELINE_STAGE_BACKWARD_MODE_UNSPECIFIED => None,
+            x if x == Backward::PIPELINE_STAGE_BACKWARD_MODE_FORBIDDEN => Some(false),
+            x if x == Backward::PIPELINE_STAGE_BACKWARD_MODE_WITH_REASON => Some(true),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "SALES_STAGE_BACKWARD_MODE_INVALID",
+                ));
+            }
+        };
+        Ok(crm_sales::StageRules {
+            entry: rules.entry.as_option().map(Self::stage_criteria),
+            exit: rules.exit.as_option().map(Self::stage_criteria),
+            allow_skip,
+            allow_regression,
+            require_skip_reason: rules.require_skip_reason,
+            target_duration_seconds: rules.target_duration_seconds,
+            sla_duration_seconds: rules.sla_duration_seconds,
+            exit_checklist: rules
+                .exit_checklist
+                .iter()
+                .map(|item| crm_sales::StageChecklistItem {
+                    item_id: item.item_id.clone(),
+                    label: item.label.clone(),
+                })
+                .collect(),
+        })
+    }
+
+    fn checklist_item_wire(item: &crm_sales::StageChecklistItem) -> sale_wire::StageChecklistItem {
+        sale_wire::StageChecklistItem {
+            item_id: item.item_id.clone(),
+            label: item.label.clone(),
+            ..Default::default()
+        }
+    }
+
+    fn checklist_completion(
+        value: &sale_wire::StageChecklistCompletion,
+    ) -> crm_sales::StageChecklistCompletion {
+        crm_sales::StageChecklistCompletion {
+            catalog_version: value.catalog_version,
+            completed_item_ids: value.completed_item_ids.clone(),
+        }
+    }
+
     fn stage_inputs(
         input: &[sale_wire::PipelineStageInput],
     ) -> std::result::Result<Vec<crm_sales::PipelineStageInput>, ConnectError> {
@@ -1544,6 +1653,7 @@ impl SalesV2Service {
                     name: stage.name.clone(),
                     probability_basis_points: probability,
                     archived: stage.archived,
+                    rules: stage.rules.as_option().map(Self::stage_rules).transpose()?,
                 })
             })
             .collect()
@@ -1554,6 +1664,15 @@ impl SalesV2Service {
             name: pipeline.name.clone(),
             version: pipeline.version,
             archived: pipeline.archived,
+            cloned_from: pipeline
+                .cloned_from
+                .as_ref()
+                .map(|origin| sale_wire::PipelineRevision {
+                    pipeline_id: origin.pipeline_id.clone(),
+                    version: origin.version,
+                    ..Default::default()
+                })
+                .into(),
             stages: pipeline
                 .stages
                 .iter()
@@ -1563,6 +1682,35 @@ impl SalesV2Service {
                     ordinal: u32::from(stage.ordinal),
                     probability_basis_points: u32::from(stage.probability_basis_points),
                     archived: stage.archived,
+                    rules: stage
+                        .rules
+                        .as_ref()
+                        .map(|rules| sale_wire::PipelineStageRules {
+                            entry: rules.entry.as_ref().map(Self::stage_criteria_wire).into(),
+                            exit: rules.exit.as_ref().map(Self::stage_criteria_wire).into(),
+                            forward_mode: match rules.allow_skip {
+                                None => sale_wire::PipelineStageForwardMode::PIPELINE_STAGE_FORWARD_MODE_UNSPECIFIED,
+                                Some(true) => sale_wire::PipelineStageForwardMode::PIPELINE_STAGE_FORWARD_MODE_ANY_LATER,
+                                Some(false) => sale_wire::PipelineStageForwardMode::PIPELINE_STAGE_FORWARD_MODE_NEXT_ACTIVE,
+                            }
+                            .into(),
+                            backward_mode: match rules.allow_regression {
+                                None => sale_wire::PipelineStageBackwardMode::PIPELINE_STAGE_BACKWARD_MODE_UNSPECIFIED,
+                                Some(true) => sale_wire::PipelineStageBackwardMode::PIPELINE_STAGE_BACKWARD_MODE_WITH_REASON,
+                                Some(false) => sale_wire::PipelineStageBackwardMode::PIPELINE_STAGE_BACKWARD_MODE_FORBIDDEN,
+                            }
+                            .into(),
+                            require_skip_reason: rules.require_skip_reason,
+                            target_duration_seconds: rules.target_duration_seconds,
+                            sla_duration_seconds: rules.sla_duration_seconds,
+                            exit_checklist: rules
+                                .exit_checklist
+                                .iter()
+                                .map(Self::checklist_item_wire)
+                                .collect(),
+                            ..Default::default()
+                        })
+                        .into(),
                     ..Default::default()
                 })
                 .collect(),
@@ -1808,6 +1956,11 @@ data_operations_jobs_service_adapter!(
         get_party_import_job, GetPartyImportJobRequest, GetPartyImportJobResponse;
         list_party_import_jobs, ListPartyImportJobsRequest, ListPartyImportJobsResponse;
         list_party_import_rows, ListPartyImportRowsRequest, ListPartyImportRowsResponse;
+        get_sync_mutation_receipt, GetSyncMutationReceiptRequest, GetSyncMutationReceiptResponse;
+        get_inbound_sync_checkpoint, GetInboundSyncCheckpointRequest, GetInboundSyncCheckpointResponse;
+        commit_inbound_sync_checkpoint, CommitInboundSyncCheckpointRequest, CommitInboundSyncCheckpointResponse;
+        list_outbound_sync_records, ListOutboundSyncRecordsRequest, ListOutboundSyncRecordsResponse;
+        acknowledge_outbound_sync_record, AcknowledgeOutboundSyncRecordRequest, AcknowledgeOutboundSyncRecordResponse;
     }
 );
 
@@ -1933,6 +2086,11 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(TelegramV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(EmailInboxV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),

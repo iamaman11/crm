@@ -5,14 +5,15 @@ package crm.identity_resolution.v2;
 import "crm/core/v2/operation.proto";
 import "crm/parties/v3/party.proto";
 
-// Observations are NOT proof of identity; no Merge, Confirm or mutating
-// candidate-case RPC is connected in the current CRM.
+// Observations are NOT proof of identity. Governed lineage is separate.
 message SharedEmailCandidate {
   crm.parties.v3.Party first_party = 1;
   crm.parties.v3.Party second_party = 2;
   string first_contact_point_id = 3;
   string second_contact_point_id = 4;
   bool both_contacts_verified = 5;
+  int64 first_contact_version = 6;
+  int64 second_contact_version = 7;
 }
 
 message FindSharedEmailCandidatesRequest {
@@ -29,11 +30,62 @@ message ComparePartiesRequest {
   string second_party_id = 2;
 }
 
+// A current read-only count of original owner references; no transfer is performed.
+message OriginalReferenceSummary {
+  string party_id = 1;
+  string resource_kind = 2;
+  uint64 reference_count = 3;
+}
+
+// Exact version/value observations for display_name and kind from committed named-source imports.
+// Latest observed version 0 means no historical field evidence (legacy).
+// Matching a field value neither proves identity nor changes its author.
+message SourceFieldObservationSummary {
+  string party_id = 1;
+  string source_id = 2;
+  string field_path = 3;
+  int64 bound_party_version = 4;
+  int64 latest_observed_party_version = 5;
+  uint64 observation_count = 6;
+  bool current_value_observed = 7;
+  bool current_value_created_from_source = 8;
+}
+
+// Advisory precedence for display_name; never an identity verdict.
+message DisplayNameReview {
+  string rule = 1;
+  string first_provenance = 2;
+  string second_provenance = 3;
+  string outcome = 4;
+  optional string preferred_party_id = 5;
+}
+
 message ComparePartiesResponse {
   crm.parties.v3.Party first_party = 1;
   crm.parties.v3.Party second_party = 2;
   bool same_party_id = 3;
   bool identity_confirmed = 4;
+  // Active operator-governed canonical lineage, not independent identity proof.
+  bool operator_confirmed = 5;
+  // Frozen direct owner reference inventory, including secondary account membership.
+  repeated OriginalReferenceSummary original_references = 6;
+  repeated SourceFieldObservationSummary source_field_observations = 7;
+  DisplayNameReview display_name_review = 8;
+}
+
+// Original source version chosen by the merge operator; absent on legacy
+// records where the field decision was not recorded. No field is copied.
+message FieldSurvivorship {
+  string field_path = 1;
+  string source_party_id = 2;
+  int64 source_party_version = 3;
+  string evidence_ref = 4;
+}
+
+// Terminal operator review used by a merge; not independent identity proof.
+message ReviewedCandidateReference {
+  string case_id = 1;
+  int64 case_version = 2;
 }
 
 /** A merge records canonical identity, NEVER deletes/reparents original owners. */
@@ -48,6 +100,8 @@ message MergeOperation {
   int64 version = 8;
   optional string unmerge_reason = 9;
   string decided_by = 10;
+  repeated FieldSurvivorship survivorship = 11;
+  ReviewedCandidateReference reviewed_candidate = 12;
 }
 
 message MergePartyRequest {
@@ -58,6 +112,10 @@ message MergePartyRequest {
   int64 survivor_party_version = 5;
   string reason = 6;
   crm.core.v2.MutationPrecondition precondition = 7;
+  ReviewedCandidateReference reviewed_candidate = 8;
+  // Optional explicit acceptance of the versioned authorship rule.
+  // Absence retains the frozen operator-selected-survivor path.
+  optional string display_name_rule = 9;
 }
 message MergePartyResponse {
   MergeOperation operation = 1;
@@ -78,9 +136,17 @@ message GetMergeOperationRequest {
   string operation_id = 1;
   optional string receipt_idempotency_key = 2;
 }
+// Immutable, versioned inventory of the known direct owner reference kinds.
+// No resource payload or private compound source key is returned by this read.
+// Absence means legacy/unknown; scope version 1 is not an exhaustive cross-owner graph.
+message MergeReferenceSnapshot {
+  uint32 scope_version = 1;
+  repeated OriginalReferenceSummary references = 2;
+}
 message GetMergeOperationResponse {
   MergeOperation operation = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+  MergeReferenceSnapshot original_reference_snapshot = 3;
 }
 message ListMergeOperationsByPartyRequest {
   string party_id = 1;
@@ -100,7 +166,72 @@ message ResolveCanonicalPartyResponse {
   repeated string merge_operation_path = 4;
 }
 
+// Operator review of an observed candidate, separate from canonical lineage.
+// Even two verified shared-email contacts do not establish independent identity.
+message CandidateEvidenceVersion {
+  int64 left_party_version = 1;
+  int64 right_party_version = 2;
+  string matcher_profile = 3;
+  repeated string signal_kinds = 4;
+  int64 generated_at_unix_nanos = 5;
+}
+message SupersededCandidateDecision {
+  int64 version = 1;
+  uint32 evidence_count = 2;
+  string status = 3;
+  string reason = 4;
+  int64 decided_at_unix_nanos = 5;
+}
+message DuplicateCandidateCase {
+  string case_id = 1;
+  string left_party_id = 2;
+  string right_party_id = 3;
+  string status = 4;
+  int64 version = 5;
+  repeated CandidateEvidenceVersion evidence_history = 6;
+  optional string decision_reason = 7;
+  repeated SupersededCandidateDecision superseded_decisions = 8;
+}
+message ReviewDuplicateCandidateRequest {
+  string left_party_id = 1;
+  string right_party_id = 2;
+  int64 left_party_version = 3;
+  int64 right_party_version = 4;
+  string left_contact_point_id = 5;
+  string right_contact_point_id = 6;
+  int64 left_contact_version = 7;
+  int64 right_contact_version = 8;
+  // register, refresh, confirm, dismiss, reopen. Reopen requires new evidence.
+  string action = 9;
+  crm.core.v2.MutationPrecondition precondition = 10;
+}
+message ReviewDuplicateCandidateResponse {
+  DuplicateCandidateCase candidate_case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetDuplicateCandidateCaseRequest {
+  // Either deterministic case ID or the two original Party IDs.
+  string case_id = 1;
+  string first_party_id = 2;
+  string second_party_id = 3;
+  optional string receipt_idempotency_key = 4;
+}
+message GetDuplicateCandidateCaseResponse {
+  string case_id = 1;
+  DuplicateCandidateCase candidate_case = 2;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 3;
+  // Read-time advisory only: absent, not_confirmed, party_changed,
+  // witness_changed, current. Merge rechecks atomically at commit.
+  string review_freshness = 4;
+}
+
 service IdentityResolutionService {
+  rpc ReviewDuplicateCandidate(ReviewDuplicateCandidateRequest) returns (ReviewDuplicateCandidateResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetDuplicateCandidateCase(GetDuplicateCandidateCaseRequest) returns (GetDuplicateCandidateCaseResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc MergeParty(MergePartyRequest) returns (MergePartyResponse) {
     option idempotency_level = IDEMPOTENT;
   }
