@@ -1,0 +1,156 @@
+syntax = "proto3";
+
+package crm.communications.v2;
+
+import "crm/core/v2/operation.proto";
+
+// Source mapping is local configuration, not proof of a connected provider.
+message ExternalCalendarSource {
+  string source_id = 1;
+  string label = 2;
+  string adapter_identity = 3;
+  bool enabled = 4;
+  int64 version = 5;
+}
+
+message ExternalCalendarTime {
+  int64 utc_seconds = 1;
+  sint32 offset_minutes = 2;
+  string timezone = 3;
+}
+
+message ExternalCalendarSchedule {
+  ExternalCalendarTime start = 1;
+  ExternalCalendarTime end = 2;
+  repeated string participant_source_ids = 3;
+}
+
+message ExternalCalendarCancellation {}
+
+message ExternalCalendarSnapshot {
+  oneof value {
+    ExternalCalendarSchedule schedule = 1;
+    ExternalCalendarCancellation cancellation = 2;
+  }
+}
+
+enum ExternalCalendarObservationDisposition {
+  EXTERNAL_CALENDAR_OBSERVATION_DISPOSITION_UNSPECIFIED = 0;
+  EXTERNAL_CALENDAR_OBSERVATION_DISPOSITION_ADVANCE = 1;
+  EXTERNAL_CALENDAR_OBSERVATION_DISPOSITION_REPLAY = 2;
+  EXTERNAL_CALENDAR_OBSERVATION_DISPOSITION_OLDER = 3;
+  EXTERNAL_CALENDAR_OBSERVATION_DISPOSITION_CONFLICT = 4;
+}
+
+message ExternalCalendarEvent {
+  string source_id = 1;
+  string external_event_id = 2;
+  int64 provider_revision = 3;
+  ExternalCalendarSnapshot snapshot = 4;
+  string observation_id = 5;
+  int64 observed_at_unix_nanos = 6;
+}
+
+message RegisterExternalCalendarSourceRequest {
+  string source_id = 1;
+  string label = 2;
+  // Must name an already enrolled signed service in the same tenant.
+  string adapter_identity = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message RegisterExternalCalendarSourceResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message SetExternalCalendarSourceEnabledRequest {
+  string source_id = 1;
+  bool enabled = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message SetExternalCalendarSourceEnabledResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message ListExternalCalendarSourcesRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+message ListExternalCalendarSourcesResponse {
+  repeated ExternalCalendarSource sources = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message ObserveExternalCalendarEventRequest {
+  string source_id = 1;
+  int64 source_version = 2;
+  string external_event_id = 3;
+  string observation_id = 4;
+  int64 provider_revision = 5;
+  ExternalCalendarSnapshot snapshot = 6;
+  // expected_version is the current observed provider revision; absent only
+  // if no accepted observation exists. Retries preserve the original key.
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message ObserveExternalCalendarEventResponse {
+  ExternalCalendarObservationDisposition disposition = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListExternalCalendarEventsRequest {
+  string source_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListExternalCalendarEventsResponse {
+  repeated ExternalCalendarEvent events = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message GetExternalCalendarEventRequest {
+  string source_id = 1;
+  string external_event_id = 2;
+}
+message GetExternalCalendarEventResponse {
+  ExternalCalendarEvent event = 1;
+}
+message ListExternalCalendarObservationsRequest {
+  string source_id = 1;
+  string external_event_id = 2;
+  crm.core.v2.PageRequest page = 3;
+}
+message ExternalCalendarObservationRecord {
+  ExternalCalendarEvent event = 1;
+  ExternalCalendarObservationDisposition disposition = 2;
+}
+message ListExternalCalendarObservationsResponse {
+  repeated ExternalCalendarObservationRecord observations = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message GetExternalCalendarMutationReceiptRequest {
+  string idempotency_key = 1;
+}
+message GetExternalCalendarMutationReceiptResponse {
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
+  ExternalCalendarObservationDisposition disposition = 2;
+}
+
+service ExternalCalendarService {
+  rpc RegisterExternalCalendarSource(RegisterExternalCalendarSourceRequest) returns (RegisterExternalCalendarSourceResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc SetExternalCalendarSourceEnabled(SetExternalCalendarSourceEnabledRequest) returns (SetExternalCalendarSourceEnabledResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListExternalCalendarSources(ListExternalCalendarSourcesRequest) returns (ListExternalCalendarSourcesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ObserveExternalCalendarEvent(ObserveExternalCalendarEventRequest) returns (ObserveExternalCalendarEventResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListExternalCalendarEvents(ListExternalCalendarEventsRequest) returns (ListExternalCalendarEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetExternalCalendarEvent(GetExternalCalendarEventRequest) returns (GetExternalCalendarEventResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListExternalCalendarObservations(ListExternalCalendarObservationsRequest) returns (ListExternalCalendarObservationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetExternalCalendarMutationReceipt(GetExternalCalendarMutationReceiptRequest) returns (GetExternalCalendarMutationReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
