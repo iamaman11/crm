@@ -443,12 +443,8 @@ pub(crate) async fn decide(
     expected: Option<i64>,
     input: BuyerDecision,
 ) -> d1_write::WriteResult<SavedDecision> {
-    let deny = || {
-        d1_write::rejected("SALES_BUYER_GRANT_DENIED", ErrorCategory::Authorization)
-    };
-    let conflict = || {
-        d1_write::rejected("SALES_BUYER_DECISION_CONFLICT", ErrorCategory::Conflict)
-    };
+    let deny = || d1_write::rejected("SALES_BUYER_GRANT_DENIED", ErrorCategory::Authorization);
+    let conflict = || d1_write::rejected("SALES_BUYER_DECISION_CONFLICT", ErrorCategory::Conflict);
     let now = crate::now_nanos();
     let row = buyer_quote(ctx.db, ctx.actor, &input.grant_id, input.grant_version, now)
         .await

@@ -411,6 +411,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.QuoteService.CheckQuoteGrant
+    - id: sales.buyer_quote.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.GetBuyerQuote
+    - id: sales.buyer_quote.decide
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.QuoteService.DecideBuyerQuote
     - id: sales.partner_registration.register
       version: 2.0.0
       binding:
@@ -482,6 +492,7 @@ provides:
     - sales.deal
     - sales.quote
     - sales.quote_grant
+    - sales.buyer_decline
     - sales.partner_registration
     - sales.partner_grant
     - sales.partner_program
@@ -525,6 +536,7 @@ storage:
     - sales.deal
     - sales.quote
     - sales.quote_grant
+    - sales.buyer_decline
     - sales.partner_registration
     - sales.partner_grant
     - sales.partner_program
@@ -554,6 +566,7 @@ lifecycle:
     - sales.deal
     - sales.quote
     - sales.quote_grant
+    - sales.buyer_decline
     - sales.partner_registration
     - sales.partner_grant
     - sales.partner_program

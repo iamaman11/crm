@@ -759,12 +759,14 @@ impl wire::QuoteService for SalesQuoteV2Service {
             })
             .into(),
             confirmed_mutation: evidence
-                .map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
-                    request_id: self.request_id.clone(),
-                    resource_version: version,
-                    original_request_id,
-                    ..Default::default()
-                })
+                .map(
+                    |(version, original_request_id)| core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        resource_version: version,
+                        original_request_id,
+                        ..Default::default()
+                    },
+                )
                 .into(),
             ..Default::default()
         })
@@ -781,7 +783,11 @@ impl wire::QuoteService for SalesQuoteV2Service {
         let accept = match input.outcome {
             buffa::EnumValue::Known(wire::BuyerQuoteOutcome::BUYER_QUOTE_OUTCOME_ACCEPTED) => true,
             buffa::EnumValue::Known(wire::BuyerQuoteOutcome::BUYER_QUOTE_OUTCOME_DECLINED) => false,
-            _ => return Err(ConnectError::invalid_argument("SALES_BUYER_OUTCOME_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "SALES_BUYER_OUTCOME_INVALID",
+                ));
+            }
         };
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
         let db = self.d1()?;
@@ -1243,10 +1249,14 @@ impl wire::QuoteService for SalesQuoteV2Service {
             None => None,
         };
         let mut quote = quote_wire(&event, &self.actor, input.revision.is_none())?;
-        quote.buyer_declined =
-            owner::grants::declined(&self.d1()?, &self.actor.tenant, &event.quote_id, event.revision)
-                .await
-                .map_err(|error| self.read_error(error))?;
+        quote.buyer_declined = owner::grants::declined(
+            &self.d1()?,
+            &self.actor.tenant,
+            &event.quote_id,
+            event.revision,
+        )
+        .await
+        .map_err(|error| self.read_error(error))?;
         if quote.buyer_declined {
             if let Some(mut actions) = quote.actions.as_option().cloned() {
                 actions.accept = false;
