@@ -43,7 +43,8 @@ fn statement(db: &D1Database, sql: &str, values: &[JsValue]) -> Result<D1Prepare
     bind(db, sql, values).map_err(|_| Error::Storage)
 }
 fn id(value: &str) -> Result<()> {
-    if value.trim() != value || value.contains('/') || value.contains(':') {
+    if value.trim() != value || value.contains('/') || value.contains(':')
+        || !value.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.')) {
         return Err(Error::Invalid);
     }
     crm_module_sdk::RecordId::try_new(value.to_owned()).map_err(|_| Error::Invalid)?;

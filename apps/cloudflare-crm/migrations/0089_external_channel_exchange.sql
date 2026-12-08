@@ -750,6 +750,8 @@ CREATE TRIGGER crm_web_chat_reply_no_delete BEFORE DELETE ON crm_web_chat_replie
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_REPLY_RETAINED'); END;
 
 CREATE TRIGGER crm_web_chat_reply_insert_receipt AFTER INSERT ON crm_web_chat_replies BEGIN
+ UPDATE crm_web_chat_threads SET version=version+1,last_activity=max(last_activity,NEW.queued_at)
+ WHERE tenant=NEW.tenant AND thread_id=NEW.thread_id;
  INSERT INTO crm_web_chat_receipts(tenant,idem_key,source_id,resource_id,resource_version,operation,
  actor_identity,command_digest,original_request_id)
  VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.reply_id,NEW.version,'queue_reply',
@@ -760,6 +762,8 @@ CREATE TRIGGER crm_web_chat_reply_insert_receipt AFTER INSERT ON crm_web_chat_re
 END;
 
 CREATE TRIGGER crm_web_chat_reply_update_receipt AFTER UPDATE ON crm_web_chat_replies BEGIN
+ UPDATE crm_web_chat_threads SET version=version+1
+ WHERE tenant=NEW.tenant AND thread_id=NEW.thread_id;
  INSERT INTO crm_web_chat_receipts(tenant,idem_key,source_id,resource_id,resource_version,operation,
  actor_identity,command_digest,original_request_id)
  VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.reply_id,NEW.version,'transition_reply',

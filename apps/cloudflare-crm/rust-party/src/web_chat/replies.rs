@@ -298,6 +298,7 @@ pub(crate) async fn list_replies(env:&Env,actor:&Actor,thread_id:&str,cursor:&st
         items.push(Reply{reply_id:row.reply_id,thread_id:row.thread_id,employee_identity:row.employee_identity,state:row.state,version,
             queued_at:row.queued_at.parse().map_err(|_|Error::Storage)?,provider_receipt_id:row.provider_receipt_id,provider_message_id:row.provider_message_id,body});
     }
-    if thread(&db,actor,thread_id).await?.is_none(){return Err(Error::Forbidden);}
+    let current=thread(&db,actor,thread_id).await?.ok_or(Error::Forbidden)?;
+    if current.version()?!=selected.version()?{return Err(Error::Conflict);}
     Ok(Page{items,next:paged.next})
 }

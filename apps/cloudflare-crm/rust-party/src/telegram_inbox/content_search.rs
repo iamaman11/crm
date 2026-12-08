@@ -56,7 +56,15 @@ const CANDIDATES: &str = "WITH candidates AS (\
     JOIN crm_web_chat_source_readers a ON a.tenant=w.tenant AND a.source_id=w.source_id AND a.identity=?2 \
     JOIN crm_web_chat_threads t ON t.tenant=w.tenant AND t.thread_id=w.thread_id \
     LEFT JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
-    WHERE w.tenant=?1 AND (?3 IS NULL OR l.party_id=?3) AND w.body_ciphertext IS NOT NULL)";
+    WHERE w.tenant=?1 AND (?3 IS NULL OR l.party_id=?3) AND w.body_ciphertext IS NOT NULL \
+    UNION ALL \
+    SELECT 'web_chat_reply',w.reply_id,w.source_id,w.thread_id,s.label,l.party_id,w.queued_at, \
+      'web_chat_reply:'||w.reply_id,CAST(w.version AS TEXT)||':'||CAST(t.version AS TEXT) \
+    FROM crm_web_chat_replies w JOIN crm_web_chat_sources s ON s.tenant=w.tenant AND s.source_id=w.source_id \
+    JOIN crm_web_chat_source_readers a ON a.tenant=w.tenant AND a.source_id=w.source_id AND a.identity=?2 \
+    JOIN crm_web_chat_threads t ON t.tenant=w.tenant AND t.thread_id=w.thread_id \
+    LEFT JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
+    WHERE w.tenant=?1 AND (?3 IS NULL OR l.party_id=?3))";
 
 #[derive(Deserialize)]
 struct SearchRow {
@@ -140,6 +148,12 @@ pub(crate) async fn search_channel_content(
                 EmailDraftId::try_new(id).map_err(|_| OwnerConnectionError::InvalidInput)?;
             }
             "web_chat" if valid_web_chat_id(id, "web-chat-entry-") => {}
+            "web_chat_reply" => {
+                if id.contains(':') || id.contains('/') || id.trim()!=id {
+                    return Err(OwnerConnectionError::InvalidInput);
+                }
+                crm_module_sdk::RecordId::try_new(id.to_owned()).map_err(|_|OwnerConnectionError::InvalidInput)?;
+            }
             "observation"
                 if id.len() == 64
                     && id
@@ -156,9 +170,9 @@ pub(crate) async fn search_channel_content(
          ORDER BY sort_at DESC,sort_id DESC LIMIT ?6) \
          SELECT p.kind,p.record_id,p.account_id,p.conversation_id,p.label,p.party_id,\
            CAST(p.sort_at AS TEXT) AS sort_at,p.sort_id,p.version,\
-           COALESCE(m.body_ciphertext,o.body_ciphertext,d.ciphertext,e.ciphertext,w.body_ciphertext) AS ciphertext,\
-           COALESCE(m.body_nonce,o.body_nonce,d.nonce,e.nonce,w.nonce) AS nonce,\
-           COALESCE(m.encryption_key_version,o.encryption_key_version,d.key_version,e.key_version,w.key_version) AS key_version,\
+           COALESCE(m.body_ciphertext,o.body_ciphertext,d.ciphertext,e.ciphertext,w.body_ciphertext,wr.body_ciphertext) AS ciphertext,\
+           COALESCE(m.body_nonce,o.body_nonce,d.nonce,e.nonce,w.nonce,wr.nonce) AS nonce,\
+           COALESCE(m.encryption_key_version,o.encryption_key_version,d.key_version,e.key_version,w.key_version,wr.key_version) AS key_version,\
            e.source_key,e.direction,CAST(e.observed_at AS TEXT) AS observed_at,e.reference_keys,\
            d.thread_id,d.parent_draft_id,d.parent_observation_id,d.contact_point_id,\
            d.customer_account_id,d.actor_identity \
@@ -167,6 +181,7 @@ pub(crate) async fn search_channel_content(
          LEFT JOIN crm_email_drafts d ON p.kind='email' AND d.tenant=?1 AND d.account_id=p.account_id AND d.draft_id=p.record_id \
          LEFT JOIN crm_email_observations e ON p.kind='observation' AND e.tenant=?1 AND e.account_id=p.account_id AND e.message_key=p.record_id \
          LEFT JOIN crm_web_chat_events w ON p.kind='web_chat' AND w.tenant=?1 AND w.source_id=p.account_id AND w.entry_id=p.record_id \
+         LEFT JOIN crm_web_chat_replies wr ON p.kind='web_chat_reply' AND wr.tenant=?1 AND wr.source_id=p.account_id AND wr.reply_id=p.record_id \
          ORDER BY p.sort_at DESC,p.sort_id DESC"
     );
     let identity = [
@@ -231,16 +246,17 @@ pub(crate) async fn search_channel_content(
                 telegram_entry_key = Some(row.sort_id);
                 "telegram"
             }
-            "web_chat" => {
+            "web_chat" | "web_chat_reply" => {
+                let entry_id=if row.kind=="web_chat_reply"{format!("reply:{}",row.record_id)}else{row.record_id.clone()};
                 let body = decrypt_web_chat_body(
-                    env, &actor.tenant, &row.account_id, &row.record_id,
+                    env, &actor.tenant, &row.account_id, &entry_id,
                     row.key_version, &row.nonce, &row.ciphertext,
                 ).await?;
                 if !query.matches(body.as_str()) {
                     continue;
                 }
                 target = row.conversation_id.ok_or(OwnerConnectionError::Storage)?;
-                web_chat_entry_id = Some(row.record_id);
+                web_chat_entry_id = Some(entry_id);
                 "web_chat"
             }
             "email" => {
