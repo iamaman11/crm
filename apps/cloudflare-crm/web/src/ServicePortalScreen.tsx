@@ -81,7 +81,9 @@ export function ServicePortalScreen({scope}:{scope:Scope}){
   });
   const data=query.error||query.stale?undefined:query.data;
   const busy=query.busy||mutation.busy||mutation.pending;
-  return <main style={{maxWidth:"52rem",margin:"0 auto",padding:"1rem"}}>
+  return <>
+    <a className="crm-skip-link" href="#main-content" onClick={event=>{event.preventDefault();document.getElementById("main-content")?.focus();}}>Перейти к основному содержимому</a>
+    <main id="main-content" tabIndex={-1} style={{maxWidth:"52rem",margin:"0 auto",padding:"1rem"}}>
     <PageHeader title="Поддержка клиентов" description="Ваше обращение и опубликованные материалы поддержки."/>
     <QueryNotice query={query}/>
     {data&&<PortalIntake scope={scope}/>}
@@ -111,7 +113,8 @@ export function ServicePortalScreen({scope}:{scope:Scope}){
     {data&&data.status===CaseStatus.RESOLVED&&<PortalSurveys scope={scope} caseVersion={data.caseVersion}/>}
     {data&&<PortalKnowledge scope={scope}/>}
     {!data&&!query.busy&&!query.error&&<p>Обращение недоступно.</p>}
-  </main>;
+    </main>
+  </>;
 }
 
 function PortalKnowledge({scope}:{scope:Scope}){
