@@ -440,6 +440,41 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit"),beforeScopeAudit);
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-privacy-scope",result:"PASS",
    active_and_cancelled:true,exact_versions:true,other_subject_excluded:true,local_census:true,read_only:true}));
+ const disclosureCase="enrichment-approved-history-disclosure";
+ await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+   caseId:disclosureCase,kind:PrivacyCaseKind.ACCESS,precondition:{idempotencyKey:disclosureCase+"-create"}});
+ await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+   caseId:disclosureCase,precondition:{expectedVersion:1n,idempotencyKey:disclosureCase+"-submit"}});
+ await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+   caseId:disclosureCase,partyId:draftParty,contactPointId:ownEmail,
+   precondition:{expectedVersion:2n,idempotencyKey:disclosureCase+"-verify"}});
+ await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   caseId:disclosureCase,captureId:disclosureCase+"-observation",expectedCaseVersion:3n,
+   precondition:{idempotencyKey:disclosureCase+"-capture"}});
+ await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   caseId:disclosureCase,captureId:disclosureCase+"-discovery",expectedCaseVersion:3n,
+   finalizeFromCaptureId:disclosureCase+"-observation",precondition:{idempotencyKey:disclosureCase+"-finalize"}});
+ await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+   caseId:disclosureCase,discoveryCaptureId:disclosureCase+"-discovery",jurisdictionCode:"EU",
+   policyAuthorityReference:"fixture-policy-authority",precondition:{expectedVersion:3n,idempotencyKey:disclosureCase+"-plan"}});
+ const disclosurePlan=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:disclosureCase})).body;
+ await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,{
+   caseId:disclosureCase,planId:disclosurePlan.privacyCase?.actionPlanId??"",planDigest:disclosurePlan.planDigest,
+   precondition:{expectedVersion:6n,idempotencyKey:disclosureCase+"-approve"}});
+ const disclosureInput={caseId:disclosureCase,disclosureBundle:{expectedCaseVersion:7n,planDigest:disclosurePlan.planDigest}};
+ const disclosureAudit=await count("SELECT COUNT(*) AS n FROM crm_audit");
+ const disclosure=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,disclosureInput)).body.disclosureBundle;
+ assert.ok(disclosure);
+ assert.deepEqual(disclosure.enrichmentRequestHistory.map(item=>[item.receiptRef,item.request?.version]).sort(),
+   ownReceiptRows.map(row=>[receiptReference(row),BigInt(Number(row.version))]).sort());
+ assert.ok(disclosure.enrichmentRequestHistory.every(item=>item.request?.partyId===draftParty));
+ assert.ok(disclosure.enrichmentRequestHistory.some(item=>item.request?.requestId===id&&item.request?.status==="cancelled"));
+ assert.ok(!disclosure.unresolvedItems.some(item=>ownReceiptRows.some(row=>receiptReference(row)===item.resourceId)));
+ assert.equal(disclosure.manifestItemCount,disclosure.disclosedItemCount+disclosure.unresolvedItems.length);
+ await sendFixtureRpc(dispatch,privacy.getPrivacyPlan,viewer,disclosureInput,403);
+ await sendFixtureRpc(dispatch,privacy.getPrivacyPlan,tenantB,disclosureInput,404);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit"),disclosureAudit);
+ console.log(JSON.stringify({event:"crm.native-w8-privacy-enrichment-history-disclosure",result:"PASS",historical_versions:true,opaque_receipts:true,tenant_isolation:true,read_only:true}));
  // Historical fixture uses the original codec identity and past timestamps;
  // normal D1 creation guard, receipt and audit triggers remain enabled.
  const historicalKey="enrichment-historical-expiry-fixture";
