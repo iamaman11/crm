@@ -1,6 +1,6 @@
-import {useCallback,useState} from "react";
+import {useCallback,useEffect,useState} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import {PartyPicker} from "./Pickers";
+import {ContactPointPicker,PartyPicker} from "./Pickers";
 import {partyHref} from "./routes";
 import {downloadCsv,downloadExportJob} from "./downloadCsv";
 import type {PrivacyCase} from "@ultimate-crm/client/cloudflare";
@@ -100,6 +100,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     refresh:restrictions.reload
   });
   const [selected,setSelected]=useState<PrivacyCase>();
+  const [verificationParty,setVerificationParty]=useState(initialPartyId);
   const [completion,setCompletion]=useState<Awaited<ReturnType<typeof api.privacy.getPrivacyCase>>["completion"]>();
   const [acceptPartial,setAcceptPartial]=useState(false);
   const planReview=useReadAction<Awaited<ReturnType<typeof api.privacy.getPrivacyPlan>>>();
@@ -191,6 +192,12 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     refresh:async()=>{if(selected)await planReview.run(signal=>api.privacy.getPrivacyPlan({caseId:selected.caseId},{signal}));}
   });
   const member=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const reviewCaseId=member.data?.role===MemberRole.ADMIN&&member.data.active&&selected?.actionPlanId&&!completion?selected.caseId:"";
+  const reviewVersion=selected?.version;
+  const readPlan=planReview.run;
+  useEffect(()=>{
+    if(reviewCaseId)void readPlan(signal=>api.privacy.getPrivacyPlan({caseId:reviewCaseId},{signal}));
+  },[reviewCaseId,reviewVersion,readPlan]);
   const [exportId,setExportId]=useState(newId);
   const [exportCursor,setExportCursor]=useState("");
   const [exportAction,setExportAction]=useState("");
@@ -272,7 +279,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     refresh:query.reload
   });
   return <>
-    <PageHeader title="Запросы о данных" description="Обращения, подтверждение личности, сохранение данных и исполнение поддерживаемых ограничений. Полный экспорт и удаление пока недоступны." actions={<Button disabled={mutation.busy||mutation.pending} onClick={()=>{setSelected(undefined);setDraftKind(PrivacyCaseKind.ACCESS);setCreateOpen(true);mutation.changed();}}>Новое обращение</Button>}/>
+    <PageHeader title="Запросы о данных" description="Просмотр и выгрузка данных клиента, ограничение обработки, удаление и обезличивание. По каждому обращению видны выполненные действия и исключения." actions={<Button disabled={mutation.busy||mutation.pending} onClick={()=>{setSelected(undefined);setDraftKind(PrivacyCaseKind.ACCESS);setCreateOpen(true);mutation.changed();}}>Новое обращение</Button>}/>
     {initialPartyId&&<p><a href={partyHref(initialPartyId)}>К карточке участника</a>. Ниже сохранение, ограничения и подтверждённые обращения исходной записи.</p>}
     <Card title="Обязательное сохранение данных (Legal Hold)">
       <p>Сохранение всего состава, класса или данных одного владельца до явного снятия. Ссылка на основание фиксирует заявление сотрудника, а не проверку внешнего документа.</p>
@@ -338,7 +345,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     {query.data?.cases.map(c=><Card key={c.caseId} title={kinds[c.kind]??"Запрос"}>
       <p>{statuses[c.status]??"Неизвестный статус"} · версия {c.version.toString()}</p>
       <p><small>ID: {c.caseId}</small></p><Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={async()=>{
-        try {const result=await api.privacy.getPrivacyCase({caseId:c.caseId});setSelected(result.privacyCase);setCompletion(result.completion);setAcceptPartial(false);setCaseRestrictionCursor("");setCaseRestrictionId(newId());setExportCursor("");setExportId(newId());setExportActionError("");setExportActionRefreshed(false);setCaptureId(newId());setShowCaptured(false);setErasureProgress(undefined);setErasureError("");mutation.changed();caseRestrictionMutation.changed();caseExportMutation.changed();captureMutation.changed();}
+        try {const result=await api.privacy.getPrivacyCase({caseId:c.caseId});setSelected(result.privacyCase);setVerificationParty(caseParty);setCompletion(result.completion);setAcceptPartial(false);setCaseRestrictionCursor("");setCaseRestrictionId(newId());setExportCursor("");setExportId(newId());setExportActionError("");setExportActionRefreshed(false);setCaptureId(newId());setShowCaptured(false);setErasureProgress(undefined);setErasureError("");mutation.changed();caseRestrictionMutation.changed();caseExportMutation.changed();captureMutation.changed();}
         catch(error){await mutation.reportError(error);}
       }}>Открыть запрос</Button>
     </Card>)}
@@ -360,8 +367,9 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         <p>Подтверждение доступно только создателю обращения для собственного Person с активным email,
           уже проверенным по подписанной Cloudflare Access identity.</p>
         <FormGrid>
-          <PartyPicker label="Мой участник (Person)" name="partyId" initialPartyId={caseParty}/>
-          <TextField label="ID проверенного email ContactPoint" name="contactPointId" required/>
+          <PartyPicker label="Мой участник (Person)" name="partyId" value={verificationParty} onSelect={setVerificationParty}/>
+          <ContactPointPicker key={verificationParty} partyId={verificationParty} name="contactPointId"
+            label="Подтверждённый email" emailOnly verifiedOnly required/>
         </FormGrid>
         <Button type="submit" disabled={mutation.busy||mutation.pending}>Подтвердить свою личность</Button>
       </form>}
@@ -383,8 +391,8 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         </>}
       </Card>}
       {selected.actionPlanId&&!completion&&<Card title="План обработки">
-        <p>План: {selected.actionPlanId}</p><p>Состав: {selected.scopeSnapshotId}</p>
-        <p>Наличие плана не подтверждает исполнение обработки.</p>
+        <p>Проверьте состав и действия перед исполнением. Утверждение плана само по себе не изменяет данные.</p>
+        <details><summary>Реквизиты плана</summary><p>План: {selected.actionPlanId}</p><p>Состав: {selected.scopeSnapshotId}</p></details>
         {member.data?.role===MemberRole.ADMIN&&member.data.active&&<>
           <Button variant="secondary" disabled={planReview.busy} onClick={()=>void planReview.run(
             signal=>api.privacy.getPrivacyPlan({caseId:selected.caseId},{signal})
@@ -420,7 +428,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                 </>}
               {(selected.kind===PrivacyCaseKind.ACCESS||selected.kind===PrivacyCaseKind.PORTABILITY_EXPORT)&&selected.status===PrivacyCaseStatus.PLANNED&&
                 planReview.data.approvedAtUnixNanos!==undefined&&<>
-                  <p>Единый JSON содержит исходную запись клиента, контакты, согласия, собственные роли в счетах и связях, историю объединений, результаты проверки качества и запросы обогащения (без данных других участников и внутренних заметок), а также перечень невыданных позиций. Файл сохраняется один раз; повторное скачивание возвращает те же байты. Невыданные позиции указаны в файле. Скачивание не завершает обращение.</p>
+                  <p>Один файл включает доступные персональные данные из всех подключённых разделов: карточку, контакты, согласия, связи, историю объединений, качество данных, историю запросов обогащения и строки импорта. Если часть данных не выдана, в файле будет перечень исключений. Повторное скачивание возвращает сохранённый файл.</p>
                   <Button disabled={disclosureBusy||planReview.busy||!!planReview.error}
                     onClick={()=>{const plan=planReview.data;if(plan)void downloadDisclosureBundle(selected.caseId,selected.version,plan.planDigest);}}>
                     Сформировать и скачать сохранённый JSON
@@ -552,7 +560,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
           onClick={()=>void captureMutation.runIntent(()=>prepareMutation(api.privacy.captureOwnPrivacyScope,{
             captureId,caseId:selected.caseId,expectedCaseVersion:selected.version,
             precondition:{idempotencyKey:captureMutation.key}
-          },captureId),async()=>{await loadCapture(captureId);setCaptureId(newId());setShowCaptured(true);})}>Сохранить состав и предварительный план</Button>
+          },captureId),async()=>{await loadCapture(captureId);await capturedScope.run(signal=>api.privacy.getOwnPrivacyScopeCapture({captureId,compareCurrent:true},{signal}));setCaptureId(newId());setShowCaptured(true);})}>Сохранить состав и предварительный план</Button>
         <Button variant="secondary" disabled={capturedScope.busy||captureMutation.busy}
           onClick={()=>{setShowCaptured(true);void capturedScope.run(signal=>api.privacy.getOwnPrivacyScopeCapture({caseId:selected.caseId},{signal}));}}>Открыть последнее сохранённое наблюдение</Button>
         {showCaptured&&capturedScope.data?.capture?.preview?.caseId===selected.caseId&&<Button variant="secondary"
@@ -602,16 +610,15 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         <MutationNotice state={captureMutation}/>
         {scope.error&&<p role="alert">{scope.error}</p>}
         {displayedScope?.caseId===selected.caseId&&displayedScope.caseVersion===selected.version&&
-          <Card title={showCaptured?"Сохранённый неполный состав":"Неполный предварительный состав"}>
-            <p>{showCaptured?"Показано неизменяемое наблюдение, а не актуальное состояние.":"Данные читаются из действующей CRM."} Окончательный Privacy scope ещё не сформирован.
-              До охвата всех владельцев полный экспорт и удаление запрещены. Поддерживаемые ограничения имеют отдельное доказательство исполнения.</p>
+          <Card title={capturedScope.data?.capture?.discoverySnapshotId&&showCaptured?"Подтверждённый состав данных":showCaptured?"Сохранённый неполный состав":"Неполный предварительный состав"}>
+            <p>{showCaptured?"Показан сохранённый состав.":"Данные читаются из действующей CRM."} {capturedScope.data?.capture?.discoverySnapshotId&&showCaptured?"Состав зафиксирован; можно подготовить план действий.":"Проверьте и зафиксируйте состав перед утверждением плана."}</p>
             <p>Проверено владельцев: {displayedScope.owners.filter(owner=>!owner.partial).length} из {displayedScope.owners.length+displayedScope.missingOwnerModuleIds.length}.
               Данных: {displayedScope.resources.length}.</p>
             <ul>{displayedScope.owners.map(owner=><li key={owner.ownerModuleId}>
               {owner.ownerModuleId}: {owner.resourceCount} · страниц {owner.pageCount}
               {owner.partial&&" · Частичный состав"}
             </li>)}</ul>
-            <ul>{displayedScope.resources.map(r=>
+            <details><summary>Все записи и правила обработки ({displayedScope.resources.length})</summary><ul>{displayedScope.resources.map(r=>
               <li key={r.ownerModuleId+":"+r.resourceType+":"+r.resourceId}>
                 {r.resourceType}: {r.resourceId} · версия {r.resourceVersion.toString()}
                 <p>{evidenceLabels[r.evidenceClass]??"Класс доказательства неизвестен"}
@@ -622,10 +629,10 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                   {" · "}{retentionReasonLabels[r.retentionReasonCode]??r.retentionReasonCode}</p>
                 <details><summary>Основание классификации</summary><code>{r.planningReasonCode}</code></details>
                 {r.matchingActiveHoldCount>0&&<p>Действующих Legal Hold для записи: {r.matchingActiveHoldCount}</p>}
-              </li>)}</ul>
+              </li>)}</ul></details>
             {displayedScope.activeLegalHold&&<p role="status">Действует Legal Hold: уничтожение охваченных данных запрещено.</p>}
             {displayedScope.activeLegalHold&&<p>Активных ограничений: {displayedScope.activeHoldCount}. Неохваченная запись не означает разрешение на удаление.</p>}
-            <p>Класс доказательства не означает разрешение на удаление. Требуются отдельные проверки хранения и прав.</p>
+            <p>Записи, подлежащие обязательному хранению, не будут удалены.</p>
             {displayedScope.owners.some(owner=>owner.partial)&&<p>Частично охвачены: {displayedScope.owners.filter(owner=>owner.partial).map(owner=>owner.ownerModuleId).join(", ")}. Общие файлы и неподтверждённые записи не включены.</p>}
             <p>Ещё не охвачены: {displayedScope.missingOwnerModuleIds.length?displayedScope.missingOwnerModuleIds.join(", "):"нет"}.</p>
           </Card>}

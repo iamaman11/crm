@@ -2470,7 +2470,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await mutation(page.getByRole("button",{name:"Подать запрос",exact:true}),PrivacyCaseService.method.submitPrivacyCase);
    await r4Card.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    await selectPagedPicker(page,"Мой участник (Person)",privacyPartyId);
-   await page.getByLabel("ID проверенного email ContactPoint",{exact:true}).fill(ownContactId);
+   await selectPagedPicker(page,"Подтверждённый email",ownContactId);
    await mutation(page.getByRole("button",{name:"Подтвердить свою личность",exact:true}),
      PrivacyCaseService.method.verifyOwnPrivacyCaseSubject);
    const [r4State]=await sql("SELECT version,json_extract(state,'$.status.code') AS status, "+
@@ -2621,7 +2621,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await mutation(page.getByRole("button",{name:"Подать запрос",exact:true}),PrivacyCaseService.method.submitPrivacyCase);
    await exportCaseCard.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    await selectPagedPicker(page,"Мой участник (Person)",privacyPartyId);
-   await page.getByLabel("ID проверенного email ContactPoint",{exact:true}).fill(ownContactId);
+   await selectPagedPicker(page,"Подтверждённый email",ownContactId);
    await mutation(page.getByRole("button",{name:"Подтвердить свою личность",exact:true}),PrivacyCaseService.method.verifyOwnPrivacyCaseSubject);
    await exportCaseCard.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    await mutation(page.getByRole("button",{name:"Создать экспорт исходной записи",exact:true}),CustomerDataExportService.method.createPartyExportJob);
