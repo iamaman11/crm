@@ -661,6 +661,7 @@ impl enrichment_wire::EnrichmentConfigurationService for EnrichmentV2Service {
                         review: review.into(),
                         suggestion_id: suggestion.suggestion_id().as_str().to_owned(),
                         proposed_display_name: suggestion.proposed_value().to_owned(),
+                        privacy_minimized: suggestion.privacy_minimized(),
                         license_id: suggestion.license_id().to_owned(),
                         confidence_basis_points: suggestion
                             .confidence_basis_points()

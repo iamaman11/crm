@@ -241,12 +241,12 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
             <p>Текущее имя: {evidence.currentDisplayName} · версия {evidence.currentPartyVersion.toString()}</p>
             {!evidence.targetVersionMatches&&<p>Исходная версия изменилась. Автоматическое применение невозможно.</p>}
             {evidence.suggestions.map(s=><div key={s.suggestionId}>
-              <p>Предложение: {s.proposedDisplayName}</p>
+              <p>Предложение: {s.privacyMinimized?"Значение удалено по обращению о данных":s.proposedDisplayName}</p>
               <p>Лицензия: {s.licenseId}{s.confidenceBasisPoints!==undefined&&` · уверенность ${s.confidenceBasisPoints/100}%`}</p>
               <p>{s.fresh?"Актуально":"Не актуально"} · срок актуальности: {dateText(s.freshUntil)}</p>
               {s.review&&<p>{s.review.kind===EnrichmentReviewKind.ACCEPTED?"Принято сотрудником":"Отклонено"} · версия решения {s.review.version.toString()} · {dateText(s.review.decidedAt)}{!s.review.effective?" · срок решения истёк":""}</p>}
               {s.application&&<p>Применено к участнику · версия {s.application.resultingPartyVersion.toString()} · {dateText(s.application.appliedAt)}</p>}
-              {d.status==="suggestions_materialized"&&!s.application&&<RecordActions>
+              {d.status==="suggestions_materialized"&&!s.application&&!s.privacyMinimized&&<RecordActions>
                 <Button variant="secondary" disabled={applicationMutation.busy||applicationMutation.pending||suggestionMutation.busy||suggestionMutation.pending||!s.fresh||!evidence.targetVersionMatches||
                   draftReview.data?.result.authorizationCheck?.status!==EnrichmentAuthorizationStatus.CURRENT||
                   (draftReview.data?.result.authorizationCheck?.configurationBlockers.length??1)!==0}

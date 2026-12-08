@@ -680,6 +680,7 @@ CREATE TRIGGER crm_enrichment_provider_response_guard BEFORE INSERT ON crm_enric
      AND (SELECT COUNT(DISTINCT json_extract(value,'$.suggestion_id')) FROM json_each(NEW.suggestion_states))=json_array_length(NEW.suggestion_states)
      AND NOT EXISTS(SELECT 1 FROM json_each(NEW.suggestion_states) s WHERE s.type!='text' OR NOT COALESCE((
      json_extract(s.value,'$.request_id')=q.id
+     AND length(json_extract(s.value,'$.proposed_value'))>0
      AND json_extract(s.value,'$.response_receipt_id')=NEW.provider_receipt_id
      AND json_extract(s.value,'$.provider_profile_version_id')=p.id
      AND json_extract(s.value,'$.mapping_version_id')=m.id
@@ -807,6 +808,7 @@ CREATE TRIGGER crm_enrichment_review_guard BEFORE INSERT ON crm_enrichment_revie
      r.version=q.version
      AND json_extract(r.state,'$.request_id')=q.id
      AND json_extract(s.value,'$.suggestion_id')=NEW.suggestion_id
+     AND length(json_extract(s.value,'$.proposed_value'))>0
      AND json_extract(NEW.state,'$.target_resource_version')=json_extract(s.value,'$.target.resource_version')
      AND json_extract(NEW.state,'$.proposed_value_digest')=json_extract(s.value,'$.proposed_value_digest')
    )
@@ -918,6 +920,7 @@ CREATE TRIGGER crm_enrichment_application_guard BEFORE INSERT ON crm_enrichment_
    )
    AND (
      json_extract(s.value,'$.suggestion_id')=NEW.suggestion_id
+     AND length(json_extract(s.value,'$.proposed_value'))>0
      AND json_extract(NEW.state,'$.target')=json_extract(s.value,'$.target')
      AND json_extract(NEW.state,'$.proposed_value_digest')=json_extract(s.value,'$.proposed_value_digest')
      AND json_extract(s.value,'$.target.resource_version')=json_extract(d.state,'$.target_resource_version')
@@ -2065,6 +2068,7 @@ CREATE TABLE crm_privacy_case_completions (
  quality_inputs_state TEXT NOT NULL CHECK(json_valid(quality_inputs_state) AND json_type(quality_inputs_state)='array'),
  quality_findings_state TEXT NOT NULL CHECK(json_valid(quality_findings_state) AND json_type(quality_findings_state)='array'),
  import_rows_state TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(import_rows_state) AND json_type(import_rows_state)='array'),
+ enrichment_suggestions_state TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(enrichment_suggestions_state) AND json_type(enrichment_suggestions_state)='array'),
  accounts_state TEXT NOT NULL CHECK(json_valid(accounts_state) AND json_type(accounts_state)='array'),
  relationships_state TEXT NOT NULL CHECK(json_valid(relationships_state) AND json_type(relationships_state)='array'),
  party_state TEXT CHECK(party_state IS NULL OR json_valid(party_state)),
@@ -2985,8 +2989,82 @@ CREATE TRIGGER crm_privacy_import_row_minimization_apply
  FROM crm_privacy_case_completions f WHERE f.tenant=NEW.tenant AND f.case_id=NEW.case_id;
 END;
 
+-- One existing completion transaction owns redaction authority. No second
+-- suggestion table or shadow payload is introduced.
+CREATE TRIGGER crm_privacy_enrichment_suggestion_guard
+ BEFORE INSERT ON crm_privacy_case_completions
+ WHEN json_array_length(NEW.enrichment_suggestions_state)>0 BEGIN
+ SELECT CASE WHEN json_array_length(NEW.enrichment_suggestions_state)<>
+  (SELECT COUNT(DISTINCT json_extract(x.value,'$.suggestion_id')) FROM json_each(NEW.enrichment_suggestions_state) x)
+  OR EXISTS(SELECT 1 FROM json_each(NEW.enrichment_suggestions_state) x WHERE NOT EXISTS(
+   SELECT 1 FROM crm_privacy_case_records c
+   JOIN crm_privacy_action_plans a ON a.tenant=c.tenant AND a.case_id=c.id AND a.id=json_extract(c.state,'$.action_plan_id')
+   JOIN crm_privacy_plan_approvals v ON v.tenant=a.tenant AND v.plan_id=a.id AND v.case_id=a.case_id
+   JOIN crm_privacy_scope_captures p ON p.tenant=a.tenant AND p.id=a.capture_id
+   JOIN crm_enrichment_requests q ON q.tenant=c.tenant AND q.party_id=p.party_id
+   JOIN crm_enrichment_request_receipts r ON r.tenant=q.tenant AND json_extract(r.state,'$.request_id')=q.id
+   JOIN json_each(r.suggestion_states) s
+   JOIN json_each(v.retention_state,'$.items') i
+   WHERE (c.tenant=NEW.tenant AND c.id=NEW.case_id AND c.version=NEW.source_version
+     AND c.state=NEW.prior_state AND json_extract(c.state,'$.kind')='erasure')
+   AND (r.provider_receipt_id=json_extract(x.value,'$.provider_receipt_id')
+     AND json_extract(s.value,'$.suggestion_id')=json_extract(x.value,'$.suggestion_id')
+     AND json_extract(s.value,'$.target.resource_id')=p.party_id
+     AND length(json_extract(s.value,'$.proposed_value'))>0)
+   AND (json_extract(x.value,'$.state')=json_set(s.value,'$.proposed_value','')
+     AND json_extract(i.value,'$.resource_type')='customer_enrichment.suggestion'
+     AND json_extract(i.value,'$.owner_module_id')='crm.customer-enrichment'
+     AND json_extract(i.value,'$.resource_id')=json_extract(s.value,'$.suggestion_id'))
+   AND (CAST(json_extract(i.value,'$.resource_version') AS INTEGER)=1
+     AND json_extract(i.value,'$.final_action')='anonymize'
+     AND json_extract(i.value,'$.legal_hold') IS NULL
+     AND json_extract(i.value,'$.item_digest')=json_extract(json_extract(x.value,'$.attempt_state'),'$.item_digest'))
+   AND (json_extract(json_extract(x.value,'$.attempt_state'),'$.privacy_case_id')=c.id
+     AND json_extract(json_extract(x.value,'$.attempt_state'),'$.tenant_id')=c.tenant
+     AND json_extract(json_extract(x.value,'$.attempt_state'),'$.resource_id')=json_extract(s.value,'$.suggestion_id')
+     AND json_extract(json_extract(x.value,'$.attempt_state'),'$.action_code')='anonymize')
+   AND (json_extract(json_extract(x.value,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
+     AND json_extract(json_extract(x.value,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
+     AND json_extract(json_extract(x.value,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(x.value,'$.attempt_state'),'$.attempt_digest')
+     AND json_extract(json_extract(x.value,'$.outcome_state'),'$.status')='succeeded')
+  )) THEN RAISE(ABORT,'ENRICHMENT_PRIVACY_MINIMIZATION_INVALID') END;
+END;
+DROP TRIGGER crm_enrichment_request_receipt_no_update;
+CREATE TRIGGER crm_enrichment_request_receipt_no_update BEFORE UPDATE ON crm_enrichment_request_receipts
+ WHEN NOT (
+  NEW.tenant IS OLD.tenant AND NEW.key IS OLD.key AND NEW.digest IS OLD.digest
+  AND NEW.state IS OLD.state AND NEW.version IS OLD.version AND NEW.original_request_id IS OLD.original_request_id
+  AND NEW.provider_receipt_id IS OLD.provider_receipt_id AND NEW.provider_generation IS OLD.provider_generation
+  AND NEW.provider_response_state IS OLD.provider_response_state AND NEW.provider_actor IS OLD.provider_actor
+  AND NEW.suggestion_states IS NOT OLD.suggestion_states
+  AND EXISTS(SELECT 1 FROM crm_privacy_case_completions f
+   JOIN crm_privacy_case_records c ON c.tenant=f.tenant AND c.id=f.case_id AND c.version=f.source_version AND c.state=f.prior_state
+   WHERE f.tenant=OLD.tenant AND EXISTS(SELECT 1 FROM json_each(f.enrichment_suggestions_state) x
+    WHERE json_extract(x.value,'$.provider_receipt_id')=OLD.provider_receipt_id)
+   AND NEW.suggestion_states=(SELECT json_group_array(COALESCE(
+    (SELECT json_extract(x.value,'$.state') FROM json_each(f.enrichment_suggestions_state) x
+     WHERE json_extract(x.value,'$.provider_receipt_id')=OLD.provider_receipt_id
+      AND json_extract(x.value,'$.suggestion_id')=json_extract(s.value,'$.suggestion_id')),s.value))
+    FROM json_each(OLD.suggestion_states) s))
+ ) BEGIN SELECT RAISE(ABORT,'ENRICHMENT_REQUEST_RECEIPT_IMMUTABLE'); END;
+
 CREATE TRIGGER crm_privacy_case_completion_apply
  AFTER INSERT ON crm_privacy_case_completions BEGIN
+ UPDATE crm_enrichment_request_receipts SET suggestion_states=(
+  SELECT json_group_array(COALESCE(
+   (SELECT json_extract(x.value,'$.state') FROM json_each(NEW.enrichment_suggestions_state) x
+    WHERE json_extract(x.value,'$.provider_receipt_id')=crm_enrichment_request_receipts.provider_receipt_id
+     AND json_extract(x.value,'$.suggestion_id')=json_extract(s.value,'$.suggestion_id')),s.value))
+  FROM json_each(crm_enrichment_request_receipts.suggestion_states) s)
+ WHERE tenant=NEW.tenant AND provider_receipt_id IN
+  (SELECT json_extract(x.value,'$.provider_receipt_id') FROM json_each(NEW.enrichment_suggestions_state) x);
+ SELECT CASE WHEN changes()<>(SELECT COUNT(DISTINCT json_extract(x.value,'$.provider_receipt_id'))
+  FROM json_each(NEW.enrichment_suggestions_state) x)
+ THEN RAISE(ABORT,'ENRICHMENT_PRIVACY_MINIMIZATION_UNCONFIRMED') END;
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ SELECT lower(hex(randomblob(16))),NEW.tenant,'customer_enrichment.suggestion.privacy.minimize',
+  json_extract(x.value,'$.suggestion_id'),datetime('now'),NEW.request_id,NEW.actor
+ FROM json_each(NEW.enrichment_suggestions_state) x;
  INSERT INTO crm_privacy_import_row_minimizations(tenant,job_id,row_id,case_id,state)
  SELECT NEW.tenant,json_extract(x.value,'$.job_id'),json_extract(x.value,'$.row_id'),NEW.case_id,x.value
  FROM json_each(NEW.import_rows_state) x;

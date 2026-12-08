@@ -112,6 +112,17 @@ pub fn decode_suggestion_state(bytes: &[u8]) -> Result<Suggestion, SdkError> {
     )
 }
 
+/// Only original-owner history may use the redacted representation.
+pub fn decode_minimized_suggestion_state(bytes: &[u8]) -> Result<Suggestion, SdkError> {
+    decode::<Suggestion, SuggestionStateV1>(
+        bytes,
+        SUGGESTION_STATE_MAXIMUM_BYTES,
+        "minimized suggestion",
+        |state| state.validate_with_minimization(true),
+        encode_suggestion_state,
+    )
+}
+
 pub fn encode_review_decision_state(value: &ReviewDecision) -> Result<Vec<u8>, SdkError> {
     encode(
         value,
@@ -461,6 +472,10 @@ struct SuggestionIdentityState<'a> {
 
 impl SuggestionStateV1 {
     fn validate(&self) -> Result<(), SdkError> {
+        self.validate_with_minimization(false)
+    }
+
+    fn validate_with_minimization(&self, minimized: bool) -> Result<(), SdkError> {
         validate_derived_id(&self.request_id, "enrichment-request-", "request")?;
         validate_derived_id(
             &self.response_receipt_id,
@@ -484,7 +499,7 @@ impl SuggestionStateV1 {
             .collect::<Vec<_>>()
             .join(" ");
         if normalized != self.proposed_value
-            || self.proposed_value.is_empty()
+            || self.proposed_value.is_empty() != minimized
             || self.proposed_value.len() > 320
             || self.proposed_value.chars().any(char::is_control)
         {
@@ -492,8 +507,10 @@ impl SuggestionStateV1 {
                 "persisted suggestion proposed value is not canonical",
             ));
         }
-        if fixed_digest(PROPOSED_VALUE_DIGEST_DOMAIN, self.proposed_value.as_bytes())
-            != self.proposed_value_digest
+        if (!minimized
+            && fixed_digest(PROPOSED_VALUE_DIGEST_DOMAIN, self.proposed_value.as_bytes())
+                != self.proposed_value_digest)
+            || (minimized && self.proposed_value_digest.iter().all(|byte| *byte == 0))
         {
             return Err(persisted_error(
                 "persisted suggestion proposed-value digest does not match its value",

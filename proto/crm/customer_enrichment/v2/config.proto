@@ -295,6 +295,7 @@ message EnrichmentSuggestionComparison {
   bool fresh = 7;
   EnrichmentReviewEvidence review = 8;
   EnrichmentApplicationEvidence application = 9;
+  bool privacy_minimized = 10;
 }
 
 message EnrichmentResponseEvidence {

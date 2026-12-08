@@ -1124,6 +1124,59 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
  const [reviewHistory]=await sql("SELECT COUNT(*) AS n FROM crm_enrichment_review_decisions WHERE tenant=? AND suggestion_id=?","tenant-a",suggestionId);
  assert.equal(reviewHistory?.n,2);
  assert.equal((await fixtureRpc(dispatch,PartyService.method.getParty,admin,{partyId:draftParty})).body.party?.version,2n);
+ // The applied historical suggestion must be physically minimized without
+ // destroying its review, application, or original request receipt.
+ const eraseCase="enrichment-runtime-erasure";
+ await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+   caseId:eraseCase,kind:PrivacyCaseKind.ERASURE,precondition:{idempotencyKey:eraseCase+"-create"}});
+ await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+   caseId:eraseCase,precondition:{expectedVersion:1n,idempotencyKey:eraseCase+"-submit"}});
+ await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+   caseId:eraseCase,partyId:runtimeParty,contactPointId:runtimeContact,
+   precondition:{expectedVersion:2n,idempotencyKey:eraseCase+"-verify"}});
+ await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   caseId:eraseCase,captureId:eraseCase+"-observe",expectedCaseVersion:3n,
+   precondition:{idempotencyKey:eraseCase+"-observe"}});
+ await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+   caseId:eraseCase,captureId:eraseCase+"-discover",expectedCaseVersion:3n,finalizeFromCaptureId:eraseCase+"-observe",
+   precondition:{idempotencyKey:eraseCase+"-discover"}});
+ await fixtureRpc(dispatch,privacy.submitOwnPrivacyPlanForApproval,admin,{
+   caseId:eraseCase,discoveryCaptureId:eraseCase+"-discover",jurisdictionCode:"EU",
+   policyAuthorityReference:"fixture-policy-authority",precondition:{expectedVersion:3n,idempotencyKey:eraseCase+"-plan"}});
+ const erasePlan=(await fixtureRpc(dispatch,privacy.getPrivacyPlan,admin,{caseId:eraseCase})).body;
+ await fixtureRpc(dispatch,privacy.approvePrivacyPlan,admin,{
+   caseId:eraseCase,planId:erasePlan.privacyCase?.actionPlanId??"",planDigest:erasePlan.planDigest,
+   precondition:{expectedVersion:6n,idempotencyKey:eraseCase+"-approve"}});
+ const suggestionRead=()=>sql("SELECT s.value AS state FROM crm_enrichment_request_receipts r JOIN json_each(r.suggestion_states) s WHERE r.tenant=? AND json_extract(s.value,'$.suggestion_id')=?","tenant-a",runtimeSuggestion.suggestionId);
+ const beforeMinimize=await suggestionRead();
+ assert.equal(beforeMinimize.length,1);
+ const finish={caseId:eraseCase,planDigest:erasePlan.planDigest,acceptPartial:true,
+   precondition:{expectedVersion:7n,idempotencyKey:eraseCase+"-finish"}};
+ await sql("CREATE TRIGGER fixture_fail_enrichment_minimize BEFORE INSERT ON crm_audit WHEN NEW.action='customer_enrichment.suggestion.privacy.minimize' BEGIN SELECT RAISE(ABORT,'fixture atomic failure'); END");
+ try{
+   assert.ok((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,finish)).status>=400);
+   assert.deepEqual(await suggestionRead(),beforeMinimize);
+ }finally{await sql("DROP TRIGGER fixture_fail_enrichment_minimize");}
+ const finished=(await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,finish)).body;
+ assert.ok(finished.completion);
+ assert.ok(!finished.completion.unresolved.some(item=>item.resourceId===runtimeSuggestion.suggestionId));
+ const afterMinimize=await suggestionRead();
+ assert.deepEqual(JSON.parse(String(afterMinimize[0]?.state)),{
+   ...JSON.parse(String(beforeMinimize[0]?.state)),proposed_value:""});
+ const minimizedRead=(await fixtureRpc(dispatch,methods.getEnrichmentDraft,viewer,{
+   enrichmentRequestId:runtimeId,applicationReceiptIdempotencyKey:"enrichment-runtime-fixture-apply"})).body;
+ assert.equal(minimizedRead.responseEvidence?.suggestions[0]?.privacyMinimized,true);
+ assert.equal(minimizedRead.responseEvidence?.suggestions[0]?.proposedDisplayName,"");
+ assert.equal(minimizedRead.responseEvidence?.suggestions[0]?.application?.attemptId,runtimeApplied.application?.attemptId);
+ assert.equal(minimizedRead.confirmedApplication?.attemptId,runtimeApplied.application?.attemptId);
+ assert.equal((await fixtureRpcError(dispatch,methods.reviewEnrichmentSuggestion,admin,{
+   enrichmentRequestId:runtimeId,suggestionId:runtimeSuggestion.suggestionId,kind:EnrichmentReviewKind.REJECTED,
+   expectedRequestVersion:5n,precondition:{expectedVersion:1n,idempotencyKey:"enrichment-minimized-review"}
+ })).body.code,"failed_precondition");
+ await assert.rejects(sql("UPDATE crm_enrichment_request_receipts SET suggestion_states=json_array(?) WHERE tenant=? AND provider_receipt_id IS NOT NULL AND json_extract(state,'$.request_id')=?",
+   String(beforeMinimize[0]?.state),"tenant-a",runtimeId));
+ assert.equal((await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,finish)).body.receipt?.replayed,true);
+ console.log(JSON.stringify({event:"crm.native-w8-enrichment-privacy-minimization",result:"PASS",physical_value_removed:true,original_review_and_application_preserved:true,atomic_rollback:true,no_resurrection:true}));
  console.log(JSON.stringify({event:"crm.native-w8-enrichment-review",result:"PASS",fixture_only:true,
    signed_human:true,accept_reject:true,cas:true,replay:true,receipt_recovery:true,audit_rollback:true,
    revoked_acceptance_denied:true,immutable_history:true,privacy_inventory:true,application_effect:false}));

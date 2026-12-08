@@ -1060,12 +1060,18 @@ fn invalid_response_evidence() -> worker::Error {
     worker::Error::RustError("ENRICHMENT_RESPONSE_EVIDENCE_INVALID".into())
 }
 
+fn decode_persisted_suggestion(bytes: &[u8]) -> Result<crm_customer_enrichment::Suggestion> {
+    crm_customer_enrichment::decode_suggestion_state(bytes)
+        .or_else(|_| crm_customer_enrichment::decode_minimized_suggestion_state(bytes))
+        .map_err(|_| invalid_response_evidence())
+}
+
 fn decode_response_evidence(
     row: StoredProviderResponse,
     current: &EnrichmentRequest,
 ) -> Result<ResponseEvidence> {
     use crm_customer_enrichment::{
-        ProviderResponseClass, decode_provider_response_receipt_state, decode_suggestion_state,
+        ProviderResponseClass, decode_provider_response_receipt_state,
     };
     let transition = decode_enrichment_request_state(row.state.as_bytes())
         .map_err(|_| invalid_response_evidence())?;
@@ -1091,9 +1097,7 @@ fn decode_response_evidence(
         serde_json::from_str(&row.suggestion_states).map_err(|_| invalid_response_evidence())?;
     let suggestions = states
         .iter()
-        .map(|state| {
-            decode_suggestion_state(state.as_bytes()).map_err(|_| invalid_response_evidence())
-        })
+        .map(|state| decode_persisted_suggestion(state.as_bytes()))
         .collect::<Result<Vec<_>>>()?;
     let mut ids = std::collections::BTreeSet::new();
     if suggestions.iter().any(|suggestion| {
@@ -1899,6 +1903,12 @@ pub(super) async fn review_suggestion(
             ErrorCode::NotFound,
         )));
     };
+    if suggestion.privacy_minimized() {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_SUGGESTION_MINIMIZED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
     if applications_for_response(
         db,
         tenant,
@@ -2071,9 +2081,7 @@ fn decode_application(
     let attempt = decode_application_attempt_state(row.state.as_bytes())
         .map_err(|error| worker::Error::RustError(error.code))?;
     let owner = super::parties::receipt_snapshot(&row.owner_state)?;
-    let suggestion =
-        crm_customer_enrichment::decode_suggestion_state(row.suggestion_state.as_bytes())
-            .map_err(|_| invalid_response_evidence())?;
+    let suggestion = decode_persisted_suggestion(row.suggestion_state.as_bytes())?;
     let decision =
         crm_customer_enrichment::decode_review_decision_state(row.review_state.as_bytes())
             .map_err(|_| invalid_response_evidence())?;
@@ -2101,7 +2109,7 @@ fn decode_application(
         || owner
             .display_name
             .as_deref()
-            .is_some_and(|name| name != suggestion.proposed_value())
+            .is_some_and(|name| !suggestion.matches_proposed_value(name))
         || u64::try_from(owner.version).ok() != Some(*resulting_target_version)
         || attempt.target().resource_version.checked_add(1) != Some(*resulting_target_version)
     {
@@ -2270,6 +2278,12 @@ pub(super) async fn apply_suggestion(
             ErrorCode::NotFound,
         )));
     };
+    if suggestion.privacy_minimized() {
+        return Ok(Err(Failure::domain(
+            "ENRICHMENT_SUGGESTION_MINIMIZED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
     let reviews = reviews_for_response(db, tenant, &value, &evidence).await?;
     let applications = applications_for_response(db, tenant, &value, &evidence, &reviews).await?;
     if applications.contains_key(input.suggestion_id) {
@@ -2619,6 +2633,79 @@ pub(super) fn decode_approved_history_disclosure(
     Ok(selected)
 }
 
+pub(super) async fn prepare_privacy_suggestion_minimization(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    attempt: &crm_customer_privacy::PrivacyOwnerActionAttempt,
+    at: i64,
+) -> Result<serde_json::Value> {
+    use crm_customer_privacy::{
+        PrivacyOwnerActionOutcome, PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    let invalid = invalid_response_evidence;
+    let id = attempt.resource_id().as_str();
+    if attempt.tenant_id().as_str() != tenant
+        || attempt.owner_module_id().as_str() != crm_customer_enrichment::MODULE_ID
+        || attempt.resource_type() != crm_customer_enrichment::SUGGESTION_RECORD_TYPE
+        || attempt.action_code() != "anonymize"
+        || attempt.resource_version() != 1
+    {
+        return Err(invalid());
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        provider_receipt_id: String,
+        suggestion_state: String,
+    }
+    let row = bind(
+        db,
+        "SELECT r.provider_receipt_id,s.value AS suggestion_state
+         FROM crm_enrichment_request_receipts r
+         JOIN crm_enrichment_requests q ON q.tenant=r.tenant AND q.id=json_extract(r.state,'$.request_id')
+         JOIN json_each(r.suggestion_states) s
+         WHERE r.tenant=? AND q.party_id=? AND json_extract(s.value,'$.suggestion_id')=?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(party_id),
+            JsValue::from_str(id),
+        ],
+    )?
+    .first::<Row>(None)
+    .await?
+    .ok_or_else(invalid)?;
+    let value = crm_customer_enrichment::decode_suggestion_state(row.suggestion_state.as_bytes())
+        .map_err(|_| invalid())?;
+    if value.suggestion_id().as_str() != id
+        || value.target().resource_id != party_id
+        || value.response_receipt_id().as_str() != row.provider_receipt_id
+    {
+        return Err(invalid());
+    }
+    let state = String::from_utf8(
+        crm_customer_enrichment::encode_suggestion_state(&value.minimize_for_privacy())
+            .map_err(|_| invalid())?,
+    )
+    .map_err(|_| invalid())?;
+    let outcome =
+        PrivacyOwnerActionOutcome::record(attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
+            .map_err(|_| invalid())?;
+    let attempt_state =
+        String::from_utf8(encode_owner_action_attempt_state(attempt).map_err(|_| invalid())?)
+            .map_err(|_| invalid())?;
+    let outcome_state =
+        String::from_utf8(encode_owner_action_outcome_state(&outcome).map_err(|_| invalid())?)
+            .map_err(|_| invalid())?;
+    Ok(json!({
+        "provider_receipt_id": row.provider_receipt_id,
+        "suggestion_id": id,
+        "state": state,
+        "attempt_state": attempt_state,
+        "outcome_state": outcome_state
+    }))
+}
+
 pub(super) async fn privacy_scope_inventory(
     db: &D1Database,
     tenant: &str,
@@ -2835,9 +2922,13 @@ pub(super) async fn privacy_scope_inventory(
                                 SUGGESTION_RECORD_TYPE,
                                 RecordId::try_new(suggestion.suggestion_id().as_str())
                                     .map_err(|_| invalid())?,
-                                1,
+                                if suggestion.privacy_minimized() { 2 } else { 1 },
                                 DataClass::Personal,
-                                EvidenceClass::RetainMinimizedEvidence,
+                                if suggestion.privacy_minimized() {
+                                    EvidenceClass::ImmutableRequiredEvidence
+                                } else {
+                                    EvidenceClass::RetainMinimizedEvidence
+                                },
                                 retention.clone(),
                             )
                             .map_err(|_| invalid())?,
@@ -2890,9 +2981,7 @@ pub(super) async fn privacy_scope_inventory(
             let decision =
                 crm_customer_enrichment::decode_review_decision_state(row.state.as_bytes())
                     .map_err(|_| invalid())?;
-            let suggestion =
-                crm_customer_enrichment::decode_suggestion_state(row.suggestion_state.as_bytes())
-                    .map_err(|_| invalid())?;
+            let suggestion = decode_persisted_suggestion(row.suggestion_state.as_bytes())?;
             let version = row.version.parse::<u64>().map_err(|_| invalid())?;
             if row.decision_id <= after
                 || decision.decision_id().as_str() != row.decision_id

@@ -983,7 +983,9 @@ impl Suggestion {
     }
 
     pub fn is_fresh_at(&self, at_unix_ms: u64) -> bool {
-        at_unix_ms >= self.effective_at_unix_ms && at_unix_ms < self.fresh_until_unix_ms
+        !self.privacy_minimized()
+            && at_unix_ms >= self.effective_at_unix_ms
+            && at_unix_ms < self.fresh_until_unix_ms
     }
 
     pub fn is_expired_at(&self, at_unix_ms: u64) -> bool {
@@ -1000,6 +1002,25 @@ impl Suggestion {
 
     pub fn proposed_value(&self) -> &str {
         &self.proposed_value
+    }
+
+    /// The original value has been removed by the Privacy owner. The
+    /// immutable identity and digest still bind previous reviews and effects.
+    pub fn privacy_minimized(&self) -> bool {
+        self.proposed_value.is_empty()
+    }
+
+    pub fn minimize_for_privacy(&self) -> Self {
+        let mut minimized = self.clone();
+        minimized.proposed_value.clear();
+        minimized
+    }
+
+    pub fn matches_proposed_value(&self, value: &str) -> bool {
+        fixed_digest(
+            b"crm.customer-enrichment.proposed-value/v1",
+            value.as_bytes(),
+        ) == self.proposed_value_digest
     }
 
     pub fn request_id(&self) -> &EnrichmentRequestId {
@@ -1196,7 +1217,7 @@ impl ReviewDecision {
         decided_at_unix_ms: u64,
         expires_at_unix_ms: Option<u64>,
     ) -> Result<Self, SdkError> {
-        if suggestion.is_expired_at(decided_at_unix_ms) {
+        if suggestion.privacy_minimized() || suggestion.is_expired_at(decided_at_unix_ms) {
             return Err(conflict(
                 "CUSTOMER_ENRICHMENT_SUGGESTION_EXPIRED",
                 "an expired suggestion cannot be reviewed",
