@@ -213,6 +213,7 @@ pub struct ChannelInboxRow {
     pub sort_at: String,
     pub telegram_entry_key: Option<String>,
     pub web_chat_entry_id: Option<String>,
+    pub phone_record_id: Option<String>,
 }
 
 fn valid_web_chat_id(id: &str, prefix: &str) -> bool {
@@ -250,6 +251,11 @@ pub async fn list_channel_inbox(
             "email" => {
                 crm_communications::EmailDraftId::try_new(id)
                     .map_err(|_| OwnerConnectionError::InvalidInput)?;
+            }
+            "sms" | "telephony" => {
+                if !valid_web_chat_id(id, "phone-thread-") {
+                    return Err(OwnerConnectionError::InvalidInput);
+                }
             }
             "web_chat" => {
                 if !valid_web_chat_id(id, "web-chat-thread-") {
@@ -312,7 +318,13 @@ pub async fn list_channel_inbox(
          WHERE t.tenant=?1 AND (?3 IS NULL OR l.party_id=?3) AND (?4='' OR instr(lower(s.label),lower(?4))>0 \
            OR instr(lower(s.site_origin),lower(?4))>0 OR instr(lower(t.provider_thread_id),lower(?4))>0 \
            OR instr(lower(t.thread_id),lower(?4))>0) \
-         ) SELECT kind,record_id,account_id,label,party_id,CAST(sort_at AS TEXT) AS sort_at,NULL AS telegram_entry_key,NULL AS web_chat_entry_id \
+         UNION ALL \
+         SELECT s.channel,t.thread_id,t.source_id,s.label,NULL,t.last_activity,s.channel||':'||t.thread_id \
+         FROM crm_phone_threads t JOIN crm_phone_sources s ON s.tenant=t.tenant AND s.source_id=t.source_id \
+         JOIN crm_phone_source_readers a ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2 \
+         WHERE t.tenant=?1 AND ?3 IS NULL AND (?4='' OR instr(lower(s.label),lower(?4))>0 \
+           OR instr(lower(t.provider_thread_id),lower(?4))>0 OR instr(lower(t.thread_id),lower(?4))>0) \
+         ) SELECT kind,record_id,account_id,label,party_id,CAST(sort_at AS TEXT) AS sort_at,NULL AS telegram_entry_key,NULL AS web_chat_entry_id,NULL AS phone_record_id \
            FROM candidates WHERE (?5 IS NULL OR candidates.sort_at<CAST(?5 AS INTEGER) \
              OR (candidates.sort_at=CAST(?5 AS INTEGER) AND sort_id<?6)) \
            ORDER BY candidates.sort_at DESC,sort_id DESC LIMIT ?7"

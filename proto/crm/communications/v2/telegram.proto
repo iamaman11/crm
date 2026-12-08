@@ -388,11 +388,14 @@ message ChannelInboxEntry {
     string email_draft_id = 6;
     string email_observation_id = 7;
     string web_chat_thread_id = 9;
+    string sms_thread_id = 11;
+    string telephony_thread_id = 12;
   }
   // Exact scoped Telegram timeline entry for a content hit.
   optional string telegram_entry_key = 8;
   // Exact source-scoped Web Chat event for a content hit.
   optional string web_chat_entry_id = 10;
+  optional string phone_record_id = 13;
 }
 
 message ListChannelInboxRequest {

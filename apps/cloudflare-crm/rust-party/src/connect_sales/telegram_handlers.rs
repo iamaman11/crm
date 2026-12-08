@@ -1245,6 +1245,8 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
                     "email" => Target::EmailDraftId(row.record_id),
                     "observation" => Target::EmailObservationId(row.record_id),
                     "web_chat" => Target::WebChatThreadId(row.record_id),
+                    "sms" => Target::SmsThreadId(row.record_id),
+                    "telephony" => Target::TelephonyThreadId(row.record_id),
                     _ => return Err(invalid_inbox_record()),
                 };
                 Ok(telegram_wire::ChannelInboxEntry {
@@ -1255,6 +1257,7 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
                     target: Some(target),
                     telegram_entry_key: row.telegram_entry_key,
                     web_chat_entry_id: row.web_chat_entry_id,
+                    phone_record_id: row.phone_record_id,
                     ..Default::default()
                 })
             })
