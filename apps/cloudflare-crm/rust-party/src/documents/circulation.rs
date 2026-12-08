@@ -69,7 +69,7 @@ async fn confirm_event<T: DeserializeOwned + PartialEq>(
     }
 }
 
-pub(super) async fn delivery(
+pub(crate) async fn delivery(
     db: &D1Database,
     tenant: &str,
     delivery_id: &str,
@@ -81,7 +81,7 @@ pub(super) async fn delivery(
     decode(&row.state)
 }
 
-pub(super) async fn list(
+pub(crate) async fn list(
     db: &D1Database,
     tenant: &str,
     document_id: &str,
@@ -96,7 +96,7 @@ pub(super) async fn list(
     rows.into_iter().map(|r| decode(&r.state)).collect()
 }
 
-pub(super) async fn policy(
+pub(crate) async fn policy(
     db: &D1Database,
     tenant: &str,
     document_id: &str,
@@ -108,7 +108,7 @@ pub(super) async fn policy(
     row.map(|r| decode(&r.state)).transpose()
 }
 
-pub(super) async fn receipt_evidence(
+pub(crate) async fn receipt_evidence(
     db: &D1Database,
     tenant: &str,
     resource_id: &str,
@@ -127,7 +127,7 @@ pub(super) async fn receipt_evidence(
 }
 
 #[derive(Serialize)]
-pub(super) struct RequestDelivery {
+pub(crate) struct RequestDelivery {
     pub id: String,
     pub document_id: String,
     pub document_version: i64,
@@ -136,7 +136,7 @@ pub(super) struct RequestDelivery {
     pub request_signature: bool,
 }
 
-pub(super) async fn request(
+pub(crate) async fn request(
     ctx: &Context<'_>,
     input: RequestDelivery,
 ) -> Result<Saved<Delivery>> {
@@ -166,7 +166,7 @@ pub(super) async fn request(
     append_delivery(ctx, &digest, next, "request", 0).await
 }
 
-pub(super) async fn change(
+pub(crate) async fn change(
     ctx: &Context<'_>,
     delivery_id: &str,
     expected: i64,
@@ -216,7 +216,7 @@ async fn append_delivery(
 }
 
 #[derive(Serialize)]
-pub(super) struct PolicyInput {
+pub(crate) struct PolicyInput {
     pub document_id: String,
     pub document_version: i64,
     pub retain_until_ms: Option<i64>,
@@ -225,7 +225,7 @@ pub(super) struct PolicyInput {
     pub reason: String,
 }
 
-pub(super) async fn set_policy(
+pub(crate) async fn set_policy(
     ctx: &Context<'_>,
     input: PolicyInput,
     expected: Option<i64>,
@@ -263,7 +263,7 @@ pub(super) async fn set_policy(
     confirm_event(ctx, &digest, false, next, write).await
 }
 
-pub(super) async fn buyer_download(
+pub(crate) async fn buyer_download(
     db: &D1Database,
     actor: &access::Actor,
     delivery_id: &str,

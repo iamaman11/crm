@@ -223,7 +223,11 @@ mod tests {
         assert_eq!(unknown.signature_state, SignatureState::Unknown);
         let mut confirmed = value;
         confirmed.state = SignatureState::Confirmed;
-        assert!(unknown.change(Change::Observe(confirmed.clone()), 12).is_err());
+        assert!(
+            unknown
+                .change(Change::Observe(confirmed.clone()), 12)
+                .is_err()
+        );
         confirmed.sequence = 2;
         confirmed.event_reference = "fixture-event-2".into();
         let signed = unknown.change(Change::Observe(confirmed), 12).unwrap();
@@ -232,7 +236,10 @@ mod tests {
         assert!(signed.change(Change::Revoke, 13).unwrap().revoked);
         assert!(delivery.change(Change::ExpireSignature, 99).is_err());
         assert_eq!(
-            delivery.change(Change::ExpireSignature, 100).unwrap().signature_state,
+            delivery
+                .change(Change::ExpireSignature, 100)
+                .unwrap()
+                .signature_state,
             SignatureState::Expired
         );
     }

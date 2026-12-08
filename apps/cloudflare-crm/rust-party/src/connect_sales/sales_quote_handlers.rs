@@ -1257,11 +1257,11 @@ impl wire::QuoteService for SalesQuoteV2Service {
         )
         .await
         .map_err(|error| self.read_error(error))?;
-        if quote.buyer_declined {
-            if let Some(mut actions) = quote.actions.as_option().cloned() {
-                actions.accept = false;
-                quote.actions = Some(actions).into();
-            }
+        if quote.buyer_declined
+            && let Some(mut actions) = quote.actions.as_option().cloned()
+        {
+            actions.accept = false;
+            quote.actions = Some(actions).into();
         }
         RpcResponse::ok(wire::GetQuoteResponse {
             quote: Some(quote).into(),
