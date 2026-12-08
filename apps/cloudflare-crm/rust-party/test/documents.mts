@@ -105,9 +105,10 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.ok((await fixtureRpc(dispatch,rpc.listDocumentDeliveries,admin,{documentId:winner.documentId})).body.deliveries.some(d=>d.deliveryId===deliveryId));
   const buyerRequest={deliveryId,documentVersion:issued.version};
   const scoped={"x-crm-document-delivery":deliveryId};
-  assert.equal((await fixtureRpcError(dispatch,rpc.getBuyerDocument,tenantB,buyerRequest,scoped)).status,401);
+  const scopedDispatch:RpcDispatch=(path,options)=>dispatch(path,{...options,headers:{...options.headers,...scoped}});
+  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,tenantB,buyerRequest)).status,401);
   assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,viewer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
-  assert.equal((await fixtureRpcError(dispatch,rpc.getBuyerDocument,viewer,{...buyerRequest,documentVersion:issued.version+1n},scoped)).status,403);
+  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,viewer,{...buyerRequest,documentVersion:issued.version+1n})).status,403);
   const observation={state:SignatureState.UNKNOWN,origin:SignatureEvidenceOrigin.FIXTURE,signer:requestDelivery.recipient,artifactSha256:initialFile.sha256,
     envelopeReference:"fixture:"+randomUUID(),eventReference:"signature-"+randomUUID(),sequence:1n};
   const observe={deliveryId,action:DocumentDeliveryAction.OBSERVE,observation,precondition:pre(1n)};
@@ -124,11 +125,11 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const policy=(await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).body.policy;
   assert.ok(policy?.quarantined&&policy.legalHold);
   assert.equal((await fixtureRpc(dispatch,rpc.getDocumentArtifactPolicy,admin,{documentId:winner.documentId,receiptIdempotencyKey:policyInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
-  assert.equal((await fixtureRpcError(dispatch,rpc.getBuyerDocument,viewer,buyerRequest,scoped)).status,403);
+  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,viewer,buyerRequest)).status,403);
   await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{...policyInput,quarantined:false,reason:"Synthetic review",precondition:pre(1n)});
   assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,viewer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
   await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,{deliveryId,action:DocumentDeliveryAction.REVOKE,precondition:pre(3n)});
-  assert.equal((await fixtureRpcError(dispatch,rpc.getBuyerDocument,viewer,buyerRequest,scoped)).status,403);
+  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,viewer,buyerRequest)).status,403);
   console.log(JSON.stringify({event:"crm.document.circulation.native",result:"PASS",source_sha:f.sourceSha,exact_hash:true,wrong_subject:true,fixture_evidence:true,quarantine:true,revocation:true}));
   // A new template revision must not alter any issued byte.
   const publish2={template:{...template,revision:2n,title:marker+" v2",footer:"New footer"},precondition:pre(1n)};
