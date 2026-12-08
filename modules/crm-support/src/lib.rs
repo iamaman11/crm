@@ -182,11 +182,20 @@ pub mod reply_templates {
             }
             let name = required_text(&self.name, 200)?;
             let text = required_text(&self.text, 16000)?;
-            let steps = self.steps.iter().map(|step| required_text(step, 500)).collect::<Result<Vec<_>, _>>()?;
+            let steps = self
+                .steps
+                .iter()
+                .map(|step| required_text(step, 500))
+                .collect::<Result<Vec<_>, _>>()?;
             if steps.iter().collect::<BTreeSet<_>>().len() != steps.len() {
                 return Err(invalid("SUPPORT_TEMPLATE_DUPLICATE_STEP"));
             }
-            Ok(Self { name, text, steps, active: self.active })
+            Ok(Self {
+                name,
+                text,
+                steps,
+                active: self.active,
+            })
         }
     }
 
@@ -204,13 +213,24 @@ pub mod reply_templates {
         #[test]
         fn guide_requires_each_exact_step_and_rejects_duplicate_configuration() {
             let content = Content {
-                name: " Follow-up ".into(), text: " Reply ".into(),
-                steps: vec![" Check contract ".into(), "Confirm outcome".into()], active: true,
-            }.validate().unwrap();
+                name: " Follow-up ".into(),
+                text: " Reply ".into(),
+                steps: vec![" Check contract ".into(), "Confirm outcome".into()],
+                active: true,
+            }
+            .validate()
+            .unwrap();
             assert_eq!(content.name, "Follow-up");
             assert!(confirm_steps(&content.steps, &content.steps[..1]).is_err());
             assert!(confirm_steps(&content.steps, &content.steps).is_ok());
-            assert!(Content { steps: vec!["Same".into(), " Same ".into()], ..content }.validate().is_err());
+            assert!(
+                Content {
+                    steps: vec!["Same".into(), " Same ".into()],
+                    ..content
+                }
+                .validate()
+                .is_err()
+            );
         }
     }
 }
