@@ -207,8 +207,8 @@ pub(super) async fn prepare_privacy_minimization(
     snapshot.valid_until_unix_nanos = None;
     snapshot.updated_at_unix_nanos = at;
     snapshot.version = source_version.checked_add(1).ok_or_else(invalid)?;
-    let minimized =
-        PartyRelationship::rehydrate(snapshot).map_err(|error| worker::Error::RustError(error.code))?;
+    let minimized = PartyRelationship::rehydrate(snapshot)
+        .map_err(|error| worker::Error::RustError(error.code))?;
     let outcome =
         PrivacyOwnerActionOutcome::record(attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at)
             .map_err(|error| worker::Error::RustError(error.code))?;

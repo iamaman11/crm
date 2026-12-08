@@ -91,7 +91,6 @@ pub(super) async fn overview(
     .map_err(|e| worker::Error::RustError(e.code))
 }
 
-
 /// A chronological page of immutable original-owner event coordinates.
 /// Use exact decimal timestamps and stable source/id/version tie breakers.
 #[derive(Deserialize)]
@@ -113,7 +112,7 @@ pub(super) async fn timeline(
     // All three original read capabilities use the same signed Read policy.
     // Telegram visibility is an additional per-interaction owner predicate.
     // Filter account and visibility before global keyset/limit, not after.
-    let interaction_access = super::activity_interactions::interaction_access();
+    let interaction_access = super::activity_interactions::interaction_access().replace('?', "?3");
     let sql = format!(
         "WITH events AS (
           SELECT i.occurred_at_key AS occurred_key,'interaction' AS source,i.id AS resource_id,

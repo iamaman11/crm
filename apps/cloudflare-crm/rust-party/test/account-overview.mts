@@ -121,7 +121,7 @@ export async function verifyAccountOverview({
         accountId,dealId:"",page:{pageSize:25,pageToken}
       });
       return {items:body.interactions,nextPageToken:body.pageInfo?.nextPageToken};
-    });
+    },25);
     assert.deepEqual(events.filter(event=>event.source===AccountTimelineSource.INTERACTION).map(event=>event.resourceId).sort(),
       interactions.map(item=>item.interactionId).sort());
   }

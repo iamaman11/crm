@@ -3979,9 +3979,10 @@ pub(super) async fn finish_privacy_case(
                     && item.final_action() == PlannedPrivacyAction::Anonymize
                 {
                     if other_open_subject_case(db, tenant, input.case_id, target).await? {
-                        report
-                            .unresolved
-                            .push(unresolved_action(item, "relationship_required_by_open_case"));
+                        report.unresolved.push(unresolved_action(
+                            item,
+                            "relationship_required_by_open_case",
+                        ));
                     } else {
                         let attempt = crm_customer_privacy::PrivacyOwnerActionAttempt::build(
                             retention.tenant_id().clone(),

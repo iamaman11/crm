@@ -21,7 +21,8 @@ impl overview_wire::Customer360Service for Customer360V2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, overview_wire::GetAccountOverviewRequest>,
     ) -> ServiceResult<overview_wire::GetAccountOverviewResponse> {
-        let id = AccountV2Service::valid_id(req.account_id)?;
+        let input = req.to_owned_message();
+        let id = AccountV2Service::valid_id(&input.account_id)?;
         let db = self
             .env
             .d1("DB")
@@ -30,14 +31,13 @@ impl overview_wire::Customer360Service for Customer360V2Service {
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             .ok_or_else(|| ConnectError::not_found("CUSTOMER_ACCOUNTS_NOT_FOUND"))?;
-        let input = req.to_owned_message();
         let timeline = match input.timeline_page.as_option() {
             Some(page) => Some(self.timeline(&db, &id, page).await?),
             None => None,
         };
         let values = overview.sources();
         let truncated = overview.truncation();
-        let business = if req.include_business {
+        let business = if input.include_business {
             Some(self.business(&id).await?)
         } else {
             None
@@ -85,7 +85,6 @@ impl overview_wire::Customer360Service for Customer360V2Service {
     }
 }
 
-
 impl Customer360V2Service {
     async fn timeline(
         &self,
@@ -93,7 +92,11 @@ impl Customer360V2Service {
         id: &str,
         page: &core_v2::PageRequest,
     ) -> std::result::Result<overview_wire::AccountTimelinePage, ConnectError> {
-        let size = if page.page_size == 0 { 25 } else { page.page_size };
+        let size = if page.page_size == 0 {
+            25
+        } else {
+            page.page_size
+        };
         let invalid = || ConnectError::invalid_argument("CUSTOMER_TIMELINE_CURSOR_INVALID");
         if size > 100 {
             return Err(ConnectError::invalid_argument("page_size exceeds 100"));
