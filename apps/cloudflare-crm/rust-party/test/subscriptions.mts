@@ -84,6 +84,15 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.equal(renewed.body.subscription?.version,4n);
   assert.deepEqual(renewed.body.subscription?.balances,[]);
   assert.equal((await fixtureRpc(dispatch,rpc.renewSubscriptionPeriod,admin,renewal)).body.receipt?.replayed,true);
+  const cs=CustomerSuccessService.method;
+  const adoptionInput={accountId,snapshotId:"adoption-zero-"+randomUUID(),rubricVersion:"cs-health-v1",precondition:key()};
+  const zero=(await fixtureRpc(dispatch,cs.refreshHealth,admin,adoptionInput)).body.snapshot;
+  const zeroSub=zero?.inputs?.adoption?.subscriptions.find(s=>s.subscriptionId===subscriptionId);
+  assert.equal(zeroSub?.version,4n);
+  assert.equal(zeroSub?.grants[0]?.used,0n);
+  assert.equal(zeroSub?.usage.length,1,"previous-period usage remains evidence, not current usage");
+  assert.equal(zeroSub?.usage[0]?.amount,2n);
+  assert.equal(zeroSub?.historyComplete,true);
 
   const candidates=["A","B"].map(label=>({...grant,amount:6n,sourceReference:"usage-"+label+"-"+randomUUID(),precondition:pre(4n)}));
   assert.equal((await fixtureRpcError(dispatch,rpc.recordSubscriptionUsage,viewer,candidates[0]!)).status,403);
@@ -118,6 +127,19 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   const resumed=await fixtureRpc(dispatch,rpc.transitionSubscription,admin,{subscriptionId,transition:SubscriptionTransition.RESUME,precondition:pre(7n)});
   assert.equal(resumed.body.subscription?.version,8n);
   assert.equal((await fixtureRpc(dispatch,rpc.checkEntitlement,viewer,grant)).body.remaining,6n);
+  const adoptionSnapshotId="adoption-observed-"+randomUUID();
+  const measured=(await fixtureRpc(dispatch,cs.refreshHealth,admin,{...adoptionInput,snapshotId:adoptionSnapshotId,precondition:key()})).body.snapshot;
+  const measuredSub=measured?.inputs?.adoption?.subscriptions.find(s=>s.subscriptionId===subscriptionId);
+  assert.equal(measuredSub?.version,8n);
+  assert.equal(measuredSub?.planVersion,2n);
+  assert.equal(measuredSub?.grants[0]?.used,6n);
+  assert.deepEqual(measuredSub?.usage.map(event=>event.amount),[2n,6n]);
+  assert.equal(measuredSub?.usage[1]?.sourceReference,winner.sourceReference);
+  assert.equal(measuredSub?.usage[1]?.originalRequestId,evidence.body.confirmedMutation?.originalRequestId);
+  assert.equal((await fixtureRpc(dispatch,cs.refreshHealth,admin,adoptionInput)).body.snapshot?.inputs?.adoption?.subscriptions.find(s=>s.subscriptionId===subscriptionId)?.grants[0]?.used,0n);
+  assert.deepEqual((await fixtureRpc(dispatch,cs.getHealthSnapshot,viewer,{snapshotId:adoptionSnapshotId})).body.snapshot,measured);
+  assert.equal((await fixtureRpcError(dispatch,cs.getHealthSnapshot,tenantB,{snapshotId:adoptionSnapshotId})).status,404);
+  console.log(JSON.stringify({event:"crm.customer-success.adoption.native",result:"PASS",rollover_zero:true,immutable_old_snapshot:true,original_usage_evidence:true,duplicate_not_counted:true,role_tenant:true}));
 
   // Force a real audit-trigger rollback, with no change to receipt or head.
   const faultKey=key();

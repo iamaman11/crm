@@ -1198,6 +1198,25 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
             <p>{factor.explanation}</p>
             <small>{factor.sourceOwner} · {factor.reasonCode}</small>
           </div>)}
+          <h4>Использование услуг и подписок</h4>
+          {latestHealth.inputs?.adoption?<>
+            <p>Показатель использования: {latestHealth.inputs.adoption.usageCoveragePercent===undefined?"не определён":latestHealth.inputs.adoption.usageCoveragePercent+"%"} · {latestHealth.inputs.adoption.usedGrants} из {latestHealth.inputs.adoption.measuredGrants} измеряемых действующих прав использованы.</p>
+            <p>Формула {latestHealth.inputs.adoption.formulaVersion}: доля прав с положительным учтённым использованием в действующем периоде. Не влияет на cs-health-v1 и не подтверждает право на будущую услугу.</p>
+            {!latestHealth.inputs.adoption.complete&&<p>Источники неполны. Отсутствие данных не означает нулевое использование.</p>}
+            {latestHealth.inputs.adoption.subscriptions.map(sub=><details key={sub.subscriptionId}>
+              <summary>{sub.planId} · v{sub.planVersion.toString()} · {sub.state} · {dateText(sub.periodStart)} — {dateText(sub.periodEnd)}</summary>
+              <p><a href={"#contracts?accountId="+encodeURIComponent(latestHealth.accountId)+"&contractId="+encodeURIComponent(sub.contractId)}>Договор v{sub.contractVersion.toString()}</a> · Подписка {sub.subscriptionId} v{sub.version.toString()} · {dateText(sub.observedAt)}</p>
+              {sub.grants.map(grant=><p key={grant.grantCode}>{grant.grantCode}: {grant.used?.toString()??"неизвестно"} / {grant.limit.toString()} {grant.unit}</p>)}
+              <h5>История учтённых событий</h5>
+              {sub.usage.map(event=><p key={event.subscriptionVersion.toString()} style={{overflowWrap:"anywhere"}}>
+                {dateText(event.recordedAt)} · {event.grantCode} · {event.amount.toString()} {event.unit} · период с {dateText(event.periodStart)} · v{event.subscriptionVersion.toString()} · источник {event.sourceReference} · запрос {event.originalRequestId}
+                {event.caseId&&<> · <a href={"#service?caseId="+encodeURIComponent(event.caseId)}>Обращение</a></>}
+              </p>)}
+              {!sub.historyComplete&&<p>История получена не полностью.</p>}
+              {sub.historyComplete&&!sub.usage.length&&<p>Учтённых событий использования нет.</p>}
+            </details>)}
+            {!latestHealth.inputs.adoption.subscriptions.length&&<p>Нет подписок в снимке. Использование не измеряется.</p>}
+          </>:<p>Исторический снимок не содержит данных использования.</p>}
           <h4>Причины и риски</h4>
           {latestHealth.reasonCodes.length?
             <ul>{latestHealth.reasonCodes.map(code=><li key={code}>{code}</li>)}</ul>:

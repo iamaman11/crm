@@ -282,6 +282,8 @@ export async function verifyCustomerSuccess({
     precondition: pre("health-refresh"),
   };
   const refreshed = await fixtureRpc(dispatch, cs.refreshHealth, admin, refreshInput);
+  assert.equal(refreshed.body.snapshot?.inputs?.adoption?.formulaVersion,"subscription-usage-v1");
+  assert.equal(refreshed.body.snapshot?.inputs?.adoption?.usageCoveragePercent,undefined,"no measured subscriptions is not zero adoption");
   assert.equal(refreshed.body.snapshot?.status, HealthSnapshotStatus.COMPLETE);
   assert.ok(refreshed.body.snapshot?.score !== undefined);
   assert.equal(refreshed.body.snapshot?.version, 1n);

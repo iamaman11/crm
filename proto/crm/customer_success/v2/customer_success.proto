@@ -153,6 +153,49 @@ message HealthSalesDealInput {
   string status = 3;
   google.protobuf.Timestamp updated_at = 4;
 }
+// Adoption is a separate observed utilization measure, not a change to the
+// existing cs-health-v1 score and not a prediction of churn.
+message HealthAdoptionGrant {
+  string grant_code = 1;
+  string unit = 2;
+  int64 limit = 3;
+  optional int64 used = 4;
+}
+message HealthAdoptionUsage {
+  int64 subscription_version = 1;
+  string grant_code = 2;
+  string unit = 3;
+  int64 amount = 4;
+  string source_reference = 5;
+  google.protobuf.Timestamp period_start = 6;
+  google.protobuf.Timestamp recorded_at = 7;
+  string original_request_id = 8;
+  optional string case_id = 9;
+}
+message HealthAdoptionSubscription {
+  string subscription_id = 1;
+  int64 version = 2;
+  string contract_id = 3;
+  int64 contract_version = 4;
+  string plan_id = 5;
+  int64 plan_version = 6;
+  google.protobuf.Timestamp period_start = 7;
+  google.protobuf.Timestamp period_end = 8;
+  string state = 9;
+  google.protobuf.Timestamp observed_at = 10;
+  repeated HealthAdoptionGrant grants = 11;
+  repeated HealthAdoptionUsage usage = 12;
+  bool history_complete = 13;
+}
+message HealthAdoptionEvidence {
+  string formula_version = 1;
+  bool complete = 2;
+  uint32 measured_grants = 3;
+  uint32 used_grants = 4;
+  optional uint32 usage_coverage_percent = 5;
+  repeated HealthAdoptionSubscription subscriptions = 6;
+}
+
 message HealthInputSnapshot {
   google.protobuf.Timestamp captured_at = 1;
   int64 account_version = 2;
@@ -178,6 +221,7 @@ message HealthInputSnapshot {
   repeated HealthSupportCaseInput support_cases = 23;
   repeated HealthSupportEventInput support_events = 24;
   repeated HealthSalesDealInput sales_deals = 25;
+  HealthAdoptionEvidence adoption = 26;
 }
 
 message HealthSnapshot {

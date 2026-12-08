@@ -341,6 +341,7 @@ mod tests {
                 support_complete: false,
                 support_events_complete: false,
                 sales_complete: false,
+                adoption: None,
             },
             version: 1,
             created_at_unix_nanos: at,
