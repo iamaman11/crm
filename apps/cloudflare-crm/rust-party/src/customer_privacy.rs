@@ -2907,8 +2907,11 @@ pub(super) async fn approved_disclosure_bundle(
                 | "crm.data-quality.completeness-result"
                 | "crm.data-quality.finding"
                 | "crm.data-quality.finding-observation"
-        ) && review.disclosure_item(item, crm_data_quality::MODULE_ID, item.resource_type())
-        {
+        ) && review.disclosure_item(
+            item,
+            crm_data_quality::MODULE_ID,
+            item.resource_type(),
+        ) {
             quality_targets.push((item.resource_type().to_owned(), selection.0, selection.1));
         } else if review.disclosure_item(
             item,
@@ -2959,13 +2962,25 @@ pub(super) async fn approved_disclosure_bundle(
                 &relationship_targets,
             )?,
             super::identity_resolution::prepare_approved_disclosure(
-                db, actor, case_id, expected_version, &identity_targets,
+                db,
+                actor,
+                case_id,
+                expected_version,
+                &identity_targets,
             )?,
             super::data_quality::prepare_approved_disclosure(
-                db, actor, case_id, expected_version, &quality_targets,
+                db,
+                actor,
+                case_id,
+                expected_version,
+                &quality_targets,
             )?,
             super::customer_enrichment::prepare_approved_disclosure(
-                db, actor, case_id, expected_version, &enrichment_targets,
+                db,
+                actor,
+                case_id,
+                expected_version,
+                &enrichment_targets,
             )?,
         ])
         .await?;
@@ -3076,8 +3091,7 @@ pub(super) async fn approved_disclosure_bundle(
             return Ok(Err(changed()));
         }
     }
-    let enrichment_requests =
-        super::customer_enrichment::decode_approved_disclosure(&results[7])?;
+    let enrichment_requests = super::customer_enrichment::decode_approved_disclosure(&results[7])?;
     let mut enrichment_versions = enrichment_targets
         .into_iter()
         .collect::<std::collections::BTreeMap<_, _>>();
@@ -3519,7 +3533,8 @@ impl CompletionRow {
             || original.digest != self.idem_digest
             || original.state != self.final_state
             || original.original_request_id.as_deref() != Some(self.request_id.as_str())
-            || report.settled_count as usize + report.unresolved.len() != report.total_count as usize
+            || report.settled_count as usize + report.unresolved.len()
+                != report.total_count as usize
             || case.status()
                 != if report.unresolved.is_empty() {
                     PrivacyCaseStatus::Completed
@@ -3679,9 +3694,17 @@ async fn final_proof_redaction(
     let hash = digest(
         "contact-erasure-v1",
         contact_id,
-        &json!([input.case_id, input.expected_version, input.plan_digest, actor.identity]),
+        &json!([
+            input.case_id,
+            input.expected_version,
+            input.plan_digest,
+            actor.identity
+        ]),
     );
-    let key = format!("privacy-final-proof-{}", digest("proof", input.case_id, &json!(input.key)));
+    let key = format!(
+        "privacy-final-proof-{}",
+        digest("proof", input.case_id, &json!(input.key))
+    );
     Ok(Some(json!({
         "contact_id":contact_id,
         "source_version":source_version,
@@ -3716,7 +3739,12 @@ pub(super) async fn finish_privacy_case(
     let hash = digest(
         "finish-privacy-case-v1",
         input.case_id,
-        &json!([input.expected_version, input.plan_digest, input.accept_partial, actor.identity]),
+        &json!([
+            input.expected_version,
+            input.plan_digest,
+            input.accept_partial,
+            actor.identity
+        ]),
     );
     // Terminal readback intentionally does not re-require the proof that this
     // very transaction may have removed. Signed admin + exact key/digest only.
@@ -3773,7 +3801,10 @@ pub(super) async fn finish_privacy_case(
             )
             .map_err(|error| worker::Error::RustError(error.code))?;
             let Some(file) = super::customer_data_operations_jobs::saved_privacy_export(
-                db, actor, input.expected_version, &reference,
+                db,
+                actor,
+                input.expected_version,
+                &reference,
             )
             .await?
             else {
@@ -3810,10 +3841,17 @@ pub(super) async fn finish_privacy_case(
                 {
                     return Err(invalid());
                 }
-                report.unresolved.push(unresolved_action(item, "owner_payload_not_disclosed"));
+                report
+                    .unresolved
+                    .push(unresolved_action(item, "owner_payload_not_disclosed"));
             }
             report.effect_id = Some(
-                file.reference.artifact().ok_or_else(invalid)?.file_id().as_str().to_owned(),
+                file.reference
+                    .artifact()
+                    .ok_or_else(invalid)?
+                    .file_id()
+                    .as_str()
+                    .to_owned(),
             );
         }
         PrivacyCaseKind::RestrictProcessing => {
@@ -3846,7 +3884,9 @@ pub(super) async fn finish_privacy_case(
             // exhaustive item-level restriction across all ten owners.
             for item in retention.items() {
                 if item.final_action() != PlannedPrivacyAction::NoOpAlreadyCompliant {
-                    report.unresolved.push(unresolved_action(item, "partial_processing_boundary"));
+                    report
+                        .unresolved
+                        .push(unresolved_action(item, "partial_processing_boundary"));
                 }
             }
         }
@@ -3863,15 +3903,30 @@ pub(super) async fn finish_privacy_case(
             }
             for item in retention.items() {
                 if item.legal_hold().is_some()
-                    && matches!(item.approved_action(), PlannedPrivacyAction::Delete | PlannedPrivacyAction::Anonymize | PlannedPrivacyAction::CryptoShred)
+                    && matches!(
+                        item.approved_action(),
+                        PlannedPrivacyAction::Delete
+                            | PlannedPrivacyAction::Anonymize
+                            | PlannedPrivacyAction::CryptoShred
+                    )
                 {
-                    report.unresolved.push(unresolved_action(item, "active_legal_hold"));
+                    report
+                        .unresolved
+                        .push(unresolved_action(item, "active_legal_hold"));
                 } else if matches!(
                     item.final_action(),
                     PlannedPrivacyAction::Retain | PlannedPrivacyAction::NoOpAlreadyCompliant
-                ) || contacts.iter().any(|target| target.evidence.as_ref().is_some_and(|evidence| evidence.attempt.item_sequence() == item.sequence()))
-                    || exports.iter().any(|target| target.evidence.as_ref().is_some_and(|evidence| evidence.attempt.item_sequence() == item.sequence()))
-                {
+                ) || contacts.iter().any(|target| {
+                    target
+                        .evidence
+                        .as_ref()
+                        .is_some_and(|evidence| evidence.attempt.item_sequence() == item.sequence())
+                }) || exports.iter().any(|target| {
+                    target
+                        .evidence
+                        .as_ref()
+                        .is_some_and(|evidence| evidence.attempt.item_sequence() == item.sequence())
+                }) {
                     // Retention and validated owner receipts are distinct
                     // settled dispositions, never invented deletion effects.
                 } else if item.owner_module_id().as_str() == crm_parties::MODULE_ID
@@ -3880,9 +3935,13 @@ pub(super) async fn finish_privacy_case(
                     && item.final_action() == PlannedPrivacyAction::Anonymize
                 {
                     if other_open_subject_case(db, tenant, input.case_id, target).await? {
-                        report.unresolved.push(unresolved_action(item, "party_required_by_open_case"));
+                        report
+                            .unresolved
+                            .push(unresolved_action(item, "party_required_by_open_case"));
                     } else {
-                        let party = parties::stored(db, tenant, target).await?.ok_or_else(invalid)?;
+                        let party = parties::stored(db, tenant, target)
+                            .await?
+                            .ok_or_else(invalid)?;
                         if u64::try_from(party.version()).ok() != Some(item.resource_version())
                             || parties::privacy_minimized(db, tenant, target).await?
                         {
@@ -3917,21 +3976,30 @@ pub(super) async fn finish_privacy_case(
                 } else if item.owner_module_id().as_str() == crm_contact_points::MODULE_ID
                     && item.resource_type() == "crm.contact-points.contact-point"
                     && item.resource_id().as_str() == review.capture.preview.ownership_contact_id
-                    && matches!(item.final_action(), PlannedPrivacyAction::Delete | PlannedPrivacyAction::Anonymize)
+                    && matches!(
+                        item.final_action(),
+                        PlannedPrivacyAction::Delete | PlannedPrivacyAction::Anonymize
+                    )
                 {
-                    proof = final_proof_redaction(db, actor, &review, retention, item, &input).await?;
+                    proof =
+                        final_proof_redaction(db, actor, &review, retention, item, &input).await?;
                     if proof.is_none() {
-                        report.unresolved.push(unresolved_action(item, "proof_required_by_open_case"));
+                        report
+                            .unresolved
+                            .push(unresolved_action(item, "proof_required_by_open_case"));
                     }
                 } else {
-                    report.unresolved.push(unresolved_action(item, "owner_action_not_connected"));
+                    report
+                        .unresolved
+                        .push(unresolved_action(item, "owner_action_not_connected"));
                 }
             }
             report.proof_erased = proof.is_some();
             report.party_minimized = party_state.is_some();
         }
     }
-    report.settled_count = report.total_count
+    report.settled_count = report
+        .total_count
         .checked_sub(u32::try_from(report.unresolved.len()).map_err(|_| invalid())?)
         .ok_or_else(invalid)?;
     if !input.accept_partial && !report.unresolved.is_empty() {
@@ -3944,14 +4012,17 @@ pub(super) async fn finish_privacy_case(
     let mut case = review.case;
     let at = now_nanos();
     let domain_error = |error: PrivacyDomainError| worker::Error::RustError(error.code().into());
-    case.begin_execution(case.version(), at).map_err(domain_error)?;
-    case.begin_convergence(case.version(), at).map_err(domain_error)?;
+    case.begin_execution(case.version(), at)
+        .map_err(domain_error)?;
+    case.begin_convergence(case.version(), at)
+        .map_err(domain_error)?;
     let outcome = if report.unresolved.is_empty() {
         CompletionOutcome::Completed
     } else {
         CompletionOutcome::PartiallyCompleted
     };
-    case.complete(case.version(), outcome, at).map_err(domain_error)?;
+    case.complete(case.version(), outcome, at)
+        .map_err(domain_error)?;
     let final_state = encode(&case)?;
     let report_state = serde_json::to_string(&report).map_err(|_| invalid())?;
     let proof_state = proof

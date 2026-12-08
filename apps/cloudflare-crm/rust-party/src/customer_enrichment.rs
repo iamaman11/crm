@@ -2098,7 +2098,10 @@ fn decode_application(
         || row.request_id != suggestion.request_id().as_str()
         || !attempt.matches_review(&suggestion, &decision)
         || decision.kind() != crm_customer_enrichment::ReviewDecisionKind::Accepted
-        || owner.display_name.as_deref().is_some_and(|name| name != suggestion.proposed_value())
+        || owner
+            .display_name
+            .as_deref()
+            .is_some_and(|name| name != suggestion.proposed_value())
         || u64::try_from(owner.version).ok() != Some(*resulting_target_version)
         || attempt.target().resource_version.checked_add(1) != Some(*resulting_target_version)
     {

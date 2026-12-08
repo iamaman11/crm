@@ -1447,28 +1447,40 @@ impl PrivacyQualityDisclosure {
     pub(super) fn coordinate(&self) -> (&'static str, &str, &str, i64) {
         match self {
             Self::Job(value, version) => (
-                "crm.data-quality.evaluation-job", value.job_id().as_str(),
-                value.party_id().as_str(), *version,
+                "crm.data-quality.evaluation-job",
+                value.job_id().as_str(),
+                value.party_id().as_str(),
+                *version,
             ),
             Self::Input(value) => (
-                "crm.data-quality.evaluation-input", value.job_id().as_str(),
-                value.party_id().as_str(), 1,
+                "crm.data-quality.evaluation-input",
+                value.job_id().as_str(),
+                value.party_id().as_str(),
+                1,
             ),
             Self::Outcome(value) => (
-                "crm.data-quality.rule-outcome", value.outcome_id(),
-                value.party_id().as_str(), 1,
+                "crm.data-quality.rule-outcome",
+                value.outcome_id(),
+                value.party_id().as_str(),
+                1,
             ),
             Self::Completeness(value) => (
-                "crm.data-quality.completeness-result", value.result_id(),
-                value.party_id().as_str(), 1,
+                "crm.data-quality.completeness-result",
+                value.result_id(),
+                value.party_id().as_str(),
+                1,
             ),
             Self::Finding(value, version) => (
-                "crm.data-quality.finding", value.finding_id(),
-                value.party_id().as_str(), *version,
+                "crm.data-quality.finding",
+                value.finding_id(),
+                value.party_id().as_str(),
+                *version,
             ),
             Self::Observation(value) => (
-                "crm.data-quality.finding-observation", value.observation_id(),
-                value.party_id().as_str(), 1,
+                "crm.data-quality.finding-observation",
+                value.observation_id(),
+                value.party_id().as_str(),
+                1,
             ),
         }
     }
@@ -1481,7 +1493,8 @@ pub(super) fn prepare_approved_disclosure(
     case_version: u64,
     targets: &[(String, String, u64)],
 ) -> Result<D1PreparedStatement> {
-    let targets = serde_json::to_string(targets).map_err(|_| error("DATA_QUALITY_PRIVACY_TARGET_INVALID"))?;
+    let targets =
+        serde_json::to_string(targets).map_err(|_| error("DATA_QUALITY_PRIVACY_TARGET_INVALID"))?;
     bind(
         db,
         "WITH wanted AS (

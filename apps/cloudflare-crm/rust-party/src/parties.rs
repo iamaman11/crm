@@ -134,11 +134,7 @@ pub(super) fn receipt_identity(state: &str) -> Result<(String, i64)> {
     Ok((saved.id, saved.version))
 }
 
-pub(super) async fn privacy_minimized(
-    db: &D1Database,
-    tenant: &str,
-    id: &str,
-) -> Result<bool> {
+pub(super) async fn privacy_minimized(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
     #[derive(Deserialize)]
     struct Evidence {
         version: i64,

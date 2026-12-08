@@ -98,7 +98,12 @@ impl party_v3::PartyService for PartyV3Service {
                 let stored = crud_receipt(&db, &self.actor.tenant, key, CrudReceiptOwner::Party)
                     .await
                     .map_err(|_| ConnectError::unavailable("PARTY_RECEIPT_READ_FAILED"))?;
-                crud_commit_evidence(stored, id.as_str(), &self.request_id, parties::receipt_identity)
+                crud_commit_evidence(
+                    stored,
+                    id.as_str(),
+                    &self.request_id,
+                    parties::receipt_identity,
+                )
                 .map_err(|_| ConnectError::unavailable("PARTY_RECEIPT_DECODE_FAILED"))?
             }
         };

@@ -307,7 +307,9 @@ impl DataQualityStewardshipV3Service {
             ..Default::default()
         }
     }
-    pub(super) fn completeness_wire(value: &PartyCompletenessResult) -> wire::PartyCompletenessResult {
+    pub(super) fn completeness_wire(
+        value: &PartyCompletenessResult,
+    ) -> wire::PartyCompletenessResult {
         wire::PartyCompletenessResult {
             completeness_result_ref: Some(wire::PartyCompletenessResultRef {
                 completeness_result_id: value.result_id().to_owned(),
@@ -393,7 +395,9 @@ impl DataQualityStewardshipV3Service {
             ..Default::default()
         }
     }
-    pub(super) fn observation_wire(value: &PartyFindingObservation) -> wire::DataQualityFindingObservation {
+    pub(super) fn observation_wire(
+        value: &PartyFindingObservation,
+    ) -> wire::DataQualityFindingObservation {
         wire::DataQualityFindingObservation {
             finding_observation_ref: Some(wire::DataQualityFindingObservationRef {
                 finding_observation_id: value.observation_id().to_owned(),
