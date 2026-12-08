@@ -1006,6 +1006,10 @@ CREATE TRIGGER crm_phone_event_guard BEFORE INSERT ON crm_phone_events BEGIN
    OR r.direction<>NEW.direction OR r.channel<>NEW.channel))
  THEN RAISE(ABORT,'COMMUNICATIONS_PHONE_RECORD_FENCE') END;
  -- Exact revision classification is enforced again at the D1 write boundary.
+ SELECT CASE WHEN NEW.channel='sms' AND NEW.direction<>'outbound' AND EXISTS(
+   SELECT 1 FROM crm_sms_replies r WHERE r.tenant=NEW.tenant AND r.thread_id=NEW.thread_id
+   AND r.provider_message_id=NEW.provider_record_id)
+ THEN RAISE(ABORT,'COMMUNICATIONS_SMS_PROVIDER_MESSAGE_CONFLICT') END;
  SELECT CASE WHEN NEW.disposition<>CASE
    WHEN NEW.base_revision IS NULL THEN 'advance'
    WHEN NEW.provider_revision<NEW.base_revision THEN 'older'

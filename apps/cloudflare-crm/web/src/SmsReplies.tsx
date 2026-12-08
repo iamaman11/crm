@@ -1,6 +1,6 @@
 import {useCallback,useState} from "react";
 import {Button,Card} from "@ultimate-crm/ui";
-import {SmsReplyState as S,type SmsReply,type SmsReplyGrant,type PhoneThread} from "@ultimate-crm/client/cloudflare";
+import {ContactPointKind,SmsReplyState as S,type SmsReply,type SmsReplyGrant,type PhoneThread} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
@@ -75,7 +75,7 @@ export function PhoneThreadControls({thread,admin,refresh}:{thread:PhoneThread;a
       {admin&&<details><summary>Связать с клиентом</summary>
         <p>Нужен подтверждённый номер, точно совпадающий с номером участника авторизованного источника.</p>
         <PartyPicker label="Участник CRM" value={party} onSelect={value=>{setParty(value);setContact("");link.changed();}}/>
-        <ContactPointPicker key={party} partyId={party} verifiedOnly required onSelect={value=>{setContact(value);link.changed();}}/>
+        <ContactPointPicker key={party} partyId={party} kind={ContactPointKind.PHONE} normalizedValue={thread.participantSourceId} verifiedOnly required onSelect={value=>{setContact(value);link.changed();}}/>
         <Button disabled={!party||!contact||link.busy||link.pending} onClick={()=>{
           void link.runIntent(()=>prepareMutation((input:Parameters<typeof api.phoneChannels.linkPhoneParticipant>[0])=>api.phoneChannels.linkPhoneParticipant(input),{
             threadId:thread.threadId,partyId:party,contactPointId:contact,precondition:{idempotencyKey:link.key,expectedVersion:thread.version},

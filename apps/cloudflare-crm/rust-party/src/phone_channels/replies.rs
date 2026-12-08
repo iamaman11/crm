@@ -242,8 +242,10 @@ pub(crate) async fn transition_reply(env:&Env,op:&Mutation<'_>,reply_id:&str,exp
             if grant.source_version!=row.source_version||grant.grant_version!=row.grant_version
                 ||grant.membership_version!=row.membership_version||grant.assignment_version!=row.assignment_version{return Err(Error::Forbidden);}
             let selected=thread(&db,op.actor,&row.thread_id).await?.ok_or(Error::Forbidden)?;
-            let policy=support_policy(&db,&op.actor.tenant,&selected).await?;
             let body=row.body(env,&op.actor.tenant).await?;
+            // Evaluate current validity and Consent after decrypt, as close
+            // as possible to the atomic version-fenced Begin.
+            let policy=support_policy(&db,&op.actor.tenant,&selected).await?;
             permit=Some(Permit{reply_id:reply_id.to_owned(),recipient:selected.participant_source_id,body});
             policy
         }
