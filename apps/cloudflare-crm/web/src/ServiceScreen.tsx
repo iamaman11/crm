@@ -995,7 +995,7 @@ function CasePublicReplies({record,canWrite,parentLocked}:{record:Case;canWrite:
     <QueryNotice query={query}/>
     {query.data?.replies.map(item=><div key={item.version.toString()}>
       <p>{item.text}</p>
-      <p>{dateText(item.occurredAt)} · {item.authorIdentity} · Ответ {item.version.toString()} · Обращение v{item.caseVersion.toString()}</p>
+      <p>{dateText(item.occurredAt)} · {item.fromCustomer?"Клиент":"Поддержка"} · {item.authorIdentity} · Ответ {item.version.toString()} · Обращение v{item.caseVersion.toString()}</p>
     </div>)}
     {!query.busy&&!query.error&&query.data?.replies.length===0&&<p>Ответов пока нет.</p>}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy||busy}

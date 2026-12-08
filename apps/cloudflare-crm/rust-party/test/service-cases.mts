@@ -16,14 +16,14 @@ import {verifyBrowserServiceRouting,verifyBrowserServiceRoutingViewer} from "./s
 type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;knownService:string;
+  admin:string;viewer:string;tenantB:string;knownService:string;jwt:(email:string)=>string;
 };
 const pre=(expectedVersion?:bigint)=>expectedVersion===undefined
   ?{idempotencyKey:randomUUID()}:{idempotencyKey:randomUUID(),expectedVersion};
 const c=CaseService.method;
 const m=MemberService.method;
 
-export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,knownService}:Fixture){
+export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,knownService,jwt}:Fixture){
   const identity=(await fixtureRpc(dispatch,m.getMyMembership,admin,{})).body.member?.email;
   const viewerIdentity=(await fixtureRpc(dispatch,m.getMyMembership,viewer,{})).body.member?.email;
   const foreignIdentity=(await fixtureRpc(dispatch,m.getMyMembership,tenantB,{})).body.member?.email;
@@ -348,6 +348,17 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   await fixtureRpc(dispatch,KnowledgeService.method.createArticleRevision,admin,{articleId,revisionId,locale,content:{title:"Portal draft "+articleId,body:"Never visible",summary:"",category:"Help",tags:[],source:"Internal"},expectedPreviousRevision:0n,precondition:pre()});
   assert.equal((await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId})).body.articles.length,0);
   assert.equal((await fixtureRpcError(dispatch,c.searchPortalKnowledge,viewer,{scope,query:articleId})).status,404);
+  const reviewer=jwt(second);
+  await fixtureRpc(dispatch,KnowledgeService.method.submitArticleReview,admin,{articleId,revisionId,locale,precondition:pre(1n)});
+  assert.equal((await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId})).body.articles.length,0);
+  await fixtureRpc(dispatch,KnowledgeService.method.publishArticleRevision,reviewer,{articleId,revisionId,locale,precondition:pre(2n)});
+  const published=(await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId,locale})).body.articles;
+  assert.equal(published.length,1);
+  assert.equal(published[0]?.revisionId,revisionId);
+  assert.equal(published[0]?.version,3n);
+  assert.equal((await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId,locale:"ru"})).body.articles.length,0);
+  await fixtureRpc(dispatch,KnowledgeService.method.retireArticleRevision,reviewer,{articleId,revisionId,locale,precondition:pre(3n)});
+  assert.equal((await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId})).body.articles.length,0);
   const revoke={caseId,grantId,precondition:pre(1n)};
   assert.equal((await fixtureRpcError(dispatch,c.revokeCasePortalGrant,viewer,revoke)).status,403);
   assert.equal((await fixtureRpc(dispatch,c.revokeCasePortalGrant,admin,revoke)).body.grant?.revoked,true);
@@ -448,6 +459,41 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
   await expect(replyPanel.getByText("Browser public answer",{exact:true})).toBeVisible();
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_public_replies WHERE tenant=? AND case_id=?",tenantA,caseId))[0]?.n,1);
   checkpoint("service-public-reply-reload");
+  await navigate("contacts?partyId="+encodeURIComponent(partyId),"Контакты");
+  const existingContact=(await sql("SELECT id FROM crm_contact_point_records WHERE tenant=? AND party_id=? AND json_extract(state,'$.normalized_value')=? AND json_extract(state,'$.status')='active' LIMIT 1",tenantA,partyId,adminIdentity))[0]?.id;
+  let portalContactId=typeof existingContact==="string"?existingContact:"";
+  if(!portalContactId){
+    await page.getByRole("button",{name:"Создать контакт",exact:true}).click();
+    await selectPagedPicker(page,"Участник",partyId);
+    await page.getByLabel("Тип контакта",{exact:true}).selectOption(String(ContactPointKind.EMAIL));
+    await page.getByLabel("Значение контакта",{exact:true}).fill(adminIdentity);
+    await mutate(page.getByRole("button",{name:"Сохранить контакт",exact:true}),ContactPointService.method.createContactPoint);
+    portalContactId=String((await sql("SELECT id FROM crm_contact_point_records WHERE tenant=? AND party_id=? AND json_extract(state,'$.normalized_value')=? AND json_extract(state,'$.status')='active' LIMIT 1",tenantA,partyId,adminIdentity))[0]?.id);
+  }
+  assert.ok(portalContactId&&portalContactId!=="undefined");
+  await navigate("service?caseId="+encodeURIComponent(caseId),"Обращения");
+  const grantPanel=page.getByRole("region",{name:"Доступ клиента к обращению"});
+  await grantPanel.getByLabel("Email клиента",{exact:true}).selectOption(portalContactId);
+  await mutate(grantPanel.getByRole("button",{name:"Выдать доступ к обращению",exact:true}),c.issueCasePortalGrant);
+  const portalHref=await grantPanel.getByRole("link",{name:"Ссылка для клиента",exact:true}).getAttribute("href");
+  assert.ok(portalHref);
+  await grantPanel.getByRole("link",{name:"Ссылка для клиента",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Поддержка клиентов",exact:true})).toBeVisible();
+  await expect(page.getByText("Browser public answer",{exact:true})).toBeVisible();
+  await expect(page.getByText("Browser internal description",{exact:true})).toHaveCount(0);
+  await expect(page.getByText("Browser internal note "+runId,{exact:true})).toHaveCount(0);
+  await page.getByLabel("Ваш ответ",{exact:true}).fill("Browser customer reply");
+  await mutate(page.getByRole("button",{name:"Сохранить ответ",exact:true}),c.replyPortalCase);
+  await reloadDocument();
+  await expect(page.getByText("Browser customer reply",{exact:true})).toBeVisible();
+  checkpoint("service-portal-customer-reply-reload");
+  await navigate("service?caseId="+encodeURIComponent(caseId),"Обращения");
+  await expect(page.getByText("Browser customer reply",{exact:true})).toBeVisible();
+  await mutate(grantPanel.getByRole("button",{name:"Отозвать доступ",exact:true}),c.revokeCasePortalGrant);
+  await page.goto(new URL(portalHref,page.url()).toString());
+  await expect(page.getByRole("heading",{name:"Поддержка клиентов",exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Сохранить ответ",exact:true})).toHaveCount(0);
+  await navigate("service?caseId="+encodeURIComponent(caseId),"Обращения");
   await verifyBrowserServiceRouting({page,sql,tenantA,caseId,queueId,adminIdentity,runId,reloadDocument,checkpoint,assertMutation});
   return {caseId,subject};
 }

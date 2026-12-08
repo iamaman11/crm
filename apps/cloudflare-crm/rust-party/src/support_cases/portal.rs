@@ -9,7 +9,6 @@ pub(crate) struct Grant {
     pub grant_id: String,
     pub case_id: String,
     pub contact_point_id: String,
-    pub party_id: String,
     pub subject: String,
     pub contact_version: i64,
     pub version: i64,
