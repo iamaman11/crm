@@ -31,6 +31,7 @@ import {CustomerSuccessScreen} from "./CustomerSuccessScreen";
 import {SearchScreen} from "./SearchScreen";
 import {BuyerQuoteScreen} from "./BuyerQuoteScreen";
 import {BuyerDocumentScreen} from "./BuyerDocumentScreen";
+import {PartnerPortalScreen} from "./PartnerPortalScreen";
 import {parseRoute,sectionLabels} from "./routes";
 import {currentRouteHash,subscribeNavigation,registerNavigationBlocker} from "./navigation";
 
@@ -47,6 +48,7 @@ function App() {
   const route=useMemo(()=>parseRoute(hash,accountFilterStatuses),[hash]);
   if(route.kind==="buyer-document")return <BuyerDocumentScreen key={route.deliveryId+"/"+route.documentVersion} deliveryId={route.deliveryId} documentVersion={route.documentVersion}/>;
   if(route.kind==="buyer-quote")return <BuyerQuoteScreen key={route.grantId+"/"+route.grantVersion} grantId={route.grantId} grantVersion={route.grantVersion}/>;
+  if(route.kind==="partner-portal")return <PartnerPortalScreen key={route.grantId+"/"+route.grantVersion} grantId={route.grantId} grantVersion={route.grantVersion}/>;
   const current=route.kind==="workday"?"workday":route.kind==="insights"?"insights":route.kind==="accounts"||route.kind==="account"||route.kind==="account-create"?"accounts":route.kind==="deal"?"sales":route.kind==="search"?"search":route.kind==="section"?route.screen:"";
   const content=route.kind==="insights"?<IntelligenceScreen {...(route.historyZone?{historyZone:route.historyZone}:{})}
       key={[route.start,route.end,route.pipelineId,route.includeArchived,route.compare,route.owner??"",route.historyZone??"UTC"].join("/")}

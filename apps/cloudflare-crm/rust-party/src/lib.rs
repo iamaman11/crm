@@ -3187,7 +3187,9 @@ async fn dispatch(
             || (matches!(
                 rule.permission,
                 RpcPermission::Write | RpcPermission::AdminRead
-            ) && actor.role != "admin")
+            ) && actor.role != "admin"
+                && !(actor.role == "partner"
+                    && path.as_str() == "/crm.sales.v2.DealService/RegisterDealPartner"))
         {
             return rpc_error(rule.wire_error(
                 connectrpc::ConnectError::permission_denied("FORBIDDEN"),

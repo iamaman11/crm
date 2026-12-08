@@ -8,11 +8,11 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;dealId:string;customerAccountId:string;base:string;sourceSha:string;
+  admin:string;viewer:string;tenantB:string;jwt:(email:string)=>string;dealId:string;customerAccountId:string;base:string;sourceSha:string;
 };
 const key=()=>({idempotencyKey:"partner-"+randomUUID()});
 const ts=(ms:number)=>({seconds:BigInt(Math.floor(ms/1000)),nanos:(ms%1000)*1_000_000});
-export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,dealId,customerAccountId,base,sourceSha}:Fixture){
+export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,dealId,customerAccountId,base,sourceSha}:Fixture){
   const rpc=DealService.method;
   const deal=(await fixtureRpc(dispatch,rpc.getDeal,viewer,{dealId})).body.deal!;
   const accounts=await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id<>? AND json_extract(state,'$.status')='active' ORDER BY id LIMIT 2","tenant-a",customerAccountId);
@@ -152,6 +152,47 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,deal
     } finally {await viewerContext.close();}
   } finally {await browser.close();}
   console.log(JSON.stringify({event:"crm.browser.partner-grant",result:"PASS",issue:true,revoke:true,reload:true,mobile:true}));
+  // A partner outside crm_users receives only the explicitly granted Deal capability.
+  const externalSubject="external-partner@example.test";
+  const externalJwt=jwt(externalSubject);
+  const externalGrantId="partner-grant-"+randomUUID();
+  const externalIssue={...issue,grantId:externalGrantId,partnerAccountId:winner.partnerAccountId,
+    subject:externalSubject,externalRecipient:true,precondition:key()};
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_users WHERE tenant_id=? AND email=?","tenant-a",externalSubject))[0]?.n,0);
+  const externalGrant=await fixtureRpc(dispatch,rpc.issueDealPartnerGrant,admin,externalIssue);
+  assert.equal(externalGrant.body.grant?.externalRecipient,true);
+  assert.equal(externalGrant.body.grant?.memberVersion,0n);
+  assert.equal((await fixtureRpc(dispatch,rpc.issueDealPartnerGrant,admin,externalIssue)).body.receipt?.replayed,true);
+  const externalHeader={"x-crm-partner-grant":externalGrantId};
+  const portalInput={grantId:externalGrantId,expectedGrantVersion:1n};
+  const portal=await fixtureRpc(dispatch,rpc.getPartnerPortal,externalJwt,portalInput,externalHeader);
+  assert.equal(portal.body.portal?.dealId,dealId);
+  assert.equal(portal.body.portal?.partnerAccountId,winner.partnerAccountId);
+  assert.equal(portal.body.portal?.canRegister,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerPortal,viewer,portalInput,externalHeader)).status,401);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerPortal,externalJwt,{...portalInput,expectedGrantVersion:2n},externalHeader)).status,403);
+  const externalRegistration={...register(winner.partnerAccountId,PartnerContribution.INFLUENCE),
+    grant:{grantId:externalGrantId,version:1n}};
+  const externalSubmitted=await fixtureRpc(dispatch,rpc.registerDealPartner,externalJwt,externalRegistration,externalHeader);
+  assert.equal(externalSubmitted.body.registration?.registeredBy,externalSubject);
+  assert.equal(externalSubmitted.body.receipt?.resourceVersion,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.registerDealPartner,externalJwt,externalRegistration,externalHeader)).body.receipt?.replayed,true);
+  const submittedPortal=await fixtureRpc(dispatch,rpc.getPartnerPortal,externalJwt,portalInput,externalHeader);
+  assert.equal(submittedPortal.body.portal?.canRegister,false);
+  assert.equal(submittedPortal.body.portal?.registration?.registrationId,externalRegistration.registrationId);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_users WHERE tenant_id=? AND email=?","tenant-a",externalSubject))[0]?.n,0,
+    "External partner access must never create a CRM membership");
+  const externalRevoke={grantId:externalGrantId,dealId,precondition:{...key(),expectedVersion:1n}};
+  await fixtureRpc(dispatch,rpc.revokeDealPartnerGrant,admin,externalRevoke);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerPortal,externalJwt,portalInput,externalHeader)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,externalJwt,{
+    ...register(winner.partnerAccountId,PartnerContribution.INFLUENCE),grant:{grantId:externalGrantId,version:1n}
+  },externalHeader)).status,403);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_partner_registration_events WHERE tenant=? AND registration_id=?",
+    "tenant-a",externalRegistration.registrationId))[0]?.n,1);
+  console.log(JSON.stringify({event:"crm.native.external-partner-portal",result:"PASS",signed_identity:true,
+    exact_grant:true,one_registration:true,no_crm_membership:true,revoke:true,wrong_subject:true,stale_version:true}));
+
   // A grant issued on one program revision is invalid after suspension,
   // even when the signed principal, account and Deal remain unchanged.
   const expiringGrantId="partner-grant-"+randomUUID();

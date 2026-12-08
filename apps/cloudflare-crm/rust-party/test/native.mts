@@ -135,7 +135,7 @@ const commercialUpgradeSeed={
 };
 assert.ok(commercialUpgradeSeed.party&&commercialUpgradeSeed.account&&commercialUpgradeSeed.pipeline&&commercialUpgradeSeed.deal&&commercialUpgradeSeed.catalogItem);
 await verifySalesOpportunity({dispatch:rpcFetch,sql,statement,batch,admin,viewer,tenantB,saleCreate});
-await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,dealId,customerAccountId:accountId,base,sourceSha});
+await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,dealId,customerAccountId:accountId,base,sourceSha});
 const {saleUpdated}=await verifySalesUpdate({
  dispatch:rpcFetch,sql,admin,viewer,knownService,dealId,foreignSaleContactId,saleCreate,salesCreated
 });

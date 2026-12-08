@@ -105,7 +105,8 @@ pub(crate) async fn portal(
     let Some(deal) = super::load(db, &actor.tenant, &grant.scope.deal_id).await? else {
         return Ok(None);
     };
-    let Some(account) = accounts::load(db, &actor.tenant, &grant.scope.partner_account_id).await? else {
+    let Some(account) = accounts::load(db, &actor.tenant, &grant.scope.partner_account_id).await?
+    else {
         return Ok(None);
     };
     let contribution = match grant.scope.contribution {

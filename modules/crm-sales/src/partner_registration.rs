@@ -158,7 +158,7 @@ pub struct GrantReference {
     pub version: i64,
 }
 
-fn is_false(value: &bool) {
+fn is_false(value: &bool) -> bool {
     !*value
 }
 
