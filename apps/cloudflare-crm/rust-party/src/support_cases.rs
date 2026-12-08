@@ -397,32 +397,57 @@ pub(super) async fn create_case(
     input: CreateInput,
 ) -> Result<WriteResult<Saved<Case>>> {
     let fingerprint = digest(ctx, ("create_case", &input))?;
-    create_case_record(ctx,input,&fingerprint,None).await
+    create_case_record(ctx, input, &fingerprint, None).await
 }
 
-pub(super) async fn create_portal_case(ctx: &Context<'_>, grant_id: &str, source_case_id: &str, new_case_id: &str, subject: &str, description: &str) -> Result<WriteResult<Saved<Case>>> {
-    if !portal::authorized(ctx.db,ctx.tenant,grant_id,source_case_id,ctx.actor).await? {
+pub(super) async fn create_portal_case(
+    ctx: &Context<'_>,
+    grant_id: &str,
+    source_case_id: &str,
+    new_case_id: &str,
+    subject: &str,
+    description: &str,
+) -> Result<WriteResult<Saved<Case>>> {
+    if !portal::authorized(ctx.db, ctx.tenant, grant_id, source_case_id, ctx.actor).await? {
         return Ok(Err(not_found("SUPPORT_PORTAL_NOT_FOUND")));
     }
-    let Some(scope)=portal::intake_scope(ctx,grant_id).await? else {
-        return Ok(Err(rejected("SUPPORT_PORTAL_INTAKE_NOT_ALLOWED",ErrorCategory::Authorization)));
+    let Some(scope) = portal::intake_scope(ctx, grant_id).await? else {
+        return Ok(Err(rejected(
+            "SUPPORT_PORTAL_INTAKE_NOT_ALLOWED",
+            ErrorCategory::Authorization,
+        )));
     };
-    let fingerprint=digest(ctx,("portal_intake",grant_id,source_case_id,new_case_id,subject,description))?;
-    let input=CreateInput {
-        id:new_case_id.to_owned(),
-        party_id:Some(scope.party_id),
-        account_id:scope.account_id,
-        subject:subject.to_owned(),
-        description:description.to_owned(),
-        priority:Priority::Normal,
-        queue_id:scope.queue_id,
-        assignee:None,
-        commercial_scope:None,
+    let fingerprint = digest(
+        ctx,
+        (
+            "portal_intake",
+            grant_id,
+            source_case_id,
+            new_case_id,
+            subject,
+            description,
+        ),
+    )?;
+    let input = CreateInput {
+        id: new_case_id.to_owned(),
+        party_id: Some(scope.party_id),
+        account_id: scope.account_id,
+        subject: subject.to_owned(),
+        description: description.to_owned(),
+        priority: Priority::Normal,
+        queue_id: scope.queue_id,
+        assignee: None,
+        commercial_scope: None,
     };
-    create_case_record(ctx,input,&fingerprint,Some(grant_id)).await
+    create_case_record(ctx, input, &fingerprint, Some(grant_id)).await
 }
 
-async fn create_case_record(ctx: &Context<'_>, input: CreateInput, fingerprint: &str, portal_grant: Option<&str>) -> Result<WriteResult<Saved<Case>>> {
+async fn create_case_record(
+    ctx: &Context<'_>,
+    input: CreateInput,
+    fingerprint: &str,
+    portal_grant: Option<&str>,
+) -> Result<WriteResult<Saved<Case>>> {
     match existing(ctx, fingerprint).await {
         Ok(Some(record)) => return Ok(Ok(record)),
         Ok(None) => (),
@@ -885,7 +910,9 @@ pub(super) struct PublicReply {
     idem_digest: String,
 }
 
-fn decode_optional_steps<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<Vec<String>>, D::Error> {
+fn decode_optional_steps<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<String>>, D::Error> {
     Option::<String>::deserialize(deserializer)?
         .map(|json| serde_json::from_str(&json).map_err(serde::de::Error::custom))
         .transpose()
@@ -1054,7 +1081,12 @@ pub(super) struct FirstPublicResponse {
     pub occurred_at: i64,
 }
 
-pub(super) async fn first_public_response(db: &D1Database, tenant: &str, case_id: &str, head: i64) -> Result<Option<FirstPublicResponse>> {
+pub(super) async fn first_public_response(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    head: i64,
+) -> Result<Option<FirstPublicResponse>> {
     bind(db, "SELECT version,occurred_at FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND customer_grant_id IS NULL AND version<=CAST(? AS INTEGER) ORDER BY version LIMIT 1",
         &[text(tenant),text(case_id),number(head)])?.first(None).await
 }

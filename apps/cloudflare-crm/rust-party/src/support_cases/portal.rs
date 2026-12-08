@@ -253,18 +253,36 @@ pub(crate) struct CaseSummary {
     pub submitted_under_grant: i64,
 }
 
-pub(crate) async fn list_cases(ctx: &Context<'_>, grant: &str, cursor: &str, size: usize) -> Result<(Vec<CaseSummary>,Option<String>)> {
-    let now=now_nanos();
+pub(crate) async fn list_cases(
+    ctx: &Context<'_>,
+    grant: &str,
+    cursor: &str,
+    size: usize,
+) -> Result<(Vec<CaseSummary>, Option<String>)> {
+    let now = now_nanos();
     let mut rows=bind(ctx.db,"SELECT c.id,c.subject,c.status,c.version,c.created_at,CASE WHEN c.portal_intake_grant_id=g.grant_id THEN 1 ELSE 0 END AS submitted_under_grant FROM crm_support_portal_case_authority g JOIN crm_support_cases c ON c.tenant=g.tenant AND c.id=g.case_id WHERE g.tenant=? AND g.grant_id=? AND g.subject=? AND c.id>? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER)) ORDER BY c.id LIMIT ?",
         &[text(ctx.tenant),text(grant),text(ctx.actor),text(cursor),number(now/1_000_000_000),number(now),number(now),number((size+1) as i64)])?.all().await?.results::<CaseSummary>()?;
-    let next=if rows.len()>size {rows.pop();rows.last().map(|row|row.id.clone())} else {None};
-    Ok((rows,next))
+    let next = if rows.len() > size {
+        rows.pop();
+        rows.last().map(|row| row.id.clone())
+    } else {
+        None
+    };
+    Ok((rows, next))
 }
 
-pub(crate) async fn intake_evidence(ctx: &Context<'_>, grant: &str, case_id: &str, key: &str) -> Result<Option<(i64,String)>> {
+pub(crate) async fn intake_evidence(
+    ctx: &Context<'_>,
+    grant: &str,
+    case_id: &str,
+    key: &str,
+) -> Result<Option<(i64, String)>> {
     #[derive(Deserialize)]
-    struct Evidence { version: i64, original_request_id: String }
+    struct Evidence {
+        version: i64,
+        original_request_id: String,
+    }
     let row=bind(ctx.db,"SELECT r.version,r.original_request_id FROM crm_support_receipts r JOIN crm_support_cases c ON c.tenant=r.tenant AND c.id=r.resource_id JOIN crm_support_case_events e ON e.tenant=c.tenant AND e.case_id=c.id AND e.version=1 WHERE r.tenant=? AND r.key=? AND r.resource_kind='case' AND r.resource_id=? AND r.version=1 AND c.portal_intake_grant_id=? AND e.actor=?",
         &[text(ctx.tenant),text(key),text(case_id),text(grant),text(ctx.actor)])?.first::<Evidence>(None).await?;
-    Ok(row.map(|row|(row.version,row.original_request_id)))
+    Ok(row.map(|row| (row.version, row.original_request_id)))
 }
