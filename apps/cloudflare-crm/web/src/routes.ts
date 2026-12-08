@@ -35,6 +35,7 @@ export type Section=keyof typeof sectionLabels;
 export type CommercialSourceKind="quote"|"order"|"contract";
 export const searchSources=["all","parties","accounts","sales","tasks","knowledge","documents"] as const;
 export type SearchSource=typeof searchSources[number];
+export type PhoneSelection={sourceId:string;threadId:string;recordId:string;manage:boolean};
 export type WebChatSelection={sourceId:string;threadId:string;entryId:string;manage:boolean};
 export type ExternalCalendarSelection={sourceId:string;eventId:string};
 export type EmailSelection={accountId:string;draftId:string;manage:boolean;observationId?:string};
@@ -52,7 +53,7 @@ export type Route =
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string;quoteId?:string}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -259,6 +260,18 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
   }
   if(path==="telegram"){
     const channels=params.getAll("channel");
+    if(channels.length===1&&channels[0]==="phone"){
+      const sources=params.getAll("source"),threads=params.getAll("thread"),records=params.getAll("record"),settings=params.getAll("manage");
+      const sourceId=sources[0]??"",threadId=threads[0]??"",recordId=records[0]??"";
+      if([...params.keys()].some(key=>!["channel","source","thread","record","manage"].includes(key))||
+         [sources,threads,records,settings].some(values=>values.length>1)||
+         (sources.length>0&&!validTeamId(sourceId))||
+         (threads.length>0&&(!sourceId||!/^phone-thread-[a-f0-9]{64}$/.test(threadId)))||
+         (records.length>0&&(!threadId||!/^phone-record-[a-f0-9]{64}$/.test(recordId)))||
+         settings.some(value=>value!=="1")||(settings.length>0&&!!threadId))
+        return {kind:"not-found",path:source};
+      return {kind:"section",screen:"telegram",partyId:"",accountId:"",phoneSelection:{sourceId,threadId,recordId,manage:settings.length>0}};
+    }
     if(channels.length===1&&channels[0]==="web-chat"){
       const sources=params.getAll("source"),threads=params.getAll("thread"),entries=params.getAll("entry"),settings=params.getAll("manage");
       const sourceId=sources[0]??"",threadId=threads[0]??"",entryId=entries[0]??"";
@@ -565,6 +578,15 @@ export function webChatHref({sourceId="",threadId="",entryId="",manage=false}:Pa
   if(sourceId)params.set("source",sourceId);
   if(threadId)params.set("thread",threadId);
   if(entryId)params.set("entry",entryId);
+  if(manage)params.set("manage","1");
+  return "#telegram?"+params.toString();
+}
+
+export function phoneHref({sourceId="",threadId="",recordId="",manage=false}:Partial<PhoneSelection>={}):string {
+  const params=new URLSearchParams({channel:"phone"});
+  if(sourceId)params.set("source",sourceId);
+  if(threadId)params.set("thread",threadId);
+  if(recordId)params.set("record",recordId);
   if(manage)params.set("manage","1");
   return "#telegram?"+params.toString();
 }

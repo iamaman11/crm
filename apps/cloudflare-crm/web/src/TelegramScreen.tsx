@@ -9,12 +9,13 @@ import {api,dateText,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {navigateTo} from "./navigation";
 import {PartyPicker,PartyName} from "./Pickers";
-import {emailHref,telegramHref,webChatHref,type EmailSelection,type WebChatSelection} from "./routes";
+import {emailHref,telegramHref,webChatHref,phoneHref,type EmailSelection,type WebChatSelection,type PhoneSelection} from "./routes";
 import {allOwners,ownerValue,ownerWire} from "./ownerCatalog";
 import styles from "./TelegramScreen.module.css";
 import {TelegramAccounts} from "./TelegramAccounts";
 import {EmailScreen} from "./EmailScreen";
 import {WebChatScreen} from "./WebChatScreen";
+import {PhoneChannelsScreen} from "./PhoneChannelsScreen";
 
 const replyLabels:Partial<Record<TelegramOutboxStatus,string>>={
   [TelegramOutboxStatus.QUEUED]:"В очереди",
@@ -316,9 +317,10 @@ function Chat({conversationId,entryKey:exactEntryKey,partyId,onChanged}:{convers
     <MutationNotice state={mutation}/>
   </section>;
 }
-export function TelegramScreen({initialConversationId,initialEntryKey="",partyId="",emailSelection,webChatSelection}:{
-  initialConversationId:string;initialEntryKey?:string;partyId?:string;emailSelection?:EmailSelection|undefined;webChatSelection?:WebChatSelection|undefined;
+export function TelegramScreen({initialConversationId,initialEntryKey="",partyId="",emailSelection,webChatSelection,phoneSelection}:{
+  initialConversationId:string;initialEntryKey?:string;partyId?:string;emailSelection?:EmailSelection|undefined;webChatSelection?:WebChatSelection|undefined;phoneSelection?:PhoneSelection|undefined;
 }){
+  if(phoneSelection)return <PhoneChannelsScreen selection={phoneSelection}/>;
   if(webChatSelection)return <WebChatScreen selection={webChatSelection}/>;
   if(emailSelection)return <>
     <PageHeader title="Email" description="Локальные записи и черновики" actions={
@@ -338,7 +340,7 @@ function ChannelIndex({partyId}:{partyId:string}){
     ...(activeMode==="content"?{contentQuery:search}:{search}),...(partyId?{partyId}:{}),page:{pageSize:25,pageToken:cursor}
   },{signal}),[search,activeMode,partyId,cursor]));
   return <section aria-label="Общий поиск Communications"><Card title="Общий Inbox">
-    <p>Диалоги Telegram и Web Chat, сохранённые письма и локальные черновики Email. Поиск по реквизитам или содержимому всех доступных каналов.</p>
+    <p>Диалоги Telegram, Web Chat, SMS и звонки, сохранённые письма и черновики Email. Поиск по реквизитам или содержимому всех доступных каналов.</p>
     {partyId&&<p>Клиент: <PartyName partyId={partyId}/></p>}
     <form className={styles.search} onSubmit={event=>{event.preventDefault();setSearch(input.trim());setActiveMode(input.trim()?mode:"metadata");setCursor("");}}>
       <label>Область поиска<select aria-label="Область поиска" value={mode} onChange={event=>setMode(event.target.value==="content"?"content":"metadata")}>
@@ -350,6 +352,10 @@ function ChannelIndex({partyId}:{partyId:string}){
     </form>
     <QueryNotice query={query}/>
     <ul className={styles.dialogs}>{!query.error&&!query.busy&&query.data?.entries.map(item=>{
+      if(item.target.case==="smsThreadId"||item.target.case==="telephonyThreadId")return <li key={item.target.case+":"+item.target.value+":"+(item.phoneRecordId??"")}>
+        <a href={phoneHref({sourceId:item.accountId,threadId:item.target.value,...(item.phoneRecordId?{recordId:item.phoneRecordId}:{})})}>
+          <strong>{item.label}</strong> · {item.target.case==="smsThreadId"?"SMS":"Телефония"} · {dateText(item.sortAt)}
+        </a></li>;
       if(item.target.case==="webChatThreadId")return <li key={"web-chat:"+item.target.value+":"+(item.webChatEntryId??"")}>
         <a href={webChatHref({sourceId:item.accountId,threadId:item.target.value,...(item.webChatEntryId?{entryId:item.webChatEntryId}:{})})}>
           <strong>{item.label}</strong> · Web Chat · {dateText(item.sortAt)}
@@ -389,6 +395,7 @@ function TelegramChannel({initialConversationId,initialEntryKey,partyId}:{initia
     <PageHeader title="Telegram" description="Рабочие личные диалоги" actions={<>
       {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(emailHref())}>Email</Button>}
       {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(webChatHref())}>Web Chat</Button>}
+      {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(phoneHref())}>SMS и звонки</Button>}
       {!settings&&<Button variant="secondary" onClick={()=>setShowChannels(value=>!value)}>{showChannels?"Скрыть общий Inbox":"Общий Inbox"}</Button>}
       <Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>
     </>}/>

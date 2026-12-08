@@ -77,7 +77,7 @@ function App() {
     route.screen==="sales"?<SalesScreen
       initialAccountId={route.accountId} initialSearch={route.search??""}
       initialViewId={route.viewId??""} initialPipelineId={route.pipelineId??""} initialOwner={route.owner??""}/>:
-    route.screen==="telegram"?<TelegramScreen key={route.partyId} initialConversationId={route.conversationId??""} initialEntryKey={route.telegramEntryKey??""} partyId={route.partyId} emailSelection={route.emailSelection} webChatSelection={route.webChatSelection}/>:
+    route.screen==="telegram"?<TelegramScreen key={route.partyId} initialConversationId={route.conversationId??""} initialEntryKey={route.telegramEntryKey??""} partyId={route.partyId} emailSelection={route.emailSelection} webChatSelection={route.webChatSelection} phoneSelection={route.phoneSelection}/>:
     route.screen==="external-calendar"?<ExternalCalendarScreen selection={route.calendarSelection??{sourceId:"",eventId:""}}/>:
     route.screen==="consents"?<ConsentScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="review"?<ReviewScreen key={route.partyId} initialPartyId={route.partyId}/>:
