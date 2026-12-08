@@ -434,6 +434,21 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.PhoneChannelsService.ListSmsReplies
+    - id: communications.phone.set-case-link
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.SetPhoneCaseLink
+    - id: communications.phone.mark-thread-read
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.MarkPhoneThreadRead
+    - id: communications.phone.list-timeline
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListPhoneTimeline
   events: []
   objects:
     - communications.telegram_account
@@ -464,6 +479,8 @@ provides:
     - communications.phone_event
     - communications.phone_participant_link
     - communications.phone_assignment_event
+    - communications.phone_case_link
+    - communications.phone_read_event
     - communications.sms_reply_grant
     - communications.sms_reply
   ui_extensions: []
@@ -500,6 +517,8 @@ storage:
     - communications.phone_event
     - communications.phone_participant_link
     - communications.phone_assignment_event
+    - communications.phone_case_link
+    - communications.phone_read_event
     - communications.sms_reply_grant
     - communications.sms_reply
   private_state_namespaces:
@@ -546,5 +565,7 @@ lifecycle:
     - communications.phone_event
     - communications.phone_participant_link
     - communications.phone_assignment_event
+    - communications.phone_case_link
+    - communications.phone_read_event
     - communications.sms_reply_grant
     - communications.sms_reply

@@ -98,9 +98,10 @@ fn write_thread(row:owner::Thread,can_queue_sms_reply:bool)->std::result::Result
     let version=row.version().map_err(error)?;
     let last_activity_unix_nanos=row.last_activity().map_err(error)?;
     let source_enabled=row.source_enabled();
+    let unread=row.unread();
     Ok(wire::PhoneThread{thread_id:row.thread_id,source_id:row.source_id,provider_thread_id:row.provider_thread_id,
         participant_source_id:row.participant_source_id,channel:channel.into(),version,last_activity_unix_nanos,source_enabled,
-        party_id:row.party_id,contact_point_id:row.contact_point_id,assigned_identity:row.assigned_identity,can_queue_sms_reply,..Default::default()})
+        party_id:row.party_id,contact_point_id:row.contact_point_id,assigned_identity:row.assigned_identity,can_queue_sms_reply,case_id:row.case_id,unread,..Default::default()})
 }
 fn write_record(row:owner::Record)->wire::PhoneRecord{
     use wire::phone_record::Value;
@@ -144,7 +145,46 @@ fn write_reply(row:owner::Reply)->std::result::Result<wire::SmsReply,ConnectErro
         body:row.body.map(|b|b.to_string()),state:state.into(),version:row.version,queued_at_unix_nanos:row.queued_at,
         provider_receipt_id:row.provider_receipt_id,provider_message_id:row.provider_message_id,..Default::default()})
 }
+fn write_timeline(row:owner::Timeline)->std::result::Result<wire::PhoneTimelineEntry,ConnectError>{
+    use wire::phone_timeline_entry::Value;
+    let value=match row.value{
+        owner::TimelineValue::Observation(record)=>Value::Observation(write_record(record).into()),
+        owner::TimelineValue::Reply{reply,observation}=>Value::SmsReply(wire::SmsReplyHistory{
+            reply:Some(write_reply(reply)?).into(),
+            provider_observation:observation.map(write_record).into(),..Default::default()
+        }.into()),
+    };
+    Ok(wire::PhoneTimelineEntry{entry_id:row.entry_id,occurred_at_unix_nanos:row.occurred_at,value:Some(value),..Default::default()})
+}
 impl wire::PhoneChannelsService for PhoneChannelsV2Service{
+    #[worker::send]
+    async fn set_phone_case_link(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::SetPhoneCaseLinkRequest>)->ServiceResult<wire::SetPhoneCaseLinkResponse>{
+        use wire::set_phone_case_link_request::Target;
+        let input=req.to_owned_message();
+        let(key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let case_id=match input.target.as_ref(){
+            Some(Target::CaseId(value))=>Some(value.as_str()),Some(Target::Clear(_))=>None,
+            None=>return Err(error(owner::Error::Invalid)),
+        };
+        let saved=owner::set_case_link(&self.env,&self.op(&key),&input.thread_id,case_id,
+            expected.ok_or_else(||error(owner::Error::Invalid))?).await.map_err(error)?;
+        RpcResponse::ok(wire::SetPhoneCaseLinkResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn mark_phone_thread_read(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::MarkPhoneThreadReadRequest>)->ServiceResult<wire::MarkPhoneThreadReadResponse>{
+        let input=req.to_owned_message();
+        let(key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let saved=owner::mark_read(&self.env,&self.op(&key),&input.thread_id,expected.ok_or_else(||error(owner::Error::Invalid))?).await.map_err(error)?;
+        RpcResponse::ok(wire::MarkPhoneThreadReadResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn list_phone_timeline(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListPhoneTimelineRequest>)->ServiceResult<wire::ListPhoneTimelineResponse>{
+        let input=req.to_owned_message();
+        let(cursor,size)=page(input.page.as_option());
+        let result=owner::timeline(&self.env,&self.actor,&input.thread_id,cursor,size,input.entry_id.as_deref()).await.map_err(error)?;
+        RpcResponse::ok(wire::ListPhoneTimelineResponse{entries:result.items.into_iter().map(write_timeline).collect::<std::result::Result<Vec<_>,ConnectError>>()?,
+            page_info:Some(page_info(result.next)).into(),..Default::default()})
+    }
     #[worker::send]
     async fn set_sms_reply_grant(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::SetSmsReplyGrantRequest>)->ServiceResult<wire::SetSmsReplyGrantResponse>{
         let input=req.to_owned_message();

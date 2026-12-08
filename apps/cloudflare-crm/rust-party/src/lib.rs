@@ -441,6 +441,24 @@ impl RpcPolicy {
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     (
+        "/crm.communications.v2.PhoneChannelsService/SetPhoneCaseLink",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/MarkPhoneThreadRead",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListPhoneTimeline",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.communications.v2.PhoneChannelsService/SetSmsReplyGrant",
         RpcPolicy {
             permission: RpcPermission::Write,

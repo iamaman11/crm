@@ -73,7 +73,17 @@ const CANDIDATES: &str = "WITH candidates AS (\
     JOIN crm_phone_sources s ON s.tenant=r.tenant AND s.source_id=r.source_id \
     JOIN crm_phone_source_readers a ON a.tenant=r.tenant AND a.source_id=r.source_id AND a.identity=?2 \
     LEFT JOIN crm_phone_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
-    WHERE r.tenant=?1 AND r.channel='sms' AND (?3 IS NULL OR l.party_id=?3))";
+    WHERE r.tenant=?1 AND r.channel='sms' AND (?3 IS NULL OR l.party_id=?3) \
+      AND NOT EXISTS(SELECT 1 FROM crm_sms_replies q WHERE q.tenant=r.tenant AND q.source_id=r.source_id \
+      AND q.thread_id=r.thread_id AND q.state='confirmed' AND q.provider_message_id=r.provider_record_id AND r.direction='outbound') \
+    UNION ALL \
+    SELECT 'sms_reply',q.reply_id,q.source_id,q.thread_id,s.label,l.party_id,q.queued_at, \
+      'sms_reply:'||q.reply_id,CAST(t.version AS TEXT) \
+    FROM crm_sms_replies q JOIN crm_phone_threads t ON t.tenant=q.tenant AND t.thread_id=q.thread_id \
+    JOIN crm_phone_sources s ON s.tenant=q.tenant AND s.source_id=q.source_id \
+    JOIN crm_phone_source_readers a ON a.tenant=q.tenant AND a.source_id=q.source_id AND a.identity=?2 \
+    LEFT JOIN crm_phone_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
+    WHERE q.tenant=?1 AND a.identity NOT LIKE 'service:%' AND (?3 IS NULL OR l.party_id=?3))";
 
 #[derive(Deserialize)]
 struct SearchRow {
@@ -158,6 +168,12 @@ pub(crate) async fn search_channel_content(
             }
             "web_chat" if valid_web_chat_id(id, "web-chat-entry-") => {}
             "sms" if valid_web_chat_id(id, "phone-record-") => {}
+            "sms_reply" => {
+                if id.is_empty() || !id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.')) {
+                    return Err(OwnerConnectionError::InvalidInput);
+                }
+                crm_module_sdk::RecordId::try_new(id.to_owned()).map_err(|_|OwnerConnectionError::InvalidInput)?;
+            }
             "web_chat_reply" => {
                 if id.contains(':') || id.contains('/') || id.trim()!=id {
                     return Err(OwnerConnectionError::InvalidInput);
@@ -180,9 +196,9 @@ pub(crate) async fn search_channel_content(
          ORDER BY sort_at DESC,sort_id DESC LIMIT ?6) \
          SELECT p.kind,p.record_id,p.account_id,p.conversation_id,p.label,p.party_id,\
            CAST(p.sort_at AS TEXT) AS sort_at,p.sort_id,p.version,\
-           COALESCE(m.body_ciphertext,o.body_ciphertext,d.ciphertext,e.ciphertext,w.body_ciphertext,wr.body_ciphertext,pb.body_ciphertext) AS ciphertext,\
-           COALESCE(m.body_nonce,o.body_nonce,d.nonce,e.nonce,w.nonce,wr.nonce,pb.nonce) AS nonce,\
-           COALESCE(m.encryption_key_version,o.encryption_key_version,d.key_version,e.key_version,w.key_version,wr.key_version,pb.key_version) AS key_version,\
+           COALESCE(m.body_ciphertext,o.body_ciphertext,d.ciphertext,e.ciphertext,w.body_ciphertext,wr.body_ciphertext,pb.body_ciphertext,sr.body_ciphertext) AS ciphertext,\
+           COALESCE(m.body_nonce,o.body_nonce,d.nonce,e.nonce,w.nonce,wr.nonce,pb.nonce,sr.nonce) AS nonce,\
+           COALESCE(m.encryption_key_version,o.encryption_key_version,d.key_version,e.key_version,w.key_version,wr.key_version,pb.key_version,sr.key_version) AS key_version,\
            e.source_key,e.direction,CAST(e.observed_at AS TEXT) AS observed_at,e.reference_keys,\
            d.thread_id,d.parent_draft_id,d.parent_observation_id,d.contact_point_id,\
            d.customer_account_id,d.actor_identity \
@@ -193,6 +209,7 @@ pub(crate) async fn search_channel_content(
          LEFT JOIN crm_web_chat_events w ON p.kind='web_chat' AND w.tenant=?1 AND w.source_id=p.account_id AND w.entry_id=p.record_id \
          LEFT JOIN crm_web_chat_replies wr ON p.kind='web_chat_reply' AND wr.tenant=?1 AND wr.source_id=p.account_id AND wr.reply_id=p.record_id \
          LEFT JOIN crm_phone_record_bodies pb ON p.kind='sms' AND pb.tenant=?1 AND pb.record_id=p.record_id \
+         LEFT JOIN crm_sms_replies sr ON p.kind='sms_reply' AND sr.tenant=?1 AND sr.source_id=p.account_id AND sr.reply_id=p.record_id \
          ORDER BY p.sort_at DESC,p.sort_id DESC"
     );
     let identity = [
@@ -258,12 +275,13 @@ pub(crate) async fn search_channel_content(
                 telegram_entry_key = Some(row.sort_id);
                 "telegram"
             }
-            "sms" => {
-                let body=decrypt_phone_body(env,&actor.tenant,&row.account_id,&row.record_id,
+            "sms" | "sms_reply" => {
+                let key=if row.kind=="sms_reply"{format!("reply:{}",row.record_id)}else{row.record_id.clone()};
+                let body=decrypt_phone_body(env,&actor.tenant,&row.account_id,&key,
                     row.key_version,&row.nonce,&row.ciphertext).await?;
                 if !query.matches(body.as_str()){continue;}
                 target=row.conversation_id.ok_or(OwnerConnectionError::Storage)?;
-                phone_record_id=Some(row.record_id);
+                phone_record_id=Some(key);
                 "sms"
             }
             "web_chat" | "web_chat_reply" => {
