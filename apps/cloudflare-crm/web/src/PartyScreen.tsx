@@ -7,6 +7,7 @@ import {enumValue} from "./enumFields";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {SearchField} from "./SearchField";
 import {contactKindLabel} from "./contactLabels";
+import {CustomerTimeline} from "./CustomerTimeline";
 import {openAccountFromParty,openQualityFromParty,savedPartyListScroll} from "./navigation";
 import {accountHref,contactHref,dealHref,partyHref,relationshipHref,reviewHref,scopeHref,serviceHref,telegramHref} from "./routes";
 
@@ -49,6 +50,7 @@ function PartyCustomer360({partyId}:{partyId:string}) {
       onFirst={()=>{setAccountsCursor("");setTimelineAccount("");}} onNext={()=>{setAccountsCursor(accounts.data?.pageInfo?.nextPageToken??"");setTimelineAccount("");}}/>
     {timelineAccount&&<section aria-label="История выбранного клиента">
       <h4>История выбранного клиента</h4>
+      <CustomerTimeline key={timelineAccount} accountId={timelineAccount}/>
       <QueryNotice query={timeline}/>
       {timeline.data?.interactions.length===0&&<p>Взаимодействий нет.</p>}
       <p>История относится ко всему выбранному клиенту, а не только к этому участнику.</p>

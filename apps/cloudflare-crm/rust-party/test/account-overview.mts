@@ -9,7 +9,8 @@ import {DocumentService} from "../../../../packages/client/gen/crm/documents/v2/
 import {CasePriority,CaseService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {CustomerSuccessService} from "../../../../packages/client/gen/crm/customer_success/v2/customer_success_pb.js";
 import type {AccountBusinessOverview} from "../../../../packages/client/gen/crm/customer_360/v2/customer_360_pb.js";
-import { Customer360Service } from "../../../../packages/client/gen/crm/customer_360/v2/customer_360_pb.js";
+import { AccountTimelineSource, Customer360Service } from "../../../../packages/client/gen/crm/customer_360/v2/customer_360_pb.js";
+import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { ContactPointKind, ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { PartyRelationshipService } from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
@@ -94,6 +95,47 @@ export async function verifyAccountOverview({
   assert.ok(card.tasks.some(item => item.taskId === taskId));
   assert.ok(card.tasks.every(item => item.taskId !== otherTaskId));
   assert.equal(await auditCount(), auditBefore);
+  assert.equal((await fixtureRpc(dispatch,method,viewer,{accountId})).body.timeline,undefined);
+  const readTimeline=async(actor:string)=>collectFixturePages(async pageToken=>{
+    const {body}=await fixtureRpc(dispatch,method,actor,{
+      accountId,timelinePage:{pageSize:1,pageToken}
+    });
+    assert.ok(body.timeline);
+    assert.ok(body.timeline.events.length<=1);
+    return {items:body.timeline.events,nextPageToken:body.timeline.pageInfo?.nextPageToken};
+  });
+  const timeline=await readTimeline(viewer);
+  const expected=await sql("SELECT deal_id,deal_version,action,CAST(occurred_at_unix_nanos AS TEXT) AS occurred FROM crm_sales_deal_events e WHERE e.tenant=? AND EXISTS(SELECT 1 FROM crm_sales_deal_records d WHERE d.tenant=e.tenant AND d.id=e.deal_id AND d.account_id=?)","tenant-a",accountId);
+  assert.ok(expected.length>0);
+  assert.equal(timeline.filter(event=>event.source===AccountTimelineSource.DEAL).length,expected.length);
+  for(const row of expected){
+    const event=timeline.find(event=>event.source===AccountTimelineSource.DEAL&&event.resourceId===row.deal_id&&event.resourceVersion===BigInt(String(row.deal_version)));
+    assert.ok(event?.occurredAt);
+    assert.equal(event.actionCode,row.action);
+    assert.equal(event.occurredAt.seconds*1000000000n+BigInt(event.occurredAt.nanos),BigInt(string(row.occurred)));
+  }
+  for(const actor of [admin,viewer]){
+    const events=actor===viewer?timeline:await readTimeline(actor);
+    const interactions=await collectFixturePages(async pageToken=>{
+      const {body}=await fixtureRpc(dispatch,InteractionService.method.listInteractions,actor,{
+        accountId,dealId:"",page:{pageSize:25,pageToken}
+      });
+      return {items:body.interactions,nextPageToken:body.pageInfo?.nextPageToken};
+    });
+    assert.deepEqual(events.filter(event=>event.source===AccountTimelineSource.INTERACTION).map(event=>event.resourceId).sort(),
+      interactions.map(item=>item.interactionId).sort());
+  }
+  for(let i=1;i<timeline.length;i++){
+    const before=timeline[i-1]?.occurredAt,after=timeline[i]?.occurredAt;
+    assert.ok(before&&after);
+    assert.ok(before.seconds*1000000000n+BigInt(before.nanos)>=after.seconds*1000000000n+BigInt(after.nanos));
+  }
+  assert.equal(new Set(timeline.map(event=>event.source+":"+event.resourceId+":"+event.resourceVersion)).size,timeline.length);
+  const input={accountId,timelinePage:{pageSize:25,pageToken:""}};
+  await sendFixtureRpc(dispatch,method,tenantB,input,404);
+  await sendFixtureRpc(dispatch,method,viewer,{accountId,timelinePage:{pageSize:1,pageToken:"bad"}},400);
+  assert.equal(await auditCount(),auditBefore);
+  console.log(JSON.stringify({event:"crm.native-w8-customer-timeline",result:"PASS",original_deal_events:true,interaction_visibility:true,chronological:true,keyset:true,tenant_isolation:true,read_only:true}));
 
   const [linked] = await sql(
     "SELECT task_id FROM crm_sales_link_delivery_records WHERE tenant=? AND deal_id=? " +
