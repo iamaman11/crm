@@ -212,6 +212,13 @@ pub struct ChannelInboxRow {
     pub party_id: Option<String>,
     pub sort_at: String,
     pub telegram_entry_key: Option<String>,
+    pub web_chat_entry_id: Option<String>,
+}
+
+fn valid_web_chat_id(id: &str, prefix: &str) -> bool {
+    id.strip_prefix(prefix).is_some_and(|digest| {
+        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 /// One D1 statement with current account ACL in all branches. Email observations
@@ -243,6 +250,11 @@ pub async fn list_channel_inbox(
             "email" => {
                 crm_communications::EmailDraftId::try_new(id)
                     .map_err(|_| OwnerConnectionError::InvalidInput)?;
+            }
+            "web_chat" => {
+                if !valid_web_chat_id(id, "web-chat-thread-") {
+                    return Err(OwnerConnectionError::InvalidInput);
+                }
             }
             "observation" => {
                 let (account, id) = id
@@ -292,7 +304,14 @@ pub async fn list_channel_inbox(
              OR EXISTS(SELECT 1 FROM email_thread_members member \
                WHERE member.account_id=r.account_id AND member.thread_key=r.thread_key \
                  AND instr(member.message_key,lower(?4))>0)) \
-         ) SELECT kind,record_id,account_id,label,party_id,CAST(sort_at AS TEXT) AS sort_at,NULL AS telegram_entry_key \
+         UNION ALL \
+         SELECT 'web_chat',t.thread_id,t.source_id,s.label,NULL,t.last_activity,'web_chat:'||t.thread_id \
+         FROM crm_web_chat_threads t JOIN crm_web_chat_sources s ON s.tenant=t.tenant AND s.source_id=t.source_id \
+         JOIN crm_web_chat_source_readers a ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2 \
+         WHERE t.tenant=?1 AND ?3 IS NULL AND (?4='' OR instr(lower(s.label),lower(?4))>0 \
+           OR instr(lower(s.site_origin),lower(?4))>0 OR instr(lower(t.provider_thread_id),lower(?4))>0 \
+           OR instr(lower(t.thread_id),lower(?4))>0) \
+         ) SELECT kind,record_id,account_id,label,party_id,CAST(sort_at AS TEXT) AS sort_at,NULL AS telegram_entry_key,NULL AS web_chat_entry_id \
            FROM candidates WHERE (?5 IS NULL OR candidates.sort_at<CAST(?5 AS INTEGER) \
              OR (candidates.sort_at=CAST(?5 AS INTEGER) AND sort_id<?6)) \
            ORDER BY candidates.sort_at DESC,sort_id DESC LIMIT ?7"
