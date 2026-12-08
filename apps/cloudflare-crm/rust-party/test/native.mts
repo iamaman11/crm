@@ -7,6 +7,8 @@ import {verifySearchDiscoveryScale} from "./search-discovery-scale.mts";
 import {verifyConsent,verifyConsentCustomerScope} from "./consent.mts";
 import {verifyTelegramAccountStorage} from "./communications-migration.mts";
 import {verifyTelegramAccountRpc} from "./telegram-accounts.mts";
+import {verifyExternalCalendar} from "./external-calendar.mts";
+import {verifyExternalCalendarUpgrade} from "./external-calendar-upgrade.mts";
 import {verifySavedViews} from "./saved-views.mts";
 import {verifyPipeline} from "./pipeline.mts";
 import {verifyOverdueTasks} from "./task-overdue.mts";
@@ -115,6 +117,8 @@ registerNativeTests(async ({cwd,base,worker,testHarness,reloadAutomationWorker,s
  };
  await verifyTelegramAccountStorage({sql,dispatch:rpcFetch,admin,runScheduled:runTelegramScheduled});
  await verifyTelegramAccountRpc({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,runScheduled:runTelegramScheduled});
+ await verifyExternalCalendar({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService});
+ await verifyExternalCalendarUpgrade(cwd);
 
  // Original crm-sales v2: generated binary Connect, original Deal aggregate,
 // one tenant D1, exact money, CAS, receipt replay, and atomic stage->Activity.

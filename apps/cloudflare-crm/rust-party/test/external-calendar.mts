@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {ExternalCalendarService,ExternalCalendarObservationDisposition as D} from "../../../../packages/client/gen/crm/communications/v2/external_calendar_pb.js";
+import {fixtureRpc,fixtureRpcError,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+
+export const calendarFixtureSource="w9-calendar-fixture";
+export const calendarFixtureLabel="W9D calendar fixture";
+
+type Fixture={
+  dispatch:RpcDispatch;
+  sql:(query:string,...params:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
+  admin:string;viewer:string;tenantB:string;knownService:string;unknownService:string;
+};
+
+export async function verifyExternalCalendar({dispatch,sql,admin,viewer,tenantB,knownService,unknownService}:Fixture){
+  const rpc=ExternalCalendarService.method;
+  const sourceId=calendarFixtureSource,externalEventId="external-event-1";
+  const register={sourceId,label:calendarFixtureLabel,adapterIdentity:"service:ci-fixture.access",precondition:{idempotencyKey:randomUUID()}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerExternalCalendarSource,viewer,register)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerExternalCalendarSource,knownService,register)).status,403);
+  const registered=await fixtureRpc(dispatch,rpc.registerExternalCalendarSource,admin,register);
+  assert.equal(registered.body.receipt?.resourceVersion,1n);
+  const replay=await fixtureRpc(dispatch,rpc.registerExternalCalendarSource,admin,register);
+  assert.equal(replay.body.receipt?.replayed,true);
+  assert.equal(replay.body.receipt?.originalRequestId,registered.body.receipt?.requestId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.registerExternalCalendarSource,admin,{...register,label:"Different label"})).status,409);
+  const listed=await fixtureRpc(dispatch,rpc.listExternalCalendarSources,viewer,{page:{pageSize:25}});
+  assert.equal(listed.body.sources.find(s=>s.sourceId===sourceId)?.enabled,true);
+  const foreign=await fixtureRpc(dispatch,rpc.listExternalCalendarSources,tenantB,{page:{pageSize:25}});
+  assert.equal(foreign.body.sources.some(s=>s.sourceId===sourceId),false);
+
+  // The repeated 02:30 in Warsaw is two different instants, not a local-time key.
+  const scheduled=(seconds:bigint,offsetMinutes:number)=>({value:{case:"schedule" as const,value:{
+    start:{utcSeconds:seconds,offsetMinutes,timezone:"Europe/Warsaw"},
+    end:{utcSeconds:seconds+900n,offsetMinutes,timezone:"Europe/Warsaw"},
+    participantSourceIds:["source-participant-b","source-participant-a"],
+  }}});
+  const first={sourceId,sourceVersion:1n,externalEventId,observationId:"observation-2",
+    providerRevision:2n,snapshot:scheduled(1792888200n,120),precondition:{idempotencyKey:randomUUID()}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeExternalCalendarEvent,admin,first)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeExternalCalendarEvent,viewer,first)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeExternalCalendarEvent,unknownService,first)).status,401);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeExternalCalendarEvent,knownService,{
+    ...first,snapshot:scheduled(1792888200n,60),
+  })).status,400);
+  const created=await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,first);
+  assert.equal(created.body.disposition,D.ADVANCE);
+  assert.equal(created.body.receipt?.resourceVersion,2n);
+  const same=await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,first);
+  assert.equal(same.body.receipt?.replayed,true);
+  const newKeyReplay=await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,{
+    ...first,precondition:{idempotencyKey:randomUUID()},
+  });
+  assert.equal(newKeyReplay.body.receipt?.originalRequestId,created.body.receipt?.requestId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeExternalCalendarEvent,knownService,{
+    ...first,precondition:{idempotencyKey:randomUUID()},snapshot:scheduled(1792891800n,60),
+  })).status,409);
+  const get=()=>fixtureRpc(dispatch,rpc.getExternalCalendarEvent,viewer,{sourceId,externalEventId});
+  const firstRead=(await get()).body.event;
+  assert.equal(firstRead?.providerRevision,2n);
+  assert.equal(firstRead?.snapshot?.value.case,"schedule");
+  if(firstRead?.snapshot?.value.case!=="schedule")throw Error("schedule not observed");
+  assert.deepEqual(firstRead.snapshot.value.value.participantSourceIds,["source-participant-a","source-participant-b"]);
+  assert.equal(firstRead.snapshot.value.value.start?.utcSeconds,1792888200n);
+  assert.equal(firstRead.snapshot.value.value.start?.offsetMinutes,120);
+
+  const observed=(observationId:string,providerRevision:bigint,expectedVersion:bigint,
+    snapshot:typeof first.snapshot|{value:{case:"cancellation";value:Record<string,never>}})=>
+    ({...first,observationId,providerRevision,snapshot,precondition:{idempotencyKey:randomUUID(),expectedVersion}});
+  const late=await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,
+    observed("observation-1",1n,2n,scheduled(1792888200n,120)));
+  assert.equal(late.body.disposition,D.OLDER);
+  const conflict=await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,
+    observed("observation-conflict",2n,2n,scheduled(1792891800n,60)));
+  assert.equal(conflict.body.disposition,D.CONFLICT);
+  assert.equal((await get()).body.event?.observationId,first.observationId);
+  const move=observed("observation-3",3n,2n,scheduled(1792891800n,60));
+  // Actual D1 trigger failure after state INSERT: state/receipt/audit must roll back.
+  await sql("CREATE TRIGGER fixture_calendar_audit_rollback BEFORE INSERT ON crm_audit WHEN NEW.action='communications.calendar.observe' BEGIN SELECT RAISE(ABORT,'FIXTURE_CALENDAR_AUDIT'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,rpc.observeExternalCalendarEvent,knownService,move)).status,503);
+    assert.equal((await get()).body.event?.providerRevision,2n);
+    assert.equal((await fixtureRpc(dispatch,rpc.getExternalCalendarMutationReceipt,knownService,{idempotencyKey:move.precondition.idempotencyKey})).body.confirmedMutation,undefined);
+    assert.deepEqual(await sql("SELECT observation_id FROM crm_external_calendar_observations WHERE tenant='tenant-a' AND observation_id='observation-3'"),[]);
+  }finally{await sql("DROP TRIGGER fixture_calendar_audit_rollback");}
+  const moved=await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,move);
+  assert.equal(moved.body.disposition,D.ADVANCE);
+  // Recovery is the original receipt, not a second write or new request.
+  const recovered=await fixtureRpc(dispatch,rpc.getExternalCalendarMutationReceipt,knownService,{idempotencyKey:move.precondition.idempotencyKey});
+  assert.equal(recovered.body.sourceId,sourceId);
+  assert.equal(recovered.body.confirmedMutation?.originalRequestId,moved.body.receipt?.requestId);
+  assert.equal(recovered.body.confirmedMutation?.resourceVersion,3n);
+  const movedRead=(await get()).body.event;
+  assert.equal(movedRead?.snapshot?.value.case,"schedule");
+  if(movedRead?.snapshot?.value.case!=="schedule")throw Error("move not observed");
+  assert.equal(movedRead.snapshot.value.value.start?.utcSeconds,1792891800n);
+  assert.equal(movedRead.snapshot.value.value.start?.offsetMinutes,60);
+  const cancelled=await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,
+    observed("observation-4",4n,3n,{value:{case:"cancellation",value:{}}}));
+  assert.equal(cancelled.body.disposition,D.ADVANCE);
+  const resurrect=await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,
+    observed("observation-5",5n,4n,scheduled(1792891800n,60)));
+  assert.equal(resurrect.body.disposition,D.CONFLICT);
+  assert.equal((await get()).body.event?.snapshot?.value.case,"cancellation");
+  assert.equal((await get()).body.event?.providerRevision,4n);
+
+  // Signed current-revision fence: only one of two competing updates may commit.
+  const secondId="external-event-2";
+  const second={...first,externalEventId:secondId,observationId:"second-first",providerRevision:1n,
+    precondition:{idempotencyKey:randomUUID()}};
+  await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,second);
+  const raced=(id:string)=>({...second,observationId:id,providerRevision:2n,
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}});
+  const a=raced("second-a"),b=raced("second-b");
+  // Submit independently; one stale command must not create another projection.
+  await fixtureRpc(dispatch,rpc.observeExternalCalendarEvent,knownService,a);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeExternalCalendarEvent,knownService,b)).status,409);
+
+  const counts=async()=>await sql("SELECT (SELECT COUNT(*) FROM crm_external_calendar_observations WHERE tenant='tenant-a' AND source_id=?) AS observations,(SELECT COUNT(*) FROM crm_external_calendar_receipts WHERE tenant='tenant-a' AND source_id=?) AS receipts,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id='tenant-a' AND action LIKE 'communications.calendar.%' AND subject_id=?) AS audits",sourceId,sourceId,sourceId);
+  const before=await counts();
+  const page=await fixtureRpc(dispatch,rpc.listExternalCalendarEvents,admin,{sourceId,page:{pageSize:1}});
+  assert.equal(page.body.events.length,1);
+  assert.ok(page.body.pageInfo?.nextPageToken);
+  const secondPage=await fixtureRpc(dispatch,rpc.listExternalCalendarEvents,viewer,{sourceId,page:{pageSize:1,pageToken:page.body.pageInfo.nextPageToken}});
+  assert.equal(secondPage.body.events[0]?.externalEventId,secondId);
+  assert.equal(secondPage.body.pageInfo?.nextPageToken,"");
+  const history=await fixtureRpc(dispatch,rpc.listExternalCalendarObservations,viewer,{sourceId,externalEventId,page:{pageSize:25}});
+  assert.equal(history.body.observations.length,6);
+  assert.equal(history.body.observations.filter(item=>item.disposition===D.CONFLICT).length,2);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getExternalCalendarEvent,tenantB,{sourceId,externalEventId})).status,404);
+  assert.equal((await fixtureRpc(dispatch,rpc.listExternalCalendarEvents,tenantB,{sourceId,page:{pageSize:25}})).body.events.length,0);
+  assert.equal((await fixtureRpc(dispatch,rpc.getExternalCalendarMutationReceipt,viewer,{idempotencyKey:move.precondition.idempotencyKey})).body.confirmedMutation,undefined);
+  assert.deepEqual(await counts(),before,"reads must not create audit, observations or receipts");
+
+  const disable={sourceId,enabled:false,precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}};
+  assert.equal((await fixtureRpcError(dispatch,rpc.setExternalCalendarSourceEnabled,viewer,disable)).status,403);
+  const disabled=await fixtureRpc(dispatch,rpc.setExternalCalendarSourceEnabled,admin,disable);
+  assert.equal(disabled.body.receipt?.resourceVersion,2n);
+  assert.equal((await fixtureRpc(dispatch,rpc.setExternalCalendarSourceEnabled,admin,disable)).body.receipt?.replayed,true);
+  const afterDisable=await counts();
+  const denied=await fixtureRpcError(dispatch,rpc.observeExternalCalendarEvent,knownService,
+    {...first,observationId:"revoked-event",precondition:{idempotencyKey:randomUUID(),expectedVersion:4n}});
+  assert.ok(denied.status===403||denied.status===404);
+  assert.equal((await get()).body.event?.snapshot?.value.case,"cancellation");
+  assert.equal((await fixtureRpc(dispatch,rpc.listExternalCalendarSources,knownService,{page:{pageSize:25}})).body.sources.length,0);
+  assert.deepEqual(await counts(),afterDisable);
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.native-external-calendar-observations",result:"PASS",signed_source:true,dst_fold:true,replay:true,rollback:true,stale_revision:true,source_revoke:true,read_only:true,physical_provider:false}));
+}
