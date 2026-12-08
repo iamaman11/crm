@@ -82,6 +82,7 @@ mod subscription_handlers;
 mod task_handlers;
 mod telegram_handlers;
 mod external_calendar_handlers;
+mod web_chat_handlers;
 use overview_handlers::Customer360V2Service;
 use proto::crm::customer_360::v2 as overview_wire;
 mod data_operations_handlers;
@@ -2092,6 +2093,11 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(EmailInboxV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(web_chat_handlers::WebChatV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),

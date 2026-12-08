@@ -27,6 +27,10 @@ pub const EXTERNAL_CALENDAR_OBSERVATION_RECORD_TYPE: &str =
 pub const EXTERNAL_CALENDAR_CHANGE_RECORD_TYPE: &str = "communications.external_calendar_change";
 pub const EXTERNAL_CALENDAR_ACTIVITY_LINK_RECORD_TYPE: &str =
     "communications.external_calendar_activity_link";
+pub const WEB_CHAT_SOURCE_RECORD_TYPE: &str = "communications.web_chat_source";
+pub const WEB_CHAT_THREAD_RECORD_TYPE: &str = "communications.web_chat_thread";
+pub const WEB_CHAT_EVENT_RECORD_TYPE: &str = "communications.web_chat_event";
+pub const WEB_CHAT_OPERATOR_EVENT_RECORD_TYPE: &str = "communications.web_chat_operator_event";
 pub const EMAIL_DRAFT_RECORD_TYPE: &str = "communications.email_draft";
 pub const GRANT_RECORD_TYPE: &str = "communications.telegram_account_grant";
 pub const CONVERSATION_RECORD_TYPE: &str = "communications.telegram_conversation";

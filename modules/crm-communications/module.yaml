@@ -269,6 +269,56 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.ExternalCalendarService.GetExternalCalendarActivityLink
+    - id: communications.web-chat.register-source
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.RegisterWebChatSource
+    - id: communications.web-chat.set-source-enabled
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.SetWebChatSourceEnabled
+    - id: communications.web-chat.list-sources
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.ListWebChatSources
+    - id: communications.web-chat.observe
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.ObserveWebChatEvent
+    - id: communications.web-chat.get-thread
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.GetWebChatThread
+    - id: communications.web-chat.list-threads
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.ListWebChatThreads
+    - id: communications.web-chat.list-timeline
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.ListWebChatTimeline
+    - id: communications.web-chat.assign
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.AssignWebChatThread
+    - id: communications.web-chat.mark-read
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.MarkWebChatThreadRead
+    - id: communications.web-chat.get-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.GetWebChatMutationReceipt
   events: []
   objects:
     - communications.telegram_account
@@ -286,6 +336,10 @@ provides:
     - communications.external_calendar_observation
     - communications.external_calendar_change
     - communications.external_calendar_activity_link
+    - communications.web_chat_source
+    - communications.web_chat_thread
+    - communications.web_chat_event
+    - communications.web_chat_operator_event
   ui_extensions: []
 consumes:
   capabilities: []
@@ -307,6 +361,10 @@ storage:
     - communications.external_calendar_observation
     - communications.external_calendar_change
     - communications.external_calendar_activity_link
+    - communications.web_chat_source
+    - communications.web_chat_thread
+    - communications.web_chat_event
+    - communications.web_chat_operator_event
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -338,3 +396,7 @@ lifecycle:
     - communications.external_calendar_observation
     - communications.external_calendar_change
     - communications.external_calendar_activity_link
+    - communications.web_chat_source
+    - communications.web_chat_thread
+    - communications.web_chat_event
+    - communications.web_chat_operator_event

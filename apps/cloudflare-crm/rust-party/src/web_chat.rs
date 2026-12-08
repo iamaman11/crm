@@ -204,7 +204,7 @@ const THREAD_COLUMNS: &str = "t.thread_id,t.source_id,s.site_origin,t.provider_t
     CAST(t.last_activity AS TEXT) last_activity,s.enabled source_enabled,\
     CAST(EXISTS(SELECT 1 FROM crm_web_chat_events e WHERE e.tenant=t.tenant AND e.thread_id=t.thread_id \
        AND e.kind='visitor' AND NOT EXISTS(SELECT 1 FROM crm_web_chat_read_positions p WHERE p.tenant=t.tenant \
-       AND p.thread_id=t.thread_id AND p.identity=?2 AND p.read_version>=e.base_version+1)) AS INTEGER) unread";
+       AND p.thread_id=t.thread_id AND p.identity=?2 AND p.read_version>=COALESCE(e.base_version,0)+1)) AS INTEGER) unread";
 const THREAD_FROM: &str = "FROM crm_web_chat_threads t JOIN crm_web_chat_sources s \
     ON s.tenant=t.tenant AND s.source_id=t.source_id JOIN crm_web_chat_source_readers a \
     ON a.tenant=t.tenant AND a.source_id=t.source_id AND a.identity=?2";

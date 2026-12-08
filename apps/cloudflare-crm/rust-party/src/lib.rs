@@ -59,6 +59,8 @@ mod email_inbox;
 #[cfg(feature = "native")]
 mod external_calendar;
 #[cfg(feature = "native")]
+mod web_chat;
+#[cfg(feature = "native")]
 mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
@@ -436,6 +438,66 @@ impl RpcPolicy {
 
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
+    (
+        "/crm.communications.v2.WebChatService/RegisterWebChatSource",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/SetWebChatSourceEnabled",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/ListWebChatSources",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/ObserveWebChatEvent",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/GetWebChatThread",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/ListWebChatThreads",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/ListWebChatTimeline",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/AssignWebChatThread",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/MarkWebChatThreadRead",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/GetWebChatMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
     (
         "/crm.communications.v2.ExternalCalendarService/QueueExternalCalendarChange",
         RpcPolicy {

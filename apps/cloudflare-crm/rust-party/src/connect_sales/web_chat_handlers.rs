@@ -1,0 +1,193 @@
+//! Generated Connect boundary for the original Communications Web Chat owner.
+use super::*;
+use crate::web_chat as owner;
+use proto::crm::communications::v2 as wire;
+
+pub(super) struct WebChatV2Service {
+    pub env: Arc<Env>,
+    pub actor: access::Actor,
+    pub request_id: String,
+}
+impl OwnedService for WebChatV2Service {
+    const OWNER: &'static str = crm_communications::MODULE_ID;
+}
+fn error(e: owner::Error) -> ConnectError {
+    use owner::Error as E;
+    match e {
+        E::Invalid => ConnectError::invalid_argument("COMMUNICATIONS_WEB_CHAT_INPUT_INVALID"),
+        E::Forbidden => ConnectError::permission_denied("COMMUNICATIONS_WEB_CHAT_NOT_AUTHORIZED"),
+        E::Conflict => ConnectError::new(connectrpc::ErrorCode::Aborted, "COMMUNICATIONS_WEB_CHAT_CONFLICT"),
+        E::NotFound => ConnectError::not_found("COMMUNICATIONS_WEB_CHAT_NOT_FOUND"),
+        E::Unconfirmed => ConnectError::unavailable("COMMUNICATIONS_WEB_CHAT_WRITE_UNCONFIRMED"),
+        E::Storage => ConnectError::unavailable("COMMUNICATIONS_WEB_CHAT_STORAGE_UNAVAILABLE"),
+    }
+}
+fn page(input: Option<&core_v2::PageRequest>) -> (&str, u32) {
+    input.map_or(("", 50), |p| (p.page_token.as_str(), if p.page_size==0 {50} else {p.page_size}))
+}
+fn page_info(next: String) -> core_v2::PageInfo {
+    core_v2::PageInfo { next_page_token: next, ..Default::default() }
+}
+fn source(row: owner::Source) -> std::result::Result<wire::WebChatSource, ConnectError> {
+    let enabled = row.enabled();
+    let version = row.version().map_err(error)?;
+    Ok(wire::WebChatSource {
+        source_id: row.source_id, site_origin: row.site_origin, label: row.label,
+        adapter_identity: row.adapter_identity, enabled, version, ..Default::default()
+    })
+}
+fn thread(row: owner::Thread) -> std::result::Result<wire::WebChatThread, ConnectError> {
+    use wire::WebChatHandling as H;
+    let handling = match row.handling.as_str() {
+        "bot" => H::WEB_CHAT_HANDLING_BOT,
+        "waiting" => H::WEB_CHAT_HANDLING_WAITING_FOR_HUMAN,
+        "human" => H::WEB_CHAT_HANDLING_HUMAN,
+        _ => return Err(error(owner::Error::Storage)),
+    };
+    let version=row.version().map_err(error)?;
+    let latest_provider_sequence=row.sequence().map_err(error)?;
+    let last_activity_unix_nanos=row.last_activity().map_err(error)?;
+    let source_enabled=row.source_enabled();
+    let unread=row.unread();
+    Ok(wire::WebChatThread {
+        thread_id:row.thread_id, source_id:row.source_id, site_origin:row.site_origin,
+        provider_thread_id:row.provider_thread_id,participant_source_id:row.participant_source_id,
+        assigned_identity:row.assigned_identity,handling:handling.into(),version,
+        latest_provider_sequence,last_activity_unix_nanos,source_enabled,unread,..Default::default()
+    })
+}
+fn read_message(message:&wire::WebChatObservedMessage)->std::result::Result<owner::EventKind,ConnectError>{
+    use wire::WebChatMessageOrigin as O;
+    let body=zeroize::Zeroizing::new(message.body.clone());
+    let message_id=message.provider_message_id.clone();
+    if message.origin==O::WEB_CHAT_MESSAGE_ORIGIN_VISITOR{
+        Ok(owner::EventKind::Visitor{message_id,body})
+    }else if message.origin==O::WEB_CHAT_MESSAGE_ORIGIN_BOT{
+        Ok(owner::EventKind::Bot{message_id,body})
+    }else{
+        Err(error(owner::Error::Invalid))
+    }
+}
+fn timeline(row:owner::Timeline)->wire::WebChatTimelineEntry{
+    use wire::{WebChatMessageOrigin as O,web_chat_timeline_entry::Entry};
+    let entry=match row.event{
+        owner::EventKind::Visitor{message_id,body}=>Entry::Message(wire::WebChatObservedMessage{
+            provider_message_id:message_id,origin:O::WEB_CHAT_MESSAGE_ORIGIN_VISITOR.into(),
+            body:body.to_string(),..Default::default()
+        }.into()),
+        owner::EventKind::Bot{message_id,body}=>Entry::Message(wire::WebChatObservedMessage{
+            provider_message_id:message_id,origin:O::WEB_CHAT_MESSAGE_ORIGIN_BOT.into(),
+            body:body.to_string(),..Default::default()
+        }.into()),
+        owner::EventKind::Handoff=>Entry::Handoff(wire::WebChatObservedHandoff::default().into()),
+    };
+    wire::WebChatTimelineEntry{entry_id:row.entry_id,provider_event_id:row.provider_event_id,
+        provider_sequence:row.sequence,occurred_at_unix_nanos:row.occurred_at,entry:Some(entry),..Default::default()}
+}
+impl WebChatV2Service {
+    fn op<'a>(&'a self,key:&'a str)->owner::Mutation<'a>{
+        owner::Mutation{actor:&self.actor,key,request_id:&self.request_id}
+    }
+    fn receipt(&self,saved:&owner::Receipt)->std::result::Result<core_v2::MutationReceipt,ConnectError>{
+        Ok(core_v2::MutationReceipt{request_id:self.request_id.clone(),resource_version:saved.version().map_err(error)?,
+            replayed:saved.original_request_id!=self.request_id,original_request_id:Some(saved.original_request_id.clone()),
+            ..Default::default()})
+    }
+}
+impl wire::WebChatService for WebChatV2Service {
+    #[worker::send]
+    async fn register_web_chat_source(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RegisterWebChatSourceRequest>)->ServiceResult<wire::RegisterWebChatSourceResponse>{
+        let input=req.to_owned_message();
+        let(key,_)=wire_precondition(input.precondition.as_option(),true)?;
+        let saved=owner::register_source(&self.env,&self.op(&key),&input.source_id,&input.site_origin,&input.label,&input.adapter_identity)
+            .await.map_err(error)?;
+        RpcResponse::ok(wire::RegisterWebChatSourceResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn set_web_chat_source_enabled(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::SetWebChatSourceEnabledRequest>)->ServiceResult<wire::SetWebChatSourceEnabledResponse>{
+        let input=req.to_owned_message();
+        let(key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let saved=owner::set_enabled(&self.env,&self.op(&key),&input.source_id,expected.ok_or_else(||error(owner::Error::Invalid))?,input.enabled)
+            .await.map_err(error)?;
+        RpcResponse::ok(wire::SetWebChatSourceEnabledResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn list_web_chat_sources(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListWebChatSourcesRequest>)->ServiceResult<wire::ListWebChatSourcesResponse>{
+        let input=req.to_owned_message();
+        let(cursor,size)=page(input.page.as_option());
+        let result=owner::list_sources(&self.env,&self.actor,cursor,size).await.map_err(error)?;
+        RpcResponse::ok(wire::ListWebChatSourcesResponse{
+            sources:result.items.into_iter().map(source).collect::<std::result::Result<Vec<_>,_>>()?,
+            page_info:Some(page_info(result.next)).into(),..Default::default()
+        })
+    }
+    #[worker::send]
+    async fn observe_web_chat_event(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ObserveWebChatEventRequest>)->ServiceResult<wire::ObserveWebChatEventResponse>{
+        use wire::observe_web_chat_event_request::Event;
+        let input=req.to_owned_message();
+        let pre=input.precondition.as_option();
+        let(key,expected)=wire_precondition(pre,pre.and_then(|p|p.expected_version).is_none())?;
+        let event=match input.event.as_ref(){
+            Some(Event::Message(message))=>read_message(message)?,
+            Some(Event::Handoff(_))=>owner::EventKind::Handoff,
+            None=>return Err(error(owner::Error::Invalid)),
+        };
+        let saved=owner::observe(&self.env,&self.op(&key),owner::Observation{
+            source_id:input.source_id,source_version:input.source_version,site_origin:input.site_origin,
+            provider_thread_id:input.provider_thread_id,participant_source_id:input.participant_source_id,
+            provider_event_id:input.provider_event_id,sequence:input.provider_sequence,
+            occurred_at:input.occurred_at_unix_nanos,event,expected,
+        }).await.map_err(error)?;
+        RpcResponse::ok(wire::ObserveWebChatEventResponse{thread_id:saved.resource_id.clone(),
+            receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn get_web_chat_thread(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::GetWebChatThreadRequest>)->ServiceResult<wire::GetWebChatThreadResponse>{
+        let input=req.to_owned_message();
+        let row=owner::get_thread(&self.env,&self.actor,&input.thread_id).await.map_err(error)?;
+        RpcResponse::ok(wire::GetWebChatThreadResponse{thread:Some(thread(row)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn list_web_chat_threads(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListWebChatThreadsRequest>)->ServiceResult<wire::ListWebChatThreadsResponse>{
+        let input=req.to_owned_message();
+        let(cursor,size)=page(input.page.as_option());
+        let result=owner::list_threads(&self.env,&self.actor,&input.source_id,cursor,size).await.map_err(error)?;
+        RpcResponse::ok(wire::ListWebChatThreadsResponse{threads:result.items.into_iter().map(thread)
+            .collect::<std::result::Result<Vec<_>,_>>()?,page_info:Some(page_info(result.next)).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn list_web_chat_timeline(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListWebChatTimelineRequest>)->ServiceResult<wire::ListWebChatTimelineResponse>{
+        let input=req.to_owned_message();
+        let(cursor,size)=page(input.page.as_option());
+        let result=owner::timeline(&self.env,&self.actor,&input.thread_id,cursor,size).await.map_err(error)?;
+        RpcResponse::ok(wire::ListWebChatTimelineResponse{entries:result.items.into_iter().map(timeline).collect(),
+            page_info:Some(page_info(result.next)).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn assign_web_chat_thread(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::AssignWebChatThreadRequest>)->ServiceResult<wire::AssignWebChatThreadResponse>{
+        let input=req.to_owned_message();
+        let(key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let saved=owner::operator_event(&self.env,&self.op(&key),&input.thread_id,
+            expected.ok_or_else(||error(owner::Error::Invalid))?,Some(&input.employee_identity)).await.map_err(error)?;
+        RpcResponse::ok(wire::AssignWebChatThreadResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn mark_web_chat_thread_read(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::MarkWebChatThreadReadRequest>)->ServiceResult<wire::MarkWebChatThreadReadResponse>{
+        let input=req.to_owned_message();
+        let(key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let saved=owner::operator_event(&self.env,&self.op(&key),&input.thread_id,
+            expected.ok_or_else(||error(owner::Error::Invalid))?,None).await.map_err(error)?;
+        RpcResponse::ok(wire::MarkWebChatThreadReadResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn get_web_chat_mutation_receipt(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::GetWebChatMutationReceiptRequest>)->ServiceResult<wire::GetWebChatMutationReceiptResponse>{
+        let input=req.to_owned_message();
+        let saved=owner::recover(&self.env,&self.actor,&input.idempotency_key).await.map_err(error)?;
+        let Some(saved)=saved else{return RpcResponse::ok(wire::GetWebChatMutationReceiptResponse::default());};
+        let version=saved.version().map_err(error)?;
+        RpcResponse::ok(wire::GetWebChatMutationReceiptResponse{resource_id:saved.resource_id,
+            confirmed_mutation:Some(core_v2::MutationCommitEvidence{request_id:self.request_id.clone(),
+                resource_version:version,original_request_id:saved.original_request_id,..Default::default()}).into(),
+            ..Default::default()})
+    }
+}

@@ -459,6 +459,10 @@ CREATE TRIGGER crm_web_chat_event_guard BEFORE INSERT ON crm_web_chat_events BEG
    SELECT 1 FROM crm_web_chat_events e WHERE e.tenant=NEW.tenant AND e.thread_id=NEW.thread_id
    AND e.kind='handoff' AND e.provider_sequence<=NEW.provider_sequence)
  THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_BOT_AFTER_HANDOFF') END;
+ SELECT CASE WHEN NEW.kind='handoff' AND EXISTS(
+   SELECT 1 FROM crm_web_chat_events e WHERE e.tenant=NEW.tenant AND e.thread_id=NEW.thread_id
+   AND e.kind='bot' AND e.provider_sequence>=NEW.provider_sequence)
+ THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_HANDOFF_ORDER_CONFLICT') END;
 END;
 CREATE TRIGGER crm_web_chat_event_apply AFTER INSERT ON crm_web_chat_events BEGIN
  INSERT INTO crm_web_chat_threads(tenant,source_id,thread_id,provider_thread_id,participant_source_id,
