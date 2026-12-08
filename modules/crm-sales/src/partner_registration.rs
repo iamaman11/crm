@@ -158,7 +158,9 @@ pub struct GrantReference {
     pub version: i64,
 }
 
-fn is_false(value: &bool) -> bool { !*value }
+fn is_false(value: &bool) {
+    !*value
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
