@@ -195,7 +195,7 @@ export function PhoneChannelsScreen({selection}:{selection:PhoneSelection}){
   const refresh=useCallback(async()=>{await Promise.all([query.reload(),exact.reload()]);},[query.reload,exact.reload]);
   return <>
     <PageHeader title="SMS и звонки" description="Наблюдаемые события и статусы источников" actions={<>
-      <Button variant="secondary" onClick={()=>navigateTo(telegramHref({}))}>К общему Inbox</Button>
+      <Button variant="secondary" onClick={()=>navigateTo(telegramHref({inbox:true}))}>К общему Inbox</Button>
       {admin&&<Button variant="secondary" onClick={()=>navigateTo(phoneHref({sourceId,manage:!manage}))}>{manage?"К диалогам":"Настройки источников"}</Button>}
     </>}/>
     <FeedbackPanel tone="warning" title="Внешний транспорт не подтверждён">Отображаются сохранённые наблюдения. Реальные SMS и звонки не инициируются этим экраном.</FeedbackPanel>

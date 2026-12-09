@@ -137,6 +137,24 @@ export function FieldWorkScreen({selection=defaultSelection}:{selection?:FieldSe
       </>}
   </>;
 }
+/** The Support screen reads Field Work through its existing case-scoped owner RPC. */
+export function CaseWorkOrders({caseId}:{caseId:string}) {
+  const [cursor,setCursor]=useState("");
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.fieldWork.listWorkOrders({
+    caseId,page:{pageSize:25,pageToken:cursor}
+  },{signal}),[caseId,cursor]));
+  return <section aria-label="Связанные выездные наряды">
+    <h3>Связанные выездные наряды</h3>
+    <QueryNotice query={query}/>
+    {query.data?.workOrders.map(work=><div key={work.workOrderId}>
+      <p><a href={fieldWorkHref({tab:"orders",workOrderId:work.workOrderId})}>{work.title}</a> · {workStatus(work.status)} · v{work.version.toString()}</p>
+      {work.result&&<><p>Результат: {work.result.summary}</p><p>Источник: {work.result.evidenceReference} · {dateText(work.result.completedAt)}</p></>}
+    </div>)}
+    {!query.busy&&!query.error&&query.data?.workOrders.length===0&&<p>Связанных нарядов нет.</p>}
+    <Paging busy={query.busy} next={query.data?.pageInfo?.nextPageToken??""} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+    <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload().catch(()=>{})}>Обновить связанные наряды</Button>
+  </section>;
+}
 function AppointmentCard({appointment:a}:{appointment:Appointment}) {
   return <Card title={a.title}><p>{appointmentStatus(a.status)} · {windowText(a)} · {a.reservation?.memberIdentity}</p>
     <p>Клиент: <AccountName accountId={a.accountId}/> · территория {a.reservation?.territory||"—"}</p>
@@ -177,6 +195,7 @@ function ProfileEditor({member,profile,mutation,refresh}:{member:string;profile:
 }
 function CreateWorkOrder({initialAccount,skills,mutation,refresh}:{initialAccount:string;skills:SupportSkill[];mutation:Mutation;refresh:()=>Promise<unknown>}) {
   const [account,setAccount]=useState(initialAccount);const [contract,setContract]=useState("");const [draft]=useState(newId);
+  const [title,setTitle]=useState("");const [territory,setTerritory]=useState("");
   const info=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!account)return undefined;
     const [a,cases,orders,contracts]=await Promise.all([
@@ -213,11 +232,12 @@ function CreateWorkOrder({initialAccount,skills,mutation,refresh}:{initialAccoun
       <SelectField label="Договор для выбора сервисного экземпляра" value={contract} onChange={e=>setContract(e.target.value)}><option value="">Не выбрано</option>{info.data?.contracts.map(c=><option value={c.contractId} key={c.contractId}>{c.contractId}</option>)}</SelectField>
       <SelectField label="Сервисный экземпляр" name="instance" key={contract}><option value="">Не выбрано</option>{instances.data?.map(i=><option key={i.instanceId} value={i.instanceId}>{i.serial||i.instanceId} · v{i.version.toString()}</option>)}</SelectField>
       <SelectField label="Версия продукта" name="product"><option value="">Не выбрано</option>{products.data?.map(p=><option key={p.versionId} value={p.versionId}>{p.name} · {p.sku} · v{p.versionNumber.toString()}</option>)}</SelectField>
-      <TextField label="Название наряда" name="title" required maxLength={240}/>
+      <TextField label="Название наряда" name="title" required maxLength={240} value={title} onChange={e=>setTitle(e.target.value)}/>
       <label>Инструкции<textarea name="instructions" maxLength={4000}/></label>
-      <TextField label="Территория" name="territory" required maxLength={120}/>
+      <TextField label="Территория" name="territory" required maxLength={120} value={territory} onChange={e=>setTerritory(e.target.value)}/>
       <SkillPicker skills={skills}/><label>Шаги выполнения, по строке<textarea name="checks"/></label>
-    </FormGrid><Button type="submit" disabled={!info.data?.account||info.busy||instances.busy}>Создать наряд</Button></fieldset>
+    </FormGrid>{(!title.trim()||!territory.trim())&&<p>Заполните название наряда и территорию для назначения ресурса.</p>}
+    <Button type="submit" disabled={!info.data?.account||info.busy||instances.busy||!title.trim()||!territory.trim()}>Создать наряд</Button></fieldset>
   </form></Card>;
 }
 function AppointmentEditor({profiles,skills,initialAccount="",work,appointment,mutation,refresh}:{profiles:ResourceProfile[];skills:SupportSkill[];initialAccount?:string;work?:WorkOrder|undefined;appointment?:Appointment|undefined;mutation:Mutation;refresh:()=>Promise<unknown>}) {
@@ -269,7 +289,7 @@ function AppointmentDetail({appointment:a,admin,profiles,skills,mutation,refresh
 function WorkDetail({work:w,admin,identity,profiles,skills,mutation,refresh}:{work:WorkOrder;admin:boolean;identity:string;profiles:ResourceProfile[];skills:SupportSkill[];mutation:Mutation;refresh:()=>Promise<unknown>}) {
   const [cursor,setCursor]=useState("");const [partId,setPartId]=useState(newId);
   const [partProduct,setPartProduct]=useState("");
-  const appointments=useQuery(useCallback((signal:AbortSignal)=>api.fieldWork.listAppointments({workOrderId:w.workOrderId,status:AppointmentStatus.RESERVED,page:{pageSize:25,pageToken:""}},{signal}),[w.workOrderId,w.version]));
+  const appointments=useQuery(useCallback((signal:AbortSignal)=>api.fieldWork.listAppointments({workOrderId:w.workOrderId,status:AppointmentStatus.RESERVED,page:{pageSize:25,pageToken:""}},{signal}),[w.workOrderId]));
   const history=useQuery(useCallback((signal:AbortSignal)=>api.fieldWork.listWorkOrderHistory({workOrderId:w.workOrderId,page:{pageSize:25,pageToken:cursor}},{signal}),[w.workOrderId,w.version,cursor]));
   const products=useQuery(useCallback(loadProducts,[]));
   const appointment=appointments.data?.appointments[0];
@@ -290,7 +310,7 @@ function WorkDetail({work:w,admin,identity,profiles,skills,mutation,refresh}:{wo
     <p>Навыки: {w.requiredSkills.map(s=>(skills.find(k=>k.skillId===s.skillId)?.name??s.skillId)+" v"+s.skillVersion.toString()).join(", ")||"не требуются"}</p>
   </Card>
   <Card title="Диспетчеризация"><QueryNotice query={appointments}/>
-    {appointment?<AppointmentCard appointment={appointment}/>:<p>Нет действующего назначения.</p>}
+    {appointment?<AppointmentCard appointment={appointment}/>:!appointments.busy&&!appointments.error&&<p>Нет действующего назначения.</p>}
     {admin&&w.status===WorkStatus.READY&&!appointments.busy&&!appointments.error&&!appointment&&<>
       <AppointmentEditor profiles={profiles} skills={skills} work={w} mutation={mutation} refresh={update}/>
       <Button disabled={busy} onClick={()=>submit(()=>({case:"cancel",value:true}),false)}>Отменить наряд</Button>

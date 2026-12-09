@@ -188,7 +188,7 @@ export function WebChatScreen({selection}:{selection:WebChatSelection}){
   const selected=!query.error&&!query.busy&&!query.stale?query.data?.sources.find(item=>item.sourceId===sourceId):undefined;
   return <>
     <PageHeader title="Web Chat" description="Диалоги сайта и передача сотруднику" actions={<>
-      <Button variant="secondary" onClick={()=>navigateTo(telegramHref({}))}>К общему Inbox</Button>
+      <Button variant="secondary" onClick={()=>navigateTo(telegramHref({inbox:true}))}>К общему Inbox</Button>
       {admin&&<Button variant="secondary" onClick={()=>navigateTo(webChatHref({sourceId,manage:!manage}))}>{manage?"К диалогам":"Настройки сайтов"}</Button>}
     </>}/>
     <FeedbackPanel tone="warning" title="Внешний транспорт не подтверждён">Отображаются сохранённые наблюдения авторизованных источников. Прямое подключение сайта не выполнялось.</FeedbackPanel>

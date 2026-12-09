@@ -30,6 +30,9 @@ function statusLabel(value:OrderFinancialStatus):string {
 function sourceLabel(value:OrderFinancialSourceSystem):string {
   return sources.find(([source])=>source===value)?.[1]??"Внешний источник";
 }
+function observationTime(value:string) {
+  try {return timestamp(value);}catch{return undefined;}
+}
 function directionLabel(value:OrderFinancialDirection):string {
   return value===OrderFinancialDirection.REFUND?"Возврат средств":"Поступление";
 }
@@ -93,7 +96,13 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
   const selectedDocument=linkedDocuments.find(value=>value.documentId===documentId);
   const listed=list.data?.reconciliations.find(x=>x.reconciliationId===selectedId);
   const current=(detail.data?.reconciliationId===selectedId?detail.data:listed) as OrderFinancialReconciliation|undefined;
-  const validSourceSequence=/^[1-9]\d{0,18}$/.test(sourceSequence)&&BigInt(sourceSequence)<=9223372036854775807n;
+  const validSourceSequence=/^[1-9]\d{0,18}$/.test(sourceSequence)&&BigInt(sourceSequence)<=9223372036854775807n
+    &&BigInt(sourceSequence)>(current?.lastSourceSequence??0n);
+  const parsedOccurredAt=observationTime(occurredAt);
+  const requestedAt=current?.requestedAt;
+  const validObservationTime=!!parsedOccurredAt&&!!requestedAt&&
+    parsedOccurredAt.seconds*1000000000n+BigInt(parsedOccurredAt.nanos)>=requestedAt.seconds*1000000000n+BigInt(requestedAt.nanos)&&
+    parsedOccurredAt.seconds*1000000000n+BigInt(parsedOccurredAt.nanos)<=BigInt(Date.now())*1000000n;
   const canRequest=!!currency&&!!invoiceReference.trim()&&/^[1-9]\d{0,18}$/.test(amount)
     &&BigInt(amount)<=9223372036854775807n
     &&(!contractId||!!selectedContract?.source)
@@ -122,7 +131,7 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
   };
   const submitObservation=()=>{
     if(!current||!sourceEventReference.trim()||!evidenceReference.trim()||!reason.trim()
-      ||!validSourceSequence||!timestamp(occurredAt))return;
+      ||!validSourceSequence||!parsedOccurredAt||!validObservationTime)return;
     const action=observationStatus===OrderFinancialObservationStatus.VOID
       ?OrderFinancialAction.VOID
       :(current.observation?OrderFinancialAction.CORRECT:OrderFinancialAction.OBSERVE);
@@ -132,11 +141,11 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
         status:observationStatus,origin:OrderFinancialEvidenceOrigin.MANUAL,
         sourceEventReference:sourceEventReference.trim(),sourceSequence:BigInt(sourceSequence),
         amount:{minorUnits:current.amount?.minorUnits??0n,currencyCode:current.amount?.currencyCode??currency},
-        occurredAt:timestamp(occurredAt)!,evidenceReference:evidenceReference.trim(),reason:reason.trim()
+        occurredAt:parsedOccurredAt,evidenceReference:evidenceReference.trim(),reason:reason.trim()
       },
       precondition:{idempotencyKey:observationMutation.key,expectedVersion:current.version}
     },current.reconciliationId),async()=>{
-      setSourceEventReference("");setSourceSequence(String((current.lastSourceSequence??0n)+1n));
+      setSourceEventReference("");setSourceSequence(String(BigInt(sourceSequence)+1n));
       setOccurredAt("");setEvidenceReference("");setReason("");await list.reload();await detail.reload();
     });
   };
@@ -183,12 +192,15 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
             </SelectField>
             <TextField label="ID события источника" value={sourceEventReference} onChange={e=>setSourceEventReference(e.target.value)}/>
             <TextField label="Порядковый номер события" value={sourceSequence} onChange={e=>setSourceSequence(e.target.value)}/>
-            <TextField label="Дата события источника" value={occurredAt} onChange={e=>setOccurredAt(e.target.value)} placeholder="ISO 8601"/>
+            <TextField label="Дата события источника" value={occurredAt} onChange={e=>setOccurredAt(e.target.value)} placeholder="ISO 8601, например 2026-12-09T12:00:00Z"/>
+            <p>Дата события не раньше запроса ({dateText(current.requestedAt)}) и не позднее текущего момента. Укажите часовой пояс.</p>
+            {occurredAt&&!validObservationTime&&<p role="status">Проверьте дату события источника.</p>}
+            {!validSourceSequence&&<p role="status">Номер события должен быть больше {current.lastSourceSequence.toString()}.</p>}
             <TextField label="Ссылка на подтверждающий материал" value={evidenceReference} onChange={e=>setEvidenceReference(e.target.value)}/>
             <TextField label="Обоснование" value={reason} onChange={e=>setReason(e.target.value)}/>
           </FormGrid>
           <Button disabled={busy||!sourceEventReference.trim()||!evidenceReference.trim()||!reason.trim()
-            ||!validSourceSequence||!timestamp(occurredAt)}
+            ||!validSourceSequence||!validObservationTime}
             onClick={submitObservation}>Сохранить наблюдение</Button>
         </>}
       </>}

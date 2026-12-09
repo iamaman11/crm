@@ -299,6 +299,15 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await page.goto(base+"/#field-service?workOrderId="+workOrderId);
    await expect(page.getByText("Equipment inspected",{exact:true})).toBeVisible();
    await page.reload();await expect(page.getByText("Equipment inspected",{exact:true})).toBeVisible();
+   await page.getByRole("link",{name:"Исходное обращение",exact:true}).click();
+   const linkedWork=page.getByRole("region",{name:"Связанные выездные наряды",exact:true});
+   await expect(linkedWork.getByRole("link",{name:workTitle,exact:true})).toBeVisible();
+   await expect(linkedWork.getByText("Результат: Equipment inspected",{exact:true})).toBeVisible();
+   await page.reload();
+   await expect(linkedWork.getByRole("link",{name:workTitle,exact:true})).toBeVisible();
+   await linkedWork.getByRole("link",{name:workTitle,exact:true}).click();
+   await expect(page.getByText("Equipment inspected",{exact:true})).toBeVisible();
+   console.log(JSON.stringify({event:"crm.projects.service-result-link",result:"PASS",source_sha:sourceSha,viewer:true,mobile_reload:true,bidirectional:true}));
    const customer=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":tenantB}});
    const cp=await customer.newPage();await cp.goto(base+"/#customer-project?grantId="+grantId);
    await expect(cp.getByRole("listitem").filter({hasText:"Public milestone"})).toBeVisible();

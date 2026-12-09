@@ -324,8 +324,8 @@ function Chat({conversationId,entryKey:exactEntryKey,partyId,onChanged}:{convers
     <MutationNotice state={mutation}/>
   </section>;
 }
-export function TelegramScreen({initialConversationId,initialEntryKey="",partyId="",emailSelection,webChatSelection,phoneSelection}:{
-  initialConversationId:string;initialEntryKey?:string;partyId?:string;emailSelection?:EmailSelection|undefined;webChatSelection?:WebChatSelection|undefined;phoneSelection?:PhoneSelection|undefined;
+export function TelegramScreen({initialConversationId,initialEntryKey="",partyId="",showInbox=false,emailSelection,webChatSelection,phoneSelection}:{
+  initialConversationId:string;initialEntryKey?:string;partyId?:string;showInbox?:boolean;emailSelection?:EmailSelection|undefined;webChatSelection?:WebChatSelection|undefined;phoneSelection?:PhoneSelection|undefined;
 }){
   if(phoneSelection)return <PhoneChannelsScreen selection={phoneSelection}/>;
   if(webChatSelection)return <WebChatScreen selection={webChatSelection}/>;
@@ -335,7 +335,7 @@ export function TelegramScreen({initialConversationId,initialEntryKey="",partyId
     }/>
     <EmailScreen selection={emailSelection}/>
   </>;
-  return <TelegramChannel initialConversationId={initialConversationId} initialEntryKey={initialEntryKey} partyId={partyId}/>;
+  return <TelegramChannel initialConversationId={initialConversationId} initialEntryKey={initialEntryKey} partyId={partyId} showChannels={showInbox}/>;
 }
 function ChannelIndex({partyId}:{partyId:string}){
   const [input,setInput]=useState("");
@@ -384,9 +384,8 @@ function ChannelIndex({partyId}:{partyId:string}){
       onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
   </Card></section>;
 }
-function TelegramChannel({initialConversationId,initialEntryKey,partyId}:{initialConversationId:string;initialEntryKey:string;partyId:string}){
+function TelegramChannel({initialConversationId,initialEntryKey,partyId,showChannels}:{initialConversationId:string;initialEntryKey:string;partyId:string;showChannels:boolean}){
   const [settings,setSettings]=useState(false);
-  const [showChannels,setShowChannels]=useState(false);
   const [accountId,setAccountId]=useState("");
   const [accountCursor,setAccountCursor]=useState("");
   const [searchDraft,setSearchDraft]=useState("");
@@ -405,7 +404,7 @@ function TelegramChannel({initialConversationId,initialEntryKey,partyId}:{initia
       {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(emailHref())}>Email</Button>}
       {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(webChatHref())}>Web Chat</Button>}
       {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(phoneHref())}>SMS и звонки</Button>}
-      {!settings&&<Button variant="secondary" onClick={()=>setShowChannels(value=>!value)}>{showChannels?"К диалогам Telegram":"Общий Inbox"}</Button>}
+      {!settings&&<Button variant="secondary" onClick={()=>navigateTo(telegramHref({partyId,inbox:!showChannels}))}>{showChannels?"К диалогам Telegram":"Общий Inbox"}</Button>}
       <Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>
     </>}/>
     {settings?<TelegramAccounts onChanged={accounts.reload}/>:showChannels?<ChannelIndex key={partyId} partyId={partyId}/>:<div className={styles.layout}>

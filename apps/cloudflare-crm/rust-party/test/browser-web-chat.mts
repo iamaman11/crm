@@ -82,8 +82,10 @@ export async function verifyBrowserWebChat({page,viewerPage,foreignPage,base,ten
   await expect(page.getByText("Нет непрочитанных сообщений",{exact:true})).toBeVisible();
 
   checkpoint("W9D Web Chat Case unlink/relink and reload");
-  await navigate("telegram","Telegram");
-  await page.getByRole("button",{name:"Общий Inbox",exact:true}).click();
+  await page.getByRole("button",{name:"К общему Inbox",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Общий Inbox",exact:true})).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading",{name:"Общий Inbox",exact:true})).toBeVisible();
   await page.getByLabel("Поиск по каналам",{exact:true}).fill(webChatFixtureLabel);
   await page.getByRole("button",{name:"Найти по каналам",exact:true}).click();
   await expect(page.getByRole("link",{name:new RegExp(webChatFixtureLabel+" · Web Chat")})).toHaveCount(2);

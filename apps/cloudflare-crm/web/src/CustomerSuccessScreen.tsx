@@ -13,6 +13,7 @@ import type {
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,dateText,newId,timestamp} from "./api";
 import {contractsHref} from "./routes";
+import {AccountPicker} from "./Pickers";
 import {
   MutationNotice,QueryNotice,prepareMutation,useMutation,useQuery
 } from "./hooks";
@@ -1105,7 +1106,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
       description="Онбординг, планы успеха, объяснимое здоровье клиента и готовность к продлению."/>
     <Card title="Клиент и планы">
       <FormGrid>
-        <TextField label="Account ID" value={accountId} onChange={event=>setAccountId(event.target.value)}/>
+        <AccountPicker label="Клиент" value={accountId} required={false} onSelect={id=>{selectPlan("");setAccountId(id);}}/>
         <SelectField label="План успеха" value={selectedPlanId} onChange={event=>selectPlan(event.target.value)}>
           <option value="">Выберите план</option>
           {plans.map(plan=><option key={plan.planId} value={plan.planId}>{plan.name} · {planStatusLabel(plan.status)}</option>)}

@@ -39,8 +39,10 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   await page.getByRole("button",{name:"Разрешить приём событий",exact:true}).click();
   await assertMutation(await pending,method.name);
   await expect(page.getByRole("button",{name:"Остановить приём событий",exact:true})).toBeVisible();
-  await navigate("telegram","Telegram");
-  await page.getByRole("button",{name:"Общий Inbox",exact:true}).click();
+  await page.getByRole("button",{name:"К общему Inbox",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Общий Inbox",exact:true})).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading",{name:"Общий Inbox",exact:true})).toBeVisible();
   await page.getByLabel("Поиск по каналам",{exact:true}).fill(phoneSmsLabel);
   await page.getByRole("button",{name:"Найти по каналам",exact:true}).click();
   await expect(page.getByRole("link",{name:new RegExp(phoneSmsLabel+" · SMS")})).toHaveCount(2);

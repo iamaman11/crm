@@ -62,7 +62,7 @@ export type Route =
   | {kind:"buyer-document";deliveryId:string;documentVersion:bigint}
   | {kind:"partner-portal";grantId:string;grantVersion:bigint}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
   | {kind:"service-portal";grantId:string;caseId:string}
   | {kind:"not-found";path:string};
 
@@ -300,6 +300,12 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
   }
   if(path==="telegram"){
     const channels=params.getAll("channel");
+    if(channels.length===1&&channels[0]==="inbox"){
+      const parties=params.getAll("partyId"),partyId=parties[0]??"";
+      if([...params.keys()].some(key=>!["channel","partyId"].includes(key))||parties.length>1||
+         (parties.length>0&&!validTeamId(partyId)))return {kind:"not-found",path:source};
+      return {kind:"section",screen:"telegram",partyId,accountId:"",telegramInbox:true};
+    }
     if(channels.length===1&&channels[0]==="phone"){
       const sources=params.getAll("source"),threads=params.getAll("thread"),records=params.getAll("record"),settings=params.getAll("manage");
       const sourceId=sources[0]??"",threadId=threads[0]??"",recordId=records[0]??"";
@@ -609,11 +615,12 @@ export function documentsHref(accountId:string,source?:{kind:CommercialSourceKin
   return "#documents"+(params.size?"?"+params.toString():"");
 }
 
-export function telegramHref({conversationId,partyId,entryKey}:{conversationId?:string;partyId?:string;entryKey?:string}):string {
+export function telegramHref({conversationId,partyId,entryKey,inbox=false}:{conversationId?:string;partyId?:string;entryKey?:string;inbox?:boolean}):string {
   const params=new URLSearchParams();
-  if(conversationId)params.set("conversationId",conversationId);
+  if(inbox)params.set("channel","inbox");
+  if(!inbox&&conversationId)params.set("conversationId",conversationId);
   if(partyId)params.set("partyId",partyId);
-  if(entryKey)params.set("entryKey",entryKey);
+  if(!inbox&&entryKey)params.set("entryKey",entryKey);
   return "#telegram"+(params.size?"?"+params.toString():"");
 }
 

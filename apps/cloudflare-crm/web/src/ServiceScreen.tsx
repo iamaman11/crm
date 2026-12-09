@@ -15,6 +15,7 @@ import {CaseCustomerOutcomes} from "./CaseCustomerOutcomes";
 import type {CaseReplyTemplate} from "@ultimate-crm/client/cloudflare";
 import {CaseCoveragePanel} from "./CaseCoveragePanel";
 import {CaseServiceExceptions} from "./CaseServiceExceptions";
+import {CaseWorkOrders} from "./FieldWorkScreen";
 import {AccountPicker,PartyPicker,PartyName,AccountName} from "./Pickers";
 import {enumValue} from "./enumFields";
 import {allMembers,humanMember} from "./memberCatalog";
@@ -208,6 +209,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
         <CaseCoveragePanel key={"coverage:"+record.caseId} record={record} canWrite={canWrite&&!detail.stale}
           parentLocked={locked||detail.stale}/>
         <CaseServiceExceptions key={"exception:"+record.caseId} record={record} parentLocked={locked||detail.stale}/>
+        <CaseWorkOrders key={"work-orders:"+record.caseId} caseId={record.caseId}/>
         <SlaCasePanel record={record} queues={catalog.queues} members={catalog.members}
           publicReplyRevision={publicReplyRevision} parentLocked={locked} refreshCase={refresh}/>
         <CaseDepthPanel key={"depth:"+record.caseId} record={record} teams={catalog.teams} members={catalog.members} parentLocked={locked||detail.stale}/>
