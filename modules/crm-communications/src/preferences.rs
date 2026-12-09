@@ -60,9 +60,9 @@ impl QuietHours {
                 part.is_empty()
                     || part == "."
                     || part == ".."
-                    || !part.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || b"_+-".contains(&byte)
-                    })
+                    || !part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_+-".contains(&byte))
             })
         {
             return Err(invalid("COMMUNICATIONS_QUIET_HOURS_INVALID"));
@@ -156,7 +156,10 @@ impl ContactPreferences {
         {
             return Ok(PreferenceDecision::QuietHours);
         }
-        if self.daily_limit.is_some_and(|limit| recent_starts >= limit.get()) {
+        if self
+            .daily_limit
+            .is_some_and(|limit| recent_starts >= limit.get())
+        {
             return Ok(PreferenceDecision::FrequencyLimit);
         }
         Ok(PreferenceDecision::Unrestricted)
@@ -167,15 +170,28 @@ impl ContactPreferences {
 mod tests {
     use super::*;
 
-    fn decision(rules: &ContactPreferences, purpose: ContactPurpose, at: i64, count: u32) -> PreferenceDecision {
-        rules.evaluate(purpose, at, count).expect("valid evaluation")
+    fn decision(
+        rules: &ContactPreferences,
+        purpose: ContactPurpose,
+        at: i64,
+        count: u32,
+    ) -> PreferenceDecision {
+        rules
+            .evaluate(purpose, at, count)
+            .expect("valid evaluation")
     }
 
     #[test]
     fn default_preserves_existing_support_and_does_not_grant_consent() {
         let rules = ContactPreferences::default();
-        for purpose in [ContactPurpose::InboundSupportReply, ContactPurpose::ProactiveContact] {
-            assert_eq!(decision(&rules, purpose, 0, u32::MAX), PreferenceDecision::Unrestricted);
+        for purpose in [
+            ContactPurpose::InboundSupportReply,
+            ContactPurpose::ProactiveContact,
+        ] {
+            assert_eq!(
+                decision(&rules, purpose, 0, u32::MAX),
+                PreferenceDecision::Unrestricted
+            );
         }
     }
 
@@ -185,10 +201,19 @@ mod tests {
             channel: ChannelPreference::Avoid,
             ..ContactPreferences::default()
         };
-        assert_eq!(decision(&rules, ContactPurpose::ProactiveContact, 0, 0), PreferenceDecision::ChannelAvoided);
-        assert_eq!(decision(&rules, ContactPurpose::InboundSupportReply, 0, 0), PreferenceDecision::Unrestricted);
+        assert_eq!(
+            decision(&rules, ContactPurpose::ProactiveContact, 0, 0),
+            PreferenceDecision::ChannelAvoided
+        );
+        assert_eq!(
+            decision(&rules, ContactPurpose::InboundSupportReply, 0, 0),
+            PreferenceDecision::Unrestricted
+        );
         rules.scope = PreferenceScope::IncludeSupportReplies;
-        assert_eq!(decision(&rules, ContactPurpose::InboundSupportReply, 0, 0), PreferenceDecision::ChannelAvoided);
+        assert_eq!(
+            decision(&rules, ContactPurpose::InboundSupportReply, 0, 0),
+            PreferenceDecision::ChannelAvoided
+        );
     }
 
     #[test]
@@ -199,14 +224,26 @@ mod tests {
         };
         let purpose = ContactPurpose::ProactiveContact;
         for at in [0, 7 * 3600 - 1, 22 * 3600, 86_399] {
-            assert_eq!(decision(&rules, purpose, at, 0), PreferenceDecision::QuietHours);
+            assert_eq!(
+                decision(&rules, purpose, at, 0),
+                PreferenceDecision::QuietHours
+            );
         }
         for at in [7 * 3600, 22 * 3600 - 1] {
-            assert_eq!(decision(&rules, purpose, at, 0), PreferenceDecision::Unrestricted);
+            assert_eq!(
+                decision(&rules, purpose, at, 0),
+                PreferenceDecision::Unrestricted
+            );
         }
         rules.quiet_hours = Some(QuietHours::try_new("UTC", 9 * 60, 17 * 60).unwrap());
-        assert_eq!(decision(&rules, purpose, 9 * 3600, 0), PreferenceDecision::QuietHours);
-        assert_eq!(decision(&rules, purpose, 17 * 3600, 0), PreferenceDecision::Unrestricted);
+        assert_eq!(
+            decision(&rules, purpose, 9 * 3600, 0),
+            PreferenceDecision::QuietHours
+        );
+        assert_eq!(
+            decision(&rules, purpose, 17 * 3600, 0),
+            PreferenceDecision::Unrestricted
+        );
     }
 
     #[test]
@@ -218,11 +255,17 @@ mod tests {
         let purpose = ContactPurpose::ProactiveContact;
         // 2026-10-25 00:30Z and 01:30Z are both local 02:30.
         for at in [1792888200, 1792891800] {
-            assert_eq!(decision(&rules, purpose, at, 0), PreferenceDecision::QuietHours);
+            assert_eq!(
+                decision(&rules, purpose, at, 0),
+                PreferenceDecision::QuietHours
+            );
         }
         // 2026-03-29 jumps from local 01:59 to 03:00.
         for at in [1774745999, 1774746000] {
-            assert_eq!(decision(&rules, purpose, at, 0), PreferenceDecision::Unrestricted);
+            assert_eq!(
+                decision(&rules, purpose, at, 0),
+                PreferenceDecision::Unrestricted
+            );
         }
     }
 
@@ -234,8 +277,14 @@ mod tests {
             ..ContactPreferences::default()
         };
         let purpose = ContactPurpose::ProactiveContact;
-        assert_eq!(decision(&rules, purpose, 100_000, 1), PreferenceDecision::Unrestricted);
-        assert_eq!(decision(&rules, purpose, 100_000, 2), PreferenceDecision::FrequencyLimit);
+        assert_eq!(
+            decision(&rules, purpose, 100_000, 1),
+            PreferenceDecision::Unrestricted
+        );
+        assert_eq!(
+            decision(&rules, purpose, 100_000, 2),
+            PreferenceDecision::FrequencyLimit
+        );
         assert!(!DailyContactLimit::includes_start(100_000, 13_600));
         assert!(DailyContactLimit::includes_start(100_000, 13_601));
         assert!(DailyContactLimit::includes_start(100_000, 100_000));
@@ -248,6 +297,10 @@ mod tests {
         assert!(QuietHours::try_new("UTC", 1440, 1).is_err());
         assert!(QuietHours::try_new("Unknown/Zone", 0, 1).is_err());
         assert!(DailyContactLimit::try_new(0).is_err());
-        assert!(ContactPreferences::default().evaluate(ContactPurpose::ProactiveContact, i64::MAX, 0).is_err());
+        assert!(
+            ContactPreferences::default()
+                .evaluate(ContactPurpose::ProactiveContact, i64::MAX, 0)
+                .is_err()
+        );
     }
 }

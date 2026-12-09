@@ -79,9 +79,9 @@ impl ExternalCalendarInstant {
                 part.is_empty()
                     || part == "."
                     || part == ".."
-                    || !part.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || b"_+-".contains(&byte)
-                    })
+                    || !part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"_+-".contains(&byte))
             })
         {
             return Err(invalid("COMMUNICATIONS_CALENDAR_TIME_INVALID"));
@@ -334,16 +334,14 @@ mod tests {
     use super::*;
 
     fn key(tenant: &str, source: &str) -> ExternalCalendarKey {
-        ExternalCalendarKey::try_new(TenantId::try_new(tenant).unwrap(), source, "event-1")
-            .unwrap()
+        ExternalCalendarKey::try_new(TenantId::try_new(tenant).unwrap(), source, "event-1").unwrap()
     }
 
     fn interval(start: i64, offset: i32) -> ExternalCalendarValue {
         ExternalCalendarValue::Scheduled(
             ExternalCalendarInterval::try_new(
                 ExternalCalendarInstant::try_new(start, offset, "Europe/Warsaw").unwrap(),
-                ExternalCalendarInstant::try_new(start + 900, offset, "Europe/Warsaw")
-                    .unwrap(),
+                ExternalCalendarInstant::try_new(start + 900, offset, "Europe/Warsaw").unwrap(),
                 vec!["participant-1".to_owned()],
             )
             .unwrap(),
@@ -374,7 +372,10 @@ mod tests {
         let original = observation(2, interval(1_792_888_200, 120));
         assert_eq!(original.classify(&original), D::Replay);
         assert_eq!(original.classify(&observation(1, V::Cancelled)), D::Older);
-        assert_eq!(original.classify(&observation(2, V::Cancelled)), D::Conflict);
+        assert_eq!(
+            original.classify(&observation(2, V::Cancelled)),
+            D::Conflict
+        );
         let cancelled = observation(3, V::Cancelled);
         assert_eq!(original.classify(&cancelled), D::Advance);
         assert_eq!(
@@ -389,12 +390,9 @@ mod tests {
         use ExternalCalendarValue as V;
         let a = key("tenant-a", "source-a");
         let b = key("tenant-b", "source-a");
-        let original = ExternalCalendarObservation::try_new(
-            a.clone(),
-            1,
-            interval(1_792_888_200, 120),
-        )
-        .unwrap();
+        let original =
+            ExternalCalendarObservation::try_new(a.clone(), 1, interval(1_792_888_200, 120))
+                .unwrap();
         let intent = ExternalCalendarIntent::try_new(original.clone(), V::Cancelled).unwrap();
         assert_eq!(intent.classify_observation(&original), I::NotAdvanced);
         assert_eq!(
@@ -411,8 +409,7 @@ mod tests {
         );
         assert_eq!(
             intent.classify_observation(
-                &ExternalCalendarObservation::try_new(a, 2, interval(1_792_891_800, 60))
-                    .unwrap()
+                &ExternalCalendarObservation::try_new(a, 2, interval(1_792_891_800, 60)).unwrap()
             ),
             I::Conflict
         );

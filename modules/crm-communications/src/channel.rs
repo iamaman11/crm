@@ -4,8 +4,8 @@
 //! module never performs transport or asserts delivery.
 
 use crate::{
-    ExternalChannelAccount, ExternalChannelKind, ExternalMessageIdentity, ExternalParticipantIdentity,
-    TelegramAccountId, TelegramUserId, TenantId,
+    ExternalChannelAccount, ExternalChannelKind, ExternalMessageIdentity,
+    ExternalParticipantIdentity, TelegramAccountId, TelegramUserId, TenantId,
 };
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
 

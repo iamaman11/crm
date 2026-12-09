@@ -178,10 +178,7 @@ pub struct ExternalCallIdentity {
 }
 
 impl ExternalCallIdentity {
-    pub fn try_new(
-        thread: ExternalThreadIdentity,
-        call: ProviderCallId,
-    ) -> Result<Self, SdkError> {
+    pub fn try_new(thread: ExternalThreadIdentity, call: ProviderCallId) -> Result<Self, SdkError> {
         if external_kind(thread.scope())? != ExternalChannelKind::Telephony {
             return Err(invalid("COMMUNICATIONS_EXTERNAL_CALL_CHANNEL_INVALID"));
         }
@@ -352,7 +349,10 @@ impl ExternalEffectState {
     /// The caller must have definitive provider rejection evidence. Unknown
     /// (including absence of an acknowledgement) is not rejection evidence.
     pub fn reconcile_rejected(&mut self) -> Result<(), SdkError> {
-        if !matches!(self, Self::Started | Self::Unknown | Self::DefinitivelyRejected) {
+        if !matches!(
+            self,
+            Self::Started | Self::Unknown | Self::DefinitivelyRejected
+        ) {
             return Err(invalid("COMMUNICATIONS_EXTERNAL_EFFECT_NOT_STARTED"));
         }
         *self = Self::DefinitivelyRejected;
