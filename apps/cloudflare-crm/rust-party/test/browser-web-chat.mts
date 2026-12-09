@@ -45,15 +45,22 @@ export async function verifyBrowserWebChat({page,viewerPage,foreignPage,base,ten
   const caseLink=WebChatService.method.setWebChatCaseLink;
   const linkedCase=await page.getByRole("link",{name:/Manual Support /}).getAttribute("href");
   assert.ok(linkedCase);
+  const originalCaseId=new URL(linkedCase,base).hash.split("?")[1];
+  const caseId=new URLSearchParams(originalCaseId).get("caseId");
+  assert.ok(caseId);
   const clearing=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(caseLink))&&r.request().method()==="POST");
   await page.getByRole("button",{name:"Убрать связь с обращением",exact:true}).click();
   await assertMutation(await clearing,caseLink.name);
   await expect(page.getByText("Обращение не связано.",{exact:true})).toBeVisible();
+  checkpoint("W9D Web Chat Case unlink confirmed");
   await page.getByRole("button",{name:"Связать с обращением",exact:true}).click();
-  await expect(page.getByRole("option",{name:/Manual Support /})).toBeAttached();
-  const value=await page.getByRole("option",{name:/Manual Support /}).getAttribute("value");
-  assert.ok(value);
-  await page.getByLabel("Обращение клиента",{exact:true}).selectOption(value);
+  // The surrounding region has the same accessible name; target the actual
+  // combobox. Restore the exact previous owner record, not a subject match.
+  const picker=page.getByRole("combobox",{name:"Обращение клиента",exact:true});
+  await picker.selectOption({value:caseId});
+  await expect(picker).toHaveValue(caseId);
+  await expect(picker.locator("option:checked")).toHaveText(/Manual Support /);
+  checkpoint("W9D Web Chat exact Case selected in owner picker");
   const relinking=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(caseLink))&&r.request().method()==="POST");
   await page.getByRole("button",{name:"Сохранить связь с обращением",exact:true}).click();
   await assertMutation(await relinking,caseLink.name);
