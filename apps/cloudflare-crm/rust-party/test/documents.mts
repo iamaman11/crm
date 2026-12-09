@@ -185,11 +185,13 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   try{
     const policyInput={documentId:winner.documentId,documentVersion:issued.version,retainUntilUnixMillis:BigInt(Date.now()+86400000),
       legalHold:true,quarantined:true,reason:"Synthetic quarantine",precondition:key()};
+    const policyAuditBefore=Number((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",winner.documentId))[0]?.n);
     await sql("CREATE TRIGGER fixture_document_policy_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='documents.artifact_policy.set' BEGIN SELECT RAISE(ABORT,'FIXTURE_DOCUMENT_POLICY_ABORT'); END");
     try{
       assert.equal((await fixtureRpcError(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).status,503);
       assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_artifact_policy_events WHERE tenant=? AND document_id=?","tenant-a",winner.documentId))[0]?.n,0);
-      assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",winner.documentId))[0]?.n,0);
+      assert.equal(Number((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",winner.documentId))[0]?.n),policyAuditBefore,
+        "A failed policy update must preserve the document's pre-existing audit history");
     }finally{await sql("DROP TRIGGER fixture_document_policy_audit_abort");}
     const policy=(await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).body.policy;
     assert.ok(policy?.quarantined&&policy.legalHold);

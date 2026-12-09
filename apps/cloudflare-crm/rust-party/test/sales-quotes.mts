@@ -370,11 +370,13 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.ok(declineView?.canDecide);
   const declineInput={grantId:declineGrantId,expectedGrantVersion:1n,quoteRevision:1n,termsSha256:declineView.termsSha256,
     outcome:BuyerQuoteOutcome.DECLINED,precondition:pre(3n)};
+  const declineAuditBefore=Number((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",declineQuoteId))[0]?.n);
   await sql("CREATE TRIGGER fixture_buyer_decline_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='sales.quote.buyer_decline' BEGIN SELECT RAISE(ABORT,'FIXTURE_BUYER_DECLINE_ABORT'); END");
   try{
     assert.equal((await fixtureRpcError(declineScoped,rpc.decideBuyerQuote,f.buyer,declineInput)).status,503);
     assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_buyer_declines WHERE tenant=? AND quote_id=?","tenant-a",declineQuoteId))[0]?.n,0);
-    assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",declineQuoteId))[0]?.n,0);
+    assert.equal(Number((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",declineQuoteId))[0]?.n),declineAuditBefore,
+      "A failed buyer decision must not add an audit row to the existing quote lifecycle");
     assert.equal((await fixtureRpc(dispatch,rpc.getQuote,admin,{quoteId:declineQuoteId})).body.quote?.buyerDeclined,false);
   }finally{await sql("DROP TRIGGER fixture_buyer_decline_audit_abort");}
   const declined=await fixtureRpc(declineScoped,rpc.decideBuyerQuote,f.buyer,declineInput);
