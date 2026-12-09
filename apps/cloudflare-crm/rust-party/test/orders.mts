@@ -420,7 +420,8 @@ export async function verifyOrderFinancialLineage(
   document:{id:string;orderId:string;version:number;sourceVersion:number}
 ){
   const rpc=OrderService.method;
-  const create=async(orderId:string,extra:Partial<RequestOrderFinancialReconciliationRequest>)=>{
+  type FinancialLineageLink={contractId?:string;contractVersion?:bigint;contractOrderVersion?:bigint;documentId?:string;documentVersion?:bigint;documentSourceVersion?:bigint};
+  const create=async(orderId:string,extra:FinancialLineageLink)=>{
     const order=(await fixtureRpc(f.dispatch,rpc.getOrder,f.viewer,{orderId})).body.order!;
     const currency=order.quoteCalculation?.currencyCode;
     assert.ok(currency);
