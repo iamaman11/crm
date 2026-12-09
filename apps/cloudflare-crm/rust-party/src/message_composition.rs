@@ -9,7 +9,6 @@ pub(super) enum Error {
     Invalid,
     Forbidden,
     Conflict,
-    NotFound,
     Unconfirmed,
     Storage,
 }
@@ -81,7 +80,9 @@ pub(super) async fn recover(env: &Env, actor: &Actor, key: &str) -> Result<Optio
     if !(8..=120).contains(&key.len()) {
         return Err(Error::Invalid);
     }
-    receipt(&db(env)?, actor, key).await
+    let db=db(env)?;
+    human(&db,actor).await?;
+    receipt(&db,actor,key).await
 }
 async fn commit(db: &D1Database, op: &Mutation<'_>, digest: &str, stmt: D1PreparedStatement) -> Result<Receipt> {
     if let Some(saved) = receipt(db, op.actor, op.key).await? {

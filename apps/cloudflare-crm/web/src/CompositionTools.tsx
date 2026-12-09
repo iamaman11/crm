@@ -57,7 +57,7 @@ function SignatureEditor({channel,locale,existing,id,refresh,disabled}:{channel:
     <MutationNotice state={mutation}/>
   </section>;
 }
-function Catalog({channel,locale,disabled,onInsert}:{channel:C;locale:string;disabled:boolean;onInsert:(value:Insert)=>void}){
+function Catalog({channel,locale,disabled,onInsert}:{channel:C;locale:string;disabled:boolean;onInsert?:(value:Insert)=>void}){
   const [cursor,setCursor]=useState("");
   const [manage,setManage]=useState(false);
   const [editId,setEditId]=useState("");
@@ -84,7 +84,7 @@ function Catalog({channel,locale,disabled,onInsert}:{channel:C;locale:string;dis
       <strong>{item.title}{item.enabled?"":" · отключён"}</strong>
       {item.subject&&<p>Тема: {item.subject}</p>}
       <p>{item.body}</p>
-      {item.enabled&&<Button type="button" variant="secondary" disabled={disabled} onClick={()=>onInsert({body:item.body,...(item.subject===undefined?{}:{subject:item.subject})})}>Вставить шаблон</Button>}
+      {item.enabled&&onInsert&&<Button type="button" variant="secondary" disabled={disabled} onClick={()=>onInsert({body:item.body,...(item.subject===undefined?{}:{subject:item.subject})})}>Вставить шаблон</Button>}
       {all&&<Button type="button" variant="secondary" disabled={disabled} onClick={()=>setEditId(item.templateId)}>Изменить шаблон</Button>}
     </li>)}</ul>
     <Paging next={templates.data?.pageInfo?.nextPageToken??""} busy={templates.busy} onFirst={()=>{setCursor("");setEditId("");}}
@@ -93,7 +93,7 @@ function Catalog({channel,locale,disabled,onInsert}:{channel:C;locale:string;dis
       {...(selected?{existing:selected}:{})} refresh={refresh} disabled={disabled}/>}
     {all&&selected&&<Button type="button" variant="secondary" onClick={()=>setEditId("")}>Новый шаблон</Button>}
     <QueryNotice query={signature}/>
-    {current?.enabled&&<><p>{current.body}</p><Button type="button" variant="secondary" disabled={disabled} onClick={()=>onInsert({body:current.body})}>Вставить мою подпись</Button></>}
+    {current?.enabled&&<><p>{current.body}</p>{onInsert&&<Button type="button" variant="secondary" disabled={disabled} onClick={()=>onInsert({body:current.body})}>Вставить мою подпись</Button>}</>}
     {signatureReady&&!current&&<p>Подпись для этого языка не задана.</p>}
     {signatureReady&&signature.data?.signatureId&&<Button type="button" variant="secondary" disabled={disabled} onClick={()=>setEditSignature(!editSignature)}>
       {editSignature?"Закрыть редактор подписи":"Настроить мою подпись"}</Button>}
@@ -101,7 +101,7 @@ function Catalog({channel,locale,disabled,onInsert}:{channel:C;locale:string;dis
       channel={channel} locale={locale} {...(current?{existing:current}:{})} id={signature.data.signatureId} refresh={reloadSignature} disabled={disabled}/>}
   </section>;
 }
-export function CompositionTools({channel,disabled,onInsert}:{channel:C;disabled:boolean;onInsert:(value:Insert)=>void}){
+export function CompositionTools({channel,disabled,onInsert}:{channel:C;disabled:boolean;onInsert?:(value:Insert)=>void}){
   const [open,setOpen]=useState(false);
   const [locale,setLocale]=useState("ru");
   const [draft,setDraft]=useState("ru");
@@ -111,7 +111,25 @@ export function CompositionTools({channel,disabled,onInsert}:{channel:C;disabled
       <p>Выберите язык текста. Вставка не отправляет сообщение и не заменяет проверку разрешений. Не сохраняйте данные клиентов в общих шаблонах.</p>
       <label>Язык шаблонов<input value={draft} maxLength={35} placeholder="ru, en-US, pl-PL" disabled={disabled} onChange={event=>setDraft(event.target.value)}/></label>
       <Button type="button" variant="secondary" disabled={disabled||!validLocale(draft)||draft===locale} onClick={()=>setLocale(draft)}>Выбрать язык</Button>
-      <Catalog key={channel+":"+locale} channel={channel} locale={locale} disabled={disabled} onInsert={onInsert}/>
+      <Catalog key={channel+":"+locale} channel={channel} locale={locale} disabled={disabled} {...(onInsert?{onInsert}:{})}/>
+    </>}
+  </section>;
+}
+
+export function CompositionSettings(){
+  const [channel,setChannel]=useState<C>(C.TELEGRAM);
+  const [open,setOpen]=useState(false);
+  return <section aria-label="Настройки текстов коммуникаций">
+    <Button type="button" variant="secondary" onClick={()=>setOpen(!open)}>{open?"Закрыть настройки текстов":"Настройки шаблонов и подписей"}</Button>
+    {open&&<>
+      <label>Канал шаблонов<select value={channel} onChange={event=>{
+        const next=Number(event.target.value);
+        if(next===C.TELEGRAM||next===C.EMAIL||next===C.WEB_CHAT||next===C.SMS)setChannel(next);
+      }}>
+        <option value={C.TELEGRAM}>Telegram</option><option value={C.EMAIL}>Email</option>
+        <option value={C.WEB_CHAT}>Web Chat</option><option value={C.SMS}>SMS</option>
+      </select></label>
+      <CompositionTools key={channel} channel={channel} disabled={false}/>
     </>}
   </section>;
 }

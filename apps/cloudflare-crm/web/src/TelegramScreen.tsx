@@ -1,5 +1,5 @@
 import {CompositionChannel} from "@ultimate-crm/client/cloudflare";
-import {CompositionTools} from "./CompositionTools";
+import {CompositionTools,CompositionSettings} from "./CompositionTools";
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FeedbackPanel,PageHeader} from "@ultimate-crm/ui";
 import {
@@ -345,6 +345,7 @@ function ChannelIndex({partyId}:{partyId:string}){
   return <section aria-label="Общий поиск Communications"><Card title="Общий Inbox">
     <p>Диалоги Telegram, Web Chat, SMS и звонки, сохранённые письма и черновики Email. Поиск по реквизитам или содержимому всех доступных каналов.</p>
     {partyId&&<p>Клиент: <PartyName partyId={partyId}/></p>}
+    {!partyId&&<CompositionSettings/>}
     <form className={styles.search} onSubmit={event=>{event.preventDefault();setSearch(input.trim());setActiveMode(input.trim()?mode:"metadata");setCursor("");}}>
       <label>Область поиска<select aria-label="Область поиска" value={mode} onChange={event=>setMode(event.target.value==="content"?"content":"metadata")}>
         <option value="metadata">Диалоги и реквизиты</option>

@@ -13,7 +13,6 @@ fn error(e:owner::Error)->ConnectError{
         E::Invalid=>ConnectError::invalid_argument("COMMUNICATIONS_COMPOSITION_INPUT_INVALID"),
         E::Forbidden=>ConnectError::permission_denied("COMMUNICATIONS_COMPOSITION_NOT_AUTHORIZED"),
         E::Conflict=>ConnectError::new(connectrpc::ErrorCode::Aborted,"COMMUNICATIONS_COMPOSITION_CONFLICT"),
-        E::NotFound=>ConnectError::not_found("COMMUNICATIONS_COMPOSITION_NOT_FOUND"),
         E::Unconfirmed=>ConnectError::unavailable("COMMUNICATIONS_COMPOSITION_WRITE_UNCONFIRMED"),
         E::Storage=>ConnectError::unavailable("COMMUNICATIONS_COMPOSITION_STORAGE_UNAVAILABLE"),
     }
