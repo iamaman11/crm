@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {PhoneChannelsService,PhoneChannel as C,PhoneDirection as D,SmsProviderStatus as S,CallProviderStatus as K,PhoneObservationDisposition as O,SmsReplyState as R} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
+import {PhoneChannelsService,PhoneChannel as C,PhoneDirection as D,SmsProviderStatus as S,CallProviderStatus as K,PhoneObservationDisposition as O,SmsReplyState as R,CallMediaKind as MK,CallMediaState as MS} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
 import {ContactPointService,ContactPointKind} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {ConsentAuthorizationService,CommunicationChannel,EvaluationReason} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {CaseService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
@@ -392,6 +392,84 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
   await fixtureRpc(dispatch,rpc.linkPhoneParticipant,admin,{threadId:browserThread.body.threadId,partyId,contactPointId:wrongContact,precondition:pre(await version(browserThread.body.threadId))});
   await fixtureRpc(dispatch,rpc.assignPhoneThread,admin,{threadId:browserThread.body.threadId,employeeIdentity,precondition:pre(await version(browserThread.body.threadId))});
   assert.equal((await detail(browserThread.body.threadId))?.canQueueSmsReply,true);
+  // A recorded artifact is not created by this fixture. Only opaque
+  // signed reference metadata is exercised; actual bytes and file owner
+  // authorization remain unavailable in this Cloudflare deployment.
+  const mediaCall=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,{
+    ...first,sourceId:phoneCallSource,providerThreadId:"media-call-thread",participantSourceId:"+12025550124",
+    providerEventId:"media-call-ended",direction:D.INBOUND,observation:call(K.ENDED,"media-call"),precondition:pre(),
+  });
+  const mediaThreadId=mediaCall.body.threadId,mediaRecordId=mediaCall.body.recordId;
+  await fixtureRpc(dispatch,rpc.linkPhoneParticipant,admin,{threadId:mediaThreadId,partyId,contactPointId:wrongContact,precondition:pre(await version(mediaThreadId))});
+  const mediaGrant={authorizationId:"w9-call-recording",threadId:mediaThreadId,recordId:mediaRecordId,
+    kind:MK.RECORDING,readerIdentity:employeeIdentity,authorityReference:"fixture-recording-authority",
+    accessUntilUnixNanos:BigInt(Date.now()+3600000)*1000000n,precondition:pre()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.authorizeCallMedia,viewer,mediaGrant)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.authorizeCallMedia,knownService,mediaGrant)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.authorizeCallMedia,tenantB,mediaGrant)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.authorizeCallMedia,admin,{...mediaGrant,accessUntilUnixNanos:1n})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.authorizeCallMedia,admin,{...mediaGrant,threadId:callThread,recordId:missed.body.recordId})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.authorizeCallMedia,admin,{...mediaGrant,threadId:replyThreadId,recordId:support.body.recordId})).status,400);
+  const grantReceipt=await fixtureRpc(dispatch,rpc.authorizeCallMedia,admin,mediaGrant);
+  assert.equal(grantReceipt.body.receipt?.resourceVersion,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.authorizeCallMedia,admin,mediaGrant)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.authorizeCallMedia,admin,{...mediaGrant,kind:MK.TRANSCRIPT})).status,409);
+  const listMedia=async(actor=viewer)=>(await fixtureRpc(dispatch,rpc.listCallMedia,actor,{threadId:mediaThreadId,recordId:mediaRecordId,page:{pageSize:25}})).body.references;
+  assert.equal((await listMedia())[0]?.state,MS.AWAITING_SOURCE);
+  assert.equal((await listMedia())[0]?.providerArtifactId,undefined);
+  const mediaObservation={authorizationId:mediaGrant.authorizationId,sourceId:phoneCallSource,sourceVersion:1n,
+    providerEventId:"recording-event-fixture",providerArtifactId:"recording-reference-fixture",mediaType:"audio/ogg",sizeBytes:1234n,precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeCallMedia,admin,mediaObservation)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeCallMedia,viewer,mediaObservation)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeCallMedia,knownService,{...mediaObservation,authorizationId:"nonexistent-grant"})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeCallMedia,knownService,{...mediaObservation,mediaType:"text/plain"})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeCallMedia,knownService,{...mediaObservation,providerArtifactId:"https://example.test/recording"})).status,400);
+  const observedMedia=await fixtureRpc(dispatch,rpc.observeCallMedia,knownService,mediaObservation);
+  assert.equal((await fixtureRpc(dispatch,rpc.observeCallMedia,knownService,mediaObservation)).body.receipt?.replayed,true);
+  const mediaAlias={...mediaObservation,precondition:pre(1n)};
+  assert.equal((await fixtureRpc(dispatch,rpc.observeCallMedia,knownService,mediaAlias)).body.receipt?.originalRequestId,observedMedia.body.receipt?.requestId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeCallMedia,knownService,{...mediaAlias,providerArtifactId:"different-reference"})).status,409);
+  const mediaRead=(await listMedia())[0];
+  assert.equal(mediaRead?.state,MS.OBSERVED);
+  assert.equal(mediaRead?.providerArtifactId,mediaObservation.providerArtifactId);
+  assert.equal(mediaRead?.mediaType,mediaObservation.mediaType);
+  assert.equal(mediaRead?.sizeBytes,1234n);
+  assert.equal((await listMedia(admin))[0]?.providerArtifactId,undefined);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCallMedia,knownService,{threadId:mediaThreadId,recordId:mediaRecordId,page:{pageSize:25}})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCallMedia,tenantB,{threadId:mediaThreadId,recordId:mediaRecordId,page:{pageSize:25}})).status,404);
+  const revoke={authorizationId:mediaGrant.authorizationId,precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.revokeCallMedia,viewer,revoke)).status,403);
+  await fixtureRpc(dispatch,rpc.revokeCallMedia,admin,revoke);
+  assert.equal((await fixtureRpc(dispatch,rpc.revokeCallMedia,admin,revoke)).body.receipt?.replayed,true);
+  assert.equal((await listMedia())[0]?.state,MS.REVOKED);
+  assert.equal((await listMedia())[0]?.providerArtifactId,undefined);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeCallMedia,knownService,{...mediaObservation,providerEventId:"after-revoke",precondition:pre(2n)})).status,403);
+
+  const transcript={...mediaGrant,authorizationId:"w9-call-transcript",kind:MK.TRANSCRIPT,precondition:pre()};
+  await fixtureRpc(dispatch,rpc.authorizeCallMedia,admin,transcript);
+  const transcriptObservation={...mediaObservation,authorizationId:transcript.authorizationId,
+    providerEventId:"transcript-event-fixture",providerArtifactId:"transcript-reference-fixture",mediaType:"text/plain",precondition:pre(1n)};
+  await fixtureRpc(dispatch,rpc.observeCallMedia,knownService,transcriptObservation);
+  assert.equal((await listMedia()).find(item=>item.authorizationId===transcript.authorizationId)?.providerArtifactId,transcriptObservation.providerArtifactId);
+  // A changed original owner version invalidates the authorization without
+  // modifying original Consent or pretending the recording has been erased.
+  await fixtureRpc(dispatch,ConsentAuthorizationService.method.suppressCommunication,admin,{
+    partyId,contactPointId:wrongContact,purpose:"call_media_reference",channel:CommunicationChannel.PHONE,
+    authorizationId:"w9-call-media-policy-change-"+randomUUID(),jurisdiction:"eu",precondition:pre(),
+  });
+  const restricted=(await listMedia()).find(item=>item.authorizationId===transcript.authorizationId);
+  assert.equal(restricted?.state,MS.RESTRICTED);
+  assert.equal(restricted?.providerArtifactId,undefined);
+  const browserMedia={...mediaGrant,authorizationId:"w9-call-browser-media",precondition:pre()};
+  await fixtureRpc(dispatch,rpc.authorizeCallMedia,admin,browserMedia);
+  await fixtureRpc(dispatch,rpc.observeCallMedia,knownService,{...mediaObservation,authorizationId:browserMedia.authorizationId,
+    providerEventId:"browser-media-event",providerArtifactId:"browser-media-reference-fixture",precondition:pre(1n)});
+  const readSnapshot=await snapshot();
+  const mediaPage=await fixtureRpc(dispatch,rpc.listCallMedia,viewer,{threadId:mediaThreadId,recordId:mediaRecordId,page:{pageSize:1}});
+  assert.equal(mediaPage.body.references.length,1);assert.ok(mediaPage.body.pageInfo?.nextPageToken);
+  assert.equal((await fixtureRpc(dispatch,rpc.listCallMedia,viewer,{threadId:mediaThreadId,recordId:mediaRecordId,page:{pageSize:1,pageToken:mediaPage.body.pageInfo.nextPageToken}})).body.references.length,1);
+  assert.deepEqual(await snapshot(),readSnapshot);
+  console.log(JSON.stringify({event:"crm.native-call-media-reference",result:"PASS",explicit_reader:true,revocation:true,policy_version_fence:true,opaque_metadata_only:true,physical_file:false}));
   console.log(JSON.stringify({event:"crm.native-phone-timeline",result:"PASS",correlated_provider_id:true,exact_alias:true,search_original_and_provider:true,individual_read:true,case_owner_unchanged:true,physical_provider:false}));
   console.log(JSON.stringify({event:"crm.native-sms-reply",result:"PASS",verified_contact_fixture:true,grant_revoke_zero_begin:true,consent_after_queue_zero_begin:true,one_shot_payload:true,disabled_source_recovery:true,physical_provider:false}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);

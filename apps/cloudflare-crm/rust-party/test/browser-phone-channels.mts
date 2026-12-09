@@ -89,5 +89,25 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   await reloadDocument();
   await expect(page.getByText("W9D one-shot SMS fixture body",{exact:true})).toHaveCount(1);
   await expect(page.getByText("Нет новых входящих записей",{exact:true})).toBeVisible();
-  checkpoint("W9D unified SMS and call timeline, correlated provider evidence, per-human read, original Support link and mobile reply queue/cancel");
+  const media=(await sql("SELECT thread_id,record_id FROM crm_phone_events WHERE tenant=? AND source_id=? AND provider_event_id='media-call-ended'",tenantA,phoneCallSource))[0];
+  assert.ok(media?.thread_id&&media.record_id);
+  const mediaHash=threadHash(phoneCallSource,media);
+  await navigate(mediaHash,"SMS и звонки");
+  await page.getByRole("button",{name:"Материалы звонка",exact:true}).click();
+  await expect(page.getByText("Ссылка зарегистрирована источником",{exact:true})).toBeVisible();
+  await expect(page.getByText("Сведения доступны только указанному сотруднику.",{exact:true})).toBeVisible();
+  await expect(page.getByText(/browser-media-reference-fixture/)).toHaveCount(0);
+  await viewerPage.goto(base+"/#"+mediaHash);
+  await viewerPage.getByRole("button",{name:"Материалы звонка",exact:true}).click();
+  await expect(viewerPage.getByText(/browser-media-reference-fixture/)).toBeVisible();
+  await expect(viewerPage.getByRole("button",{name:"Отозвать доступ",exact:true})).toHaveCount(0);
+  const mediaRevoke=PhoneChannelsService.method.revokeCallMedia;
+  const revokeResponse=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(mediaRevoke))&&r.request().method()==="POST");
+  await page.getByRole("listitem").filter({hasText:"Ссылка зарегистрирована источником"}).getByRole("button",{name:"Отозвать доступ",exact:true}).click();
+  await assertMutation(await revokeResponse,mediaRevoke.name);
+  await viewerPage.reload();
+  await viewerPage.getByRole("button",{name:"Материалы звонка",exact:true}).click();
+  await expect(viewerPage.getByText(/browser-media-reference-fixture/)).toHaveCount(0);
+  await expect(viewerPage.getByText("Разрешение отозвано",{exact:true})).toHaveCount(2);
+  checkpoint("W9D unified SMS and call history, individual read and scoped call media reference revoke/reload");
 }
