@@ -54,7 +54,7 @@ function ChangeComposer({event,source,refresh}:{event:ExternalCalendarEvent;sour
     <form className={styles.settingsForm} onSubmit={eventForm=>{
       eventForm.preventDefault();if(disabled||!valid)return;
       void mutation.runIntent(()=>{
-        const desired=kind==="cancel"?{value:{case:"cancellation" as const,value:{}}}:{value:{case:"schedule" as const,value:{
+        const desired:NonNullable<Parameters<typeof api.externalCalendar.queueExternalCalendarChange>[0]["desired"]>=kind==="cancel"?{value:{case:"cancellation",value:{}}}:{value:{case:"schedule",value:{
           start:sourceInstant(start,scheduleStart.timezone),end:sourceInstant(end,scheduleEnd.timezone),
           participantSourceIds:schedule.participantSourceIds,
         }}};
