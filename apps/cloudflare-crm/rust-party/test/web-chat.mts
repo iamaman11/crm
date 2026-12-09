@@ -390,11 +390,23 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
     unified.push(...page.body.entries);
     historyCursor=page.body.pageInfo?.nextPageToken??"";
   }while(historyCursor);
-  assert.equal(unified.length,9);
-  assert.equal(new Set(unified.map(entry=>entry.entryId)).size,9);
+  const expectedReplies=[
+    [replyInput.replyId,S.CANCELLED],
+    [confirmInput.replyId,S.CONFIRMED],
+    [rejectedInput.replyId,S.REJECTED],
+    [preferenceRace.replyId,S.CANCELLED],
+    [policyInput.replyId,S.CANCELLED],
+  ] as const;
+  assert.equal(unified.length,10);
+  assert.equal(new Set(unified.map(entry=>entry.entryId)).size,10);
   assert.deepEqual(unified.filter(entry=>entry.entry.case!=="reply").map(entry=>entry.providerSequence),[1n,2n,3n,4n,5n]);
   const outbound=unified.filter(entry=>entry.entry.case==="reply");
-  assert.equal(outbound.length,4);
+  assert.equal(outbound.length,expectedReplies.length);
+  assert.deepEqual(new Set(outbound.map(entry=>entry.entryId)),new Set(expectedReplies.map(([id])=>"reply:"+id)));
+  for(const [id,state] of expectedReplies){
+    const value=outbound.find(entry=>entry.entryId==="reply:"+id)?.entry;
+    assert.equal(value?.case==="reply"?value.value.state:undefined,state);
+  }
   assert.ok(outbound.every(entry=>entry.providerSequence===undefined&&entry.providerEventId===undefined));
   assert.ok(unified.every((entry,index)=>index===0||entry.occurredAtUnixNanos>=unified[index-1]!.occurredAtUnixNanos));
   const outgoingHits=[];
