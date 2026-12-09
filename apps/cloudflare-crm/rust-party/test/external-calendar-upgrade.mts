@@ -46,6 +46,8 @@ export async function verifyExternalCalendarUpgrade(cwd:string){
     assert.deepEqual(await snapshot(),before);
     const newTables=await sql("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('crm_call_media_authorizations','crm_call_media_observations') ORDER BY name");
     assert.deepEqual(newTables.map(row=>row.name),['crm_call_media_authorizations','crm_call_media_observations']);
+    assert.ok((await sql("PRAGMA table_info(crm_web_chat_events)")).some(row=>row.name==='attachments_json'));
+    assert.ok((await sql("PRAGMA table_info(crm_web_chat_timeline)")).some(row=>row.name==='attachments_json'));
     assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),[...frozen,target]);
     await worker.applyD1Migrations("DB");
     assert.deepEqual(await snapshot(),before);

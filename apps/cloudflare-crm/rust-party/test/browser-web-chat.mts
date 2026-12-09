@@ -73,11 +73,13 @@ export async function verifyBrowserWebChat({page,viewerPage,foreignPage,base,ten
   await viewerPage.setViewportSize({width:390,height:844});
   await viewerPage.goto(base+"/#"+threadHash);
   await expect(viewerPage.getByText(webChatFixtureBody,{exact:true})).toBeVisible();
+  await expect(viewerPage.getByText("Вложение · image/png",{exact:true})).toBeVisible();
   await expect(viewerPage.getByRole("button",{name:"Назначить сотрудника",exact:true})).toHaveCount(0);
   await viewerPage.reload();
   await expect(viewerPage.getByText("Запрошена передача сотруднику",{exact:true})).toBeVisible();
   await foreignPage.goto(base+"/#"+threadHash);
   await expect(foreignPage.getByText("Диалог недоступен по текущим правам.",{exact:true})).toBeVisible();
   await expect(foreignPage.getByText(webChatFixtureBody,{exact:true})).toHaveCount(0);
+  await expect(foreignPage.getByText("Вложение · image/png",{exact:true})).toHaveCount(0);
   checkpoint("W9D Web Chat signed transcript, common Inbox, read receipt and mobile reload");
 }

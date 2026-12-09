@@ -452,6 +452,10 @@ CREATE TRIGGER crm_web_chat_event_guard BEFORE INSERT ON crm_web_chat_events BEG
      OR json_extract(x.value,'$.provider_attachment_id') GLOB '*[^A-Za-z0-9._-]*'
      OR COALESCE(json_type(x.value,'$.media_type'),'')<>'text'
      OR length(json_extract(x.value,'$.media_type')) NOT BETWEEN 3 AND 255
+     OR json_extract(x.value,'$.media_type') GLOB '*[^a-z0-9/+.-]*'
+     OR instr(json_extract(x.value,'$.media_type'),'/')<=1
+     OR instr(json_extract(x.value,'$.media_type'),'/')>=length(json_extract(x.value,'$.media_type'))
+     OR length(json_extract(x.value,'$.media_type'))-length(replace(json_extract(x.value,'$.media_type'),'/',''))<>1
      OR COALESCE(json_type(x.value,'$.size_bytes'),'') NOT IN ('null','text')
      OR (json_type(x.value,'$.size_bytes')='text' AND
          (CAST(CAST(json_extract(x.value,'$.size_bytes') AS INTEGER) AS TEXT)<>json_extract(x.value,'$.size_bytes')

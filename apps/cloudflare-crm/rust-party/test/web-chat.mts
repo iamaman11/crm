@@ -107,6 +107,7 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   try{
     assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,next)).status,503);
     assert.equal((await get()).body.thread?.version,5n);
+    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_web_chat_events WHERE tenant='tenant-a' AND provider_event_id='event-4'"),[{n:0}]);
     assert.equal((await fixtureRpc(dispatch,rpc.getWebChatMutationReceipt,knownService,{idempotencyKey:next.precondition.idempotencyKey})).body.confirmedMutation,undefined);
   }finally{await sql("DROP TRIGGER fixture_web_chat_audit_rollback");}
   const saved=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,next);
@@ -186,10 +187,14 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.equal(hit.body.entries[0]?.entry.case,"message");
   assert.equal((await fixtureRpc(dispatch,inbox,tenantB,{search:webChatFixtureLabel,page:{pageSize:25}})).body.entries.length,0);
   assert.deepEqual(await snapshot(),before,"read paths must not mutate");
-  const stored=await sql("SELECT body_ciphertext,nonce,key_version,payload_digest FROM crm_web_chat_events WHERE tenant='tenant-a' AND provider_event_id='event-1'");
+  const stored=await sql("SELECT body_ciphertext,nonce,key_version,payload_digest,attachments_json FROM crm_web_chat_events WHERE tenant='tenant-a' AND provider_event_id='event-1'");
   assert.equal(stored.length,1);
   assert.ok(stored[0]?.body_ciphertext);
   assert.equal(JSON.stringify(stored).includes(webChatFixtureBody),false);
+  assert.deepEqual(JSON.parse(String(stored[0]?.attachments_json)),[
+    {provider_attachment_id:"document-1",media_type:"application/pdf",size_bytes:null},
+    {provider_attachment_id:"image-1",media_type:"image/png",size_bytes:"1234"},
+  ]);
   console.log(JSON.stringify({event:"crm.native-web-chat-attachments",result:"PASS",atomic_ingress:true,canonical_replay:true,attachment_only:true,known_empty:true,unobserved:true,exact_source_scope:true,physical_file:false}));
 
   // Outbound intents are distinct from inbound observations and from actual

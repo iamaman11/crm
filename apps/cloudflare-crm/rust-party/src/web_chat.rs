@@ -259,8 +259,7 @@ pub(crate) fn canonical_attachments(mut values:Vec<Attachment>)->Result<Vec<Atta
             return Err(Error::Invalid);
         }
         if let Some(size)=&value.size_bytes{
-            let parsed=size.parse::<i64>().ok().filter(|n|*n>=0&&n.to_string()==*size).ok_or(Error::Invalid)?;
-            let _=parsed;
+            size.parse::<i64>().ok().filter(|n|*n>=0&&n.to_string()==*size).ok_or(Error::Invalid)?;
         }
     }
     values.sort_by(|a,b|a.provider_attachment_id.cmp(&b.provider_attachment_id));
