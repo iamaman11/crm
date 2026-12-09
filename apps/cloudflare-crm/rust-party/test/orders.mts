@@ -535,22 +535,31 @@ export async function verifyOrderFinancialLineage(
   assert.ok(otherOrder);
   const otherCurrency=otherOrder.quoteCalculation?.currencyCode;
   assert.ok(otherCurrency);
+  const assertRejectedWithoutWrite=async(reconciliationId:string)=>{
+    assert.equal((await fixtureRpcError(f.dispatch,rpc.getOrderFinancialReconciliation,f.viewer,{reconciliationId})).status,404);
+    assert.deepEqual(await f.sql("SELECT COUNT(*) AS n FROM crm_order_financial_reconciliation_events WHERE tenant=? AND reconciliation_id=?","tenant-a",reconciliationId),[{n:0}]);
+    assert.deepEqual(await f.sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",reconciliationId),[{n:0}]);
+  };
+  const crossContractId="financial-cross-contract-"+randomUUID();
   const crossOrderContract=await fixtureRpcError(f.dispatch,rpc.requestOrderFinancialReconciliation,f.admin,{
-    orderId:otherOrderId,reconciliationId:"financial-cross-contract-"+randomUUID(),
+    orderId:otherOrderId,reconciliationId:crossContractId,
     expectedOrderVersion:otherOrder.version,direction:OrderFinancialDirection.RECEIPT,
     amount:{minorUnits:1n,currencyCode:otherCurrency},sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
     invoiceReference:"INV-CROSS-CONTRACT-"+randomUUID(),paymentReference:"",taxReference:"",erpReference:"",contractId:contract.id,
     contractVersion:BigInt(contract.version),contractOrderVersion:otherOrder.version,precondition:key()
   });
   assert.ok([400,409].includes(crossOrderContract.status),"A Contract from another Order cannot be attached to a financial intent");
+  await assertRejectedWithoutWrite(crossContractId);
+  const crossDocumentId="financial-cross-document-"+randomUUID();
   const crossOrderDocument=await fixtureRpcError(f.dispatch,rpc.requestOrderFinancialReconciliation,f.admin,{
-    orderId:otherOrderId,reconciliationId:"financial-cross-document-"+randomUUID(),
+    orderId:otherOrderId,reconciliationId:crossDocumentId,
     expectedOrderVersion:otherOrder.version,direction:OrderFinancialDirection.RECEIPT,
     amount:{minorUnits:1n,currencyCode:otherCurrency},sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
     invoiceReference:"INV-CROSS-DOCUMENT-"+randomUUID(),paymentReference:"",taxReference:"",erpReference:"",documentId:document.id,
     documentVersion:BigInt(document.version),documentSourceVersion:otherOrder.version,precondition:key()
   });
   assert.ok([400,409].includes(crossOrderDocument.status),"A payment-request document from another Order cannot be attached");
+  await assertRejectedWithoutWrite(crossDocumentId);
   console.log(JSON.stringify({event:"crm.native.order-financial-lineage",result:"PASS",
     quote_revision:true,contract_version:true,document_version:true,cross_order_contract_denied:true,cross_order_document_denied:true}));
 }

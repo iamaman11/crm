@@ -32,6 +32,25 @@ struct EvidenceRow {
     request_id: String,
 }
 
+#[derive(Deserialize)]
+struct ContractLineageRow {
+    order_id: String,
+    order_version: i64,
+    account_id: String,
+    quote_id: String,
+    quote_revision: i64,
+}
+
+#[derive(Deserialize)]
+struct DocumentLineageRow {
+    kind: String,
+    status: String,
+    account_id: String,
+    source_id: String,
+    source_version: i64,
+    source_kind: String,
+}
+
 async fn load(db: &D1Database, tenant: &str, id: &str) -> Result<Option<FinancialReconciliation>> {
     let row = bind(
         db,
@@ -179,6 +198,77 @@ async fn replay(
     })
 }
 
+async fn validate_source_lineage(
+    ctx: &Context<'_>,
+    order: &Order,
+    value: &FinancialReconciliation,
+) -> WriteResult<()> {
+    if let Some(contract_id) = value.contract_id.as_deref() {
+        let contract_version = value
+            .contract_version
+            .ok_or_else(|| invalid("ORDERS_FINANCIAL_REQUEST_INVALID"))?;
+        let contract_order_version = value
+            .contract_order_version
+            .ok_or_else(|| invalid("ORDERS_FINANCIAL_REQUEST_INVALID"))?;
+        let row = bind(
+            ctx.db,
+            "SELECT order_id,order_version,account_id,quote_id,quote_revision FROM crm_contract_events WHERE tenant=? AND contract_id=? AND version=?",
+            &[
+                text(&ctx.actor.tenant),
+                text(contract_id),
+                number(contract_version),
+            ],
+        )
+        .map_err(read_failed)?
+        .first::<ContractLineageRow>(None)
+        .await
+        .map_err(read_failed)?;
+        if row.is_none_or(|row| {
+            row.order_id != value.order_id
+                || row.order_version != contract_order_version
+                || order.account_id.as_deref() != Some(row.account_id.as_str())
+                || row.quote_id != value.quote_id
+                || row.quote_revision != value.quote_revision
+        }) {
+            return Err(conflict("ORDERS_FINANCIAL_CONTRACT_LINEAGE_CONFLICT"));
+        }
+    }
+
+    if let Some(document_id) = value.document_id.as_deref() {
+        let document_version = value
+            .document_version
+            .ok_or_else(|| invalid("ORDERS_FINANCIAL_REQUEST_INVALID"))?;
+        let document_source_version = value
+            .document_source_version
+            .ok_or_else(|| invalid("ORDERS_FINANCIAL_REQUEST_INVALID"))?;
+        let row = bind(
+            ctx.db,
+            "SELECT kind,status,account_id,source_id,source_version,json_extract(state,'$.facts.source.kind') AS source_kind FROM crm_document_events WHERE tenant=? AND document_id=? AND version=?",
+            &[
+                text(&ctx.actor.tenant),
+                text(document_id),
+                number(document_version),
+            ],
+        )
+        .map_err(read_failed)?
+        .first::<DocumentLineageRow>(None)
+        .await
+        .map_err(read_failed)?;
+        if row.is_none_or(|row| {
+            row.kind != "payment_request"
+                || row.status != "issued"
+                || row.source_kind != "order"
+                || row.source_id != value.order_id
+                || row.source_version != document_source_version
+                || order.account_id.as_deref() != Some(row.account_id.as_str())
+        }) {
+            return Err(conflict("ORDERS_FINANCIAL_DOCUMENT_LINEAGE_CONFLICT"));
+        }
+    }
+
+    Ok(())
+}
+
 pub(crate) async fn request(
     ctx: &Context<'_>,
     id: &str,
@@ -215,6 +305,9 @@ pub(crate) async fn request(
         .ok_or_else(|| rejected("ORDERS_NOT_FOUND", ErrorCategory::NotFound))?;
     let value = FinancialReconciliation::request(id, &order, input, &ctx.actor.identity, now)
         .map_err(domain)?;
+    // Validate immutable cross-owner references before attempting the write.
+    // The D1 trigger repeats these checks atomically as a final integrity guard.
+    validate_source_lineage(ctx, &order, &value).await?;
     let event = FinancialEvent {
         version: 1,
         order_version: value.order_version,
