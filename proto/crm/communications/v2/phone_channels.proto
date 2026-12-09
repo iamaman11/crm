@@ -340,7 +340,92 @@ message ListPhoneTimelineResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+// Provider artifact references only. No bytes, download capability, scan
+// claim or recorded content is returned by this service.
+enum CallMediaKind {
+  CALL_MEDIA_KIND_UNSPECIFIED = 0;
+  CALL_MEDIA_KIND_RECORDING = 1;
+  CALL_MEDIA_KIND_TRANSCRIPT = 2;
+}
+enum CallMediaState {
+  CALL_MEDIA_STATE_UNSPECIFIED = 0;
+  CALL_MEDIA_STATE_AWAITING_SOURCE = 1;
+  CALL_MEDIA_STATE_OBSERVED = 2;
+  CALL_MEDIA_STATE_REVOKED = 3;
+  CALL_MEDIA_STATE_EXPIRED = 4;
+  CALL_MEDIA_STATE_RESTRICTED = 5;
+}
+message AuthorizeCallMediaRequest {
+  string authorization_id = 1;
+  string thread_id = 2;
+  string record_id = 3;
+  CallMediaKind kind = 4;
+  string reader_identity = 5;
+  // Opaque reference to independently established authorization evidence.
+  // An administrator attests authority; this does not authorize recording.
+  string authority_reference = 6;
+  int64 access_until_unix_nanos = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message AuthorizeCallMediaResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message RevokeCallMediaRequest {
+  string authorization_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message RevokeCallMediaResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message ObserveCallMediaRequest {
+  string authorization_id = 1;
+  string source_id = 2;
+  int64 source_version = 3;
+  string provider_event_id = 4;
+  string provider_artifact_id = 5;
+  string media_type = 6;
+  optional int64 size_bytes = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message ObserveCallMediaResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message CallMediaReference {
+  string authorization_id = 1;
+  string record_id = 2;
+  CallMediaKind kind = 3;
+  string reader_identity = 4;
+  int64 access_until_unix_nanos = 5;
+  int64 version = 6;
+  CallMediaState state = 7;
+  // Only the designated live human may receive this metadata.
+  optional string provider_artifact_id = 8;
+  optional string media_type = 9;
+  optional int64 size_bytes = 10;
+}
+message ListCallMediaRequest {
+  string thread_id = 1;
+  string record_id = 2;
+  crm.core.v2.PageRequest page = 3;
+}
+message ListCallMediaResponse {
+  repeated CallMediaReference references = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 service PhoneChannelsService {
+  rpc AuthorizeCallMedia(AuthorizeCallMediaRequest) returns (AuthorizeCallMediaResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RevokeCallMedia(RevokeCallMediaRequest) returns (RevokeCallMediaResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ObserveCallMedia(ObserveCallMediaRequest) returns (ObserveCallMediaResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCallMedia(ListCallMediaRequest) returns (ListCallMediaResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc SetPhoneCaseLink(SetPhoneCaseLinkRequest) returns (SetPhoneCaseLinkResponse) {
     option idempotency_level = IDEMPOTENT;
   }

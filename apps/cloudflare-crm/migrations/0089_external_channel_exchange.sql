@@ -869,7 +869,7 @@ CREATE TABLE crm_phone_receipts (
  source_id TEXT NOT NULL,
  resource_id TEXT NOT NULL,
  thread_id TEXT,
- operation TEXT NOT NULL CHECK(operation IN ('register','set_enabled','observe','reply_grant','link_participant','assign','queue_reply','transition_reply','case_link','read')),
+ operation TEXT NOT NULL CHECK(operation IN ('register','set_enabled','observe','reply_grant','link_participant','assign','queue_reply','transition_reply','case_link','read','authorize_media','revoke_media','observe_media')),
  resource_version INTEGER NOT NULL CHECK(resource_version>0),
  disposition TEXT CHECK(disposition IN ('advance','replay','older','conflict')),
  actor_identity TEXT NOT NULL,
@@ -1419,3 +1419,129 @@ CREATE VIEW crm_phone_timeline AS
  FROM crm_sms_replies q LEFT JOIN crm_phone_records r
  ON r.tenant=q.tenant AND r.source_id=q.source_id AND r.thread_id=q.thread_id AND r.direction='outbound'
  AND r.channel='sms' AND q.state='confirmed' AND r.provider_record_id=q.provider_message_id;
+
+-- Call artifact reference authorization is not an authorization to record a
+-- call or download content. File bytes/scan/retention actions remain with the
+-- original file owner. Expiry is an access fence, not an erasure assertion.
+CREATE TABLE crm_call_media_authorizations (
+ tenant TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ thread_id TEXT NOT NULL,
+ record_id TEXT NOT NULL,
+ authorization_id TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('recording','transcript')),
+ reader_identity TEXT NOT NULL CHECK(reader_identity NOT LIKE 'service:%'),
+ authority_reference TEXT NOT NULL CHECK(length(authority_reference) BETWEEN 1 AND 128),
+ party_id TEXT NOT NULL,
+ contact_point_id TEXT NOT NULL,
+ contact_version INTEGER NOT NULL CHECK(contact_version>0),
+ policy_revision TEXT NOT NULL,
+ access_until INTEGER NOT NULL,
+ created_at INTEGER NOT NULL CHECK(created_at>=0 AND access_until>created_at),
+ revoked INTEGER NOT NULL CHECK(revoked IN (0,1)),
+ version INTEGER NOT NULL CHECK(version>0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,authorization_id),
+ FOREIGN KEY(tenant,thread_id) REFERENCES crm_phone_threads(tenant,thread_id),
+ FOREIGN KEY(tenant,source_id) REFERENCES crm_phone_sources(tenant,source_id)
+);
+CREATE INDEX crm_call_media_by_record ON crm_call_media_authorizations(tenant,record_id,authorization_id);
+CREATE TRIGGER crm_call_media_authorize_guard BEFORE INSERT ON crm_call_media_authorizations BEGIN
+ SELECT CASE WHEN NEW.version<>1 OR NEW.revoked<>0
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+   AND u.role='admin' AND u.active=1 AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.reader_identity AND u.active=1)
+ OR NOT EXISTS(SELECT 1 FROM crm_phone_records r WHERE r.tenant=NEW.tenant AND r.source_id=NEW.source_id
+   AND r.thread_id=NEW.thread_id AND r.record_id=NEW.record_id AND r.channel='telephony' AND r.status='ended')
+ OR NOT EXISTS(SELECT 1 FROM crm_sms_reply_policy p JOIN crm_contact_point_records cp
+   ON cp.tenant=p.tenant AND cp.id=p.contact_point_id AND cp.party_id=p.party_id
+   WHERE p.tenant=NEW.tenant AND p.thread_id=NEW.thread_id AND p.party_id=NEW.party_id
+   AND p.contact_point_id=NEW.contact_point_id AND cp.version=NEW.contact_version AND p.revision=NEW.policy_revision)
+ THEN RAISE(ABORT,'COMMUNICATIONS_CALL_MEDIA_AUTHORIZATION_FENCE') END;
+END;
+CREATE TRIGGER crm_call_media_revoke_guard BEFORE UPDATE ON crm_call_media_authorizations BEGIN
+ SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.source_id<>OLD.source_id OR NEW.thread_id<>OLD.thread_id
+ OR NEW.record_id<>OLD.record_id OR NEW.authorization_id<>OLD.authorization_id OR NEW.kind<>OLD.kind
+ OR NEW.reader_identity<>OLD.reader_identity OR NEW.authority_reference<>OLD.authority_reference
+ OR NEW.party_id<>OLD.party_id OR NEW.contact_point_id<>OLD.contact_point_id OR NEW.contact_version<>OLD.contact_version
+ OR NEW.policy_revision<>OLD.policy_revision OR NEW.access_until<>OLD.access_until OR NEW.created_at<>OLD.created_at
+ OR OLD.revoked<>0 OR NEW.revoked<>1 OR NEW.version<>OLD.version+1
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+   AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ THEN RAISE(ABORT,'COMMUNICATIONS_CALL_MEDIA_REVOCATION_FENCE') END;
+END;
+CREATE TRIGGER crm_call_media_authorization_no_delete BEFORE DELETE ON crm_call_media_authorizations
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_CALL_MEDIA_AUTHORIZATION_RETAINED'); END;
+
+CREATE TRIGGER crm_call_media_authorize_receipt AFTER INSERT ON crm_call_media_authorizations BEGIN
+ INSERT INTO crm_phone_receipts(tenant,idem_key,source_id,resource_id,operation,resource_version,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.authorization_id,'authorize_media',NEW.version,
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.call_media.authorize',
+ NEW.authorization_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TRIGGER crm_call_media_revoke_receipt AFTER UPDATE ON crm_call_media_authorizations BEGIN
+ INSERT INTO crm_phone_receipts(tenant,idem_key,source_id,resource_id,operation,resource_version,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.authorization_id,'revoke_media',NEW.version,
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.call_media.revoke',
+ NEW.authorization_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TABLE crm_call_media_observations (
+ tenant TEXT NOT NULL,
+ authorization_id TEXT NOT NULL,
+ source_id TEXT NOT NULL,
+ source_version INTEGER NOT NULL CHECK(source_version>0),
+ authorization_version INTEGER NOT NULL CHECK(authorization_version>0),
+ provider_event_id TEXT NOT NULL,
+ provider_artifact_id TEXT NOT NULL,
+ media_type TEXT NOT NULL CHECK(length(media_type) BETWEEN 3 AND 255),
+ size_bytes INTEGER CHECK(size_bytes>=0),
+ observed_at INTEGER NOT NULL CHECK(observed_at>=0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,authorization_id),
+ UNIQUE(tenant,source_id,provider_event_id),
+ FOREIGN KEY(tenant,authorization_id) REFERENCES crm_call_media_authorizations(tenant,authorization_id)
+);
+CREATE TRIGGER crm_call_media_observe_guard BEFORE INSERT ON crm_call_media_observations BEGIN
+ SELECT CASE WHEN NOT EXISTS(
+ SELECT 1 FROM crm_call_media_authorizations a
+ JOIN crm_phone_sources s ON s.tenant=a.tenant AND s.source_id=a.source_id
+ JOIN crm_users u ON u.tenant_id=s.tenant AND u.email=s.adapter_identity
+ JOIN crm_users reader ON reader.tenant_id=a.tenant AND reader.email=a.reader_identity
+ JOIN crm_sms_reply_policy p ON p.tenant=a.tenant AND p.thread_id=a.thread_id AND p.revision=a.policy_revision
+ JOIN crm_phone_records r ON r.tenant=a.tenant AND r.record_id=a.record_id AND r.thread_id=a.thread_id
+ WHERE a.tenant=NEW.tenant AND a.authorization_id=NEW.authorization_id
+ AND a.source_id=NEW.source_id AND a.version=NEW.authorization_version AND a.revoked=0
+ AND a.access_until>NEW.observed_at AND a.access_until>unixepoch('now')*1000000000
+ AND s.enabled=1 AND s.version=NEW.source_version AND s.adapter_identity=NEW.actor_identity
+ AND u.active=1 AND u.role='admin' AND reader.active=1 AND r.channel='telephony' AND r.status='ended'
+ AND ((a.kind='recording' AND NEW.media_type LIKE 'audio/%')
+   OR (a.kind='transcript' AND NEW.media_type IN ('text/plain','text/vtt','application/json')))
+ ) THEN RAISE(ABORT,'COMMUNICATIONS_CALL_MEDIA_OBSERVATION_FENCE') END;
+END;
+CREATE TRIGGER crm_call_media_observe_receipt AFTER INSERT ON crm_call_media_observations BEGIN
+ INSERT INTO crm_phone_receipts(tenant,idem_key,source_id,resource_id,operation,resource_version,
+ actor_identity,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.source_id,NEW.authorization_id,'observe_media',NEW.authorization_version,
+ NEW.actor_identity,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.call_media.observe',
+ NEW.authorization_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE TRIGGER crm_call_media_observation_no_update BEFORE UPDATE ON crm_call_media_observations
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_CALL_MEDIA_OBSERVATION_IMMUTABLE'); END;
+CREATE TRIGGER crm_call_media_observation_no_delete BEFORE DELETE ON crm_call_media_observations
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_CALL_MEDIA_OBSERVATION_RETAINED'); END;
