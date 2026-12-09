@@ -105,7 +105,11 @@ export function CompositionTools({channel,disabled,onInsert}:{channel:C;disabled
   const [open,setOpen]=useState(false);
   const [locale,setLocale]=useState("ru");
   const [draft,setDraft]=useState("ru");
-  return <section aria-label="Шаблоны и подписи">
+  return <section aria-label="Шаблоны и подписи" onKeyDown={event=>{
+    // This panel is nested inside the existing message composer. Enter in
+    // a settings input is not a request to submit the parent message.
+    if(event.key==="Enter"&&event.target instanceof HTMLInputElement)event.preventDefault();
+  }}>
     <Button type="button" variant="secondary" disabled={disabled} onClick={()=>setOpen(!open)}>{open?"Скрыть шаблоны и подпись":"Шаблоны и подпись"}</Button>
     {open&&<>
       <p>Выберите язык текста. Вставка не отправляет сообщение и не заменяет проверку разрешений. Не сохраняйте данные клиентов в общих шаблонах.</p>

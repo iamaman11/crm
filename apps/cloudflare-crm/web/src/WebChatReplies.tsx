@@ -123,7 +123,7 @@ export function WebChatReplyComposer({thread,refresh}:{thread:WebChatThread;refr
   const disabled=mutation.busy||mutation.pending||!thread.canQueueReply;
   return <section aria-label="Ответ посетителю">
     {thread.canQueueReply?<form className={styles.settingsForm} onSubmit={e=>{
-      e.preventDefault();if(disabled||!body.trim())return;
+      e.preventDefault();if(disabled||!body.trim()||[...body].length>16000)return;
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.webChat.queueWebChatReply>[0])=>api.webChat.queueWebChatReply(input),{
         replyId,threadId:thread.threadId,threadVersion:thread.version,body:body.trim(),precondition:{idempotencyKey:mutation.key},
       },replyId),async()=>{setBody("");setReplyId(newId());await refresh();});
@@ -132,7 +132,8 @@ export function WebChatReplyComposer({thread,refresh}:{thread:WebChatThread;refr
         onChange={e=>{setBody(e.target.value);mutation.changed();}}/></label>
       <CompositionTools channel={CompositionChannel.WEB_CHAT} disabled={disabled} onInsert={value=>{setBody(previous=>previous?previous+"\n"+value.body:value.body);mutation.changed();}}/>
       <p>Ответ будет поставлен в очередь. Факт отправки появится только после подтверждения источника.</p>
-      <Button type="submit" disabled={disabled||!body.trim()}>Поставить ответ в очередь</Button>
+      {[...body].length>16000&&<p role="status">Ответ превышает 16000 символов. Сократите текст перед отправкой.</p>}
+      <Button type="submit" disabled={disabled||!body.trim()||[...body].length>16000}>Поставить ответ в очередь</Button>
     </form>:<p>Ответ недоступен: проверьте назначение, разрешение сайта и коммуникационные ограничения.</p>}
     <MutationNotice state={mutation}/>
   </section>;

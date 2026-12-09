@@ -139,7 +139,7 @@ export function SmsReplyComposer({thread,refresh}:{thread:PhoneThread;refresh:Re
   const disabled=mutation.busy||mutation.pending||!thread.canQueueSmsReply;
   return <section aria-label="Ответ на SMS">
     {thread.canQueueSmsReply?<form className={styles.settingsForm} onSubmit={event=>{
-      event.preventDefault();if(disabled||!body.trim())return;
+      event.preventDefault();if(disabled||!body.trim()||[...body].length>1600)return;
       void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.phoneChannels.queueSmsReply>[0])=>api.phoneChannels.queueSmsReply(input),{
         replyId,threadId:thread.threadId,threadVersion:thread.version,body:body.trim(),precondition:{idempotencyKey:mutation.key},
       },replyId),async()=>{setBody("");setReplyId(newId());await refresh();});
@@ -148,7 +148,8 @@ export function SmsReplyComposer({thread,refresh}:{thread:PhoneThread;refresh:Re
         onChange={event=>{setBody(event.target.value);mutation.changed();}}/></label>
       <CompositionTools channel={CompositionChannel.SMS} disabled={disabled} onInsert={value=>{setBody(previous=>previous?previous+"\n"+value.body:value.body);mutation.changed();}}/>
       <p>Постановка в очередь не подтверждает отправку.</p>
-      <Button type="submit" disabled={disabled||!body.trim()}>Поставить SMS в очередь</Button>
+      {[...body].length>1600&&<p role="status">SMS превышает 1600 символов. Сократите текст перед отправкой.</p>}
+      <Button type="submit" disabled={disabled||!body.trim()||[...body].length>1600}>Поставить SMS в очередь</Button>
     </form>:<p>Новый ответ недоступен: проверьте входящее обращение, подтверждённый контакт, назначение, разрешение и коммуникационные ограничения.</p>}
     <MutationNotice state={mutation}/>
   </section>;
