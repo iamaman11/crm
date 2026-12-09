@@ -15,75 +15,14 @@ use worker::Env;
 
 // Only metadata participates in the common ordered page. Encrypted bodies
 // are fetched by the exact candidate keys after the page is selected.
-const CANDIDATES: &str = "WITH candidates AS (\
-    SELECT 'message' AS kind,m.message_id AS record_id,c.account_id,c.conversation_id,\
-      COALESCE(NULLIF(c.peer_display_name,''),NULLIF(c.peer_username,''),CAST(c.peer_user_id AS TEXT)) AS label,\
-      c.party_id,m.occurred_at AS sort_at,'message:'||m.message_id AS sort_id,CAST(m.version AS TEXT) AS version \
-    FROM crm_telegram_messages m JOIN crm_telegram_conversations c \
-      ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id \
-    WHERE m.tenant=?1 AND m.state<>'tombstoned' AND m.body_ciphertext IS NOT NULL \
-      AND (?3 IS NULL OR c.party_id=?3) AND EXISTS(SELECT 1 FROM crm_telegram_account_readers r \
-        WHERE r.tenant=c.tenant AND r.account_id=c.account_id AND r.identity=?2) \
-    UNION ALL \
-    SELECT 'outbox',o.outbox_id,o.account_id,o.conversation_id,\
-      COALESCE(NULLIF(c.peer_display_name,''),NULLIF(c.peer_username,''),CAST(c.peer_user_id AS TEXT)),\
-      c.party_id,o.created_at,'outbox:'||o.outbox_id,CAST(o.version AS TEXT) \
-    FROM crm_telegram_outbox o JOIN crm_telegram_conversations c \
-      ON c.tenant=o.tenant AND c.conversation_id=o.conversation_id AND c.account_id=o.account_id \
-    WHERE o.tenant=?1 AND (?3 IS NULL OR c.party_id=?3) \
-      AND EXISTS(SELECT 1 FROM crm_telegram_account_readers r \
-        WHERE r.tenant=c.tenant AND r.account_id=c.account_id AND r.identity=?2) \
-      AND NOT EXISTS(SELECT 1 FROM crm_telegram_messages m WHERE m.tenant=o.tenant \
-        AND m.conversation_id=o.conversation_id AND m.provider_message_id=o.provider_message_id \
-        AND m.direction='outbound' AND o.state='accepted_by_telegram') \
-    UNION ALL \
-    SELECT 'email',d.draft_id,d.account_id,NULL,a.address,d.party_id,d.created_at,\
-      'email:'||d.draft_id,CAST(d.version AS TEXT) \
-    FROM crm_email_current_drafts d JOIN crm_email_accounts a ON a.tenant=d.tenant AND a.account_id=d.account_id \
-    WHERE d.tenant=?1 AND (?3 IS NULL OR d.party_id=?3) \
-      AND EXISTS(SELECT 1 FROM crm_email_account_access x \
-        WHERE x.tenant=d.tenant AND x.account_id=d.account_id AND x.identity=?2) \
-    UNION ALL \
-    SELECT 'observation',e.message_key,e.account_id,NULL,a.address,NULL,e.occurred_at,\
-      'observation:'||e.message_key,'1' \
-    FROM crm_email_observations e JOIN crm_email_accounts a ON a.tenant=e.tenant AND a.account_id=e.account_id \
-    WHERE e.tenant=?1 AND ?3 IS NULL AND EXISTS(SELECT 1 FROM crm_email_account_access x \
-      WHERE x.tenant=e.tenant AND x.account_id=e.account_id AND x.identity=?2) \
-    UNION ALL \
-    SELECT 'web_chat',w.entry_id,w.source_id,w.thread_id,s.label,l.party_id,w.occurred_at, \
-      'web_chat:'||w.entry_id,CAST(t.version AS TEXT) \
-    FROM crm_web_chat_events w JOIN crm_web_chat_sources s ON s.tenant=w.tenant AND s.source_id=w.source_id \
-    JOIN crm_web_chat_source_readers a ON a.tenant=w.tenant AND a.source_id=w.source_id AND a.identity=?2 \
-    JOIN crm_web_chat_threads t ON t.tenant=w.tenant AND t.thread_id=w.thread_id \
-    LEFT JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
-    WHERE w.tenant=?1 AND (?3 IS NULL OR l.party_id=?3) AND w.body_ciphertext IS NOT NULL \
-    UNION ALL \
-    SELECT 'web_chat_reply',w.reply_id,w.source_id,w.thread_id,s.label,l.party_id,w.queued_at, \
-      'web_chat_reply:'||w.reply_id,CAST(w.version AS TEXT)||':'||CAST(t.version AS TEXT) \
-    FROM crm_web_chat_replies w JOIN crm_web_chat_sources s ON s.tenant=w.tenant AND s.source_id=w.source_id \
-    JOIN crm_web_chat_source_readers a ON a.tenant=w.tenant AND a.source_id=w.source_id AND a.identity=?2 \
-    JOIN crm_web_chat_threads t ON t.tenant=w.tenant AND t.thread_id=w.thread_id \
-    LEFT JOIN crm_web_chat_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
-    WHERE w.tenant=?1 AND (?3 IS NULL OR l.party_id=?3) \
-    UNION ALL \
-    SELECT 'sms',r.record_id,r.source_id,r.thread_id,s.label,l.party_id,r.occurred_at, \
-      'sms:'||r.record_id,CAST(t.version AS TEXT) \
-    FROM crm_phone_records r JOIN crm_phone_record_bodies b ON b.tenant=r.tenant AND b.record_id=r.record_id \
-    JOIN crm_phone_threads t ON t.tenant=r.tenant AND t.thread_id=r.thread_id \
-    JOIN crm_phone_sources s ON s.tenant=r.tenant AND s.source_id=r.source_id \
-    JOIN crm_phone_source_readers a ON a.tenant=r.tenant AND a.source_id=r.source_id AND a.identity=?2 \
-    LEFT JOIN crm_phone_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
-    WHERE r.tenant=?1 AND r.channel='sms' AND (?3 IS NULL OR l.party_id=?3) \
-      AND NOT EXISTS(SELECT 1 FROM crm_sms_replies q WHERE q.tenant=r.tenant AND q.source_id=r.source_id \
-      AND q.thread_id=r.thread_id AND q.state='confirmed' AND q.provider_message_id=r.provider_record_id AND r.direction='outbound') \
-    UNION ALL \
-    SELECT 'sms_reply',q.reply_id,q.source_id,q.thread_id,s.label,l.party_id,q.queued_at, \
-      'sms_reply:'||q.reply_id,CAST(t.version AS TEXT) \
-    FROM crm_sms_replies q JOIN crm_phone_threads t ON t.tenant=q.tenant AND t.thread_id=q.thread_id \
-    JOIN crm_phone_sources s ON s.tenant=q.tenant AND s.source_id=q.source_id \
-    JOIN crm_phone_source_readers a ON a.tenant=q.tenant AND a.source_id=q.source_id AND a.identity=?2 \
-    LEFT JOIN crm_phone_participant_links l ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id \
-    WHERE q.tenant=?1 AND a.identity NOT LIKE 'service:%' AND (?3 IS NULL OR l.party_id=?3))";
+const CANDIDATES: &str = include_str!("content_candidates.sql");
+const PAGE: &str = include_str!("content_page.sql");
+const FENCE: &str = include_str!("content_fence.sql");
+
+fn storage_failure(stage: &'static str) -> OwnerConnectionError {
+    worker::console_error!("CRM_CHANNEL_CONTENT_SEARCH_FAILED stage={}", stage);
+    OwnerConnectionError::Storage
+}
 
 #[derive(Deserialize)]
 struct SearchRow {
@@ -199,33 +138,7 @@ pub(crate) async fn search_channel_content(
         }
     }
     let db = human_db(env, actor)?;
-    let sql = format!(
-        "{CANDIDATES}, page AS (SELECT * FROM candidates \
-         WHERE (?4 IS NULL OR sort_at<CAST(?4 AS INTEGER) \
-           OR (sort_at=CAST(?4 AS INTEGER) AND sort_id<?5)) \
-         ORDER BY sort_at DESC,sort_id DESC LIMIT ?6) \
-         SELECT p.kind,p.record_id,p.account_id,p.conversation_id,p.label,p.party_id,\
-           CAST(p.sort_at AS TEXT) AS sort_at,p.sort_id,p.version,\
-           COALESCE(m.body_ciphertext,o.body_ciphertext,d.ciphertext,e.ciphertext,w.body_ciphertext,wr.body_ciphertext,pb.body_ciphertext,sr.body_ciphertext) AS ciphertext,\
-           COALESCE(m.body_nonce,o.body_nonce,d.nonce,e.nonce,w.nonce,wr.nonce,pb.nonce,sr.nonce) AS nonce,\
-           COALESCE(m.encryption_key_version,o.encryption_key_version,d.key_version,e.key_version,w.key_version,wr.key_version,pb.key_version,sr.key_version) AS key_version,\
-           e.source_key,e.direction,CAST(e.observed_at AS TEXT) AS observed_at,e.reference_keys,\
-           d.thread_id,d.parent_draft_id,d.parent_observation_id,d.contact_point_id,\
-           d.customer_account_id,d.actor_identity,cr.record_id AS correlated_record_id,\
-           cb.body_ciphertext AS correlated_ciphertext,cb.nonce AS correlated_nonce,cb.key_version AS correlated_key_version \
-         FROM page p LEFT JOIN crm_telegram_messages m ON p.kind='message' AND m.tenant=?1 AND m.message_id=p.record_id \
-         LEFT JOIN crm_telegram_outbox o ON p.kind='outbox' AND o.tenant=?1 AND o.outbox_id=p.record_id \
-         LEFT JOIN crm_email_current_drafts d ON p.kind='email' AND d.tenant=?1 AND d.account_id=p.account_id AND d.draft_id=p.record_id \
-         LEFT JOIN crm_email_observations e ON p.kind='observation' AND e.tenant=?1 AND e.account_id=p.account_id AND e.message_key=p.record_id \
-         LEFT JOIN crm_web_chat_events w ON p.kind='web_chat' AND w.tenant=?1 AND w.source_id=p.account_id AND w.entry_id=p.record_id \
-         LEFT JOIN crm_web_chat_replies wr ON p.kind='web_chat_reply' AND wr.tenant=?1 AND wr.source_id=p.account_id AND wr.reply_id=p.record_id \
-         LEFT JOIN crm_phone_record_bodies pb ON p.kind='sms' AND pb.tenant=?1 AND pb.record_id=p.record_id \
-         LEFT JOIN crm_sms_replies sr ON p.kind='sms_reply' AND sr.tenant=?1 AND sr.source_id=p.account_id AND sr.reply_id=p.record_id \
-         LEFT JOIN crm_phone_records cr ON sr.tenant=cr.tenant AND sr.source_id=cr.source_id AND sr.thread_id=cr.thread_id \
-           AND sr.state='confirmed' AND sr.provider_message_id=cr.provider_record_id AND cr.direction='outbound' AND cr.channel='sms' \
-         LEFT JOIN crm_phone_record_bodies cb ON cb.tenant=cr.tenant AND cb.record_id=cr.record_id \
-         ORDER BY p.sort_at DESC,p.sort_id DESC"
-    );
+    let sql = format!("{CANDIDATES}{PAGE}");
     let identity = [
         JsValue::from_str(&actor.tenant),
         JsValue::from_str(&actor.identity),
@@ -243,12 +156,12 @@ pub(crate) async fn search_channel_content(
             JsValue::from_f64(f64::from(limit + 1)),
         ],
     )
-    .map_err(|_| OwnerConnectionError::Storage)?
+    .map_err(|_| storage_failure("page_bind"))?
     .all()
     .await
-    .map_err(|_| OwnerConnectionError::Storage)?
+    .map_err(|_| storage_failure("page_read"))?
     .results::<SearchRow>()
-    .map_err(|_| OwnerConnectionError::Storage)?;
+    .map_err(|_| storage_failure("page_decode"))?;
     let next_page_token = if rows.len() > limit as usize {
         rows.truncate(limit as usize);
         rows.last()
@@ -281,7 +194,8 @@ pub(crate) async fn search_channel_content(
                     &row.nonce,
                     &row.ciphertext,
                 )
-                .await?;
+                .await
+                .map_err(|_| storage_failure("telegram_decrypt"))?;
                 if !query.matches(body.as_str()) {
                     continue;
                 }
@@ -304,7 +218,8 @@ pub(crate) async fn search_channel_content(
                     &row.nonce,
                     &row.ciphertext,
                 )
-                .await?;
+                .await
+                .map_err(|_| storage_failure("sms_decrypt"))?;
                 if !query.matches(body.as_str()) {
                     let matches_observed = match (
                         &row.correlated_record_id,
@@ -322,7 +237,8 @@ pub(crate) async fn search_channel_content(
                                 nonce,
                                 ciphertext,
                             )
-                            .await?;
+                            .await
+                            .map_err(|_| storage_failure("sms_observation_decrypt"))?;
                             query.matches(observed.as_str())
                         }
                         (_, None, None, None) => false,
@@ -351,7 +267,8 @@ pub(crate) async fn search_channel_content(
                     &row.nonce,
                     &row.ciphertext,
                 )
-                .await?;
+                .await
+                .map_err(|_| storage_failure("web_chat_decrypt"))?;
                 if !query.matches(body.as_str()) {
                     continue;
                 }
@@ -383,7 +300,7 @@ pub(crate) async fn search_channel_content(
                     },
                 )
                 .await
-                .map_err(|_| OwnerConnectionError::Storage)?;
+                .map_err(|_| storage_failure("email_draft_decode"))?;
                 if !query.matches(draft.content.recipient().as_str())
                     && !query.matches(draft.content.subject())
                     && !query.matches(draft.content.body())
@@ -412,7 +329,7 @@ pub(crate) async fn search_channel_content(
                     },
                 )
                 .await
-                .map_err(|_| OwnerConnectionError::Storage)?;
+                .map_err(|_| storage_failure("email_observation_decode"))?;
                 if !observation.payload.matches_content(&query) {
                     continue;
                 }
@@ -437,10 +354,7 @@ pub(crate) async fn search_channel_content(
     if !expected.is_empty() {
         let keys = serde_json::to_string(&expected.keys().collect::<Vec<_>>())
             .map_err(|_| OwnerConnectionError::Storage)?;
-        let sql = format!(
-            "{CANDIDATES} SELECT sort_id,version FROM candidates \
-             WHERE sort_id IN (SELECT value FROM json_each(?4))"
-        );
+        let sql = format!("{CANDIDATES}{FENCE}");
         let current: BTreeMap<_, _> = bind(
             &db,
             &sql,
@@ -451,12 +365,12 @@ pub(crate) async fn search_channel_content(
                 JsValue::from_str(&keys),
             ],
         )
-        .map_err(|_| OwnerConnectionError::Storage)?
+        .map_err(|_| storage_failure("fence_bind"))?
         .all()
         .await
-        .map_err(|_| OwnerConnectionError::Storage)?
+        .map_err(|_| storage_failure("fence_read"))?
         .results::<Fence>()
-        .map_err(|_| OwnerConnectionError::Storage)?
+        .map_err(|_| storage_failure("fence_decode"))?
         .into_iter()
         .map(|row| (row.sort_id, row.version))
         .collect();
