@@ -4,7 +4,7 @@ import {WebChatService,WebChatHandling as H,WebChatMessageOrigin as O,WebChatRep
 import {ContactPointService,ContactPointKind} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {ConsentAuthorizationService,CommunicationChannel,EvaluationReason} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {CaseService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
-import {TelegramInboxService} from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
+import {TelegramInboxService,AttachmentAvailability} from "../../../../packages/client/gen/crm/communications/v2/telegram_pb.js";
 import {dispatchFixtureRpc,fixtureRpc,fixtureRpcError,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 export const webChatFixtureSource="w9-web-chat-fixture";
@@ -31,20 +31,35 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.equal((await fixtureRpc(dispatch,rpc.listWebChatSources,tenantB,{page:{pageSize:25}})).body.sources.length,0);
 
   const stamp=BigInt(Date.now()-1000)*1000000n;
-  const message=(id:string,origin:O,body:string)=>({case:"message" as const,value:{providerMessageId:id,origin,body}});
+  type Attachment={providerAttachmentId:string;mediaType:string;sizeBytes?:bigint};
+  const image={providerAttachmentId:"image-1",mediaType:"image/png",sizeBytes:1234n};
+  const document={providerAttachmentId:"document-1",mediaType:"application/pdf"};
+  const message=(id:string,origin:O,body:string,attachments?:Attachment[])=>({case:"message" as const,value:{
+    providerMessageId:id,origin,body,...(attachments===undefined?{}:{attachmentObservations:{attachments}}),
+  }});
   const first={sourceId,sourceVersion:1n,siteOrigin,providerThreadId:"thread-1",participantSourceId:"visitor-1",
-    providerEventId:"event-1",providerSequence:1n,occurredAtUnixNanos:stamp,event:message("message-1",O.VISITOR,webChatFixtureBody),
+    providerEventId:"event-1",providerSequence:1n,occurredAtUnixNanos:stamp,event:message("message-1",O.VISITOR,webChatFixtureBody,[image,document]),
     precondition:{idempotencyKey:randomUUID()}};
   assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,admin,first)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,viewer,first)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,unknownService,first)).status,401);
   assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{...first,siteOrigin:"https://other.example.test"})).status,403);
+  for(const attachments of [[image,image],[{...image,providerAttachmentId:"https://example.test/a"}],
+      [{...image,mediaType:"image/png;token=x"}],[{...image,sizeBytes:9223372036854775808n}],
+      Array.from({length:33},(_,i)=>({...image,providerAttachmentId:"attachment-"+i}))]){
+    assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{
+      ...first,event:message("message-1",O.VISITOR,webChatFixtureBody,attachments),
+    })).status,400);
+  }
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{
+    ...first,event:message("message-1",O.VISITOR,"",[]),
+  })).status,400);
   const created=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,first);
   const threadId=created.body.threadId;
   assert.ok(threadId.startsWith("web-chat-thread-"));
   assert.equal(created.body.receipt?.resourceVersion,1n);
   assert.equal((await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,first)).body.receipt?.replayed,true);
-  const alias={...first,precondition:{idempotencyKey:randomUUID()}};
+  const alias={...first,event:message("message-1",O.VISITOR,webChatFixtureBody,[document,image]),precondition:{idempotencyKey:randomUUID()}};
   const duplicate=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,alias);
   assert.equal(duplicate.body.threadId,threadId);
   assert.equal(duplicate.body.receipt?.originalRequestId,created.body.receipt?.requestId);
@@ -52,6 +67,10 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.equal(aliasReceipt.body.confirmedMutation?.originalRequestId,created.body.receipt?.requestId);
   assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{...alias,providerEventId:"different-alias-event"})).status,409);
   assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{...first,event:message("message-1",O.VISITOR,"altered body"),precondition:{idempotencyKey:randomUUID()}})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.observeWebChatEvent,knownService,{
+    ...first,event:message("message-1",O.VISITOR,webChatFixtureBody,[{...image,sizeBytes:1235n},document]),
+    precondition:{idempotencyKey:randomUUID()},
+  })).status,409);
   const get=()=>fixtureRpc(dispatch,rpc.getWebChatThread,admin,{threadId});
   assert.equal((await get()).body.thread?.handling,H.BOT);
   assert.equal((await get()).body.thread?.unread,true);
@@ -60,7 +79,7 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   const transfer=await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,handoff);
   assert.equal(transfer.body.receipt?.resourceVersion,2n);
   assert.equal((await get()).body.thread?.handling,H.WAITING_FOR_HUMAN);
-  const delayed={...first,providerEventId:"event-2",providerSequence:2n,event:message("message-2",O.BOT,"Earlier bot response"),
+  const delayed={...first,providerEventId:"event-2",providerSequence:2n,event:message("message-2",O.BOT,"Earlier bot response",[]),
     precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}};
   await fixtureRpc(dispatch,rpc.observeWebChatEvent,knownService,delayed);
   assert.equal((await get()).body.thread?.latestProviderSequence,3n);
@@ -82,7 +101,7 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.equal((await fixtureRpc(dispatch,rpc.markWebChatThreadRead,admin,read)).body.receipt?.resourceVersion,5n);
   assert.equal((await get()).body.thread?.unread,false);
   assert.equal((await fixtureRpc(dispatch,rpc.getWebChatThread,viewer,{threadId})).body.thread?.unread,true);
-  const next={...first,providerEventId:"event-4",providerSequence:4n,event:message("message-4",O.VISITOR,"New visitor question"),
+  const next={...first,providerEventId:"event-4",providerSequence:4n,event:message("message-4",O.VISITOR,"",[{providerAttachmentId:"only-attachment",mediaType:"audio/ogg",sizeBytes:0n}]),
     precondition:{idempotencyKey:randomUUID(),expectedVersion:5n}};
   await sql("CREATE TRIGGER fixture_web_chat_audit_rollback BEFORE INSERT ON crm_audit WHEN NEW.action='communications.web_chat.observe' BEGIN SELECT RAISE(ABORT,'FIXTURE_WEB_CHAT_AUDIT'); END");
   try{
@@ -129,6 +148,25 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   const tail=await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId,page:{pageSize:25,pageToken:page.body.pageInfo.nextPageToken}});
   assert.deepEqual(tail.body.entries.map(e=>e.providerSequence),[3n,4n,5n]);
   assert.equal(tail.body.entries[0]?.entry.case,"handoff");
+  const observed=page.body.entries[0];
+  assert.equal(observed?.attachmentMetadataObserved,true);
+  assert.deepEqual(observed?.attachments.map(item=>item.providerAttachmentId),["document-1","image-1"]);
+  assert.ok(observed?.attachments.every(item=>item.sourceEntryId===observed.entryId&&item.availability===AttachmentAvailability.METADATA_ONLY));
+  assert.equal(observed?.attachments[0]?.sizeBytes,undefined);
+  assert.equal(observed?.attachments[1]?.sizeBytes,1234n);
+  assert.equal(page.body.entries[1]?.attachmentMetadataObserved,true);
+  assert.deepEqual(page.body.entries[1]?.attachments,[]);
+  assert.equal(tail.body.entries[0]?.attachmentMetadataObserved,false);
+  const only=tail.body.entries[1];
+  assert.equal(only?.entry.case==="message"?only.entry.value.body:undefined,"");
+  assert.equal(only?.attachments[0]?.providerAttachmentId,"only-attachment");
+  assert.equal(only?.attachments[0]?.sizeBytes,0n);
+  assert.equal(tail.body.entries[2]?.attachmentMetadataObserved,false);
+  const otherAttachments=(await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId:other.body.threadId,page:{pageSize:1}})).body.entries[0]?.attachments;
+  assert.equal(otherAttachments?.length,2);
+  assert.notEqual(otherAttachments?.[0]?.attachmentId,observed?.attachments[0]?.attachmentId);
+  const exactAttachmentRead=await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId,entryId:observed!.entryId,page:{pageSize:1}});
+  assert.deepEqual(exactAttachmentRead.body.entries[0]?.attachments,observed?.attachments);
   assert.equal((await fixtureRpcError(dispatch,rpc.getWebChatThread,tenantB,{threadId})).status,404);
   assert.equal((await fixtureRpcError(dispatch,rpc.listWebChatTimeline,tenantB,{threadId,page:{pageSize:25}})).status,404);
   const inbox=TelegramInboxService.method.listChannelInbox;
@@ -152,6 +190,7 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.equal(stored.length,1);
   assert.ok(stored[0]?.body_ciphertext);
   assert.equal(JSON.stringify(stored).includes(webChatFixtureBody),false);
+  console.log(JSON.stringify({event:"crm.native-web-chat-attachments",result:"PASS",atomic_ingress:true,canonical_replay:true,attachment_only:true,known_empty:true,unobserved:true,exact_source_scope:true,physical_file:false}));
 
   // Outbound intents are distinct from inbound observations and from actual
   // provider delivery. No test dispatches an external HTTP request.

@@ -23,6 +23,10 @@ export async function verifyBrowserWebChat({page,viewerPage,foreignPage,base,ten
   await page.getByRole("link",{name:/Посетитель visitor-1/}).click();
   await expect(page.getByRole("heading",{name:"Переписка Web Chat",exact:true})).toBeVisible();
   await expect(page.getByText(webChatFixtureBody,{exact:true})).toBeVisible();
+  await expect(page.getByText("Вложение · application/pdf",{exact:true})).toBeVisible();
+  await expect(page.getByText("Вложение · image/png",{exact:true})).toBeVisible();
+  await expect(page.getByText("Вложение · audio/ogg",{exact:true})).toBeVisible();
+  await expect(page.getByText("Только сведения источника — файл недоступен",{exact:true})).toHaveCount(3);
   await expect(page.getByText("Запрошена передача сотруднику",{exact:true})).toBeVisible();
   await expect(page.getByText("Приём сообщений остановлен. История сохранена.",{exact:true})).toBeVisible();
   await expect(page.getByText("Отправка подтверждена источником",{exact:true})).toBeVisible();
@@ -53,6 +57,7 @@ export async function verifyBrowserWebChat({page,viewerPage,foreignPage,base,ten
   await expect(page.getByRole("link",{name:/Manual Support /})).toHaveAttribute("href",linkedCase);
   await reloadDocument();
   await expect(page.getByText(webChatFixtureBody,{exact:true})).toBeVisible();
+  await expect(page.getByText("Вложение · image/png",{exact:true})).toBeVisible();
   await expect(page.getByText("Нет непрочитанных сообщений",{exact:true})).toBeVisible();
 
   await navigate("telegram","Telegram");

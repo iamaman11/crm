@@ -1,6 +1,6 @@
 import {useCallback,useState} from "react";
 import {Button,Card,FeedbackPanel,PageHeader} from "@ultimate-crm/ui";
-import {WebChatHandling,WebChatMessageOrigin,MemberRole,
+import {WebChatHandling,WebChatMessageOrigin,MemberRole,AttachmentAvailability,
   type WebChatSource,type WebChatThread,type WebChatTimelineEntry} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
@@ -79,7 +79,15 @@ function Entry({entry,identity,admin,refresh}:{entry:WebChatTimelineEntry;identi
   return <div className={styles.bubble}>
     {value.case==="handoff"?<strong>Запрошена передача сотруднику</strong>:value.case==="message"?<>
       <strong>{value.value.origin===WebChatMessageOrigin.BOT?"Бот":"Посетитель"}</strong>
-      <p>{value.value.body}</p>
+      {value.value.body&&<p>{value.value.body}</p>}
+      {entry.attachments.length>0&&<section aria-label="Вложения сообщения">
+        <ul className={styles.dialogs}>{entry.attachments.map(item=><li key={item.attachmentId}>
+          <strong>Вложение · {item.mediaType}</strong>
+          {item.sizeBytes!==undefined&&<p>{item.sizeBytes.toString()} байт</p>}
+          <p>{item.availability===AttachmentAvailability.METADATA_ONLY?"Только сведения источника — файл недоступен":item.availability===AttachmentAvailability.QUARANTINED?"Файл в карантине":"Доступность не подтверждена"}</p>
+        </li>)}</ul>
+      </section>}
+      {!entry.attachmentMetadataObserved&&<small>Источник не сообщил сведения о вложениях.</small>}
     </>:<p>Неизвестный тип наблюдения</p>}
     <small>{when(entry.occurredAtUnixNanos)}{entry.providerSequence!==undefined?" · № "+entry.providerSequence.toString():""}</small>
   </div>;
