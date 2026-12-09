@@ -7,6 +7,7 @@ import {api,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {PartyPicker,ContactPointPicker,PartyName} from "./Pickers";
+import {PartyAccountLinks} from "./PartyAccountLinks";
 import {contactHref,serviceHref} from "./routes";
 import styles from "./TelegramScreen.module.css";
 
@@ -70,6 +71,7 @@ export function WebChatParticipantLink({thread,admin,refresh}:{thread:WebChatThr
   const mutation=useMutation({storageKey:"crm.webchat.link.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
   if(thread.partyId&&thread.contactPointId)return <section aria-label="Связь с клиентом">
     <p>Связанный участник CRM: <PartyName partyId={thread.partyId}/> · <a href={contactHref(thread.contactPointId,thread.partyId)}>Контакт</a></p>
+    <PartyAccountLinks key={thread.partyId} partyId={thread.partyId}/>
     <MutationNotice state={mutation}/>
   </section>;
   return <section aria-label="Связь с клиентом">

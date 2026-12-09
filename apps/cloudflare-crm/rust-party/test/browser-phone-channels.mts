@@ -59,6 +59,13 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   const replyHash="telegram?channel=phone&source="+encodeURIComponent(phoneReplySource)+"&thread="+encodeURIComponent(String(browserThread.thread_id));
   await viewerPage.goto(base+"/#"+replyHash);
   await expect(viewerPage.getByRole("link",{name:"Подтверждённый контакт",exact:true})).toBeVisible();
+  const associated=await sql("SELECT a.id,a.name FROM crm_account_records a WHERE a.tenant=? AND EXISTS(SELECT 1 FROM json_each(a.state,'$.party_associations') p JOIN crm_phone_participant_links l ON l.tenant=a.tenant AND l.party_id=json_extract(p.value,'$.party_id') JOIN crm_phone_threads t ON t.tenant=l.tenant AND t.source_id=l.source_id AND t.participant_source_id=l.participant_source_id WHERE t.thread_id=?)",tenantA,String(browserThread.thread_id));
+  assert.ok(associated.length>=2);
+  const accountLinks=viewerPage.getByRole("region",{name:"Связанные карточки клиентов",exact:true});
+  for(const account of associated)
+    await expect(accountLinks.locator('a[href="#accounts/'+encodeURIComponent(String(account.id))+'"]')).toHaveText(String(account.name));
+  await expect(accountLinks.getByRole("link")).toHaveCount(associated.length);
+  checkpoint("W9D mobile SMS original Account associations");
   const composer=viewerPage.getByRole("region",{name:"Ответ на SMS",exact:true});
   const replyBody=composer.getByRole("textbox",{name:"Ответ на SMS",exact:true});
   await expect(replyBody).toBeVisible();

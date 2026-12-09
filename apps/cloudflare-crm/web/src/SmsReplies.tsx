@@ -7,6 +7,7 @@ import {api,newId} from "./api";
 import {allMembers,humanMember} from "./memberCatalog";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {PartyPicker,ContactPointPicker,PartyName} from "./Pickers";
+import {PartyAccountLinks} from "./PartyAccountLinks";
 import {contactHref,serviceHref} from "./routes";
 import styles from "./TelegramScreen.module.css";
 
@@ -86,6 +87,7 @@ export function PhoneThreadControls({thread,admin,refresh}:{thread:PhoneThread;a
       </details>}
       <MutationNotice state={link}/>
     </>}
+    {thread.partyId&&thread.contactPointId&&<PartyAccountLinks key={thread.partyId} partyId={thread.partyId}/>}
     <p>Ответственный: {thread.assignedIdentity??"не назначен"}</p>
     {admin&&<form className={styles.settingsForm} onSubmit={event=>{
       event.preventDefault();if(!employee||assign.busy||assign.pending)return;

@@ -48,6 +48,13 @@ export async function verifyBrowserWebChat({page,viewerPage,foreignPage,base,ten
   const originalCaseId=new URL(linkedCase,base).hash.split("?")[1];
   const caseId=new URLSearchParams(originalCaseId).get("caseId");
   assert.ok(caseId);
+  const accountLinks=page.getByRole("region",{name:"Связанные карточки клиентов",exact:true});
+  const accounts=await sql("SELECT a.id,a.name FROM crm_account_records a WHERE a.tenant=? AND EXISTS(SELECT 1 FROM json_each(a.state,'$.party_associations') p WHERE json_extract(p.value,'$.party_id')=(SELECT party_id FROM crm_support_cases WHERE tenant=? AND subject LIKE 'Manual Support %' AND id=?))",tenantA,tenantA,caseId);
+  assert.ok(accounts.length>=2,"fixture must include multiple explicit account associations");
+  for(const account of accounts)
+    await expect(accountLinks.locator('a[href="#accounts/'+encodeURIComponent(String(account.id))+'"]')).toHaveText(String(account.name));
+  await expect(accountLinks.getByRole("link")).toHaveCount(accounts.length);
+  checkpoint("W9D Web Chat original Account associations, no inferred account");
   const clearing=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(caseLink))&&r.request().method()==="POST");
   await page.getByRole("button",{name:"Убрать связь с обращением",exact:true}).click();
   await assertMutation(await clearing,caseLink.name);
@@ -90,9 +97,11 @@ export async function verifyBrowserWebChat({page,viewerPage,foreignPage,base,ten
   await expect(viewerPage.getByRole("button",{name:"Назначить сотрудника",exact:true})).toHaveCount(0);
   await viewerPage.reload();
   await expect(viewerPage.getByText("Запрошена передача сотруднику",{exact:true})).toBeVisible();
+  await expect(viewerPage.getByRole("region",{name:"Связанные карточки клиентов",exact:true}).getByRole("link")).toHaveCount(accounts.length);
   await foreignPage.goto(base+"/#"+threadHash);
   await expect(foreignPage.getByText("Диалог недоступен по текущим правам.",{exact:true})).toBeVisible();
   await expect(foreignPage.getByText(webChatFixtureBody,{exact:true})).toHaveCount(0);
+  await expect(foreignPage.getByRole("region",{name:"Связанные карточки клиентов",exact:true})).toHaveCount(0);
   await expect(foreignPage.getByText("Вложение · image/png",{exact:true})).toHaveCount(0);
   checkpoint("W9D Web Chat signed transcript, common Inbox, read receipt and mobile reload");
 }
