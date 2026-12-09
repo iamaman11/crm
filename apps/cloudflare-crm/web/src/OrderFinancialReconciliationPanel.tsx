@@ -76,6 +76,7 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
   const currency=order.quoteCalculation?.currencyCode??"";
   const listed=list.data?.reconciliations.find(x=>x.reconciliationId===selectedId);
   const current=(detail.data?.reconciliationId===selectedId?detail.data:listed) as OrderFinancialReconciliation|undefined;
+  const validSourceSequence=/^[1-9]\d{0,18}$/.test(sourceSequence)&&BigInt(sourceSequence)<=9223372036854775807n;
   const canRequest=!!currency&&!!invoiceReference.trim()&&/^[1-9]\d{0,18}$/.test(amount)
     &&BigInt(amount)<=9223372036854775807n
     &&(direction!==OrderFinancialDirection.REFUND||!!returnIntentId);
@@ -98,7 +99,7 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
   };
   const submitObservation=()=>{
     if(!current||!sourceEventReference.trim()||!evidenceReference.trim()||!reason.trim()
-      ||!(/^[1-9]\d{0,18}$/.test(sourceSequence))||!timestamp(occurredAt))return;
+      ||!validSourceSequence||!timestamp(occurredAt))return;
     const action=observationStatus===OrderFinancialObservationStatus.VOID
       ?OrderFinancialAction.VOID
       :(current.observation?OrderFinancialAction.CORRECT:OrderFinancialAction.OBSERVE);
@@ -124,8 +125,8 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
       <p><strong>{directionLabel(item.direction)}</strong> · {orderMoney(order.quoteCalculation,item.amount)} · {sourceLabel(item.sourceSystem)} · {statusLabel(item.status)}</p>
       <p>Счёт: {item.invoiceReference} · Платёж: {item.paymentReference||"—"} · Налог: {item.taxReference||"—"} · ERP: {item.erpReference||"—"}</p>
       <p>Quote {item.quoteId} / редакция {item.quoteRevision.toString()} · Order v{item.orderVersion.toString()}
-        {item.contractId?(" · Contract "+item.contractId+" v"+item.contractVersion?.toString()):""}
-        {item.documentId?(" · Document "+item.documentId+" v"+item.documentVersion?.toString()):""}</p>
+        {item.contractId?(" · Contract "+item.contractId+" v"+item.contractVersion?.toString()+" / Order v"+item.contractOrderVersion?.toString()):""}
+        {item.documentId?(" · Document "+item.documentId+" v"+item.documentVersion?.toString()+" / source Order v"+item.documentSourceVersion?.toString()):""}</p>
       {item.returnIntentId&&<p>Связанное намерение возврата: {item.returnIntentId}</p>}
       <Button variant="secondary" disabled={busy||detail.busy} onClick={()=>{setSelectedId(item.reconciliationId);setSourceSequence(String(item.lastSourceSequence+1n));}}>
         {selectedId===item.reconciliationId?"Обновить историю":"Открыть историю"}
@@ -164,7 +165,7 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
             <TextField label="Обоснование" value={reason} onChange={e=>setReason(e.target.value)}/>
           </FormGrid>
           <Button disabled={busy||!sourceEventReference.trim()||!evidenceReference.trim()||!reason.trim()
-            ||!(/^[1-9]\d{0,18}$/.test(sourceSequence))||!timestamp(occurredAt)}
+            ||!validSourceSequence||!timestamp(occurredAt)}
             onClick={submitObservation}>Сохранить наблюдение</Button>
         </>}
       </>}

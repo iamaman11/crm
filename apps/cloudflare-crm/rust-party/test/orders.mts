@@ -449,6 +449,7 @@ export async function verifyOrderFinancialLineage(
   assert.equal(documentLinked.documentId,document.id);
   assert.equal(documentLinked.documentVersion,BigInt(document.version));
   assert.equal(documentLinked.documentSourceVersion,BigInt(document.sourceVersion));
+  let crossOrderContractDenied=false;
   if(contract.orderId!==document.orderId){
     const order=(await fixtureRpc(f.dispatch,rpc.getOrder,f.viewer,{orderId:document.orderId})).body.order!;
     const currency=order.quoteCalculation?.currencyCode;
@@ -460,9 +461,10 @@ export async function verifyOrderFinancialLineage(
       invoiceReference:"INV-CROSS-"+randomUUID(),contractId:contract.id,
       contractVersion:BigInt(contract.version),contractOrderVersion:BigInt(contract.orderVersion),precondition:key()
     })).status),"A Contract from another Order cannot be attached to a financial intent");
+    crossOrderContractDenied=true;
   }
   console.log(JSON.stringify({event:"crm.native.order-financial-lineage",result:"PASS",
-    quote_revision:true,contract_version:true,document_version:true,cross_order_contract_denied:true}));
+    quote_revision:true,contract_version:true,document_version:true,cross_order_contract_denied:crossOrderContractDenied}));
 }
 
 async function verifySettlement(f:Fixture,orderId:string,cancelOrderId:string){
