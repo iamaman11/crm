@@ -233,7 +233,7 @@ export async function verifyOrders(f:Fixture){
   const linkRequest={orderId,expectedOrderVersion:intentOrder.version,action:OrderSettlementAction.RECORD,
     source:OrderSettlementSource.BANK_STATEMENT,sourceReference:"linked-refund/"+randomUUID(),
     fact:{direction:OrderSettlementDirection.REFUND,returnIntentId:linkedId,amount:{minorUnits:3n,currencyCode:"USD"},
-      occurredAt:ts(Date.now()-1000),evidenceReference:"operator-refund-evidence"},
+      occurredAt:ts(Date.now()),evidenceReference:"operator-refund-evidence"},
     reason:"Recorded partial refund evidence",precondition:pre(beforeSettlement.version)};
   assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,viewer,linkRequest)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.applyOrderSettlement,tenantB,linkRequest)).status,404);
@@ -351,7 +351,7 @@ export async function verifyOrders(f:Fixture){
     reconciliationId:financialId,action:OrderFinancialAction.CORRECT,
     observation:{status:OrderFinancialObservationStatus.SOURCE_REPORTED,origin:OrderFinancialEvidenceOrigin.FIXTURE,
       sourceEventReference:"fixture:erp-event/"+randomUUID(),sourceSequence:2n,
-      amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()-500),
+      amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()),
       evidenceReference:"fixture:erp-row/"+randomUUID(),reason:"Fixture reports paid; not provider verified"},
     precondition:pre(2n)
   });
@@ -363,7 +363,7 @@ export async function verifyOrders(f:Fixture){
     reconciliationId:financialId,action:OrderFinancialAction.VOID,
     observation:{status:OrderFinancialObservationStatus.VOID,origin:OrderFinancialEvidenceOrigin.FIXTURE,
       sourceEventReference:"fixture:void/"+randomUUID(),sourceSequence:3n,
-      amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()-300),
+      amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()),
       evidenceReference:"fixture:void-row/"+randomUUID(),reason:"Fixture reports void"},
     precondition:pre(3n)
   });
@@ -372,7 +372,7 @@ export async function verifyOrders(f:Fixture){
     reconciliationId:financialId,action:OrderFinancialAction.CORRECT,
     observation:{status:OrderFinancialObservationStatus.SOURCE_REPORTED,origin:OrderFinancialEvidenceOrigin.FIXTURE,
       sourceEventReference:"fixture:correction/"+randomUUID(),sourceSequence:4n,
-      amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()-200),
+      amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()),
       evidenceReference:"fixture:correction-row/"+randomUUID(),reason:"Later ordered correction; still unverified"},
     precondition:pre(4n)
   });
@@ -799,7 +799,7 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.getByRole("button",{name:"Открыть историю",exact:true}).click();
       await page.getByLabel("ID события источника",{exact:true}).fill("manual:browser/"+randomUUID());
       await page.getByLabel("Порядковый номер события",{exact:true}).fill("1");
-      await page.getByLabel("Дата события источника",{exact:true}).fill(new Date(Date.now()-1000).toISOString());
+      await page.getByLabel("Дата события источника",{exact:true}).fill(new Date().toISOString());
       await page.getByLabel("Ссылка на подтверждающий материал",{exact:true}).fill("bank-statement/browser-row-1");
       await page.getByLabel("Обоснование",{exact:true}).fill("Оператор сверил выписку; платёж не проверен CRM");
       await page.getByLabel("Состояние источника",{exact:true}).selectOption(String(OrderFinancialObservationStatus.SOURCE_REPORTED));

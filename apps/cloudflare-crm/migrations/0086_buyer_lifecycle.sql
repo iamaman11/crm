@@ -303,6 +303,9 @@ CREATE INDEX crm_order_financial_reconciliation_list
 CREATE UNIQUE INDEX crm_order_financial_source_event_identity
   ON crm_order_financial_reconciliation_events(tenant,source_system,source_event_reference)
   WHERE source_event_reference IS NOT NULL;
+CREATE UNIQUE INDEX crm_order_financial_refund_intent_identity
+  ON crm_order_financial_reconciliation_events(tenant,json_extract(state,'$.return_intent_id'))
+  WHERE action='request' AND json_extract(state,'$.direction')='refund';
 CREATE VIEW crm_order_financial_reconciliation_heads AS
 SELECT e.* FROM crm_order_financial_reconciliation_events e
 WHERE NOT EXISTS(SELECT 1 FROM crm_order_financial_reconciliation_events n
@@ -321,6 +324,12 @@ BEFORE INSERT ON crm_order_financial_reconciliation_events BEGIN
     OR json_extract(NEW.event,'$.source_system') IS NOT NEW.source_system
     OR json_extract(NEW.event,'$.actor') IS NOT NEW.actor
     OR json_extract(NEW.event,'$.request_id') IS NOT NEW.request_id
+    OR json_extract(NEW.event,'$.source_event_reference') IS NOT NEW.source_event_reference
+    OR json_extract(NEW.event,'$.source_sequence') IS NOT NEW.source_sequence
+    OR json_extract(NEW.event,'$.observation.source_event_reference') IS NOT NEW.source_event_reference
+    OR json_extract(NEW.event,'$.observation.source_sequence') IS NOT NEW.source_sequence
+    OR json_extract(NEW.event,'$.observation.status') IS NOT json_extract(NEW.state,'$.observation.status')
+    OR json_extract(NEW.event,'$.observation.origin') IS NOT json_extract(NEW.state,'$.observation.origin')
     OR json_type(NEW.state,'$.events') IS NOT NULL
     OR json_type(NEW.state,'$.last_source_sequence') IS NOT 'integer'
     THEN RAISE(ABORT,'ORDERS_FINANCIAL_SNAPSHOT_INVALID') END;
@@ -341,7 +350,8 @@ BEFORE INSERT ON crm_order_financial_reconciliation_events BEGIN
       AND json_extract(o.quote_snapshot,'$.quote.quote_id')=json_extract(NEW.state,'$.quote_id')
       AND json_extract(o.quote_snapshot,'$.quote.revision')=json_extract(NEW.state,'$.quote_revision')
       AND json_extract(o.quote_snapshot,'$.quote.calculation.currency_code')=json_extract(NEW.state,'$.currency_code')
-      AND json_extract(o.quote_snapshot,'$.quote.calculation.currency_precision')=json_extract(NEW.state,'$.currency_precision'))
+      AND json_extract(o.quote_snapshot,'$.quote.calculation.currency_precision')=json_extract(NEW.state,'$.currency_precision')
+      AND CAST(json_extract(o.quote_snapshot,'$.quote.calculation.net_minor') AS INTEGER)>=json_extract(NEW.state,'$.amount_minor'))
     OR (json_extract(NEW.state,'$.direction')='receipt' AND json_type(NEW.state,'$.return_intent_id') IS NOT 'null')
     OR (json_extract(NEW.state,'$.direction')='refund' AND NOT EXISTS(SELECT 1 FROM crm_order_return_intent_heads i
       WHERE i.tenant=NEW.tenant AND i.order_id=NEW.order_id AND i.intent_id=json_extract(NEW.state,'$.return_intent_id')
