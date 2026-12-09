@@ -417,7 +417,8 @@ export async function verifyOrders(f:Fixture){
 export async function verifyOrderFinancialLineage(
   f:Pick<Fixture,"dispatch"|"sql"|"admin"|"viewer"|"tenantB">,
   contract:{id:string;orderId:string;version:number;orderVersion:number},
-  document:{id:string;orderId:string;version:number;sourceVersion:number}
+  document:{id:string;orderId:string;version:number;sourceVersion:number},
+  otherOrderId:string
 ){
   const rpc=OrderService.method;
   type FinancialLineageLink={contractId?:string;contractVersion?:bigint;contractOrderVersion?:bigint;documentId?:string;documentVersion?:bigint;documentSourceVersion?:bigint};
@@ -431,7 +432,8 @@ export async function verifyOrderFinancialLineage(
       $typeName:"crm.orders.v2.RequestOrderFinancialReconciliationRequest",
       orderId,reconciliationId,expectedOrderVersion:order.version,direction:OrderFinancialDirection.RECEIPT,
       amount:{$typeName:"crm.core.v2.ExactMoney",minorUnits:1n,currencyCode:currency},sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
-      invoiceReference:"INV-LINEAGE-"+randomUUID(),precondition:{$typeName:"crm.core.v2.MutationPrecondition",...key()}
+      invoiceReference:"INV-LINEAGE-"+randomUUID(),paymentReference:"",taxReference:"",erpReference:"",
+      precondition:{$typeName:"crm.core.v2.MutationPrecondition",...key()}
     };
     const response=await fixtureRpc(f.dispatch,rpc.requestOrderFinancialReconciliation,f.admin,request);
     assert.equal(response.body.reconciliation?.quoteId,order.quoteId);
@@ -453,22 +455,28 @@ export async function verifyOrderFinancialLineage(
   assert.equal(documentLinked.documentId,document.id);
   assert.equal(documentLinked.documentVersion,BigInt(document.version));
   assert.equal(documentLinked.documentSourceVersion,BigInt(document.sourceVersion));
-  let crossOrderContractDenied=false;
-  if(contract.orderId!==document.orderId){
-    const order=(await fixtureRpc(f.dispatch,rpc.getOrder,f.viewer,{orderId:document.orderId})).body.order!;
-    const currency=order.quoteCalculation?.currencyCode;
-    assert.ok(currency);
-    assert.ok([400,409].includes((await fixtureRpcError(f.dispatch,rpc.requestOrderFinancialReconciliation,f.admin,{
-      orderId:document.orderId,reconciliationId:"financial-cross-contract-"+randomUUID(),
-      expectedOrderVersion:order.version,direction:OrderFinancialDirection.RECEIPT,
-      amount:{minorUnits:1n,currencyCode:currency},sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
-      invoiceReference:"INV-CROSS-"+randomUUID(),contractId:contract.id,
-      contractVersion:BigInt(contract.version),contractOrderVersion:BigInt(contract.orderVersion),precondition:key()
-    })).status),"A Contract from another Order cannot be attached to a financial intent");
-    crossOrderContractDenied=true;
-  }
+  const otherOrder=(await fixtureRpc(f.dispatch,rpc.getOrder,f.viewer,{orderId:otherOrderId})).body.order!;
+  assert.ok(otherOrder);
+  const otherCurrency=otherOrder.quoteCalculation?.currencyCode;
+  assert.ok(otherCurrency);
+  const crossOrderContract=await fixtureRpcError(f.dispatch,rpc.requestOrderFinancialReconciliation,f.admin,{
+    orderId:otherOrderId,reconciliationId:"financial-cross-contract-"+randomUUID(),
+    expectedOrderVersion:otherOrder.version,direction:OrderFinancialDirection.RECEIPT,
+    amount:{minorUnits:1n,currencyCode:otherCurrency},sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
+    invoiceReference:"INV-CROSS-CONTRACT-"+randomUUID(),contractId:contract.id,
+    contractVersion:BigInt(contract.version),contractOrderVersion:otherOrder.version,precondition:key()
+  });
+  assert.ok([400,409].includes(crossOrderContract.status),"A Contract from another Order cannot be attached to a financial intent");
+  const crossOrderDocument=await fixtureRpcError(f.dispatch,rpc.requestOrderFinancialReconciliation,f.admin,{
+    orderId:otherOrderId,reconciliationId:"financial-cross-document-"+randomUUID(),
+    expectedOrderVersion:otherOrder.version,direction:OrderFinancialDirection.RECEIPT,
+    amount:{minorUnits:1n,currencyCode:otherCurrency},sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
+    invoiceReference:"INV-CROSS-DOCUMENT-"+randomUUID(),documentId:document.id,
+    documentVersion:BigInt(document.version),documentSourceVersion:otherOrder.version,precondition:key()
+  });
+  assert.ok([400,409].includes(crossOrderDocument.status),"A payment-request document from another Order cannot be attached");
   console.log(JSON.stringify({event:"crm.native.order-financial-lineage",result:"PASS",
-    quote_revision:true,contract_version:true,document_version:true,cross_order_contract_denied:crossOrderContractDenied}));
+    quote_revision:true,contract_version:true,document_version:true,cross_order_contract_denied:true,cross_order_document_denied:true}));
 }
 
 async function verifySettlement(f:Fixture,orderId:string,cancelOrderId:string){

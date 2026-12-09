@@ -367,9 +367,12 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  assert.ok(typeof issuedDocument?.document_id==="string"&&typeof issuedDocument.source_id==="string"&&typeof issuedDocument.account_id==="string"&&typeof issuedDocument.source_version==="number");
  const issuedDocumentVersion=issuedDocument.version;
  assert.ok(typeof issuedDocumentVersion==="number");
+ const otherFinancialOrder=(await sql("SELECT order_id FROM crm_order_records WHERE tenant=? AND order_id LIKE 'order-cancel-%' AND order_id<>? ORDER BY order_id LIMIT 1","tenant-a",settlementOrderId))[0]?.order_id;
+ assert.ok(typeof otherFinancialOrder==="string");
  await verifyOrderFinancialLineage({dispatch:rpcFetch,sql,admin,viewer,tenantB},
    {id:contractFixtureId,orderId:String(contractSeed.order_id),version:Number(contractSeed.version),orderVersion:Number(contractSeed.order_version)},
-   {id:String(issuedDocument.document_id),orderId:String(issuedDocument.source_id),version:issuedDocumentVersion,sourceVersion:Number(issuedDocument.source_version)});
+   {id:String(issuedDocument.document_id),orderId:String(issuedDocument.source_id),version:issuedDocumentVersion,sourceVersion:Number(issuedDocument.source_version)},
+   otherFinancialOrder);
  const documentEvents=await sql("SELECT * FROM crm_document_events WHERE tenant=? AND document_id=? ORDER BY version","tenant-a",issuedDocument.document_id);
  const documentTemplates=await sql("SELECT DISTINCT t.* FROM crm_document_templates t JOIN crm_document_events e ON e.tenant=t.tenant AND e.template_id=t.template_id AND e.template_revision=t.revision WHERE e.tenant=? AND e.document_id=? ORDER BY t.revision","tenant-a",issuedDocument.document_id);
  const documentOrderEvents=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? AND version<=CAST(? AS INTEGER) ORDER BY version","tenant-a",issuedDocument.source_id,String(issuedDocument.source_version));
