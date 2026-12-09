@@ -11,6 +11,7 @@ import {verifyExternalCalendar} from "./external-calendar.mts";
 import {verifyWebChat} from "./web-chat.mts";
 import {verifyPhoneChannels} from "./phone-channels.mts";
 import {verifyMessageComposition} from "./message-composition.mts";
+import {verifyCommunicationPreferences} from "./communication-preferences.mts";
 import {verifyExternalCalendarUpgrade} from "./external-calendar-upgrade.mts";
 import {verifySavedViews} from "./saved-views.mts";
 import {verifyPipeline} from "./pipeline.mts";
@@ -317,6 +318,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyWebChat({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService,...webChatCaseFixture});
  await verifyPhoneChannels({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService,...webChatCaseFixture});
  await verifyMessageComposition({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService});
+ await verifyCommunicationPreferences({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,partyId:browserPartyId});
  await typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runScheduled,adminIdentity:"native-a@example.test",foreignAccount,forecastReviewer});
  const salesAuditBeforeFilter=number((await sql("SELECT COUNT(*) AS n FROM crm_audit"))[0]?.n);
  const collectDeals=(pageSize:number,filter:{accountId?:string}={})=>collectFixturePages(async pageToken=>{
