@@ -50,6 +50,7 @@ export async function verifyExternalCalendarUpgrade(cwd:string){
     assert.ok((await sql("PRAGMA table_info(crm_web_chat_timeline)")).some(row=>row.name==='attachments_json'));
     assert.deepEqual((await sql("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('crm_message_templates','crm_employee_signatures','crm_message_composition_receipts') ORDER BY name")).map(row=>row.name),['crm_employee_signatures','crm_message_composition_receipts','crm_message_templates']);
     assert.deepEqual((await sql("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('crm_contact_preferences','crm_contact_preference_receipts') ORDER BY name")).map(row=>row.name),['crm_contact_preference_receipts','crm_contact_preferences']);
+    assert.deepEqual((await sql("SELECT name FROM sqlite_master WHERE name IN ('crm_email_draft_revisions','crm_email_current_drafts','crm_email_all_mutation_receipts') ORDER BY name")).map(row=>row.name),['crm_email_all_mutation_receipts','crm_email_current_drafts','crm_email_draft_revisions']);
     assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),[...frozen,target]);
     await worker.applyD1Migrations("DB");
     assert.deepEqual(await snapshot(),before);

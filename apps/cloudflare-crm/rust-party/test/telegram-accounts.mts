@@ -160,6 +160,45 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal(draftStorage.length, 2);
   assert.ok(draftStorage.every(row => row.state === "local_only" && row.thread_id === draftId));
   assert.ok(draftStorage.every(row => !String(row.cipher).toLowerCase().includes(Buffer.from(draftInput.body).toString("hex"))));
+  // Update the same local resource, then discard a separate continuation.
+  const update={accountId:emailId,draftId:replyId,recipient:"Contact+tag@example.test",subject:"Edited local continuation",
+    body:"Edited local content "+randomUUID(),precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}};
+  for(const token of [emailReaderJwt,admin,viewer,tenantB]){
+    assert.equal((await fixtureRpcError(dispatch,emailRpc.updateEmailDraft,token,update)).status,403);
+    assert.equal((await fixtureRpcError(dispatch,emailRpc.discardEmailDraft,token,{accountId:emailId,draftId:replyId,precondition:update.precondition})).status,403);
+  }
+  const edited=await fixtureRpc(dispatch,emailRpc.updateEmailDraft,owner,update);
+  receipt(edited.body.receipt,edited,2n);
+  assert.equal((await fixtureRpc(dispatch,emailRpc.updateEmailDraft,owner,update)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.updateEmailDraft,owner,{...update,body:"different"})).status,400);
+  const changed=await fixtureRpc(dispatch,emailRpc.getEmailDraft,emailReaderJwt,{accountId:emailId,draftId:replyId});
+  assert.equal(changed.body.body,update.body);
+  assert.equal(changed.body.draft?.version,2n);
+  assert.equal(changed.body.draft?.authorIdentity,ownerEmail);
+  assert.equal(changed.body.draft?.threadId,draftId);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.updateEmailDraft,owner,{...update,precondition:{idempotencyKey:randomUUID(),expectedVersion:1n}})).status,400);
+  const updateReceipt=await fixtureRpc(dispatch,emailRpc.getEmailMutationReceipt,owner,{receiptIdempotencyKey:update.precondition.idempotencyKey});
+  assert.equal(updateReceipt.body.confirmedMutation?.originalRequestId,edited.body.receipt?.requestId);
+  assert.equal((await fixtureRpc(dispatch,emailRpc.getEmailMutationReceipt,emailReaderJwt,{receiptIdempotencyKey:update.precondition.idempotencyKey})).body.confirmedMutation,undefined);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.createEmailDraft,owner,{...draftInput,draftId:randomUUID(),precondition:{idempotencyKey:update.precondition.idempotencyKey}})).status,400);
+  const discard={accountId:emailId,draftId:replyId,precondition:{idempotencyKey:randomUUID(),expectedVersion:2n}};
+  await sql("CREATE TRIGGER fixture_email_discard_rollback BEFORE INSERT ON crm_audit WHEN NEW.action='communications.email.draft.discard' BEGIN SELECT RAISE(ABORT,'FIXTURE_EMAIL_DISCARD'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,emailRpc.discardEmailDraft,owner,discard)).status,503);
+    assert.equal((await fixtureRpc(dispatch,emailRpc.getEmailDraft,owner,{accountId:emailId,draftId:replyId})).body.draft?.version,2n);
+    assert.equal((await fixtureRpc(dispatch,emailRpc.getEmailMutationReceipt,owner,{receiptIdempotencyKey:discard.precondition.idempotencyKey})).body.confirmedMutation,undefined);
+  }finally{await sql("DROP TRIGGER fixture_email_discard_rollback");}
+  const discarded=await fixtureRpc(dispatch,emailRpc.discardEmailDraft,owner,discard);
+  receipt(discarded.body.receipt,discarded,3n);
+  assert.equal((await fixtureRpc(dispatch,emailRpc.discardEmailDraft,owner,discard)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpc(dispatch,emailRpc.getEmailMutationReceipt,owner,{receiptIdempotencyKey:discard.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,3n);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.getEmailDraft,owner,{accountId:emailId,draftId:replyId})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.updateEmailDraft,owner,{...update,precondition:{idempotencyKey:randomUUID(),expectedVersion:3n}})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,emailRpc.createEmailDraft,owner,{...draftInput,draftId:randomUUID(),parentDraftId:replyId,precondition:{idempotencyKey:randomUUID()}})).status,403);
+  assert.deepEqual((await fixtureRpc(dispatch,emailRpc.listEmailDrafts,owner,{accountId:emailId,threadId:draftId,page:{pageSize:25}})).body.drafts.map(d=>d.draftId),[draftId]);
+  assert.deepEqual(await sql("SELECT version,operation FROM crm_email_draft_revisions WHERE tenant='tenant-a' AND draft_id=? ORDER BY version",replyId),[{version:2,operation:"draft.update"},{version:3,operation:"draft.discard"}]);
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.native-email-draft-lifecycle",result:"PASS",versioned_edit:true,discard_hidden:true,receipt_recovery:true,rollback:true,physical_send:false}));
   // Seed the encrypted storage boundary only: no authorized Email adapter
   // is present in this fixture or deployed runtime. Prove real owner reads.
   const observationDomain = "crm-email-observation-v1";
