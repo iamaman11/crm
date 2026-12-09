@@ -281,7 +281,14 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal(history.length,Number(voided.version));
   assert.equal(history.at(-1)?.action,"void");
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_receipts WHERE tenant=? AND resource_type='document' AND resource_id=?","tenant-a",winner.documentId))[0]?.n,Number(voided.version));
-  assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",winner.documentId))[0]?.n,Number(voided.version));
+  // Document lifecycle and artifact policy are separate version streams
+  // sharing the same audit subject. Require exactly one correlated audit
+  // entry for each event in each stream, and no extra entries.
+  const lifecycleAudit=await sql("SELECT e.version,COUNT(a.id) n FROM crm_document_events e LEFT JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.document_id AND a.request_id=e.request_id AND a.action='documents.document.'||e.action WHERE e.tenant=? AND e.document_id=? GROUP BY e.version ORDER BY e.version","tenant-a",winner.documentId);
+  assert.deepEqual(lifecycleAudit,Array.from({length:Number(voided.version)},(_,i)=>({version:i+1,n:1})));
+  const policyAudit=await sql("SELECT e.version,COUNT(a.id) n FROM crm_document_artifact_policy_events e LEFT JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.document_id AND a.request_id=e.request_id AND a.action='documents.artifact_policy.set' WHERE e.tenant=? AND e.document_id=? GROUP BY e.version ORDER BY e.version","tenant-a",winner.documentId);
+  assert.deepEqual(policyAudit,Array.from({length:5},(_,i)=>({version:i+1,n:1})));
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",winner.documentId))[0]?.n,Number(voided.version)+policyAudit.length);
   await assert.rejects(sql("UPDATE crm_document_events SET state='{}' WHERE tenant=? AND document_id=?","tenant-a",winner.documentId));
   await assert.rejects(sql("DELETE FROM crm_document_receipts WHERE tenant=? AND resource_id=?","tenant-a",winner.documentId));
   await assert.rejects(sql("INSERT INTO crm_document_receipts(tenant,key,digest,state,resource_type,resource_id,resource_version,original_request_id) VALUES(?,?,?,?,?,?,?,?)","tenant-a","fake-receipt-"+randomUUID(),"a".repeat(64),"{}","document","absent-document", "1","fake-request"));
