@@ -61,6 +61,8 @@ mod external_calendar;
 #[cfg(feature = "native")]
 mod web_chat;
 #[cfg(feature = "native")]
+mod message_composition;
+#[cfg(feature = "native")]
 mod phone_channels;
 #[cfg(feature = "native")]
 mod identity_resolution;
@@ -440,6 +442,36 @@ impl RpcPolicy {
 
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
+    (
+        "/crm.communications.v2.MessageCompositionService/SaveMessageTemplate",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.MessageCompositionService/ListMessageTemplates",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.MessageCompositionService/SetMySignature",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.MessageCompositionService/GetMySignature",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.MessageCompositionService/GetCompositionReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
     (
         "/crm.communications.v2.PhoneChannelsService/AuthorizeCallMedia",
         RpcPolicy {

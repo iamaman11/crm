@@ -83,6 +83,7 @@ mod task_handlers;
 mod telegram_handlers;
 mod external_calendar_handlers;
 mod web_chat_handlers;
+mod message_composition_handlers;
 mod phone_channels_handlers;
 use overview_handlers::Customer360V2Service;
 use proto::crm::customer_360::v2 as overview_wire;
@@ -2099,6 +2100,11 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(phone_channels_handlers::PhoneChannelsV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(message_composition_handlers::MessageCompositionV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),

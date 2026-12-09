@@ -469,6 +469,31 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.PhoneChannelsService.ListCallMedia
+    - id: communications.composition.save-message-template
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.MessageCompositionService.SaveMessageTemplate
+    - id: communications.composition.list-message-templates
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.MessageCompositionService.ListMessageTemplates
+    - id: communications.composition.set-my-signature
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.MessageCompositionService.SetMySignature
+    - id: communications.composition.get-my-signature
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.MessageCompositionService.GetMySignature
+    - id: communications.composition.get-composition-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.MessageCompositionService.GetCompositionReceipt
   events: []
   objects:
     - communications.telegram_account
@@ -505,6 +530,8 @@ provides:
     - communications.call_media_observation
     - communications.sms_reply_grant
     - communications.sms_reply
+    - communications.message_template
+    - communications.employee_signature
   ui_extensions: []
 consumes:
   capabilities: []
@@ -545,6 +572,8 @@ storage:
     - communications.call_media_observation
     - communications.sms_reply_grant
     - communications.sms_reply
+    - communications.message_template
+    - communications.employee_signature
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -595,3 +624,5 @@ lifecycle:
     - communications.call_media_observation
     - communications.sms_reply_grant
     - communications.sms_reply
+    - communications.message_template
+    - communications.employee_signature
