@@ -5,7 +5,7 @@ use crate::{
     bind,
     email_inbox::{DraftRow, ObservationRow, decode_draft, decode_observation},
     telegram_accounts::OwnerConnectionError,
-    telegram_messages::{decrypt_message, decrypt_web_chat_body, decrypt_phone_body},
+    telegram_messages::{decrypt_message, decrypt_phone_body, decrypt_web_chat_body},
 };
 use crm_communications::{ChannelContentQuery, EmailAccountId, EmailDraftId, MessageDirection};
 use serde::Deserialize;
@@ -173,16 +173,22 @@ pub(crate) async fn search_channel_content(
             "web_chat" if valid_web_chat_id(id, "web-chat-entry-") => {}
             "sms" if valid_web_chat_id(id, "phone-record-") => {}
             "sms_reply" => {
-                if id.is_empty() || !id.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.')) {
+                if id.is_empty()
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                {
                     return Err(OwnerConnectionError::InvalidInput);
                 }
-                crm_module_sdk::RecordId::try_new(id.to_owned()).map_err(|_|OwnerConnectionError::InvalidInput)?;
+                crm_module_sdk::RecordId::try_new(id.to_owned())
+                    .map_err(|_| OwnerConnectionError::InvalidInput)?;
             }
             "web_chat_reply" => {
-                if id.contains(':') || id.contains('/') || id.trim()!=id {
+                if id.contains(':') || id.contains('/') || id.trim() != id {
                     return Err(OwnerConnectionError::InvalidInput);
                 }
-                crm_module_sdk::RecordId::try_new(id.to_owned()).map_err(|_|OwnerConnectionError::InvalidInput)?;
+                crm_module_sdk::RecordId::try_new(id.to_owned())
+                    .map_err(|_| OwnerConnectionError::InvalidInput)?;
             }
             "observation"
                 if id.len() == 64
@@ -284,30 +290,68 @@ pub(crate) async fn search_channel_content(
                 "telegram"
             }
             "sms" | "sms_reply" => {
-                let key=if row.kind=="sms_reply"{format!("reply:{}",row.record_id)}else{row.record_id.clone()};
-                let body=decrypt_phone_body(env,&actor.tenant,&row.account_id,&key,
-                    row.key_version,&row.nonce,&row.ciphertext).await?;
-                if !query.matches(body.as_str()){
-                    let matches_observed=match (&row.correlated_record_id,&row.correlated_ciphertext,&row.correlated_nonce,row.correlated_key_version){
-                        (Some(record_id),Some(ciphertext),Some(nonce),Some(version))=>{
-                            let observed=decrypt_phone_body(env,&actor.tenant,&row.account_id,record_id,version,nonce,ciphertext).await?;
+                let key = if row.kind == "sms_reply" {
+                    format!("reply:{}", row.record_id)
+                } else {
+                    row.record_id.clone()
+                };
+                let body = decrypt_phone_body(
+                    env,
+                    &actor.tenant,
+                    &row.account_id,
+                    &key,
+                    row.key_version,
+                    &row.nonce,
+                    &row.ciphertext,
+                )
+                .await?;
+                if !query.matches(body.as_str()) {
+                    let matches_observed = match (
+                        &row.correlated_record_id,
+                        &row.correlated_ciphertext,
+                        &row.correlated_nonce,
+                        row.correlated_key_version,
+                    ) {
+                        (Some(record_id), Some(ciphertext), Some(nonce), Some(version)) => {
+                            let observed = decrypt_phone_body(
+                                env,
+                                &actor.tenant,
+                                &row.account_id,
+                                record_id,
+                                version,
+                                nonce,
+                                ciphertext,
+                            )
+                            .await?;
                             query.matches(observed.as_str())
                         }
-                        (_,None,None,None)=>false,
-                        _=>return Err(OwnerConnectionError::Storage),
+                        (_, None, None, None) => false,
+                        _ => return Err(OwnerConnectionError::Storage),
                     };
-                    if !matches_observed{continue;}
+                    if !matches_observed {
+                        continue;
+                    }
                 }
-                target=row.conversation_id.ok_or(OwnerConnectionError::Storage)?;
-                phone_record_id=Some(key);
+                target = row.conversation_id.ok_or(OwnerConnectionError::Storage)?;
+                phone_record_id = Some(key);
                 "sms"
             }
             "web_chat" | "web_chat_reply" => {
-                let entry_id=if row.kind=="web_chat_reply"{format!("reply:{}",row.record_id)}else{row.record_id.clone()};
+                let entry_id = if row.kind == "web_chat_reply" {
+                    format!("reply:{}", row.record_id)
+                } else {
+                    row.record_id.clone()
+                };
                 let body = decrypt_web_chat_body(
-                    env, &actor.tenant, &row.account_id, &entry_id,
-                    row.key_version, &row.nonce, &row.ciphertext,
-                ).await?;
+                    env,
+                    &actor.tenant,
+                    &row.account_id,
+                    &entry_id,
+                    row.key_version,
+                    &row.nonce,
+                    &row.ciphertext,
+                )
+                .await?;
                 if !query.matches(body.as_str()) {
                     continue;
                 }

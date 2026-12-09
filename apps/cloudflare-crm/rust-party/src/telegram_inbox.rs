@@ -218,7 +218,10 @@ pub struct ChannelInboxRow {
 
 fn valid_web_chat_id(id: &str, prefix: &str) -> bool {
     id.strip_prefix(prefix).is_some_and(|digest| {
-        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
 }
 

@@ -487,7 +487,14 @@ pub(crate) async fn encrypt_web_chat_body(
     entry: &str,
     text: &str,
 ) -> Result<(Vec<u8>, Vec<u8>, u32), OwnerConnectionError> {
-    let key = message_key_for(env, tenant, source, MESSAGE_KEY_VERSION, WEB_CHAT_BODY_DOMAIN).await?;
+    let key = message_key_for(
+        env,
+        tenant,
+        source,
+        MESSAGE_KEY_VERSION,
+        WEB_CHAT_BODY_DOMAIN,
+    )
+    .await?;
     let nonce = random_nonce()?;
     let aad = format!("{WEB_CHAT_BODY_DOMAIN}\0{tenant}\0{source}\0{entry}");
     let ciphertext = aes_gcm_encrypt(&key, &nonce, aad.as_bytes(), text.as_bytes()).await?;
@@ -792,11 +799,21 @@ async fn require_support_policy(
         ) {
             return Err(OwnerConnectionError::NotAuthorized);
         }
-        super::communication_preferences::check_support(db,tenant,&scope.party_id,super::communication_preferences::Channel::Telegram)
-            .await.map_err(|e|match e{
-                super::communication_preferences::SupportError::Blocked(code)=>OwnerConnectionError::PreferenceRestricted(code),
-                super::communication_preferences::SupportError::Storage=>OwnerConnectionError::Storage,
-            })?;
+        super::communication_preferences::check_support(
+            db,
+            tenant,
+            &scope.party_id,
+            super::communication_preferences::Channel::Telegram,
+        )
+        .await
+        .map_err(|e| match e {
+            super::communication_preferences::SupportError::Blocked(code) => {
+                OwnerConnectionError::PreferenceRestricted(code)
+            }
+            super::communication_preferences::SupportError::Storage => {
+                OwnerConnectionError::Storage
+            }
+        })?;
     }
     if before != support_policy_revision(db, tenant, conversation_id).await? {
         return Err(OwnerConnectionError::VersionConflict);
@@ -895,7 +912,9 @@ pub(crate) async fn can_reply(
     .await
     {
         Ok(_) => Ok(true),
-        Err(OwnerConnectionError::NotAuthorized | OwnerConnectionError::PreferenceRestricted(_)) => Ok(false),
+        Err(
+            OwnerConnectionError::NotAuthorized | OwnerConnectionError::PreferenceRestricted(_),
+        ) => Ok(false),
         Err(error) => Err(error),
     }
 }
@@ -2299,9 +2318,15 @@ async fn cancel_denied_pending(
             .await
         {
             Ok(_) => {}
-            Err(error @ (OwnerConnectionError::NotAuthorized | OwnerConnectionError::PreferenceRestricted(_))) => {
-                let code=match error { OwnerConnectionError::PreferenceRestricted(code)=>code,_=>"reply_not_authorized" };
-                cancel_unsent_intent(db, tenant, &intent.outbox_id, &intent.version,code).await?;
+            Err(
+                error @ (OwnerConnectionError::NotAuthorized
+                | OwnerConnectionError::PreferenceRestricted(_)),
+            ) => {
+                let code = match error {
+                    OwnerConnectionError::PreferenceRestricted(code) => code,
+                    _ => "reply_not_authorized",
+                };
+                cancel_unsent_intent(db, tenant, &intent.outbox_id, &intent.version, code).await?;
             }
             Err(error) => return Err(error),
         }
@@ -2332,9 +2357,15 @@ async fn dispatch_claimed_intent(
             .await
         {
             Ok(policy) => policy,
-            Err(error @ (OwnerConnectionError::NotAuthorized | OwnerConnectionError::PreferenceRestricted(_))) => {
-                let code=match error { OwnerConnectionError::PreferenceRestricted(code)=>code,_=>"reply_not_authorized" };
-                cancel_unsent_intent(db, tenant, &intent.outbox_id, &intent.version,code).await?;
+            Err(
+                error @ (OwnerConnectionError::NotAuthorized
+                | OwnerConnectionError::PreferenceRestricted(_)),
+            ) => {
+                let code = match error {
+                    OwnerConnectionError::PreferenceRestricted(code) => code,
+                    _ => "reply_not_authorized",
+                };
+                cancel_unsent_intent(db, tenant, &intent.outbox_id, &intent.version, code).await?;
                 return Ok(true);
             }
             Err(error) => return Err(error),
@@ -2410,9 +2441,15 @@ async fn dispatch_claimed_intent(
             .await
         {
             Ok(policy) => policy,
-            Err(error @ (OwnerConnectionError::NotAuthorized | OwnerConnectionError::PreferenceRestricted(_))) => {
-                let code=match error { OwnerConnectionError::PreferenceRestricted(code)=>code,_=>"reply_not_authorized" };
-                cancel_unsent_intent(db, tenant, &intent.outbox_id, &claimed_version,code).await?;
+            Err(
+                error @ (OwnerConnectionError::NotAuthorized
+                | OwnerConnectionError::PreferenceRestricted(_)),
+            ) => {
+                let code = match error {
+                    OwnerConnectionError::PreferenceRestricted(code) => code,
+                    _ => "reply_not_authorized",
+                };
+                cancel_unsent_intent(db, tenant, &intent.outbox_id, &claimed_version, code).await?;
                 return Ok(true);
             }
             Err(error) => return Err(error),
