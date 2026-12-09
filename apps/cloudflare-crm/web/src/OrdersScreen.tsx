@@ -1,4 +1,5 @@
 import {OrderReturnIntents} from "./OrderReturnIntents";
+import {OrderFinancialReconciliationPanel} from "./OrderFinancialReconciliationPanel";
 import {orderStatusLabel,orderMoney} from "./businessPresentation";
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
@@ -176,6 +177,7 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
       </p>)}
       <OrderReturnIntents key={selected.orderId} order={selected} canWrite={canWrite}
         settlementVersion={settlement.data?.version} onSelectRefund={id=>{setReturnIntentId(id);setSettlementDirection(OrderSettlementDirection.REFUND);setSettlementAction(OrderSettlementAction.RECORD);settlementMutation.changed();}}/>
+      <OrderFinancialReconciliationPanel key={selected.orderId+"-financial"} order={selected} canWrite={canWrite} returnIntentId={returnIntentId}/>
       <h3>Сверка внешних расчётов</h3>
       <p>Только сведения, зарегистрированные оператором. CRM не проверяет движение денег и не изменяет оплату, исполнение или договор.</p>
       <QueryNotice query={settlement}/>
