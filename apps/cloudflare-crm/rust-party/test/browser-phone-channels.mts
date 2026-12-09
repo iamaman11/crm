@@ -27,10 +27,12 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   await expect(page.getByText("Конфликт",{exact:true}).first()).toBeVisible();
   await reloadDocument();
   await expect(page.getByText(phoneBody,{exact:true})).toHaveCount(1);
+  checkpoint("W9D SMS observed status history and reload");
   await navigate(callHash,"SMS и звонки");
   await expect(page.getByText("Завершён",{exact:true})).toBeVisible();
   await expect(page.getByText("Без ответа",{exact:true})).toBeVisible();
   await expect(page.getByText("Отображается наблюдаемый статус звонка, а не его содержание.",{exact:true})).toHaveCount(2);
+  checkpoint("W9D call lifecycle and missed call presentation");
   await navigate("telegram?channel=phone&source="+encodeURIComponent(phoneSmsSource)+"&manage=1","SMS и звонки");
   const method=PhoneChannelsService.method.setPhoneSourceEnabled;
   const pending=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(method))&&r.request().method()==="POST");
@@ -51,6 +53,7 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   await foreignPage.goto(base+"/#"+smsHash);
   await expect(foreignPage.getByText("Диалог недоступен по текущим правам.",{exact:true})).toBeVisible();
   await expect(foreignPage.getByText(phoneBody,{exact:true})).toHaveCount(0);
+  checkpoint("W9D phone source toggle, Inbox search and mobile tenant boundaries");
   const browserThread=(await sql("SELECT thread_id FROM crm_phone_threads WHERE tenant=? AND source_id=? AND provider_thread_id=?",tenantA,phoneReplySource,phoneReplyBrowserThread))[0];
   assert.ok(browserThread?.thread_id);
   const replyHash="telegram?channel=phone&source="+encodeURIComponent(phoneReplySource)+"&thread="+encodeURIComponent(String(browserThread.thread_id));
@@ -76,6 +79,7 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   await expect(viewerPage.getByText("Ответ отменён до отправки",{exact:true})).toBeVisible();
   await expect(viewerPage.getByRole("button",{name:"Поставить SMS в очередь",exact:true})).toBeVisible();
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_sms_replies WHERE tenant=? AND thread_id=? AND state='cancelled'",tenantA,String(browserThread.thread_id)),[{n:1}]);
+  checkpoint("W9D SMS composition, queue, reload and cancel");
   const correlated=(await sql("SELECT thread_id,reply_id FROM crm_sms_replies WHERE tenant=? AND reply_id='w9-sms-confirmed'",tenantA))[0];
   assert.ok(correlated?.thread_id&&correlated.reply_id);
   const correlatedHash="telegram?channel=phone&source="+encodeURIComponent(phoneReplySource)+"&thread="+encodeURIComponent(String(correlated.thread_id))+"&record="+encodeURIComponent("reply:"+String(correlated.reply_id));
@@ -93,6 +97,7 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   await reloadDocument();
   await expect(page.getByText("W9D one-shot SMS fixture body",{exact:true})).toHaveCount(1);
   await expect(page.getByText("Нет новых входящих записей",{exact:true})).toBeVisible();
+  checkpoint("W9D SMS correlated provider evidence and read receipt");
   const media=(await sql("SELECT thread_id,record_id FROM crm_phone_events WHERE tenant=? AND source_id=? AND provider_event_id='media-call-ended'",tenantA,phoneCallSource))[0];
   assert.ok(media?.thread_id&&media.record_id);
   const mediaHash=threadHash(phoneCallSource,media);
@@ -105,6 +110,7 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   await viewerPage.getByRole("button",{name:"Материалы звонка",exact:true}).click();
   await expect(viewerPage.getByText(/browser-media-reference-fixture/)).toBeVisible();
   await expect(viewerPage.getByRole("button",{name:"Отозвать доступ",exact:true})).toHaveCount(0);
+  checkpoint("W9D call media scoped visibility");
   const mediaRevoke=PhoneChannelsService.method.revokeCallMedia;
   const revokeResponse=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(mediaRevoke))&&r.request().method()==="POST");
   await page.getByRole("listitem").filter({hasText:"Ссылка зарегистрирована источником"}).getByRole("button",{name:"Отозвать доступ",exact:true}).click();

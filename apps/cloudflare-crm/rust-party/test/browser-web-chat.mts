@@ -31,14 +31,17 @@ export async function verifyBrowserWebChat({page,viewerPage,foreignPage,base,ten
   await expect(page.getByText("Приём сообщений остановлен. История сохранена.",{exact:true})).toBeVisible();
   await expect(page.getByText("Отправка подтверждена источником",{exact:true})).toBeVisible();
   await expect(page.getByText("Источник подтвердил отказ",{exact:true})).toBeVisible();
-  await expect(page.getByText("Ответ отменён до отправки",{exact:true})).toHaveCount(2);
+  // Grant revocation, preference race and consent race each persisted a cancelled reply.
+  await expect(page.getByText("Ответ отменён до отправки",{exact:true})).toHaveCount(3);
   await expect(page.getByRole("link",{name:/Manual Support /})).toBeVisible();
   await expect(page.getByRole("button",{name:"Поставить ответ в очередь",exact:true})).toHaveCount(0);
+  checkpoint("W9D Web Chat transcript, attachments and all reply outcomes");
   const read=WebChatService.method.markWebChatThreadRead;
   const pending=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(read))&&r.request().method()==="POST");
   await page.getByRole("button",{name:"Отметить прочитанным",exact:true}).click();
   await assertMutation(await pending,read.name);
   await expect(page.getByText("Нет непрочитанных сообщений",{exact:true})).toBeVisible();
+  checkpoint("W9D Web Chat individual read receipt");
   const caseLink=WebChatService.method.setWebChatCaseLink;
   const linkedCase=await page.getByRole("link",{name:/Manual Support /}).getAttribute("href");
   assert.ok(linkedCase);
@@ -60,16 +63,19 @@ export async function verifyBrowserWebChat({page,viewerPage,foreignPage,base,ten
   await expect(page.getByText("Вложение · image/png",{exact:true})).toBeVisible();
   await expect(page.getByText("Нет непрочитанных сообщений",{exact:true})).toBeVisible();
 
+  checkpoint("W9D Web Chat Case unlink/relink and reload");
   await navigate("telegram","Telegram");
   await page.getByRole("button",{name:"Общий Inbox",exact:true}).click();
   await page.getByLabel("Поиск по каналам",{exact:true}).fill(webChatFixtureLabel);
   await page.getByRole("button",{name:"Найти по каналам",exact:true}).click();
   await expect(page.getByRole("link",{name:new RegExp(webChatFixtureLabel+" · Web Chat")})).toHaveCount(2);
+  checkpoint("W9D Web Chat common Inbox search");
   // Exact reply deep-link: no duplicate bubble on the same timeline page.
   await page.goto(base+"/#"+threadHash+"&entry="+encodeURIComponent("reply:w9-reply-confirmed"));
   await expect(page.getByRole("heading",{name:"Найденное сообщение",exact:true})).toBeVisible();
   await expect(page.getByText("W9D confirmed employee reply unique phrase",{exact:true})).toHaveCount(1);
   await expect(page.getByText("Отправка подтверждена источником",{exact:true})).toBeVisible();
+  checkpoint("W9D Web Chat exact reply deep-link");
   await viewerPage.setViewportSize({width:390,height:844});
   await viewerPage.goto(base+"/#"+threadHash);
   await expect(viewerPage.getByText(webChatFixtureBody,{exact:true})).toBeVisible();
