@@ -251,7 +251,22 @@ test("common Inbox uses the exact bounded source page and authorization fence SQ
     const sqlRoot = join(process.cwd(), "apps/cloudflare-crm/rust-party/src/telegram_inbox");
     const query = name => readFileSync(join(sqlRoot, name), "utf8");
     const candidates = query("content_candidates.sql");
-    const page = database.prepare(candidates + query("content_page.sql"));
+    const pageSql = query("content_page.sql");
+    // Workerd v1.20261118.1 configures SQLITE_LIMIT_COMPOUND_SELECT=5.
+    // These named channel CTEs must remain independent compound SELECTs.
+    const compound = (source, name, terms) => {
+      const match = source.match(new RegExp("\\b" + name + "(?:\\([^\\n]*\\))? AS \\(\\n([\\s\\S]*?)\\n\\)"));
+      assert.ok(match, "missing bounded CTE: " + name);
+      assert.equal(1 + (match[1].match(/\\bUNION ALL\\b/g) ?? []).length, terms, name);
+      assert.ok(terms <= 5, "Workerd compound SELECT limit: " + name);
+    };
+    for (const channel of ["telegram", "email", "web_chat", "phone"]) {
+      compound(candidates, channel + "_candidates", 2);
+      compound(pageSql, channel + "_payloads", 2);
+    }
+    compound(candidates, "candidates", 4);
+    compound(pageSql, "payloads", 4);
+    const page = database.prepare(candidates + pageSql);
     const fence = database.prepare(candidates + query("content_fence.sql"));
     const identity = {"?1": "tenant-upgrade", "?2": "migration-owner@example.test", "?3": null};
     const read = (scope, time = null, key = null, limit = 25) =>
