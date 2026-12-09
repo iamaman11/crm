@@ -562,7 +562,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     unicode_bounds:true,no_read_audit_receipt:true,mobile_filter_open_back_reload:true,
     historical_version_current_cancellation:true}));
   console.log(JSON.stringify({event:"crm.documents.native",result:"PASS",source_sha:f.sourceSha,five_source_documents:true,template_history:true,atomic_audit_fault:true,number_race:true,receipt_recovery:true,viewer_and_tenant:true,immutable_html:true,browser_download:true,draft_cancellation:true,archive_restore:true,number_date_search:true,multipage_browser_pdf:true,direct_pdf_text_parity:true,template_preview:true}));
-  return {contractId,sourceVersion:contract.version,contractDocId,documentVersion:contractDoc.version,sha256:contractOriginal.sha256,staleContractDraft};
+  return {contractId,sourceVersion:contract.version,contractDocId,documentVersion:contractDoc.version,sha256:contractOriginal.sha256,staleContractDraft,legacyPaymentDocumentId:winner.documentId};
 }
 
 async function openBuyerDocumentBrowser(

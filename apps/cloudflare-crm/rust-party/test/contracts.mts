@@ -155,7 +155,7 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   await verifySubscriptions(f,subscriptionContractId);
   await verifyDocumentSourceChange(f,documentProof);
   console.log(JSON.stringify({event:"crm.contracts.native",result:"PASS",source_sha:f.sourceSha,versions:5,explicit_renewal:true,receipt_and_audit:true,as_of:true,concurrency:true,tenant_and_role:true,browser_reload:true,buyer_quote_order_contract_document_lineage:true}));
-  return contractId;
+  return {contractFixtureId:contractId,legacyPaymentDocumentId:documentProof.legacyPaymentDocumentId};
 }
 
 async function verifyBrowser(f:Fixture,orderId:string,orderVersion:bigint,renewedContractId:string){

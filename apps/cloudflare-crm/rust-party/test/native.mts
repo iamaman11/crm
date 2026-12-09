@@ -354,7 +354,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    party:commercialUpgradeSeed.party,account:commercialUpgradeSeed.account,pipeline:commercialUpgradeSeed.pipeline,
    deal:commercialUpgradeSeed.deal,catalogItem:commercialUpgradeSeed.catalogItem
  });
- const contractFixtureId=await verifyContracts({
+ const {contractFixtureId,legacyPaymentDocumentId}=await verifyContracts({
    dispatch:rpcFetch,sql,admin,viewer,tenantB,buyer:jwt("native-buyer@example.test"),
    buyerTwo:jwt("native-buyer-two@example.test"),
    buyerOrderId:settlementOrderId,buyerGrantId:orderQuoteFixture.buyerGrantId,
@@ -376,8 +376,18 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    {id:contractFixtureId,orderId:String(contractSeed.order_id),version:Number(contractSeed.version),orderVersion:Number(contractSeed.order_version)},
    {id:String(issuedDocument.document_id),orderId:String(issuedDocument.source_id),version:issuedDocumentVersion,sourceVersion:Number(issuedDocument.source_version)},
    otherFinancialOrder);
- const documentEvents=await sql("SELECT * FROM crm_document_events WHERE tenant=? AND document_id=? ORDER BY version","tenant-a",issuedDocument.document_id);
- const documentTemplates=await sql("SELECT DISTINCT t.* FROM crm_document_templates t JOIN crm_document_events e ON e.tenant=t.tenant AND e.template_id=t.template_id AND e.template_revision=t.revision WHERE e.tenant=? AND e.document_id=? ORDER BY t.revision","tenant-a",issuedDocument.document_id);
+ // Financial lineage uses the current issued replacement. Historical migration
+ // must instead replay the original invoice (create, optional edit, issue, void).
+ const legacyDocument=(await sql("SELECT document_id,source_id,source_version,account_id FROM crm_document_events WHERE tenant=? AND document_id=? AND kind='payment_request' AND action='issue'","tenant-a",legacyPaymentDocumentId))[0];
+ assert.ok(legacyDocument&&typeof legacyDocument.source_id==="string"&&typeof legacyDocument.account_id==="string"&&typeof legacyDocument.source_version==="number");
+ assert.notEqual(legacyPaymentDocumentId,issuedDocument.document_id);
+ assert.equal(legacyDocument.source_id,issuedDocument.source_id);
+ assert.equal(legacyDocument.source_version,issuedDocument.source_version);
+ assert.equal(legacyDocument.account_id,issuedDocument.account_id);
+ const documentEvents=await sql("SELECT * FROM crm_document_events WHERE tenant=? AND document_id=? ORDER BY version","tenant-a",legacyPaymentDocumentId);
+ assert.ok(documentEvents.length>=3&&documentEvents[0]?.action==="create"&&documentEvents.at(-1)?.action==="void");
+ assert.equal(documentEvents.filter(event=>event.action==="issue").length,1);
+ const documentTemplates=await sql("SELECT DISTINCT t.* FROM crm_document_templates t JOIN crm_document_events e ON e.tenant=t.tenant AND e.template_id=t.template_id AND e.template_revision=t.revision WHERE e.tenant=? AND e.document_id=? ORDER BY t.revision","tenant-a",legacyPaymentDocumentId);
  const documentOrderEvents=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? AND version<=CAST(? AS INTEGER) ORDER BY version","tenant-a",issuedDocument.source_id,String(issuedDocument.source_version));
  const documentAccount=(await sql("SELECT * FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",issuedDocument.account_id))[0];
  assert.ok(documentAccount&&typeof documentAccount.primary_party==="string");
