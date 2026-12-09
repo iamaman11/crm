@@ -86,7 +86,7 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
   const currency=order.quoteCalculation?.currencyCode??"";
   const linkedContracts=contracts.data?.contracts.filter(value=>value.source?.orderId===order.orderId)??[];
   const linkedDocuments=documents.data?.documents.filter(value=>value.source?.kind===DocumentSourceKind.ORDER
-    &&value.source.sourceId===order.orderId&&value.kind===DocumentKind.PAYMENT_REQUEST&&value.status===DocumentStatus.ISSUED)??[];
+    &&value.source.sourceId===order.orderId&&value.template?.kind===DocumentKind.PAYMENT_REQUEST&&value.status===DocumentStatus.ISSUED)??[];
   const selectedContract=linkedContracts.find(value=>value.contractId===contractId);
   const selectedDocument=linkedDocuments.find(value=>value.documentId===documentId);
   const listed=list.data?.reconciliations.find(x=>x.reconciliationId===selectedId);
