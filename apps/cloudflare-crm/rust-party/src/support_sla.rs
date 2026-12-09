@@ -550,6 +550,124 @@ pub(super) async fn list_events(
     };
     Ok((rows, next))
 }
+/// Reconstruct the customer-facing clock from immutable policy and pause
+/// history, without treating an internal Start/Resolve as a public reply.
+/// Late attachment starts the clock at the actual attachment event.
+/// The synthetic resolution clock only enables reuse of atomic transitions;
+/// it is never returned as resolution evidence.
+pub(super) async fn public_response_projection(
+    db: &D1Database,
+    tenant: &str,
+    current: &StoredSnapshot,
+    at: i64,
+    completed: bool,
+) -> Result<Option<SlaSnapshot>> {
+    if at < current.evaluated_at {
+        return Ok(None);
+    }
+    let mut projection: Option<SlaSnapshot> = None;
+    let mut cursor = 0;
+    while cursor < current.version {
+        let (events, _) = list_events(db, tenant, &current.case_id, cursor, 100).await?;
+        if events.is_empty() {
+            return Ok(None);
+        }
+        for event in events {
+            let source: StoredSnapshot = decode(&event.snapshot)?;
+            if source.version != cursor + 1
+                || source.snapshot.calculation_version != CALCULATION_VERSION
+                || event.occurred_at != source.evaluated_at
+                || source.evaluated_at > at
+            {
+                return Ok(None);
+            }
+            let time = source.evaluated_at;
+            if let Some(clock) = projection.as_mut() {
+                if clock.policy != source.snapshot.policy
+                    && clock.rebase(source.snapshot.policy, time).is_err()
+                {
+                    return Ok(None);
+                }
+                let transition = match event.kind.as_str() {
+                    "pause" => clock.pause(time),
+                    "resume" => clock.resume(time),
+                    "reopen" if clock.first_response.paused_at.is_some() => clock.resume(time),
+                    _ => Ok(()),
+                };
+                if transition.is_err() || clock.capture_breaches(time).is_err() {
+                    return Ok(None);
+                }
+            } else {
+                projection = SlaSnapshot::start(source.snapshot.policy, time).ok();
+                if projection.is_none() {
+                    return Ok(None);
+                }
+            }
+            cursor = source.version;
+            if cursor == current.version {
+                break;
+            }
+        }
+    }
+    if completed
+        && let Some(clock) = projection.as_mut()
+        && clock.respond(at).is_err()
+    {
+        return Ok(None);
+    }
+    Ok(projection)
+}
+
+#[derive(Deserialize)]
+struct PublicResponseEvidence {
+    occurred_at: i64,
+    public_sla_version: Option<i64>,
+    public_sla_clock: Option<String>,
+}
+
+/// The first staff reply pins the SLA version and completed clock atomically.
+pub(super) async fn read_public_response_clock(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    current: Option<&StoredSnapshot>,
+    at: i64,
+) -> Result<Option<SlaSnapshot>> {
+    let reply: Option<PublicResponseEvidence> = bind(
+        db,
+        "SELECT occurred_at,public_sla_version,public_sla_clock FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND customer_grant_id IS NULL ORDER BY version LIMIT 1",
+        &[text(tenant), text(case_id)],
+    )?
+    .first(None)
+    .await?;
+    if let Some(reply) = reply {
+        let (Some(version), Some(clock)) = (reply.public_sla_version, reply.public_sla_clock)
+        else {
+            return Ok(None);
+        };
+        let historical: Option<StoredSnapshot> = one(
+            db,
+            "SELECT snapshot AS state FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? AND version=CAST(? AS INTEGER)",
+            &[text(tenant), text(case_id), number(version)],
+        )
+        .await?;
+        let Some(mut record) = historical else {
+            return Ok(None);
+        };
+        let clock: SlaClock = decode(&clock)?;
+        if clock.completed_at != Some(reply.occurred_at) {
+            return Ok(None);
+        }
+        record.snapshot.first_response = clock;
+        return Ok(Some(record.snapshot));
+    }
+    if let Some(current) = current {
+        public_response_projection(db, tenant, current, at, false).await
+    } else {
+        Ok(None)
+    }
+}
+
 pub(super) fn remaining(clock: &SlaClock, snapshot: &SlaSnapshot, at: i64) -> WriteResult<i64> {
     if snapshot.calculation_version != CALCULATION_VERSION {
         return Err(conflict("SUPPORT_SLA_CALCULATION_VERSION_UNSUPPORTED"));

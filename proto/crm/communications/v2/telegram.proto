@@ -387,9 +387,15 @@ message ChannelInboxEntry {
     string telegram_conversation_id = 5;
     string email_draft_id = 6;
     string email_observation_id = 7;
+    string web_chat_thread_id = 9;
+    string sms_thread_id = 11;
+    string telephony_thread_id = 12;
   }
   // Exact scoped Telegram timeline entry for a content hit.
   optional string telegram_entry_key = 8;
+  // Exact source-scoped Web Chat event for a content hit.
+  optional string web_chat_entry_id = 10;
+  optional string phone_record_id = 13;
 }
 
 message ListChannelInboxRequest {
@@ -771,6 +777,30 @@ message CreateEmailDraftResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+// Edit the same local draft; author and reviewed references are immutable.
+message UpdateEmailDraftRequest {
+  string account_id = 1;
+  string draft_id = 2;
+  string recipient = 3;
+  string subject = 4;
+  string body = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message UpdateEmailDraftResponse {
+  string draft_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+// Discard from operational Inbox; retained history is not physical erasure.
+message DiscardEmailDraftRequest {
+  string account_id = 1;
+  string draft_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message DiscardEmailDraftResponse {
+  string draft_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
 message GetEmailDraftRequest {
   string account_id = 1;
   string draft_id = 2;
@@ -925,6 +955,12 @@ service EmailInboxService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc CreateEmailDraft(CreateEmailDraftRequest) returns (CreateEmailDraftResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc UpdateEmailDraft(UpdateEmailDraftRequest) returns (UpdateEmailDraftResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc DiscardEmailDraft(DiscardEmailDraftRequest) returns (DiscardEmailDraftResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetEmailDraft(GetEmailDraftRequest) returns (GetEmailDraftResponse) {

@@ -16,6 +16,7 @@ pub(crate) enum GrantCommand {
         partner_account_id: String,
         contribution: PartnerContribution,
         subject: String,
+        external_recipient: bool,
         expires_at: i64,
     },
     Revoke,
@@ -58,20 +59,28 @@ impl GrantAuthorityRow {
     fn project(self, tenant: &str, now: i64) -> Result<(PartnerGrant, bool)> {
         let corrupt = || worker::Error::RustError("SALES_PARTNER_GRANT_CORRUPT".into());
         let grant: PartnerGrant = serde_json::from_str(&self.state).map_err(|_| corrupt())?;
-        let (Some(deal_version), Some(account_version), Some(member_version), Some(program)) = (
-            self.deal_version,
-            self.account_version,
-            self.member_version,
-            self.program_state,
-        ) else {
+        let (Some(deal_version), Some(account_version), Some(program)) =
+            (self.deal_version, self.account_version, self.program_state)
+        else {
             return Ok((grant, false));
+        };
+        let member_version = if grant.scope.external_recipient {
+            if self.member_version.is_some() {
+                return Ok((grant, false));
+            }
+            0
+        } else {
+            let Some(member_version) = self.member_version else {
+                return Ok((grant, false));
+            };
+            member_version.parse().map_err(|_| corrupt())?
         };
         let program: crm_sales::partner_registration::PartnerProgram =
             serde_json::from_str(&program).map_err(|_| corrupt())?;
         let scope = PartnerGrantScope {
             deal_version: deal_version.parse().map_err(|_| corrupt())?,
             partner_account_version: account_version.parse().map_err(|_| corrupt())?,
-            member_version: member_version.parse().map_err(|_| corrupt())?,
+            member_version,
             ..grant.scope.clone()
         };
         let reference = GrantReference {
@@ -218,6 +227,7 @@ pub(crate) async fn mutate(
             partner_account_id,
             contribution,
             subject,
+            external_recipient,
             expires_at,
         } => {
             if current.is_some() || expected != 0 {
@@ -233,10 +243,21 @@ pub(crate) async fn mutate(
                 .ok_or_else(|| {
                     rejected("SALES_PARTNER_ACCOUNT_NOT_FOUND", ErrorCategory::NotFound)
                 })?;
-            let member_version = access_members::member_version(ctx.db, ctx.tenant, &subject)
-                .await
-                .map_err(read_failed)?
-                .ok_or_else(|| rejected(DENIED, ErrorCategory::Authorization))?;
+            let member_version = if external_recipient {
+                if access_members::member_version(ctx.db, ctx.tenant, &subject)
+                    .await
+                    .map_err(read_failed)?
+                    .is_some()
+                {
+                    return Err(rejected(DENIED, ErrorCategory::Authorization));
+                }
+                0
+            } else {
+                access_members::member_version(ctx.db, ctx.tenant, &subject)
+                    .await
+                    .map_err(read_failed)?
+                    .ok_or_else(|| rejected(DENIED, ErrorCategory::Authorization))?
+            };
             if deal.version() != deal_version
                 || deal.status() != crm_sales::DealStatus::Open
                 || account.status != crm_customer_accounts::AccountStatus::Active
@@ -253,6 +274,7 @@ pub(crate) async fn mutate(
                 partner_account_version: account.version,
                 contribution,
                 subject,
+                external_recipient,
                 member_version,
                 expires_at,
             };
@@ -294,11 +316,15 @@ pub(crate) async fn mutate(
     let state =
         serde_json::to_string(&grant).map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
     let scope = &grant.scope;
+    // D1's number() helper binds decimal strings. Cast recipient flags before comparing
+    // them to integer literals, or SQLite treats both recipient branches as false.
     let write=bind(ctx.db,
-        "INSERT INTO crm_sales_partner_grant_events(tenant,grant_id,deal_id,version,action,state,actor,request_id,idempotency_key,digest) SELECT ?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_partner_grant_events WHERE tenant=? AND grant_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_partner_grant_events WHERE tenant=? AND idempotency_key=?) AND (?='revoke' OR (EXISTS(SELECT 1 FROM crm_sales_deal_records WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND json_extract(state,'$.status')='open') AND EXISTS(SELECT 1 FROM crm_account_records WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND json_extract(state,'$.status')='active') AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND version=CAST(? AS INTEGER))))",
+        "INSERT INTO crm_sales_partner_grant_events(tenant,grant_id,deal_id,version,action,state,actor,request_id,idempotency_key,digest) SELECT ?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_partner_grant_events WHERE tenant=? AND grant_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_partner_grant_events WHERE tenant=? AND idempotency_key=?) AND (?='revoke' OR (EXISTS(SELECT 1 FROM crm_sales_deal_records WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND json_extract(state,'$.status')='open') AND EXISTS(SELECT 1 FROM crm_account_records WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND json_extract(state,'$.status')='active') AND ((CAST(? AS INTEGER)=1 AND CAST(? AS INTEGER)=0 AND NOT EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1)) OR (CAST(? AS INTEGER)=0 AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND active=1 AND version=CAST(? AS INTEGER))))))",
         &[text(ctx.tenant),text(grant_id),text(deal_id),number(grant.version),text(action),text(&state),text(ctx.actor),text(ctx.request_id),text(ctx.key),text(&digest),
           text(ctx.tenant),text(grant_id),number(expected),text(ctx.tenant),text(ctx.key),text(action),
-          text(ctx.tenant),text(deal_id),number(scope.deal_version),text(ctx.tenant),text(&scope.partner_account_id),number(scope.partner_account_version),text(ctx.tenant),text(&scope.subject),number(scope.member_version)]) .map_err(read_failed)?.run().await;
+          text(ctx.tenant),text(deal_id),number(scope.deal_version),text(ctx.tenant),text(&scope.partner_account_id),number(scope.partner_account_version),
+          number(if scope.external_recipient {1} else {0}),number(scope.member_version),text(ctx.tenant),text(&scope.subject),
+          number(if scope.external_recipient {1} else {0}),text(ctx.tenant),text(&scope.subject),number(scope.member_version)]) .map_err(read_failed)?.run().await;
     match d1_write::confirm(write, prior(ctx), GRANT_CONFLICT, GRANT_UNCONFIRMED).await? {
         Confirmation::Applied => Ok(SavedGrant {
             grant,

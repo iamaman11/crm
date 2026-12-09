@@ -88,8 +88,9 @@ export function AccountPicker({onSelect,initialAccountId="",value:controlled,req
 /** ContactPoint selection is scoped to an authorized Party owner read.
  * Verified-only choices improve UX, but the Rust Consent owner verifies proof. */
 export function ContactPointPicker({partyId,name="contact",label="Контакт",emailOnly=false,
-  verifiedOnly=false,required=false,onSelect}:{
+  verifiedOnly=false,required=false,onSelect,kind,normalizedValue}:{
   partyId:string;name?:string;label?:string;emailOnly?:boolean;verifiedOnly?:boolean;
+  kind?:ContactPointKind;normalizedValue?:string;
   required?:boolean;onSelect?:(id:string)=>void;
 }) {
   const [cursor,setCursor]=useState("");
@@ -97,15 +98,15 @@ export function ContactPointPicker({partyId,name="contact",label="Контакт
   const query=useQuery(useCallback((signal:AbortSignal)=>partyId
     ?api.contactPoints.listContactPoints({partyId,
       page:{pageSize:100,pageToken:cursor},status:ContactPointStatus.ACTIVE,
-      ...(emailOnly?{kind:ContactPointKind.EMAIL}:{})
+      ...(emailOnly?{kind:ContactPointKind.EMAIL}:kind!==undefined?{kind}:{})
     },{signal})
-    :Promise.resolve(undefined),[partyId,cursor,emailOnly]));
+    :Promise.resolve(undefined),[partyId,cursor,emailOnly,kind]));
   return <div>
     <SelectField label={label} name={name} value={value} required={required}
       disabled={!partyId||query.busy||!!query.error}
       onChange={e=>{setValue(e.target.value);onSelect?.(e.target.value);}}>
       <option value="">{required?"Выберите контакт":"Все контакты участника"}</option>
-      {query.data?.contactPoints.map(p=><option key={p.contactPointId} value={p.contactPointId}
+      {query.data?.contactPoints.filter(p=>normalizedValue===undefined||p.normalizedValue===normalizedValue).map(p=><option key={p.contactPointId} value={p.contactPointId}
         disabled={verifiedOnly&&!p.verified}>
         {contactKindLabel(p.kind)} · {p.displayValue} · {p.verified?"подтверждён":"не подтверждён"}
       </option>)}

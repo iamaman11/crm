@@ -63,8 +63,29 @@ provides:
     - id: documents.document.download
       version: 1.0.0
       binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.DownloadDocument }
+    - id: documents.delivery.request
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.RequestDocumentDelivery }
+    - id: documents.delivery.change
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.ChangeDocumentDelivery }
+    - id: documents.delivery.get
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.GetDocumentDelivery }
+    - id: documents.delivery.list
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.ListDocumentDeliveries }
+    - id: documents.delivery.buyer_read
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.GetBuyerDocument }
+    - id: documents.artifact_policy.set
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.SetDocumentArtifactPolicy }
+    - id: documents.artifact_policy.get
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.documents.v2.DocumentService.GetDocumentArtifactPolicy }
   events: []
-  objects: [documents.template, documents.document]
+  objects: [documents.template, documents.document, documents.delivery, documents.artifact_policy]
   ui_extensions:
     - id: documents.navigation
       type: navigation.item
@@ -83,7 +104,7 @@ consumes:
       version: 2.0.0
   events: []
 storage:
-  record_types: [documents.template, documents.document]
+  record_types: [documents.template, documents.document, documents.delivery, documents.artifact_policy]
   private_state_namespaces: [crm.documents]
 security:
   data_classes: [internal, confidential, financial]
@@ -94,4 +115,4 @@ lifecycle:
   rollback_policy: supported
   uninstall_policy: retain_business_records
   migrations_path: apps/cloudflare-crm/migrations
-  retained_record_types: [documents.template, documents.document]
+  retained_record_types: [documents.template, documents.document, documents.delivery, documents.artifact_policy]

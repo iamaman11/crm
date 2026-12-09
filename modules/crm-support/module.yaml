@@ -79,6 +79,96 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.support.v2.CaseService.AddInternalNote
+    - id: support.save.case.reply_template
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.SaveCaseReplyTemplate
+    - id: support.record.case.service_exception
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.RecordCaseServiceException
+    - id: support.list.case.service_exceptions
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListCaseServiceExceptions
+    - id: support.list.case.reply_templates
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListCaseReplyTemplates
+    - id: support.add.case.public_reply
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.AddCasePublicReply
+    - id: support.list.case.public_replies
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListCasePublicReplies
+    - id: support.list.portal.surveys
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListPortalSurveys
+    - id: support.submit.portal.feedback
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.SubmitPortalFeedback
+    - id: support.record.portal.knowledge_outcome
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.RecordPortalKnowledgeOutcome
+    - id: support.list.case.customer_outcomes
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListCaseCustomerOutcomes
+    - id: support.list.portal.cases
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListPortalCases
+    - id: support.submit.portal.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.SubmitPortalCase
+    - id: support.issue.case.portal.grant
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.IssueCasePortalGrant
+    - id: support.revoke.case.portal.grant
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.RevokeCasePortalGrant
+    - id: support.list.case.portal.grants
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ListCasePortalGrants
+    - id: support.get.portal.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.GetPortalCase
+    - id: support.reply.portal.case
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.ReplyPortalCase
+    - id: support.search.portal.knowledge
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.support.v2.CaseService.SearchPortalKnowledge
     - id: support.get.queue
       version: 2.0.0
       binding:
@@ -321,6 +411,8 @@ provides:
     - support.feedback_survey
     - support.feedback_response
     - support.feedback_evidence
+    - support.public_reply
+    - support.portal_grant
   ui_extensions: []
 consumes:
   capabilities:
@@ -350,6 +442,8 @@ storage:
     - support.feedback_survey
     - support.feedback_response
     - support.feedback_evidence
+    - support.public_reply
+    - support.portal_grant
   private_state_namespaces:
     - crm.support
 security:
@@ -379,3 +473,5 @@ lifecycle:
     - support.feedback_survey
     - support.feedback_response
     - support.feedback_evidence
+    - support.public_reply
+    - support.portal_grant

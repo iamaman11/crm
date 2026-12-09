@@ -83,7 +83,7 @@ export function ServiceAnalytics({queues,members,partyId,accountId}:{queues:Supp
   const report=query.data;
   const summary=report?.summary;
   return <section aria-label="Аналитика обращений" style={{overflowWrap:"anywhere"}}><Card title="Аналитика обращений">
-    <p>Текущая очередь, статус и ответственный; возраст незакрытых обращений на момент отчёта. История первых ответа и решения за период [начало, конец), UTC; повторное открытие не заменяет первые события. Первый ответ — внутренний этап SLA, не доказательство отправки сообщения. При отсутствии доказательства время неизвестно, а не равно нулю.</p>
+    <p>Текущая очередь, статус и ответственный; возраст незакрытых обращений на момент отчёта. История первых ответа и решения за период [начало, конец), UTC; повторное открытие не заменяет первые события. Внутренний этап SLA и первый опубликованный ответ сотрудника учитываются отдельно; публикация не подтверждает внешнюю доставку. При отсутствии доказательства время неизвестно, а не равно нулю.</p>
     <form onSubmit={event=>{event.preventDefault();setCursor("");setRequested({...filter});}}>
       <FormGrid>
         <TextField label="Отчёт: начало UTC" type="datetime-local" value={filter.from} onChange={e=>set("from",e.target.value)} required/>
@@ -101,16 +101,17 @@ export function ServiceAnalytics({queues,members,partyId,accountId}:{queues:Supp
       <p>{report.completeScope?"Полный результат выбранной области":"Частичный результат: показатели только для текущей страницы, не итог всей области"}.</p>
       <p>Обращений: {summary.cases} · Backlog: {summary.backlog} · Решено: {summary.resolved} · Повторно открыто за период: {summary.reopenedCases}.</p>
       <p>Средний возраст backlog: {meanSeconds(summary.ageMeanMillis)} ({summary.ageSamples} наблюдений, {summary.ageUnknown} неизвестно).</p>
-      <MilestoneSummary title="Первый ответ" value={summary.firstResponse}/><MilestoneSummary title="Первое решение" value={summary.firstResolution}/>
-      <ClockSummary title="Текущий SLA ответа" value={summary.responseClock}/><ClockSummary title="Текущий SLA решения" value={summary.resolutionClock}/>
+      <MilestoneSummary title="Внутренний этап ответа" value={summary.firstResponse}/><MilestoneSummary title="Первый опубликованный ответ" value={summary.firstPublicResponse}/><MilestoneSummary title="Первое решение" value={summary.firstResolution}/>
+      <ClockSummary title="Внутренний SLA ответа" value={summary.responseClock}/><ClockSummary title="Текущий SLA решения" value={summary.resolutionClock}/>
       <h3>Backlog по текущему назначению</h3>
       {summary.groups.map(g=><p key={JSON.stringify([g.queueId,g.assigneeIdentity,g.status,g.priority])}>{queueName(g.queueId)} · {g.assigneeIdentity??"Не назначен"} · {caseStatusLabels[g.status]} · {casePriorityLabels[g.priority]}: {g.count}</p>)}
       <h3>Источники показателей</h3>
       {report.cases.map(c=><div key={c.caseId}>
         <p><a href={"#service?caseId="+encodeURIComponent(c.caseId)}>Источник: {c.subject}</a> · v{c.caseVersion.toString()} · {queueName(c.queueId)} · {c.assigneeIdentity??"Не назначен"} · {caseStatusLabels[c.status]} · {casePriorityLabels[c.priority]} · возраст {seconds(c.ageSeconds)}</p>
-        <p>Первый ответ: {milestoneText(c.firstResponse)}</p>
+        <p>Внутренний этап ответа: {milestoneText(c.firstResponse)}</p>
+        <p>Первый опубликованный ответ: {milestoneText(c.firstPublicResponse)}{c.firstPublicReplyVersion===undefined?"":" · ответ v"+c.firstPublicReplyVersion.toString()}</p>
         <p>Первое решение: {milestoneText(c.firstResolution)} · повторное открытие в периоде: {c.reopenedInInterval?"да":"нет"}</p>
-        <p>SLA ответа: {clockText(c.responseClock)} · SLA решения: {clockText(c.resolutionClock)}</p>
+        <p>Внутренний SLA ответа: {clockText(c.responseClock)} · SLA решения: {clockText(c.resolutionClock)}</p>
       </div>)}
       <Paging next={report.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(report.pageInfo?.nextPageToken??"")}/>
     </>}

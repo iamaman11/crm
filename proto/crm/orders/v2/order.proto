@@ -320,7 +320,164 @@ message ListOrderReturnIntentsResponse {
   repeated OrderReturnIntent intents = 1;
   crm.core.v2.PageInfo page_info = 2;
 }
+// Durable internal reconciliation only. Source reports and fixtures are not
+// verified payment; only a future authenticated provider adapter may produce VERIFIED.
+enum OrderFinancialDirection {
+  ORDER_FINANCIAL_DIRECTION_UNSPECIFIED = 0;
+  ORDER_FINANCIAL_DIRECTION_RECEIPT = 1;
+  ORDER_FINANCIAL_DIRECTION_REFUND = 2;
+}
+enum OrderFinancialSourceSystem {
+  ORDER_FINANCIAL_SOURCE_SYSTEM_UNSPECIFIED = 0;
+  ORDER_FINANCIAL_SOURCE_SYSTEM_BANK_STATEMENT = 1;
+  ORDER_FINANCIAL_SOURCE_SYSTEM_ERP_EXPORT = 2;
+  ORDER_FINANCIAL_SOURCE_SYSTEM_PAYMENT_PROCESSOR = 3;
+  ORDER_FINANCIAL_SOURCE_SYSTEM_TAX_AUTHORITY = 4;
+  ORDER_FINANCIAL_SOURCE_SYSTEM_OTHER_EXTERNAL_RECORD = 5;
+}
+enum OrderFinancialStatus {
+  ORDER_FINANCIAL_STATUS_UNSPECIFIED = 0;
+  ORDER_FINANCIAL_STATUS_REQUESTED = 1;
+  ORDER_FINANCIAL_STATUS_UNKNOWN = 2;
+  ORDER_FINANCIAL_STATUS_SOURCE_REPORTED = 3;
+  ORDER_FINANCIAL_STATUS_VERIFIED = 4;
+  ORDER_FINANCIAL_STATUS_VOID = 5;
+}
+enum OrderFinancialAction {
+  ORDER_FINANCIAL_ACTION_UNSPECIFIED = 0;
+  ORDER_FINANCIAL_ACTION_REQUEST = 1;
+  ORDER_FINANCIAL_ACTION_OBSERVE = 2;
+  ORDER_FINANCIAL_ACTION_CORRECT = 3;
+  ORDER_FINANCIAL_ACTION_VOID = 4;
+}
+enum OrderFinancialObservationStatus {
+  ORDER_FINANCIAL_OBSERVATION_STATUS_UNSPECIFIED = 0;
+  ORDER_FINANCIAL_OBSERVATION_STATUS_UNKNOWN = 1;
+  ORDER_FINANCIAL_OBSERVATION_STATUS_SOURCE_REPORTED = 2;
+  ORDER_FINANCIAL_OBSERVATION_STATUS_VOID = 3;
+}
+enum OrderFinancialEvidenceOrigin {
+  ORDER_FINANCIAL_EVIDENCE_ORIGIN_UNSPECIFIED = 0;
+  ORDER_FINANCIAL_EVIDENCE_ORIGIN_MANUAL = 1;
+  ORDER_FINANCIAL_EVIDENCE_ORIGIN_FIXTURE = 2;
+}
+message OrderFinancialObservation {
+  OrderFinancialObservationStatus status = 1;
+  OrderFinancialEvidenceOrigin origin = 2;
+  string source_event_reference = 3;
+  int64 source_sequence = 4;
+  crm.core.v2.ExactMoney amount = 5;
+  google.protobuf.Timestamp occurred_at = 6;
+  string evidence_reference = 7;
+  string reason = 8;
+}
+message OrderFinancialEvent {
+  int64 version = 1;
+  int64 order_version = 2;
+  OrderFinancialAction action = 3;
+  OrderFinancialSourceSystem source_system = 4;
+  optional string source_event_reference = 5;
+  optional int64 source_sequence = 6;
+  OrderFinancialObservation observation = 7;
+  string actor = 8;
+  string request_id = 9;
+  google.protobuf.Timestamp recorded_at = 10;
+}
+message OrderFinancialReconciliation {
+  string reconciliation_id = 1;
+  string order_id = 2;
+  int64 order_version = 3;
+  string quote_id = 4;
+  int64 quote_revision = 5;
+  optional string contract_id = 6;
+  optional int64 contract_version = 7;
+  optional int64 contract_order_version = 8;
+  optional string document_id = 9;
+  optional int64 document_version = 10;
+  optional int64 document_source_version = 11;
+  OrderFinancialDirection direction = 12;
+  crm.core.v2.ExactMoney amount = 13;
+  uint32 currency_precision = 14;
+  OrderFinancialSourceSystem source_system = 15;
+  string invoice_reference = 16;
+  optional string payment_reference = 17;
+  optional string tax_reference = 18;
+  optional string erp_reference = 19;
+  optional string return_intent_id = 20;
+  OrderFinancialStatus status = 21;
+  int64 version = 22;
+  string requested_by = 23;
+  google.protobuf.Timestamp requested_at = 24;
+  OrderFinancialObservation observation = 25;
+  int64 last_source_sequence = 26;
+  repeated OrderFinancialEvent events = 27;
+  optional int64 next_history_before_version = 28;
+}
+message RequestOrderFinancialReconciliationRequest {
+  string order_id = 1;
+  string reconciliation_id = 2;
+  int64 expected_order_version = 3;
+  OrderFinancialDirection direction = 4;
+  crm.core.v2.ExactMoney amount = 5;
+  OrderFinancialSourceSystem source_system = 6;
+  string invoice_reference = 7;
+  string payment_reference = 8;
+  string tax_reference = 9;
+  string erp_reference = 10;
+  optional string return_intent_id = 11;
+  optional string contract_id = 12;
+  optional int64 contract_version = 13;
+  optional int64 contract_order_version = 14;
+  optional string document_id = 15;
+  optional int64 document_version = 16;
+  optional int64 document_source_version = 17;
+  crm.core.v2.MutationPrecondition precondition = 18;
+}
+message RequestOrderFinancialReconciliationResponse {
+  OrderFinancialReconciliation reconciliation = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RecordOrderFinancialObservationRequest {
+  string reconciliation_id = 1;
+  OrderFinancialAction action = 2;
+  OrderFinancialObservation observation = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message RecordOrderFinancialObservationResponse {
+  OrderFinancialReconciliation reconciliation = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetOrderFinancialReconciliationRequest {
+  string reconciliation_id = 1;
+  optional string receipt_idempotency_key = 2;
+  optional int64 history_before_version = 3;
+}
+message GetOrderFinancialReconciliationResponse {
+  OrderFinancialReconciliation reconciliation = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListOrderFinancialReconciliationsRequest {
+  string order_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListOrderFinancialReconciliationsResponse {
+  repeated OrderFinancialReconciliation reconciliations = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 service OrderService {
+  rpc RequestOrderFinancialReconciliation(RequestOrderFinancialReconciliationRequest) returns (RequestOrderFinancialReconciliationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RecordOrderFinancialObservation(RecordOrderFinancialObservationRequest) returns (RecordOrderFinancialObservationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetOrderFinancialReconciliation(GetOrderFinancialReconciliationRequest) returns (GetOrderFinancialReconciliationResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListOrderFinancialReconciliations(ListOrderFinancialReconciliationsRequest) returns (ListOrderFinancialReconciliationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc RequestOrderReturnIntent(RequestOrderReturnIntentRequest) returns (RequestOrderReturnIntentResponse) {
     option idempotency_level = IDEMPOTENT;
   }

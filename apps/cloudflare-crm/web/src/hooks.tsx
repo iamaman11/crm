@@ -67,6 +67,9 @@ type Pending={kind:"live";intent:MutationIntent}|
 type RecoveryOptions={
   storageKey:string;
   readOnlyRecovery?:boolean;
+  // Personal projections can commit without advancing the shared resource.
+  // All other operations retain the exact next-version requirement.
+  receiptVersionDelta?:0|1;
   lookup:(marker:ReceiptMarker,signal:AbortSignal)=>Promise<ReceiptProof|undefined>;
   refresh:(marker:ReceiptMarker)=>Promise<unknown>;
 };
@@ -103,16 +106,19 @@ export function hasPendingRecovery(storageKey:string):boolean {
   return restoredPending(storageKey)!==null;
 }
 
-function matchesReceipt(marker:ReceiptMarker,receipt:ReceiptProof|undefined):
+function expectedReceiptVersion(marker:ReceiptMarker,delta:0|1):bigint {
+  return BigInt(marker.expectedVersion)+BigInt(delta);
+}
+function matchesReceipt(marker:ReceiptMarker,receipt:ReceiptProof|undefined,delta:0|1):
   receipt is ReceiptProof&{originalRequestId:string} {
   return !!receipt?.requestId&&!!receipt.originalRequestId&&
-    receipt.resourceVersion===BigInt(marker.expectedVersion)+1n;
+    receipt.resourceVersion===expectedReceiptVersion(marker,delta);
 }
 // A signed mutation's own receipt proves the attempted write; older owners
 // do not carry originalRequestId in the write response. Recovery via GetX
 // deliberately demands the stronger persisted provenance above.
-function matchesWriteReceipt(marker:ReceiptMarker,receipt:MutationReceipt|undefined):boolean {
-  return !!receipt?.requestId&&receipt.resourceVersion===BigInt(marker.expectedVersion)+1n;
+function matchesWriteReceipt(marker:ReceiptMarker,receipt:MutationReceipt|undefined,delta:0|1):boolean {
+  return !!receipt?.requestId&&receipt.resourceVersion===expectedReceiptVersion(marker,delta);
 }
 
 export function prepareMutation<Input extends ReceiptInput,
@@ -190,7 +196,7 @@ export function useMutation(recovery?:RecoveryOptions) {
         setNotice({tone:"warning",text});
         return;
       }
-      if(!matchesWriteReceipt(intent.marker,result.receipt))
+      if(!matchesWriteReceipt(intent.marker,result.receipt,recovery?.receiptVersionDelta??1))
         throw Error("Ответ без совпадающего подтверждения записи.");
       const saved=result.receipt.replayed?
         "Сохранено ранее. Повторная запись не выполнялась.":"Сохранено.";
@@ -254,7 +260,7 @@ export function useMutation(recovery?:RecoveryOptions) {
     inFlight.current=true;setBusy(true);
     try {
       const receipt=await recovery.lookup(marker,AbortSignal.timeout(READ_TIMEOUT_MS));
-      if(!matchesReceipt(marker,receipt)){
+      if(!matchesReceipt(marker,receipt,recovery.receiptVersionDelta??1)){
         setNotice({tone:"warning",text:"Результат записи не подтверждён. Совпадающее подтверждение отсутствует. Это не доказывает откат записи."});
         return;
       }

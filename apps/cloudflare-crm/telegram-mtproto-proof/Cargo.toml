@@ -33,7 +33,7 @@ grammers-client = { version = "=0.12.0", default-features = false }
 grammers-mtsender = { version = "=0.12.0", default-features = false, features = ["proxy"] }
 grammers-session = { version = "=0.12.0", default-features = false, features = ["serde"] }
 grammers-tl-types = "=0.12.0"
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = "=0.11.3"
 tempfile = "=3.27.0"

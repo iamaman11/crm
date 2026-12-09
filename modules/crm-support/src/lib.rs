@@ -162,3 +162,99 @@ mod tests {
         );
     }
 }
+
+pub mod reply_templates {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// A bounded staff macro, not an arbitrary workflow interpreter.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum MacroAction {
+        Start,
+        Resolve,
+    }
+
+    impl MacroAction {
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Start => "start",
+                Self::Resolve => "resolve",
+            }
+        }
+
+        pub fn lifecycle(self) -> LifecycleCommand {
+            match self {
+                Self::Start => LifecycleCommand::Start,
+                Self::Resolve => LifecycleCommand::Resolve,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Content {
+        pub name: String,
+        pub text: String,
+        pub steps: Vec<String>,
+        pub active: bool,
+    }
+
+    impl Content {
+        pub fn validate(self) -> Result<Self, SdkError> {
+            if self.steps.len() > 20 {
+                return Err(invalid("SUPPORT_TEMPLATE_TOO_MANY_STEPS"));
+            }
+            let name = required_text(&self.name, 200)?;
+            let text = required_text(&self.text, 16000)?;
+            let steps = self
+                .steps
+                .iter()
+                .map(|step| required_text(step, 500))
+                .collect::<Result<Vec<_>, _>>()?;
+            if steps.iter().collect::<BTreeSet<_>>().len() != steps.len() {
+                return Err(invalid("SUPPORT_TEMPLATE_DUPLICATE_STEP"));
+            }
+            Ok(Self {
+                name,
+                text,
+                steps,
+                active: self.active,
+            })
+        }
+    }
+
+    pub fn confirm_steps(expected: &[String], completed: &[String]) -> Result<(), SdkError> {
+        if expected != completed {
+            return Err(invalid("SUPPORT_TEMPLATE_STEPS_INCOMPLETE"));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn guide_requires_each_exact_step_and_rejects_duplicate_configuration() {
+            let content = Content {
+                name: " Follow-up ".into(),
+                text: " Reply ".into(),
+                steps: vec![" Check contract ".into(), "Confirm outcome".into()],
+                active: true,
+            }
+            .validate()
+            .unwrap();
+            assert_eq!(content.name, "Follow-up");
+            assert!(confirm_steps(&content.steps, &content.steps[..1]).is_err());
+            assert!(confirm_steps(&content.steps, &content.steps).is_ok());
+            assert!(
+                Content {
+                    steps: vec!["Same".into(), " Same ".into()],
+                    ..content
+                }
+                .validate()
+                .is_err()
+            );
+        }
+    }
+}

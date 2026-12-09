@@ -4,7 +4,7 @@ import {readFileSync} from "node:fs";
 import {chromium} from "playwright";
 import {getDocument as readPdf} from "pdfjs-dist/legacy/build/pdf.mjs";
 import type {Page} from "playwright";
-import {DocumentService,DocumentKind,DocumentSourceKind,DocumentStatus} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
+import {DocumentService,DocumentKind,DocumentSourceKind,DocumentStatus,DocumentDeliveryAction,SignatureState,SignatureEvidenceOrigin} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
 import {ContractService} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {QuoteService,QuoteStatus} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {OrderService,OrderStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
@@ -15,7 +15,7 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;accountId:string;base:string;sourceSha:string;
+  admin:string;viewer:string;tenantB:string;buyer:string;buyerTwo:string;accountId:string;base:string;sourceSha:string;
 };
 const key=()=>({idempotencyKey:"documents-"+randomUUID()});
 const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
@@ -25,13 +25,22 @@ const hash=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
 export async function verifyDocuments(f:Fixture,contractId:string,order:Order,proposalQuoteId:string){
   const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
   const quote=(await fixtureRpc(dispatch,QuoteService.method.getQuote,viewer,{quoteId:proposalQuoteId})).body.quote;
-  assert.ok(quote&&(quote.status===QuoteStatus.APPROVED||quote.status===QuoteStatus.ACCEPTED));
+  // Proposal correction needs a still-approved, current quote that can
+  // actually transition to accepted. The buyer's original accepted quote
+  // remains the immutable source of the order and contract below.
+  assert.ok(quote&&quote.status===QuoteStatus.APPROVED);
+  assert.notEqual(quote.quoteId,order.quoteId);
+  const buyerSource=(await fixtureRpc(dispatch,QuoteService.method.getQuote,viewer,{quoteId:order.quoteId})).body.quote;
+  assert.ok(buyerSource&&buyerSource.status===QuoteStatus.ACCEPTED);
+  assert.equal(buyerSource.acceptance?.source,"scoped_buyer");
+  assert.equal(buyerSource.acceptance?.recordedBy,"native-buyer@example.test");
   const contract=(await fixtureRpc(dispatch,ContractService.method.getContract,viewer,{contractId})).body.contract;
   assert.ok(contract&&!contract.termination);
   const marker="QA-DOCUMENT-"+randomUUID();
+  const contentMarker="DOC-CONTENT-SEARCH-"+randomUUID();
   const issuer={name:"Synthetic supplier "+marker,address:"Test address",registration:"TEST ONLY",paymentDetails:"TEST BANK — not payable"};
   const template={templateId:"tpl-"+randomUUID(),revision:1n,kind:DocumentKind.PAYMENT_REQUEST,
-    title:marker,issuer,introduction:"<script>untrusted text</script>",footer:"Synthetic payment request"};
+    title:marker,issuer,introduction:`<p>${contentMarker}</p><script>untrusted text</script>`,footer:"Synthetic payment request"};
   const publish={template,precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,rpc.publishDocumentTemplate,viewer,publish)).status,403);
   const published=await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,publish);
@@ -88,8 +97,194 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal(initialFile.currentStatus,DocumentStatus.ISSUED);
   const html=new TextDecoder().decode(initialFile.content);
   assert.ok(html.includes("Счёт на оплату")&&html.includes(issued.number)&&html.includes("TEST BANK"));
+  assert.ok(html.includes("Не подтверждает оплату")&&!/Оплачено|Оплата подтверждена/.test(html),
+    "A Payment Request must not imply that payment has been received or verified");
+  assert.ok(!html.includes(issued.note),"Internal CRM notes must never enter the buyer-visible issued artifact");
+  const contentSearch=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
+    discoveryQuery:contentMarker,page:{pageSize:10}
+  });
+  assert.deepEqual(contentSearch.body.documents.map(document=>document.documentId),[winner.documentId],
+    "Issued HTML is searchable; the other draft using the same template is excluded");
+  const privateNoteSearch=await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
+    discoveryQuery:issued.note,page:{pageSize:10}
+  });
+  assert.ok(!privateNoteSearch.body.documents.some(document=>document.documentId===winner.documentId),
+    "Internal notes are neither issued content nor buyer-searchable content");
   assert.ok(html.includes("&lt;script&gt;untrusted text&lt;/script&gt;")&&!html.includes("<script>"));
   assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,tenantB,{documentId:winner.documentId,version:issued.version})).status,404);
+  // A delivery binds the actual issued bytes, signed identity and exact version.
+  const deliveryId="delivery-"+randomUUID();
+  const requestDelivery={deliveryId,documentId:winner.documentId,documentVersion:issued.version,
+    recipient:"native-buyer@example.test",expiresAtUnixMillis:BigInt(Date.now()+3600000),requestSignature:true,precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestDocumentDelivery,viewer,requestDelivery)).status,403);
+  await sql("CREATE TRIGGER fixture_document_delivery_request_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='documents.delivery.request' BEGIN SELECT RAISE(ABORT,'FIXTURE_DOCUMENT_DELIVERY_REQUEST_ABORT'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,rpc.requestDocumentDelivery,admin,requestDelivery)).status,503);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=?","tenant-a",deliveryId))[0]?.n,0);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",deliveryId))[0]?.n,0);
+  }finally{await sql("DROP TRIGGER fixture_document_delivery_request_audit_abort");}
+  const delivery=(await fixtureRpc(dispatch,rpc.requestDocumentDelivery,admin,requestDelivery)).body.delivery;
+  assert.ok(delivery);
+  assert.equal(delivery.artifactSha256,initialFile.sha256);
+  assert.equal(delivery.signatureState,SignatureState.REQUESTED);
+  assert.equal((await fixtureRpc(dispatch,rpc.requestDocumentDelivery,admin,requestDelivery)).body.receipt?.replayed,true);
+  const secondDeliveryId="delivery-list-"+randomUUID();
+  const secondDeliveryRequest={...requestDelivery,deliveryId:secondDeliveryId,
+    recipient:"native-buyer-two@example.test",requestSignature:false,precondition:key()};
+  await fixtureRpc(dispatch,rpc.requestDocumentDelivery,admin,secondDeliveryRequest);
+  const deliveryPage1=await fixtureRpc(dispatch,rpc.listDocumentDeliveries,admin,{documentId:winner.documentId,page:{pageSize:1}});
+  assert.equal(deliveryPage1.body.deliveries.length,1);
+  assert.ok(deliveryPage1.body.pageInfo?.nextPageToken);
+  const deliveryPage2=await fixtureRpc(dispatch,rpc.listDocumentDeliveries,admin,{
+    documentId:winner.documentId,page:{pageSize:1,pageToken:deliveryPage1.body.pageInfo!.nextPageToken}
+  });
+  assert.equal(deliveryPage2.body.deliveries.length,1);
+  assert.notEqual(deliveryPage1.body.deliveries[0]?.deliveryId,deliveryPage2.body.deliveries[0]?.deliveryId);
+  assert.ok([...deliveryPage1.body.deliveries,...deliveryPage2.body.deliveries].some(value=>value.deliveryId===deliveryId));
+  assert.ok([...deliveryPage1.body.deliveries,...deliveryPage2.body.deliveries].some(value=>value.deliveryId===secondDeliveryId));
+  assert.equal((await fixtureRpc(dispatch,rpc.listDocumentDeliveries,tenantB,{documentId:winner.documentId,page:{pageSize:10}})).body.deliveries.length,0);
+  const deliveryRead=(await fixtureRpc(dispatch,rpc.getDocumentDelivery,admin,{deliveryId,receiptIdempotencyKey:requestDelivery.precondition.idempotencyKey})).body;
+  assert.equal(deliveryRead.confirmedMutation?.resourceVersion,1n);
+  assert.ok((await fixtureRpc(dispatch,rpc.listDocumentDeliveries,admin,{documentId:winner.documentId})).body.deliveries.some(d=>d.deliveryId===deliveryId));
+  const buyerRequest={deliveryId,documentVersion:issued.version};
+  const scoped={"x-crm-document-delivery":deliveryId};
+  const scopedDispatch:RpcDispatch=(path,options)=>dispatch(path,{...options,headers:{...options.headers,...scoped}});
+  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,tenantB,buyerRequest)).status,401);
+  assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
+  const secondBuyerScoped:RpcDispatch=(path,options)=>dispatch(path,{...options,headers:{...options.headers,"x-crm-document-delivery":secondDeliveryId}});
+  const secondBuyerRequest={deliveryId:secondDeliveryId,documentVersion:issued.version};
+  assert.equal((await fixtureRpc(secondBuyerScoped,rpc.getBuyerDocument,f.buyerTwo,secondBuyerRequest)).body.artifact?.sha256,initialFile.sha256);
+  // The signed identity and header must resolve one scoped actor before the
+  // document owner runs. A mismatched recipient is deliberately rejected at
+  // that boundary, just like an unrelated tenant (401, no scoped actor).
+  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyerTwo,buyerRequest)).status,401,
+    "A different signed buyer identity in the same tenant cannot reuse another recipient's delivery");
+  // A valid actor for delivery two must also be denied by the document owner
+  // when the body names delivery one, rather than the header's exact scope.
+  assert.equal((await fixtureRpcError(secondBuyerScoped,rpc.getBuyerDocument,f.buyerTwo,buyerRequest)).status,403,
+    "A valid scoped buyer cannot substitute another delivery in the request body");
+  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,secondBuyerRequest)).status,403,
+    "The first buyer cannot substitute the second buyer's delivery either");
+  assert.equal((await fixtureRpcError(dispatch,rpc.getBuyerDocument,f.buyer,{...buyerRequest,documentVersion:issued.version+1n},scoped)).status,403);
+  const observation={state:SignatureState.UNKNOWN,origin:SignatureEvidenceOrigin.FIXTURE,signer:requestDelivery.recipient,artifactSha256:initialFile.sha256,
+    envelopeReference:"fixture:"+randomUUID(),eventReference:"signature-"+randomUUID(),sequence:1n};
+  const observe={deliveryId,action:DocumentDeliveryAction.OBSERVE,observation,precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.changeDocumentDelivery,admin,{...observe,observation:{...observation,artifactSha256:"0".repeat(64)}})).status,400);
+  await sql("CREATE TRIGGER fixture_document_delivery_observe_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='documents.delivery.observe' BEGIN SELECT RAISE(ABORT,'FIXTURE_DOCUMENT_DELIVERY_OBSERVE_ABORT'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,rpc.changeDocumentDelivery,admin,observe)).status,503);
+    assert.deepEqual(await sql("SELECT version,json_extract(state,'$.signature_state') signature_state FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=? ORDER BY version DESC LIMIT 1","tenant-a",deliveryId),
+      [{version:1,signature_state:"requested"}]);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=?","tenant-a",deliveryId))[0]?.n,1);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",deliveryId))[0]?.n,1);
+  }finally{await sql("DROP TRIGGER fixture_document_delivery_observe_audit_abort");}
+  const unknown=(await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,observe)).body.delivery;
+  assert.equal(unknown?.signatureState,SignatureState.UNKNOWN);
+  assert.equal((await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,observe)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.changeDocumentDelivery,admin,{
+    ...observe,observation:{...observation,sequence:2n},precondition:pre(2n)
+  })).status,409,"An external signature event cannot be re-ingested under a new CRM key");
+  assert.equal((await fixtureRpcError(dispatch,rpc.changeDocumentDelivery,admin,{
+    ...observe,observation:{...observation,eventReference:"signature-out-of-order-"+randomUUID(),sequence:1n},precondition:pre(2n)
+  })).status,400,"Out-of-order signature events are rejected");
+  assert.equal((await fixtureRpcError(dispatch,rpc.changeDocumentDelivery,admin,{
+    ...observe,observation:{...observation,eventReference:"signature-wrong-signer-"+randomUUID(),signer:"attacker@example.test",sequence:2n},precondition:pre(2n)
+  })).status,400,"Signature evidence must match the granted recipient");
+  assert.equal((await fixtureRpcError(dispatch,rpc.changeDocumentDelivery,admin,{
+    ...observe,observation:{...observation,eventReference:"signature-wrong-envelope-"+randomUUID(),envelopeReference:"fixture:other-envelope",sequence:2n},precondition:pre(2n)
+  })).status,400,"Signature evidence must remain on the same envelope");
+  const confirmedInput={...observe,observation:{...observation,state:SignatureState.CONFIRMED,eventReference:"signature-"+randomUUID(),sequence:2n},precondition:pre(2n)};
+  const confirmed=(await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,confirmedInput)).body.delivery;
+  assert.equal(confirmed?.signatureState,SignatureState.CONFIRMED);
+  assert.equal(confirmed?.observation?.origin,SignatureEvidenceOrigin.FIXTURE);
+  assert.equal((await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,confirmedInput)).body.receipt?.replayed,true);
+  const buyerBrowser=await openBuyerDocumentBrowser(f,deliveryId,issued.version,initialFile.sha256,initialFile.filename,contentMarker,issued.note);
+  try{
+    const policyInput={documentId:winner.documentId,documentVersion:issued.version,retainUntilUnixMillis:BigInt(Date.now()+86400000),
+      legalHold:true,quarantined:true,reason:"Synthetic quarantine",precondition:key()};
+    const policyAuditBefore=Number((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",winner.documentId))[0]?.n);
+    await sql("CREATE TRIGGER fixture_document_policy_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='documents.artifact_policy.set' BEGIN SELECT RAISE(ABORT,'FIXTURE_DOCUMENT_POLICY_ABORT'); END");
+    try{
+      assert.equal((await fixtureRpcError(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).status,503);
+      assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_artifact_policy_events WHERE tenant=? AND document_id=?","tenant-a",winner.documentId))[0]?.n,0);
+      assert.equal(Number((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",winner.documentId))[0]?.n),policyAuditBefore,
+        "A failed policy update must preserve the document's pre-existing audit history");
+    }finally{await sql("DROP TRIGGER fixture_document_policy_audit_abort");}
+    const policy=(await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).body.policy;
+    assert.ok(policy?.quarantined&&policy.legalHold);
+    assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).status,404,
+      "Quarantine blocks staff artifact reads as well as buyer reads");
+    assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
+      discoveryQuery:contentMarker,page:{pageSize:10}
+    })).body.documents.map(document=>document.documentId),[],
+      "Quarantined original content is not searched");
+    const quarantinedDeliveryId="delivery-quarantined-"+randomUUID();
+    assert.equal((await fixtureRpcError(dispatch,rpc.requestDocumentDelivery,admin,{
+      ...requestDelivery,deliveryId:quarantinedDeliveryId,precondition:key()
+    })).status,409,"A quarantined artifact cannot be opened for a new delivery");
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=?","tenant-a",quarantinedDeliveryId))[0]?.n,0);
+    assert.equal((await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).body.receipt?.replayed,true);
+    assert.equal((await fixtureRpc(dispatch,rpc.getDocumentArtifactPolicy,admin,{documentId:winner.documentId,receiptIdempotencyKey:policyInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
+    assert.equal((await fixtureRpcError(dispatch,rpc.setDocumentArtifactPolicy,admin,{
+      ...policyInput,retainUntilUnixMillis:BigInt(Date.now()+3600000),legalHold:false,quarantined:false,
+      reason:"Cannot release a legal hold and shorten retention atomically",precondition:pre(1n)
+    })).status,400,"An active legal hold cannot be released and shortened in one operation");
+    assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,buyerRequest)).status,403);
+    await buyerBrowser.reload(403);
+    await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{...policyInput,quarantined:false,reason:"Synthetic review",precondition:pre(1n)});
+    assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body.sha256,initialFile.sha256);
+    assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
+      discoveryQuery:contentMarker,page:{pageSize:10}
+    })).body.documents.map(document=>document.documentId),[winner.documentId]);
+    assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
+    await buyerBrowser.reload(200);
+    assert.equal((await fixtureRpcError(dispatch,rpc.setDocumentArtifactPolicy,admin,{
+      ...policyInput,retainUntilUnixMillis:BigInt(Date.now()+3600000),quarantined:false,
+      reason:"Attempt to shorten legal-hold retention",precondition:pre(2n)
+    })).status,400,"An active legal hold prevents retention from being shortened");
+    // Release the hold without shortening its protected retention period;
+    // only a subsequent, separate policy change may shorten the now-unheld record.
+    await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{
+      ...policyInput,legalHold:false,quarantined:false,
+      reason:"Legal hold released without shortening retention",precondition:pre(2n)
+    });
+    await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{
+      ...policyInput,retainUntilUnixMillis:BigInt(Date.now()-1000),legalHold:false,quarantined:false,
+      reason:"Retention window expired after hold release",precondition:pre(3n)
+    });
+    assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).status,404,
+      "Retention expiry blocks staff artifact reads as well as buyer reads");
+    assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
+      discoveryQuery:contentMarker,page:{pageSize:10}
+    })).body.documents.map(document=>document.documentId),[],
+      "Expired original content is not searched");
+    const expiredDeliveryId="delivery-expired-"+randomUUID();
+    assert.equal((await fixtureRpcError(dispatch,rpc.requestDocumentDelivery,admin,{
+      ...requestDelivery,deliveryId:expiredDeliveryId,precondition:key()
+    })).status,409,"An expired artifact cannot be opened for a new delivery");
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=?","tenant-a",expiredDeliveryId))[0]?.n,0);
+    assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,buyerRequest)).status,403);
+    await buyerBrowser.reload(403);
+    await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{
+      ...policyInput,retainUntilUnixMillis:BigInt(Date.now()+86400000),legalHold:false,quarantined:false,
+      reason:"Retention extended after review",precondition:pre(4n)
+    });
+    assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body.sha256,initialFile.sha256);
+    assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
+      discoveryQuery:contentMarker,page:{pageSize:10}
+    })).body.documents.map(document=>document.documentId),[winner.documentId]);
+    assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
+    await buyerBrowser.reload(200);
+    await assert.rejects(sql("UPDATE crm_document_artifact_policy_events SET action='set' WHERE tenant=? AND document_id=?","tenant-a",winner.documentId));
+    await assert.rejects(sql("DELETE FROM crm_document_artifact_policy_events WHERE tenant=? AND document_id=?","tenant-a",winner.documentId));
+    await assert.rejects(sql("UPDATE crm_document_delivery_events SET action='request' WHERE tenant=? AND delivery_id=?","tenant-a",deliveryId));
+    await assert.rejects(sql("DELETE FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=?","tenant-a",deliveryId));
+    await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,{deliveryId,action:DocumentDeliveryAction.REVOKE,precondition:pre(3n)});
+    await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,{deliveryId:secondDeliveryId,action:DocumentDeliveryAction.REVOKE,precondition:pre(1n)});
+    assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,buyerRequest)).status,403);
+    await buyerBrowser.reload(403);
+  }finally{await buyerBrowser.close();}
+  console.log(JSON.stringify({event:"crm.document.circulation.native",result:"PASS",source_sha:f.sourceSha,exact_hash:true,wrong_subject:true,fixture_evidence:true,quarantine:true,revocation:true}));
   // A new template revision must not alter any issued byte.
   const publish2={template:{...template,revision:2n,title:marker+" v2",footer:"New footer"},precondition:pre(1n)};
   assert.equal((await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,publish2)).body.template?.revision,2n);
@@ -124,7 +319,14 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal(history.length,Number(voided.version));
   assert.equal(history.at(-1)?.action,"void");
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_receipts WHERE tenant=? AND resource_type='document' AND resource_id=?","tenant-a",winner.documentId))[0]?.n,Number(voided.version));
-  assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",winner.documentId))[0]?.n,Number(voided.version));
+  // Document lifecycle and artifact policy are separate version streams
+  // sharing the same audit subject. Require exactly one correlated audit
+  // entry for each event in each stream, and no extra entries.
+  const lifecycleAudit=await sql("SELECT e.version,COUNT(a.id) n FROM crm_document_events e LEFT JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.document_id AND a.request_id=e.request_id AND a.action='documents.document.'||e.action WHERE e.tenant=? AND e.document_id=? GROUP BY e.version ORDER BY e.version","tenant-a",winner.documentId);
+  assert.deepEqual(lifecycleAudit,Array.from({length:Number(voided.version)},(_,i)=>({version:i+1,n:1})));
+  const policyAudit=await sql("SELECT e.version,COUNT(a.id) n FROM crm_document_artifact_policy_events e LEFT JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.document_id AND a.request_id=e.request_id AND a.action='documents.artifact_policy.set' WHERE e.tenant=? AND e.document_id=? GROUP BY e.version ORDER BY e.version","tenant-a",winner.documentId);
+  assert.deepEqual(policyAudit,Array.from({length:5},(_,i)=>({version:i+1,n:1})));
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",winner.documentId))[0]?.n,Number(voided.version)+policyAudit.length);
   await assert.rejects(sql("UPDATE crm_document_events SET state='{}' WHERE tenant=? AND document_id=?","tenant-a",winner.documentId));
   await assert.rejects(sql("DELETE FROM crm_document_receipts WHERE tenant=? AND resource_id=?","tenant-a",winner.documentId));
   await assert.rejects(sql("INSERT INTO crm_document_receipts(tenant,key,digest,state,resource_type,resource_id,resource_version,original_request_id) VALUES(?,?,?,?,?,?,?,?)","tenant-a","fake-receipt-"+randomUUID(),"a".repeat(64),"{}","document","absent-document", "1","fake-request"));
@@ -215,9 +417,11 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     {kind:DocumentKind.FULFILLMENT_ACT,source:orderSource},
   ];
   const issuedIds:string[]=[];
+  const printContent=Array.from({length:85},(_,i)=>"Строка для проверки печати "+String(i+1)).join("\n");
   let staleContractDraft: string|undefined;
   for(const item of cases){
-    const t={...template,templateId:"tpl-"+randomUUID(),kind:item.kind,title:marker+" "+String(item.kind),...(item.kind===DocumentKind.FULFILLMENT_ACT?branding:{})};
+    const t={...template,templateId:"tpl-"+randomUUID(),kind:item.kind,title:marker+" "+String(item.kind),
+      ...(item.kind===DocumentKind.FULFILLMENT_ACT?{...branding,introduction:printContent}:{})};
     await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,{template:t,precondition:key()});
     if(item.kind===DocumentKind.FULFILLMENT_ACT){
       const orders=await fixtureRpc(dispatch,OrderService.method.listOrders,viewer,{status:OrderStatus.CANCELLED,page:{pageSize:20}});
@@ -226,7 +430,8 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
       assert.equal((await fixtureRpcError(dispatch,rpc.createDocument,admin,{documentId:"doc-"+randomUUID(),templateId:t.templateId,templateRevision:1n,source:{...orderSource,sourceId:rejected.orderId,sourceVersion:rejected.version},precondition:key()})).status,409);
     }
     const documentId="doc-"+randomUUID();
-    await fixtureRpc(dispatch,rpc.createDocument,admin,{documentId,templateId:t.templateId,templateRevision:1n,source:item.source,...(item.kind===DocumentKind.FULFILLMENT_ACT?{note:Array.from({length:85},(_,i)=>"Строка для проверки печати "+String(i+1)).join("\n")} :{}),precondition:key()});
+    const internalNote=item.kind===DocumentKind.FULFILLMENT_ACT?"INTERNAL-ONLY-NOTE-"+randomUUID():"";
+    await fixtureRpc(dispatch,rpc.createDocument,admin,{documentId,templateId:t.templateId,templateRevision:1n,source:item.source,...(item.kind===DocumentKind.FULFILLMENT_ACT?{note:internalNote}:{}),precondition:key()});
     issuedIds.push(documentId);
     if(item.kind===DocumentKind.CONTRACT){
       staleContractDraft="doc-"+randomUUID();
@@ -248,8 +453,12 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     assert.equal(downloaded.sha256,hash(downloaded.content));
     if(current.template?.kind===DocumentKind.FULFILLMENT_ACT){
       assert.ok(current.number.startsWith("ACT-"));
-      assert.ok(current.sourceTerms.includes("Исполнение зарегистрировано"));
-      assert.ok(Buffer.from(downloaded.content).toString("utf8").includes("Не подтверждает подпись"));
+      assert.ok(current.sourceTerms.includes("Исполнение зарегистрировано в CRM оператором"));
+      assert.ok(current.sourceTerms.includes("Источник (указан оператором)"));
+      assert.ok(current.sourceTerms.includes("CRM не проверяет внешний источник"));
+      const actHtml=Buffer.from(downloaded.content).toString("utf8");
+      assert.ok(actHtml.includes("Не подтверждает внешнюю проверку"));
+      assert.ok(!actHtml.includes(current.note),"Internal CRM notes must not enter a buyer-visible Fulfillment Act");
       const browser=await chromium.launch({headless:true});
       try{
         const page=await browser.newPage();
@@ -295,6 +504,8 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const now=Date.now();
   const accepted=(await fixtureRpc(dispatch,QuoteService.method.recordCustomerAcceptance,admin,{quoteId:quote.quoteId,source:"email",evidenceRef:"synthetic-"+randomUUID(),occurredAt:{seconds:BigInt(Math.floor(now/1000)),nanos:(now%1000)*1000000},precondition:pre(quote.version)})).body.quote;
   assert.ok(accepted&&accepted.version>quote.version);
+  assert.deepEqual((await fixtureRpc(dispatch,QuoteService.method.getQuote,viewer,{quoteId:order.quoteId})).body.quote,buyerSource,
+    "The independent proposal correction must not mutate the accepted buyer source");
   assert.equal((await fixtureRpcError(dispatch,rpc.issueDocument,admin,{documentId:correctionId,precondition:pre(1n)})).status,409);
   const revision={...oldProposal.template,revision:oldProposal.template.revision+1n,footer:"Updated proposal footer"};
   await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,{template:revision,precondition:pre(oldProposal.template.revision)});
@@ -351,7 +562,52 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     unicode_bounds:true,no_read_audit_receipt:true,mobile_filter_open_back_reload:true,
     historical_version_current_cancellation:true}));
   console.log(JSON.stringify({event:"crm.documents.native",result:"PASS",source_sha:f.sourceSha,five_source_documents:true,template_history:true,atomic_audit_fault:true,number_race:true,receipt_recovery:true,viewer_and_tenant:true,immutable_html:true,browser_download:true,draft_cancellation:true,archive_restore:true,number_date_search:true,multipage_browser_pdf:true,direct_pdf_text_parity:true,template_preview:true}));
-  return {contractId,sourceVersion:contract.version,contractDocId,documentVersion:contractDoc.version,sha256:contractOriginal.sha256,staleContractDraft};
+  return {contractId,sourceVersion:contract.version,contractDocId,documentVersion:contractDoc.version,sha256:contractOriginal.sha256,staleContractDraft,legacyPaymentDocumentId:winner.documentId};
+}
+
+async function openBuyerDocumentBrowser(
+  f:Fixture,deliveryId:string,documentVersion:bigint,sha256:string,filename:string,contentMarker:string,internalNote:string
+):Promise<{reload:(status:number)=>Promise<void>;close:()=>Promise<void>}>{
+  const browser=await chromium.launch({headless:true});
+  try{
+    const context=await browser.newContext({
+      extraHTTPHeaders:{"cf-access-jwt-assertion":f.buyer},timezoneId:"UTC",viewport:{width:390,height:844}
+    });
+    const page=await context.newPage();
+    const route=f.base+"#buyer-document/"+encodeURIComponent(deliveryId)+"/"+documentVersion.toString();
+    const waitRead=()=>page.waitForResponse(response=>
+      response.url().endsWith(fixtureRpcPath(DocumentService.method.getBuyerDocument))&&response.request().method()==="POST");
+    const initial=waitRead();
+    await page.goto(route);
+    const response=await initial;
+    assert.equal(response.status(),200);
+    assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+    await page.getByRole("heading",{name:"Коммерческий документ",exact:true}).waitFor();
+    await page.getByText("SHA-256: "+sha256,{exact:true}).waitFor();
+    await page.getByText("Тестовое свидетельство, не реальная подпись.",{exact:true}).waitFor();
+    const preview=await page.frameLocator('iframe[title="Предпросмотр документа"]').locator("body").innerText();
+    assert.ok(preview.includes(contentMarker));
+    assert.ok(!preview.includes(internalNote));
+    const pendingRead=waitRead();
+    const pendingDownload=page.waitForEvent("download");
+    await page.getByRole("button",{name:"Скачать оригинал HTML",exact:true}).click();
+    assert.equal((await pendingRead).status(),200);
+    const download=await pendingDownload;
+    assert.equal(download.suggestedFilename(),filename);
+    const reload=async(status:number)=>{
+      const pending=waitRead();
+      await page.reload();
+      const result=await pending;
+      assert.equal(result.status(),status);
+      if(status===200){
+        assert.equal(result.headers()["x-crm-source-sha"],f.sourceSha);
+        await page.getByText("SHA-256: "+sha256,{exact:true}).waitFor();
+      }else{
+        assert.equal(await page.getByText("SHA-256: "+sha256,{exact:true}).count(),0);
+      }
+    };
+    return {reload,close:async()=>{await context.close();await browser.close();}};
+  }catch(error){await browser.close();throw error;}
 }
 
 export async function verifyDocumentAddendum(f:Fixture,contractId:string){
@@ -446,13 +702,13 @@ async function browserAcceptance(f:Fixture,order:Order,voidedId:string,templateT
       assert.equal(rows.length,1);
       replacementId=String(rows[0]?.document_id??"");assert.ok(replacementId);
       await page.getByRole("heading",{name:"Карточка документа "+replacementId,exact:true}).waitFor();
-      await page.getByLabel("Изменить примечание",{exact:true}).fill("Unsaved browser revision");
+      await page.getByLabel("Изменить внутреннее примечание",{exact:true}).fill("Unsaved browser revision");
       assert.equal(await page.getByRole("button",{name:"Выпустить документ",exact:true}).isEnabled(),false);
       assert.equal(await page.getByRole("button",{name:"Подготовить документ к скачиванию",exact:true}).isEnabled(),false);
-      await page.getByLabel("Изменить примечание",{exact:true}).fill("Initial note");
+      await page.getByLabel("Изменить внутреннее примечание",{exact:true}).fill("Initial note");
       // Restore the exact persisted note, which may have been edited in the race.
       const savedNote=(await fixtureRpc(f.dispatch,rpc.getDocument,f.viewer,{documentId:replacementId})).body.document?.note??"";
-      await page.getByLabel("Изменить примечание",{exact:true}).fill(savedNote);
+      await page.getByLabel("Изменить внутреннее примечание",{exact:true}).fill(savedNote);
       const issuePath="**"+fixtureRpcPath(rpc.issueDocument);
       const requests:string[]=[];
       await page.route(issuePath,async intercepted=>{

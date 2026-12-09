@@ -210,6 +210,7 @@ message Quote {
   QuoteActions actions = 13;
   // Current effective status; historical events retain their recorded status.
   QuoteStatus effective_status = 14;
+  bool buyer_declined = 15;
 }
 
 message QuoteEvent {
@@ -359,7 +360,7 @@ message ExpireQuoteResponse {
 }
 
 // A scoped grant is only valid for the exact current approved Quote and
-// enrolled human membership. It is not a bearer token or a public portal.
+// signed human identity. Explicit external recipients need no staff membership.
 enum QuoteGrantAction {
   QUOTE_GRANT_ACTION_UNSPECIFIED = 0;
   QUOTE_GRANT_ACTION_VIEW_QUOTE = 1;
@@ -391,6 +392,7 @@ message IssueQuoteGrantRequest {
   QuoteGrantAction action = 6;
   google.protobuf.Timestamp expires_at = 7;
   crm.core.v2.MutationPrecondition precondition = 8;
+  bool external_recipient = 9;
 }
 message IssueQuoteGrantResponse {
   QuoteGrant grant = 1;
@@ -431,7 +433,70 @@ message CheckQuoteGrantResponse {
   // Current check only. Every future mutation must revalidate at its boundary.
   QuoteGrant grant = 1;
 }
+// Buyer-only projection. Staff economics, internal IDs and approval policy
+// are deliberately not part of this wire contract.
+message BuyerQuoteCharge {
+  string label = 1;
+  crm.core.v2.ExactMoney amount = 2;
+}
+message BuyerQuoteLine {
+  string name = 1;
+  string unit = 2;
+  string quantity = 3;
+  crm.core.v2.ExactMoney unit_amount = 4;
+  crm.core.v2.ExactMoney discount_amount = 5;
+  crm.core.v2.ExactMoney total_amount = 6;
+  repeated string options = 7;
+  repeated BuyerQuoteCharge charges = 8;
+}
+enum BuyerQuoteOutcome {
+  BUYER_QUOTE_OUTCOME_UNSPECIFIED = 0;
+  BUYER_QUOTE_OUTCOME_ACCEPTED = 1;
+  BUYER_QUOTE_OUTCOME_DECLINED = 2;
+}
+message BuyerQuote {
+  string quote_id = 1;
+  int64 quote_version = 2;
+  int64 quote_revision = 3;
+  google.protobuf.Timestamp expires_at = 4;
+  repeated BuyerQuoteLine lines = 5;
+  crm.core.v2.ExactMoney gross_amount = 6;
+  crm.core.v2.ExactMoney discount_amount = 7;
+  crm.core.v2.ExactMoney total_amount = 8;
+  uint32 currency_precision = 9;
+  bool taxes_included = 10;
+  string terms_sha256 = 11;
+  bool can_decide = 12;
+  BuyerQuoteOutcome outcome = 13;
+}
+message GetBuyerQuoteRequest {
+  string grant_id = 1;
+  int64 expected_grant_version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetBuyerQuoteResponse {
+  BuyerQuote quote = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message DecideBuyerQuoteRequest {
+  string grant_id = 1;
+  int64 expected_grant_version = 2;
+  int64 quote_revision = 3;
+  string terms_sha256 = 4;
+  BuyerQuoteOutcome outcome = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message DecideBuyerQuoteResponse {
+  BuyerQuoteOutcome outcome = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
 service QuoteService {
+  rpc DecideBuyerQuote(DecideBuyerQuoteRequest) returns (DecideBuyerQuoteResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetBuyerQuote(GetBuyerQuoteRequest) returns (GetBuyerQuoteResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc IssueQuoteGrant(IssueQuoteGrantRequest) returns (IssueQuoteGrantResponse) {
     option idempotency_level = IDEMPOTENT;
   }

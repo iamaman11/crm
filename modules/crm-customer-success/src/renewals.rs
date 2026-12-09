@@ -93,6 +93,37 @@ impl RenewalDecision {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChurnReasonCategory {
+    Budget,
+    ProductFit,
+    ServiceQuality,
+    LowAdoption,
+    Competitor,
+    BusinessChange,
+    Other,
+    Unknown,
+}
+
+impl RenewalDecision {
+    pub fn is_loss(self) -> bool {
+        matches!(self, Self::NotRenewing | Self::Churned)
+    }
+}
+
+fn validate_churn_category(
+    decision: RenewalDecision,
+    category: Option<ChurnReasonCategory>,
+) -> Result<(), SdkError> {
+    if decision.is_loss() != category.is_some() {
+        return Err(renewal_invalid(
+            "CUSTOMER_SUCCESS_CHURN_CATEGORY_REQUIRED_FOR_LOSS",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenewalDealSnapshot {
@@ -185,6 +216,8 @@ pub struct RenewalCoordination {
     pub decision: RenewalDecision,
     pub next_action: String,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub churn_category: Option<ChurnReasonCategory>,
     pub evidence: Option<String>,
     pub linked_deal_snapshot: Option<RenewalDealSnapshot>,
     pub supersedes_record_id: Option<String>,
@@ -212,6 +245,7 @@ pub struct CreateRenewalCoordination {
     pub decision: RenewalDecision,
     pub next_action: String,
     pub reason: Option<String>,
+    pub churn_category: Option<ChurnReasonCategory>,
     pub evidence: Option<String>,
     pub linked_deal_snapshot: Option<RenewalDealSnapshot>,
     pub supersedes_record_id: Option<String>,
@@ -228,6 +262,7 @@ pub struct UpdateRenewalCoordination {
     pub decision: RenewalDecision,
     pub next_action: String,
     pub reason: Option<String>,
+    pub churn_category: Option<ChurnReasonCategory>,
     pub evidence: Option<String>,
     pub linked_deal_snapshot: Option<RenewalDealSnapshot>,
     pub occurred_at_unix_nanos: i64,
@@ -322,6 +357,7 @@ impl RenewalCoordination {
             500,
             "CUSTOMER_SUCCESS_RENEWAL_NEXT_ACTION_REQUIRED",
         )?;
+        validate_churn_category(command.decision, command.churn_category)?;
         let reason = renewal_optional(command.reason, 2000)?;
         let evidence = renewal_optional(command.evidence, 4000)?;
         let linked_deal_snapshot = command.linked_deal_snapshot;
@@ -350,6 +386,7 @@ impl RenewalCoordination {
             decision: command.decision,
             next_action: next_action.clone(),
             reason: reason.clone(),
+            churn_category: command.churn_category,
             evidence: evidence.clone(),
             linked_deal_snapshot: linked_deal_snapshot.clone(),
             supersedes_record_id: supersedes_record_id.clone(),
@@ -378,6 +415,7 @@ impl RenewalCoordination {
             decision: command.decision,
             next_action,
             reason,
+            churn_category: command.churn_category,
             evidence,
             linked_deal_snapshot,
             supersedes_record_id,
@@ -407,6 +445,7 @@ impl RenewalCoordination {
             && self.decision == other.decision
             && self.next_action == other.next_action
             && self.reason == other.reason
+            && self.churn_category == other.churn_category
             && self.evidence == other.evidence
             && self.linked_deal_snapshot == other.linked_deal_snapshot
             && self.supersedes_record_id == other.supersedes_record_id
@@ -435,6 +474,7 @@ impl RenewalCoordination {
             && self.decision == other.decision
             && self.next_action == other.next_action
             && self.reason == other.reason
+            && self.churn_category == other.churn_category
             && self.evidence == other.evidence
             && self.linked_deal_snapshot == other.linked_deal_snapshot
             && self.supersedes_record_id == other.supersedes_record_id
@@ -475,6 +515,7 @@ impl RenewalCoordination {
             500,
             "CUSTOMER_SUCCESS_RENEWAL_NEXT_ACTION_REQUIRED",
         )?;
+        validate_churn_category(command.decision, command.churn_category)?;
         let reason = renewal_optional(command.reason, 2000)?;
         let evidence = renewal_optional(command.evidence, 4000)?;
         if command.due_date_epoch_day < 0 || command.occurred_at_unix_nanos < 0 {
@@ -505,6 +546,7 @@ impl RenewalCoordination {
         self.decision = command.decision;
         self.next_action = next_action;
         self.reason = reason;
+        self.churn_category = command.churn_category;
         self.evidence = evidence;
         if command.linked_deal_snapshot.is_some() {
             self.linked_deal_snapshot = command.linked_deal_snapshot;
@@ -540,6 +582,10 @@ impl RenewalCoordination {
             "CUSTOMER_SUCCESS_RENEWAL_NEXT_ACTION_REQUIRED",
         )?;
         renewal_optional(self.reason.clone(), 2000)?;
+        // Historical loss records without a category remain readable.
+        if self.churn_category.is_some() {
+            validate_churn_category(self.decision, self.churn_category)?;
+        }
         renewal_optional(self.evidence.clone(), 4000)?;
         if self.account_version <= 0
             || self.plan_version <= 0
@@ -779,6 +825,7 @@ mod tests {
             decision: RenewalDecision::Open,
             next_action: "confirm renewal".into(),
             reason: None,
+            churn_category: None,
             evidence: None,
             linked_deal_snapshot: None,
             supersedes_record_id: None,
@@ -881,6 +928,7 @@ mod tests {
             decision: RenewalDecision::Proceed,
             next_action: "confirm".into(),
             reason: None,
+            churn_category: None,
             evidence: None,
             linked_deal_snapshot: None,
             occurred_at_unix_nanos: 220,
@@ -948,6 +996,30 @@ mod tests {
     }
 
     #[test]
+    fn loss_category_is_typed_and_legacy_records_remain_readable() {
+        let mut input = command(1, 100, 150);
+        input.decision = RenewalDecision::NotRenewing;
+        input.reason = Some("customer decision".into());
+        input.evidence = Some("notice".into());
+        assert_eq!(
+            RenewalCoordination::create(input.clone()).unwrap_err().code,
+            "CUSTOMER_SUCCESS_CHURN_CATEGORY_REQUIRED_FOR_LOSS"
+        );
+        input.churn_category = Some(ChurnReasonCategory::Budget);
+        let record = RenewalCoordination::create(input.clone()).unwrap();
+        assert_eq!(record.churn_category, Some(ChurnReasonCategory::Budget));
+        input.churn_category = Some(ChurnReasonCategory::Competitor);
+        let other = RenewalCoordination::create(input).unwrap();
+        assert_eq!(record.record_id, other.record_id);
+        assert!(!record.equivalent_create_intent(&other));
+        let mut old = serde_json::to_value(&record).unwrap();
+        old.as_object_mut().unwrap().remove("churn_category");
+        let restored: RenewalCoordination = serde_json::from_value(old).unwrap();
+        assert_eq!(restored.churn_category, None);
+        restored.validate().unwrap();
+    }
+
+    #[test]
     fn renewal_kind_rejects_expansion_outcomes() {
         let mut input = command(1, 100, 150);
         input.decision = RenewalDecision::Expanded;
@@ -977,6 +1049,7 @@ mod tests {
                 decision: RenewalDecision::Proceed,
                 next_action: "confirm".into(),
                 reason: None,
+                churn_category: None,
                 evidence: None,
                 linked_deal_snapshot: Some(RenewalDealSnapshot {
                     deal_id: "deal-b".into(),
@@ -1004,6 +1077,7 @@ mod tests {
                 decision: RenewalDecision::Proceed,
                 next_action: "confirm".into(),
                 reason: None,
+                churn_category: None,
                 evidence: None,
                 linked_deal_snapshot: None,
                 occurred_at_unix_nanos: 220,
@@ -1019,6 +1093,7 @@ mod tests {
             decision: RenewalDecision::Proceed,
             next_action: "confirm".into(),
             reason: None,
+            churn_category: None,
             evidence: None,
             linked_deal_snapshot: None,
             occurred_at_unix_nanos: 220,
@@ -1044,6 +1119,7 @@ mod tests {
                 decision: RenewalDecision::Open,
                 next_action: "reopen".into(),
                 reason: None,
+                churn_category: None,
                 evidence: None,
                 linked_deal_snapshot: None,
                 occurred_at_unix_nanos: 220,

@@ -227,7 +227,154 @@ message DownloadDocumentResponse {
   DocumentStatus current_status = 5;
 }
 
+// A delivery grants access to the exact issued artifact. Signature intent and
+// observations are separate from document issuance and contract execution.
+enum SignatureState {
+  SIGNATURE_STATE_UNSPECIFIED = 0;
+  SIGNATURE_STATE_NOT_REQUESTED = 1;
+  SIGNATURE_STATE_REQUESTED = 2;
+  SIGNATURE_STATE_PENDING = 3;
+  SIGNATURE_STATE_CONFIRMED = 4;
+  SIGNATURE_STATE_REJECTED = 5;
+  SIGNATURE_STATE_EXPIRED = 6;
+  SIGNATURE_STATE_CANCELLED = 7;
+  SIGNATURE_STATE_UNKNOWN = 8;
+}
+enum SignatureEvidenceOrigin {
+  SIGNATURE_EVIDENCE_ORIGIN_UNSPECIFIED = 0;
+  SIGNATURE_EVIDENCE_ORIGIN_MANUAL = 1;
+  SIGNATURE_EVIDENCE_ORIGIN_FIXTURE = 2;
+}
+message SignatureObservation {
+  SignatureState state = 1;
+  SignatureEvidenceOrigin origin = 2;
+  string signer = 3;
+  string artifact_sha256 = 4;
+  string envelope_reference = 5;
+  string event_reference = 6;
+  int64 sequence = 7;
+}
+message DocumentDelivery {
+  string delivery_id = 1;
+  string document_id = 2;
+  int64 document_version = 3;
+  string artifact_sha256 = 4;
+  string recipient = 5;
+  int64 expires_at_unix_millis = 6;
+  int64 version = 7;
+  bool revoked = 8;
+  SignatureState signature_state = 9;
+  SignatureObservation observation = 10;
+}
+message RequestDocumentDeliveryRequest {
+  string delivery_id = 1;
+  string document_id = 2;
+  int64 document_version = 3;
+  string recipient = 4;
+  int64 expires_at_unix_millis = 5;
+  bool request_signature = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message RequestDocumentDeliveryResponse {
+  DocumentDelivery delivery = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+enum DocumentDeliveryAction {
+  DOCUMENT_DELIVERY_ACTION_UNSPECIFIED = 0;
+  DOCUMENT_DELIVERY_ACTION_REVOKE = 1;
+  DOCUMENT_DELIVERY_ACTION_OBSERVE = 2;
+  DOCUMENT_DELIVERY_ACTION_CANCEL_SIGNATURE = 3;
+  DOCUMENT_DELIVERY_ACTION_EXPIRE_SIGNATURE = 4;
+}
+message ChangeDocumentDeliveryRequest {
+  string delivery_id = 1;
+  DocumentDeliveryAction action = 2;
+  SignatureObservation observation = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message ChangeDocumentDeliveryResponse {
+  DocumentDelivery delivery = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetDocumentDeliveryRequest {
+  string delivery_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetDocumentDeliveryResponse {
+  DocumentDelivery delivery = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListDocumentDeliveriesRequest {
+  string document_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListDocumentDeliveriesResponse {
+  repeated DocumentDelivery deliveries = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message GetBuyerDocumentRequest {
+  string delivery_id = 1;
+  int64 document_version = 2;
+}
+message GetBuyerDocumentResponse {
+  DownloadDocumentResponse artifact = 1;
+  SignatureState signature_state = 2;
+  SignatureEvidenceOrigin evidence_origin = 3;
+}
+message DocumentArtifactPolicy {
+  string document_id = 1;
+  int64 document_version = 2;
+  string artifact_sha256 = 3;
+  int64 version = 4;
+  optional int64 retain_until_unix_millis = 5;
+  bool legal_hold = 6;
+  bool quarantined = 7;
+  string reason = 8;
+}
+message SetDocumentArtifactPolicyRequest {
+  string document_id = 1;
+  int64 document_version = 2;
+  optional int64 retain_until_unix_millis = 3;
+  bool legal_hold = 4;
+  bool quarantined = 5;
+  string reason = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message SetDocumentArtifactPolicyResponse {
+  DocumentArtifactPolicy policy = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetDocumentArtifactPolicyRequest {
+  string document_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetDocumentArtifactPolicyResponse {
+  DocumentArtifactPolicy policy = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
 service DocumentService {
+  rpc RequestDocumentDelivery(RequestDocumentDeliveryRequest) returns (RequestDocumentDeliveryResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ChangeDocumentDelivery(ChangeDocumentDeliveryRequest) returns (ChangeDocumentDeliveryResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetDocumentDelivery(GetDocumentDeliveryRequest) returns (GetDocumentDeliveryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListDocumentDeliveries(ListDocumentDeliveriesRequest) returns (ListDocumentDeliveriesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetBuyerDocument(GetBuyerDocumentRequest) returns (GetBuyerDocumentResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SetDocumentArtifactPolicy(SetDocumentArtifactPolicyRequest) returns (SetDocumentArtifactPolicyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetDocumentArtifactPolicy(GetDocumentArtifactPolicyRequest) returns (GetDocumentArtifactPolicyResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc PublishDocumentTemplate(PublishDocumentTemplateRequest) returns (PublishDocumentTemplateResponse) {
     option idempotency_level = IDEMPOTENT;
   }

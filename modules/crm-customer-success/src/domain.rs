@@ -696,6 +696,327 @@ pub struct SalesDealHealthFact {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AdoptionGrant {
+    pub grant_code: String,
+    pub unit: String,
+    pub limit: i64,
+    pub used: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptionUsage {
+    pub subscription_version: i64,
+    pub grant_code: String,
+    pub unit: String,
+    pub amount: i64,
+    pub source_reference: String,
+    pub period_start: i64,
+    pub recorded_at: i64,
+    pub original_request_id: String,
+    pub case_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptionSubscription {
+    pub subscription_id: String,
+    pub version: i64,
+    pub contract_id: String,
+    pub contract_version: i64,
+    pub plan_id: String,
+    pub plan_version: i64,
+    pub period_start: i64,
+    pub period_end: i64,
+    pub state: String,
+    pub observed_at: i64,
+    pub grants: Vec<AdoptionGrant>,
+    pub usage: Vec<AdoptionUsage>,
+    pub history_complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionPeriod {
+    pub subscription_id: String,
+    pub contract_id: String,
+    pub contract_version: i64,
+    pub period_start: i64,
+    pub period_end: i64,
+    pub subscription_version: i64,
+    pub was_active: bool,
+    pub outcome: String,
+    pub outcome_version: Option<i64>,
+    pub original_request_id: Option<String>,
+    pub outcome_at: Option<i64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChurnSignal {
+    pub record_id: String,
+    pub version: i64,
+    pub plan_id: String,
+    pub decision: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub churn_category: Option<crate::ChurnReasonCategory>,
+    pub evidence: String,
+    pub commercial_period: Option<crate::RenewalCommercialPeriod>,
+    pub recorded_at: i64,
+    pub original_request_id: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionEvidence {
+    pub formula_version: String,
+    pub complete: bool,
+    pub confirmed_renewals: u32,
+    pub confirmed_terminations: u32,
+    pub ended_unconfirmed: u32,
+    pub known_outcome_retention_percent: Option<u32>,
+    pub periods: Vec<RetentionPeriod>,
+    pub churn_signals: Vec<ChurnSignal>,
+    pub churn_signals_complete: bool,
+}
+
+pub fn calculate_retention(
+    captured_at: i64,
+    complete: bool,
+    mut periods: Vec<RetentionPeriod>,
+    churn_signals_complete: bool,
+    mut churn_signals: Vec<ChurnSignal>,
+) -> Result<RetentionEvidence, SdkError> {
+    periods.sort_by(|a, b| {
+        a.subscription_id
+            .cmp(&b.subscription_id)
+            .then(a.period_start.cmp(&b.period_start))
+    });
+    churn_signals.sort_by(|a, b| a.record_id.cmp(&b.record_id));
+    if periods.windows(2).any(|p| {
+        p[0].subscription_id == p[1].subscription_id && p[0].period_end > p[1].period_start
+    }) || churn_signals
+        .windows(2)
+        .any(|p| p[0].record_id == p[1].record_id)
+    {
+        return Err(invalid("CUSTOMER_SUCCESS_RETENTION_DUPLICATE"));
+    }
+    let mut confirmed_renewals = 0;
+    let mut confirmed_terminations = 0;
+    let mut ended_unconfirmed = 0;
+    for period in &periods {
+        if period.period_start <= 0
+            || period.period_end <= period.period_start
+            || period.subscription_version <= 0
+            || period.contract_version <= 0
+        {
+            return Err(invalid("CUSTOMER_SUCCESS_RETENTION_PERIOD_INVALID"));
+        }
+        let proof = period
+            .outcome_version
+            .zip(period.outcome_at)
+            .zip(period.original_request_id.as_ref());
+        match period.outcome.as_str() {
+            "renewed" | "terminated" => {
+                let Some(((version, at), request)) = proof else {
+                    return Err(invalid("CUSTOMER_SUCCESS_RETENTION_PROOF_REQUIRED"));
+                };
+                if !period.was_active
+                    || request.is_empty()
+                    || at > captured_at
+                    || at < period.period_start
+                    || (period.outcome == "renewed"
+                        && (at < period.period_end
+                            || period.subscription_version.checked_add(1) != Some(version)))
+                    || (period.outcome == "terminated" && version != period.subscription_version)
+                {
+                    return Err(invalid("CUSTOMER_SUCCESS_RETENTION_PROOF_INVALID"));
+                }
+                if period.outcome == "renewed" {
+                    confirmed_renewals += 1;
+                } else {
+                    confirmed_terminations += 1;
+                }
+            }
+            "ended_unconfirmed"
+                if period.was_active && period.period_end <= captured_at && proof.is_none() =>
+            {
+                ended_unconfirmed += 1
+            }
+            "not_due"
+                if period.was_active && period.period_end > captured_at && proof.is_none() =>
+            {
+                ()
+            }
+            "unactivated" if !period.was_active && proof.is_none() => (),
+            _ => return Err(invalid("CUSTOMER_SUCCESS_RETENTION_OUTCOME_INVALID")),
+        }
+    }
+    for signal in &churn_signals {
+        if signal.version <= 0
+            || signal.recorded_at > captured_at
+            || signal.recorded_at <= 0
+            || signal.original_request_id.is_empty()
+            || signal.reason.trim().is_empty()
+            || signal.evidence.trim().is_empty()
+        {
+            return Err(invalid("CUSTOMER_SUCCESS_RETENTION_SIGNAL_INVALID"));
+        }
+    }
+    let denominator = confirmed_renewals + confirmed_terminations;
+    Ok(RetentionEvidence {
+        formula_version: "subscription-retention-v1".to_owned(),
+        complete,
+        confirmed_renewals,
+        confirmed_terminations,
+        ended_unconfirmed,
+        known_outcome_retention_percent: if complete && denominator > 0 {
+            Some(confirmed_renewals * 100 / denominator)
+        } else {
+            None
+        },
+        periods,
+        churn_signals,
+        churn_signals_complete,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptionEvidence {
+    pub formula_version: String,
+    pub complete: bool,
+    pub measured_grants: u32,
+    pub used_grants: u32,
+    pub usage_coverage_percent: Option<u32>,
+    pub subscriptions: Vec<AdoptionSubscription>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<RetentionEvidence>,
+}
+
+/// A descriptive metric only: fraction of currently active, in-period,
+/// metered grants with positive recorded use. Never adds unlike units and
+/// never treats an absent plan, truncated input, or unobserved data as zero.
+pub fn calculate_adoption(
+    captured_at: i64,
+    list_complete: bool,
+    mut subscriptions: Vec<AdoptionSubscription>,
+) -> Result<AdoptionEvidence, SdkError> {
+    subscriptions.sort_by(|a, b| a.subscription_id.cmp(&b.subscription_id));
+    if subscriptions
+        .windows(2)
+        .any(|p| p[0].subscription_id == p[1].subscription_id)
+    {
+        return Err(invalid("CUSTOMER_SUCCESS_ADOPTION_SUBSCRIPTION_DUPLICATE"));
+    }
+    let mut complete = list_complete;
+    let mut measured_grants = 0u32;
+    let mut used_grants = 0u32;
+    for subscription in &mut subscriptions {
+        checked_id(
+            &subscription.subscription_id,
+            "CUSTOMER_SUCCESS_SUBSCRIPTION_ID_INVALID",
+        )?;
+        checked_id(
+            &subscription.contract_id,
+            "CUSTOMER_SUCCESS_CONTRACT_ID_INVALID",
+        )?;
+        checked_id(
+            &subscription.plan_id,
+            "CUSTOMER_SUCCESS_SUBSCRIPTION_PLAN_ID_INVALID",
+        )?;
+        if subscription.version <= 0
+            || subscription.contract_version <= 0
+            || subscription.plan_version <= 0
+            || subscription.period_start <= 0
+            || subscription.period_end <= subscription.period_start
+            || subscription.observed_at > captured_at
+            || subscription.observed_at <= 0
+            || !matches!(
+                subscription.state.as_str(),
+                "draft" | "active" | "suspended" | "terminated"
+            )
+        {
+            return Err(invalid("CUSTOMER_SUCCESS_ADOPTION_SOURCE_INVALID"));
+        }
+        subscription
+            .grants
+            .sort_by(|a, b| a.grant_code.cmp(&b.grant_code));
+        if subscription
+            .grants
+            .windows(2)
+            .any(|p| p[0].grant_code == p[1].grant_code)
+        {
+            return Err(invalid("CUSTOMER_SUCCESS_ADOPTION_GRANT_DUPLICATE"));
+        }
+        let current = subscription.state == "active"
+            && subscription.period_start <= captured_at
+            && captured_at < subscription.period_end;
+        for grant in &subscription.grants {
+            if grant.grant_code.is_empty()
+                || grant.unit.is_empty()
+                || grant.limit <= 0
+                || grant.used.is_some_and(|used| used < 0)
+            {
+                return Err(invalid("CUSTOMER_SUCCESS_ADOPTION_BALANCE_INVALID"));
+            }
+            if current {
+                if let Some(used) = grant.used {
+                    measured_grants += 1;
+                    if used > 0 {
+                        used_grants += 1;
+                    }
+                } else {
+                    complete = false;
+                }
+            }
+        }
+        subscription
+            .usage
+            .sort_by_key(|event| event.subscription_version);
+        let mut references = BTreeSet::new();
+        if subscription
+            .usage
+            .windows(2)
+            .any(|p| p[0].subscription_version == p[1].subscription_version)
+        {
+            return Err(invalid("CUSTOMER_SUCCESS_ADOPTION_EVENT_DUPLICATE"));
+        }
+        for event in &subscription.usage {
+            if event.subscription_version <= 0
+                || event.subscription_version > subscription.version
+                || event.amount <= 0
+                || event.period_start <= 0
+                || event.recorded_at < event.period_start
+                || event.recorded_at > captured_at
+                || event.source_reference.is_empty()
+                || event.original_request_id.is_empty()
+                || event.grant_code.is_empty()
+                || event.unit.is_empty()
+                || !references.insert((&event.grant_code, &event.source_reference))
+            {
+                return Err(invalid("CUSTOMER_SUCCESS_ADOPTION_EVENT_INVALID"));
+            }
+        }
+        complete &= subscription.history_complete;
+    }
+    let usage_coverage_percent = if complete && measured_grants > 0 {
+        Some(((u64::from(used_grants) * 100) / u64::from(measured_grants)) as u32)
+    } else {
+        None
+    };
+    Ok(AdoptionEvidence {
+        formula_version: "subscription-usage-v1".to_owned(),
+        complete,
+        measured_grants,
+        used_grants,
+        usage_coverage_percent,
+        subscriptions,
+        retention: None,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HealthInputs {
     pub captured_at_unix_nanos: i64,
     pub account: Option<AccountHealthFact>,
@@ -706,6 +1027,8 @@ pub struct HealthInputs {
     pub support_complete: bool,
     pub support_events_complete: bool,
     pub sales_complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adoption: Option<AdoptionEvidence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1073,6 +1396,28 @@ pub fn calculate_health(
         }
     }
 
+    if let Some(adoption) = &inputs.adoption {
+        for subscription in &adoption.subscriptions {
+            sources.push(HealthSourceVersion {
+                owner: "crm.contracts".to_owned(),
+                resource_id: subscription.subscription_id.clone(),
+                version: subscription.version,
+                observed_at_unix_nanos: subscription.observed_at,
+            });
+            for event in &subscription.usage {
+                sources.push(HealthSourceVersion {
+                    owner: "crm.contracts".to_owned(),
+                    resource_id: format!(
+                        "{}:usage:{}",
+                        subscription.subscription_id, event.subscription_version
+                    ),
+                    version: event.subscription_version,
+                    observed_at_unix_nanos: event.recorded_at,
+                });
+            }
+        }
+    }
+
     sources.sort_by(|left, right| {
         left.owner
             .cmp(&right.owner)
@@ -1303,6 +1648,7 @@ mod tests {
             support_complete: true,
             support_events_complete: true,
             sales_complete: true,
+            adoption: None,
         }
     }
 
@@ -1678,6 +2024,161 @@ mod tests {
     fn unsupported_rubric_is_rejected() {
         assert!(
             calculate_health("snapshot-a", "account-a", None, "future", complete_inputs()).is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod adoption_tests {
+    use super::*;
+
+    fn subscription(used: Option<i64>) -> AdoptionSubscription {
+        AdoptionSubscription {
+            subscription_id: "sub-1".into(),
+            version: 3,
+            contract_id: "contract-1".into(),
+            contract_version: 1,
+            plan_id: "plan-1".into(),
+            plan_version: 1,
+            period_start: 10,
+            period_end: 100,
+            state: "active".into(),
+            observed_at: 20,
+            grants: vec![AdoptionGrant {
+                grant_code: "tickets".into(),
+                unit: "ticket".into(),
+                limit: 10,
+                used,
+            }],
+            usage: vec![],
+            history_complete: true,
+        }
+    }
+
+    #[test]
+    fn zero_is_observed_but_absent_or_incomplete_is_unknown() {
+        let zero = calculate_adoption(30, true, vec![subscription(Some(0))]).unwrap();
+        assert_eq!(zero.usage_coverage_percent, Some(0));
+        assert_eq!(zero.measured_grants, 1);
+        assert_eq!(
+            calculate_adoption(30, true, vec![])
+                .unwrap()
+                .usage_coverage_percent,
+            None
+        );
+        assert_eq!(
+            calculate_adoption(30, false, vec![subscription(Some(0))])
+                .unwrap()
+                .usage_coverage_percent,
+            None
+        );
+        assert_eq!(
+            calculate_adoption(30, true, vec![subscription(None)])
+                .unwrap()
+                .usage_coverage_percent,
+            None
+        );
+        assert_eq!(
+            calculate_adoption(30, true, vec![subscription(Some(4))])
+                .unwrap()
+                .usage_coverage_percent,
+            Some(100)
+        );
+        assert_eq!(
+            calculate_adoption(100, true, vec![subscription(Some(4))])
+                .unwrap()
+                .usage_coverage_percent,
+            None
+        );
+    }
+
+    #[test]
+    fn duplicate_source_identity_is_rejected() {
+        let mut source = subscription(Some(4));
+        let event = AdoptionUsage {
+            subscription_version: 2,
+            grant_code: "tickets".into(),
+            unit: "ticket".into(),
+            amount: 2,
+            source_reference: "source-1".into(),
+            period_start: 10,
+            recorded_at: 20,
+            original_request_id: "request-1".into(),
+            case_id: None,
+        };
+        source.usage = vec![
+            event.clone(),
+            AdoptionUsage {
+                subscription_version: 3,
+                ..event
+            },
+        ];
+        assert!(calculate_adoption(30, true, vec![source]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    fn period(outcome: &str, active: bool) -> RetentionPeriod {
+        let known = matches!(outcome, "renewed" | "terminated");
+        RetentionPeriod {
+            subscription_id: outcome.into(),
+            contract_id: "contract-1".into(),
+            contract_version: 1,
+            period_start: 10,
+            period_end: 20,
+            subscription_version: 3,
+            was_active: active,
+            outcome: outcome.into(),
+            outcome_version: known.then_some(if outcome == "renewed" { 4 } else { 3 }),
+            original_request_id: known.then(|| "original-request".into()),
+            outcome_at: known.then_some(20),
+        }
+    }
+    #[test]
+    fn retention_requires_actual_receipts_and_keeps_unknown_outcomes_separate() {
+        let facts = vec![
+            period("renewed", true),
+            period("terminated", true),
+            period("ended_unconfirmed", true),
+            period("unactivated", false),
+        ];
+        let result = calculate_retention(30, true, facts.clone(), true, vec![]).unwrap();
+        assert_eq!(result.confirmed_renewals, 1);
+        assert_eq!(result.confirmed_terminations, 1);
+        assert_eq!(result.ended_unconfirmed, 1);
+        assert_eq!(result.known_outcome_retention_percent, Some(50));
+        assert_eq!(
+            calculate_retention(30, false, facts, true, vec![])
+                .unwrap()
+                .known_outcome_retention_percent,
+            None
+        );
+        assert_eq!(
+            calculate_retention(
+                30,
+                true,
+                vec![period("ended_unconfirmed", true)],
+                true,
+                vec![]
+            )
+            .unwrap()
+            .known_outcome_retention_percent,
+            None
+        );
+        assert!(
+            calculate_retention(
+                30,
+                true,
+                vec![RetentionPeriod {
+                    original_request_id: None,
+                    ..period("renewed", true)
+                }],
+                true,
+                vec![]
+            )
+            .is_err()
         );
     }
 }

@@ -1310,6 +1310,7 @@ function QuoteSnapshot({quote}:{quote:Quote}) {
       <p>{line.matchExplanation}</p>
     </details>)}
     {quote.rejectionReason&&<p>Причина отклонения: {quote.rejectionReason}</p>}
+    {quote.buyerDeclined&&<p>Покупатель отклонил эту редакцию.</p>}
     {quote.acceptance&&<p>Доказательство принятия: {quote.acceptance.source} · {quote.acceptance.evidenceRef} · {dateText(quote.acceptance.occurredAt)} · Записал: {quote.acceptance.recordedBy}</p>}
     {quote.sourceQuoteId&&<p>Источник копии: {quote.sourceQuoteId}, редакция {quote.sourceRevision?.toString()}</p>}
   </div>;

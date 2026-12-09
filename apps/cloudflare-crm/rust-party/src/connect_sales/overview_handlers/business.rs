@@ -115,6 +115,8 @@ impl Customer360V2Service {
             env: Arc::clone(&self.env),
             tenant: self.actor.tenant.clone(),
             actor: self.actor.identity.clone(),
+            role: self.actor.role.clone(),
+            scope_grant_id: self.actor.scope_grant_id.clone(),
             admin: self.actor.role == "admin",
             request_id: self.request_id.clone(),
         });

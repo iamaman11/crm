@@ -323,6 +323,9 @@ message ServiceReportCase {
   bool reopened_in_interval = 11;
   ReportClock response_clock = 12;
   ReportClock resolution_clock = 13;
+  // Actual first staff reply published to the case, not external delivery.
+  ReportMilestone first_public_response = 14;
+  optional int64 first_public_reply_version = 15;
 }
 
 message ServiceReportBacklogGroup {
@@ -369,6 +372,7 @@ message ServiceReportSummary {
   ReportMilestoneSummary first_resolution = 10;
   ReportClockSummary response_clock = 11;
   ReportClockSummary resolution_clock = 12;
+  ReportMilestoneSummary first_public_response = 13;
 }
 
 // Current case filters apply to the current page; they do not represent
@@ -396,7 +400,415 @@ message GetServiceReportResponse {
   bool complete_scope = 7;
 }
 
+// A staff reply template can include a bounded, explicit resolution checklist.
+// A template alone never changes case status or implies external delivery.
+message CaseReplyTemplate {
+  string template_id = 1;
+  int64 version = 2;
+  string name = 3;
+  string text = 4;
+  repeated string steps = 5;
+  bool active = 6;
+  google.protobuf.Timestamp occurred_at = 7;
+}
+message SaveCaseReplyTemplateRequest {
+  string template_id = 1;
+  string name = 2;
+  string text = 3;
+  repeated string steps = 4;
+  bool active = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message SaveCaseReplyTemplateResponse {
+  CaseReplyTemplate template = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListCaseReplyTemplatesRequest {
+  optional string template_id = 1;
+  bool include_history = 2;
+  crm.core.v2.PageRequest page = 3;
+  optional string receipt_idempotency_key = 4;
+}
+message ListCaseReplyTemplatesResponse {
+  repeated CaseReplyTemplate templates = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_write = 3;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 4;
+}
+enum CaseReplyMacroAction {
+  CASE_REPLY_MACRO_ACTION_UNSPECIFIED = 0;
+  CASE_REPLY_MACRO_ACTION_START = 1;
+  CASE_REPLY_MACRO_ACTION_RESOLVE = 2;
+}
+
+message CaseReplyTemplateUse {
+  string template_id = 1;
+  int64 template_version = 2;
+  repeated string completed_steps = 3;
+  // Explicit staff-confirmed operation, committed with the public reply.
+  CaseReplyMacroAction macro_action = 4;
+  string macro_reason = 5;
+}
+
+// A reply is published to the case conversation, not dispatched to a transport.
+message CasePublicReply {
+  int64 version = 1;
+  int64 case_version = 2;
+  string text = 3;
+  google.protobuf.Timestamp occurred_at = 4;
+  string author_identity = 5;
+  string request_id = 6;
+  bool from_customer = 7;
+  CaseReplyTemplateUse template_use = 8;
+}
+
+message AddCasePublicReplyRequest {
+  string case_id = 1;
+  int64 expected_case_version = 2;
+  string text = 3;
+  // No expected version for an empty conversation; otherwise the current reply head.
+  crm.core.v2.MutationPrecondition precondition = 4;
+  CaseReplyTemplateUse template_use = 5;
+}
+
+message AddCasePublicReplyResponse {
+  CasePublicReply reply = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message ListCasePublicRepliesRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest page = 2;
+  optional string receipt_idempotency_key = 3;
+}
+
+message ListCasePublicRepliesResponse {
+  repeated CasePublicReply replies = 1;
+  int64 conversation_version = 2;
+  crm.core.v2.PageInfo page_info = 3;
+  bool can_write = 4;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 5;
+  // Actual first staff publication, independent of the legacy Start milestone.
+  google.protobuf.Timestamp first_public_response_at = 6;
+  optional int64 first_public_response_version = 7;
+}
+
+// A grant permits one contact's signed identity to access ONE case. It does
+// not confer CRM tenant membership or access to staff projections.
+message CasePortalGrant {
+  string grant_id = 1;
+  string case_id = 2;
+  string contact_point_id = 3;
+  string subject_identity = 4;
+  int64 contact_version = 5;
+  int64 version = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  bool revoked = 8;
+  bool effective = 9;
+  bool allow_intake = 10;
+}
+message IssueCasePortalGrantRequest {
+  string grant_id = 1;
+  string case_id = 2;
+  string contact_point_id = 3;
+  int64 expected_case_version = 4;
+  google.protobuf.Timestamp expires_at = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+  bool allow_intake = 7;
+}
+message IssueCasePortalGrantResponse {
+  CasePortalGrant grant = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message RevokeCasePortalGrantRequest {
+  string grant_id = 1;
+  string case_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message RevokeCasePortalGrantResponse {
+  CasePortalGrant grant = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListCasePortalGrantsRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest page = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message ListCasePortalGrantsResponse {
+  repeated CasePortalGrant grants = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 3;
+}
+message PortalCaseScope {
+  string grant_id = 1;
+  string case_id = 2;
+}
+// The root grant can explicitly authorize intake. Only cases submitted
+// using that grant inherit access; other cases of the account stay private.
+message PortalCaseSummary {
+  string case_id = 1;
+  string subject = 2;
+  CaseStatus status = 3;
+  int64 case_version = 4;
+  google.protobuf.Timestamp created_at = 5;
+  bool submitted_under_grant = 6;
+}
+message ListPortalCasesRequest {
+  PortalCaseScope scope = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListPortalCasesResponse {
+  repeated PortalCaseSummary cases = 1;
+  bool can_submit = 2;
+  crm.core.v2.PageInfo page_info = 3;
+}
+message SubmitPortalCaseRequest {
+  PortalCaseScope scope = 1;
+  string new_case_id = 2;
+  string subject = 3;
+  string description = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message SubmitPortalCaseResponse {
+  PortalCaseSummary case = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message PortalReply {
+  int64 version = 1;
+  string text = 2;
+  bool from_customer = 3;
+  google.protobuf.Timestamp occurred_at = 4;
+}
+message GetPortalCaseRequest {
+  PortalCaseScope scope = 1;
+  crm.core.v2.PageRequest page = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetPortalCaseResponse {
+  string case_id = 1;
+  string subject = 2;
+  CaseStatus status = 3;
+  int64 case_version = 4;
+  int64 conversation_version = 5;
+  repeated PortalReply replies = 6;
+  crm.core.v2.PageInfo page_info = 7;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 8;
+}
+message ReplyPortalCaseRequest {
+  PortalCaseScope scope = 1;
+  int64 expected_case_version = 2;
+  string text = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message ReplyPortalCaseResponse {
+  PortalReply reply = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message PortalKnowledgeArticle {
+  string article_id = 1;
+  string revision_id = 2;
+  string locale = 3;
+  int64 revision_number = 4;
+  int64 version = 5;
+  string title = 6;
+  string summary = 7;
+  string body = 8;
+  PortalKnowledgeOutcome own_outcome = 9;
+}
+message SearchPortalKnowledgeRequest {
+  PortalCaseScope scope = 1;
+  string query = 2;
+  string locale = 3;
+  crm.core.v2.PageRequest page = 4;
+}
+message SearchPortalKnowledgeResponse {
+  repeated PortalKnowledgeArticle articles = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+// Direct customer outcome facts never masquerade as staff evidence or
+// provider delivery. No-response here means an explicit customer decline.
+message PortalFeedback {
+  string survey_id = 1;
+  int64 survey_version = 2;
+  int64 case_version = 3;
+  FeedbackMeasurement measurement = 4;
+  FeedbackEvidenceOutcome outcome = 5;
+  optional int32 score = 6;
+  string comment = 7;
+  google.protobuf.Timestamp occurred_at = 8;
+  string request_id = 9;
+  string respondent_identity = 10;
+}
+message PortalSurvey {
+  string survey_id = 1;
+  int64 version = 2;
+  string question = 3;
+  FeedbackMeasurement measurement = 4;
+  PortalFeedback answer = 5;
+}
+message ListPortalSurveysRequest {
+  PortalCaseScope scope = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListPortalSurveysResponse {
+  repeated PortalSurvey surveys = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  bool can_answer = 3;
+}
+message SubmitPortalFeedbackRequest {
+  PortalCaseScope scope = 1;
+  int64 expected_case_version = 2;
+  string survey_id = 3;
+  int64 survey_version = 4;
+  FeedbackEvidenceOutcome outcome = 5;
+  optional int32 score = 6;
+  string comment = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message SubmitPortalFeedbackResponse {
+  PortalFeedback feedback = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+enum PortalKnowledgeOutcomeKind {
+  PORTAL_KNOWLEDGE_OUTCOME_KIND_UNSPECIFIED = 0;
+  PORTAL_KNOWLEDGE_OUTCOME_KIND_SOLVED_WITHOUT_NEW_CASE = 1;
+  PORTAL_KNOWLEDGE_OUTCOME_KIND_NEW_CASE_OPENED = 2;
+}
+message PortalKnowledgeOutcome {
+  string article_id = 1;
+  string revision_id = 2;
+  string locale = 3;
+  int64 revision_version = 4;
+  string article_title = 5;
+  PortalKnowledgeOutcomeKind outcome = 6;
+  optional string opened_case_id = 7;
+  google.protobuf.Timestamp occurred_at = 8;
+  string request_id = 9;
+  string respondent_identity = 10;
+}
+message RecordPortalKnowledgeOutcomeRequest {
+  PortalCaseScope scope = 1;
+  string article_id = 2;
+  string revision_id = 3;
+  string locale = 4;
+  int64 revision_version = 5;
+  PortalKnowledgeOutcomeKind outcome = 6;
+  optional string opened_case_id = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message RecordPortalKnowledgeOutcomeResponse {
+  PortalKnowledgeOutcome outcome = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListCaseCustomerOutcomesRequest {
+  string case_id = 1;
+  // One canonical cursor pages both separately labeled groups.
+  crm.core.v2.PageRequest page = 2;
+}
+message ListCaseCustomerOutcomesResponse {
+  repeated PortalFeedback feedback = 1;
+  repeated PortalKnowledgeOutcome knowledge = 2;
+  crm.core.v2.PageInfo page_info = 3;
+  repeated FeedbackMeasurementSummary feedback_summary = 5;
+  bool feedback_complete_scope = 6;
+  uint32 solved_without_new_case = 7;
+  uint32 new_case_opened = 8;
+}
+
+// A staff decision is evidence only: it never changes an entitlement,
+// subscription usage, warranty state, contract or SLA deadline.
+enum CaseServiceExceptionKind {
+  CASE_SERVICE_EXCEPTION_KIND_UNSPECIFIED = 0;
+  CASE_SERVICE_EXCEPTION_KIND_CONTINUE_SERVICE = 1;
+  CASE_SERVICE_EXCEPTION_KIND_REVIEW_ENTITLEMENT = 2;
+  CASE_SERVICE_EXCEPTION_KIND_REVIEW_WARRANTY = 3;
+}
+message CaseServiceException {
+  int64 version = 1;
+  int64 case_version = 2;
+  CaseServiceExceptionKind kind = 3;
+  string reason = 4;
+  optional string contract_id = 5;
+  optional int64 contract_version = 6;
+  string actor = 7;
+  google.protobuf.Timestamp occurred_at = 8;
+  string request_id = 9;
+}
+message RecordCaseServiceExceptionRequest {
+  string case_id = 1;
+  int64 expected_case_version = 2;
+  CaseServiceExceptionKind kind = 3;
+  string reason = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message RecordCaseServiceExceptionResponse {
+  CaseServiceException exception = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListCaseServiceExceptionsRequest {
+  string case_id = 1;
+  crm.core.v2.PageRequest page = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message ListCaseServiceExceptionsResponse {
+  repeated CaseServiceException exceptions = 1;
+  int64 exception_version = 2;
+  crm.core.v2.PageInfo page_info = 3;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 4;
+  bool can_write = 5;
+}
+
 service CaseService {
+  rpc RecordCaseServiceException(RecordCaseServiceExceptionRequest) returns (RecordCaseServiceExceptionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCaseServiceExceptions(ListCaseServiceExceptionsRequest) returns (ListCaseServiceExceptionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListPortalSurveys(ListPortalSurveysRequest) returns (ListPortalSurveysResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SubmitPortalFeedback(SubmitPortalFeedbackRequest) returns (SubmitPortalFeedbackResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RecordPortalKnowledgeOutcome(RecordPortalKnowledgeOutcomeRequest) returns (RecordPortalKnowledgeOutcomeResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCaseCustomerOutcomes(ListCaseCustomerOutcomesRequest) returns (ListCaseCustomerOutcomesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListPortalCases(ListPortalCasesRequest) returns (ListPortalCasesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SubmitPortalCase(SubmitPortalCaseRequest) returns (SubmitPortalCaseResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc SaveCaseReplyTemplate(SaveCaseReplyTemplateRequest) returns (SaveCaseReplyTemplateResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCaseReplyTemplates(ListCaseReplyTemplatesRequest) returns (ListCaseReplyTemplatesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc IssueCasePortalGrant(IssueCasePortalGrantRequest) returns (IssueCasePortalGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RevokeCasePortalGrant(RevokeCasePortalGrantRequest) returns (RevokeCasePortalGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCasePortalGrants(ListCasePortalGrantsRequest) returns (ListCasePortalGrantsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetPortalCase(GetPortalCaseRequest) returns (GetPortalCaseResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ReplyPortalCase(ReplyPortalCaseRequest) returns (ReplyPortalCaseResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc SearchPortalKnowledge(SearchPortalKnowledgeRequest) returns (SearchPortalKnowledgeResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc GetServiceReport(GetServiceReportRequest) returns (GetServiceReportResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
@@ -429,6 +841,12 @@ service CaseService {
   }
   rpc AddInternalNote(AddInternalNoteRequest) returns (AddInternalNoteResponse) {
     option idempotency_level = IDEMPOTENT;
+  }
+  rpc AddCasePublicReply(AddCasePublicReplyRequest) returns (AddCasePublicReplyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCasePublicReplies(ListCasePublicRepliesRequest) returns (ListCasePublicRepliesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc GetQueue(GetQueueRequest) returns (GetQueueResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
@@ -610,6 +1028,8 @@ message GetCaseSlaResponse {
   bool can_pause = 5;
   bool can_resume = 6;
   bool can_escalate = 7;
+  // Customer-facing response clock; absent if exact SLA evidence is unavailable.
+  SlaClock public_response = 8;
 }
 
 message ListCaseSlaEventsRequest {

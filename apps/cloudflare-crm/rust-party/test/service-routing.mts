@@ -452,7 +452,12 @@ export async function verifyBrowserServiceRouting({
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_support_case_events WHERE tenant=? AND case_id=?",tenantA,caseId))[0]?.n,8);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_support_receipts WHERE tenant=? AND resource_id=?",tenantA,caseId))[0]?.n,8);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='support.routing.dispatch'",tenantA,caseId))[0]?.n,1);
-  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?",tenantA,caseId))[0]?.n,9);
+  // The W9B browser scenario already committed two public replies (staff and
+  // customer) and one manual service decision. All three are independently
+  // audited against the same case, without incrementing its lifecycle version.
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='support.case.public_reply'",tenantA,caseId))[0]?.n,2);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='support.case.service_exception'",tenantA,caseId))[0]?.n,1);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?",tenantA,caseId))[0]?.n,12);
   checkpoint("service-routing-skills-profiles-policy-preview-dispatch-history-reload");
 }
 

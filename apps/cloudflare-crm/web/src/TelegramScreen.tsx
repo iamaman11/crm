@@ -1,3 +1,6 @@
+import {CompositionChannel} from "@ultimate-crm/client/cloudflare";
+import {CompositionTools,CompositionSettings} from "./CompositionTools";
+import {CommunicationPreferenceSettings} from "./CommunicationPreferenceSettings";
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FeedbackPanel,PageHeader} from "@ultimate-crm/ui";
 import {
@@ -9,11 +12,13 @@ import {api,dateText,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 import {navigateTo} from "./navigation";
 import {PartyPicker,PartyName} from "./Pickers";
-import {emailHref,telegramHref,type EmailSelection} from "./routes";
+import {emailHref,telegramHref,webChatHref,phoneHref,type EmailSelection,type WebChatSelection,type PhoneSelection} from "./routes";
 import {allOwners,ownerValue,ownerWire} from "./ownerCatalog";
 import styles from "./TelegramScreen.module.css";
 import {TelegramAccounts} from "./TelegramAccounts";
 import {EmailScreen} from "./EmailScreen";
+import {WebChatScreen} from "./WebChatScreen";
+import {PhoneChannelsScreen} from "./PhoneChannelsScreen";
 
 const replyLabels:Partial<Record<TelegramOutboxStatus,string>>={
   [TelegramOutboxStatus.QUEUED]:"В очереди",
@@ -31,6 +36,9 @@ function replyFailure(code:string|undefined):string{
     case "peer_flood":return "Отправки аккаунта ограничены Telegram";
     case "reauth_required":return "Требуется повторная авторизация аккаунта";
     case "peer_suppressed":return "Клиент запретил сообщения";
+    case "COMMUNICATIONS_PREFERENCE_CHANNEL_AVOIDED":return "Клиент предпочитает не использовать этот канал";
+    case "COMMUNICATIONS_PREFERENCE_QUIET_HOURS":return "Тихие часы клиента";
+    case "COMMUNICATIONS_PREFERENCE_FREQUENCY_LIMIT":return "Достигнут лимит частоты коммуникаций";
     case "provider_held":return "Telegram отклонил отправку";
     case "retry_exhausted":return "Лимит подтверждённых повторов исчерпан; проверьте сообщение перед новым действием";
     default:return code?"Операция не подтверждена":"";
@@ -304,6 +312,7 @@ function Chat({conversationId,entryKey:exactEntryKey,partyId,onChanged}:{convers
       <textarea id="telegram-message" rows={3} value={text}
         disabled={!canReply||mutation.pending||mutation.busy} maxLength={8192}
         onChange={event=>{setText(event.target.value);mutation.changed();}}/>
+      <CompositionTools channel={CompositionChannel.TELEGRAM} disabled={!canReply||mutation.pending||mutation.busy} onInsert={value=>{setText(previous=>previous?previous+"\n"+value.body:value.body);mutation.changed();}}/>
       <div className={styles.heading}>
         <small>{[...text].length}/4096</small>
         <Button type="submit" disabled={!canReply||mutation.pending||mutation.busy||!text.trim()||[...text].length>4096}>
@@ -315,9 +324,11 @@ function Chat({conversationId,entryKey:exactEntryKey,partyId,onChanged}:{convers
     <MutationNotice state={mutation}/>
   </section>;
 }
-export function TelegramScreen({initialConversationId,initialEntryKey="",partyId="",emailSelection}:{
-  initialConversationId:string;initialEntryKey?:string;partyId?:string;emailSelection?:EmailSelection|undefined;
+export function TelegramScreen({initialConversationId,initialEntryKey="",partyId="",emailSelection,webChatSelection,phoneSelection}:{
+  initialConversationId:string;initialEntryKey?:string;partyId?:string;emailSelection?:EmailSelection|undefined;webChatSelection?:WebChatSelection|undefined;phoneSelection?:PhoneSelection|undefined;
 }){
+  if(phoneSelection)return <PhoneChannelsScreen selection={phoneSelection}/>;
+  if(webChatSelection)return <WebChatScreen selection={webChatSelection}/>;
   if(emailSelection)return <>
     <PageHeader title="Email" description="Локальные записи и черновики" actions={
       <Button variant="secondary" onClick={()=>navigateTo(telegramHref({}))}>Telegram</Button>
@@ -336,8 +347,10 @@ function ChannelIndex({partyId}:{partyId:string}){
     ...(activeMode==="content"?{contentQuery:search}:{search}),...(partyId?{partyId}:{}),page:{pageSize:25,pageToken:cursor}
   },{signal}),[search,activeMode,partyId,cursor]));
   return <section aria-label="Общий поиск Communications"><Card title="Общий Inbox">
-    <p>Диалоги Telegram, сохранённые письма и локальные черновики Email. Поиск по реквизитам или содержимому всех доступных каналов.</p>
+    <p>Диалоги Telegram, Web Chat, SMS и звонки, сохранённые письма и черновики Email. Поиск по реквизитам или содержимому всех доступных каналов.</p>
     {partyId&&<p>Клиент: <PartyName partyId={partyId}/></p>}
+    {!partyId&&<CompositionSettings/>}
+    <CommunicationPreferenceSettings key={partyId} initialPartyId={partyId}/>
     <form className={styles.search} onSubmit={event=>{event.preventDefault();setSearch(input.trim());setActiveMode(input.trim()?mode:"metadata");setCursor("");}}>
       <label>Область поиска<select aria-label="Область поиска" value={mode} onChange={event=>setMode(event.target.value==="content"?"content":"metadata")}>
         <option value="metadata">Диалоги и реквизиты</option>
@@ -348,6 +361,14 @@ function ChannelIndex({partyId}:{partyId:string}){
     </form>
     <QueryNotice query={query}/>
     <ul className={styles.dialogs}>{!query.error&&!query.busy&&query.data?.entries.map(item=>{
+      if(item.target.case==="smsThreadId"||item.target.case==="telephonyThreadId")return <li key={item.target.case+":"+item.target.value+":"+(item.phoneRecordId??"")}>
+        <a href={phoneHref({sourceId:item.accountId,threadId:item.target.value,...(item.phoneRecordId?{recordId:item.phoneRecordId}:{})})}>
+          <strong>{item.label}</strong> · {item.target.case==="smsThreadId"?"SMS":"Телефония"} · {dateText(item.sortAt)}
+        </a></li>;
+      if(item.target.case==="webChatThreadId")return <li key={"web-chat:"+item.target.value+":"+(item.webChatEntryId??"")}>
+        <a href={webChatHref({sourceId:item.accountId,threadId:item.target.value,...(item.webChatEntryId?{entryId:item.webChatEntryId}:{})})}>
+          <strong>{item.label}</strong> · Web Chat · {dateText(item.sortAt)}
+        </a></li>;
       if(item.target.case!=="telegramConversationId"&&item.target.case!=="emailDraftId"&&item.target.case!=="emailObservationId")return null;
       const telegram=item.target.case==="telegramConversationId",observed=item.target.case==="emailObservationId";
       const href=telegram?telegramHref({conversationId:item.target.value,...(partyId?{partyId}:{}),...(item.telegramEntryKey?{entryKey:item.telegramEntryKey}:{})}):
@@ -378,15 +399,16 @@ function TelegramChannel({initialConversationId,initialEntryKey,partyId}:{initia
   const conversations=useQuery(useCallback((signal:AbortSignal)=>api.telegramInbox.listConversations({
     page:{pageSize:50,pageToken:cursor},search,assignedToMe:mine,...(accountId?{accountId}:{}),...(partyId?{partyId}:{})
   },{signal}),[accountId,search,cursor,partyId,mine]));
-  useForegroundRefresh(!settings&&!cursor,conversations.reload);
+  useForegroundRefresh(!settings&&!showChannels&&!cursor,conversations.reload);
   return <>
-    <PageHeader title="Telegram" description="Рабочие личные диалоги" actions={<>
+    <PageHeader title="Telegram" description={showChannels&&!settings?"Общий поиск и настройки коммуникаций":"Рабочие диалоги Telegram"} actions={<>
       {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(emailHref())}>Email</Button>}
-      {!settings&&<Button variant="secondary" onClick={()=>setShowChannels(value=>!value)}>{showChannels?"Скрыть общий Inbox":"Общий Inbox"}</Button>}
+      {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(webChatHref())}>Web Chat</Button>}
+      {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(phoneHref())}>SMS и звонки</Button>}
+      {!settings&&<Button variant="secondary" onClick={()=>setShowChannels(value=>!value)}>{showChannels?"К диалогам Telegram":"Общий Inbox"}</Button>}
       <Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>
     </>}/>
-    {!settings&&showChannels&&<ChannelIndex key={partyId} partyId={partyId}/>}
-    {settings?<TelegramAccounts onChanged={accounts.reload}/>:<div className={styles.layout}>
+    {settings?<TelegramAccounts onChanged={accounts.reload}/>:showChannels?<ChannelIndex key={partyId} partyId={partyId}/>:<div className={styles.layout}>
       <Card title="Диалоги">
         {partyId&&<p>Клиент: <PartyName partyId={partyId}/>{" · "}<a href={telegramHref({})}>Все диалоги</a></p>}
         <label htmlFor="telegram-account">Аккаунт</label>

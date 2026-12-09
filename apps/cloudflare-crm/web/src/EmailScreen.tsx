@@ -1,3 +1,5 @@
+import {CompositionChannel} from "@ultimate-crm/client/cloudflare";
+import {CompositionTools} from "./CompositionTools";
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FeedbackPanel} from "@ultimate-crm/ui";
 import {EmailAccountMode,EmailDraftState,EmailGrantPermission,EmailObservationDirection,EmailThreadState,AttachmentAvailability,MemberRole,
@@ -147,6 +149,7 @@ function DraftComposer({account,parent,observation,refresh,admin}:{account:Email
         onChange={event=>{setSubject(event.target.value);mutation.changed();}}/></label>
       <label>Текст письма<textarea aria-label="Текст письма" rows={5} value={body} disabled={disabled}
         onChange={event=>{setBody(event.target.value);mutation.changed();}}/></label>
+      <CompositionTools channel={CompositionChannel.EMAIL} disabled={disabled} onInsert={value=>{setBody(previous=>previous?previous+"\n"+value.body:value.body);if(value.subject!==undefined&&!subject)setSubject(value.subject);mutation.changed();}}/>
       {admin&&<label><input type="checkbox" checked={link} disabled={disabled}
         onChange={event=>{setLink(event.target.checked);mutation.changed();}}/> Привязать клиента после ручной проверки</label>}
       {admin&&link&&<>
@@ -299,7 +302,59 @@ function ObservedEmail({account,selected,admin}:{account:EmailAccount;selected:s
   </>;
 }
 
-function DraftInbox({account,draftId,admin,showComposer}:{account:EmailAccount;draftId:string;admin:boolean;showComposer:boolean}){
+function EditDraftForm({draft,body:initialBody,disabled,save,cancel,changed}:{draft:EmailDraft;body:string;disabled:boolean;save:(recipient:string,subject:string,body:string)=>void;cancel:()=>void;changed:()=>void}){
+  const [recipient,setRecipient]=useState(draft.recipient);
+  const [subject,setSubject]=useState(draft.subject);
+  const [body,setBody]=useState(initialBody);
+  const valid=!!recipient.trim()&&(!!subject.trim()||!!body.trim())&&new TextEncoder().encode(subject).length<=998&&new TextEncoder().encode(body).length<=65536;
+  const modified=recipient.trim()!==draft.recipient||subject!==draft.subject||body!==initialBody;
+  return <form className={styles.settingsForm} onSubmit={event=>{
+    event.preventDefault();if(!disabled&&valid&&modified)save(recipient.trim(),subject,body);
+  }}>
+    <label>Получатель черновика<input type="email" required maxLength={254} value={recipient} disabled={disabled||!!draft.partyLink||!!draft.parentObservationId}
+      onChange={event=>{setRecipient(event.target.value);changed();}}/></label>
+    <label>Тема черновика<input value={subject} maxLength={998} disabled={disabled} onChange={event=>{setSubject(event.target.value);changed();}}/></label>
+    <label>Текст черновика<textarea rows={5} value={body} disabled={disabled} onChange={event=>{setBody(event.target.value);changed();}}/></label>
+    <CompositionTools channel={CompositionChannel.EMAIL} disabled={disabled} onInsert={value=>{setBody(previous=>previous?previous+"\n"+value.body:value.body);if(value.subject!==undefined&&!subject)setSubject(value.subject);changed();}}/>
+    {(draft.partyLink||draft.parentObservationId)&&<small>Адрес связан с исходным письмом или проверенным контактом. Для другого адресата создайте новый черновик.</small>}
+    <Button type="submit" disabled={disabled||!valid||!modified}>Сохранить изменения черновика</Button>
+    <Button type="button" variant="secondary" disabled={disabled} onClick={cancel}>Отменить редактирование</Button>
+  </form>;
+}
+function DraftActions({account,draftId,draft,body,identity,refresh}:{account:EmailAccount;draftId:string;draft:EmailDraft|undefined;body:string|undefined;identity:string;refresh:Refresh}){
+  const [editing,setEditing]=useState(false);
+  const [confirmDiscard,setConfirmDiscard]=useState(false);
+  const readback=async()=>{setEditing(false);setConfirmDiscard(false);await refresh();};
+  const mutation=useMutation({storageKey:"crm.email.draft.change.v1:"+account.accountId+":"+draftId,readOnlyRecovery:true,lookup:lookupEmailReceipt,refresh:readback});
+  const canEdit=account.canReply&&!!identity&&draft?.authorIdentity===identity;
+  const disabled=mutation.busy||mutation.pending;
+  const precondition=(version:bigint)=>({idempotencyKey:mutation.key,expectedVersion:version});
+  return <section aria-label="Действия с черновиком">
+    {draft&&canEdit&&<>
+      {!editing&&!confirmDiscard&&<div className={styles.heading}>
+        <Button type="button" variant="secondary" disabled={disabled} onClick={()=>setEditing(true)}>Редактировать черновик</Button>
+        <Button type="button" variant="secondary" disabled={disabled} onClick={()=>setConfirmDiscard(true)}>Удалить черновик</Button>
+      </div>}
+      {editing&&body!==undefined&&<EditDraftForm key={draft.version.toString()} draft={draft} body={body} disabled={disabled}
+        changed={mutation.changed} cancel={()=>setEditing(false)} save={(recipient,subject,text)=>{
+          void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.emailInbox.updateEmailDraft>[0])=>api.emailInbox.updateEmailDraft(input),
+            {accountId:account.accountId,draftId,recipient,subject,body:text,precondition:precondition(draft.version)},draftId),readback);
+        }}/>}
+      {confirmDiscard&&<>
+        <p>Удалить локальный черновик из списка и поиска? Это не отправит письмо и не изменит остальные письма цепочки. История сохраняется по правилам хранения CRM.</p>
+        <Button type="button" disabled={disabled} onClick={()=>{
+          void mutation.runIntent(()=>prepareMutation((input:Parameters<typeof api.emailInbox.discardEmailDraft>[0])=>api.emailInbox.discardEmailDraft(input),
+            {accountId:account.accountId,draftId,precondition:precondition(draft.version)},draftId),readback);
+        }}>Подтвердить удаление черновика</Button>
+        <Button type="button" variant="secondary" disabled={disabled} onClick={()=>setConfirmDiscard(false)}>Оставить черновик</Button>
+      </>}
+    </>}
+    {draft&&account.canReply&&!canEdit&&<p>Изменять или удалять этот черновик может его автор с действующим правом ответа.</p>}
+    {!draft&&!disabled&&<Button type="button" variant="secondary" onClick={()=>navigateTo(emailHref({accountId:account.accountId}))}>Вернуться к черновикам</Button>}
+    <MutationNotice state={mutation}/>
+  </section>;
+}
+function DraftInbox({account,draftId,admin,identity,showComposer}:{account:EmailAccount;draftId:string;admin:boolean;identity:string;showComposer:boolean}){
   const accountId=account.accountId;
   const [cursor,setCursor]=useState("");
   const [thread,setThread]=useState("");
@@ -313,7 +368,8 @@ function DraftInbox({account,draftId,admin,showComposer}:{account:EmailAccount;d
   // Draft writes cannot change account metadata. Refresh the original record
   // projections without tearing down the composer during its own readback.
   const reload=async()=>{await Promise.all([drafts.reload(),detail.reload()]);};
-  const selected=detail.error||detail.busy?undefined:detail.data?.draft;
+  const selected=detail.error||detail.busy||detail.stale?undefined:detail.data?.draft;
+  const refreshChanged=async()=>{await Promise.all([drafts.reload(),detail.reload().catch(()=>undefined)]);};
   return <>
     <Card title="Локальные черновики">
       <div className={styles.heading}>
@@ -350,6 +406,8 @@ function DraftInbox({account,draftId,admin,showComposer}:{account:EmailAccount;d
           {account.canReply&&<Button variant="secondary" onClick={()=>setParent(selected)}>Продолжить цепочку</Button>}
         </div>
       </>}
+      <DraftActions key={accountId+":"+draftId} account={account} draftId={draftId} draft={selected}
+        body={selected?detail.data?.body:undefined} identity={identity} refresh={refreshChanged}/>
     </Card>}
     {account.canReply&&showComposer&&<>{parent&&<Button variant="secondary" onClick={()=>setParent(undefined)}>Новый отдельный черновик</Button>}
       <DraftComposer key={parent?.draftId??"new"} account={account} parent={parent} refresh={reload} admin={admin}/>
@@ -414,7 +472,7 @@ export function EmailScreen({selection}:{selection:EmailSelection}){
         {account&&manage&&<GrantCatalog key={account.accountId} account={account} refresh={accounts.reload}/>}
         {account&&!manage&&account.canRead&&<div key={account.accountId}>
           <ObservedEmail account={account} selected={observationId} admin={!!admin}/>
-          <DraftInbox key={observationId} account={account} draftId={draftId} admin={!!admin} showComposer={!observationId}/>
+          <DraftInbox key={observationId} account={account} draftId={draftId} admin={!!admin} identity={me.data?.active&&!me.stale&&!me.error?me.data.email:""} showComposer={!observationId}/>
         </div>}
       </div>
     </div>}

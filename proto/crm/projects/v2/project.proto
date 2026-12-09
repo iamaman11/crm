@@ -1,0 +1,689 @@
+syntax = "proto3";
+
+package crm.projects.v2;
+
+import "crm/core/v2/operation.proto";
+import "crm/support/v2/routing.proto";
+import "google/protobuf/timestamp.proto";
+
+enum ProjectKind {
+  PROJECT_KIND_UNSPECIFIED = 0;
+  PROJECT_KIND_CUSTOMER_DELIVERY = 1;
+  PROJECT_KIND_INTERNAL_OPERATIONS = 2;
+  PROJECT_KIND_IMPLEMENTATION = 3;
+}
+
+enum ProjectStatus {
+  PROJECT_STATUS_UNSPECIFIED = 0;
+  PROJECT_STATUS_PLANNED = 1;
+  PROJECT_STATUS_ACTIVE = 2;
+  PROJECT_STATUS_PAUSED = 3;
+  PROJECT_STATUS_COMPLETED = 4;
+  PROJECT_STATUS_CANCELLED = 5;
+}
+
+message ProjectDetails {
+  string title = 1;
+  string description = 2;
+  crm.core.v2.ActorOrTeamOwner owner = 3;
+  google.protobuf.Timestamp deadline = 4;
+  bool customer_visible = 5;
+}
+
+message Workstream {
+  string workstream_id = 1;
+  string title = 2;
+}
+
+message ChecklistItem {
+  string item_id = 1;
+  string title = 2;
+  bool completed = 3;
+}
+
+message Milestone {
+  string milestone_id = 1;
+  string workstream_id = 2;
+  string title = 3;
+  crm.core.v2.ActorOrTeamOwner owner = 4;
+  google.protobuf.Timestamp deadline = 5;
+  repeated string dependency_ids = 6;
+  repeated ChecklistItem checklist = 7;
+  google.protobuf.Timestamp completed_at = 8;
+  bool customer_visible = 9;
+}
+
+message ProjectTaskLink {
+  string milestone_id = 1;
+  string task_id = 2;
+  int64 linked_task_version = 3;
+  string original_task_request_id = 4;
+}
+
+enum ProjectRecordKind {
+  PROJECT_RECORD_KIND_UNSPECIFIED = 0;
+  PROJECT_RECORD_KIND_RISK = 1;
+  PROJECT_RECORD_KIND_ISSUE = 2;
+  PROJECT_RECORD_KIND_DECISION = 3;
+}
+
+message ProjectRecord {
+  string record_id = 1;
+  ProjectRecordKind kind = 2;
+  optional string source_record_id = 3;
+  string title = 4;
+  string description = 5;
+  crm.core.v2.ActorOrTeamOwner owner = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp resolved_at = 8;
+  string resolution = 9;
+}
+
+message ProjectObservation {
+  string observation_id = 1;
+  string milestone_id = 2;
+  string source_reference = 3;
+  optional int64 elapsed_seconds = 4;
+  crm.core.v2.ExactMoney cost = 5;
+  google.protobuf.Timestamp recorded_at = 6;
+}
+
+message TemplateMilestone {
+  string milestone_id = 1;
+  string workstream_id = 2;
+  string title = 3;
+  repeated string dependency_ids = 4;
+  repeated ChecklistItem checklist = 5;
+}
+
+message WorkTemplate {
+  string template_id = 1;
+  int64 version = 2;
+  string title = 3;
+  repeated Workstream workstreams = 4;
+  repeated TemplateMilestone milestones = 5;
+}
+
+message TemplateApplication {
+  string template_id = 1;
+  int64 template_version = 2;
+  string period_key = 3;
+  string application_id = 4;
+}
+
+message Project {
+  string project_id = 1;
+  int64 version = 2;
+  string account_id = 3;
+  ProjectKind kind = 4;
+  ProjectDetails details = 5;
+  ProjectStatus status = 6;
+  repeated Workstream workstreams = 7;
+  repeated Milestone milestones = 8;
+  repeated ProjectTaskLink tasks = 9;
+  repeated ProjectRecord records = 10;
+  repeated ProjectObservation observations = 11;
+  repeated TemplateApplication applications = 12;
+  google.protobuf.Timestamp created_at = 13;
+  google.protobuf.Timestamp updated_at = 14;
+}
+
+message CreateProjectRequest {
+  string project_id = 1;
+  string account_id = 2;
+  ProjectKind kind = 3;
+  ProjectDetails details = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message CreateProjectResponse {
+  Project project = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message SetProjectChecklist {
+  string milestone_id = 1;
+  string item_id = 2;
+  bool completed = 3;
+}
+
+message LinkProjectTask {
+  string milestone_id = 1;
+  string task_id = 2;
+  int64 expected_task_version = 3;
+  // Original receipt is resolved by the server, not supplied by the caller.
+  reserved 4;
+}
+
+message ResolveProjectRecord {
+  string record_id = 1;
+  string resolution = 2;
+}
+
+message ApplyWorkTemplate {
+  string template_id = 1;
+  int64 template_version = 2;
+  string period_key = 3;
+  string application_id = 4;
+}
+
+message ChangeProjectRequest {
+  string project_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+  oneof change {
+    ProjectDetails edit = 3;
+    ProjectStatus transition = 4;
+    Workstream add_workstream = 5;
+    Milestone save_milestone = 6;
+    SetProjectChecklist set_checklist = 7;
+    LinkProjectTask link_task = 8;
+    string complete_milestone_id = 9;
+    ProjectRecord record_risk_issue_decision = 10;
+    ResolveProjectRecord resolve_record = 11;
+    ProjectObservation record_observation = 12;
+    ApplyWorkTemplate apply_template = 13;
+  }
+}
+message ChangeProjectResponse {
+  Project project = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetProjectRequest {
+  string project_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetProjectResponse {
+  Project project = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListProjectsRequest {
+  crm.core.v2.PageRequest page = 1;
+  optional string account_id = 2;
+  optional ProjectStatus status = 3;
+  crm.core.v2.ActorOrTeamOwner owner = 4;
+  optional string search = 5;
+  google.protobuf.Timestamp deadline_before = 6;
+  google.protobuf.Timestamp deadline_after = 7;
+}
+message ListProjectsResponse {
+  repeated Project projects = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message ProjectHistoryEntry {
+  int64 version = 1;
+  string action = 2;
+  string actor = 3;
+  google.protobuf.Timestamp occurred_at = 4;
+  string original_request_id = 5;
+}
+message ListProjectHistoryRequest {
+  string project_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListProjectHistoryResponse {
+  repeated ProjectHistoryEntry entries = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message PortfolioCost {
+  string currency_code = 1;
+  int64 minor_units = 2;
+  int64 observation_count = 3;
+}
+message GetProjectPortfolioRequest {
+  optional string account_id = 1;
+}
+message GetProjectPortfolioResponse {
+  int64 project_count = 1;
+  int64 active_count = 2;
+  int64 completed_count = 3;
+  int64 overdue_count = 4;
+  int64 milestone_count = 5;
+  int64 completed_milestone_count = 6;
+  int64 observation_count = 7;
+  optional int64 observed_seconds = 8;
+  int64 unknown_duration_count = 9;
+  int64 unknown_cost_count = 10;
+  repeated PortfolioCost costs = 11;
+  google.protobuf.Timestamp as_of = 12;
+}
+
+message PublishWorkTemplateRequest {
+  string template_id = 1;
+  string title = 2;
+  repeated Workstream workstreams = 3;
+  repeated TemplateMilestone milestones = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message PublishWorkTemplateResponse {
+  WorkTemplate template = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
+message GetWorkTemplateRequest {
+  string template_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetWorkTemplateResponse {
+  WorkTemplate template = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListWorkTemplatesRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+message ListWorkTemplatesResponse {
+  repeated WorkTemplate templates = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message ProjectGrant {
+  string grant_id = 1;
+  string project_id = 2;
+  int64 version = 3;
+  string subject = 4;
+  google.protobuf.Timestamp expires_at = 5;
+  google.protobuf.Timestamp revoked_at = 6;
+}
+
+message IssueProjectGrant {
+  string project_id = 1;
+  string subject = 2;
+  google.protobuf.Timestamp expires_at = 3;
+}
+message ChangeProjectGrantRequest {
+  string grant_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+  oneof change {
+    IssueProjectGrant issue = 3;
+    bool revoke = 4;
+  }
+}
+message ChangeProjectGrantResponse {
+  ProjectGrant grant = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetProjectGrantRequest {
+  string grant_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetProjectGrantResponse {
+  ProjectGrant grant = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListProjectGrantsRequest {
+  string project_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListProjectGrantsResponse {
+  repeated ProjectGrant grants = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+// Deliberately separate limited projection. No internal descriptions,
+// staff assignments, risk, task IDs, time/cost or other project records.
+message CustomerProjectMilestone {
+  string title = 1;
+  google.protobuf.Timestamp deadline = 2;
+  bool completed = 3;
+}
+message CustomerProject {
+  string project_id = 1;
+  string title = 2;
+  ProjectStatus status = 3;
+  google.protobuf.Timestamp deadline = 4;
+  repeated CustomerProjectMilestone milestones = 5;
+}
+message GetCustomerProjectRequest {
+  string grant_id = 1;
+}
+message GetCustomerProjectResponse {
+  CustomerProject project = 1;
+}
+
+service ProjectService {
+  rpc CreateProject(CreateProjectRequest) returns (CreateProjectResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ChangeProject(ChangeProjectRequest) returns (ChangeProjectResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetProject(GetProjectRequest) returns (GetProjectResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListProjectHistory(ListProjectHistoryRequest) returns (ListProjectHistoryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetProjectPortfolio(GetProjectPortfolioRequest) returns (GetProjectPortfolioResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc PublishWorkTemplate(PublishWorkTemplateRequest) returns (PublishWorkTemplateResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetWorkTemplate(GetWorkTemplateRequest) returns (GetWorkTemplateResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListWorkTemplates(ListWorkTemplatesRequest) returns (ListWorkTemplatesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ChangeProjectGrant(ChangeProjectGrantRequest) returns (ChangeProjectGrantResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetProjectGrant(GetProjectGrantRequest) returns (GetProjectGrantResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListProjectGrants(ListProjectGrantsRequest) returns (ListProjectGrantsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetCustomerProject(GetCustomerProjectRequest) returns (GetCustomerProjectResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
+
+message LocalTime {
+  string civil = 1;
+  optional int32 offset_seconds = 2;
+}
+
+message AppointmentWindow {
+  string timezone = 1;
+  LocalTime local_start = 2;
+  LocalTime local_end = 3;
+  google.protobuf.Timestamp start = 4;
+  google.protobuf.Timestamp end = 5;
+}
+
+message ResourceProfile {
+  string member_identity = 1;
+  int64 version = 2;
+  bool active = 3;
+  repeated string territories = 4;
+  repeated AppointmentWindow availability = 5;
+  uint32 capacity_minutes = 6;
+}
+message SaveResourceProfileRequest {
+  string member_identity = 1;
+  bool active = 2;
+  repeated string territories = 3;
+  repeated AppointmentWindow availability = 4;
+  uint32 capacity_minutes = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message SaveResourceProfileResponse {
+  ResourceProfile profile = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetResourceProfileRequest {
+  string member_identity = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetResourceProfileResponse {
+  ResourceProfile profile = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListResourceProfilesRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+message ListResourceProfilesResponse {
+  repeated ResourceProfile profiles = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+enum AppointmentStatus {
+  APPOINTMENT_STATUS_UNSPECIFIED = 0;
+  APPOINTMENT_STATUS_RESERVED = 1;
+  APPOINTMENT_STATUS_CANCELLED = 2;
+  APPOINTMENT_STATUS_FINISHED = 3;
+}
+message Reservation {
+  string member_identity = 1;
+  int64 profile_version = 2;
+  string territory = 3;
+  repeated crm.support.v2.SkillRequirement skills = 4;
+  AppointmentWindow window = 5;
+}
+message Appointment {
+  string appointment_id = 1;
+  int64 version = 2;
+  string title = 3;
+  string account_id = 4;
+  optional string work_order_id = 5;
+  AppointmentStatus status = 6;
+  Reservation reservation = 7;
+}
+message ReserveAppointmentRequest {
+  string appointment_id = 1;
+  string title = 2;
+  string account_id = 3;
+  optional string work_order_id = 4;
+  Reservation reservation = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message ReserveAppointmentResponse {
+  Appointment appointment = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ChangeAppointmentRequest {
+  string appointment_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+  oneof change {
+    Reservation move = 3;
+    AppointmentStatus finish = 4;
+  }
+}
+message ChangeAppointmentResponse {
+  Appointment appointment = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetAppointmentRequest {
+  string appointment_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetAppointmentResponse {
+  Appointment appointment = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListAppointmentsRequest {
+  crm.core.v2.PageRequest page = 1;
+  optional string account_id = 2;
+  optional string member_identity = 3;
+  bool assigned_to_me = 4;
+  optional string work_order_id = 5;
+  google.protobuf.Timestamp starts_before = 6;
+  google.protobuf.Timestamp ends_after = 7;
+  optional AppointmentStatus status = 8;
+}
+message ListAppointmentsResponse {
+  repeated Appointment appointments = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message ListAppointmentHistoryRequest {
+  string appointment_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListAppointmentHistoryResponse {
+  repeated Appointment appointments = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+message WorkSourceReference {
+  string source_id = 1;
+  int64 version = 2;
+}
+message WorkSource {
+  string account_id = 1;
+  int64 account_version = 2;
+  WorkSourceReference support_case = 3;
+  WorkSourceReference service_instance = 4;
+  optional string product_revision_id = 5;
+  WorkSourceReference order = 6;
+}
+enum WorkStatus {
+  WORK_STATUS_UNSPECIFIED = 0;
+  WORK_STATUS_READY = 1;
+  WORK_STATUS_IN_PROGRESS = 2;
+  WORK_STATUS_COMPLETED = 3;
+  WORK_STATUS_CANCELLED = 4;
+}
+enum PartOutcome {
+  PART_OUTCOME_UNSPECIFIED = 0;
+  PART_OUTCOME_UNKNOWN = 1;
+  PART_OUTCOME_CONFIRMED = 2;
+  PART_OUTCOME_REJECTED = 3;
+}
+message PartRequest {
+  string part_request_id = 1;
+  string catalog_revision_id = 2;
+  int64 quantity_coefficient = 3;
+  uint32 quantity_scale = 4;
+  string unit = 5;
+  PartOutcome outcome = 6;
+  string external_reference = 7;
+  optional string rejection_reason = 8;
+}
+message WorkResult {
+  string summary = 1;
+  string evidence_reference = 2;
+  string completed_by = 3;
+  google.protobuf.Timestamp completed_at = 4;
+  string appointment_id = 5;
+  int64 appointment_version = 6;
+}
+message WorkOrder {
+  string work_order_id = 1;
+  int64 version = 2;
+  WorkSource source = 3;
+  string title = 4;
+  string instructions = 5;
+  string territory = 6;
+  repeated crm.support.v2.SkillRequirement required_skills = 7;
+  WorkStatus status = 8;
+  repeated ChecklistItem checklist = 9;
+  repeated PartRequest parts = 10;
+  WorkResult result = 11;
+  optional string started_appointment_id = 12;
+  optional string technician = 13;
+  optional int64 started_appointment_version = 14;
+}
+message CreateWorkOrderRequest {
+  string work_order_id = 1;
+  WorkSource source = 2;
+  string title = 3;
+  string instructions = 4;
+  string territory = 5;
+  repeated crm.support.v2.SkillRequirement required_skills = 6;
+  repeated ChecklistItem checklist = 7;
+  crm.core.v2.MutationPrecondition precondition = 8;
+}
+message CreateWorkOrderResponse {
+  WorkOrder work_order = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message WorkChecklistChange {
+  string item_id = 1;
+  bool completed = 2;
+}
+message CompleteWork {
+  string summary = 1;
+  string evidence_reference = 2;
+}
+message RejectPartRequest {
+  string part_request_id = 1;
+  string reason = 2;
+}
+message PerformWorkOrderRequest {
+  string work_order_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+  optional int64 expected_appointment_version = 3;
+  oneof action {
+    bool start = 4;
+    WorkChecklistChange check = 5;
+    PartRequest request_part = 6;
+    CompleteWork complete = 7;
+    bool cancel = 8;
+    RejectPartRequest reject_part = 9;
+  }
+}
+message PerformWorkOrderResponse {
+  WorkOrder work_order = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetWorkOrderRequest {
+  string work_order_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetWorkOrderResponse {
+  WorkOrder work_order = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListWorkOrdersRequest {
+  crm.core.v2.PageRequest page = 1;
+  optional string account_id = 2;
+  optional string case_id = 3;
+  optional WorkStatus status = 4;
+  bool assigned_to_me = 5;
+}
+message ListWorkOrdersResponse {
+  repeated WorkOrder work_orders = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message ListWorkOrderHistoryRequest {
+  string work_order_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListWorkOrderHistoryResponse {
+  repeated WorkOrder work_orders = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+service FieldWorkService {
+  rpc SaveResourceProfile(SaveResourceProfileRequest) returns (SaveResourceProfileResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetResourceProfile(GetResourceProfileRequest) returns (GetResourceProfileResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListResourceProfiles(ListResourceProfilesRequest) returns (ListResourceProfilesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ReserveAppointment(ReserveAppointmentRequest) returns (ReserveAppointmentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ChangeAppointment(ChangeAppointmentRequest) returns (ChangeAppointmentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetAppointment(GetAppointmentRequest) returns (GetAppointmentResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListAppointments(ListAppointmentsRequest) returns (ListAppointmentsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListAppointmentHistory(ListAppointmentHistoryRequest) returns (ListAppointmentHistoryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc CreateWorkOrder(CreateWorkOrderRequest) returns (CreateWorkOrderResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc PerformWorkOrder(PerformWorkOrderRequest) returns (PerformWorkOrderResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetWorkOrder(GetWorkOrderRequest) returns (GetWorkOrderResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListWorkOrders(ListWorkOrdersRequest) returns (ListWorkOrdersResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListWorkOrderHistory(ListWorkOrderHistoryRequest) returns (ListWorkOrderHistoryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

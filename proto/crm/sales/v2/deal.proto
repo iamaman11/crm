@@ -1600,6 +1600,8 @@ message PartnerRegistrationGrant {
   optional int64 program_version = 15;
   // Present for a current authority read; absent on historical mutation receipts.
   optional bool effective = 16;
+  // External Access principal: no crm_users membership is created or inherited.
+  bool external_recipient = 17;
 }
 message IssueDealPartnerGrantRequest {
   string grant_id = 1;
@@ -1610,6 +1612,7 @@ message IssueDealPartnerGrantRequest {
   string subject = 6;
   google.protobuf.Timestamp expires_at = 7;
   crm.core.v2.MutationPrecondition precondition = 8;
+  bool external_recipient = 9;
 }
 message IssueDealPartnerGrantResponse {
   PartnerRegistrationGrant grant = 1;
@@ -1639,6 +1642,40 @@ message ListDealPartnerGrantsRequest {
 message ListDealPartnerGrantsResponse {
   repeated PartnerRegistrationGrant grants = 1;
   crm.core.v2.PageInfo page_info = 2;
+}
+// A least-privilege projection for one externally authenticated partner grant.
+// Never returns customer contacts, deal economics, staff notes or decision rationale.
+message PartnerPortalRegistration {
+  string registration_id = 1;
+  int64 version = 2;
+  PartnerContribution contribution = 3;
+  string source_reference = 4;
+  PartnerDecision decision = 5;
+  google.protobuf.Timestamp registered_at = 6;
+  google.protobuf.Timestamp decided_at = 7;
+}
+message PartnerPortal {
+  string grant_id = 1;
+  int64 grant_version = 2;
+  string deal_id = 3;
+  int64 deal_version = 4;
+  string deal_name = 5;
+  string stage_id = 6;
+  string partner_account_id = 7;
+  string partner_account_name = 8;
+  PartnerContribution contribution = 9;
+  google.protobuf.Timestamp expires_at = 10;
+  bool can_register = 11;
+  PartnerPortalRegistration registration = 12;
+}
+message GetPartnerPortalRequest {
+  string grant_id = 1;
+  int64 expected_grant_version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetPartnerPortalResponse {
+  PartnerPortal portal = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
 message PartnerProgramTerms {
   string program = 1;
@@ -1700,6 +1737,9 @@ service DealService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetDealPartner(GetDealPartnerRequest) returns (GetDealPartnerResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetPartnerPortal(GetPartnerPortalRequest) returns (GetPartnerPortalResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc ListDealPartners(ListDealPartnersRequest) returns (ListDealPartnersResponse) {

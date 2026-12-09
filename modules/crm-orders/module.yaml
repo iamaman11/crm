@@ -2,7 +2,7 @@ schema_version: crm.module/v1
 module_id: crm.orders
 version: 0.1.0
 display_name: CRM Orders
-description: Independent Order ownership, accepted Quote capture, versioned lifecycle and fulfillment reconciliation.
+description: Independent Order ownership, accepted Quote capture, versioned lifecycle, financial intent and fulfillment reconciliation.
 owner:
   team: commercial-operations
   contact: crm-owner@example.com
@@ -71,8 +71,20 @@ provides:
     - id: orders.return_intent.list
       version: 1.0.0
       binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.ListOrderReturnIntents }
+    - id: orders.financial_reconciliation.request
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.RequestOrderFinancialReconciliation }
+    - id: orders.financial_reconciliation.observe
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.RecordOrderFinancialObservation }
+    - id: orders.financial_reconciliation.get
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.GetOrderFinancialReconciliation }
+    - id: orders.financial_reconciliation.list
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.ListOrderFinancialReconciliations }
   events: []
-  objects: [orders.order, orders.fulfillment_operation, orders.cancellation_operation, orders.settlement_evidence, orders.return_intent]
+  objects: [orders.order, orders.fulfillment_operation, orders.cancellation_operation, orders.settlement_evidence, orders.return_intent, orders.financial_reconciliation]
   ui_extensions:
     - id: orders.navigation
       type: navigation.item
@@ -91,7 +103,7 @@ consumes:
       version: 2.0.0
   events: []
 storage:
-  record_types: [orders.order, orders.fulfillment_operation, orders.cancellation_operation, orders.settlement_evidence, orders.return_intent]
+  record_types: [orders.order, orders.fulfillment_operation, orders.cancellation_operation, orders.settlement_evidence, orders.return_intent, orders.financial_reconciliation]
   private_state_namespaces: [crm.orders]
 security:
   data_classes: [internal, confidential, financial]
@@ -105,4 +117,4 @@ lifecycle:
   rollback_policy: supported
   uninstall_policy: retain_business_records
   migrations_path: apps/cloudflare-crm/migrations
-  retained_record_types: [orders.order, orders.fulfillment_operation, orders.cancellation_operation, orders.settlement_evidence, orders.return_intent]
+  retained_record_types: [orders.order, orders.fulfillment_operation, orders.cancellation_operation, orders.settlement_evidence, orders.return_intent, orders.financial_reconciliation]

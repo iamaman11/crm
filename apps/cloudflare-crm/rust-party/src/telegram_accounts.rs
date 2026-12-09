@@ -17,6 +17,7 @@ use worker::{D1Database, Env};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerConnectionError {
     NotAuthorized,
+    PreferenceRestricted(&'static str),
     InvalidAccount,
     InvalidInput,
     InvalidState,
@@ -1532,6 +1533,7 @@ mod tests {
             tenant: "tenant-a".into(),
             role: "admin".into(),
             identity: identity.into(),
+            scope_grant_id: None,
         }
     }
 

@@ -109,8 +109,9 @@ export async function fixtureRpcError<I extends DescMessage, O extends DescMessa
   method: DescMethodUnary<I, O>,
   jwt: string | null,
   input: MessageInitShape<NoInfer<I>>,
+  extraHeaders: Readonly<Record<string, string>> = {},
 ) {
-  const response = await dispatchFixtureRpc(dispatch, method, jwt, input, {});
+  const response = await dispatchFixtureRpc(dispatch, method, jwt, input, extraHeaders);
   assert.ok(response.status >= 400, `${method.name} must reject the request`);
   const body = await decodeFixtureError(response, method);
   return {status: response.status, headers: response.headers, body};

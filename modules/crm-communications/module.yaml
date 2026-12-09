@@ -174,6 +174,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.EmailInboxService.CreateEmailDraft
+    - id: communications.email.update-draft
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.UpdateEmailDraft
+    - id: communications.email.discard-draft
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.EmailInboxService.DiscardEmailDraft
     - id: communications.email.get-draft
       version: 1.0.0
       binding:
@@ -204,6 +214,311 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.EmailInboxService.ListEmailDrafts
+    - id: communications.calendar.register-source
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.RegisterExternalCalendarSource
+    - id: communications.calendar.set-source-enabled
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.SetExternalCalendarSourceEnabled
+    - id: communications.calendar.list-sources
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.ListExternalCalendarSources
+    - id: communications.calendar.observe
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.ObserveExternalCalendarEvent
+    - id: communications.calendar.list-events
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.ListExternalCalendarEvents
+    - id: communications.calendar.get-event
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.GetExternalCalendarEvent
+    - id: communications.calendar.list-observations
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.ListExternalCalendarObservations
+    - id: communications.calendar.get-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.GetExternalCalendarMutationReceipt
+    - id: communications.calendar.queue-change
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.QueueExternalCalendarChange
+    - id: communications.calendar.transition-change
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.TransitionExternalCalendarChange
+    - id: communications.calendar.list-changes
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.ListExternalCalendarChanges
+    - id: communications.calendar.set-activity-link
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.SetExternalCalendarActivityLink
+    - id: communications.calendar.get-activity-link
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.ExternalCalendarService.GetExternalCalendarActivityLink
+    - id: communications.web-chat.register-source
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.RegisterWebChatSource
+    - id: communications.web-chat.set-source-enabled
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.SetWebChatSourceEnabled
+    - id: communications.web-chat.list-sources
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.ListWebChatSources
+    - id: communications.web-chat.observe
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.ObserveWebChatEvent
+    - id: communications.web-chat.get-thread
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.GetWebChatThread
+    - id: communications.web-chat.list-threads
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.ListWebChatThreads
+    - id: communications.web-chat.list-timeline
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.ListWebChatTimeline
+    - id: communications.web-chat.assign
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.AssignWebChatThread
+    - id: communications.web-chat.mark-read
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.MarkWebChatThreadRead
+    - id: communications.web-chat.get-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.GetWebChatMutationReceipt
+    - id: communications.web-chat.set-reply-grant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.SetWebChatReplyGrant
+    - id: communications.web-chat.list-reply-grants
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.ListWebChatReplyGrants
+    - id: communications.web-chat.queue-reply
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.QueueWebChatReply
+    - id: communications.web-chat.transition-reply
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.TransitionWebChatReply
+    - id: communications.web-chat.list-replies
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.ListWebChatReplies
+    - id: communications.web-chat.link-participant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.LinkWebChatParticipant
+    - id: communications.web-chat.set-case-link
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.WebChatService.SetWebChatCaseLink
+    - id: communications.phone.register-source
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.RegisterPhoneSource
+    - id: communications.phone.set-source-enabled
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.SetPhoneSourceEnabled
+    - id: communications.phone.list-sources
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListPhoneSources
+    - id: communications.phone.observe
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ObservePhoneEvent
+    - id: communications.phone.get-thread
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.GetPhoneThread
+    - id: communications.phone.list-threads
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListPhoneThreads
+    - id: communications.phone.list-records
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListPhoneRecords
+    - id: communications.phone.list-event-evidence
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListPhoneEventEvidence
+    - id: communications.phone.get-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.GetPhoneMutationReceipt
+    - id: communications.phone.set-sms-reply-grant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.SetSmsReplyGrant
+    - id: communications.phone.list-sms-reply-grants
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListSmsReplyGrants
+    - id: communications.phone.link-participant
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.LinkPhoneParticipant
+    - id: communications.phone.assign-thread
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.AssignPhoneThread
+    - id: communications.phone.queue-sms-reply
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.QueueSmsReply
+    - id: communications.phone.transition-sms-reply
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.TransitionSmsReply
+    - id: communications.phone.list-sms-replies
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListSmsReplies
+    - id: communications.phone.set-case-link
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.SetPhoneCaseLink
+    - id: communications.phone.mark-thread-read
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.MarkPhoneThreadRead
+    - id: communications.phone.list-timeline
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListPhoneTimeline
+    - id: communications.phone.authorize-call-media
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.AuthorizeCallMedia
+    - id: communications.phone.revoke-call-media
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.RevokeCallMedia
+    - id: communications.phone.observe-call-media
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ObserveCallMedia
+    - id: communications.phone.list-call-media
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListCallMedia
+    - id: communications.composition.save-message-template
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.MessageCompositionService.SaveMessageTemplate
+    - id: communications.composition.list-message-templates
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.MessageCompositionService.ListMessageTemplates
+    - id: communications.composition.set-my-signature
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.MessageCompositionService.SetMySignature
+    - id: communications.composition.get-my-signature
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.MessageCompositionService.GetMySignature
+    - id: communications.composition.get-composition-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.MessageCompositionService.GetCompositionReceipt
+    - id: communications.preferences.save-contact-preferences
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.CommunicationPreferencesService.SaveContactPreferences
+    - id: communications.preferences.get-contact-preferences
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.CommunicationPreferencesService.GetContactPreferences
+    - id: communications.preferences.get-preference-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.CommunicationPreferencesService.GetPreferenceReceipt
   events: []
   objects:
     - communications.telegram_account
@@ -217,6 +532,33 @@ provides:
     - communications.email_account_grant
     - communications.email_draft
     - communications.email_observation
+    - communications.external_calendar_source
+    - communications.external_calendar_observation
+    - communications.external_calendar_change
+    - communications.external_calendar_activity_link
+    - communications.web_chat_source
+    - communications.web_chat_thread
+    - communications.web_chat_event
+    - communications.web_chat_operator_event
+    - communications.web_chat_reply_grant
+    - communications.web_chat_participant_link
+    - communications.web_chat_reply
+    - communications.web_chat_case_link
+    - communications.phone_source
+    - communications.phone_thread
+    - communications.phone_event
+    - communications.phone_participant_link
+    - communications.phone_assignment_event
+    - communications.phone_case_link
+    - communications.phone_read_event
+    - communications.call_media_authorization
+    - communications.call_media_observation
+    - communications.sms_reply_grant
+    - communications.sms_reply
+    - communications.message_template
+    - communications.employee_signature
+    - communications.contact_preferences
+    - communications.contact_attempt_start
   ui_extensions: []
 consumes:
   capabilities: []
@@ -234,6 +576,33 @@ storage:
     - communications.email_account_grant
     - communications.email_draft
     - communications.email_observation
+    - communications.external_calendar_source
+    - communications.external_calendar_observation
+    - communications.external_calendar_change
+    - communications.external_calendar_activity_link
+    - communications.web_chat_source
+    - communications.web_chat_thread
+    - communications.web_chat_event
+    - communications.web_chat_operator_event
+    - communications.web_chat_reply_grant
+    - communications.web_chat_participant_link
+    - communications.web_chat_reply
+    - communications.web_chat_case_link
+    - communications.phone_source
+    - communications.phone_thread
+    - communications.phone_event
+    - communications.phone_participant_link
+    - communications.phone_assignment_event
+    - communications.phone_case_link
+    - communications.phone_read_event
+    - communications.call_media_authorization
+    - communications.call_media_observation
+    - communications.sms_reply_grant
+    - communications.sms_reply
+    - communications.message_template
+    - communications.employee_signature
+    - communications.contact_preferences
+    - communications.contact_attempt_start
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -261,3 +630,30 @@ lifecycle:
     - communications.email_account_grant
     - communications.email_draft
     - communications.email_observation
+    - communications.external_calendar_source
+    - communications.external_calendar_observation
+    - communications.external_calendar_change
+    - communications.external_calendar_activity_link
+    - communications.web_chat_source
+    - communications.web_chat_thread
+    - communications.web_chat_event
+    - communications.web_chat_operator_event
+    - communications.web_chat_reply_grant
+    - communications.web_chat_participant_link
+    - communications.web_chat_reply
+    - communications.web_chat_case_link
+    - communications.phone_source
+    - communications.phone_thread
+    - communications.phone_event
+    - communications.phone_participant_link
+    - communications.phone_assignment_event
+    - communications.phone_case_link
+    - communications.phone_read_event
+    - communications.call_media_authorization
+    - communications.call_media_observation
+    - communications.sms_reply_grant
+    - communications.sms_reply
+    - communications.message_template
+    - communications.employee_signature
+    - communications.contact_preferences
+    - communications.contact_attempt_start

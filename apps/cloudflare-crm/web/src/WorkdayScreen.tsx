@@ -1,9 +1,9 @@
 import {useCallback,useMemo,useState} from "react";
 import {Button,PageHeader,SelectField} from "@ultimate-crm/ui";
-import {InteractionKind,TaskStatus} from "@ultimate-crm/client/cloudflare";
+import {InteractionKind,TaskStatus,AppointmentStatus} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,timestamp} from "./api";
 import {useQuery,QueryNotice} from "./hooks";
-import {accountHref,dealHref,taskHref,workdayHref} from "./routes";
+import {accountHref,dealHref,taskHref,workdayHref,fieldWorkHref} from "./routes";
 import {navigateTo} from "./navigation";
 import {allTeams} from "./teamCatalog";
 import {ownerWire} from "./ownerCatalog";
@@ -83,6 +83,22 @@ function RecentInteractions() {
   </section>;
 }
 
+function Appointments({start,before,mine,day}:{start:string;before:string;mine:boolean;day:string}) {
+  const [cursor,setCursor]=useState("");
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.fieldWork.listAppointments({
+    page:{pageSize:25,pageToken:cursor},assignedToMe:mine,status:AppointmentStatus.RESERVED,
+    startsBefore:timestamp(before),endsAfter:timestamp(start)
+  },{signal}),[cursor,mine,start,before]));
+  return <section aria-label="Встречи и выезды"><h2>Встречи и выезды</h2><QueryNotice query={query}/>
+    {!query.busy&&!query.error&&!query.data?.appointments.length&&<p>Назначений на дату нет.</p>}
+    <ul>{query.data?.appointments.map(a=><li key={a.appointmentId}><a href={fieldWorkHref({tab:"schedule",appointmentId:a.appointmentId})}>{a.title}</a>
+      {" · "}{dateText(a.reservation?.window?.start)} — {dateText(a.reservation?.window?.end)} · {a.reservation?.memberIdentity}
+      {a.workOrderId&&<> · <a href={fieldWorkHref({workOrderId:a.workOrderId})}>Наряд</a></>}</li>)}</ul>
+    {query.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}>Следующие назначения</Button>}
+    {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>В начало</Button>}
+    <p><a href={fieldWorkHref({tab:"schedule",day,mine})}>Открыть календарь</a></p></section>;
+}
+
 /** SK-06 uses the same generated Task and Interaction clients and original owners. */
 export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boolean;teamId?:string}) {
   const teams=useQuery(useCallback(allTeams,[]));
@@ -124,6 +140,7 @@ export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boole
       start={bounds.start} before={bounds.before} mine={mine} teamId={teamId}/>
     <TaskBucket key={chosen+"/undated"} title="Без срока" kind="undated"
       start={bounds.start} before={bounds.before} mine={mine} teamId={teamId}/>
+    {!teamId?<Appointments key={chosen+"/"+mine} start={bounds.start} before={bounds.before} mine={mine} day={chosen}/>:<p>Встречи назначаются сотрудникам. <a href={fieldWorkHref({tab:"schedule",day:chosen})}>Календарь назначений</a>.</p>}
     <RecentInteractions/>
     <p><a href="#tasks">Все задачи</a>{" · "}<a href="#sales">Все сделки</a>
       {" · "}<a href="#insights">Аналитика бизнеса и риски</a></p>

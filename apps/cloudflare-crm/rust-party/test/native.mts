@@ -7,6 +7,12 @@ import {verifySearchDiscoveryScale} from "./search-discovery-scale.mts";
 import {verifyConsent,verifyConsentCustomerScope} from "./consent.mts";
 import {verifyTelegramAccountStorage} from "./communications-migration.mts";
 import {verifyTelegramAccountRpc} from "./telegram-accounts.mts";
+import {verifyExternalCalendar} from "./external-calendar.mts";
+import {verifyWebChat} from "./web-chat.mts";
+import {verifyPhoneChannels} from "./phone-channels.mts";
+import {verifyMessageComposition} from "./message-composition.mts";
+import {verifyCommunicationPreferences} from "./communication-preferences.mts";
+import {verifyExternalCalendarUpgrade} from "./external-calendar-upgrade.mts";
 import {verifySavedViews} from "./saved-views.mts";
 import {verifyPipeline} from "./pipeline.mts";
 import {verifyOverdueTasks} from "./task-overdue.mts";
@@ -21,10 +27,12 @@ import {verifyPrivacyIntake} from "./privacy-intake.mts";
 import {verifyPrivacySubject} from "./privacy-subject.mts";
 import {verifyServiceCases} from "./service-cases.mts";
 import {verifyServiceRouting} from "./service-routing.mts";
+import {verifyProjectsFieldWork} from "./projects-field-work.mts";
 import {verifyServiceSla} from "./service-sla.mts";
 import {verifyServiceDepth} from "./service-depth.mts";
 import {verifyServiceAnalytics} from "./service-analytics.mts";
 import {verifyServiceAnalyticsUpgrade} from "./service-analytics-upgrade.mts";
+import {verifyServicePublicRepliesUpgrade} from "./service-public-replies-upgrade.mts";
 import {verifySalesForecastUpgrade} from "./sales-forecast-upgrade.mts";
 import {verifyServiceDepthUpgrade} from "./service-depth-upgrade.mts";
 import {verifyServiceRoutingUpgrade} from "./service-routing-upgrade.mts";
@@ -38,11 +46,12 @@ import {verifyCustomerDataOperationsJobs,verifyPrivacyDataOperations,verifyPriva
 import {verifyIdentityResolution,verifyIdentityCandidateScale} from "./identity-resolution.mts";
 import {verifyAccountOverview,verifyAccountBusinessOverview} from "./account-overview.mts";
 import {verifySalesQuotes} from "./sales-quotes.mts";
-import {verifyOrders} from "./orders.mts";
+import {verifyOrders,verifyOrderFinancialLineage} from "./orders.mts";
 import {verifyOrderSettlementUpgrade} from "./orders-settlement-upgrade.mts";
 import {verifyContracts} from "./contracts.mts";
 import {verifyContractsUpgrade} from "./contracts-upgrade.mts";
 import {verifySubscriptionsUpgrade} from "./subscriptions-upgrade.mts";
+import {verifyBuyerLifecycleUpgrade} from "./buyer-lifecycle-upgrade.mts";
 import {verifyCatalogPricebook} from "./catalog.mts";
 import {verifyCustomerSuccess} from "./customer-success.mts";
 import {verifyCustomerSuccessRenewals} from "./customer-success-renewals.mts";
@@ -116,6 +125,7 @@ registerNativeTests(async ({cwd,base,worker,testHarness,reloadAutomationWorker,s
  await verifyTelegramAccountStorage({sql,dispatch:rpcFetch,admin,runScheduled:runTelegramScheduled});
  await verifyTelegramAccountRpc({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,runScheduled:runTelegramScheduled});
 
+
  // Original crm-sales v2: generated binary Connect, original Deal aggregate,
 // one tenant D1, exact money, CAS, receipt replay, and atomic stage->Activity.
 const sales=DealService.method;
@@ -135,7 +145,9 @@ const commercialUpgradeSeed={
 };
 assert.ok(commercialUpgradeSeed.party&&commercialUpgradeSeed.account&&commercialUpgradeSeed.pipeline&&commercialUpgradeSeed.deal&&commercialUpgradeSeed.catalogItem);
 await verifySalesOpportunity({dispatch:rpcFetch,sql,statement,batch,admin,viewer,tenantB,saleCreate});
-await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,dealId,customerAccountId:accountId,base,sourceSha});
+// Run the partner portal fixture after the original Sales list/search/board/scale
+// acceptance: its two dedicated browser/API Deals intentionally share the
+// enterprise pipeline and must not contaminate the earlier exact-page fixture.
 const {saleUpdated}=await verifySalesUpdate({
  dispatch:rpcFetch,sql,admin,viewer,knownService,dealId,foreignSaleContactId,saleCreate,salesCreated
 });
@@ -289,9 +301,11 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyTaskDueOrdering({dispatch:rpcFetch,sql,accountNextId,admin,viewer,tenantB});
 
  await verifyRecentInteractions({dispatch:rpcFetch,sql,accountId,accountNextId,dealId,eventLater,eventEarlier,eventNote,failedId,sourceSha,admin,viewer,tenantB});
+ await verifyExternalCalendar({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService,taskId:taskMid,interactionId:eventLater});
+ await verifyExternalCalendarUpgrade(cwd);
 
  await verifyWorkforce({dispatch:rpcFetch,sql,jwt,accountId,admin,viewer,tenantB,knownService});
- const {foreignAccount}=await verifyServiceCases({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
+ const {foreignAccount,webChatCaseFixture}=await verifyServiceCases({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,jwt});
  await verifyServiceRouting({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService});
  const customerSuccessContext=await verifyCustomerSuccess({dispatch:rpcFetch,sql,accountId,admin,viewer,tenantB});
  await verifyCustomerSuccessRenewals({dispatch:rpcFetch,sql,accountId,dealId,admin,viewer,tenantB,...customerSuccessContext});
@@ -299,6 +313,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyServiceDepth({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt});
  await verifyServiceAnalytics({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  await verifyServiceAnalyticsUpgrade(cwd);
+ await verifyServicePublicRepliesUpgrade(cwd);
  await verifyServiceDepthUpgrade(cwd);
  await verifyServiceRoutingUpgrade(cwd);
  await verifyCustomerSuccessRenewalUpgrade(cwd);
@@ -306,6 +321,10 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const forecastReviewerEmail="native-forecast-reviewer@example.test";
  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",forecastReviewerEmail,"tenant-a","admin");
  const forecastReviewer=jwt(forecastReviewerEmail);
+ await verifyWebChat({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService,...webChatCaseFixture});
+ await verifyPhoneChannels({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService,...webChatCaseFixture});
+ await verifyMessageComposition({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,unknownService});
+ await verifyCommunicationPreferences({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,partyId:browserPartyId});
  await typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runScheduled,adminIdentity:"native-a@example.test",foreignAccount,forecastReviewer});
  const salesAuditBeforeFilter=number((await sql("SELECT COUNT(*) AS n FROM crm_audit"))[0]?.n);
  const collectDeals=(pageSize:number,filter:{accountId?:string}={})=>collectFixturePages(async pageToken=>{
@@ -342,7 +361,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const quoteAccountId=String((await sql("SELECT id FROM crm_account_records WHERE tenant=? AND id LIKE 'account-aaa-active-%' LIMIT 1","tenant-a"))[0]?.id??"");
  assert.ok(quoteAccountId,"Quote fixture needs an existing active account");
  await fixtureRpc(rpcFetch,sales.createDeal,admin,{dealId:quoteDealId,name:"Quote fixture",accountId:quoteAccountId,stage:{pipelineId:"pipeline.enterprise",stageId:"lead"},precondition:{idempotencyKey:"quote-deal-"+quoteDealId}});
- const orderQuoteFixture=await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,dealId:quoteDealId,accountId:quoteAccountId,base,sourceSha});
+ const orderQuoteFixture=await verifySalesQuotes({dispatch:rpcFetch,sql,admin,reviewer:jwt(reviewerEmail),viewer,tenantB,buyer:jwt("native-buyer@example.test"),dealId:quoteDealId,accountId:quoteAccountId,base,sourceSha});
  const settlementOrderId=await verifyOrders({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha,...orderQuoteFixture});
  const settlementOrderEvents=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",settlementOrderId);
  // Preserve the original pre-link W7 settlement fixture for its populated upgrade.
@@ -351,17 +370,40 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    party:commercialUpgradeSeed.party,account:commercialUpgradeSeed.account,pipeline:commercialUpgradeSeed.pipeline,
    deal:commercialUpgradeSeed.deal,catalogItem:commercialUpgradeSeed.catalogItem
  });
- const contractFixtureId=await verifyContracts({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId,base,sourceSha},orderQuoteFixture.approvedUnacceptedQuoteId);
+ const {contractFixtureId,legacyPaymentDocumentId}=await verifyContracts({
+   dispatch:rpcFetch,sql,admin,viewer,tenantB,buyer:jwt("native-buyer@example.test"),
+   buyerTwo:jwt("native-buyer-two@example.test"),
+   buyerOrderId:settlementOrderId,buyerGrantId:orderQuoteFixture.buyerGrantId,
+   accountId:quoteAccountId,base,sourceSha
+ },orderQuoteFixture.approvedUnacceptedQuoteId);
  const contractSeed=(await sql("SELECT tenant,contract_id,version,order_id,order_version,account_id,quote_id,quote_revision,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,idempotency_key,idempotency_digest FROM crm_contract_events WHERE tenant=? AND contract_id=? AND version=1","tenant-a",contractFixtureId))[0];
  assert.ok(contractSeed&&typeof contractSeed.order_id==="string");
  const orderSeed=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",contractSeed.order_id);
  await verifyContractsUpgrade(cwd,orderSeed,contractSeed);
  const contractEvents=await sql("SELECT tenant,contract_id,version,order_id,order_version,account_id,quote_id,quote_revision,action,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,snapshot,idempotency_key,idempotency_digest FROM crm_contract_events WHERE tenant=? AND contract_id=? ORDER BY version","tenant-a",contractFixtureId);
  // Reuse real typed-owner synthetic rows for the populated F3.1 upgrade.
- const issuedDocument=(await sql("SELECT document_id,source_id,source_version,account_id FROM crm_document_events WHERE tenant=? AND kind='payment_request' AND action='issue' ORDER BY sequence LIMIT 1","tenant-a"))[0];
+ const issuedDocument=(await sql("SELECT document_id,source_id,source_version,account_id,version FROM crm_document_heads WHERE tenant=? AND kind='payment_request' AND status='issued' ORDER BY sequence LIMIT 1","tenant-a"))[0];
  assert.ok(typeof issuedDocument?.document_id==="string"&&typeof issuedDocument.source_id==="string"&&typeof issuedDocument.account_id==="string"&&typeof issuedDocument.source_version==="number");
- const documentEvents=await sql("SELECT * FROM crm_document_events WHERE tenant=? AND document_id=? ORDER BY version","tenant-a",issuedDocument.document_id);
- const documentTemplates=await sql("SELECT DISTINCT t.* FROM crm_document_templates t JOIN crm_document_events e ON e.tenant=t.tenant AND e.template_id=t.template_id AND e.template_revision=t.revision WHERE e.tenant=? AND e.document_id=? ORDER BY t.revision","tenant-a",issuedDocument.document_id);
+ const issuedDocumentVersion=issuedDocument.version;
+ assert.ok(typeof issuedDocumentVersion==="number");
+ const otherFinancialOrder=(await sql("SELECT order_id FROM crm_order_records WHERE tenant=? AND order_id LIKE 'order-cancel-%' AND order_id<>? ORDER BY order_id LIMIT 1","tenant-a",settlementOrderId))[0]?.order_id;
+ assert.ok(typeof otherFinancialOrder==="string");
+ await verifyOrderFinancialLineage({dispatch:rpcFetch,sql,admin,viewer,tenantB},
+   {id:contractFixtureId,orderId:String(contractSeed.order_id),version:Number(contractSeed.version),orderVersion:Number(contractSeed.order_version)},
+   {id:String(issuedDocument.document_id),orderId:String(issuedDocument.source_id),version:issuedDocumentVersion,sourceVersion:Number(issuedDocument.source_version)},
+   otherFinancialOrder);
+ // Financial lineage uses the current issued replacement. Historical migration
+ // must instead replay the original invoice (create, optional edit, issue, void).
+ const legacyDocument=(await sql("SELECT document_id,source_id,source_version,account_id FROM crm_document_events WHERE tenant=? AND document_id=? AND kind='payment_request' AND action='issue'","tenant-a",legacyPaymentDocumentId))[0];
+ assert.ok(legacyDocument&&typeof legacyDocument.source_id==="string"&&typeof legacyDocument.account_id==="string"&&typeof legacyDocument.source_version==="number");
+ assert.notEqual(legacyPaymentDocumentId,issuedDocument.document_id);
+ assert.equal(legacyDocument.source_id,issuedDocument.source_id);
+ assert.equal(legacyDocument.source_version,issuedDocument.source_version);
+ assert.equal(legacyDocument.account_id,issuedDocument.account_id);
+ const documentEvents=await sql("SELECT * FROM crm_document_events WHERE tenant=? AND document_id=? ORDER BY version","tenant-a",legacyPaymentDocumentId);
+ assert.ok(documentEvents.length>=3&&documentEvents[0]?.action==="create"&&documentEvents.at(-1)?.action==="void");
+ assert.equal(documentEvents.filter(event=>event.action==="issue").length,1);
+ const documentTemplates=await sql("SELECT DISTINCT t.* FROM crm_document_templates t JOIN crm_document_events e ON e.tenant=t.tenant AND e.template_id=t.template_id AND e.template_revision=t.revision WHERE e.tenant=? AND e.document_id=? ORDER BY t.revision","tenant-a",legacyPaymentDocumentId);
  const documentOrderEvents=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? AND version<=CAST(? AS INTEGER) ORDER BY version","tenant-a",issuedDocument.source_id,String(issuedDocument.source_version));
  const documentAccount=(await sql("SELECT * FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",issuedDocument.account_id))[0];
  assert.ok(documentAccount&&typeof documentAccount.primary_party==="string");
@@ -369,6 +411,57 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  assert.ok(documentParty);
  // Reuse actual pre-Case F1 events from the just-proven native usage scenario.
  const usageSeed=(await sql("SELECT subscription_id,contract_id FROM crm_subscription_events WHERE tenant=? AND usage_case_id IS NOT NULL LIMIT 1","tenant-a"))[0];
+ // Seed the real W8 internal partner-grant history before the populated migration snapshot.
+ await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,customerAccountId:accountId,base,sourceSha});
+ // Prove the reserved Buyer Lifecycle migration preserves populated W8 owner history.
+ const quoteGrantHead=(await sql("SELECT g.grant_id FROM crm_sales_quote_grant_events g WHERE g.tenant=? AND g.action='issue' AND json_extract(g.state,'$.member_version')>0 AND g.version=(SELECT MAX(n.version) FROM crm_sales_quote_grant_events n WHERE n.tenant=g.tenant AND n.grant_id=g.grant_id) AND EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=g.tenant AND m.email=json_extract(g.state,'$.subject') AND m.active=1 AND m.version=json_extract(g.state,'$.member_version')) ORDER BY g.occurred_at_unix_nanos DESC LIMIT 1","tenant-a"))[0];
+ assert.ok(typeof quoteGrantHead?.grant_id==="string","A live W8 member quote grant is required");
+ const quoteGrantEvents=await sql("SELECT * FROM crm_sales_quote_grant_events WHERE tenant=? AND grant_id=? ORDER BY version","tenant-a",quoteGrantHead.grant_id);
+ const quoteGrantState=JSON.parse(String(quoteGrantEvents[0]?.state)) as {subject?:string};
+ assert.ok(typeof quoteGrantState.subject==="string");
+ const quoteUser=(await sql("SELECT * FROM crm_users WHERE tenant_id=? AND email=?","tenant-a",quoteGrantState.subject))[0];
+ assert.ok(quoteUser,"The exact member version for the W8 quote grant must be preserved");
+ const partnerGrantHead=(await sql("SELECT grant_id,deal_id FROM crm_sales_partner_grant_events WHERE tenant=? AND COALESCE(json_extract(state,'$.scope.external_recipient'),0)=0 ORDER BY grant_id LIMIT 1","tenant-a"))[0];
+ assert.ok(typeof partnerGrantHead?.grant_id==="string"&&typeof partnerGrantHead.deal_id==="string","A W8 internal partner grant is required");
+ const partnerGrantEvents=await sql("SELECT * FROM crm_sales_partner_grant_events WHERE tenant=? AND grant_id=? ORDER BY version","tenant-a",partnerGrantHead.grant_id);
+ const partnerGrantState=JSON.parse(String(partnerGrantEvents[0]?.state)) as {scope?:{partner_account_id?:string}};
+ assert.ok(typeof partnerGrantState.scope?.partner_account_id==="string");
+ const partnerDeal=(await sql("SELECT * FROM crm_sales_deal_records WHERE tenant=? AND id=?","tenant-a",partnerGrantHead.deal_id))[0];
+ assert.ok(partnerDeal&&typeof partnerDeal.account_id==="string");
+ const partnerDealState=JSON.parse(String(partnerDeal.state)) as {stage?:{pipeline_id?:string;stage_id?:string;ordinal?:number}};
+ const partnerStage=partnerDealState.stage;
+ assert.ok(partnerStage&&typeof partnerStage.pipeline_id==="string"&&typeof partnerStage.stage_id==="string"&&typeof partnerStage.ordinal==="number");
+ const partnerPipeline=(await sql("SELECT * FROM crm_sales_pipeline_records WHERE tenant=? AND id=?","tenant-a",partnerStage.pipeline_id))[0];
+ assert.ok(partnerPipeline,"The exact W8 pipeline catalog for the historical Deal is required");
+ const partnerPipelineState=JSON.parse(String(partnerPipeline.state)) as {archived?:boolean;stages?:Array<{stage_id?:string;ordinal?:number;archived?:boolean}>};
+ assert.ok(partnerPipelineState.archived!==true&&partnerPipelineState.stages?.some(stage=>stage.stage_id===partnerStage.stage_id&&stage.ordinal===partnerStage.ordinal&&stage.archived!==true),
+   "The historical Deal's exact stage must exist in its source pipeline catalog");
+ const partnerDealAccount=(await sql("SELECT * FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",partnerDeal.account_id))[0];
+ const partnerAccount=(await sql("SELECT * FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",partnerGrantState.scope.partner_account_id))[0];
+ assert.ok(partnerDealAccount&&partnerAccount&&typeof partnerDealAccount.primary_party==="string"&&typeof partnerAccount.primary_party==="string");
+ const accountRows=[...new Map([partnerDealAccount,partnerAccount].map(row=>[String(row.id),row])).values()];
+ const partyRows=[...new Set(accountRows.map(row=>String(row.primary_party)))].map(id=>id);
+ const parties=await Promise.all(partyRows.map(async id=>(await sql("SELECT * FROM crm_party_records WHERE tenant=? AND id=?","tenant-a",id))[0]));
+ assert.ok(parties.every(Boolean));
+ const upgradeOrderIds=[...new Set([settlementOrderId,String(issuedDocument.source_id)])].sort();
+ const upgradeOrderEvents:Record<string,unknown>[]=[];
+ const upgradeSettlementEvents:Record<string,unknown>[]=[];
+ const upgradeReturnIntentEvents:Record<string,unknown>[]=[];
+ for(const orderId of upgradeOrderIds){
+   upgradeOrderEvents.push(...await sql("SELECT * FROM crm_order_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",orderId));
+   upgradeSettlementEvents.push(...await sql("SELECT * FROM crm_order_settlement_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",orderId));
+   upgradeReturnIntentEvents.push(...await sql("SELECT * FROM crm_order_return_intent_events WHERE tenant=? AND order_id=? ORDER BY version","tenant-a",orderId));
+ }
+ await verifyBuyerLifecycleUpgrade(cwd,{
+   tenant:(await sql("SELECT * FROM crm_tenants WHERE id=?","tenant-a"))[0]!,
+   quoteUser,parties:parties as Record<string,unknown>[],accounts:accountRows as Record<string,unknown>[],deal:partnerDeal,
+   pipeline:partnerPipeline,
+   quoteGrantId:String(quoteGrantHead.grant_id),quoteGrantEvents:quoteGrantEvents as Record<string,unknown>[],
+   partnerGrantId:String(partnerGrantHead.grant_id),partnerGrantEvents:partnerGrantEvents as Record<string,unknown>[],
+   orderEvents:upgradeOrderEvents,settlementEvents:upgradeSettlementEvents,returnIntentEvents:upgradeReturnIntentEvents,
+   documentTemplates:documentTemplates as Record<string,unknown>[],documentEvents:documentEvents as Record<string,unknown>[]
+ });
+
  assert.ok(typeof usageSeed?.subscription_id==="string"&&typeof usageSeed.contract_id==="string");
  const oldSubscriptionEvents=await sql("SELECT tenant,subscription_id,version,contract_id,contract_version,observed_contract_version,account_id,line_index,plan_id,plan_version,CAST(period_start AS TEXT) period_start,CAST(period_end AS TEXT) period_end,action,usage_code,usage_unit,usage_amount,usage_reference,snapshot,actor,request_id,CAST(occurred_at AS TEXT) occurred_at,idempotency_key,idempotency_digest FROM crm_subscription_events WHERE tenant=? AND subscription_id=? AND version<10 ORDER BY version","tenant-a",usageSeed.subscription_id);
  assert.equal(oldSubscriptionEvents.length,9);
@@ -415,5 +508,12 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   await verifySearchDiscoveryScale({dispatch:rpcFetch,sql,testHarness,admin,viewer,tenantB,
     reviewer:jwt(reviewerEmail),reviewerEmail,sourceSha,orderId:issuedDocument.source_id,accountId:issuedDocument.account_id});
   await verifySalesStageRules({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,base,sourceSha});
+
+  // Projects exercises the original Activities Cron and leaves immutable run
+  // receipts. Run its independent synthetic scenario after existing native
+  // browser/Automation assertions, which deliberately expect their own runs.
+  // Preserve all preceding acceptance assertions and the final compiled RPC
+  // coverage check; do not erase or hide any committed schedule evidence.
+  await verifyProjectsFieldWork({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,base,sourceSha,runScheduled});
 
 });

@@ -662,12 +662,16 @@ impl wire::ContractService for ContractsV2Service {
         if let Some(account) = input.account_id.as_deref() {
             id(account)?;
         }
+        if let Some(order) = input.order_id.as_deref() {
+            id(order)?;
+        }
         let (values, next) = owner::list(
             &self.db()?,
             &self.actor.tenant,
             cursor,
             size,
             input.account_id.as_deref(),
+            input.order_id.as_deref(),
         )
         .await
         .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;

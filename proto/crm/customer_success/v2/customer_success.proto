@@ -153,6 +153,101 @@ message HealthSalesDealInput {
   string status = 3;
   google.protobuf.Timestamp updated_at = 4;
 }
+// Adoption is a separate observed utilization measure, not a change to the
+// existing cs-health-v1 score and not a prediction of churn.
+message HealthAdoptionGrant {
+  string grant_code = 1;
+  string unit = 2;
+  int64 limit = 3;
+  optional int64 used = 4;
+}
+message HealthAdoptionUsage {
+  int64 subscription_version = 1;
+  string grant_code = 2;
+  string unit = 3;
+  int64 amount = 4;
+  string source_reference = 5;
+  google.protobuf.Timestamp period_start = 6;
+  google.protobuf.Timestamp recorded_at = 7;
+  string original_request_id = 8;
+  optional string case_id = 9;
+}
+message HealthAdoptionSubscription {
+  string subscription_id = 1;
+  int64 version = 2;
+  string contract_id = 3;
+  int64 contract_version = 4;
+  string plan_id = 5;
+  int64 plan_version = 6;
+  google.protobuf.Timestamp period_start = 7;
+  google.protobuf.Timestamp period_end = 8;
+  string state = 9;
+  google.protobuf.Timestamp observed_at = 10;
+  repeated HealthAdoptionGrant grants = 11;
+  repeated HealthAdoptionUsage usage = 12;
+  bool history_complete = 13;
+}
+// Retention describes the original subscription-period ledger. A Sales
+// decision is never substituted for an explicit renewal/termination event.
+message HealthRetentionPeriod {
+  string subscription_id = 1;
+  string contract_id = 2;
+  int64 contract_version = 3;
+  google.protobuf.Timestamp period_start = 4;
+  google.protobuf.Timestamp period_end = 5;
+  int64 subscription_version = 6;
+  bool was_active = 7;
+  string outcome = 8;
+  optional int64 outcome_version = 9;
+  optional string original_request_id = 10;
+  google.protobuf.Timestamp outcome_at = 11;
+}
+// Operator-selected cause; UNSPECIFIED represents historical unclassified records.
+enum ChurnReasonCategory {
+  CHURN_REASON_CATEGORY_UNSPECIFIED = 0;
+  CHURN_REASON_CATEGORY_BUDGET = 1;
+  CHURN_REASON_CATEGORY_PRODUCT_FIT = 2;
+  CHURN_REASON_CATEGORY_SERVICE_QUALITY = 3;
+  CHURN_REASON_CATEGORY_LOW_ADOPTION = 4;
+  CHURN_REASON_CATEGORY_COMPETITOR = 5;
+  CHURN_REASON_CATEGORY_BUSINESS_CHANGE = 6;
+  CHURN_REASON_CATEGORY_OTHER = 7;
+  CHURN_REASON_CATEGORY_UNKNOWN = 8;
+}
+
+message HealthChurnSignal {
+  string record_id = 1;
+  int64 version = 2;
+  string plan_id = 3;
+  string decision = 4;
+  string reason = 5;
+  string evidence = 6;
+  RenewalCommercialPeriod commercial_period = 7;
+  google.protobuf.Timestamp recorded_at = 8;
+  string original_request_id = 9;
+  ChurnReasonCategory churn_category = 10;
+}
+message HealthRetentionEvidence {
+  string formula_version = 1;
+  bool complete = 2;
+  uint32 confirmed_renewals = 3;
+  uint32 confirmed_terminations = 4;
+  uint32 ended_unconfirmed = 5;
+  optional uint32 known_outcome_retention_percent = 6;
+  repeated HealthRetentionPeriod periods = 7;
+  repeated HealthChurnSignal churn_signals = 8;
+  bool churn_signals_complete = 9;
+}
+message HealthAdoptionEvidence {
+  string formula_version = 1;
+  bool complete = 2;
+  uint32 measured_grants = 3;
+  uint32 used_grants = 4;
+  optional uint32 usage_coverage_percent = 5;
+  repeated HealthAdoptionSubscription subscriptions = 6;
+  HealthRetentionEvidence retention = 7;
+}
+
 message HealthInputSnapshot {
   google.protobuf.Timestamp captured_at = 1;
   int64 account_version = 2;
@@ -178,6 +273,7 @@ message HealthInputSnapshot {
   repeated HealthSupportCaseInput support_cases = 23;
   repeated HealthSupportEventInput support_events = 24;
   repeated HealthSalesDealInput sales_deals = 25;
+  HealthAdoptionEvidence adoption = 26;
 }
 
 message HealthSnapshot {
@@ -679,6 +775,7 @@ message RenewalCoordination {
   google.protobuf.Timestamp created_at = 21;
   google.protobuf.Timestamp updated_at = 22;
   RenewalCommercialPeriod commercial_period = 23;
+  ChurnReasonCategory churn_category = 24;
 }
 
 enum CommercialRenewalStatus {
@@ -727,6 +824,7 @@ message CreateRenewalCoordinationRequest {
   optional string supersedes_record_id = 16;
   crm.core.v2.MutationPrecondition precondition = 17;
   RenewalCommercialPeriod commercial_period = 18;
+  ChurnReasonCategory churn_category = 19;
 }
 message CreateRenewalCoordinationResponse {
   RenewalQueueItem item = 1;
@@ -745,6 +843,7 @@ message UpdateRenewalCoordinationRequest {
   optional string linked_deal_id = 9;
   optional int64 expected_deal_version = 10;
   crm.core.v2.MutationPrecondition precondition = 11;
+  ChurnReasonCategory churn_category = 12;
 }
 message UpdateRenewalCoordinationResponse {
   RenewalQueueItem item = 1;

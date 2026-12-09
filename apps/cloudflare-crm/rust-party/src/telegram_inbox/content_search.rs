@@ -1,11 +1,11 @@
 //! Bounded cross-channel content search in the original Communications owner.
-use super::{ChannelInboxRow, Cursor, Page, Result, human_db, optional};
+use super::{ChannelInboxRow, Cursor, Page, Result, human_db, optional, valid_web_chat_id};
 use crate::{
     access::Actor,
     bind,
     email_inbox::{DraftRow, ObservationRow, decode_draft, decode_observation},
     telegram_accounts::OwnerConnectionError,
-    telegram_messages::decrypt_message,
+    telegram_messages::{decrypt_message, decrypt_phone_body, decrypt_web_chat_body},
 };
 use crm_communications::{ChannelContentQuery, EmailAccountId, EmailDraftId, MessageDirection};
 use serde::Deserialize;
@@ -15,40 +15,14 @@ use worker::Env;
 
 // Only metadata participates in the common ordered page. Encrypted bodies
 // are fetched by the exact candidate keys after the page is selected.
-const CANDIDATES: &str = "WITH candidates AS (\
-    SELECT 'message' AS kind,m.message_id AS record_id,c.account_id,c.conversation_id,\
-      COALESCE(NULLIF(c.peer_display_name,''),NULLIF(c.peer_username,''),CAST(c.peer_user_id AS TEXT)) AS label,\
-      c.party_id,m.occurred_at AS sort_at,'message:'||m.message_id AS sort_id,CAST(m.version AS TEXT) AS version \
-    FROM crm_telegram_messages m JOIN crm_telegram_conversations c \
-      ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id \
-    WHERE m.tenant=?1 AND m.state<>'tombstoned' AND m.body_ciphertext IS NOT NULL \
-      AND (?3 IS NULL OR c.party_id=?3) AND EXISTS(SELECT 1 FROM crm_telegram_account_readers r \
-        WHERE r.tenant=c.tenant AND r.account_id=c.account_id AND r.identity=?2) \
-    UNION ALL \
-    SELECT 'outbox',o.outbox_id,o.account_id,o.conversation_id,\
-      COALESCE(NULLIF(c.peer_display_name,''),NULLIF(c.peer_username,''),CAST(c.peer_user_id AS TEXT)),\
-      c.party_id,o.created_at,'outbox:'||o.outbox_id,CAST(o.version AS TEXT) \
-    FROM crm_telegram_outbox o JOIN crm_telegram_conversations c \
-      ON c.tenant=o.tenant AND c.conversation_id=o.conversation_id AND c.account_id=o.account_id \
-    WHERE o.tenant=?1 AND (?3 IS NULL OR c.party_id=?3) \
-      AND EXISTS(SELECT 1 FROM crm_telegram_account_readers r \
-        WHERE r.tenant=c.tenant AND r.account_id=c.account_id AND r.identity=?2) \
-      AND NOT EXISTS(SELECT 1 FROM crm_telegram_messages m WHERE m.tenant=o.tenant \
-        AND m.conversation_id=o.conversation_id AND m.provider_message_id=o.provider_message_id \
-        AND m.direction='outbound' AND o.state='accepted_by_telegram') \
-    UNION ALL \
-    SELECT 'email',d.draft_id,d.account_id,NULL,a.address,d.party_id,d.created_at,\
-      'email:'||d.draft_id,CAST(d.version AS TEXT) \
-    FROM crm_email_drafts d JOIN crm_email_accounts a ON a.tenant=d.tenant AND a.account_id=d.account_id \
-    WHERE d.tenant=?1 AND (?3 IS NULL OR d.party_id=?3) \
-      AND EXISTS(SELECT 1 FROM crm_email_account_access x \
-        WHERE x.tenant=d.tenant AND x.account_id=d.account_id AND x.identity=?2) \
-    UNION ALL \
-    SELECT 'observation',e.message_key,e.account_id,NULL,a.address,NULL,e.occurred_at,\
-      'observation:'||e.message_key,'1' \
-    FROM crm_email_observations e JOIN crm_email_accounts a ON a.tenant=e.tenant AND a.account_id=e.account_id \
-    WHERE e.tenant=?1 AND ?3 IS NULL AND EXISTS(SELECT 1 FROM crm_email_account_access x \
-      WHERE x.tenant=e.tenant AND x.account_id=e.account_id AND x.identity=?2))";
+const CANDIDATES: &str = include_str!("content_candidates.sql");
+const PAGE: &str = include_str!("content_page.sql");
+const FENCE: &str = include_str!("content_fence.sql");
+
+fn storage_failure(stage: &'static str) -> OwnerConnectionError {
+    worker::console_error!("CRM_CHANNEL_CONTENT_SEARCH_FAILED stage={}", stage);
+    OwnerConnectionError::Storage
+}
 
 #[derive(Deserialize)]
 struct SearchRow {
@@ -64,6 +38,10 @@ struct SearchRow {
     ciphertext: Vec<u8>,
     nonce: Vec<u8>,
     key_version: u32,
+    correlated_record_id: Option<String>,
+    correlated_ciphertext: Option<Vec<u8>>,
+    correlated_nonce: Option<Vec<u8>>,
+    correlated_key_version: Option<u32>,
     source_key: Option<String>,
     direction: Option<MessageDirection>,
     observed_at: Option<String>,
@@ -131,6 +109,26 @@ pub(crate) async fn search_channel_content(
             "email" => {
                 EmailDraftId::try_new(id).map_err(|_| OwnerConnectionError::InvalidInput)?;
             }
+            "web_chat" if valid_web_chat_id(id, "web-chat-entry-") => {}
+            "sms" if valid_web_chat_id(id, "phone-record-") => {}
+            "sms_reply" => {
+                if id.is_empty()
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                {
+                    return Err(OwnerConnectionError::InvalidInput);
+                }
+                crm_module_sdk::RecordId::try_new(id.to_owned())
+                    .map_err(|_| OwnerConnectionError::InvalidInput)?;
+            }
+            "web_chat_reply" => {
+                if id.contains(':') || id.contains('/') || id.trim() != id {
+                    return Err(OwnerConnectionError::InvalidInput);
+                }
+                crm_module_sdk::RecordId::try_new(id.to_owned())
+                    .map_err(|_| OwnerConnectionError::InvalidInput)?;
+            }
             "observation"
                 if id.len() == 64
                     && id
@@ -140,25 +138,7 @@ pub(crate) async fn search_channel_content(
         }
     }
     let db = human_db(env, actor)?;
-    let sql = format!(
-        "{CANDIDATES}, page AS (SELECT * FROM candidates \
-         WHERE (?4 IS NULL OR sort_at<CAST(?4 AS INTEGER) \
-           OR (sort_at=CAST(?4 AS INTEGER) AND sort_id<?5)) \
-         ORDER BY sort_at DESC,sort_id DESC LIMIT ?6) \
-         SELECT p.kind,p.record_id,p.account_id,p.conversation_id,p.label,p.party_id,\
-           CAST(p.sort_at AS TEXT) AS sort_at,p.sort_id,p.version,\
-           COALESCE(m.body_ciphertext,o.body_ciphertext,d.ciphertext,e.ciphertext) AS ciphertext,\
-           COALESCE(m.body_nonce,o.body_nonce,d.nonce,e.nonce) AS nonce,\
-           COALESCE(m.encryption_key_version,o.encryption_key_version,d.key_version,e.key_version) AS key_version,\
-           e.source_key,e.direction,CAST(e.observed_at AS TEXT) AS observed_at,e.reference_keys,\
-           d.thread_id,d.parent_draft_id,d.parent_observation_id,d.contact_point_id,\
-           d.customer_account_id,d.actor_identity \
-         FROM page p LEFT JOIN crm_telegram_messages m ON p.kind='message' AND m.tenant=?1 AND m.message_id=p.record_id \
-         LEFT JOIN crm_telegram_outbox o ON p.kind='outbox' AND o.tenant=?1 AND o.outbox_id=p.record_id \
-         LEFT JOIN crm_email_drafts d ON p.kind='email' AND d.tenant=?1 AND d.account_id=p.account_id AND d.draft_id=p.record_id \
-         LEFT JOIN crm_email_observations e ON p.kind='observation' AND e.tenant=?1 AND e.account_id=p.account_id AND e.message_key=p.record_id \
-         ORDER BY p.sort_at DESC,p.sort_id DESC"
-    );
+    let sql = format!("{CANDIDATES}{PAGE}");
     let identity = [
         JsValue::from_str(&actor.tenant),
         JsValue::from_str(&actor.identity),
@@ -176,12 +156,12 @@ pub(crate) async fn search_channel_content(
             JsValue::from_f64(f64::from(limit + 1)),
         ],
     )
-    .map_err(|_| OwnerConnectionError::Storage)?
+    .map_err(|_| storage_failure("page_bind"))?
     .all()
     .await
-    .map_err(|_| OwnerConnectionError::Storage)?
+    .map_err(|_| storage_failure("page_read"))?
     .results::<SearchRow>()
-    .map_err(|_| OwnerConnectionError::Storage)?;
+    .map_err(|_| storage_failure("page_decode"))?;
     let next_page_token = if rows.len() > limit as usize {
         rows.truncate(limit as usize);
         rows.last()
@@ -197,6 +177,8 @@ pub(crate) async fn search_channel_content(
     for row in rows {
         let mut target = row.record_id.clone();
         let mut telegram_entry_key = None;
+        let mut web_chat_entry_id = None;
+        let mut phone_record_id = None;
         let kind = match row.kind.as_str() {
             "message" | "outbox" => {
                 let conversation = row
@@ -212,13 +194,87 @@ pub(crate) async fn search_channel_content(
                     &row.nonce,
                     &row.ciphertext,
                 )
-                .await?;
+                .await
+                .map_err(|_| storage_failure("telegram_decrypt"))?;
                 if !query.matches(body.as_str()) {
                     continue;
                 }
                 target = conversation.to_owned();
                 telegram_entry_key = Some(row.sort_id);
                 "telegram"
+            }
+            "sms" | "sms_reply" => {
+                let key = if row.kind == "sms_reply" {
+                    format!("reply:{}", row.record_id)
+                } else {
+                    row.record_id.clone()
+                };
+                let body = decrypt_phone_body(
+                    env,
+                    &actor.tenant,
+                    &row.account_id,
+                    &key,
+                    row.key_version,
+                    &row.nonce,
+                    &row.ciphertext,
+                )
+                .await
+                .map_err(|_| storage_failure("sms_decrypt"))?;
+                if !query.matches(body.as_str()) {
+                    let matches_observed = match (
+                        &row.correlated_record_id,
+                        &row.correlated_ciphertext,
+                        &row.correlated_nonce,
+                        row.correlated_key_version,
+                    ) {
+                        (Some(record_id), Some(ciphertext), Some(nonce), Some(version)) => {
+                            let observed = decrypt_phone_body(
+                                env,
+                                &actor.tenant,
+                                &row.account_id,
+                                record_id,
+                                version,
+                                nonce,
+                                ciphertext,
+                            )
+                            .await
+                            .map_err(|_| storage_failure("sms_observation_decrypt"))?;
+                            query.matches(observed.as_str())
+                        }
+                        (_, None, None, None) => false,
+                        _ => return Err(OwnerConnectionError::Storage),
+                    };
+                    if !matches_observed {
+                        continue;
+                    }
+                }
+                target = row.conversation_id.ok_or(OwnerConnectionError::Storage)?;
+                phone_record_id = Some(key);
+                "sms"
+            }
+            "web_chat" | "web_chat_reply" => {
+                let entry_id = if row.kind == "web_chat_reply" {
+                    format!("reply:{}", row.record_id)
+                } else {
+                    row.record_id.clone()
+                };
+                let body = decrypt_web_chat_body(
+                    env,
+                    &actor.tenant,
+                    &row.account_id,
+                    &entry_id,
+                    row.key_version,
+                    &row.nonce,
+                    &row.ciphertext,
+                )
+                .await
+                .map_err(|_| storage_failure("web_chat_decrypt"))?;
+                if !query.matches(body.as_str()) {
+                    continue;
+                }
+                target = row.conversation_id.ok_or(OwnerConnectionError::Storage)?;
+                web_chat_entry_id = Some(entry_id);
+                "web_chat"
             }
             "email" => {
                 let account = EmailAccountId::try_new(row.account_id.clone())
@@ -237,13 +293,14 @@ pub(crate) async fn search_channel_content(
                         customer_account_id: row.customer_account_id,
                         actor_identity: row.actor_identity.ok_or(OwnerConnectionError::Storage)?,
                         created_at: row.sort_at.clone(),
+                        version: row.version.clone(),
                         ciphertext: row.ciphertext,
                         nonce: row.nonce,
                         key_version: row.key_version,
                     },
                 )
                 .await
-                .map_err(|_| OwnerConnectionError::Storage)?;
+                .map_err(|_| storage_failure("email_draft_decode"))?;
                 if !query.matches(draft.content.recipient().as_str())
                     && !query.matches(draft.content.subject())
                     && !query.matches(draft.content.body())
@@ -272,7 +329,7 @@ pub(crate) async fn search_channel_content(
                     },
                 )
                 .await
-                .map_err(|_| OwnerConnectionError::Storage)?;
+                .map_err(|_| storage_failure("email_observation_decode"))?;
                 if !observation.payload.matches_content(&query) {
                     continue;
                 }
@@ -288,6 +345,8 @@ pub(crate) async fn search_channel_content(
             party_id: row.party_id,
             sort_at: row.sort_at,
             telegram_entry_key,
+            web_chat_entry_id,
+            phone_record_id,
         });
     }
     // Recheck every inspected identity and version, even the cursor on an
@@ -295,10 +354,7 @@ pub(crate) async fn search_channel_content(
     if !expected.is_empty() {
         let keys = serde_json::to_string(&expected.keys().collect::<Vec<_>>())
             .map_err(|_| OwnerConnectionError::Storage)?;
-        let sql = format!(
-            "{CANDIDATES} SELECT sort_id,version FROM candidates \
-             WHERE sort_id IN (SELECT value FROM json_each(?4))"
-        );
+        let sql = format!("{CANDIDATES}{FENCE}");
         let current: BTreeMap<_, _> = bind(
             &db,
             &sql,
@@ -309,12 +365,12 @@ pub(crate) async fn search_channel_content(
                 JsValue::from_str(&keys),
             ],
         )
-        .map_err(|_| OwnerConnectionError::Storage)?
+        .map_err(|_| storage_failure("fence_bind"))?
         .all()
         .await
-        .map_err(|_| OwnerConnectionError::Storage)?
+        .map_err(|_| storage_failure("fence_read"))?
         .results::<Fence>()
-        .map_err(|_| OwnerConnectionError::Storage)?
+        .map_err(|_| storage_failure("fence_decode"))?
         .into_iter()
         .map(|row| (row.sort_id, row.version))
         .collect();

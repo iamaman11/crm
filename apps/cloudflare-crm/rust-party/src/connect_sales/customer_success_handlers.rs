@@ -29,6 +29,7 @@ macro_rules! typed_call {
     }};
 }
 
+mod adoption_handlers;
 mod renewal_handlers;
 mod review_handlers;
 
@@ -91,6 +92,8 @@ impl CustomerSuccessV2Service {
             env: Arc::clone(&self.env),
             tenant: self.actor.tenant.clone(),
             actor: self.actor.identity.clone(),
+            role: self.actor.role.clone(),
+            scope_grant_id: self.actor.scope_grant_id.clone(),
             admin: self.is_admin(),
             request_id: self.request_id.clone(),
         }
@@ -374,6 +377,7 @@ impl CustomerSuccessV2Service {
             support_complete: input.support_complete,
             support_events_complete: input.support_events_complete,
             sales_complete: input.sales_complete,
+            adoption: input.adoption.as_ref().map(Self::adoption_to_wire).into(),
             account_active: account.is_some_and(|fact| fact.active),
             primary_party_present: customer360.is_some_and(|fact| fact.primary_party_present),
             contact_points_truncated: customer360.is_some_and(|fact| fact.contact_points_truncated),
@@ -829,6 +833,7 @@ impl CustomerSuccessV2Service {
             support_complete,
             support_events_complete,
             sales_complete,
+            adoption: Some(self.adoption_inputs(account_id, captured_at).await?),
         })
     }
 

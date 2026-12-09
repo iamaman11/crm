@@ -307,6 +307,25 @@ pub(super) async fn list(
     actor: &access::Actor,
     f: Filter<'_>,
 ) -> Result<Vec<Revision>> {
+    list_for_scope(db, &actor.tenant, actor.role == "admin", f).await
+}
+
+// The Support portal performs its own grant check before and after this
+// read. This function can only use the published Knowledge projection.
+pub(super) async fn list_published_for_scope(
+    db: &D1Database,
+    tenant: &str,
+    f: Filter<'_>,
+) -> Result<Vec<Revision>> {
+    list_for_scope(db, tenant, false, f).await
+}
+
+async fn list_for_scope(
+    db: &D1Database,
+    tenant: &str,
+    staff_admin: bool,
+    f: Filter<'_>,
+) -> Result<Vec<Revision>> {
     if (!f.article.is_empty() && !valid_id(f.article))
         || (!f.locale.is_empty() && !valid_locale(f.locale))
         || (!f.after.is_empty() && !valid_id(f.after))
@@ -318,12 +337,12 @@ pub(super) async fn list(
     {
         return Err(invalid("KNOWLEDGE_FILTER_INVALID"));
     }
-    if f.history && actor.role != "admin" {
+    if f.history && !staff_admin {
         return Err(ConnectError::permission_denied(
             "KNOWLEDGE_HISTORY_ADMIN_REQUIRED",
         ));
     }
-    let mode = if actor.role != "admin" || f.search.is_some() {
+    let mode = if !staff_admin || f.search.is_some() {
         "published"
     } else if f.history {
         "history"
@@ -340,7 +359,7 @@ pub(super) async fn list(
         " AND (json_extract(state,'$.content.expires_at') IS NULL OR json_extract(state,'$.content.expires_at')>?)))",
         " AND (?='' OR instr(lower(json_extract(state,'$.content.title')||' '||json_extract(state,'$.content.summary')||' '||json_extract(state,'$.content.body')),lower(?))>0)",
         " ORDER BY revision_id LIMIT ?"),
-        &[s(&actor.tenant),s(f.after),s(f.article),s(f.article),s(f.locale),s(f.locale),s(f.category),s(f.category),s(f.tag),s(f.tag),
+        &[s(tenant),s(f.after),s(f.article),s(f.article),s(f.locale),s(f.locale),s(f.category),s(f.category),s(f.tag),s(f.tag),
           s(status),s(status),s(mode),s(mode),n(now()),s(q),s(q),n(i64::from(f.size)+1)])
         .map_err(|_|storage())?.all().await.map_err(|_|storage())?;
     let rows = result.results::<Row>().map_err(|_| storage())?;

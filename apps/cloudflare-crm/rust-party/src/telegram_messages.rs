@@ -475,6 +475,130 @@ pub(crate) async fn email_observation_fingerprint(
     Ok(result)
 }
 
+// Web Chat reuses the established protected root with distinct derivation
+// and entry-bound AAD. Neither transcript bodies nor unkeyed text hashes
+// are written to D1, diagnostic output or audit.
+const WEB_CHAT_BODY_DOMAIN: &str = "crm-web-chat-body-v1";
+
+pub(crate) async fn encrypt_web_chat_body(
+    env: &Env,
+    tenant: &str,
+    source: &str,
+    entry: &str,
+    text: &str,
+) -> Result<(Vec<u8>, Vec<u8>, u32), OwnerConnectionError> {
+    let key = message_key_for(
+        env,
+        tenant,
+        source,
+        MESSAGE_KEY_VERSION,
+        WEB_CHAT_BODY_DOMAIN,
+    )
+    .await?;
+    let nonce = random_nonce()?;
+    let aad = format!("{WEB_CHAT_BODY_DOMAIN}\0{tenant}\0{source}\0{entry}");
+    let ciphertext = aes_gcm_encrypt(&key, &nonce, aad.as_bytes(), text.as_bytes()).await?;
+    Ok((ciphertext, nonce.to_vec(), MESSAGE_KEY_VERSION))
+}
+
+pub(crate) async fn decrypt_web_chat_body(
+    env: &Env,
+    tenant: &str,
+    source: &str,
+    entry: &str,
+    version: u32,
+    nonce: &[u8],
+    ciphertext: &[u8],
+) -> Result<Zeroizing<String>, OwnerConnectionError> {
+    let key = message_key_for(env, tenant, source, version, WEB_CHAT_BODY_DOMAIN).await?;
+    let aad = format!("{WEB_CHAT_BODY_DOMAIN}\0{tenant}\0{source}\0{entry}");
+    aes_gcm_decrypt(&key, nonce, aad.as_bytes(), ciphertext).await
+}
+
+pub(crate) async fn web_chat_digest(
+    env: &Env,
+    tenant: &str,
+    source: &str,
+    fields: &[&str],
+) -> Result<String, OwnerConnectionError> {
+    use std::fmt::Write as _;
+    let key = message_key_for(
+        env,
+        tenant,
+        source,
+        MESSAGE_KEY_VERSION,
+        "crm-web-chat-event-v1",
+    )
+    .await?;
+    let mut data = Zeroizing::new(Vec::new());
+    for field in fields {
+        data.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        data.extend_from_slice(field.as_bytes());
+    }
+    let mut output = String::with_capacity(64);
+    for byte in hmac_sha256(key.as_ref(), &data) {
+        write!(&mut output, "{byte:02x}").map_err(|_| OwnerConnectionError::Storage)?;
+    }
+    Ok(output)
+}
+
+const PHONE_BODY_DOMAIN: &str = "crm-phone-channel-body-v1";
+
+pub(crate) async fn encrypt_phone_body(
+    env: &Env,
+    tenant: &str,
+    source: &str,
+    entry: &str,
+    text: &str,
+) -> Result<(Vec<u8>, Vec<u8>, u32), OwnerConnectionError> {
+    let key = message_key_for(env, tenant, source, MESSAGE_KEY_VERSION, PHONE_BODY_DOMAIN).await?;
+    let nonce = random_nonce()?;
+    let aad = format!("{PHONE_BODY_DOMAIN}\0{tenant}\0{source}\0{entry}");
+    let ciphertext = aes_gcm_encrypt(&key, &nonce, aad.as_bytes(), text.as_bytes()).await?;
+    Ok((ciphertext, nonce.to_vec(), MESSAGE_KEY_VERSION))
+}
+
+pub(crate) async fn decrypt_phone_body(
+    env: &Env,
+    tenant: &str,
+    source: &str,
+    entry: &str,
+    version: u32,
+    nonce: &[u8],
+    ciphertext: &[u8],
+) -> Result<Zeroizing<String>, OwnerConnectionError> {
+    let key = message_key_for(env, tenant, source, version, PHONE_BODY_DOMAIN).await?;
+    let aad = format!("{PHONE_BODY_DOMAIN}\0{tenant}\0{source}\0{entry}");
+    aes_gcm_decrypt(&key, nonce, aad.as_bytes(), ciphertext).await
+}
+
+pub(crate) async fn phone_digest(
+    env: &Env,
+    tenant: &str,
+    source: &str,
+    fields: &[&str],
+) -> Result<String, OwnerConnectionError> {
+    use std::fmt::Write as _;
+    let key = message_key_for(
+        env,
+        tenant,
+        source,
+        MESSAGE_KEY_VERSION,
+        "crm-phone-channel-event-v1",
+    )
+    .await?;
+    let mut data = Zeroizing::new(Vec::new());
+    for field in fields {
+        data.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        data.extend_from_slice(field.as_bytes());
+    }
+    let mut output = String::with_capacity(64);
+    for byte in hmac_sha256(key.as_ref(), &data) {
+        write!(&mut output, "{byte:02x}").map_err(|_| OwnerConnectionError::Storage)?;
+    }
+    Ok(output)
+}
+
 pub(crate) fn stable_id(prefix: &str, parts: &[&str]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
@@ -581,7 +705,11 @@ const SUPPORT_POLICY_REVISION: &str = "SELECT json_array(\
       ORDER BY id)),\
     (SELECT json_group_array(json_array(conversation_id,CAST(version AS TEXT))) FROM (\
       SELECT conversation_id,version FROM crm_telegram_conversations \
-      WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id ORDER BY conversation_id)))";
+      WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id ORDER BY conversation_id)),\
+    (SELECT json_group_array(json(revision)) FROM (SELECT revision FROM crm_contact_support_revision p \
+      WHERE p.tenant=c.tenant AND p.channel='telegram' AND p.party_id IN \
+      (SELECT party_id FROM crm_telegram_conversations WHERE tenant=c.tenant AND peer_user_id=c.peer_user_id AND party_id IS NOT NULL) \
+      ORDER BY p.party_id)))";
 
 #[derive(Deserialize)]
 struct SupportRevision {
@@ -653,7 +781,7 @@ async fn require_support_policy(
     for scope in scopes {
         let decision = super::consents::evaluate_typed(
             super::consents::ScopeInput {
-                party_id: scope.party_id,
+                party_id: scope.party_id.clone(),
                 contact_point_id: scope.contact_point_id,
                 purpose: "customer_support".to_owned(),
                 channel: super::consents::ChannelInput::Messaging,
@@ -671,6 +799,21 @@ async fn require_support_policy(
         ) {
             return Err(OwnerConnectionError::NotAuthorized);
         }
+        super::communication_preferences::check_support(
+            db,
+            tenant,
+            &scope.party_id,
+            super::communication_preferences::Channel::Telegram,
+        )
+        .await
+        .map_err(|e| match e {
+            super::communication_preferences::SupportError::Blocked(code) => {
+                OwnerConnectionError::PreferenceRestricted(code)
+            }
+            super::communication_preferences::SupportError::Storage => {
+                OwnerConnectionError::Storage
+            }
+        })?;
     }
     if before != support_policy_revision(db, tenant, conversation_id).await? {
         return Err(OwnerConnectionError::VersionConflict);
@@ -769,7 +912,9 @@ pub(crate) async fn can_reply(
     .await
     {
         Ok(_) => Ok(true),
-        Err(OwnerConnectionError::NotAuthorized) => Ok(false),
+        Err(
+            OwnerConnectionError::NotAuthorized | OwnerConnectionError::PreferenceRestricted(_),
+        ) => Ok(false),
         Err(error) => Err(error),
     }
 }
@@ -2074,15 +2219,17 @@ async fn cancel_unsent_intent(
     tenant: &str,
     outbox_id: &str,
     version: &str,
+    code: &str,
 ) -> Result<(), OwnerConnectionError> {
     bind(
         db,
         "UPDATE crm_telegram_outbox SET state='cancelled',lease_expires_at=NULL,\
-         retry_after=NULL,error_code='reply_not_authorized',version=version+1,\
+         retry_after=NULL,error_code=?,version=version+1,\
          updated_at=MAX(updated_at+1,CAST(? AS INTEGER)) \
          WHERE tenant=? AND outbox_id=? AND version=CAST(? AS INTEGER) \
          AND state IN ('queued','claimed','retry_scheduled')",
         &[
+            JsValue::from_str(code),
             JsValue::from_str(&now_nanos().to_string()),
             JsValue::from_str(tenant),
             JsValue::from_str(outbox_id),
@@ -2171,8 +2318,15 @@ async fn cancel_denied_pending(
             .await
         {
             Ok(_) => {}
-            Err(OwnerConnectionError::NotAuthorized) => {
-                cancel_unsent_intent(db, tenant, &intent.outbox_id, &intent.version).await?;
+            Err(
+                error @ (OwnerConnectionError::NotAuthorized
+                | OwnerConnectionError::PreferenceRestricted(_)),
+            ) => {
+                let code = match error {
+                    OwnerConnectionError::PreferenceRestricted(code) => code,
+                    _ => "reply_not_authorized",
+                };
+                cancel_unsent_intent(db, tenant, &intent.outbox_id, &intent.version, code).await?;
             }
             Err(error) => return Err(error),
         }
@@ -2203,8 +2357,15 @@ async fn dispatch_claimed_intent(
             .await
         {
             Ok(policy) => policy,
-            Err(OwnerConnectionError::NotAuthorized) => {
-                cancel_unsent_intent(db, tenant, &intent.outbox_id, &intent.version).await?;
+            Err(
+                error @ (OwnerConnectionError::NotAuthorized
+                | OwnerConnectionError::PreferenceRestricted(_)),
+            ) => {
+                let code = match error {
+                    OwnerConnectionError::PreferenceRestricted(code) => code,
+                    _ => "reply_not_authorized",
+                };
+                cancel_unsent_intent(db, tenant, &intent.outbox_id, &intent.version, code).await?;
                 return Ok(true);
             }
             Err(error) => return Err(error),
@@ -2280,8 +2441,15 @@ async fn dispatch_claimed_intent(
             .await
         {
             Ok(policy) => policy,
-            Err(OwnerConnectionError::NotAuthorized) => {
-                cancel_unsent_intent(db, tenant, &intent.outbox_id, &claimed_version).await?;
+            Err(
+                error @ (OwnerConnectionError::NotAuthorized
+                | OwnerConnectionError::PreferenceRestricted(_)),
+            ) => {
+                let code = match error {
+                    OwnerConnectionError::PreferenceRestricted(code) => code,
+                    _ => "reply_not_authorized",
+                };
+                cancel_unsent_intent(db, tenant, &intent.outbox_id, &claimed_version, code).await?;
                 return Ok(true);
             }
             Err(error) => return Err(error),

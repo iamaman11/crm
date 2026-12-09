@@ -10,6 +10,7 @@ import {AccountPicker} from "./Pickers";
 import {DocumentSourcePicker} from "./DocumentSourcePicker";
 import {DocumentTemplatePreview} from "./DocumentTemplatePreview";
 import {DocumentPdfExport} from "./DocumentPdfExport";
+import {DocumentCirculationPanel} from "./DocumentCirculationPanel";
 import {accountHref} from "./routes";
 import type {CommercialSourceKind,DocumentSelection} from "./routes";
 import {useMutation,useQuery,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
@@ -41,6 +42,7 @@ export function DocumentsScreen({initialAccountId="",initialSource,initialDocume
   const [filterSource,setFilterSource]=useState(initialSource?.id??"");
   const [cursor,setCursor]=useState("");
   const [numberQuery,setNumberQuery]=useState("");
+  const [discoveryQuery,setDiscoveryQuery]=useState("");
   const [issuedFrom,setIssuedFrom]=useState("");
   const [issuedUntil,setIssuedUntil]=useState("");
   const [newestFirst,setNewestFirst]=useState(true);
@@ -50,11 +52,11 @@ export function DocumentsScreen({initialAccountId="",initialSource,initialDocume
   const templates=useQuery(useCallback((signal:AbortSignal)=>api.documents.listDocumentTemplates({
     kind:templateFilter,latestOnly:!showTemplateHistory,page:{pageSize:10,pageToken:templateCursor}},{signal}),[templateFilter,templateCursor,showTemplateHistory]));
   const list=useQuery(useCallback((signal:AbortSignal)=>api.documents.listDocuments({
-    accountId:account,kind:filterKind,status:filterStatus,sourceId:filterSource,numberQuery:numberQuery.trim(),newestFirst,
+    accountId:account,kind:filterKind,status:filterStatus,sourceId:filterSource,numberQuery:numberQuery.trim(),discoveryQuery:discoveryQuery.trim(),newestFirst,
     ...(issuedFrom?{issuedFromUnixMillis:BigInt(Date.parse(issuedFrom+"T00:00:00Z"))}:{}),
     ...(issuedUntil?{issuedUntilUnixMillis:BigInt(Date.parse(issuedUntil+"T00:00:00Z")+86400000)}:{}),
     page:{pageSize:10,pageToken:cursor}},{signal}),
-    [account,filterKind,filterStatus,filterSource,numberQuery,issuedFrom,issuedUntil,newestFirst,cursor]));
+    [account,filterKind,filterStatus,filterSource,numberQuery,discoveryQuery,issuedFrom,issuedUntil,newestFirst,cursor]));
   const [draftTemplate,setDraftTemplate]=useState<ReturnType<typeof templateDraft>>(emptyTemplate);
   const [showTemplate,setShowTemplate]=useState(false);
   const [logoLoading,setLogoLoading]=useState(false);
@@ -279,7 +281,7 @@ export function DocumentsScreen({initialAccountId="",initialSource,initialDocume
           <Button variant="secondary" disabled={busy||!sourceId.trim()||source.busy} onClick={()=>{setSourceLookup(sourceId.trim());setLookupVersion(v=>v+1);documentMutation.changed();}}>Получить источник</Button>
           <TextField label="Адрес покупателя" value={buyerAddress} onChange={e=>{setBuyerAddress(e.target.value);documentMutation.changed();}}/>
           <TextField label="Регистрационные реквизиты покупателя" value={buyerRegistration} onChange={e=>{setBuyerRegistration(e.target.value);documentMutation.changed();}}/>
-          <div><label htmlFor="document-new-note">Примечание к документу</label><textarea id="document-new-note" rows={4} maxLength={8000} value={note} onChange={e=>{setNote(e.target.value);documentMutation.changed();}}/></div>
+          <div><label htmlFor="document-new-note">Внутреннее примечание (не включается в оригинал)</label><textarea id="document-new-note" rows={4} maxLength={8000} value={note} onChange={e=>{setNote(e.target.value);documentMutation.changed();}}/></div>
         </FormGrid>
         <QueryNotice query={source}/>
         {read&&<p>Клиент: {read.accountId?<a href={accountHref(read.accountId)}>{read.accountId}</a>:"не указан"} · Версия источника: {read.sourceVersion.toString()} · {read.eligible?"допустим":"недоступен для выпуска"}</p>}
@@ -298,6 +300,7 @@ export function DocumentsScreen({initialAccountId="",initialSource,initialDocume
           {statuses.map(k=><option key={k} value={k}>{statusNames[k]}</option>)}
         </SelectField>
         <TextField label="Номер документа" value={numberQuery} onChange={e=>{setNumberQuery(e.target.value);setCursor("");}}/>
+        <TextField label="Поиск по содержимому выпущенных документов" value={discoveryQuery} onChange={e=>{setDiscoveryQuery(e.target.value);setCursor("");}}/>
         <TextField label="Дата выпуска с (UTC)" type="date" value={issuedFrom} onChange={e=>{setIssuedFrom(e.target.value);setCursor("");}}/>
         <TextField label="Дата выпуска по (UTC)" type="date" value={issuedUntil} onChange={e=>{setIssuedUntil(e.target.value);setCursor("");}}/>
         <SelectField label="Сортировка" value={newestFirst?"newest":"id"} onChange={e=>{setNewestFirst(e.target.value==="newest");setCursor("");}}><option value="newest">Сначала новые выпущенные</option><option value="id">По идентификатору</option></SelectField>
@@ -323,7 +326,7 @@ export function DocumentsScreen({initialAccountId="",initialSource,initialDocume
       {display.cancelReason&&<p>Отменён: {display.cancelReason}</p>}
       {display.replacesDocumentId&&<p>Заменяет <Button variant="secondary" disabled={busy} onClick={()=>void open(display.replacesDocumentId??"")}>{display.replacesDocumentId}</Button></p>}
       <p>{display.sourceTerms}</p>
-      <p>{display.note}</p>
+      <p><strong>Внутреннее примечание (только для сотрудников):</strong> {display.note}</p>
       {display.lines.map((l,i)=><div key={i}><p>{l.name} · {l.quantity} × {money(display,l.unitMinor)} · скидка {money(display,l.discountMinor)} · начисления {money(display,l.chargesMinor)} · итог {money(display,l.totalMinor)}</p>{l.details&&<p style={{whiteSpace:"pre-wrap"}}>{l.details}</p>}</div>)}
       <p>Итого: {money(display,display.totalMinor)}</p>
       <Button variant="secondary" disabled={busy||display.status===Status.CANCELLED||(!historical&&draftDirty)||(!!exportTarget&&file.busy)} onClick={()=>{clearFile();setExportTarget({id:display.documentId,version:display.version});}}>Подготовить документ к скачиванию</Button>
@@ -336,10 +339,11 @@ export function DocumentsScreen({initialAccountId="",initialSource,initialDocume
         <DocumentPdfExport key={exportTarget.id+"/"+String(exportTarget.version)+"/"+file.data.sha256} content={file.data.content} filename={file.data.filename} sha256={file.data.sha256}/>
         <p>PDF формируется из этой версии оригинала HTML на вашем устройстве. Для печати также доступен штатный диалог браузера.</p>
       </>}
+      {admin&&display.status===Status.ISSUED&&<DocumentCirculationPanel key={display.documentId+"/"+display.version} document={display} allowDelivery={!historical}/>}
       {historical&&<Button variant="secondary" onClick={()=>{setHistorical(undefined);clearFile();}}>Текущая версия</Button>}
       {admin&&!historical&&selected&&<>
         {selected.status===Status.DRAFT&&<>
-          <div><label htmlFor="document-edit-note">Изменить примечание</label><textarea id="document-edit-note" rows={4} maxLength={8000} value={editNote} onChange={e=>{setEditNote(e.target.value);documentMutation.changed();}}/></div>
+          <div><label htmlFor="document-edit-note">Изменить внутреннее примечание</label><textarea id="document-edit-note" rows={4} maxLength={8000} value={editNote} onChange={e=>{setEditNote(e.target.value);documentMutation.changed();}}/></div>
           <TextField label="Изменить адрес покупателя" value={editAddress} onChange={e=>{setEditAddress(e.target.value);documentMutation.changed();}}/>
           <TextField label="Изменить регистрационные реквизиты покупателя" value={editRegistration} onChange={e=>{setEditRegistration(e.target.value);documentMutation.changed();}}/>
           <SelectField label="Редакция шаблона черновика" value={editTemplate?sourceKey(editTemplate):""} disabled={busy} onChange={e=>{

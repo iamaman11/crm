@@ -6,10 +6,11 @@ use super::*;
 use crate::customer_success as owner;
 use crm_customer_success as review_domain;
 use crm_customer_success::{
-    CommercialRenewalStatus, CreateRenewalCoordination, PlanStatus, RenewalCommercialPeriod,
-    RenewalCoordination, RenewalDealSnapshot, RenewalDecision, RenewalOpportunityKind,
-    RenewalReadinessStatus, RenewalSourceKind, SalesDealStatus, UpdateRenewalCoordination,
-    commercial_renewal_status, evaluate_commercial_renewal_readiness, evaluate_renewal_readiness,
+    ChurnReasonCategory, CommercialRenewalStatus, CreateRenewalCoordination, PlanStatus,
+    RenewalCommercialPeriod, RenewalCoordination, RenewalDealSnapshot, RenewalDecision,
+    RenewalOpportunityKind, RenewalReadinessStatus, RenewalSourceKind, SalesDealStatus,
+    UpdateRenewalCoordination, commercial_renewal_status, evaluate_commercial_renewal_readiness,
+    evaluate_renewal_readiness,
 };
 
 impl CustomerSuccessV2Service {
@@ -180,6 +181,63 @@ impl CustomerSuccessV2Service {
         }
     }
 
+    fn parse_churn_category(
+        value: buffa::EnumValue<wire::ChurnReasonCategory>,
+    ) -> std::result::Result<Option<ChurnReasonCategory>, ConnectError> {
+        use wire::ChurnReasonCategory as Category;
+        match value {
+            buffa::EnumValue::Known(Category::CHURN_REASON_CATEGORY_UNSPECIFIED) => Ok(None),
+            buffa::EnumValue::Known(Category::CHURN_REASON_CATEGORY_BUDGET) => {
+                Ok(Some(ChurnReasonCategory::Budget))
+            }
+            buffa::EnumValue::Known(Category::CHURN_REASON_CATEGORY_PRODUCT_FIT) => {
+                Ok(Some(ChurnReasonCategory::ProductFit))
+            }
+            buffa::EnumValue::Known(Category::CHURN_REASON_CATEGORY_SERVICE_QUALITY) => {
+                Ok(Some(ChurnReasonCategory::ServiceQuality))
+            }
+            buffa::EnumValue::Known(Category::CHURN_REASON_CATEGORY_LOW_ADOPTION) => {
+                Ok(Some(ChurnReasonCategory::LowAdoption))
+            }
+            buffa::EnumValue::Known(Category::CHURN_REASON_CATEGORY_COMPETITOR) => {
+                Ok(Some(ChurnReasonCategory::Competitor))
+            }
+            buffa::EnumValue::Known(Category::CHURN_REASON_CATEGORY_BUSINESS_CHANGE) => {
+                Ok(Some(ChurnReasonCategory::BusinessChange))
+            }
+            buffa::EnumValue::Known(Category::CHURN_REASON_CATEGORY_OTHER) => {
+                Ok(Some(ChurnReasonCategory::Other))
+            }
+            buffa::EnumValue::Known(Category::CHURN_REASON_CATEGORY_UNKNOWN) => {
+                Ok(Some(ChurnReasonCategory::Unknown))
+            }
+            _ => Err(ConnectError::invalid_argument(
+                "CUSTOMER_SUCCESS_CHURN_CATEGORY_INVALID",
+            )),
+        }
+    }
+
+    pub(super) fn churn_category_to_wire(
+        value: Option<ChurnReasonCategory>,
+    ) -> wire::ChurnReasonCategory {
+        use wire::ChurnReasonCategory as Category;
+        match value {
+            None => Category::CHURN_REASON_CATEGORY_UNSPECIFIED,
+            Some(ChurnReasonCategory::Budget) => Category::CHURN_REASON_CATEGORY_BUDGET,
+            Some(ChurnReasonCategory::ProductFit) => Category::CHURN_REASON_CATEGORY_PRODUCT_FIT,
+            Some(ChurnReasonCategory::ServiceQuality) => {
+                Category::CHURN_REASON_CATEGORY_SERVICE_QUALITY
+            }
+            Some(ChurnReasonCategory::LowAdoption) => Category::CHURN_REASON_CATEGORY_LOW_ADOPTION,
+            Some(ChurnReasonCategory::Competitor) => Category::CHURN_REASON_CATEGORY_COMPETITOR,
+            Some(ChurnReasonCategory::BusinessChange) => {
+                Category::CHURN_REASON_CATEGORY_BUSINESS_CHANGE
+            }
+            Some(ChurnReasonCategory::Other) => Category::CHURN_REASON_CATEGORY_OTHER,
+            Some(ChurnReasonCategory::Unknown) => Category::CHURN_REASON_CATEGORY_UNKNOWN,
+        }
+    }
+
     fn commercial_period_from_wire(
         value: &wire::RenewalCommercialPeriod,
     ) -> std::result::Result<RenewalCommercialPeriod, ConnectError> {
@@ -239,6 +297,7 @@ impl CustomerSuccessV2Service {
             decision: Self::decision_to_wire(value.decision).into(),
             next_action: value.next_action.clone(),
             reason: value.reason.clone(),
+            churn_category: Self::churn_category_to_wire(value.churn_category).into(),
             evidence: value.evidence.clone(),
             linked_deal_snapshot: value
                 .linked_deal_snapshot
@@ -650,6 +709,7 @@ impl CustomerSuccessV2Service {
         let kind = Self::parse_opportunity_kind(input.opportunity_kind)?;
         let source_kind = Self::parse_source_kind(input.source_kind)?;
         let decision = Self::parse_decision(input.decision)?;
+        let churn_category = Self::parse_churn_category(input.churn_category)?;
         let plan_id = AccountV2Service::valid_id(&input.plan_id)?;
         let source_id = input.source_id.clone();
         let commercial_period = input
@@ -675,6 +735,7 @@ impl CustomerSuccessV2Service {
             decision,
             next_action: input.next_action.clone(),
             reason: input.reason.clone(),
+            churn_category,
             evidence: input.evidence.clone(),
             linked_deal_snapshot: None,
             supersedes_record_id: input.supersedes_record_id.clone(),
@@ -702,15 +763,28 @@ impl CustomerSuccessV2Service {
             input.expected_deal_version,
             input.supersedes_record_id.clone(),
         );
-        let fingerprint = if let Some(period) = &commercial_period {
-            owner::command_digest(
+        let fingerprint = match (&commercial_period, churn_category) {
+            (Some(period), Some(category)) => owner::command_digest(
+                &context,
+                "renewal.create",
+                &record_id,
+                &(&command_identity, period, category),
+            ),
+            (None, Some(category)) => owner::command_digest(
+                &context,
+                "renewal.create",
+                &record_id,
+                &(&command_identity, category),
+            ),
+            (Some(period), None) => owner::command_digest(
                 &context,
                 "renewal.create",
                 &record_id,
                 &(&command_identity, period),
-            )
-        } else {
-            owner::command_digest(&context, "renewal.create", &record_id, &command_identity)
+            ),
+            (None, None) => {
+                owner::command_digest(&context, "renewal.create", &record_id, &command_identity)
+            }
         }
         .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
         if let Some(saved) = owner::replay_renewal(&context, &fingerprint, &record_id)
@@ -771,6 +845,7 @@ impl CustomerSuccessV2Service {
                 decision,
                 next_action: input.next_action.clone(),
                 reason: input.reason.clone(),
+                churn_category,
                 evidence: input.evidence.clone(),
                 linked_deal_snapshot: duplicate_link,
                 supersedes_record_id: input.supersedes_record_id.clone(),
@@ -908,6 +983,7 @@ impl CustomerSuccessV2Service {
             decision,
             next_action: input.next_action,
             reason: input.reason.clone(),
+            churn_category,
             evidence: input.evidence.clone(),
             linked_deal_snapshot,
             supersedes_record_id: input.supersedes_record_id.clone(),
@@ -947,6 +1023,7 @@ impl CustomerSuccessV2Service {
         }
         let record_id = input.record_id.clone();
         let decision = Self::parse_decision(input.decision)?;
+        let churn_category = Self::parse_churn_category(input.churn_category)?;
         let db = self.d1()?;
         let context = self.context(&db, &key);
         let command_identity = (
@@ -961,9 +1038,17 @@ impl CustomerSuccessV2Service {
             input.linked_deal_id.clone(),
             input.expected_deal_version,
         );
-        let fingerprint =
+        let fingerprint = if let Some(category) = churn_category {
+            owner::command_digest(
+                &context,
+                "renewal.update",
+                &record_id,
+                &(&command_identity, category),
+            )
+        } else {
             owner::command_digest(&context, "renewal.update", &record_id, &command_identity)
-                .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
+        }
+        .map_err(|_| ConnectError::internal("CUSTOMER_SUCCESS_COMMAND_DIGEST_FAILED"))?;
         if let Some(saved) = owner::replay_renewal(&context, &fingerprint, &record_id)
             .await
             .map_err(|failure| {
@@ -1083,6 +1168,7 @@ impl CustomerSuccessV2Service {
                 decision,
                 next_action: input.next_action,
                 reason,
+                churn_category,
                 evidence,
                 linked_deal_snapshot,
                 occurred_at_unix_nanos: crate::now_nanos(),

@@ -1,10 +1,11 @@
+import type {HealthRetentionEvidence} from "@ultimate-crm/client/cloudflare";
 import {epochDayText,planStatusLabel,renewalStageLabel,renewalRiskLabel,subscriptionStateLabel} from "./businessPresentation";
 import {useCallback,useEffect,useState} from "react";
 import {
   HealthBand,HealthSnapshotStatus,OnboardingMilestoneCommand,OnboardingMilestoneStatus,
   OnboardingStatus,RenewalReadinessStatus,RenewalRisk,RenewalStage,SuccessPlanStatus,TaskPriority,TaskStatus,
   StakeholderRole,CustomerReviewKind,RiskDecision,
-  RenewalOpportunityKind,RenewalSourceKind,RenewalDecision,RenewalQueueSort,RenewalLinkFilter,CommercialRenewalStatus
+  RenewalOpportunityKind,RenewalSourceKind,RenewalDecision,RenewalQueueSort,RenewalLinkFilter,CommercialRenewalStatus,ChurnReasonCategory
 } from "@ultimate-crm/client/cloudflare";
 import type {
   HealthSnapshot,CustomerSuccessHistoryEntry,CustomerReview,RiskPlaybook,SuccessPlan,Subscription,RenewalCommercialPeriod,CommercialRenewalOutcome
@@ -345,6 +346,19 @@ function renewalDecisionLabel(value:RenewalDecision):string {
     default:return "Не задано";
   }
 }
+const churnCategories=[
+  [ChurnReasonCategory.BUDGET,"Бюджет / цена"],
+  [ChurnReasonCategory.PRODUCT_FIT,"Соответствие продукта"],
+  [ChurnReasonCategory.SERVICE_QUALITY,"Качество обслуживания"],
+  [ChurnReasonCategory.LOW_ADOPTION,"Низкое использование"],
+  [ChurnReasonCategory.COMPETITOR,"Конкурент"],
+  [ChurnReasonCategory.BUSINESS_CHANGE,"Изменения бизнеса"],
+  [ChurnReasonCategory.OTHER,"Другое"],
+  [ChurnReasonCategory.UNKNOWN,"Причина неизвестна"],
+] as const;
+const churnCategoryLabel=(value:ChurnReasonCategory)=>churnCategories.find(([category])=>category===value)?.[1]??"Не классифицировано";
+const lossDecision=(value:RenewalDecision)=>value===RenewalDecision.NOT_RENEWING||value===RenewalDecision.CHURNED;
+
 function renewalFinal(value:RenewalDecision):boolean {
   return [RenewalDecision.NO_GO,RenewalDecision.RENEWED,RenewalDecision.NOT_RENEWING,
     RenewalDecision.EXPANDED,RenewalDecision.NOT_EXPANDED,RenewalDecision.CHURNED,
@@ -432,6 +446,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
   const [decision,setDecision]=useState<RenewalDecision>(RenewalDecision.OPEN);
   const [nextAction,setNextAction]=useState("");
   const [reason,setReason]=useState("");
+  const [churnCategory,setChurnCategory]=useState(ChurnReasonCategory.UNSPECIFIED);
   const [evidence,setEvidence]=useState("");
   const [dealId,setDealId]=useState("");
   const [supersedesId,setSupersedesId]=useState("");
@@ -514,7 +529,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
     setDueDate(end===undefined?"":epochDayText(end));
     setOwnerIdentity(plan.ownerIdentity);
     setNextAction(plan.renewalNextAction??"Подтвердить решение по продлению");
-    setDealId("");setSupersedesId("");setReason("");setEvidence("");
+    setDealId("");setSupersedesId("");setReason("");setChurnCategory(ChurnReasonCategory.UNSPECIFIED);setEvidence("");
   },[plan?.planId,plan?.version,mode]);
 
   useEffect(()=>{
@@ -530,6 +545,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
     setDecision(coordination.decision);
     setNextAction(coordination.nextAction);
     setReason(coordination.reason??"");
+    setChurnCategory(coordination.churnCategory);
     setEvidence(coordination.evidence??"");
     setDealId(coordination.linkedDealSnapshot?.dealId??"");
     setFollowupDue(epochDayText(coordination.dueDateEpochDay)+"T09:00");
@@ -566,7 +582,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
     setMode("create");setSelectedRecordId("");setSourceId(newId());
     setSourceVersion("1");setKind(RenewalOpportunityKind.RENEWAL);
     setSourceKind(RenewalSourceKind.MANUAL);setDecision(RenewalDecision.OPEN);
-    setReason("");setEvidence("");setSupersedesId("");setDealId("");setSubscriptionId("");
+    setReason("");setChurnCategory(ChurnReasonCategory.UNSPECIFIED);setEvidence("");setSupersedesId("");setDealId("");setSubscriptionId("");
   };
   const create=()=>{
     if(!canWrite||!activePlan||!plan||!sourceId.trim()||!ownerIdentity.trim()||!nextAction.trim()||(dealId&&!selectedDeal))return;
@@ -580,6 +596,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
       ...(selectedPeriod?{commercialPeriod:selectedPeriod}:{}),
       dueDateEpochDay:due,ownerIdentity:ownerIdentity.trim(),decision,nextAction:nextAction.trim(),
       ...(reason.trim()?{reason:reason.trim()}:{}),...(evidence.trim()?{evidence:evidence.trim()}:{}),
+      ...(lossDecision(decision)?{churnCategory}:{}),
       ...(dealId&&selectedDeal?{linkedDealId:dealId,expectedDealVersion:selectedDeal.version}:{}),
       ...(supersedesId.trim()?{supersedesRecordId:supersedesId.trim()}:{}),
       precondition:{idempotencyKey:createMutation.key},
@@ -604,6 +621,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
       recordId:coordination.recordId,expectedVersion:coordination.version,dueDateEpochDay:due,
       ownerIdentity:ownerIdentity.trim(),decision,nextAction:nextAction.trim(),
       ...(reason.trim()?{reason:reason.trim()}:{}),...(evidence.trim()?{evidence:evidence.trim()}:{}),
+      ...(lossDecision(decision)?{churnCategory}:{}),
       ...(dealId&&!coordination.linkedDealSnapshot&&selectedDeal?
         {linkedDealId:dealId,expectedDealVersion:selectedDeal.version}:{}),
       precondition:{idempotencyKey:updateMutation.key,expectedVersion:coordination.version},
@@ -702,6 +720,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
         <Button variant="secondary" onClick={()=>{setSubscriptionFilter(coordination.commercialPeriod?.subscriptionId??"");setContractFilter("");setExactFilter(undefined);}}>Продления этой подписки</Button>
         <Button variant="secondary" onClick={()=>{setContractFilter(coordination.commercialPeriod?.contractId??"");setSubscriptionFilter("");setExactFilter(undefined);}}>Продления по договору</Button></>:null}
       {coordination.reason?<p>Причина: {coordination.reason}</p>:null}
+      {lossDecision(coordination.decision)&&<p>Категория оттока: {churnCategoryLabel(coordination.churnCategory)}</p>}
       {coordination.evidence?<p>Доказательство: {coordination.evidence}</p>:null}
       {coordination.linkedDealSnapshot?<p>
         Deal snapshot: {dealStatusLabel(coordination.linkedDealSnapshot.status)} · v{coordination.linkedDealSnapshot.version.toString()}.
@@ -771,6 +790,10 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
             <option key={value} value={String(value)}>{renewalDecisionLabel(value as RenewalDecision)}</option>)}
         </SelectField>
         <TextField label="Следующее действие" value={nextAction} onChange={event=>setNextAction(event.target.value)}/>
+        {lossDecision(decision)&&<SelectField label="Категория причины оттока" value={String(churnCategory)} onChange={event=>setChurnCategory(Number(event.target.value) as ChurnReasonCategory)}>
+          <option value="0">Выберите категорию</option>
+          {churnCategories.map(([value,label])=><option key={value} value={String(value)}>{label}</option>)}
+        </SelectField>}
         <TextField label="Причина" value={reason} onChange={event=>setReason(event.target.value)}/>
         <TextField label="Доказательство результата" value={evidence} onChange={event=>setEvidence(event.target.value)}/>
         {pinnedDeal?<p>Связанная Deal: {pinnedDeal.dealId} · v{pinnedDeal.version.toString()} (неизменяемый snapshot)</p>:
@@ -787,9 +810,9 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
       </div>:null}
       <QueryNotice query={dealsQuery}/>
       <div className="crm-renewal-actions">
-        {mode==="create"?<Button disabled={!activePlan||createMutation.busy||createMutation.pending||!sourceId.trim()||(subscriptionId?!selectedPeriod:(!periodStart||!periodEnd))||!dueDate||!ownerIdentity.trim()||!nextAction.trim()||(renewalFinal(decision)&&(!reason.trim()||!evidence.trim()))}
+        {mode==="create"?<Button disabled={!activePlan||createMutation.busy||createMutation.pending||!sourceId.trim()||(subscriptionId?!selectedPeriod:(!periodStart||!periodEnd))||!dueDate||!ownerIdentity.trim()||!nextAction.trim()||(lossDecision(decision)&&churnCategory===ChurnReasonCategory.UNSPECIFIED)||(renewalFinal(decision)&&(!reason.trim()||!evidence.trim()))}
           onClick={create}>Создать координацию</Button>:
-          <Button disabled={!coordination||renewalFinal(coordination.decision)||(detailQuery.data?.item?.planVersionStale&&!coordination.commercialPeriod)||updateMutation.busy||updateMutation.pending||!dueDate||!ownerIdentity.trim()||!nextAction.trim()||(renewalFinal(decision)&&(!reason.trim()||!evidence.trim()))}
+          <Button disabled={!coordination||renewalFinal(coordination.decision)||(detailQuery.data?.item?.planVersionStale&&!coordination.commercialPeriod)||updateMutation.busy||updateMutation.pending||!dueDate||!ownerIdentity.trim()||!nextAction.trim()||(lossDecision(decision)&&churnCategory===ChurnReasonCategory.UNSPECIFIED)||(renewalFinal(decision)&&(!reason.trim()||!evidence.trim()))}
             onClick={update}>Сохранить изменения</Button>}
         <Button variant="secondary" onClick={resetNew}>Новая координация</Button>
       </div>
@@ -1198,6 +1221,26 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
             <p>{factor.explanation}</p>
             <small>{factor.sourceOwner} · {factor.reasonCode}</small>
           </div>)}
+          <h4>Использование услуг и подписок</h4>
+          {latestHealth.inputs?.adoption?<>
+            <p>Показатель использования: {latestHealth.inputs.adoption.usageCoveragePercent===undefined?"не определён":latestHealth.inputs.adoption.usageCoveragePercent+"%"} · {latestHealth.inputs.adoption.usedGrants} из {latestHealth.inputs.adoption.measuredGrants} измеряемых действующих прав использованы.</p>
+            <p>Формула {latestHealth.inputs.adoption.formulaVersion}: доля прав с положительным учтённым использованием в действующем периоде. Не влияет на cs-health-v1 и не подтверждает право на будущую услугу.</p>
+            {!latestHealth.inputs.adoption.complete&&<p>Источники неполны. Отсутствие данных не означает нулевое использование.</p>}
+            {latestHealth.inputs.adoption.subscriptions.map(sub=><details key={sub.subscriptionId}>
+              <summary>{sub.planId} · v{sub.planVersion.toString()} · {sub.state} · {dateText(sub.periodStart)} — {dateText(sub.periodEnd)}</summary>
+              <p><a href={"#contracts?accountId="+encodeURIComponent(latestHealth.accountId)+"&contractId="+encodeURIComponent(sub.contractId)}>Договор v{sub.contractVersion.toString()}</a> · Подписка {sub.subscriptionId} v{sub.version.toString()} · {dateText(sub.observedAt)}</p>
+              {sub.grants.map(grant=><p key={grant.grantCode}>{grant.grantCode}: {grant.used?.toString()??"неизвестно"} / {grant.limit.toString()} {grant.unit}</p>)}
+              <h5>История учтённых событий</h5>
+              {sub.usage.map(event=><p key={event.subscriptionVersion.toString()} style={{overflowWrap:"anywhere"}}>
+                {dateText(event.recordedAt)} · {event.grantCode} · {event.amount.toString()} {event.unit} · период с {dateText(event.periodStart)} · v{event.subscriptionVersion.toString()} · источник {event.sourceReference} · запрос {event.originalRequestId}
+                {event.caseId&&<> · <a href={"#service?caseId="+encodeURIComponent(event.caseId)}>Обращение</a></>}
+              </p>)}
+              {!sub.historyComplete&&<p>История получена не полностью.</p>}
+              {sub.historyComplete&&!sub.usage.length&&<p>Учтённых событий использования нет.</p>}
+            </details>)}
+            {!latestHealth.inputs.adoption.subscriptions.length&&<p>Нет подписок в снимке. Использование не измеряется.</p>}
+          </>:<p>Исторический снимок не содержит данных использования.</p>}
+          {latestHealth.inputs?.adoption?.retention&&<RetentionEvidencePanel key={latestHealth.snapshotId} accountId={latestHealth.accountId} retention={latestHealth.inputs.adoption.retention}/>}
           <h4>Причины и риски</h4>
           {latestHealth.reasonCodes.length?
             <ul>{latestHealth.reasonCodes.map(code=><li key={code}>{code}</li>)}</ul>:
@@ -1218,6 +1261,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
           <strong>{snapshot.score===undefined?"—":snapshot.score+"/100"}</strong>{" · "}
           {healthBandLabel(snapshot.band)}{" · "}{dateText(snapshot.createdAt)}{" · "}
           <code>{snapshot.snapshotId}</code>
+          {snapshot.snapshotId!==latestHealth?.snapshotId&&snapshot.inputs?.adoption?.retention&&<details><summary>Исторический retention</summary><RetentionEvidencePanel accountId={snapshot.accountId} retention={snapshot.inputs.adoption.retention}/></details>}
         </div>)}
       </Card>
 
@@ -1274,4 +1318,54 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
       </Card>
     </>:null}
   </>;
+}
+
+const retentionLabels:Readonly<Record<string,string>>={renewed:"Продлено",terminated:"Подписка прекращена",ended_unconfirmed:"Период закончился — результат не подтверждён",not_due:"Срок ещё не наступил",unactivated:"Не активировалась"};
+function RetentionEvidencePanel({accountId,retention}:{accountId:string;retention:HealthRetentionEvidence}){
+  const [from,setFrom]=useState("");
+  const [to,setTo]=useState("");
+  const valid=!from||!to||from<=to;
+  const rows=valid?retention.periods.filter(period=>{
+    const day=period.periodEnd?new Date(Number(period.periodEnd.seconds)*1000).toISOString().slice(0,10):"";
+    return (!from||day>=from)&&(!to||day<=to);
+  }):[];
+  const renewed=rows.filter(p=>p.outcome==="renewed").length,terminated=rows.filter(p=>p.outcome==="terminated").length,unknown=rows.filter(p=>p.outcome==="ended_unconfirmed").length;
+  const rate=valid&&retention.complete&&renewed+terminated>0?Math.floor(renewed*100/(renewed+terminated)):undefined;
+  const stampKey=(value:HealthRetentionEvidence["periods"][number]["periodStart"])=>value?String(value.seconds)+":"+String(value.nanos):"";
+  const categoryCounts=new Map<ChurnReasonCategory,number>();
+  for(const period of rows.filter(p=>p.outcome==="terminated")){
+    const categories=new Set(retention.churnSignals.filter(signal=>
+      (signal.decision==="churned"||signal.decision==="not_renewing")&&
+      signal.commercialPeriod?.subscriptionId===period.subscriptionId&&
+      stampKey(signal.commercialPeriod.start)===stampKey(period.periodStart)&&
+      stampKey(signal.commercialPeriod.end)===stampKey(period.periodEnd)
+    ).map(signal=>signal.churnCategory));
+    const category=retention.churnSignalsComplete&&categories.size===1?[...categories][0]??ChurnReasonCategory.UNSPECIFIED:ChurnReasonCategory.UNSPECIFIED;
+    categoryCounts.set(category,(categoryCounts.get(category)??0)+1);
+  }
+  return <section aria-label="Retention и причины оттока">
+    <h4>Retention и причины оттока</h4>
+    <p>Формула {retention.formulaVersion}: продлённые периоды / (продлённые + прекращённые), только подтверждённые исходы, округление вниз. Не равно удержанию всех клиентов или оплате.</p>
+    <FormGrid><TextField label="Окончание периода с (UTC)" type="date" value={from} onChange={event=>setFrom(event.target.value)}/><TextField label="Окончание периода по (UTC)" type="date" value={to} onChange={event=>setTo(event.target.value)}/></FormGrid>
+    {!valid&&<p role="alert">Дата начала должна быть не позже даты окончания.</p>}
+    <p>Доля подтверждённых исходов: {rate===undefined?"не определена":rate+"%"} · продлено {renewed} · прекращено {terminated} · окончание без подтверждения {unknown}</p>
+    {!retention.complete&&<p>Источники неполны — доля не рассчитывается.</p>}
+    {rows.map(period=><details key={period.subscriptionId+":"+String(period.periodStart?.seconds)+":"+String(period.periodStart?.nanos)}>
+      <summary>{retentionLabels[period.outcome]??period.outcome} · {dateText(period.periodStart)} — {dateText(period.periodEnd)}</summary>
+      <p><a href={"#contracts?accountId="+encodeURIComponent(accountId)+"&contractId="+encodeURIComponent(period.contractId)}>Договор v{period.contractVersion.toString()}</a> · подписка {period.subscriptionId} v{period.subscriptionVersion.toString()}</p>
+      {period.originalRequestId&&<p>Исходное событие v{period.outcomeVersion?.toString()} · {dateText(period.outcomeAt)} · запрос {period.originalRequestId}</p>}
+    </details>)}
+    {!rows.length&&<p>В выбранном диапазоне нет наблюдаемых периодов.</p>}
+    <h5>Причины прекращения подписок в выбранном диапазоне</h5>
+    <p>Один подтверждённый прекращённый период учитывается один раз. Без точной привязки, при конфликте причин или неполных источниках причина не классифицирована.</p>
+    {categoryCounts.size>0?<ul>{[...categoryCounts].map(([category,count])=><li key={category}>{churnCategoryLabel(category)}: {count}</li>)}</ul>:<p>Нет подтверждённых прекращений.</p>}
+    <h5>Документированные причины оттока/удержания</h5>
+    {!retention.churnSignalsComplete&&<p>Список причин неполон.</p>}
+    {retention.churnSignals.map(signal=><details key={signal.recordId}>
+      <summary>{signal.decision} · {dateText(signal.recordedAt)} · {churnCategoryLabel(signal.churnCategory)} · {signal.reason}</summary>
+      <p>{signal.evidence}</p><p>Координация {signal.recordId} · v{signal.version.toString()} · запрос {signal.originalRequestId}</p>
+      {signal.commercialPeriod?<p>Подписка {signal.commercialPeriod.subscriptionId} · {dateText(signal.commercialPeriod.start)} — {dateText(signal.commercialPeriod.end)}</p>:<p>Нет точной договорной привязки — не учитывается как коммерческий исход.</p>}
+    </details>)}
+    {!retention.churnSignals.length&&<p>Документированных причин пока нет.</p>}
+  </section>;
 }

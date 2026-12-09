@@ -22,6 +22,10 @@ struct Row {
     response_case_version: Option<i64>,
     response_event_at: Option<i64>,
     response_snapshot: Option<String>,
+    public_reply_version: Option<i64>,
+    public_reply_at: Option<i64>,
+    public_sla_version: Option<i64>,
+    public_sla_clock: Option<String>,
     resolution_event_at: Option<i64>,
     resolution_case_version: Option<i64>,
     resolution_snapshot: Option<String>,
@@ -36,6 +40,8 @@ pub(super) struct ReportRow {
     pub facts: CaseFacts,
     pub response_case_version: Option<i64>,
     pub response_sla_version: Option<i64>,
+    pub public_reply_version: Option<i64>,
+    pub public_sla_version: Option<i64>,
     pub resolution_case_version: Option<i64>,
     pub resolution_sla_version: Option<i64>,
     pub current_sla_version: Option<i64>,
@@ -95,6 +101,8 @@ pub(super) async fn report(
         SELECT c.id,c.subject,c.queue_id,c.assignee,c.status,c.priority,c.version,c.created_at,
           r.kind AS response_kind,re.version AS response_case_version,
           re.occurred_at AS response_event_at,r.snapshot AS response_snapshot,
+          pr.version AS public_reply_version,pr.occurred_at AS public_reply_at,
+          pr.public_sla_version,pr.public_sla_clock,
           e.occurred_at AS resolution_event_at,e.version AS resolution_case_version,
           rs.snapshot AS resolution_snapshot,
           (SELECT s.snapshot FROM crm_support_case_sla_events s
@@ -103,6 +111,10 @@ pub(super) async fn report(
                  AND o.case_id=c.id AND o.kind='reopen'
                  AND o.occurred_at>=?9 AND o.occurred_at<?10) AS reopened
         FROM selected c
+        LEFT JOIN crm_support_public_replies pr ON pr.tenant=c.tenant AND pr.case_id=c.id
+          AND pr.version=(SELECT p.version FROM crm_support_public_replies p
+                          WHERE p.tenant=c.tenant AND p.case_id=c.id AND p.customer_grant_id IS NULL
+                          ORDER BY p.version LIMIT 1)
         LEFT JOIN crm_support_case_sla_events r ON r.tenant=c.tenant AND r.case_id=c.id
           AND r.version=(SELECT s.version FROM crm_support_case_sla_events s
                          WHERE s.tenant=c.tenant AND s.case_id=c.id
@@ -159,6 +171,22 @@ pub(super) async fn report(
             reporting::completed_sla(&s.snapshot, &s.snapshot.first_response, at)
         });
         let response_at = response_sla.and(row.response_event_at);
+        let public_sla = row
+            .public_sla_clock
+            .as_deref()
+            .map(serde_json::from_str::<crm_support::sla::SlaClock>)
+            .transpose()
+            .map_err(|_| Error::RustError("SUPPORT_PUBLIC_SLA_SNAPSHOT_INVALID".into()))?
+            .and_then(|clock| {
+                if clock.completed_at != row.public_reply_at || clock.consumed_seconds < 0 {
+                    return None;
+                }
+                let remaining = clock.target_seconds.checked_sub(clock.consumed_seconds)?;
+                Some(reporting::CompletedSla {
+                    business_seconds: clock.consumed_seconds,
+                    breached: clock.breached_deadline(remaining).is_some(),
+                })
+            });
         let resolution_sla = resolution.as_ref().and_then(|s| {
             reporting::completed_sla(
                 &s.snapshot,
@@ -190,6 +218,12 @@ pub(super) async fn report(
                 response_at,
                 response_sla,
             ),
+            first_public_response: reporting::milestone(
+                interval,
+                row.created_at,
+                row.public_reply_at,
+                public_sla,
+            ),
             first_resolution: reporting::milestone(
                 interval,
                 row.created_at,
@@ -210,6 +244,8 @@ pub(super) async fn report(
             facts,
             response_case_version: row.response_case_version,
             response_sla_version: response.as_ref().map(|s| s.version),
+            public_reply_version: row.public_reply_version,
+            public_sla_version: row.public_sla_version,
             resolution_case_version: row.resolution_case_version,
             resolution_sla_version: resolution.as_ref().map(|s| s.version),
             current_sla_version: current.as_ref().map(|s| s.version),

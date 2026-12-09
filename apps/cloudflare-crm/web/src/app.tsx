@@ -21,14 +21,21 @@ import {ContractsScreen} from "./ContractsScreen";
 import {DocumentsScreen} from "./DocumentsScreen";
 import {ConsentScreen} from "./ConsentScreen";
 import {TelegramScreen} from "./TelegramScreen";
+import {ExternalCalendarScreen} from "./ExternalCalendarScreen";
 import {ReviewScreen} from "./ReviewScreen";
 import {PrivacyScreen} from "./PrivacyScreen";
 import {EnrichmentScreen} from "./EnrichmentScreen";
 import {KnowledgeScreen} from "./KnowledgeScreen";
+import {ProjectsScreen,CustomerProjectScreen} from "./ProjectsScreen";
+import {FieldWorkScreen} from "./FieldWorkScreen";
 import {DataScreen} from "./DataScreen";
 import {ServiceScreen} from "./ServiceScreen";
+import {ServicePortalScreen} from "./ServicePortalScreen";
 import {CustomerSuccessScreen} from "./CustomerSuccessScreen";
 import {SearchScreen} from "./SearchScreen";
+import {BuyerQuoteScreen} from "./BuyerQuoteScreen";
+import {BuyerDocumentScreen} from "./BuyerDocumentScreen";
+import {PartnerPortalScreen} from "./PartnerPortalScreen";
 import {parseRoute,sectionLabels} from "./routes";
 import {currentRouteHash,subscribeNavigation,registerNavigationBlocker} from "./navigation";
 
@@ -43,6 +50,11 @@ function unreachable(screen:never):never {throw Error("Unknown CRM screen "+scre
 function App() {
   const hash=useSyncExternalStore(subscribeNavigation,currentRouteHash);
   const route=useMemo(()=>parseRoute(hash,accountFilterStatuses),[hash]);
+  if(route.kind==="buyer-document")return <BuyerDocumentScreen key={route.deliveryId+"/"+route.documentVersion} deliveryId={route.deliveryId} documentVersion={route.documentVersion}/>;
+  if(route.kind==="buyer-quote")return <BuyerQuoteScreen key={route.grantId+"/"+route.grantVersion} grantId={route.grantId} grantVersion={route.grantVersion}/>;
+  if(route.kind==="partner-portal")return <PartnerPortalScreen key={route.grantId+"/"+route.grantVersion} grantId={route.grantId} grantVersion={route.grantVersion}/>;
+  if(route.kind==="service-portal")return <ServicePortalScreen key={route.grantId+"/"+route.caseId} scope={{grantId:route.grantId,caseId:route.caseId}}/>;
+  if(route.kind==="customer-project")return <CustomerProjectScreen key={route.grantId} grantId={route.grantId}/>;
   const current=route.kind==="workday"?"workday":route.kind==="insights"?"insights":route.kind==="accounts"||route.kind==="account"||route.kind==="account-create"?"accounts":route.kind==="deal"?"sales":route.kind==="search"?"search":route.kind==="section"?route.screen:"";
   const content=route.kind==="insights"?<IntelligenceScreen {...(route.historyZone?{historyZone:route.historyZone}:{})}
       key={[route.start,route.end,route.pipelineId,route.includeArchived,route.compare,route.owner??"",route.historyZone??"UTC"].join("/")}
@@ -60,7 +72,7 @@ function App() {
       initialPartyId={route.partyId} focusedContactPointId={route.contactPointId??""}/>:
     route.screen==="relationships"?<RelationshipScreen key={route.partyId+"/"+(route.relationshipId??"")}
       initialPartyId={route.partyId} focusedRelationshipId={route.relationshipId??""}/>:
-    route.screen==="automation"?<AutomationScreen key={route.interactionId??""} initialInteractionId={route.interactionId??""}/>:
+    route.screen==="automation"?<AutomationScreen key={route.accountId+"/"+(route.interactionId??"")} initialInteractionId={route.interactionId??""} initialScheduleAccountId={route.accountId}/>:
     route.screen==="tasks"?<TaskScreen key={route.accountId+"/"+(route.taskId??"")+"/"+(route.dealId??"")+"/"+(route.overdue?"overdue":"all")+"/"+(route.assigneeEmail??"")+"/"+(route.mine?"mine":"team")+"/"+(route.teamId??"")}
       initialAccountId={route.accountId} focusedTaskId={route.taskId??""}
       initialDealId={route.dealId??""} initialSearch={route.search??""}
@@ -76,13 +88,16 @@ function App() {
     route.screen==="sales"?<SalesScreen
       initialAccountId={route.accountId} initialSearch={route.search??""}
       initialViewId={route.viewId??""} initialPipelineId={route.pipelineId??""} initialOwner={route.owner??""}/>:
-    route.screen==="telegram"?<TelegramScreen key={route.partyId} initialConversationId={route.conversationId??""} initialEntryKey={route.telegramEntryKey??""} partyId={route.partyId} emailSelection={route.emailSelection}/>:
+    route.screen==="telegram"?<TelegramScreen key={route.partyId} initialConversationId={route.conversationId??""} initialEntryKey={route.telegramEntryKey??""} partyId={route.partyId} emailSelection={route.emailSelection} webChatSelection={route.webChatSelection} phoneSelection={route.phoneSelection}/>:
+    route.screen==="external-calendar"?<ExternalCalendarScreen selection={route.calendarSelection??{sourceId:"",eventId:""}}/>:
     route.screen==="consents"?<ConsentScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="review"?<ReviewScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="privacy"?<PrivacyScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="enrichment"?<EnrichmentScreen key={route.partyId} initialPartyId={route.partyId}/>:route.screen==="data"?<DataScreen/>:
     route.screen==="service"?<ServiceScreen key={route.caseId??route.partyId+"/"+route.accountId}
       initialPartyId={route.partyId} initialAccountId={route.accountId} focusedCaseId={route.caseId??""}/>:
+    route.screen==="projects"?<ProjectsScreen key={hash} {...(route.projectSelection?{selection:route.projectSelection}:{})}/>:
+    route.screen==="field-service"?<FieldWorkScreen key={hash} {...(route.fieldSelection?{selection:route.fieldSelection}:{})}/>:
     route.screen==="knowledge"?<KnowledgeScreen key={route.knowledgeSelection?JSON.stringify(route.knowledgeSelection):""} initialRevision={route.knowledgeSelection}/>:
     route.screen==="customer-success"?<CustomerSuccessScreen key={route.accountId} initialAccountId={route.accountId}/>:unreachable(route.screen);
   return <AppShell productName="CRM" accountSlot={<ThemePicker/>}

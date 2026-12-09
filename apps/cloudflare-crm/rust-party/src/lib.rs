@@ -28,6 +28,8 @@ mod activity_tasks;
 #[cfg(feature = "native")]
 mod catalog;
 #[cfg(feature = "native")]
+mod communication_preferences;
+#[cfg(feature = "native")]
 mod connect_sales;
 #[cfg(feature = "native")]
 mod consents;
@@ -57,15 +59,23 @@ mod documents;
 #[cfg(feature = "native")]
 mod email_inbox;
 #[cfg(feature = "native")]
+mod external_calendar;
+#[cfg(feature = "native")]
 mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
+#[cfg(feature = "native")]
+mod message_composition;
 #[cfg(feature = "native")]
 mod orders;
 #[cfg(feature = "native-ci")]
 mod original_domain_probe;
 #[cfg(feature = "native")]
 mod party_relationships;
+#[cfg(feature = "native")]
+mod projects;
+#[cfg(feature = "native")]
+mod phone_channels;
 #[cfg(feature = "native")]
 mod sales_activities_link;
 #[cfg(feature = "native")]
@@ -109,6 +119,8 @@ mod telegram_privacy;
 pub mod telegram_runtime;
 #[path = "../../telegram-runtime/contract.rs"]
 pub mod telegram_runtime_contract;
+#[cfg(feature = "native")]
+mod web_chat;
 
 fn native_request_id() -> Result<String> {
     use js_sys::{Function, Reflect};
@@ -435,6 +447,570 @@ impl RpcPolicy {
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     (
+        "/crm.documents.v2.DocumentService/RequestDocumentDelivery",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/ChangeDocumentDelivery",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/GetDocumentDelivery",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/ListDocumentDeliveries",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/GetBuyerDocument",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/SetDocumentArtifactPolicy",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.documents.v2.DocumentService/GetDocumentArtifactPolicy",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/CreateProject",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/ChangeProject",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/GetProject",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/ListProjects",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/ListProjectHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/GetProjectPortfolio",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/PublishWorkTemplate",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/GetWorkTemplate",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/ListWorkTemplates",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/ChangeProjectGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/GetProjectGrant",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/ListProjectGrants",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.projects.v2.ProjectService/GetCustomerProject",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/SaveResourceProfile",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/GetResourceProfile",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ListResourceProfiles",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ReserveAppointment",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ChangeAppointment",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/GetAppointment",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ListAppointments",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ListAppointmentHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/CreateWorkOrder",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/PerformWorkOrder",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/GetWorkOrder",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ListWorkOrders",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.projects.v2.FieldWorkService/ListWorkOrderHistory",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.CommunicationPreferencesService/SaveContactPreferences",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.CommunicationPreferencesService/GetContactPreferences",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.CommunicationPreferencesService/GetPreferenceReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.MessageCompositionService/SaveMessageTemplate",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.MessageCompositionService/ListMessageTemplates",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.MessageCompositionService/SetMySignature",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.MessageCompositionService/GetMySignature",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.MessageCompositionService/GetCompositionReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/AuthorizeCallMedia",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/RevokeCallMedia",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ObserveCallMedia",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListCallMedia",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/SetPhoneCaseLink",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/MarkPhoneThreadRead",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListPhoneTimeline",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/SetSmsReplyGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListSmsReplyGrants",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/LinkPhoneParticipant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/AssignPhoneThread",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/QueueSmsReply",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/TransitionSmsReply",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListSmsReplies",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/RegisterPhoneSource",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/SetPhoneSourceEnabled",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListPhoneSources",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ObservePhoneEvent",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/GetPhoneThread",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListPhoneThreads",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListPhoneRecords",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/ListPhoneEventEvidence",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PhoneChannelsService/GetPhoneMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/SetWebChatCaseLink",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/SetWebChatReplyGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/ListWebChatReplyGrants",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/QueueWebChatReply",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/TransitionWebChatReply",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/ListWebChatReplies",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/LinkWebChatParticipant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/RegisterWebChatSource",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/SetWebChatSourceEnabled",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/ListWebChatSources",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/ObserveWebChatEvent",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/GetWebChatThread",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/ListWebChatThreads",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/ListWebChatTimeline",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/AssignWebChatThread",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/MarkWebChatThreadRead",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.WebChatService/GetWebChatMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/QueueExternalCalendarChange",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/TransitionExternalCalendarChange",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/ListExternalCalendarChanges",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/SetExternalCalendarActivityLink",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/GetExternalCalendarActivityLink",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/RegisterExternalCalendarSource",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/SetExternalCalendarSourceEnabled",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/ListExternalCalendarSources",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/ObserveExternalCalendarEvent",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/ListExternalCalendarEvents",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/GetExternalCalendarEvent",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/ListExternalCalendarObservations",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.ExternalCalendarService/GetExternalCalendarMutationReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.documents.v2.DocumentService/PublishDocumentTemplate",
         RpcPolicy {
             permission: RpcPermission::Write,
@@ -580,6 +1156,18 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.sales.v2.QuoteService/CheckQuoteGrant",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/DecideBuyerQuote",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.sales.v2.QuoteService/GetBuyerQuote",
         RpcPolicy {
             permission: RpcPermission::Read,
         },
@@ -1434,6 +2022,114 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         "/crm.support.v2.CaseService/AddInternalNote",
         RpcPolicy {
             permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/RecordCaseServiceException",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListCaseServiceExceptions",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/SaveCaseReplyTemplate",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListCaseReplyTemplates",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/AddCasePublicReply",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListCasePublicReplies",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListPortalSurveys",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/SubmitPortalFeedback",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/RecordPortalKnowledgeOutcome",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListCaseCustomerOutcomes",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListPortalCases",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/SubmitPortalCase",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/IssueCasePortalGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/RevokeCasePortalGrant",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ListCasePortalGrants",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/GetPortalCase",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/ReplyPortalCase",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.support.v2.CaseService/SearchPortalKnowledge",
+        RpcPolicy {
+            permission: RpcPermission::Read,
         },
     ),
     (
@@ -2379,6 +3075,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.DealService/GetPartnerPortal",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.DealService/ListDealPartners",
         RpcPolicy {
             permission: RpcPermission::Read,
@@ -2781,6 +3483,30 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.orders.v2.OrderService/RequestOrderFinancialReconciliation",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/RecordOrderFinancialObservation",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/GetOrderFinancialReconciliation",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.orders.v2.OrderService/ListOrderFinancialReconciliations",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.orders.v2.OrderService/GetOrderSettlement",
         RpcPolicy {
             permission: RpcPermission::Read,
@@ -2868,6 +3594,18 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         "/crm.communications.v2.TelegramAccountService/ListAccessibleAccounts",
         RpcPolicy {
             permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/UpdateEmailDraft",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/DiscardEmailDraft",
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
         },
     ),
     (
@@ -3111,10 +3849,25 @@ async fn dispatch(
         let Some(rule) = rpc_policy(&path) else {
             return rpc_error(connectrpc::ConnectError::unimplemented("Unknown RPC"));
         };
-        if matches!(
-            rule.permission,
-            RpcPermission::Write | RpcPermission::AdminRead
-        ) && actor.role != "admin"
+        if (actor.role == "buyer"
+            && !matches!(
+                path.as_str(),
+                "/crm.sales.v2.QuoteService/GetBuyerQuote"
+                    | "/crm.sales.v2.QuoteService/DecideBuyerQuote"
+                    | "/crm.documents.v2.DocumentService/GetBuyerDocument"
+            ))
+            || (actor.role == "partner"
+                && !matches!(
+                    path.as_str(),
+                    "/crm.sales.v2.DealService/GetPartnerPortal"
+                        | "/crm.sales.v2.DealService/RegisterDealPartner"
+                ))
+            || (matches!(
+                rule.permission,
+                RpcPermission::Write | RpcPermission::AdminRead
+            ) && actor.role != "admin"
+                && !(actor.role == "partner"
+                    && path.as_str() == "/crm.sales.v2.DealService/RegisterDealPartner"))
         {
             return rpc_error(rule.wire_error(
                 connectrpc::ConnectError::permission_denied("FORBIDDEN"),

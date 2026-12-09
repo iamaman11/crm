@@ -1,4 +1,5 @@
-//! Quote-owned, revision-pinned grants for already verified human principals.
+//! Quote-owned, revision-pinned grants for signed human principals.
+//! Member version zero denotes explicit external recipient authority; it never enrolls staff.
 //! A check is current evidence, not a token authorizing a future write.
 use crate::quotes::QuoteStatus;
 use crm_module_sdk::{ErrorCategory, RecordId, SdkError};
@@ -103,9 +104,12 @@ impl QuoteGrant {
             || authority.quote_status != QuoteStatus::Approved
             || authority.quote_expires_at_unix_nanos < input.expires_at_unix_nanos
             || authority.subject != input.subject
-            || authority.member_version < 1
+            || authority.member_version < 0
         {
             return Err(conflict("SALES_QUOTE_GRANT_AUTHORITY_CHANGED"));
+        }
+        if input.action == QuoteGrantAction::AcceptQuote && authority.member_version != 0 {
+            return Err(invalid("SALES_QUOTE_GRANT_BUYER_REQUIRED"));
         }
         Ok(Self {
             grant_id: grant_id.to_owned(),
@@ -161,7 +165,8 @@ impl QuoteGrant {
             && authority.quote_status == QuoteStatus::Approved
             && self.subject == authority.subject
             && self.member_version == authority.member_version
-            && authority.member_version > 0
+            && authority.member_version >= 0
+            && (action != QuoteGrantAction::AcceptQuote || self.member_version == 0)
             && now >= self.issued_at_unix_nanos
             && now < self.expires_at_unix_nanos
             && now < authority.quote_expires_at_unix_nanos
@@ -183,6 +188,39 @@ mod tests {
             subject: "buyer@example.test".into(),
             member_version: 3,
         }
+    }
+
+    #[test]
+    fn external_subject_is_explicit_and_never_uses_member_authority() {
+        let mut a = authority();
+        a.member_version = 0;
+        let input = QuoteGrantIssue {
+            quote_revision: 2,
+            quote_version: 4,
+            subject: a.subject.clone(),
+            action: QuoteGrantAction::ViewQuote,
+            expires_at_unix_nanos: 80,
+        };
+        let grant = QuoteGrant::issue("external", &input, &a, "admin@example.test", 10).unwrap();
+        assert_eq!(grant.member_version, 0);
+        assert!(grant.permits(1, input.action, &a, 11));
+        a.member_version = 3;
+        assert!(!grant.permits(1, input.action, &a, 11));
+        a.member_version = -1;
+        assert!(QuoteGrant::issue("external", &input, &a, "admin@example.test", 10).is_err());
+    }
+
+    #[test]
+    fn internal_member_cannot_be_granted_customer_acceptance() {
+        let a = authority();
+        let input = QuoteGrantIssue {
+            quote_revision: 2,
+            quote_version: 4,
+            subject: a.subject.clone(),
+            action: QuoteGrantAction::AcceptQuote,
+            expires_at_unix_nanos: 80,
+        };
+        assert!(QuoteGrant::issue("member-accept", &input, &a, "admin@example.test", 10).is_err());
     }
 
     #[test]

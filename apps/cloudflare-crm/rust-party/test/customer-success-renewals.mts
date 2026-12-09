@@ -8,6 +8,7 @@ import {
   RenewalOpportunityKind,
   RenewalSourceKind,
   RenewalDecision,
+  ChurnReasonCategory,
   RenewalQueueSort,
   RenewalLinkFilter,
   CommercialRenewalStatus,
@@ -204,17 +205,31 @@ export async function verifyCustomerSuccessRenewals({
     nextAction:"Review customer review commitments",precondition:pre("renewal-review-source"),
   });
   assert.equal(reviewRecord.body.item?.coordination?.sourceKind,RenewalSourceKind.CUSTOMER_REVIEW);
-  const churnRecord=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,{
+  const churnIntent={
     planId,opportunityKind:RenewalOpportunityKind.CHURN,
     sourceKind:RenewalSourceKind.MANUAL,sourceId:"cs-churn-signal-"+suffix,sourceVersion:1n,
     periodStartEpochDay:periodStart,periodEndEpochDay:periodEnd,
     dueDateEpochDay:renewalDateEpochDays+1,ownerIdentity,decision:RenewalDecision.CHURNED,
     nextAction:"Record the retention review and close the churn case",
     reason:"Customer confirmed departure",evidence:"Customer termination notice "+suffix,
+    churnCategory:ChurnReasonCategory.BUDGET,
     precondition:pre("renewal-churn"),
-  });
+  };
+  assert.equal((await fixtureRpcError(dispatch,cs.createRenewalCoordination,admin,{
+    ...churnIntent,churnCategory:ChurnReasonCategory.UNSPECIFIED,precondition:pre("churn-category-missing"),
+  })).status,400);
+  const churnRecord=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,churnIntent);
   assert.equal(churnRecord.body.item?.coordination?.opportunityKind,RenewalOpportunityKind.CHURN);
   assert.equal(churnRecord.body.item?.coordination?.decision,RenewalDecision.CHURNED);
+  assert.equal(churnRecord.body.item?.coordination?.churnCategory,ChurnReasonCategory.BUDGET);
+  const churnId=churnRecord.body.item?.coordination?.recordId;
+  assert.ok(churnId);
+  assert.equal((await fixtureRpc(dispatch,cs.getRenewalCoordination,viewer,{recordId:churnId})).body.item?.coordination?.churnCategory,ChurnReasonCategory.BUDGET);
+  assert.equal((await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,churnIntent)).body.receipt?.originalRequestId,churnRecord.body.receipt?.requestId);
+  assert.equal((await fixtureRpcError(dispatch,cs.createRenewalCoordination,admin,{
+    ...churnIntent,churnCategory:ChurnReasonCategory.COMPETITOR,
+  })).status,409);
+  assert.equal((await fixtureRpcError(dispatch,cs.getRenewalCoordination,tenantB,{recordId:churnId})).status,404);
 
   const queueRecord=await fixtureRpc(dispatch,cs.createRenewalCoordination,admin,{
     planId,opportunityKind:RenewalOpportunityKind.RENEWAL,

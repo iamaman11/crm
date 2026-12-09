@@ -21,7 +21,7 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   const body="Local browser email "+runId;
   const methods=EmailInboxService.method;
   const save=async(button:string,method:typeof methods.createEmailAccount|typeof methods.createEmailGrant|
-    typeof methods.createEmailDraft|typeof methods.revokeEmailGrant|typeof methods.markEmailObservationRead)=>{
+    typeof methods.createEmailDraft|typeof methods.revokeEmailGrant|typeof methods.markEmailObservationRead|typeof methods.updateEmailDraft|typeof methods.discardEmailDraft)=>{
     const response=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(method))&&r.request().method()==="POST");
     await page.getByRole("button",{name:button,exact:true}).click();
     await assertMutation(await response,method.name);
@@ -236,4 +236,37 @@ export async function verifyBrowserEmail({page,viewerPage,foreignPage,base,tenan
   const receipts=await sql("SELECT operation FROM crm_email_mutation_receipts WHERE tenant=? AND account_id=? ORDER BY operation",tenantA,accountId);
   assert.deepEqual(receipts.map(row=>row.operation),["account.create","draft.create","grant.create","grant.revoke","observation.read"]);
   checkpoint("W8A Email local account, grant, encrypted draft, mobile, reload, viewer and tenant denial, revoke");
+  await navigate(draftHash,"Email");
+  await page.getByText(body,{exact:true}).waitFor();
+  await page.getByRole("button",{name:"Редактировать черновик",exact:true}).click();
+  const updatedBody=body+" — edited";
+  await page.getByRole("textbox",{name:"Текст черновика",exact:true}).fill(updatedBody);
+  await save("Сохранить изменения черновика",methods.updateEmailDraft);
+  await expect(page.getByText(updatedBody,{exact:true})).toBeVisible();
+  await reloadDocument();
+  await expect(page.getByText(updatedBody,{exact:true})).toBeVisible();
+  await page.setViewportSize({width:390,height:844});
+  await expect(page.getByRole("button",{name:"Удалить черновик",exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"Удалить черновик",exact:true}).click();
+  await page.getByRole("button",{name:"Оставить черновик",exact:true}).click();
+  await expect(page.getByText(updatedBody,{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"Удалить черновик",exact:true}).click();
+  await save("Подтвердить удаление черновика",methods.discardEmailDraft);
+  await expect(page.getByText(updatedBody,{exact:true})).toHaveCount(0);
+  await expect(page.getByText("Черновиков пока нет.",{exact:true})).toBeVisible();
+  await reloadDocument();
+  await expect(page.getByText(updatedBody,{exact:true})).toHaveCount(0);
+  await page.getByRole("button",{name:"Вернуться к черновикам",exact:true}).click();
+  await expect(page.getByText("Черновиков пока нет.",{exact:true})).toBeVisible();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
+  await page.setViewportSize({width:1280,height:720});
+  await navigate("telegram","Telegram");
+  await page.getByRole("button",{name:"Общий Inbox",exact:true}).click();
+  await page.getByRole("textbox",{name:"Поиск по каналам",exact:true}).fill(address);
+  await page.getByRole("button",{name:"Найти по каналам",exact:true}).click();
+  await expect(page.getByRole("link").filter({hasText:address}).filter({hasText:"Email — сохранённая цепочка"})).toHaveCount(1);
+  await expect(page.getByRole("link").filter({hasText:address}).filter({hasText:"Email — локальный черновик, не отправлено"})).toHaveCount(0);
+  assert.deepEqual(await sql("SELECT operation,resource_version FROM crm_email_all_mutation_receipts WHERE tenant=? AND account_id=? AND operation IN ('draft.update','draft.discard') ORDER BY resource_version",tenantA,accountId),
+    [{operation:"draft.update",resource_version:2},{operation:"draft.discard",resource_version:3}]);
+  checkpoint("W9D Email local edit and discard, mobile reload, common Inbox removal, signed receipts");
 }

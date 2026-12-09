@@ -17,6 +17,7 @@ use crm_communications::{
 fn owner_error(error: telegram_accounts::OwnerConnectionError) -> ConnectError {
     use telegram_accounts::OwnerConnectionError as E;
     match error {
+        E::PreferenceRestricted(code) => ConnectError::permission_denied(code),
         E::NotAuthorized | E::IdentityMismatch => {
             ConnectError::permission_denied("TELEGRAM_NOT_AUTHORIZED")
         }
@@ -1244,6 +1245,9 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
                     "telegram" => Target::TelegramConversationId(row.record_id),
                     "email" => Target::EmailDraftId(row.record_id),
                     "observation" => Target::EmailObservationId(row.record_id),
+                    "web_chat" => Target::WebChatThreadId(row.record_id),
+                    "sms" => Target::SmsThreadId(row.record_id),
+                    "telephony" => Target::TelephonyThreadId(row.record_id),
                     _ => return Err(invalid_inbox_record()),
                 };
                 Ok(telegram_wire::ChannelInboxEntry {
@@ -1253,6 +1257,8 @@ impl telegram_wire::TelegramInboxService for TelegramInboxV2Service {
                     sort_at: Some(required(timestamp_nanos(&row.sort_at))?).into(),
                     target: Some(target),
                     telegram_entry_key: row.telegram_entry_key,
+                    web_chat_entry_id: row.web_chat_entry_id,
+                    phone_record_id: row.phone_record_id,
                     ..Default::default()
                 })
             })
@@ -1630,7 +1636,7 @@ fn email_draft(
         )
         .into(),
         state: telegram_wire::EmailDraftState::EMAIL_DRAFT_STATE_LOCAL_ONLY.into(),
-        version: 1,
+        version: item.version,
         ..Default::default()
     })
 }
@@ -1922,6 +1928,63 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
         .await
         .map_err(email_error)?;
         RpcResponse::ok(telegram_wire::CreateEmailDraftResponse {
+            draft_id: saved.resource_id.clone(),
+            receipt: Some(self.email_receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn update_email_draft(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::UpdateEmailDraftRequest>,
+    ) -> ServiceResult<telegram_wire::UpdateEmailDraftResponse> {
+        use crm_communications::{EmailAddress, EmailDraftContent};
+        let input = req.to_owned_message();
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let expected = expected.ok_or_else(|| email_error(crate::email_inbox::Error::Invalid))?;
+        let recipient = EmailAddress::try_new(&input.recipient)
+            .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?;
+        let content = EmailDraftContent::try_new(recipient, input.subject, input.body)
+            .map_err(|_| email_error(crate::email_inbox::Error::Invalid))?;
+        let saved = crate::email_inbox::change_draft(
+            &self.env,
+            &self.email_op(&key),
+            &email_id(&input.account_id)?,
+            &email_draft_id(&input.draft_id)?,
+            expected,
+            crate::email_inbox::DraftChange::Update(content),
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::UpdateEmailDraftResponse {
+            draft_id: saved.resource_id.clone(),
+            receipt: Some(self.email_receipt(&saved)?).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn discard_email_draft(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, telegram_wire::DiscardEmailDraftRequest>,
+    ) -> ServiceResult<telegram_wire::DiscardEmailDraftResponse> {
+        let input = req.to_owned_message();
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let expected = expected.ok_or_else(|| email_error(crate::email_inbox::Error::Invalid))?;
+        let saved = crate::email_inbox::change_draft(
+            &self.env,
+            &self.email_op(&key),
+            &email_id(&input.account_id)?,
+            &email_draft_id(&input.draft_id)?,
+            expected,
+            crate::email_inbox::DraftChange::Discard,
+        )
+        .await
+        .map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::DiscardEmailDraftResponse {
             draft_id: saved.resource_id.clone(),
             receipt: Some(self.email_receipt(&saved)?).into(),
             ..Default::default()

@@ -84,6 +84,7 @@ crm-identity-resolution = { path = "../../../modules/crm-identity-resolution" }
 crm-customer-data-operations = { path = "../../../modules/crm-customer-data-operations" }
 crm-data-quality = { path = "../../../modules/crm-data-quality" }
 crm-knowledge = { path = "../../../modules/crm-knowledge" }
+crm-projects = { path = "../../../modules/crm-projects" }
 crm-documents = { path = "../../../modules/crm-documents" }
 crm-customer-enrichment = { path = "../../../modules/crm-customer-enrichment" }
 crm-customer-privacy = { path = "../../../modules/crm-customer-privacy" }
@@ -100,7 +101,7 @@ zeroize = "1.8"
 thiserror = "2"
 wasm-bindgen = "0.2"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Crypto", "CryptoKey", "SubtleCrypto"] }
+web-sys = { version = "0.3", features = ["Crypto", "CryptoKey", "SubtleCrypto", "Url"] }
 wasm-bindgen-futures = "0.4"
 
 # Separate target package. The existing main Cargo workspace is untouched.

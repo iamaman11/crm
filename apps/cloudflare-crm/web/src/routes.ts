@@ -15,7 +15,8 @@ export const sectionLabels={
   tasks:"Задачи",
   automation:"Автоматизация",
   team:"Команда",
-  telegram:"Telegram / Email",
+  telegram:"Коммуникации",
+  "external-calendar":"Внешний календарь",
   consents:"Коммуникации",
   review:"Качество и совпадения",
   privacy:"Запросы о данных",
@@ -26,6 +27,8 @@ export const sectionLabels={
   contracts:"Договоры",
   documents:"Документы",
   knowledge:"База знаний",
+  projects:"Проекты",
+  "field-service":"Выездные работы",
   "customer-success":"Успех клиентов",
   quality:"Качество данных",
   service:"Обращения",
@@ -34,6 +37,9 @@ export type Section=keyof typeof sectionLabels;
 export type CommercialSourceKind="quote"|"order"|"contract";
 export const searchSources=["all","parties","accounts","sales","tasks","knowledge","documents"] as const;
 export type SearchSource=typeof searchSources[number];
+export type PhoneSelection={sourceId:string;threadId:string;recordId:string;manage:boolean};
+export type WebChatSelection={sourceId:string;threadId:string;entryId:string;manage:boolean};
+export type ExternalCalendarSelection={sourceId:string;eventId:string};
 export type EmailSelection={accountId:string;draftId:string;manage:boolean;observationId?:string};
 export type KnowledgeSelection={articleId:string;locale:string;revisionId:string};
 export type DocumentSelection={documentId:string;version:bigint};
@@ -41,15 +47,23 @@ export function isSearchSource(value:string):value is SearchSource {return searc
 export function isDiscoveryQuery(value:string):boolean {return [...value].length<=200&&!/\p{Cc}/u.test(value);}
 export type AccountFilterStatus = AccountStatus.ACTIVE | AccountStatus.INACTIVE;
 export type AccountFilters = {search:string;status:AccountFilterStatus|null;cursor:string};
+export type ProjectView = "list"|"kanban"|"calendar"|"timeline";
+export type ProjectSelection = {projectId:string;view:ProjectView;accountId:string;owner:string;search:string;day:string;status:string};
+export type FieldSelection = {workOrderId:string;appointmentId:string;tab:"orders"|"schedule"|"resources";accountId:string;day:string;mine:boolean};
 export type Route =
+  | {kind:"customer-project";grantId:string}
   | {kind:"insights";start:string;end:string;pipelineId:string;includeArchived:boolean;compare:boolean;owner?:string;historyZone?:string}
   | {kind:"workday";day:string;mine:boolean;teamId?:string}
   | ({kind:"accounts"} & AccountFilters)
   | {kind:"account";accountId:string}
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string;quoteId?:string}
+  | {kind:"buyer-quote";grantId:string;grantVersion:bigint}
+  | {kind:"buyer-document";deliveryId:string;documentVersion:bigint}
+  | {kind:"partner-portal";grantId:string;grantVersion:bigint}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
+  | {kind:"service-portal";grantId:string;caseId:string}
   | {kind:"not-found";path:string};
 
 function isSection(path:string):path is Section {return Object.prototype.hasOwnProperty.call(sectionLabels,path);}
@@ -76,6 +90,44 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
   const question=source.indexOf("?");
   const path=question<0?source:source.slice(0,question);
   const params=new URLSearchParams(question<0?"":source.slice(question+1));
+  if(path.startsWith("partner/")){
+    const parts=path.split("/");
+    const grantId=parts[1]??"",version=parts[2]??"";
+    if(parts.length!==3||!validTeamId(grantId)||!/^\d{1,18}$/.test(version)||BigInt(version)<1n||question>=0)
+      return {kind:"not-found",path:source};
+    return {kind:"partner-portal",grantId,grantVersion:BigInt(version)};
+  }
+  if(path.startsWith("buyer-document/")){
+    const parts=path.split("/");
+    const deliveryId=parts[1]??"",version=parts[2]??"";
+    if(parts.length!==3||!validTeamId(deliveryId)||!/^\d{1,18}$/.test(version)||BigInt(version)<1n||question>=0)
+      return {kind:"not-found",path:source};
+    return {kind:"buyer-document",deliveryId,documentVersion:BigInt(version)};
+  }
+  if(path.startsWith("buyer/")){
+    const parts=path.split("/");
+    const grantId=parts[1]??"",version=parts[2]??"";
+    if(parts.length!==3||!validTeamId(grantId)||!/^\d{1,18}$/.test(version)||BigInt(version)<1n||question>=0)
+      return {kind:"not-found",path:source};
+    return {kind:"buyer-quote",grantId,grantVersion:BigInt(version)};
+  }
+  if(path==="service-portal"){
+    const grantId=params.get("grantId")??"",caseId=params.get("caseId")??"";
+    if([...params.keys()].some(key=>!["grantId","caseId"].includes(key)||params.getAll(key).length!==1)||
+      ![grantId,caseId].every(validTeamId))return {kind:"not-found",path:source};
+    return {kind:"service-portal",grantId,caseId};
+  }
+  if(path==="external-calendar"){
+    const sources=params.getAll("source"),events=params.getAll("event");
+    const sourceId=sources[0]??"",eventId=events[0]??"";
+    if([...params.keys()].some(key=>key!=="source"&&key!=="event")||
+      sources.length>1||events.length>1||
+      (sources.length===1&&!validTeamId(sourceId))||
+      (events.length===1&&(!sourceId||!eventId||eventId.trim()!==eventId||
+        new TextEncoder().encode(eventId).length>512||/\p{Cc}/u.test(eventId))))
+      return {kind:"not-found",path:source};
+    return {kind:"section",screen:"external-calendar",partyId:"",accountId:"",calendarSelection:{sourceId,eventId}};
+  }
   if(path==="workday"){
     const dates=params.getAll("date");
     const day=dates[0]??"";
@@ -197,12 +249,15 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
   }
   if(path==="automation"){
     const ids=params.getAll("interactionId"),id=ids[0]??"";
+    const accounts=params.getAll("accountId"),accountId=accounts[0]??"";
     let invalid=false;
-    params.forEach((_,key)=>{if(key!=="interactionId")invalid=true;});
-    if(invalid||ids.length>1||(id&&(id.length>180||id.includes("/")||
+    params.forEach((_,key)=>{if(key!=="interactionId"&&key!=="accountId")invalid=true;});
+    if(invalid||ids.length>1||accounts.length>1||
+      (accounts.length>0&&(ids.length>0||!validTeamId(accountId)))||
+      (id&&(id.length>180||id.includes("/")||
       id.includes("\\")||id.includes("%")||id==="."||id===".."||id!==id.trim())))
       return {kind:"not-found",path:source};
-    return {kind:"section",screen:"automation",partyId:"",accountId:"",
+    return {kind:"section",screen:"automation",partyId:"",accountId,
       ...(id?{interactionId:id}:{})};
   }
   if(path==="orders"||path==="contracts"){
@@ -245,6 +300,30 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
   }
   if(path==="telegram"){
     const channels=params.getAll("channel");
+    if(channels.length===1&&channels[0]==="phone"){
+      const sources=params.getAll("source"),threads=params.getAll("thread"),records=params.getAll("record"),settings=params.getAll("manage");
+      const sourceId=sources[0]??"",threadId=threads[0]??"",recordId=records[0]??"";
+      if([...params.keys()].some(key=>!["channel","source","thread","record","manage"].includes(key))||
+         [sources,threads,records,settings].some(values=>values.length>1)||
+         (sources.length>0&&!validTeamId(sourceId))||
+         (threads.length>0&&(!sourceId||!/^phone-thread-[a-f0-9]{64}$/.test(threadId)))||
+         (records.length>0&&(!threadId||!(/^phone-record-[a-f0-9]{64}$/.test(recordId)||(recordId.startsWith("reply:")&&validTeamId(recordId.slice(6))))))||
+         settings.some(value=>value!=="1")||(settings.length>0&&!!threadId))
+        return {kind:"not-found",path:source};
+      return {kind:"section",screen:"telegram",partyId:"",accountId:"",phoneSelection:{sourceId,threadId,recordId,manage:settings.length>0}};
+    }
+    if(channels.length===1&&channels[0]==="web-chat"){
+      const sources=params.getAll("source"),threads=params.getAll("thread"),entries=params.getAll("entry"),settings=params.getAll("manage");
+      const sourceId=sources[0]??"",threadId=threads[0]??"",entryId=entries[0]??"";
+      if([...params.keys()].some(key=>!["channel","source","thread","entry","manage"].includes(key))||
+         [sources,threads,entries,settings].some(values=>values.length>1)||
+         (sources.length>0&&!validTeamId(sourceId))||
+         (threads.length>0&&(!sourceId||!/^web-chat-thread-[a-f0-9]{64}$/.test(threadId)))||
+         (entries.length>0&&(!threadId||!(/^web-chat-entry-[a-f0-9]{64}$/.test(entryId)||(entryId.startsWith("reply:")&&validTeamId(entryId.slice(6))))))||
+         settings.some(value=>value!=="1")||(settings.length>0&&!!threadId))
+        return {kind:"not-found",path:source};
+      return {kind:"section",screen:"telegram",partyId:"",accountId:"",webChatSelection:{sourceId,threadId,entryId,manage:settings.length>0}};
+    }
     if(channels.length){
       const ids=params.getAll("accountId"),drafts=params.getAll("draftId"),settings=params.getAll("manage"),observations=params.getAll("observationId");
       const accountId=ids[0]??"",draftId=drafts[0]??"",manage=settings[0]==="1",observationId=observations[0]??"";
@@ -265,6 +344,39 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       (entries.length>0&&(!id||!validTeamId(entryId))))
       return {kind:"not-found",path:source};
     return {kind:"section",screen:"telegram",partyId,accountId:"",...(id?{conversationId:id}:{}),...(entryKey?{telegramEntryKey:entryKey}:{})};
+  }
+  const validProjectDay=(day:string)=>{
+    if(!day)return true;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return false;
+    const d=new Date(day+"T00:00:00Z");
+    return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===day;
+  };
+  if(path==="customer-project"){
+    const id=params.get("grantId")??"";
+    if([...params.keys()].length!==1||!validTeamId(id))return {kind:"not-found",path:source};
+    return {kind:"customer-project",grantId:id};
+  }
+  if(path==="projects"){
+    const allowed=["projectId","view","accountId","owner","search","day","status"];
+    const projectId=params.get("projectId")??"",accountId=params.get("accountId")??"";
+    const view=([ "list","kanban","calendar","timeline"] as const).find(v=>v===(params.get("view")??"list"));
+    const owner=params.get("owner")??"",search=params.get("search")??"",day=params.get("day")??"",status=params.get("status")??"";
+    if([...params.keys()].some(k=>!allowed.includes(k)||params.getAll(k).length!==1)||
+       !view||(projectId&&!validTeamId(projectId))||(accountId&&!validTeamId(accountId))||
+       !validSalesOwner(owner)||!isDiscoveryQuery(search)||!validProjectDay(day)||
+       !["","1","2","3","4","5"].includes(status))return {kind:"not-found",path:source};
+    return {kind:"section",screen:"projects",partyId:"",accountId,projectSelection:{projectId,view,accountId,owner,search,day,status}};
+  }
+  if(path==="field-service"){
+    const allowed=["workOrderId","appointmentId","tab","accountId","day","mine"];
+    const workOrderId=params.get("workOrderId")??"",appointmentId=params.get("appointmentId")??"",accountId=params.get("accountId")??"",day=params.get("day")??"";
+    const tab=(["orders","schedule","resources"] as const).find(v=>v===(params.get("tab")??"orders"));
+    const mine=params.get("mine");
+    if([...params.keys()].some(k=>!allowed.includes(k)||params.getAll(k).length!==1)||!tab||
+       [workOrderId,appointmentId,accountId].some(id=>id&&!validTeamId(id))||(workOrderId&&appointmentId)||
+       (workOrderId&&tab!=="orders")||(appointmentId&&tab!=="schedule")||!validProjectDay(day)||
+       (mine!==null&&mine!=="1"))return {kind:"not-found",path:source};
+    return {kind:"section",screen:"field-service",partyId:"",accountId,fieldSelection:{workOrderId,appointmentId,tab,accountId,day,mine:mine==="1"}};
   }
   if(isSection(path)){
     const assignees=path==="tasks"?params.getAll("assigneeEmail"):[];
@@ -351,6 +463,10 @@ export function intelligenceHref(opts:{start?:string;end?:string;pipelineId?:str
  * browser-side rule or authorization decision. */
 export function automationHref(interactionId:string):string {
   return "#automation?"+new URLSearchParams({interactionId}).toString();
+}
+/** Preselect a destination in the original Activities scheduler; no new rule or authority is implied. */
+export function scheduledTasksHref(accountId:string):string {
+  return "#automation?"+new URLSearchParams({accountId}).toString();
 }
 export function workdayHref(day="",mine=false,teamId=""):string {
   const p=new URLSearchParams();
@@ -525,4 +641,43 @@ export function contractsHref(accountId:string,contractId=""):string {
 }
 export function customerSuccessHref(accountId:string):string {
   return "#customer-success"+(accountId?"?"+new URLSearchParams({accountId}).toString():"");
+}
+
+export function projectHref(selection:Partial<ProjectSelection>={}) {
+  const params=new URLSearchParams();
+  for(const [key,value] of Object.entries(selection))if(value)params.set(key,value);
+  return "#projects"+(params.size?"?"+params.toString():"");
+}
+export function fieldWorkHref(selection:Partial<FieldSelection>={}) {
+  const params=new URLSearchParams();
+  for(const [key,value] of Object.entries(selection))if(value)params.set(key,key==="mine"?"1":String(value));
+  return "#field-service"+(params.size?"?"+params.toString():"");
+}
+export function customerProjectHref(grantId:string) {
+  return "#customer-project?"+new URLSearchParams({grantId}).toString();
+}
+
+export function externalCalendarHref(sourceId="",eventId=""):string {
+  const params=new URLSearchParams();
+  if(sourceId)params.set("source",sourceId);
+  if(eventId)params.set("event",eventId);
+  return "#external-calendar"+(params.size?"?"+params.toString():"");
+}
+
+export function webChatHref({sourceId="",threadId="",entryId="",manage=false}:Partial<WebChatSelection>={}):string {
+  const params=new URLSearchParams({channel:"web-chat"});
+  if(sourceId)params.set("source",sourceId);
+  if(threadId)params.set("thread",threadId);
+  if(entryId)params.set("entry",entryId);
+  if(manage)params.set("manage","1");
+  return "#telegram?"+params.toString();
+}
+
+export function phoneHref({sourceId="",threadId="",recordId="",manage=false}:Partial<PhoneSelection>={}):string {
+  const params=new URLSearchParams({channel:"phone"});
+  if(sourceId)params.set("source",sourceId);
+  if(threadId)params.set("thread",threadId);
+  if(recordId)params.set("record",recordId);
+  if(manage)params.set("manage","1");
+  return "#telegram?"+params.toString();
 }

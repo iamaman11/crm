@@ -397,18 +397,69 @@ pub(super) async fn create_case(
     input: CreateInput,
 ) -> Result<WriteResult<Saved<Case>>> {
     let fingerprint = digest(ctx, ("create_case", &input))?;
-    match existing(ctx, &fingerprint).await {
+    create_case_record(ctx, input, &fingerprint, None).await
+}
+
+pub(super) async fn create_portal_case(
+    ctx: &Context<'_>,
+    grant_id: &str,
+    source_case_id: &str,
+    new_case_id: &str,
+    subject: &str,
+    description: &str,
+) -> Result<WriteResult<Saved<Case>>> {
+    if !portal::authorized(ctx.db, ctx.tenant, grant_id, source_case_id, ctx.actor).await? {
+        return Ok(Err(not_found("SUPPORT_PORTAL_NOT_FOUND")));
+    }
+    let Some(scope) = portal::intake_scope(ctx, grant_id).await? else {
+        return Ok(Err(rejected(
+            "SUPPORT_PORTAL_INTAKE_NOT_ALLOWED",
+            ErrorCategory::Authorization,
+        )));
+    };
+    let fingerprint = digest(
+        ctx,
+        (
+            "portal_intake",
+            grant_id,
+            source_case_id,
+            new_case_id,
+            subject,
+            description,
+        ),
+    )?;
+    let input = CreateInput {
+        id: new_case_id.to_owned(),
+        party_id: Some(scope.party_id),
+        account_id: scope.account_id,
+        subject: subject.to_owned(),
+        description: description.to_owned(),
+        priority: Priority::Normal,
+        queue_id: scope.queue_id,
+        assignee: None,
+        commercial_scope: None,
+    };
+    create_case_record(ctx, input, &fingerprint, Some(grant_id)).await
+}
+
+async fn create_case_record(
+    ctx: &Context<'_>,
+    input: CreateInput,
+    fingerprint: &str,
+    portal_grant: Option<&str>,
+) -> Result<WriteResult<Saved<Case>>> {
+    match existing(ctx, fingerprint).await {
         Ok(Some(record)) => return Ok(Ok(record)),
         Ok(None) => (),
         Err(e) => return Ok(Err(e)),
     }
     let subject = match crm_support::required_text(&input.subject, 240) {
         Ok(value) => value,
-        Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, domain(e)).await),
+        Err(e) => return Ok(reject_or_replay(ctx, fingerprint, domain(e)).await),
     };
     let team = match validate_create(ctx, &input).await? {
         Ok(team) => team,
-        Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
+        Err(e) => return Ok(reject_or_replay(ctx, fingerprint, e).await),
     };
     let captured_at = now_nanos();
     let commercial_scope = match &input.commercial_scope {
@@ -417,7 +468,7 @@ pub(super) async fn create_case(
             let Some(account) = input.account_id.as_deref() else {
                 return Ok(reject_or_replay(
                     ctx,
-                    &fingerprint,
+                    fingerprint,
                     invalid("SUPPORT_COMMERCIAL_ACCOUNT_REQUIRED"),
                 )
                 .await);
@@ -432,7 +483,7 @@ pub(super) async fn create_case(
             .await
             {
                 Ok(scope) => Some(scope),
-                Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
+                Err(e) => return Ok(reject_or_replay(ctx, fingerprint, e).await),
             }
         }
     };
@@ -463,12 +514,12 @@ pub(super) async fn create_case(
         .await?
     {
         Ok(stmt) => stmt,
-        Err(e) => return Ok(reject_or_replay(ctx, &fingerprint, e).await),
+        Err(e) => return Ok(reject_or_replay(ctx, fingerprint, e).await),
     };
     let time = number(at);
     let statement = bind(
         ctx.db,
-        "INSERT INTO crm_support_cases(tenant,id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at,event_kind,reason,note_text,idem_key,idem_digest,request_id,actor,commercial_scope) VALUES(?,?,?,?,?,?,?,'open',?,?,?,1,?,?,'create','','',?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+        "INSERT INTO crm_support_cases(tenant,id,party_id,account_id,subject,description,priority,status,queue_id,team_id,assignee,version,created_at,updated_at,event_kind,reason,note_text,idem_key,idem_digest,request_id,actor,commercial_scope,portal_intake_grant_id) VALUES(?,?,?,?,?,?,?,'open',?,?,?,1,?,?,'create','','',?,?,?,?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
         &[
             text(ctx.tenant),
             text(&input.id),
@@ -483,14 +534,15 @@ pub(super) async fn create_case(
             time.clone(),
             time,
             text(ctx.key),
-            text(&fingerprint),
+            text(fingerprint),
             text(ctx.request_id),
             text(ctx.actor),
             optional(scope_json.as_deref()),
+            optional(portal_grant),
         ],
     )?;
     let write = write_case(ctx, statement, sla).await;
-    Ok(finish(ctx, &fingerprint, write).await)
+    Ok(finish(ctx, fingerprint, write).await)
 }
 
 async fn change_record(
@@ -836,4 +888,352 @@ pub(super) async fn list_events(
         None
     };
     Ok((rows, next))
+}
+
+pub(super) mod portal;
+pub(super) mod portal_outcomes;
+pub(super) mod reply_templates;
+pub(super) mod service_exceptions;
+
+#[derive(Deserialize)]
+pub(super) struct PublicReply {
+    pub version: i64,
+    pub case_version: i64,
+    pub body: String,
+    pub actor: String,
+    pub occurred_at: i64,
+    pub request_id: String,
+    pub customer_grant_id: Option<String>,
+    pub template_id: Option<String>,
+    pub template_version: Option<i64>,
+    #[serde(deserialize_with = "decode_optional_steps")]
+    pub template_steps: Option<Vec<String>>,
+    pub macro_action: Option<String>,
+    pub macro_reason: Option<String>,
+    idem_digest: String,
+}
+
+fn decode_optional_steps<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|json| serde_json::from_str(&json).map_err(serde::de::Error::custom))
+        .transpose()
+}
+
+#[derive(Deserialize)]
+struct ReplyHead {
+    version: i64,
+}
+
+async fn prior_public_reply(ctx: &Context<'_>) -> Result<Option<PublicReply>> {
+    bind(ctx.db,
+        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest,customer_grant_id,template_id,template_version,template_steps,macro_action,macro_reason FROM crm_support_public_replies WHERE tenant=? AND idem_key=?",
+        &[text(ctx.tenant), text(ctx.key)])?.first(None).await
+}
+
+fn saved_public_reply(
+    record: PublicReply,
+    fingerprint: &str,
+    ctx: &Context<'_>,
+) -> WriteResult<Saved<PublicReply>> {
+    if record.idem_digest != fingerprint {
+        return Err(conflict("SUPPORT_PUBLIC_REPLY_IDEMPOTENCY_CONFLICT"));
+    }
+    Ok(Saved {
+        original_request_id: record.request_id.clone(),
+        replayed: record.request_id != ctx.request_id,
+        record,
+    })
+}
+
+pub(super) async fn add_public_reply(
+    ctx: &Context<'_>,
+    case_id: &str,
+    expected_case_version: i64,
+    expected: i64,
+    body: &str,
+    customer_grant: Option<&str>,
+    application: Option<reply_templates::Application>,
+) -> Result<WriteResult<Saved<PublicReply>>> {
+    let fingerprint = digest(
+        ctx,
+        (
+            "public_reply",
+            case_id,
+            expected_case_version,
+            expected,
+            body,
+            customer_grant,
+            &application,
+        ),
+    )?;
+    if let Some(grant_id) = customer_grant
+        && !portal::authorized(ctx.db, ctx.tenant, grant_id, case_id, ctx.actor).await?
+    {
+        return Ok(Err(not_found("SUPPORT_PORTAL_NOT_FOUND")));
+    }
+    match prior_public_reply(ctx).await {
+        Ok(Some(record)) => return Ok(saved_public_reply(record, &fingerprint, ctx)),
+        Ok(None) => (),
+        Err(_) => return Ok(Err(uncertain(ReceiptUncertainty::ReadFailed))),
+    }
+    let body = match crm_support::required_text(body, 16000) {
+        Ok(body) => body,
+        Err(e) => return Ok(Err(domain(e))),
+    };
+    let Some(case) = get_case(ctx.db, ctx.tenant, case_id).await? else {
+        return Ok(Err(not_found("SUPPORT_CASE_NOT_FOUND")));
+    };
+    if case.version != expected_case_version {
+        return Ok(Err(conflict("SUPPORT_CASE_VERSION_CONFLICT")));
+    }
+    let Some(version) = expected.checked_add(1).filter(|_| expected >= 0) else {
+        return Ok(Err(conflict("SUPPORT_PUBLIC_REPLY_VERSION_CONFLICT")));
+    };
+    let template_steps = if let Some(app) = &application {
+        if customer_grant.is_some() {
+            return Ok(Err(invalid("SUPPORT_TEMPLATE_STAFF_ONLY")));
+        }
+        match reply_templates::validate_application(ctx, app).await? {
+            Ok(steps) => Some(steps),
+            Err(e) => return Ok(Err(e)),
+        }
+    } else {
+        None
+    };
+    // A macro uses the same lifecycle validation and SLA preparation as
+    // the individual Case commands. No status is inferred from message text.
+    let macro_change = if let Some(app) = application.as_ref()
+        && let Some(action) = app.macro_action
+    {
+        let mut changed = case.clone();
+        let transition = change_record(
+            ctx,
+            &mut changed,
+            expected_case_version,
+            Change::Lifecycle(action.lifecycle(), app.macro_reason.clone()),
+        )
+        .await?;
+        let (kind, reason, note) = match transition {
+            Ok(transition) => transition,
+            Err(error) => return Ok(Err(error)),
+        };
+        let sla = match super::support_sla::prepare_case_lifecycle(
+            ctx,
+            Some(&case),
+            &changed,
+            kind,
+            &reason,
+        )
+        .await?
+        {
+            Ok(stmt) => stmt,
+            Err(error) => return Ok(Err(error)),
+        };
+        Some((changed, kind, reason, note, sla))
+    } else {
+        None
+    };
+    let now = now_nanos();
+    let occurred_at = now / 1_000_000_000;
+    // Pin the exact SLA version for the first staff reply. A concurrent
+    // SLA change, including an attach after an empty read, fails the SQL guard.
+    let first_staff_reply = customer_grant.is_none()
+        && first_public_response(ctx.db, ctx.tenant, case_id, expected)
+            .await?
+            .is_none();
+    let (public_sla_version, public_sla_clock) = if first_staff_reply {
+        if let Some(current) = super::support_sla::get_case_sla(ctx.db, ctx.tenant, case_id).await?
+        {
+            let clock = super::support_sla::public_response_projection(
+                ctx.db,
+                ctx.tenant,
+                &current,
+                occurred_at,
+                true,
+            )
+            .await?
+            .map(|projection| serde_json::to_string(&projection.first_response))
+            .transpose()
+            .map_err(|e| worker::Error::RustError(e.to_string()))?;
+            (Some(current.version), clock)
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+    // The receipt is the immutable reply row itself. The audit trigger is in
+    // the same statement, so a failed audit cannot leave a visible message.
+    let reply_statement = bind(
+        ctx.db,
+        "INSERT INTO crm_support_public_replies(tenant,case_id,version,case_version,body,actor,occurred_at,idem_key,idem_digest,request_id,customer_grant_id,template_id,template_version,template_steps,public_sla_version,public_sla_clock,macro_action,macro_reason) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_support_cases WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)) AND COALESCE((SELECT MAX(version) FROM crm_support_public_replies WHERE tenant=? AND case_id=?),0)=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_support_public_replies WHERE tenant=? AND idem_key=?) AND (? IS NULL OR EXISTS(SELECT 1 FROM crm_support_portal_case_authority g WHERE g.tenant=? AND g.grant_id=? AND g.case_id=? AND g.subject=? AND g.expires_at>CAST(? AS INTEGER) AND (g.valid_from IS NULL OR g.valid_from<=CAST(? AS INTEGER)) AND (g.valid_until IS NULL OR g.valid_until>CAST(? AS INTEGER))))",
+        &[
+            text(ctx.tenant),
+            text(case_id),
+            number(version),
+            number(expected_case_version),
+            text(&body),
+            text(ctx.actor),
+            number(occurred_at),
+            text(ctx.key),
+            text(&fingerprint),
+            text(ctx.request_id),
+            optional(customer_grant),
+            optional(application.as_ref().map(|a| a.template_id.as_str())),
+            application
+                .as_ref()
+                .map(|a| number(a.template_version))
+                .unwrap_or(JsValue::NULL),
+            optional(template_steps.as_deref()),
+            public_sla_version.map(number).unwrap_or(JsValue::NULL),
+            optional(public_sla_clock.as_deref()),
+            optional(macro_change.as_ref().map(|(_, kind, _, _, _)| *kind)),
+            optional(
+                macro_change
+                    .as_ref()
+                    .map(|(_, _, reason, _, _)| reason.as_str()),
+            ),
+            text(ctx.tenant),
+            text(case_id),
+            number(expected_case_version),
+            text(ctx.tenant),
+            text(case_id),
+            number(expected),
+            text(ctx.tenant),
+            text(ctx.key),
+            optional(customer_grant),
+            text(ctx.tenant),
+            optional(customer_grant),
+            text(case_id),
+            text(ctx.actor),
+            number(occurred_at),
+            number(now),
+            number(now),
+        ],
+    )?;
+    let write = if let Some((changed, kind, reason, note, sla)) = macro_change {
+        // The reply's original receipt is the execution receipt. A guarded
+        // original Case update and the original SLA event share its transaction.
+        let case_statement = bind(
+            ctx.db,
+            "UPDATE crm_support_cases SET priority=?,status=?,queue_id=?,team_id=?,assignee=?,version=?,updated_at=?,event_kind=?,reason=?,note_text=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND EXISTS(SELECT 1 FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND version=CAST(? AS INTEGER) AND idem_key=? AND request_id=? AND macro_action=?)",
+            &[
+                text(priority(changed.priority)),
+                text(status(changed.status)),
+                text(&changed.queue_id),
+                text(&changed.team_id),
+                optional(changed.assignee.as_deref()),
+                number(changed.version),
+                number(changed.updated_at),
+                text(kind),
+                text(&reason),
+                text(&note),
+                text(ctx.key),
+                text(&fingerprint),
+                text(ctx.request_id),
+                text(ctx.actor),
+                text(ctx.tenant),
+                text(case_id),
+                number(expected_case_version),
+                text(ctx.tenant),
+                text(case_id),
+                number(version),
+                text(ctx.key),
+                text(ctx.request_id),
+                text(kind),
+            ],
+        )?;
+        let mut statements = vec![reply_statement, case_statement];
+        statements.extend(sla);
+        ctx.db.batch(statements).await.and_then(|results| {
+            results.into_iter().next().ok_or_else(|| {
+                worker::Error::RustError("missing Support macro batch result".into())
+            })
+        })
+    } else {
+        reply_statement.run().await
+    };
+    let confirmation = d1_write::confirm(
+        write,
+        prior_public_reply(ctx),
+        "SUPPORT_PUBLIC_REPLY_VERSION_CONFLICT",
+        UNCONFIRMED,
+    )
+    .await;
+    Ok(match confirmation {
+        Ok(Confirmation::Applied) => match prior_public_reply(ctx).await {
+            Ok(Some(record)) => saved_public_reply(record, &fingerprint, ctx),
+            Ok(None) => Err(uncertain(ReceiptUncertainty::NotFound)),
+            Err(_) => Err(uncertain(ReceiptUncertainty::ReadFailed)),
+        },
+        Ok(Confirmation::Replayed(record)) => saved_public_reply(record, &fingerprint, ctx),
+        Err(error) => Err(error),
+    })
+}
+
+pub(super) async fn public_reply_evidence(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    key: &str,
+) -> Result<Option<(i64, String)>> {
+    let row = bind(db,
+        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest,customer_grant_id,template_id,template_version,template_steps,macro_action,macro_reason FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND idem_key=?",
+        &[text(tenant),text(case_id),text(key)])?.first::<PublicReply>(None).await?;
+    Ok(row.map(|row| (row.version, row.request_id)))
+}
+
+pub(super) async fn list_public_replies(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    cursor: i64,
+    size: usize,
+) -> Result<(Vec<PublicReply>, i64, Option<String>)> {
+    let head = bind(db,
+        "SELECT COALESCE(MAX(version),0) AS version FROM crm_support_public_replies WHERE tenant=? AND case_id=?",
+        &[text(tenant),text(case_id)])?.first::<ReplyHead>(None).await?.map_or(0, |row| row.version);
+    let mut rows = bind(db,
+        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest,customer_grant_id,template_id,template_version,template_steps,macro_action,macro_reason FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND version>CAST(? AS INTEGER) AND version<=CAST(? AS INTEGER) ORDER BY version LIMIT ?",
+        &[text(tenant),text(case_id),number(cursor),number(head),number((size+1) as i64)])?.all().await?.results::<PublicReply>()?;
+    let next = if rows.len() > size {
+        rows.pop();
+        rows.last().map(|row| row.version.to_string())
+    } else {
+        None
+    };
+    Ok((rows, head, next))
+}
+
+// A customer's receipt recovery cannot recover another participant's receipt.
+pub(super) async fn portal_reply_evidence(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    grant_id: &str,
+    actor: &str,
+    key: &str,
+) -> Result<Option<(i64, String)>> {
+    let row = bind(db,
+        "SELECT version,case_version,body,actor,occurred_at,request_id,idem_digest,customer_grant_id,template_id,template_version,template_steps,macro_action,macro_reason FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND customer_grant_id=? AND actor=? AND idem_key=?",
+        &[text(tenant),text(case_id),text(grant_id),text(actor),text(key)])?.first::<PublicReply>(None).await?;
+    Ok(row.map(|row| (row.version, row.request_id)))
+}
+
+#[derive(Deserialize)]
+pub(super) struct FirstPublicResponse {
+    pub version: i64,
+    pub occurred_at: i64,
+}
+
+pub(super) async fn first_public_response(
+    db: &D1Database,
+    tenant: &str,
+    case_id: &str,
+    head: i64,
+) -> Result<Option<FirstPublicResponse>> {
+    bind(db, "SELECT version,occurred_at FROM crm_support_public_replies WHERE tenant=? AND case_id=? AND customer_grant_id IS NULL AND version<=CAST(? AS INTEGER) ORDER BY version LIMIT 1",
+        &[text(tenant),text(case_id),number(head)])?.first(None).await
 }

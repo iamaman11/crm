@@ -455,7 +455,7 @@ fn feedback_evidence_wire(
     })
 }
 
-fn feedback_summary(
+pub(super) fn feedback_summary(
     summary: crm_support::feedback::Summary,
 ) -> Vec<wire::FeedbackMeasurementSummary> {
     [

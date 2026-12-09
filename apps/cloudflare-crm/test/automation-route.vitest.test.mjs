@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {automationHref,parseRoute} from "../web/src/routes.ts";
+import {automationHref,scheduledTasksHref,parseRoute} from "../web/src/routes.ts";
 
 it("deep-links the original Interaction to the existing typed automation projection",()=>{
   const id="interaction-typed-123";
@@ -22,6 +22,16 @@ it("rejects ambiguous, unbounded and invented automation URL parameters",()=>{
     "#automation?interactionId="+("a".repeat(181)),
   ];
   for(const hash of rejected){
+    expect(parseRoute(hash,[])).toMatchObject({kind:"not-found"});
+  }
+});
+
+it("preselects the original schedule account without accepting a mixed event context",()=>{
+  const id="account-project-123";
+  expect(scheduledTasksHref(id)).toBe("#automation?accountId="+id);
+  expect(parseRoute(scheduledTasksHref(id),[])).toMatchObject({kind:"section",screen:"automation",accountId:id});
+  for(const hash of ["#automation?accountId=", "#automation?accountId=a&accountId=b",
+    "#automation?accountId=a&interactionId=b", "#automation?accountId="+encodeURIComponent("../outside")]){
     expect(parseRoute(hash,[])).toMatchObject({kind:"not-found"});
   }
 });
