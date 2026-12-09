@@ -876,14 +876,31 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       const browserInvoice="INV-BROWSER-"+randomUUID();
       await page.getByLabel("Сумма в минимальных единицах валюты",{exact:true}).fill("14");
       await page.getByLabel("Внешний номер счёта",{exact:true}).fill(browserInvoice);
-      const financialPending=page.waitForResponse(r=>
-        r.url().endsWith("/crm.orders.v2.OrderService/RequestOrderFinancialReconciliation")&&r.request().method()==="POST");
+      const financialRoute="**"+fixtureRpcPath(OrderService.method.requestOrderFinancialReconciliation);
+      const financialRequests:string[]=[];
+      await page.route(financialRoute,async route=>{
+        const response=await route.fetch();
+        assert.equal(response.status(),200);
+        assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+        financialRequests.push(response.headers()["x-request-id"]??"");
+        await route.abort("failed");
+      });
       await page.getByRole("button",{name:"Создать намерение сверки",exact:true}).click();
-      const financialResponse=await financialPending;
-      assert.equal(financialResponse.status(),200);
-      assert.equal(financialResponse.headers()["x-crm-source-sha"],f.sourceSha);
+      await page.getByRole("heading",{name:/Результат записи не подтверждён/}).waitFor();
+      assert.equal(financialRequests.length,1,"The Worker committed exactly one financial intent before its acknowledgement was dropped");
+      assert.ok(financialRequests[0]);
+      page.once("dialog",dialog=>void dialog.accept());
+      await page.reload();
+      await page.getByRole("button",{name:"Проверить результат записи",exact:true}).click();
+      await page.getByRole("heading",{name:/Сохранено ранее\. Подтверждение найдено\./}).waitFor();
       await page.getByText("Запрошено · источник ещё не проверен",{exact:true}).waitFor();
       await page.getByText("Счёт: "+browserInvoice,{exact:false}).waitFor();
+      assert.equal(financialRequests.length,1,"Receipt recovery must not resend RequestOrderFinancialReconciliation");
+      assert.deepEqual(await f.sql(
+        "SELECT COUNT(*) n FROM crm_order_financial_reconciliation_events WHERE tenant=? AND order_id=? AND action='request' AND json_extract(state,'$.invoice_reference')=?",
+        "tenant-a",orderId,browserInvoice
+      ),[{n:1}]);
+      await page.unroute(financialRoute);
       assert.equal(await page.getByRole("button",{name:"Оплатить",exact:true}).count(),0,
         "Buyer lifecycle never charges or transfers money from the Order UI");
       await page.getByRole("button",{name:"Открыть историю",exact:true}).click();
