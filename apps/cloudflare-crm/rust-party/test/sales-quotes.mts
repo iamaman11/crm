@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {fromBinary} from "@bufbuild/protobuf";
 import {exportCatalogItemProfile,parseCatalogItemProfile,catalogItemImportRequest,exportConfigurationProfile,parseConfigurationProfile,configurationImportRequest} from "../../../../packages/client/src/cloudflare.ts";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
@@ -621,7 +622,7 @@ async function verifyBuyerBrowser(
       const response=await read;
       assert.equal(response.status(),200);
       assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
-      const responseBody=await response.json() as {quote?:{quoteId?:string}};
+      const responseBody=fromBinary(QuoteService.method.getBuyerQuote.output,new Uint8Array(await response.body()));
       assert.equal(responseBody.quote?.quoteId,quoteId);
       await page.getByRole("heading",{name:"Коммерческое предложение",exact:true}).waitFor();
       await page.getByText(/Редакция 1/).waitFor();
