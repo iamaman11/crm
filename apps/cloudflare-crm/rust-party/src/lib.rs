@@ -73,9 +73,9 @@ mod original_domain_probe;
 #[cfg(feature = "native")]
 mod party_relationships;
 #[cfg(feature = "native")]
-mod projects;
-#[cfg(feature = "native")]
 mod phone_channels;
+#[cfg(feature = "native")]
+mod projects;
 #[cfg(feature = "native")]
 mod sales_activities_link;
 #[cfg(feature = "native")]
