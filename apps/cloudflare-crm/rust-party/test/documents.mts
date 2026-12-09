@@ -25,7 +25,15 @@ const hash=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
 export async function verifyDocuments(f:Fixture,contractId:string,order:Order,proposalQuoteId:string){
   const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
   const quote=(await fixtureRpc(dispatch,QuoteService.method.getQuote,viewer,{quoteId:proposalQuoteId})).body.quote;
-  assert.ok(quote&&(quote.status===QuoteStatus.APPROVED||quote.status===QuoteStatus.ACCEPTED));
+  // Proposal correction needs a still-approved, current quote that can
+  // actually transition to accepted. The buyer's original accepted quote
+  // remains the immutable source of the order and contract below.
+  assert.ok(quote&&quote.status===QuoteStatus.APPROVED);
+  assert.notEqual(quote.quoteId,order.quoteId);
+  const buyerSource=(await fixtureRpc(dispatch,QuoteService.method.getQuote,viewer,{quoteId:order.quoteId})).body.quote;
+  assert.ok(buyerSource&&buyerSource.status===QuoteStatus.ACCEPTED);
+  assert.equal(buyerSource.acceptance?.source,"scoped_buyer");
+  assert.equal(buyerSource.acceptance?.recordedBy,"native-buyer@example.test");
   const contract=(await fixtureRpc(dispatch,ContractService.method.getContract,viewer,{contractId})).body.contract;
   assert.ok(contract&&!contract.termination);
   const marker="QA-DOCUMENT-"+randomUUID();
@@ -466,6 +474,8 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const now=Date.now();
   const accepted=(await fixtureRpc(dispatch,QuoteService.method.recordCustomerAcceptance,admin,{quoteId:quote.quoteId,source:"email",evidenceRef:"synthetic-"+randomUUID(),occurredAt:{seconds:BigInt(Math.floor(now/1000)),nanos:(now%1000)*1000000},precondition:pre(quote.version)})).body.quote;
   assert.ok(accepted&&accepted.version>quote.version);
+  assert.deepEqual((await fixtureRpc(dispatch,QuoteService.method.getQuote,viewer,{quoteId:order.quoteId})).body.quote,buyerSource,
+    "The independent proposal correction must not mutate the accepted buyer source");
   assert.equal((await fixtureRpcError(dispatch,rpc.issueDocument,admin,{documentId:correctionId,precondition:pre(1n)})).status,409);
   const revision={...oldProposal.template,revision:oldProposal.template.revision+1n,footer:"Updated proposal footer"};
   await fixtureRpc(dispatch,rpc.publishDocumentTemplate,admin,{template:revision,precondition:pre(oldProposal.template.revision)});
