@@ -4,7 +4,7 @@ import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {CatalogService,CatalogItemKind,CatalogLifecycle,ConfigurationRuleKind} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
 import {QuoteService,QuoteStatus,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,QuoteGrantAction,BuyerQuoteOutcome} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
-import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {fixtureRpc,fixtureRpcError,fixtureRpcRace,fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture = {
@@ -186,6 +186,29 @@ export async function verifySalesQuotes(f:Fixture) {
   const grantId="quote-grant-"+randomUUID();
   const grantInput={grantId,quoteId,quoteRevision:1n,quoteVersion:3n,subject:"native-viewer@example.test",
     action:QuoteGrantAction.VIEW_QUOTE,expiresAt:ts(Date.now()+60_000),precondition:key()};
+  const faultGrantId="quote-grant-audit-"+randomUUID();
+  const faultGrantInput={...grantInput,grantId:faultGrantId,precondition:key()};
+  await sql("CREATE TRIGGER fixture_quote_grant_issue_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='sales.quote_grant.issue' BEGIN SELECT RAISE(ABORT,'FIXTURE_QUOTE_GRANT_ISSUE_ABORT'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,rpc.issueQuoteGrant,admin,faultGrantInput)).status,503);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_quote_grant_events WHERE tenant=? AND grant_id=?","tenant-a",faultGrantId))[0]?.n,0);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",faultGrantId))[0]?.n,0);
+  }finally{await sql("DROP TRIGGER fixture_quote_grant_issue_audit_abort");}
+  const faultIssued=await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,faultGrantInput);
+  assert.equal(faultIssued.body.grant?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,faultGrantInput)).body.receipt?.replayed,true);
+  const faultRevokeInput={grantId:faultGrantId,quoteId,precondition:pre(1n)};
+  await sql("CREATE TRIGGER fixture_quote_grant_revoke_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='sales.quote_grant.revoke' BEGIN SELECT RAISE(ABORT,'FIXTURE_QUOTE_GRANT_REVOKE_ABORT'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,rpc.revokeQuoteGrant,admin,faultRevokeInput)).status,503);
+    assert.equal((await fixtureRpc(dispatch,rpc.getQuoteGrant,admin,{grantId:faultGrantId})).body.grant?.effective,true);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_quote_grant_events WHERE tenant=? AND grant_id=?","tenant-a",faultGrantId))[0]?.n,1);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",faultGrantId))[0]?.n,1);
+  }finally{await sql("DROP TRIGGER fixture_quote_grant_revoke_audit_abort");}
+  const faultRevoked=await fixtureRpc(dispatch,rpc.revokeQuoteGrant,admin,faultRevokeInput);
+  assert.equal(faultRevoked.body.grant?.version,2n);
+  assert.equal((await fixtureRpc(dispatch,rpc.revokeQuoteGrant,admin,faultRevokeInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpc(dispatch,rpc.getQuoteGrant,admin,{grantId:faultGrantId})).body.grant?.effective,false);
   const internalAcceptGrantId="quote-internal-accept-"+randomUUID();
   assert.equal((await fixtureRpcError(dispatch,rpc.issueQuoteGrant,admin,{...grantInput,grantId:internalAcceptGrantId,
     action:QuoteGrantAction.ACCEPT_QUOTE,precondition:key()})).status,400);
@@ -314,6 +337,13 @@ export async function verifySalesQuotes(f:Fixture) {
   assert.ok(declineView?.canDecide);
   const declineInput={grantId:declineGrantId,expectedGrantVersion:1n,quoteRevision:1n,termsSha256:declineView.termsSha256,
     outcome:BuyerQuoteOutcome.DECLINED,precondition:pre(3n)};
+  await sql("CREATE TRIGGER fixture_buyer_decline_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='sales.quote.buyer_decline' BEGIN SELECT RAISE(ABORT,'FIXTURE_BUYER_DECLINE_ABORT'); END");
+  try{
+    assert.equal((await fixtureRpcError(declineScoped,rpc.decideBuyerQuote,f.buyer,declineInput)).status,503);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_buyer_declines WHERE tenant=? AND quote_id=?","tenant-a",declineQuoteId))[0]?.n,0);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",declineQuoteId))[0]?.n,0);
+    assert.equal((await fixtureRpc(dispatch,rpc.getQuote,admin,{quoteId:declineQuoteId})).body.quote?.buyerDeclined,false);
+  }finally{await sql("DROP TRIGGER fixture_buyer_decline_audit_abort");}
   const declined=await fixtureRpc(declineScoped,rpc.decideBuyerQuote,f.buyer,declineInput);
   assert.equal(declined.body.outcome,BuyerQuoteOutcome.DECLINED);
   assert.equal((await fixtureRpc(declineScoped,rpc.decideBuyerQuote,f.buyer,declineInput)).body.receipt?.replayed,true);
@@ -596,16 +626,25 @@ async function verifyBuyerBrowser(
         "Buyer quote projection must not expose internal economics");
       assert.equal(await page.getByText("Итого: 0.14 USD",{exact:true}).count(),1);
       await page.getByLabel("Я ознакомился с этой редакцией и суммой.").check();
-      const decision=page.waitForResponse(result=>
-        result.url().endsWith("/crm.sales.v2.QuoteService/DecideBuyerQuote")&&result.request().method()==="POST");
+      const decisionRoute="**"+fixtureRpcPath(QuoteService.method.decideBuyerQuote);
+      const committed:{raw:{grantId?:string;expectedGrantVersion?:string|number;quoteRevision?:string|number;termsSha256?:string;
+        precondition?:{idempotencyKey?:string;expectedVersion?:string|number}};requestId:string}[]=[];
+      await page.route(decisionRoute,async route=>{
+        const raw=route.request().postDataJSON() as {
+          grantId?:string;expectedGrantVersion?:string|number;quoteRevision?:string|number;termsSha256?:string;
+          precondition?:{idempotencyKey?:string;expectedVersion?:string|number};
+        };
+        const response=await route.fetch();
+        assert.equal(response.status(),200);
+        assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+        committed.push({raw,requestId:response.headers()["x-request-id"]??""});
+        await route.abort("failed");
+      });
       await page.getByRole("button",{name:"Принять предложение",exact:true}).click();
-      const committed=await decision;
-      assert.equal(committed.status(),200);
-      assert.equal(committed.headers()["x-crm-source-sha"],f.sourceSha);
-      const raw=committed.request().postDataJSON() as {
-        grantId?:string;expectedGrantVersion?:string|number;quoteRevision?:string|number;termsSha256?:string;
-        precondition?:{idempotencyKey?:string;expectedVersion?:string|number};
-      };
+      await page.getByRole("button",{name:"Проверить результат записи",exact:true}).waitFor();
+      assert.equal(committed.length,1);
+      assert.ok(committed[0].requestId);
+      const raw=committed[0].raw;
       const input={
         grantId:raw.grantId??grantId,
         expectedGrantVersion:BigInt(raw.expectedGrantVersion??grantVersion),
@@ -621,15 +660,18 @@ async function verifyBuyerBrowser(
       assert.equal(input.quoteRevision,1n);
       assert.equal(input.termsSha256,termsSha256);
       assert.ok(input.precondition.idempotencyKey.length>=8);
-      const requestId=committed.headers()["x-request-id"];
+      const requestId=committed[0].requestId;
       assert.ok(requestId);
-      await page.getByText("Предложение принято",{exact:true}).waitFor();
+      page.once("dialog",dialog=>void dialog.accept());
       const reload=page.waitForResponse(result=>
         result.url().endsWith("/crm.sales.v2.QuoteService/GetBuyerQuote")&&result.request().method()==="POST");
       await page.reload();
       assert.equal((await reload).status(),200);
+      await page.getByRole("button",{name:"Проверить результат записи",exact:true}).click();
       await page.getByText("Предложение принято",{exact:true}).waitFor();
+      assert.equal(committed.length,1,"Buyer acceptance receipt recovery must not submit a second decision");
       assert.equal(await page.getByRole("button",{name:"Принять предложение",exact:true}).count(),0);
+      await page.unroute(decisionRoute);
       return {input,requestId};
     }finally{await context.close();}
   }finally{await browser.close();}
