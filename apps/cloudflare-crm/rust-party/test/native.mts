@@ -402,6 +402,10 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  assert.ok(typeof partnerGrantState.scope?.partner_account_id==="string");
  const partnerDeal=(await sql("SELECT * FROM crm_sales_deal_records WHERE tenant=? AND id=?","tenant-a",partnerGrantHead.deal_id))[0];
  assert.ok(partnerDeal&&typeof partnerDeal.account_id==="string");
+ const partnerDealState=JSON.parse(String(partnerDeal.state)) as {stage?:{pipeline_id?:string;stage_id?:string;ordinal?:number}};
+ assert.ok(typeof partnerDealState.stage?.pipeline_id==="string"&&typeof partnerDealState.stage.stage_id==="string"&&typeof partnerDealState.stage.ordinal==="number");
+ const partnerPipeline=(await sql("SELECT * FROM crm_sales_pipeline_records WHERE tenant=? AND id=?","tenant-a",partnerDealState.stage.pipeline_id))[0];
+ assert.ok(partnerPipeline,"The exact W8 pipeline catalog for the historical Deal is required");
  const partnerDealAccount=(await sql("SELECT * FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",partnerDeal.account_id))[0];
  const partnerAccount=(await sql("SELECT * FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",partnerGrantState.scope.partner_account_id))[0];
  assert.ok(partnerDealAccount&&partnerAccount&&typeof partnerDealAccount.primary_party==="string"&&typeof partnerAccount.primary_party==="string");
@@ -421,6 +425,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyBuyerLifecycleUpgrade(cwd,{
    tenant:(await sql("SELECT * FROM crm_tenants WHERE id=?","tenant-a"))[0]!,
    quoteUser,parties:parties as Record<string,unknown>[],accounts:accountRows as Record<string,unknown>[],deal:partnerDeal,
+   pipeline:partnerPipeline,
    quoteGrantId:String(quoteGrantHead.grant_id),quoteGrantEvents:quoteGrantEvents as Record<string,unknown>[],
    partnerGrantId:String(partnerGrantHead.grant_id),partnerGrantEvents:partnerGrantEvents as Record<string,unknown>[],
    orderEvents:upgradeOrderEvents,settlementEvents:upgradeSettlementEvents,returnIntentEvents:upgradeReturnIntentEvents,

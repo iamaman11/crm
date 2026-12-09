@@ -16,6 +16,7 @@ type Seed={
   parties:ReadonlyArray<Record<string,unknown>>;
   accounts:ReadonlyArray<Record<string,unknown>>;
   deal:Record<string,unknown>;
+  pipeline:Record<string,unknown>;
   quoteGrantId:string;
   quoteGrantEvents:ReadonlyArray<Record<string,unknown>>;
   partnerGrantId:string;
@@ -108,6 +109,9 @@ export async function verifyBuyerLifecycleUpgrade(cwd:string,seed:Seed){
       await insert("crm_users",seed.quoteUser);
       await insertAll("crm_party_records",seed.parties);
       await insertAll("crm_account_records",seed.accounts);
+      // The legacy Deal's exact pipeline/stage catalog is part of its pre-0086
+      // source state. Restore that catalog before the existing create guard sees the Deal.
+      await insert("crm_sales_pipeline_records",seed.pipeline);
       await insert("crm_sales_deal_records",seed.deal);
       await insertAll("crm_sales_quote_grant_events",seed.quoteGrantEvents);
       await insertAll("crm_sales_partner_grant_events",seed.partnerGrantEvents);
