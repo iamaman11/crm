@@ -21,6 +21,15 @@ async fn policy(db:&D1Database,tenant:&str,selected:&Thread)->Result<(i64,String
         &[j(tenant),j(&selected.thread_id)])?.first::<Policy>(None).await.map_err(|_|Error::Storage)?.ok_or(Error::Forbidden)?;
     let version=replies::verified_contact(db,tenant,selected,party,contact).await?;
     if crate::customer_privacy::active_processing_restriction(db,tenant,party).await.map_err(|_|Error::Storage)?{return Err(Error::Forbidden);}
+    let decision=crate::consents::evaluate_typed(crate::consents::ScopeInput{
+        party_id:party.to_owned(),contact_point_id:Some(contact.to_owned()),
+        purpose:"call_media_reference".to_owned(),channel:crate::consents::ChannelInput::Phone,
+    },db,tenant).await.map_err(|_|Error::Storage)?.map_err(|_|Error::Forbidden)?;
+    // NoApplicableGrant does not establish lawful recording or access.
+    // The human authorization is an independent reference to documented
+    // external authority; a known original Consent/Privacy deny blocks it.
+    if !matches!(decision.reason,crm_consents::CommunicationAuthorizationReason::ActiveGrant
+        |crm_consents::CommunicationAuthorizationReason::NoApplicableGrant){return Err(Error::Forbidden);}
     let after=statement(db,"SELECT revision FROM crm_sms_reply_policy WHERE tenant=? AND thread_id=?",
         &[j(tenant),j(&selected.thread_id)])?.first::<Policy>(None).await.map_err(|_|Error::Storage)?.ok_or(Error::Forbidden)?;
     if before.revision!=after.revision{return Err(Error::Conflict);}

@@ -1450,7 +1450,7 @@ CREATE TABLE crm_call_media_authorizations (
 );
 CREATE INDEX crm_call_media_by_record ON crm_call_media_authorizations(tenant,record_id,authorization_id);
 CREATE TRIGGER crm_call_media_authorize_guard BEFORE INSERT ON crm_call_media_authorizations BEGIN
- SELECT CASE WHEN NEW.version<>1 OR NEW.revoked<>0
+ SELECT CASE WHEN NEW.version<>1 OR NEW.revoked<>0 OR NEW.access_until<=unixepoch('now')*1000000000
  OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
    AND u.role='admin' AND u.active=1 AND u.email NOT LIKE 'service:%')
  OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.reader_identity AND u.active=1)

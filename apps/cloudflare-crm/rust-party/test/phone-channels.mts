@@ -454,12 +454,26 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
   // A changed original owner version invalidates the authorization without
   // modifying original Consent or pretending the recording has been erased.
   await fixtureRpc(dispatch,ConsentAuthorizationService.method.suppressCommunication,admin,{
-    partyId,contactPointId:wrongContact,purpose:"call_media_reference",channel:CommunicationChannel.PHONE,
+    partyId,contactPointId:wrongContact,purpose:"fixture_other_phone_purpose",channel:CommunicationChannel.PHONE,
     authorizationId:"w9-call-media-policy-change-"+randomUUID(),jurisdiction:"eu",precondition:pre(),
   });
   const restricted=(await listMedia()).find(item=>item.authorizationId===transcript.authorizationId);
   assert.equal(restricted?.state,MS.RESTRICTED);
   assert.equal(restricted?.providerArtifactId,undefined);
+  // A deny on the exact call-reference purpose blocks even an admin's
+  // explicit attestation. Use the other verified number so the positive
+  // browser fixture is still independent of that deny.
+  const deniedCall=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,{
+    ...first,sourceId:phoneCallSource,providerThreadId:"media-denied-call",participantSourceId:participant,
+    providerEventId:"media-denied-call-ended",direction:D.INBOUND,observation:call(K.ENDED,"media-denied-call"),precondition:pre(),
+  });
+  await fixtureRpc(dispatch,rpc.linkPhoneParticipant,admin,{threadId:deniedCall.body.threadId,partyId,contactPointId,precondition:pre(await version(deniedCall.body.threadId))});
+  await fixtureRpc(dispatch,ConsentAuthorizationService.method.suppressCommunication,admin,{
+    partyId,contactPointId,purpose:"call_media_reference",channel:CommunicationChannel.PHONE,
+    authorizationId:"w9-call-media-deny-"+randomUUID(),jurisdiction:"eu",precondition:pre(),
+  });
+  assert.equal((await fixtureRpcError(dispatch,rpc.authorizeCallMedia,admin,{...mediaGrant,authorizationId:"denied-media",
+    threadId:deniedCall.body.threadId,recordId:deniedCall.body.recordId,precondition:pre()})).status,403);
   const browserMedia={...mediaGrant,authorizationId:"w9-call-browser-media",precondition:pre()};
   await fixtureRpc(dispatch,rpc.authorizeCallMedia,admin,browserMedia);
   await fixtureRpc(dispatch,rpc.observeCallMedia,knownService,{...mediaObservation,authorizationId:browserMedia.authorizationId,
