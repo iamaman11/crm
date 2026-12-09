@@ -227,7 +227,10 @@ export async function verifySalesQuotes(f:Fixture) {
   const grantRead=await fixtureRpc(dispatch,rpc.getQuoteGrant,admin,{grantId,receiptIdempotencyKey:grantInput.precondition.idempotencyKey});
   assert.equal(grantRead.body.confirmedMutation?.originalRequestId,issued.body.receipt?.requestId);
   assert.equal(grantRead.body.grant?.effective,true);
-  assert.ok((await fixtureRpc(dispatch,rpc.listQuoteGrants,admin,{quoteId,page:{pageSize:1}})).body.grants.some(g=>g.grantId===grantId));
+  const grantPage1=await fixtureRpc(dispatch,rpc.listQuoteGrants,admin,{quoteId,page:{pageSize:1}});
+  assert.ok(grantPage1.body.pageInfo?.nextPageToken);
+  const grantPage2=await fixtureRpc(dispatch,rpc.listQuoteGrants,admin,{quoteId,page:{pageSize:1,pageToken:grantPage1.body.pageInfo!.nextPageToken}});
+  assert.ok([...grantPage1.body.grants,...grantPage2.body.grants].some(g=>g.grantId===grantId));
   const [revoked,concurrentCheck]=await Promise.all([
     fixtureRpcRace(dispatch,rpc.revokeQuoteGrant,admin,{grantId,quoteId,precondition:pre(1n)}),
     fixtureRpcRace(dispatch,rpc.checkQuoteGrant,viewer,check)

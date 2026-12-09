@@ -132,6 +132,8 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   });
   assert.equal(deliveryPage2.body.deliveries.length,1);
   assert.notEqual(deliveryPage1.body.deliveries[0]?.deliveryId,deliveryPage2.body.deliveries[0]?.deliveryId);
+  assert.ok([...deliveryPage1.body.deliveries,...deliveryPage2.body.deliveries].some(value=>value.deliveryId===deliveryId));
+  assert.ok([...deliveryPage1.body.deliveries,...deliveryPage2.body.deliveries].some(value=>value.deliveryId===secondDeliveryId));
   assert.equal((await fixtureRpc(dispatch,rpc.listDocumentDeliveries,tenantB,{documentId:winner.documentId,page:{pageSize:10}})).body.deliveries.length,0);
   const deliveryRead=(await fixtureRpc(dispatch,rpc.getDocumentDelivery,admin,{deliveryId,receiptIdempotencyKey:requestDelivery.precondition.idempotencyKey})).body;
   assert.equal(deliveryRead.confirmedMutation?.resourceVersion,1n);
