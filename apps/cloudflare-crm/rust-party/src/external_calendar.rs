@@ -179,14 +179,12 @@ pub(super) struct Mutation<'a> {
 
 // Live human membership for CRM reads; a signed service can read only its
 // currently enabled source. No read can enroll a source or modify a receipt.
-const SOURCE_ACCESS: &str =
-    "EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=s.tenant AND u.email=?2 \
+const SOURCE_ACCESS: &str = "EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=s.tenant AND u.email=?2 \
      AND u.active=1 AND (u.email NOT LIKE 'service:%' OR \
      (u.role='admin' AND s.enabled=1 AND s.adapter_identity=u.email)))";
 const SOURCE_COLUMNS: &str =
     "s.source_id,s.label,s.adapter_identity,s.enabled,CAST(s.version AS TEXT) AS version";
-const EVENT_COLUMNS: &str =
-    "o.source_id,o.external_event_id,o.observation_id,o.disposition,o.snapshot,\
+const EVENT_COLUMNS: &str = "o.source_id,o.external_event_id,o.observation_id,o.disposition,o.snapshot,\
      CAST(o.provider_revision AS TEXT) AS provider_revision,CAST(o.observed_at AS TEXT) AS observed_at";
 
 async fn source(db: &D1Database, actor: &Actor, id: &str) -> Result<Source> {
@@ -262,7 +260,10 @@ async fn commit(
         return saved.check(digest);
     }
     match write {
-        Ok(result) if result.success() && result.meta().ok().flatten().and_then(|m| m.changes) == Some(0) => {
+        Ok(result)
+            if result.success()
+                && result.meta().ok().flatten().and_then(|m| m.changes) == Some(0) =>
+        {
             Err(Error::Conflict)
         }
         _ => Err(Error::Unconfirmed),
@@ -297,8 +298,14 @@ pub(super) async fn register_source(
          WHERE u.tenant_id=?1 AND u.email=?4 AND u.active=1 AND u.role='admin') \
          ON CONFLICT DO NOTHING",
         &[
-            j(&op.actor.tenant), j(id), j(label), j(adapter), j(&op.actor.identity),
-            j(op.request_id), j(op.key), j(&digest),
+            j(&op.actor.tenant),
+            j(id),
+            j(label),
+            j(adapter),
+            j(&op.actor.identity),
+            j(op.request_id),
+            j(op.key),
+            j(&digest),
         ],
     )?;
     commit(&db, op, &digest, stmt).await
@@ -322,8 +329,14 @@ pub(super) async fn set_enabled(
          actor_identity=?2,request_id=?3,idem_key=?4,command_digest=?5 \
          WHERE tenant=?6 AND source_id=?7 AND version=CAST(?8 AS INTEGER) AND enabled<>CAST(?1 AS INTEGER)",
         &[
-            j(enabled), j(&op.actor.identity), j(op.request_id), j(op.key), j(&digest),
-            j(&op.actor.tenant), j(id), number(expected),
+            j(enabled),
+            j(&op.actor.identity),
+            j(op.request_id),
+            j(op.key),
+            j(&digest),
+            j(&op.actor.tenant),
+            j(id),
+            number(expected),
         ],
     )?;
     commit(&db, op, &digest, stmt).await
@@ -339,16 +352,25 @@ pub(super) struct Observe {
     pub snapshot: Snapshot,
 }
 
-async fn current(db: &D1Database, actor: &Actor, source_id: &str, id: &str) -> Result<Option<Event>> {
+async fn current(
+    db: &D1Database,
+    actor: &Actor,
+    source_id: &str,
+    id: &str,
+) -> Result<Option<Event>> {
     let sql = format!(
         "SELECT {EVENT_COLUMNS} FROM crm_external_calendar_events o \
          JOIN crm_external_calendar_sources s ON s.tenant=o.tenant AND s.source_id=o.source_id \
          WHERE s.tenant=?1 AND {SOURCE_ACCESS} AND o.source_id=?3 AND o.external_event_id=?4"
     );
-    statement(db, &sql, &[j(&actor.tenant), j(&actor.identity), j(source_id), j(id)])?
-        .first::<Event>(None)
-        .await
-        .map_err(|_| Error::Storage)
+    statement(
+        db,
+        &sql,
+        &[j(&actor.tenant), j(&actor.identity), j(source_id), j(id)],
+    )?
+    .first::<Event>(None)
+    .await
+    .map_err(|_| Error::Storage)
 }
 
 fn disposition_name(value: ObservationDisposition) -> &'static str {
@@ -380,7 +402,12 @@ async fn existing_observation(
          JOIN crm_users u ON u.tenant_id=s.tenant AND u.email=s.adapter_identity \
          WHERE o.tenant=?1 AND o.source_id=?2 AND o.observation_id=?3 AND s.adapter_identity=?4 \
          AND s.enabled=1 AND u.active=1 AND u.role='admin'",
-        &[j(&op.actor.tenant), j(&input.source_id), j(&input.observation_id), j(&op.actor.identity)],
+        &[
+            j(&op.actor.tenant),
+            j(&input.source_id),
+            j(&input.observation_id),
+            j(&op.actor.identity),
+        ],
     )?
     .first::<PreviousObservation>(None)
     .await
@@ -404,8 +431,13 @@ async fn existing_observation(
          AND s.adapter_identity=?6 AND s.enabled=1 AND s.version=CAST(?7 AS INTEGER) AND u.active=1 AND u.role='admin' \
          ON CONFLICT DO NOTHING",
         &[
-            j(op.key), j(command), j(&op.actor.tenant), j(&input.source_id),
-            j(&previous.idem_key), j(&op.actor.identity), number(input.source_version),
+            j(op.key),
+            j(command),
+            j(&op.actor.tenant),
+            j(&input.source_id),
+            j(&previous.idem_key),
+            j(&op.actor.identity),
+            number(input.source_version),
         ],
     )?;
     commit(db, op, command, stmt).await.map(Some)
@@ -433,11 +465,16 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, mut input: Observe) ->
     }
     let snapshot = serde_json::to_string(&input.snapshot).map_err(|_| Error::Invalid)?;
     let observed_digest = hash(&[
-        &input.source_id, &input.event_id, &input.observation_id,
-        &input.revision.to_string(), &snapshot,
+        &input.source_id,
+        &input.event_id,
+        &input.observation_id,
+        &input.revision.to_string(),
+        &snapshot,
     ]);
     let digest = hash(&[
-        "observe", &observed_digest, &input.source_version.to_string(),
+        "observe",
+        &observed_digest,
+        &input.source_version.to_string(),
         &input.expected.map(|v| v.to_string()).unwrap_or_default(),
     ]);
     if let Some(saved) = receipt(&db, op.actor, op.key).await? {
@@ -455,7 +492,9 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, mut input: Observe) ->
         None => ObservationDisposition::Advance,
         Some(prior) => {
             let previous = ExternalCalendarObservation::try_new(
-                key, prior.revision()?, prior.value()?.canonical().map_err(|_| Error::Storage)?,
+                key,
+                prior.revision()?,
+                prior.value()?.canonical().map_err(|_| Error::Storage)?,
             )
             .map_err(|_| Error::Storage)?;
             previous.classify(&next)
@@ -470,10 +509,21 @@ pub(super) async fn observe(env: &Env, op: &Mutation<'_>, mut input: Observe) ->
          ?1,?2,?3,?4,CAST(?5 AS INTEGER),CAST(?6 AS INTEGER),CAST(?7 AS INTEGER),CAST(?8 AS INTEGER),\
          ?9,?10,CAST(?11 AS INTEGER),?12,?13,?14,?15,?16) ON CONFLICT DO NOTHING",
         &[
-            j(&op.actor.tenant), j(&input.source_id), j(&input.event_id), j(&input.observation_id),
-            number(input.revision), number(input.source_version), optional_number(expected),
-            j(if cancelled { "1" } else { "0" }), j(&snapshot), j(disposition_name(disposition)),
-            number(now_nanos()), j(&op.actor.identity), j(op.request_id), j(op.key), j(&digest),
+            j(&op.actor.tenant),
+            j(&input.source_id),
+            j(&input.event_id),
+            j(&input.observation_id),
+            number(input.revision),
+            number(input.source_version),
+            optional_number(expected),
+            j(if cancelled { "1" } else { "0" }),
+            j(&snapshot),
+            j(disposition_name(disposition)),
+            number(now_nanos()),
+            j(&op.actor.identity),
+            j(op.request_id),
+            j(op.key),
+            j(&digest),
             j(&observed_digest),
         ],
     )?;
@@ -536,19 +586,31 @@ pub(super) async fn list_sources(
          AND {SOURCE_ACCESS} AND s.source_id>?3 AND (?5 IS NULL OR s.source_id=?5) \
          ORDER BY s.source_id LIMIT ?4"
     );
-    let rows = statement(&db(env)?, &sql, &[
-        j(&actor.tenant), j(&actor.identity), j(cursor), JsValue::from_f64(f64::from(limit + 1)),
-        only.map_or(JsValue::NULL, j),
-    ])?
-    .all().await.map_err(|_| Error::Storage)?
-    .results::<Source>().map_err(|_| Error::Storage)?;
+    let rows = statement(
+        &db(env)?,
+        &sql,
+        &[
+            j(&actor.tenant),
+            j(&actor.identity),
+            j(cursor),
+            JsValue::from_f64(f64::from(limit + 1)),
+            only.map_or(JsValue::NULL, j),
+        ],
+    )?
+    .all()
+    .await
+    .map_err(|_| Error::Storage)?
+    .results::<Source>()
+    .map_err(|_| Error::Storage)?;
     Ok(page(rows, limit, |row| &row.source_id))
 }
 
 pub(super) async fn get_event(env: &Env, actor: &Actor, source: &str, id: &str) -> Result<Event> {
     source_id(source)?;
     opaque(id)?;
-    current(&db(env)?, actor, source, id).await?.ok_or(Error::NotFound)
+    current(&db(env)?, actor, source, id)
+        .await?
+        .ok_or(Error::NotFound)
 }
 
 pub(super) async fn list_events(
@@ -568,7 +630,11 @@ pub(super) async fn list_events(
         opaque(event)?;
     }
     let (table, filter, order) = if event.is_some() {
-        ("crm_external_calendar_observations", "AND o.external_event_id=?6", "o.observation_id")
+        (
+            "crm_external_calendar_observations",
+            "AND o.external_event_id=?6",
+            "o.observation_id",
+        )
     } else {
         ("crm_external_calendar_events", "", "o.external_event_id")
     };
@@ -578,16 +644,26 @@ pub(super) async fn list_events(
          AND o.source_id=?3 AND {order}>?4 {filter} ORDER BY {order} LIMIT ?5"
     );
     let mut bindings = vec![
-        j(&actor.tenant), j(&actor.identity), j(source), j(cursor),
+        j(&actor.tenant),
+        j(&actor.identity),
+        j(source),
+        j(cursor),
         JsValue::from_f64(f64::from(limit + 1)),
     ];
     if let Some(event) = event {
         bindings.push(j(event));
     }
     let rows = statement(&db(env)?, &sql, &bindings)?
-        .all().await.map_err(|_| Error::Storage)?
-        .results::<Event>().map_err(|_| Error::Storage)?;
+        .all()
+        .await
+        .map_err(|_| Error::Storage)?
+        .results::<Event>()
+        .map_err(|_| Error::Storage)?;
     Ok(page(rows, limit, |row| {
-        if event.is_some() { &row.observation_id } else { &row.external_event_id }
+        if event.is_some() {
+            &row.observation_id
+        } else {
+            &row.external_event_id
+        }
     }))
 }

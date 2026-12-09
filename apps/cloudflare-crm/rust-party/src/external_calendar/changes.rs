@@ -58,8 +58,7 @@ impl ChangeRow {
     }
 }
 
-const CHANGE_COLUMNS: &str =
-    "c.source_id,c.intent_id,c.external_event_id,CAST(c.base_revision AS TEXT) AS base_revision,\
+const CHANGE_COLUMNS: &str = "c.source_id,c.intent_id,c.external_event_id,CAST(c.base_revision AS TEXT) AS base_revision,\
      CAST(c.source_version AS TEXT) AS source_version,CAST(c.version AS TEXT) AS version,\
      c.desired,c.state,c.provider_receipt_id,c.result_observation_id";
 
@@ -77,7 +76,12 @@ async fn change(
     statement(
         db,
         &sql,
-        &[j(&actor.tenant), j(&actor.identity), j(source_id), j(intent_id)],
+        &[
+            j(&actor.tenant),
+            j(&actor.identity),
+            j(source_id),
+            j(intent_id),
+        ],
     )?
     .first::<ChangeRow>(None)
     .await
@@ -319,7 +323,9 @@ pub(crate) async fn transition_change(
             if event.revision()? != row.base_revision()? {
                 return Err(Error::Conflict);
             }
-            effect.begin_after_authorization().map_err(|_| Error::Conflict)?;
+            effect
+                .begin_after_authorization()
+                .map_err(|_| Error::Conflict)?;
         }
         Transition::Unknown => {
             if row.state != "started" {
@@ -334,7 +340,10 @@ pub(crate) async fn transition_change(
             effect.cancel_unstarted().map_err(|_| Error::Conflict)?;
         }
         Transition::Confirm { observation_id, .. } => {
-            if !matches!(effect, ExternalEffectState::Started | ExternalEffectState::Unknown) {
+            if !matches!(
+                effect,
+                ExternalEffectState::Started | ExternalEffectState::Unknown
+            ) {
                 return Err(Error::Conflict);
             }
             let base = accepted_revision(&db, op.actor, &row, row.base_revision()?).await?;
@@ -349,11 +358,15 @@ pub(crate) async fn transition_change(
             {
                 return Err(Error::Conflict);
             }
-            effect.reconcile_confirmed(provider_id.ok_or(Error::Invalid)?)
+            effect
+                .reconcile_confirmed(provider_id.ok_or(Error::Invalid)?)
                 .map_err(|_| Error::Conflict)?;
         }
         Transition::Reject { .. } => {
-            if !matches!(effect, ExternalEffectState::Started | ExternalEffectState::Unknown) {
+            if !matches!(
+                effect,
+                ExternalEffectState::Started | ExternalEffectState::Unknown
+            ) {
                 return Err(Error::Conflict);
             }
             effect.reconcile_rejected().map_err(|_| Error::Conflict)?;
@@ -451,11 +464,7 @@ impl ActivityLinkRow {
     }
 }
 
-async fn link_visible(
-    db: &D1Database,
-    actor: &Actor,
-    link: &ExternalCalendarLink,
-) -> Result<bool> {
+async fn link_visible(db: &D1Database, actor: &Actor, link: &ExternalCalendarLink) -> Result<bool> {
     match link.kind() {
         ExternalCalendarLinkKind::Task => {
             Ok(crate::activity_tasks::stored(db, &actor.tenant, link.id())
@@ -464,10 +473,12 @@ async fn link_visible(
                 .is_some())
         }
         ExternalCalendarLinkKind::Interaction => {
-            Ok(crate::activity_interactions::get_visible(db, actor, link.id())
-                .await
-                .map_err(|_| Error::Storage)?
-                .is_some())
+            Ok(
+                crate::activity_interactions::get_visible(db, actor, link.id())
+                    .await
+                    .map_err(|_| Error::Storage)?
+                    .is_some(),
+            )
         }
     }
 }
@@ -492,12 +503,21 @@ pub(crate) async fn get_activity_link(
     let row = statement(
         &db,
         &sql,
-        &[j(&actor.tenant), j(&actor.identity), j(source_key), j(event_id)],
+        &[
+            j(&actor.tenant),
+            j(&actor.identity),
+            j(source_key),
+            j(event_id),
+        ],
     )?
     .first::<ActivityLinkRow>(None)
     .await
     .map_err(|_| Error::Storage)?;
-    if let Some(link) = row.as_ref().map(ActivityLinkRow::link).transpose()?.flatten()
+    if let Some(link) = row
+        .as_ref()
+        .map(ActivityLinkRow::link)
+        .transpose()?
+        .flatten()
         && !link_visible(&db, actor, &link).await?
     {
         return Err(Error::NotFound);
@@ -540,10 +560,21 @@ pub(crate) async fn set_activity_link(
         return saved.check(&digest);
     }
     let existing = get_activity_link(env, op.actor, source_key, event_id).await?;
-    if existing.as_ref().map(ActivityLinkRow::version).transpose()? != expected {
+    if existing
+        .as_ref()
+        .map(ActivityLinkRow::version)
+        .transpose()?
+        != expected
+    {
         return Err(Error::Conflict);
     }
-    if existing.as_ref().map(ActivityLinkRow::link).transpose()?.flatten() == link {
+    if existing
+        .as_ref()
+        .map(ActivityLinkRow::link)
+        .transpose()?
+        .flatten()
+        == link
+    {
         return Err(Error::Conflict);
     }
     let stmt = statement(

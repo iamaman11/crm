@@ -777,18 +777,27 @@ async fn require_current_drafts(
     account: &EmailAccountId,
     items: &[DraftView],
 ) -> Result<()> {
-    if items.is_empty() { return Ok(()); }
+    if items.is_empty() {
+        return Ok(());
+    }
     // A read already decoded encrypted content. Recheck every inspected
     // version and visibility after decryption, including a concurrent discard.
-    let versions=serde_json::to_string(&items.iter().map(|d|(&d.draft_id,d.version.to_string())).collect::<Vec<_>>())
-        .map_err(|_|Error::Storage)?;
+    let versions = serde_json::to_string(
+        &items
+            .iter()
+            .map(|d| (&d.draft_id, d.version.to_string()))
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|_| Error::Storage)?;
     let count=bind(db,"SELECT CAST(COUNT(*) AS TEXT) AS n FROM json_each(?4) v JOIN crm_email_current_drafts d \
         ON d.tenant=?1 AND d.account_id=?2 AND d.draft_id=json_extract(v.value,'$[0]') \
         AND CAST(d.version AS TEXT)=json_extract(v.value,'$[1]') WHERE EXISTS(SELECT 1 FROM crm_email_account_access x \
         WHERE x.tenant=d.tenant AND x.account_id=d.account_id AND x.identity=?3)",
         &[j(&actor.tenant),j(account.as_str()),j(&actor.identity),j(&versions)]).map_err(|_|Error::Storage)?
         .first::<String>(Some("n")).await.map_err(|_|Error::Storage)?.ok_or(Error::Storage)?;
-    if count.parse::<usize>().map_err(|_|Error::Storage)?!=items.len() { return Err(Error::Conflict); }
+    if count.parse::<usize>().map_err(|_| Error::Storage)? != items.len() {
+        return Err(Error::Conflict);
+    }
     Ok(())
 }
 
@@ -808,34 +817,81 @@ pub async fn change_draft(
     expected: i64,
     change: DraftChange,
 ) -> Result<StoredReceipt> {
-    use super::telegram_messages::{email_draft_digest,encrypt_email_draft};
-    if expected<=0 || expected==i64::MAX { return Err(Error::Invalid); }
-    let db=human_db(env,op.actor)?;
-    draft_access(&db,op.actor,account,true).await?;
-    let (operation,content)=match &change {
-        DraftChange::Update(content)=>("draft.update",Some((content.recipient().as_str(),content.subject(),content.body()))),
-        DraftChange::Discard=>("draft.discard",None),
+    use super::telegram_messages::{email_draft_digest, encrypt_email_draft};
+    if expected <= 0 || expected == i64::MAX {
+        return Err(Error::Invalid);
+    }
+    let db = human_db(env, op.actor)?;
+    draft_access(&db, op.actor, account, true).await?;
+    let (operation, content) = match &change {
+        DraftChange::Update(content) => (
+            "draft.update",
+            Some((
+                content.recipient().as_str(),
+                content.subject(),
+                content.body(),
+            )),
+        ),
+        DraftChange::Discard => ("draft.discard", None),
     };
-    let intent=Zeroizing::new(serde_json::to_string(&(operation,id.as_str(),expected,content)).map_err(|_|Error::Storage)?);
-    let hash=email_draft_digest(env,&op.actor.tenant,account.as_str(),&intent).await.map_err(|_|Error::Storage)?;
-    let validate=|saved:StoredReceipt| if saved.operation==operation && saved.payload_digest==hash {Ok(saved)} else {Err(Error::Conflict)};
+    let intent = Zeroizing::new(
+        serde_json::to_string(&(operation, id.as_str(), expected, content))
+            .map_err(|_| Error::Storage)?,
+    );
+    let hash = email_draft_digest(env, &op.actor.tenant, account.as_str(), &intent)
+        .await
+        .map_err(|_| Error::Storage)?;
+    let validate = |saved: StoredReceipt| {
+        if saved.operation == operation && saved.payload_digest == hash {
+            Ok(saved)
+        } else {
+            Err(Error::Conflict)
+        }
+    };
     // Recover exact committed evidence even after the visible row disappears.
-    if let Some(saved)=lookup(&db,op.actor,op.key).await? {return validate(saved);}
-    let current=get_draft(env,op.actor,account,id).await?;
-    if current.actor_identity!=op.actor.identity {return Err(Error::Forbidden);}
-    if current.version!=expected {return Err(Error::Conflict);}
-    let (ciphertext,nonce,key_version)=match &change {
-        DraftChange::Update(content)=>{
-            if (current.party_link.is_some()||current.parent_observation_id.is_some()) && current.content.recipient()!=content.recipient(){
+    if let Some(saved) = lookup(&db, op.actor, op.key).await? {
+        return validate(saved);
+    }
+    let current = get_draft(env, op.actor, account, id).await?;
+    if current.actor_identity != op.actor.identity {
+        return Err(Error::Forbidden);
+    }
+    if current.version != expected {
+        return Err(Error::Conflict);
+    }
+    let (ciphertext, nonce, key_version) = match &change {
+        DraftChange::Update(content) => {
+            if (current.party_link.is_some() || current.parent_observation_id.is_some())
+                && current.content.recipient() != content.recipient()
+            {
                 return Err(Error::Invalid);
             }
-            let payload=Zeroizing::new(serde_json::to_string(&(content.recipient().as_str(),content.subject(),content.body())).map_err(|_|Error::Storage)?);
-            let (ciphertext,nonce,version)=encrypt_email_draft(env,&op.actor.tenant,account.as_str(),id.as_str(),&payload)
-                .await.map_err(|_|Error::Storage)?;
-            (js_sys::Uint8Array::from(ciphertext.as_slice()).buffer().into(),
-             js_sys::Uint8Array::from(nonce.as_slice()).buffer().into(),JsValue::from_f64(f64::from(version)))
+            let payload = Zeroizing::new(
+                serde_json::to_string(&(
+                    content.recipient().as_str(),
+                    content.subject(),
+                    content.body(),
+                ))
+                .map_err(|_| Error::Storage)?,
+            );
+            let (ciphertext, nonce, version) = encrypt_email_draft(
+                env,
+                &op.actor.tenant,
+                account.as_str(),
+                id.as_str(),
+                &payload,
+            )
+            .await
+            .map_err(|_| Error::Storage)?;
+            (
+                js_sys::Uint8Array::from(ciphertext.as_slice())
+                    .buffer()
+                    .into(),
+                js_sys::Uint8Array::from(nonce.as_slice()).buffer().into(),
+                JsValue::from_f64(f64::from(version)),
+            )
         }
-        DraftChange::Discard=>(JsValue::NULL,JsValue::NULL,JsValue::NULL),
+        DraftChange::Discard => (JsValue::NULL, JsValue::NULL, JsValue::NULL),
     };
     let write=bind(&db,"INSERT INTO crm_email_draft_revisions(tenant,account_id,draft_id,version,operation,ciphertext,nonce,key_version,changed_at,actor_identity,request_id,idempotency_key,payload_digest) \
         SELECT ?1,?2,?3,d.version+1,?5,?6,?7,?8,max(d.updated_at,CAST(?9 AS INTEGER)),?10,?11,?12,?13 \
@@ -845,10 +901,18 @@ pub async fn change_draft(
         &[j(&op.actor.tenant),j(account.as_str()),j(id.as_str()),j(&expected.to_string()),j(operation),
           ciphertext,nonce,key_version,j(&now_nanos().to_string()),j(&op.actor.identity),j(op.request_id),j(op.key),j(&hash)])
         .map_err(|_|Error::Storage)?;
-    let outcome=write.run().await;
-    if let Some(saved)=lookup(&db,op.actor,op.key).await.map_err(|_|Error::Unconfirmed)? {return validate(saved);}
-    draft_access(&db,op.actor,account,true).await?;
-    match outcome {Ok(_)=>Err(Error::Conflict),Err(_)=>Err(Error::Unconfirmed)}
+    let outcome = write.run().await;
+    if let Some(saved) = lookup(&db, op.actor, op.key)
+        .await
+        .map_err(|_| Error::Unconfirmed)?
+    {
+        return validate(saved);
+    }
+    draft_access(&db, op.actor, account, true).await?;
+    match outcome {
+        Ok(_) => Err(Error::Conflict),
+        Err(_) => Err(Error::Unconfirmed),
+    }
 }
 
 #[derive(Deserialize)]

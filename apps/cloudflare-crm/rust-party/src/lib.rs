@@ -28,6 +28,8 @@ mod activity_tasks;
 #[cfg(feature = "native")]
 mod catalog;
 #[cfg(feature = "native")]
+mod communication_preferences;
+#[cfg(feature = "native")]
 mod connect_sales;
 #[cfg(feature = "native")]
 mod consents;
@@ -59,23 +61,19 @@ mod email_inbox;
 #[cfg(feature = "native")]
 mod external_calendar;
 #[cfg(feature = "native")]
-mod web_chat;
-#[cfg(feature = "native")]
-mod message_composition;
-#[cfg(feature = "native")]
-mod communication_preferences;
-#[cfg(feature = "native")]
-mod phone_channels;
-#[cfg(feature = "native")]
 mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
+#[cfg(feature = "native")]
+mod message_composition;
 #[cfg(feature = "native")]
 mod orders;
 #[cfg(feature = "native-ci")]
 mod original_domain_probe;
 #[cfg(feature = "native")]
 mod party_relationships;
+#[cfg(feature = "native")]
+mod phone_channels;
 #[cfg(feature = "native")]
 mod sales_activities_link;
 #[cfg(feature = "native")]
@@ -119,6 +117,8 @@ mod telegram_privacy;
 pub mod telegram_runtime;
 #[path = "../../telegram-runtime/contract.rs"]
 pub mod telegram_runtime_contract;
+#[cfg(feature = "native")]
+mod web_chat;
 
 fn native_request_id() -> Result<String> {
     use js_sys::{Function, Reflect};
@@ -3248,11 +3248,15 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.communications.v2.EmailInboxService/UpdateEmailDraft",
-        RpcPolicy { permission: RpcPermission::SelfWrite },
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
     ),
     (
         "/crm.communications.v2.EmailInboxService/DiscardEmailDraft",
-        RpcPolicy { permission: RpcPermission::SelfWrite },
+        RpcPolicy {
+            permission: RpcPermission::SelfWrite,
+        },
     ),
     (
         "/crm.communications.v2.EmailInboxService/CreateEmailDraft",
