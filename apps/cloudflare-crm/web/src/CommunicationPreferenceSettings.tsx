@@ -59,6 +59,8 @@ function Editor({partyId,channel,id,existing,admin,refresh}:{partyId:string;chan
     </>}
     <label>Максимум начатых отправок за последние 24 часа<input type="number" inputMode="numeric" min={1} max={4294967295} step={1} value={limit} placeholder="Без ограничения" disabled={disabled} onChange={event=>{setLimit(event.target.value);changed();}}/></label>
     <p>Предпочтение не выдаёт согласие, не меняет адресата и не перенаправляет переписку. Неподтверждённая попытка отправки тоже учитывается в частоте.</p>
+    <p>Без отдельного разрешения применять ограничения к входящим обращениям обычные ответы поддержки не ограничиваются этими настройками.</p>
+    {(channel===C.EMAIL||channel===C.TELEPHONY)&&<p>Для этого канала сохраняются настройки. В текущем контуре нет внешней отправки письма или начала звонка.</p>}
     {admin?<Button type="button" disabled={disabled||!validQuiet||!validLimit} onClick={()=>{
       if(disabled||!validQuiet||!validLimit)return;
       const quietHours=quiet&&startMinute!==undefined&&endMinute!==undefined?{timezone:zone,startMinute,endMinute}:undefined;

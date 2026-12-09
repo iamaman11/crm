@@ -1,3 +1,4 @@
+import {CommunicationPreferencesService,PreferenceChannel as PC,PreferenceMode as PM} from "../../../../packages/client/gen/crm/communications/v2/communication_preferences_pb.js";
 import assert from "node:assert/strict";
 import { createCipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
@@ -1330,6 +1331,19 @@ export async function verifyTelegramAccountRpc({ dispatch, sql, admin, viewer, t
   assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,supportScope)).body.reason,
     EvaluationReason.NO_APPLICABLE_GRANT);
   assert.equal((await fixtureRpc(dispatch,inbox.getConversation,viewer,{conversationId})).body.canReply,true);
+  const preferenceRpc=CommunicationPreferencesService.method;
+  const preference=(await fixtureRpc(dispatch,preferenceRpc.saveContactPreferences,admin,{
+    partyId,channel:PC.TELEGRAM,mode:PM.AVOID,includeSupportReplies:true,precondition:{idempotencyKey:randomUUID()},
+  })).body.receipt;
+  assert.ok(preference);
+  assert.equal((await fixtureRpc(dispatch,inbox.getConversation,viewer,{conversationId})).body.canReply,false);
+  assert.equal((await fixtureRpcError(dispatch,inbox.queueReply,viewer,{
+    conversationId,text:"Must not queue after contact preference restriction",precondition:{idempotencyKey:randomUUID()},
+  })).status,403);
+  await fixtureRpc(dispatch,preferenceRpc.saveContactPreferences,admin,{
+    partyId,channel:PC.TELEGRAM,mode:PM.NO_PREFERENCE,includeSupportReplies:false,
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:preference.resourceVersion},
+  });
   const outboxBeforeDeny=Number((await sql("SELECT count(*) AS n FROM crm_telegram_outbox WHERE tenant='tenant-a' AND conversation_id=?",conversationId))[0]?.n);
   const deniedKey=randomUUID();
   const suppression=await fixtureRpc(dispatch,consent.suppressCommunication,admin,{

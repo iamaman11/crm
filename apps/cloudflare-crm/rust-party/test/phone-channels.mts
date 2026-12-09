@@ -1,3 +1,4 @@
+import {CommunicationPreferencesService,PreferenceChannel as PC,PreferenceMode as PM} from "../../../../packages/client/gen/crm/communications/v2/communication_preferences_pb.js";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {PhoneChannelsService,PhoneChannel as C,PhoneDirection as D,SmsProviderStatus as S,CallProviderStatus as K,PhoneObservationDisposition as O,SmsReplyState as R,CallMediaKind as MK,CallMediaState as MS} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
@@ -276,6 +277,17 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
   const replyState=async(id:string)=>(await replyList()).find(item=>item.replyId===id);
   const begin=(replyId:string,expected=1n)=>({replyId,transition:{case:"begin" as const,value:{}},precondition:pre(expected)});
   const cancel=(replyId:string,expected=1n)=>({replyId,transition:{case:"cancel" as const,value:{}},precondition:pre(expected)});
+  let preferenceVersion:bigint|undefined;
+  const configure=async(mode:PM,includeSupportReplies:boolean,dailyLimit?:number,quietHours?:{timezone:string;startMinute:number;endMinute:number})=>{
+    const result=await fixtureRpc(dispatch,CommunicationPreferencesService.method.saveContactPreferences,admin,{
+      partyId,channel:PC.SMS,mode,includeSupportReplies,
+      ...(dailyLimit===undefined?{}:{dailyLimit}),...(quietHours?{quietHours}:{}),
+      precondition:pre(preferenceVersion),
+    });
+    preferenceVersion=result.body.receipt?.resourceVersion;
+    assert.ok(preferenceVersion);
+  };
+  const preferenceAttempts=async()=>Number((await sql("SELECT COUNT(*) AS n FROM crm_contact_attempt_starts WHERE tenant='tenant-a' AND party_id=? AND channel='sms'",partyId))[0]?.n);
   const blocked=await createReply("w9-sms-grant-revoked");
   assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,admin,blocked)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,knownService,blocked)).status,403);
@@ -291,6 +303,8 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
   assert.equal((await replyState(blocked.replyId))?.state,R.QUEUED);
   await fixtureRpc(dispatch,rpc.transitionSmsReply,viewer,cancel(blocked.replyId));
   await fixtureRpc(dispatch,rpc.setSmsReplyGrant,admin,toggle(true,2n));
+  await configure(PM.AVOID,false);
+  const attemptsBefore=await preferenceAttempts();
   const pending=await createReply("w9-sms-confirmed","W9D one-shot SMS fixture body");
   await fixtureRpc(dispatch,rpc.queueSmsReply,viewer,pending);
   const start=begin(pending.replyId);
@@ -302,6 +316,8 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
   assert.equal((await fixtureRpc(dispatch,rpc.getPhoneMutationReceipt,knownService,{idempotencyKey:start.precondition.idempotencyKey})).body.confirmedMutation?.originalRequestId,firstPermit.body.receipt?.requestId);
   await fixtureRpc(dispatch,rpc.transitionSmsReply,viewer,{replyId:pending.replyId,transition:{case:"markUnknown",value:{}},precondition:pre(2n)});
   assert.equal((await replyState(pending.replyId))?.state,R.UNKNOWN);
+  assert.equal(await preferenceAttempts(),attemptsBefore+1);
+  await configure(PM.AVOID,true);
   assert.equal((await fixtureRpcError(dispatch,rpc.transitionSmsReply,knownService,begin(pending.replyId,3n))).status,409);
   assert.equal((await fixtureRpcError(dispatch,rpc.transitionSmsReply,viewer,cancel(pending.replyId,3n))).status,409);
   await fixtureRpc(dispatch,rpc.setPhoneSourceEnabled,admin,{sourceId:phoneReplySource,enabled:false,precondition:pre(1n)});
@@ -315,6 +331,13 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
   assert.equal((await replyState(pending.replyId))?.employeeIdentity,employeeIdentity);
   assert.equal((await fixtureRpc(dispatch,rpc.transitionSmsReply,knownService,confirm)).body.receipt?.replayed,true);
   await fixtureRpc(dispatch,rpc.setPhoneSourceEnabled,admin,{sourceId:phoneReplySource,enabled:true,precondition:pre(2n)});
+  assert.equal((await detail())?.canQueueSmsReply,false);
+  await configure(PM.NO_PREFERENCE,true,attemptsBefore+1);
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,viewer,await createReply("w9-sms-frequency-denied"))).status,403);
+  const minute=Math.floor(Number((await sql("SELECT unixepoch('now') AS seconds"))[0]?.seconds)/60)%1440;
+  await configure(PM.NO_PREFERENCE,true,undefined,{timezone:"UTC",startMinute:(minute+1320)%1440,endMinute:(minute+120)%1440});
+  assert.equal((await fixtureRpcError(dispatch,rpc.queueSmsReply,viewer,await createReply("w9-sms-quiet-denied"))).status,403);
+  await configure(PM.NO_PREFERENCE,false);
   // Provider delivery is independent evidence, correlated by the confirmed
   // original provider message ID. The local reply must not acquire a second bubble.
   const providerText="W9D different observed provider text";
@@ -368,6 +391,14 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
   }
   assert.deepEqual(await snapshot(),historyBefore);
   assert.equal((await detail())?.unread,false); // outbound evidence is not inbound unread
+  const preferenceRace=await createReply("w9-sms-preference-after-queue");
+  await fixtureRpc(dispatch,rpc.queueSmsReply,viewer,preferenceRace);
+  await configure(PM.AVOID,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionSmsReply,knownService,begin(preferenceRace.replyId))).status,403);
+  assert.equal((await replyState(preferenceRace.replyId))?.state,R.QUEUED);
+  assert.equal(await preferenceAttempts(),attemptsBefore+1);
+  await fixtureRpc(dispatch,rpc.transitionSmsReply,viewer,cancel(preferenceRace.replyId));
+  await configure(PM.NO_PREFERENCE,false);
   const deniedReply=await createReply("w9-sms-consent-denied");
   await fixtureRpc(dispatch,rpc.queueSmsReply,viewer,deniedReply);
   const scope={partyId,contactPointId,purpose:"customer_support",channel:CommunicationChannel.SMS};

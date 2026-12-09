@@ -1,3 +1,4 @@
+import {CommunicationPreferencesService,PreferenceChannel as PC,PreferenceMode as PM} from "../../../../packages/client/gen/crm/communications/v2/communication_preferences_pb.js";
 import assert from "node:assert/strict";
 import {randomUUID,createHash} from "node:crypto";
 import {WebChatService,WebChatHandling as H,WebChatMessageOrigin as O,WebChatReplyState as S} from "../../../../packages/client/gen/crm/communications/v2/web_chat_pb.js";
@@ -339,6 +340,21 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_support_case_events WHERE tenant='tenant-a' AND case_id=?",caseId),caseEventsBefore);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_web_chat_case_links WHERE tenant='tenant-a' AND thread_id=?",threadId))[0]?.n,3);
 
+  const preferenceRace=createReply("w9-webchat-preference-race",await version(),"W9D preference race");
+  await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,preferenceRace);
+  const preferenceRpc=CommunicationPreferencesService.method;
+  const preference=(await fixtureRpc(dispatch,preferenceRpc.saveContactPreferences,admin,{
+    partyId,channel:PC.WEB_CHAT,mode:PM.AVOID,includeSupportReplies:true,precondition:{idempotencyKey:randomUUID()},
+  })).body.receipt;
+  assert.ok(preference);
+  assert.equal((await fixtureRpcError(dispatch,rpc.transitionWebChatReply,knownService,begin(preferenceRace.replyId))).status,403);
+  assert.equal((await findReply(preferenceRace.replyId))?.state,S.QUEUED);
+  assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_contact_attempt_starts WHERE tenant='tenant-a' AND channel='web_chat' AND operation_id=?",preferenceRace.replyId))[0]?.n),0);
+  await fixtureRpc(dispatch,rpc.transitionWebChatReply,viewer,cancel(preferenceRace.replyId));
+  await fixtureRpc(dispatch,preferenceRpc.saveContactPreferences,admin,{
+    partyId,channel:PC.WEB_CHAT,mode:PM.NO_PREFERENCE,includeSupportReplies:false,
+    precondition:{idempotencyKey:randomUUID(),expectedVersion:preference.resourceVersion},
+  });
   const policyInput=createReply("w9-reply-consent-denied",await version(),"W9D consent race support reply");
   await fixtureRpc(dispatch,rpc.queueWebChatReply,viewer,policyInput);
   const scope={partyId,contactPointId,purpose:"customer_support",channel:CommunicationChannel.MESSAGING};
