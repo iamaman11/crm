@@ -2,8 +2,8 @@ syntax = "proto3";
 
 package crm.communications.v2;
 
-import "crm/core/v2/operation.proto";
 import "crm/communications/v2/telegram.proto";
+import "crm/core/v2/operation.proto";
 
 enum WebChatMessageOrigin {
   WEB_CHAT_MESSAGE_ORIGIN_UNSPECIFIED = 0;
