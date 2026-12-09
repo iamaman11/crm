@@ -39,6 +39,7 @@ export function DocumentCirculationPanel({document,allowDelivery}:{document:Comm
   return <section aria-label="Передача документа и свидетельства">
     <h3>Передача документа покупателю</h3>
     <p>Доступ предоставляется конкретной подписанной личности к выпущенной версии. Запрос подписи не означает её наличие.</p>
+    <p>CRM не отправляет письмо и не вызывает провайдера подписи: «Запросить подпись» фиксирует только внутреннее намерение. Ссылку получателю нужно передать отдельно.</p>
     <QueryNotice query={list}/><QueryNotice query={policy}/>
     {allowDelivery&&<section>
       <TextField label="Email получателя документа" value={recipient} onChange={e=>{setRecipient(e.target.value);deliveryMutation.changed();}}/>

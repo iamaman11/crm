@@ -140,7 +140,7 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
   };
   return <section aria-label="Внешние финансовые намерения">
     <h3>Внешний счёт и сверка источника</h3>
-    <p>CRM хранит намерение и неизменяемые наблюдения внешних источников. Это не платёжный шлюз: CRM не списывает и не переводит деньги. «Источник сообщил» и тестовые данные не означают подтверждённую оплату и не меняют бухгалтерскую сверку заказа.</p>
+    <p>CRM хранит внутреннее намерение и неизменяемые наблюдения внешних источников. CRM не инициирует платёж и не вызывает внешний источник автоматически. Это не платёжный шлюз: CRM не списывает и не переводит деньги. «Источник сообщил» и тестовые данные не означают подтверждённую оплату и не меняют бухгалтерскую сверку заказа.</p>
     <QueryNotice query={list}/>
     {list.data?.reconciliations.map(item=><div key={item.reconciliationId}>
       <p><strong>{directionLabel(item.direction)}</strong> · {orderMoney(order.quoteCalculation,item.amount)} · {sourceLabel(item.sourceSystem)} · {statusLabel(item.status)}</p>
