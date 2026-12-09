@@ -11,6 +11,7 @@ export function BuyerQuoteScreen({grantId,grantVersion}:{grantId:string;grantVer
   const [confirmed,setConfirmed]=useState(false);
   const mutation=useMutation({
     storageKey:"crm.buyer.pending.v1:"+grantId,
+    readOnlyRecovery:true,
     lookup:async({key},signal)=>(await api.quotes.getBuyerQuote({
       grantId,expectedGrantVersion:grantVersion,receiptIdempotencyKey:key
     },{signal,headers:{"x-crm-buyer-grant":grantId}})).confirmedMutation,
