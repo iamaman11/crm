@@ -1,0 +1,73 @@
+syntax = "proto3";
+
+package crm.communications.v2;
+
+import "crm/core/v2/operation.proto";
+
+enum PreferenceChannel {
+  PREFERENCE_CHANNEL_UNSPECIFIED = 0;
+  PREFERENCE_CHANNEL_TELEGRAM = 1;
+  PREFERENCE_CHANNEL_EMAIL = 2;
+  PREFERENCE_CHANNEL_WEB_CHAT = 3;
+  PREFERENCE_CHANNEL_SMS = 4;
+  PREFERENCE_CHANNEL_TELEPHONY = 5;
+}
+enum PreferenceMode {
+  PREFERENCE_MODE_UNSPECIFIED = 0;
+  PREFERENCE_MODE_NO_PREFERENCE = 1;
+  PREFERENCE_MODE_PREFERRED = 2;
+  PREFERENCE_MODE_AVOID = 3;
+}
+message QuietHoursRule {
+  string timezone = 1;
+  uint32 start_minute = 2;
+  uint32 end_minute = 3;
+}
+message ContactPreferenceSettings {
+  string party_id = 1;
+  PreferenceChannel channel = 2;
+  PreferenceMode mode = 3;
+  bool include_support_replies = 4;
+  QuietHoursRule quiet_hours = 5;
+  optional uint32 daily_limit = 6;
+  int64 version = 7;
+}
+message SaveContactPreferencesRequest {
+  string party_id = 1;
+  PreferenceChannel channel = 2;
+  PreferenceMode mode = 3;
+  bool include_support_replies = 4;
+  QuietHoursRule quiet_hours = 5;
+  optional uint32 daily_limit = 6;
+  crm.core.v2.MutationPrecondition precondition = 7;
+}
+message SaveContactPreferencesResponse {
+  string preference_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetContactPreferencesRequest {
+  string party_id = 1;
+  PreferenceChannel channel = 2;
+}
+message GetContactPreferencesResponse {
+  string preference_id = 1;
+  ContactPreferenceSettings settings = 2;
+}
+message GetPreferenceReceiptRequest {
+  string idempotency_key = 1;
+}
+message GetPreferenceReceiptResponse {
+  string resource_id = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+service CommunicationPreferencesService {
+  rpc SaveContactPreferences(SaveContactPreferencesRequest) returns (SaveContactPreferencesResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetContactPreferences(GetContactPreferencesRequest) returns (GetContactPreferencesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetPreferenceReceipt(GetPreferenceReceiptRequest) returns (GetPreferenceReceiptResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

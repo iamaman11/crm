@@ -494,6 +494,21 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.MessageCompositionService.GetCompositionReceipt
+    - id: communications.preferences.save-contact-preferences
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.CommunicationPreferencesService.SaveContactPreferences
+    - id: communications.preferences.get-contact-preferences
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.CommunicationPreferencesService.GetContactPreferences
+    - id: communications.preferences.get-preference-receipt
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.CommunicationPreferencesService.GetPreferenceReceipt
   events: []
   objects:
     - communications.telegram_account
@@ -532,6 +547,7 @@ provides:
     - communications.sms_reply
     - communications.message_template
     - communications.employee_signature
+    - communications.contact_preferences
   ui_extensions: []
 consumes:
   capabilities: []
@@ -574,6 +590,7 @@ storage:
     - communications.sms_reply
     - communications.message_template
     - communications.employee_signature
+    - communications.contact_preferences
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -626,3 +643,4 @@ lifecycle:
     - communications.sms_reply
     - communications.message_template
     - communications.employee_signature
+    - communications.contact_preferences

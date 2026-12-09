@@ -18,6 +18,8 @@ pub use external_calendar::*;
 pub use external_channel::*;
 pub use preferences::*;
 
+pub const CONTACT_PREFERENCES_RECORD_TYPE: &str = "communications.contact_preferences";
+
 pub const MODULE_ID: &str = "crm.communications";
 pub const ACCOUNT_RECORD_TYPE: &str = "communications.telegram_account";
 pub const EMAIL_ACCOUNT_RECORD_TYPE: &str = "communications.email_account";

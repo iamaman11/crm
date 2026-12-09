@@ -21,6 +21,7 @@ import { ConsentAuthorizationService } from "../gen/crm/consents/v2/consent_pb.j
 import { EmailInboxService, TelegramAccountService, TelegramInboxService } from "../gen/crm/communications/v2/telegram_pb.js";
 import { ExternalCalendarService } from "../gen/crm/communications/v2/external_calendar_pb.js";
 import { WebChatService } from "../gen/crm/communications/v2/web_chat_pb.js";
+import { CommunicationPreferencesService } from "../gen/crm/communications/v2/communication_preferences_pb.js";
 import { MessageCompositionService } from "../gen/crm/communications/v2/message_composition_pb.js";
 import { PhoneChannelsService } from "../gen/crm/communications/v2/phone_channels_pb.js";
 import { LeadService } from "../gen/crm/sales/v2/lead_pb.js";
@@ -292,6 +293,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     emailInbox: createClient(EmailInboxService, transport),
     externalCalendar: createClient(ExternalCalendarService, transport),
     webChat: createClient(WebChatService, transport),
+    communicationPreferences: createClient(CommunicationPreferencesService, transport),
     messageComposition: createClient(MessageCompositionService, transport),
     phoneChannels: createClient(PhoneChannelsService, transport),
     leads: createClient(LeadService, transport),
@@ -403,3 +405,6 @@ export { PhoneChannel, PhoneDirection, SmsProviderStatus, CallProviderStatus, Ph
 
 export type { MessageTemplate, EmployeeSignature } from "../gen/crm/communications/v2/message_composition_pb.js";
 export { CompositionChannel } from "../gen/crm/communications/v2/message_composition_pb.js";
+
+export { PreferenceChannel, PreferenceMode } from "../gen/crm/communications/v2/communication_preferences_pb.js";
+export type { ContactPreferenceSettings, QuietHoursRule } from "../gen/crm/communications/v2/communication_preferences_pb.js";

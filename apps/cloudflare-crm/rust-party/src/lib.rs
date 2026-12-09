@@ -63,6 +63,8 @@ mod web_chat;
 #[cfg(feature = "native")]
 mod message_composition;
 #[cfg(feature = "native")]
+mod communication_preferences;
+#[cfg(feature = "native")]
 mod phone_channels;
 #[cfg(feature = "native")]
 mod identity_resolution;
@@ -442,6 +444,24 @@ impl RpcPolicy {
 
 #[cfg(feature = "native")]
 const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
+    (
+        "/crm.communications.v2.CommunicationPreferencesService/SaveContactPreferences",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.CommunicationPreferencesService/GetContactPreferences",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.CommunicationPreferencesService/GetPreferenceReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
     (
         "/crm.communications.v2.MessageCompositionService/SaveMessageTemplate",
         RpcPolicy {

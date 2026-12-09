@@ -1676,3 +1676,72 @@ CREATE TRIGGER crm_signature_update_receipt AFTER UPDATE ON crm_employee_signatu
 END;
 CREATE TRIGGER crm_signature_no_delete BEFORE DELETE ON crm_employee_signatures
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_COMPOSITION_RETAINED'); END;
+
+
+-- Contact preferences supplement, never replace, the original Consent owner.
+CREATE TABLE crm_contact_preference_receipts (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ idem_key TEXT NOT NULL,
+ actor_identity TEXT NOT NULL,
+ resource_id TEXT NOT NULL,
+ resource_version INTEGER NOT NULL CHECK(resource_version>0),
+ command_digest TEXT NOT NULL,
+ original_request_id TEXT NOT NULL,
+ PRIMARY KEY(tenant,idem_key)
+);
+CREATE TRIGGER crm_contact_preference_receipt_no_update BEFORE UPDATE ON crm_contact_preference_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_contact_preference_receipt_no_delete BEFORE DELETE ON crm_contact_preference_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_RECEIPT_RETAINED'); END;
+CREATE TABLE crm_contact_preferences (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ preference_id TEXT NOT NULL,
+ party_id TEXT NOT NULL,
+ channel TEXT NOT NULL CHECK(channel IN ('telegram','email','web_chat','sms','telephony')),
+ preference TEXT NOT NULL CHECK(preference IN ('none','preferred','avoid')),
+ include_support INTEGER NOT NULL CHECK(include_support IN (0,1)),
+ timezone TEXT,
+ quiet_start INTEGER,
+ quiet_end INTEGER,
+ daily_limit INTEGER CHECK(daily_limit IS NULL OR daily_limit BETWEEN 1 AND 4294967295),
+ version INTEGER NOT NULL CHECK(version>0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,preference_id),
+ UNIQUE(tenant,party_id,channel),
+ CHECK((timezone IS NULL AND quiet_start IS NULL AND quiet_end IS NULL)
+ OR (timezone IS NOT NULL AND length(timezone) BETWEEN 1 AND 128
+ AND quiet_start IS NOT NULL AND quiet_end IS NOT NULL
+ AND quiet_start BETWEEN 0 AND 1439 AND quiet_end BETWEEN 0 AND 1439 AND quiet_start<>quiet_end))
+);
+CREATE TRIGGER crm_contact_preference_insert_guard BEFORE INSERT ON crm_contact_preferences BEGIN
+ SELECT CASE WHEN NEW.version<>1
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+ AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.party_id)
+ THEN RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_AUTHORITY') END;
+END;
+CREATE TRIGGER crm_contact_preference_update_guard BEFORE UPDATE ON crm_contact_preferences BEGIN
+ SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.preference_id<>OLD.preference_id OR NEW.party_id<>OLD.party_id
+ OR NEW.channel<>OLD.channel OR NEW.version<>OLD.version+1
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+ AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.party_id)
+ THEN RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_UPDATE_FENCE') END;
+END;
+CREATE TRIGGER crm_contact_preference_no_delete BEFORE DELETE ON crm_contact_preferences
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_RETAINED'); END;
+CREATE TRIGGER crm_contact_preference_insert_receipt AFTER INSERT ON crm_contact_preferences BEGIN
+ INSERT INTO crm_contact_preference_receipts(tenant,idem_key,actor_identity,resource_id,resource_version,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.actor_identity,NEW.preference_id,NEW.version,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.preferences.save',NEW.preference_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE TRIGGER crm_contact_preference_update_receipt AFTER UPDATE ON crm_contact_preferences BEGIN
+ INSERT INTO crm_contact_preference_receipts(tenant,idem_key,actor_identity,resource_id,resource_version,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.actor_identity,NEW.preference_id,NEW.version,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.preferences.save',NEW.preference_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
