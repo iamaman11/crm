@@ -470,6 +470,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   await verifySearchDiscoveryScale({dispatch:rpcFetch,sql,testHarness,admin,viewer,tenantB,
     reviewer:jwt(reviewerEmail),reviewerEmail,sourceSha,orderId:issuedDocument.source_id,accountId:issuedDocument.account_id});
   await verifySalesStageRules({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,base,sourceSha});
-  await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,dealId,customerAccountId:accountId,base,sourceSha});
+  await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,customerAccountId:accountId,base,sourceSha});
 
 });
