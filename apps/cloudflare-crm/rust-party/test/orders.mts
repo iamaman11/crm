@@ -325,7 +325,7 @@ export async function verifyOrders(f:Fixture){
   const firstObservation={
     status:OrderFinancialObservationStatus.UNKNOWN,origin:OrderFinancialEvidenceOrigin.MANUAL,
     sourceEventReference:"manual:no-response/"+randomUUID(),sourceSequence:1n,
-    amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()-1000),
+    amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()),
     evidenceReference:"bank-statement/page-1/row-1",reason:"No source response; preserve UNKNOWN"
   };
   const observeInput={reconciliationId:financialId,action:OrderFinancialAction.OBSERVE,
@@ -408,7 +408,7 @@ export async function verifyOrders(f:Fixture){
   await sql("CREATE TRIGGER fixture_financial_observation_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='orders.financial_reconciliation.observe' BEGIN SELECT RAISE(ABORT,'FIXTURE_FINANCIAL_OBSERVATION_AUDIT_ABORT'); END");
   try{
     assert.equal((await fixtureRpcError(dispatch,rpc.recordOrderFinancialObservation,admin,faultObservationInput)).status,503);
-    assert.deepEqual(await sql("SELECT version,status FROM crm_order_financial_reconciliation_heads WHERE tenant=? AND reconciliation_id=?","tenant-a",faultFinancialId),
+    assert.deepEqual(await sql("SELECT version,json_extract(state,'$.status') status FROM crm_order_financial_reconciliation_heads WHERE tenant=? AND reconciliation_id=?","tenant-a",faultFinancialId),
       [{version:1,status:"requested"}]);
     assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_financial_reconciliation_events WHERE tenant=? AND reconciliation_id=?","tenant-a",faultFinancialId))[0]?.n,1);
     assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",faultFinancialId))[0]?.n,1);
@@ -470,7 +470,7 @@ export async function verifyOrders(f:Fixture){
   });
   assert.equal(nextFinancialList.body.reconciliations.length,1);
   assert.notEqual(nextFinancialList.body.reconciliations[0]?.reconciliationId,firstFinancialList.body.reconciliations[0]?.reconciliationId);
-  assert.equal((await fixtureRpcError(dispatch,rpc.listOrderFinancialReconciliations,tenantB,{orderId,page:{pageSize:10}})).status,404);
+  assert.equal((await fixtureRpc(dispatch,rpc.listOrderFinancialReconciliations,tenantB,{orderId,page:{pageSize:10}})).body.reconciliations.length,0);
 
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId})).body.settlement,financialBaseline);
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId})).body.order,financialOrderBaseline);
