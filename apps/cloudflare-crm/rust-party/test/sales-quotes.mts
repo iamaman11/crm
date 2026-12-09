@@ -643,8 +643,10 @@ async function verifyBuyerBrowser(
       await page.getByRole("button",{name:"Принять предложение",exact:true}).click();
       await page.getByRole("button",{name:"Проверить результат записи",exact:true}).waitFor();
       assert.equal(committed.length,1);
-      assert.ok(committed[0].requestId);
-      const raw=committed[0].raw;
+      const captured=committed[0];
+      assert.ok(captured);
+      assert.ok(captured.requestId);
+      const raw=captured.raw;
       const input={
         grantId:raw.grantId??grantId,
         expectedGrantVersion:BigInt(raw.expectedGrantVersion??grantVersion),
@@ -660,7 +662,7 @@ async function verifyBuyerBrowser(
       assert.equal(input.quoteRevision,1n);
       assert.equal(input.termsSha256,termsSha256);
       assert.ok(input.precondition.idempotencyKey.length>=8);
-      const requestId=committed[0].requestId;
+      const requestId=captured.requestId;
       assert.ok(requestId);
       page.once("dialog",dialog=>void dialog.accept());
       const reload=page.waitForResponse(result=>
