@@ -396,5 +396,5 @@ export function decodeCrmError(error: unknown): CrmFailure {
   return {outcome,text,requestId,domainCode,fieldViolations};
 }
 
-export type { PhoneSource, PhoneThread, PhoneRecord, PhoneEventEvidence, SmsReply, SmsReplyGrant, PhoneTimelineEntry } from "../gen/crm/communications/v2/phone_channels_pb.js";
-export { PhoneChannel, PhoneDirection, SmsProviderStatus, CallProviderStatus, PhoneObservationDisposition, SmsReplyState } from "../gen/crm/communications/v2/phone_channels_pb.js";
+export type { PhoneSource, PhoneThread, PhoneRecord, PhoneEventEvidence, SmsReply, SmsReplyGrant, PhoneTimelineEntry, CallMediaReference } from "../gen/crm/communications/v2/phone_channels_pb.js";
+export { PhoneChannel, PhoneDirection, SmsProviderStatus, CallProviderStatus, PhoneObservationDisposition, SmsReplyState, CallMediaKind, CallMediaState } from "../gen/crm/communications/v2/phone_channels_pb.js";

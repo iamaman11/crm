@@ -156,7 +156,63 @@ fn write_timeline(row:owner::Timeline)->std::result::Result<wire::PhoneTimelineE
     };
     Ok(wire::PhoneTimelineEntry{entry_id:row.entry_id,occurred_at_unix_nanos:row.occurred_at,value:Some(value),..Default::default()})
 }
+fn read_media_kind(value:buffa::EnumValue<wire::CallMediaKind>)->std::result::Result<owner::MediaKind,ConnectError>{
+    use wire::CallMediaKind as W;
+    if value==W::CALL_MEDIA_KIND_RECORDING{Ok(owner::MediaKind::Recording)}
+    else if value==W::CALL_MEDIA_KIND_TRANSCRIPT{Ok(owner::MediaKind::Transcript)}
+    else{Err(error(owner::Error::Invalid))}
+}
+fn write_media(row:owner::MediaReference)->wire::CallMediaReference{
+    use wire::{CallMediaKind as K,CallMediaState as S};
+    let kind=match row.kind{owner::MediaKind::Recording=>K::CALL_MEDIA_KIND_RECORDING,owner::MediaKind::Transcript=>K::CALL_MEDIA_KIND_TRANSCRIPT};
+    let state=match row.state{
+        owner::MediaState::Awaiting=>S::CALL_MEDIA_STATE_AWAITING_SOURCE,
+        owner::MediaState::Observed=>S::CALL_MEDIA_STATE_OBSERVED,
+        owner::MediaState::Revoked=>S::CALL_MEDIA_STATE_REVOKED,
+        owner::MediaState::Expired=>S::CALL_MEDIA_STATE_EXPIRED,
+        owner::MediaState::Restricted=>S::CALL_MEDIA_STATE_RESTRICTED,
+    };
+    wire::CallMediaReference{authorization_id:row.authorization_id,record_id:row.record_id,kind:kind.into(),
+        reader_identity:row.reader_identity,access_until_unix_nanos:row.access_until,version:row.version,state:state.into(),
+        provider_artifact_id:row.provider_artifact_id,media_type:row.media_type,size_bytes:row.size_bytes,..Default::default()}
+}
 impl wire::PhoneChannelsService for PhoneChannelsV2Service{
+    #[worker::send]
+    async fn authorize_call_media(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::AuthorizeCallMediaRequest>)->ServiceResult<wire::AuthorizeCallMediaResponse>{
+        let input=req.to_owned_message();
+        let(key,_)=wire_precondition(input.precondition.as_option(),true)?;
+        let saved=owner::authorize_media(&self.env,&self.op(&key),owner::MediaAuthorization{
+            authorization_id:input.authorization_id,thread_id:input.thread_id,record_id:input.record_id,kind:read_media_kind(input.kind)?,
+            reader_identity:input.reader_identity,authority_reference:input.authority_reference,access_until:input.access_until_unix_nanos,
+        }).await.map_err(error)?;
+        RpcResponse::ok(wire::AuthorizeCallMediaResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn revoke_call_media(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RevokeCallMediaRequest>)->ServiceResult<wire::RevokeCallMediaResponse>{
+        let input=req.to_owned_message();
+        let(key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let saved=owner::revoke_media(&self.env,&self.op(&key),&input.authorization_id,expected.ok_or_else(||error(owner::Error::Invalid))?).await.map_err(error)?;
+        RpcResponse::ok(wire::RevokeCallMediaResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn observe_call_media(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ObserveCallMediaRequest>)->ServiceResult<wire::ObserveCallMediaResponse>{
+        let input=req.to_owned_message();
+        let(key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let saved=owner::observe_media(&self.env,&self.op(&key),owner::MediaObservation{
+            authorization_id:input.authorization_id,source_id:input.source_id,source_version:input.source_version,
+            provider_event_id:input.provider_event_id,provider_artifact_id:input.provider_artifact_id,media_type:input.media_type,
+            size_bytes:input.size_bytes,expected:expected.ok_or_else(||error(owner::Error::Invalid))?,
+        }).await.map_err(error)?;
+        RpcResponse::ok(wire::ObserveCallMediaResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    }
+    #[worker::send]
+    async fn list_call_media(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListCallMediaRequest>)->ServiceResult<wire::ListCallMediaResponse>{
+        let input=req.to_owned_message();
+        let(cursor,size)=page(input.page.as_option());
+        let result=owner::list_media(&self.env,&self.actor,&input.thread_id,&input.record_id,cursor,size).await.map_err(error)?;
+        RpcResponse::ok(wire::ListCallMediaResponse{references:result.items.into_iter().map(write_media).collect(),
+            page_info:Some(page_info(result.next)).into(),..Default::default()})
+    }
     #[worker::send]
     async fn set_phone_case_link(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::SetPhoneCaseLinkRequest>)->ServiceResult<wire::SetPhoneCaseLinkResponse>{
         use wire::set_phone_case_link_request::Target;

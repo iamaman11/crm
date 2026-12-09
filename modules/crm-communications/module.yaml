@@ -449,6 +449,26 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.PhoneChannelsService.ListPhoneTimeline
+    - id: communications.phone.authorize-call-media
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.AuthorizeCallMedia
+    - id: communications.phone.revoke-call-media
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.RevokeCallMedia
+    - id: communications.phone.observe-call-media
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ObserveCallMedia
+    - id: communications.phone.list-call-media
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PhoneChannelsService.ListCallMedia
   events: []
   objects:
     - communications.telegram_account
@@ -481,6 +501,8 @@ provides:
     - communications.phone_assignment_event
     - communications.phone_case_link
     - communications.phone_read_event
+    - communications.call_media_authorization
+    - communications.call_media_observation
     - communications.sms_reply_grant
     - communications.sms_reply
   ui_extensions: []
@@ -519,6 +541,8 @@ storage:
     - communications.phone_assignment_event
     - communications.phone_case_link
     - communications.phone_read_event
+    - communications.call_media_authorization
+    - communications.call_media_observation
     - communications.sms_reply_grant
     - communications.sms_reply
   private_state_namespaces:
@@ -567,5 +591,7 @@ lifecycle:
     - communications.phone_assignment_event
     - communications.phone_case_link
     - communications.phone_read_event
+    - communications.call_media_authorization
+    - communications.call_media_observation
     - communications.sms_reply_grant
     - communications.sms_reply
