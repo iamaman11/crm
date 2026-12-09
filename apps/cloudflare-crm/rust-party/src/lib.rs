@@ -2848,7 +2848,9 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.orders.v2.OrderService/RecordOrderFinancialObservation",
-        RpcPolicy { permission: RpcPermission::Write },
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
     ),
     (
         "/crm.orders.v2.OrderService/GetOrderFinancialReconciliation",
@@ -2858,7 +2860,9 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.orders.v2.OrderService/ListOrderFinancialReconciliations",
-        RpcPolicy { permission: RpcPermission::Read },
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
     ),
     (
         "/crm.orders.v2.OrderService/GetOrderSettlement",

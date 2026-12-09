@@ -545,7 +545,6 @@ impl OrdersV2Service {
     }
 }
 
-
 fn financial_source(
     value: buffa::EnumValue<wire::OrderFinancialSourceSystem>,
 ) -> std::result::Result<FinancialSourceSystem, ConnectError> {
