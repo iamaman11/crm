@@ -1,3 +1,5 @@
+import {CompositionChannel} from "@ultimate-crm/client/cloudflare";
+import {CompositionTools} from "./CompositionTools";
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FeedbackPanel,PageHeader} from "@ultimate-crm/ui";
 import {
@@ -306,6 +308,7 @@ function Chat({conversationId,entryKey:exactEntryKey,partyId,onChanged}:{convers
       <textarea id="telegram-message" rows={3} value={text}
         disabled={!canReply||mutation.pending||mutation.busy} maxLength={8192}
         onChange={event=>{setText(event.target.value);mutation.changed();}}/>
+      <CompositionTools channel={CompositionChannel.TELEGRAM} disabled={!canReply||mutation.pending||mutation.busy} onInsert={value=>{setText(previous=>previous?previous+"\n"+value.body:value.body);mutation.changed();}}/>
       <div className={styles.heading}>
         <small>{[...text].length}/4096</small>
         <Button type="submit" disabled={!canReply||mutation.pending||mutation.busy||!text.trim()||[...text].length>4096}>

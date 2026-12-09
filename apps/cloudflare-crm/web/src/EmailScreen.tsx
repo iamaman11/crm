@@ -1,3 +1,5 @@
+import {CompositionChannel} from "@ultimate-crm/client/cloudflare";
+import {CompositionTools} from "./CompositionTools";
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,FeedbackPanel} from "@ultimate-crm/ui";
 import {EmailAccountMode,EmailDraftState,EmailGrantPermission,EmailObservationDirection,EmailThreadState,AttachmentAvailability,MemberRole,
@@ -147,6 +149,7 @@ function DraftComposer({account,parent,observation,refresh,admin}:{account:Email
         onChange={event=>{setSubject(event.target.value);mutation.changed();}}/></label>
       <label>Текст письма<textarea aria-label="Текст письма" rows={5} value={body} disabled={disabled}
         onChange={event=>{setBody(event.target.value);mutation.changed();}}/></label>
+      <CompositionTools channel={CompositionChannel.EMAIL} disabled={disabled} onInsert={value=>{setBody(previous=>previous?previous+"\n"+value.body:value.body);if(value.subject!==undefined&&!subject)setSubject(value.subject);mutation.changed();}}/>
       {admin&&<label><input type="checkbox" checked={link} disabled={disabled}
         onChange={event=>{setLink(event.target.checked);mutation.changed();}}/> Привязать клиента после ручной проверки</label>}
       {admin&&link&&<>

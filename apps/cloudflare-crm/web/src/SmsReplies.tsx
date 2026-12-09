@@ -1,3 +1,5 @@
+import {CompositionChannel} from "@ultimate-crm/client/cloudflare";
+import {CompositionTools} from "./CompositionTools";
 import {useCallback,useState,type ReactNode} from "react";
 import {Button,Card} from "@ultimate-crm/ui";
 import {ContactPointKind,SmsReplyState as S,type SmsReply,type SmsReplyGrant,type PhoneThread} from "@ultimate-crm/client/cloudflare";
@@ -144,6 +146,7 @@ export function SmsReplyComposer({thread,refresh}:{thread:PhoneThread;refresh:Re
     }}>
       <label>Ответ на SMS<textarea rows={4} maxLength={1600} value={body} disabled={disabled}
         onChange={event=>{setBody(event.target.value);mutation.changed();}}/></label>
+      <CompositionTools channel={CompositionChannel.SMS} disabled={disabled} onInsert={value=>{setBody(previous=>previous?previous+"\n"+value.body:value.body);mutation.changed();}}/>
       <p>Постановка в очередь не подтверждает отправку.</p>
       <Button type="submit" disabled={disabled||!body.trim()}>Поставить SMS в очередь</Button>
     </form>:<p>Новый ответ недоступен: проверьте входящее обращение, подтверждённый контакт, назначение, разрешение и коммуникационные ограничения.</p>}

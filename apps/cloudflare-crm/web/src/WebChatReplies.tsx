@@ -1,3 +1,5 @@
+import {CompositionChannel} from "@ultimate-crm/client/cloudflare";
+import {CompositionTools} from "./CompositionTools";
 import {useCallback,useState} from "react";
 import {Button,Card} from "@ultimate-crm/ui";
 import {WebChatReplyState as S,type WebChatReply,type WebChatReplyGrant,type WebChatThread} from "@ultimate-crm/client/cloudflare";
@@ -128,6 +130,7 @@ export function WebChatReplyComposer({thread,refresh}:{thread:WebChatThread;refr
     }}>
       <label>Ответ посетителю<textarea value={body} rows={4} maxLength={16000} disabled={disabled}
         onChange={e=>{setBody(e.target.value);mutation.changed();}}/></label>
+      <CompositionTools channel={CompositionChannel.WEB_CHAT} disabled={disabled} onInsert={value=>{setBody(previous=>previous?previous+"\n"+value.body:value.body);mutation.changed();}}/>
       <p>Ответ будет поставлен в очередь. Факт отправки появится только после подтверждения источника.</p>
       <Button type="submit" disabled={disabled||!body.trim()}>Поставить ответ в очередь</Button>
     </form>:<p>Ответ недоступен: проверьте назначение, разрешение сайта и коммуникационные ограничения.</p>}
