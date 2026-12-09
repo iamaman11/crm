@@ -750,7 +750,11 @@ async function verifyBuyerBrowserInvalidation(
       const initialResponse=await initial;
       assert.equal(initialResponse.status(),200);
       assert.equal(initialResponse.headers()["x-crm-source-sha"],f.sourceSha);
-      await page.getByRole("button",{name:"Принять предложение",exact:true}).waitFor();
+      const accept=page.getByRole("button",{name:"Принять предложение",exact:true});
+      await accept.waitFor();
+      assert.equal(await accept.isEnabled(),false,"Buyer must explicitly acknowledge the exact terms");
+      await page.getByLabel("Я ознакомился с этой редакцией и суммой.").check();
+      assert.equal(await accept.isEnabled(),true,"Acknowledged buyer can attempt the decision before grant invalidation");
       await invalidate();
       const decision=page.waitForResponse(response=>
         response.url().endsWith("/crm.sales.v2.QuoteService/DecideBuyerQuote")&&response.request().method()==="POST");
