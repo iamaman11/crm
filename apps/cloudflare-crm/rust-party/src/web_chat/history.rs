@@ -51,6 +51,7 @@ struct HistoryRow {
     body_ciphertext:Option<Vec<u8>>,
     nonce:Option<Vec<u8>>,
     key_version:Option<u32>,
+    attachments_json:Option<String>,
     reply_id:Option<String>,
     employee_identity:Option<String>,
     reply_state:Option<String>,
@@ -67,6 +68,7 @@ pub(crate) struct Timeline {
     pub sequence:Option<i64>,
     pub occurred_at:i64,
     pub value:TimelineValue,
+    pub attachments:Option<Vec<Attachment>>,
 }
 fn parse_number(value:&str)->Result<i64>{
     value.parse().map_err(|_|Error::Storage)
@@ -109,7 +111,7 @@ pub(crate) async fn timeline(
     let selected=thread(&db,actor,thread_id).await?.ok_or(Error::NotFound)?;
     let rows=statement(&db,
         "SELECT h.entry_id,CAST(h.sort_at AS TEXT) sort_at,h.sort_key,h.provider_event_id,\
-        CAST(h.provider_sequence AS TEXT) provider_sequence,h.kind,h.provider_message_id,h.body_ciphertext,h.nonce,h.key_version,\
+        CAST(h.provider_sequence AS TEXT) provider_sequence,h.kind,h.provider_message_id,h.body_ciphertext,h.nonce,h.key_version,h.attachments_json,\
         h.reply_id,h.employee_identity,h.reply_state,CAST(h.reply_version AS TEXT) reply_version,h.provider_receipt_id \
         FROM crm_web_chat_timeline h JOIN crm_web_chat_source_readers a ON a.tenant=h.tenant AND a.source_id=h.source_id \
         AND a.identity=?2 WHERE h.tenant=?1 AND h.thread_id=?3 AND (?7 IS NULL OR h.entry_id=?7) \
@@ -145,9 +147,13 @@ pub(crate) async fn timeline(
                 _=>return Err(Error::Storage),
             }
         };
+        let attachments=row.attachments_json.as_deref().map(|raw|{
+            let values:Vec<Attachment>=serde_json::from_str(raw).map_err(|_|Error::Storage)?;
+            canonical_attachments(values).map_err(|_|Error::Storage)
+        }).transpose()?;
         items.push(Timeline{entry_id:row.entry_id,provider_event_id:row.provider_event_id,
             sequence:row.provider_sequence.as_deref().map(parse_number).transpose()?,
-            occurred_at,value});
+            occurred_at,value,attachments});
     }
     // A read across decrypt awaits may not return a stale reply outcome or
     // survive a lost membership/source permission. Only one bounded recheck.

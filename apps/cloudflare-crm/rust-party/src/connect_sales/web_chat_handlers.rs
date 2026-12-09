@@ -99,8 +99,16 @@ fn timeline(row:owner::Timeline)->std::result::Result<wire::WebChatTimelineEntry
         owner::TimelineValue::Observation(owner::EventKind::Handoff)=>Entry::Handoff(wire::WebChatObservedHandoff::default().into()),
         owner::TimelineValue::Reply(reply)=>Entry::Reply(write_reply(reply)?.into()),
     };
+    let attachment_metadata_observed=row.attachments.is_some();
+    let attachments=row.attachments.unwrap_or_default().into_iter().map(|value|{
+        let size_bytes=value.size_bytes.as_deref().map(str::parse::<u64>).transpose().map_err(|_|error(owner::Error::Storage))?;
+        let attachment_id=crate::telegram_messages::stable_id("web-chat-attachment",&[&row.entry_id,&value.provider_attachment_id]);
+        Ok(wire::WebChatAttachmentMetadata{attachment_id,source_entry_id:row.entry_id.clone(),
+            provider_attachment_id:value.provider_attachment_id,media_type:value.media_type,size_bytes,
+            availability:wire::AttachmentAvailability::ATTACHMENT_AVAILABILITY_METADATA_ONLY.into(),..Default::default()})
+    }).collect::<std::result::Result<Vec<_>,ConnectError>>()?;
     Ok(wire::WebChatTimelineEntry{entry_id:row.entry_id,provider_event_id:row.provider_event_id,
-        provider_sequence:row.sequence,occurred_at_unix_nanos:row.occurred_at,entry:Some(entry),..Default::default()})
+        provider_sequence:row.sequence,occurred_at_unix_nanos:row.occurred_at,entry:Some(entry),attachments,attachment_metadata_observed,..Default::default()})
 }
 impl WebChatV2Service {
     fn op<'a>(&'a self,key:&'a str)->owner::Mutation<'a>{
@@ -223,16 +231,22 @@ impl wire::WebChatService for WebChatV2Service {
         let input=req.to_owned_message();
         let pre=input.precondition.as_option();
         let(key,expected)=wire_precondition(pre,pre.and_then(|p|p.expected_version).is_none())?;
-        let event=match input.event.as_ref(){
-            Some(Event::Message(message))=>read_message(message)?,
-            Some(Event::Handoff(_))=>owner::EventKind::Handoff,
+        let (event,attachments)=match input.event.as_ref(){
+            Some(Event::Message(message))=>{
+                let attachments=message.attachment_observations.as_option().map(|set|set.attachments.iter().map(|value|owner::Attachment{
+                    provider_attachment_id:value.provider_attachment_id.clone(),media_type:value.media_type.clone(),
+                    size_bytes:value.size_bytes.map(|n|n.to_string()),
+                }).collect());
+                (read_message(message)?,attachments)
+            },
+            Some(Event::Handoff(_))=>(owner::EventKind::Handoff,None),
             None=>return Err(error(owner::Error::Invalid)),
         };
         let saved=owner::observe(&self.env,&self.op(&key),owner::Observation{
             source_id:input.source_id,source_version:input.source_version,site_origin:input.site_origin,
             provider_thread_id:input.provider_thread_id,participant_source_id:input.participant_source_id,
             provider_event_id:input.provider_event_id,sequence:input.provider_sequence,
-            occurred_at:input.occurred_at_unix_nanos,event,expected,
+            occurred_at:input.occurred_at_unix_nanos,event,attachments,expected,
         }).await.map_err(error)?;
         RpcResponse::ok(wire::ObserveWebChatEventResponse{thread_id:saved.resource_id.clone(),
             receipt:Some(self.receipt(&saved)?).into(),..Default::default()})

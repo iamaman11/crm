@@ -238,6 +238,36 @@ pub(super) async fn get_thread(env:&Env,actor:&Actor,key:&str)->Result<Thread>{
     thread(&db(env)?,actor,key).await?.ok_or(Error::NotFound)
 }
 
+// Only provider observation metadata; never a FileId, URL, storage key,
+// filename, scan result or authorization to obtain the bytes.
+#[derive(Clone, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Attachment {
+    pub provider_attachment_id:String,
+    pub media_type:String,
+    pub size_bytes:Option<String>,
+}
+pub(crate) fn canonical_attachments(mut values:Vec<Attachment>)->Result<Vec<Attachment>>{
+    if values.len()>32{return Err(Error::Invalid);}
+    for value in &values{
+        id(&value.provider_attachment_id)?;
+        if value.provider_attachment_id.len()>128{return Err(Error::Invalid);}
+        let mime=&value.media_type;
+        let (kind,subtype)=mime.split_once('/').ok_or(Error::Invalid)?;
+        if kind.is_empty()||subtype.is_empty()||mime.len()>255||subtype.contains('/')
+            ||!mime.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||matches!(b,b'/'|b'-'|b'+'|b'.')){
+            return Err(Error::Invalid);
+        }
+        if let Some(size)=&value.size_bytes{
+            let parsed=size.parse::<i64>().ok().filter(|n|*n>=0&&n.to_string()==*size).ok_or(Error::Invalid)?;
+            let _=parsed;
+        }
+    }
+    values.sort_by(|a,b|a.provider_attachment_id.cmp(&b.provider_attachment_id));
+    if values.windows(2).any(|pair|pair[0].provider_attachment_id==pair[1].provider_attachment_id){return Err(Error::Invalid);}
+    Ok(values)
+}
+
 pub(super) enum EventKind {
     Visitor { message_id: String, body: Zeroizing<String> },
     Bot { message_id: String, body: Zeroizing<String> },
@@ -262,6 +292,7 @@ pub(super) struct Observation {
     pub sequence:i64,
     pub occurred_at:i64,
     pub event:EventKind,
+    pub attachments:Option<Vec<Attachment>>,
     pub expected:Option<i64>,
 }
 #[derive(Deserialize)]
@@ -311,9 +342,13 @@ pub(super) async fn observe(env:&Env,op:&Mutation<'_>,input:Observation)->Result
         ExternalMessageIdentity::try_new(thread_identity,ProviderMessageId::try_new(message).map_err(|_|Error::Invalid)?)
             .map_err(|_|Error::Invalid)?;
     }
-    if body.is_some_and(|body|body.trim().is_empty()||body.chars().count()>16000){
+    let attachments=input.attachments.clone().map(canonical_attachments).transpose()?;
+    if (body.is_none()&&attachments.is_some())
+        ||body.is_some_and(|body|body.chars().count()>16000
+            ||(body.trim().is_empty()&&attachments.as_ref().is_none_or(Vec::is_empty))){
         return Err(Error::Invalid);
     }
+    let attachment_json=attachments.as_ref().map(serde_json::to_string).transpose().map_err(|_|Error::Storage)?;
     let db=db(env)?;
     let selected=source(&db,op.actor,&input.source_id).await?;
     if selected.adapter_identity!=op.actor.identity || !selected.enabled() || selected.version()?!=input.source_version
@@ -325,6 +360,7 @@ pub(super) async fn observe(env:&Env,op:&Mutation<'_>,input:Observation)->Result
     let payload=telegram_messages::web_chat_digest(env,&op.actor.tenant,&input.source_id,&[
         &input.provider_thread_id,&input.participant_source_id,&input.provider_event_id,&input.sequence.to_string(),
         &input.occurred_at.to_string(),kind,message.unwrap_or_default(),body.unwrap_or_default(),
+        attachment_json.as_deref().unwrap_or("unobserved"),
     ]).await.map_err(|_|Error::Storage)?;
     let command=digest(&["observe",&payload,&input.source_version.to_string(),&input.expected.map(|v|v.to_string()).unwrap_or_default()]);
     if let Some(saved)=receipt(&db,op.actor,op.key).await?{return saved.check(&command);}
@@ -342,12 +378,12 @@ pub(super) async fn observe(env:&Env,op:&Mutation<'_>,input:Observation)->Result
     let stmt=statement(&db,
         "INSERT INTO crm_web_chat_events(tenant,source_id,thread_id,provider_thread_id,participant_source_id,entry_id,\
          provider_event_id,provider_sequence,occurred_at,source_version,base_version,kind,provider_message_id,\
-         body_ciphertext,nonce,key_version,payload_digest,actor_identity,request_id,idem_key,command_digest) \
+         body_ciphertext,nonce,key_version,attachments_json,payload_digest,actor_identity,request_id,idem_key,command_digest) \
          VALUES(?1,?2,?3,?4,?5,?6,?7,CAST(?8 AS INTEGER),CAST(?9 AS INTEGER),CAST(?10 AS INTEGER),\
-         CAST(?11 AS INTEGER),?12,?13,?14,?15,?16,?17,?18,?19,?20,?21) ON CONFLICT DO NOTHING",
+         CAST(?11 AS INTEGER),?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22) ON CONFLICT DO NOTHING",
         &[j(&op.actor.tenant),j(&input.source_id),j(&thread_id),j(&input.provider_thread_id),j(&input.participant_source_id),
         j(&entry_id),j(&input.provider_event_id),number(input.sequence),number(input.occurred_at),number(input.source_version),
-        input.expected.map_or(JsValue::NULL,number),j(kind),optional(message),ciphertext,nonce,key_version,j(&payload),
+        input.expected.map_or(JsValue::NULL,number),j(kind),optional(message),ciphertext,nonce,key_version,optional(attachment_json.as_deref()),j(&payload),
         j(&op.actor.identity),j(op.request_id),j(op.key),j(&command)],
     )?;
     match commit(&db,op,&command,stmt).await{
