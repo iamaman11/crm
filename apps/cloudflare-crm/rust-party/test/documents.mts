@@ -214,6 +214,15 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     assert.ok(policy?.quarantined&&policy.legalHold);
     assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).status,404,
       "Quarantine blocks staff artifact reads as well as buyer reads");
+    assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
+      discoveryQuery:contentMarker,page:{pageSize:10}
+    })).body.documents.map(document=>document.documentId),[],
+      "Quarantined original content is not searched");
+    const quarantinedDeliveryId="delivery-quarantined-"+randomUUID();
+    assert.equal((await fixtureRpcError(dispatch,rpc.requestDocumentDelivery,admin,{
+      ...requestDelivery,deliveryId:quarantinedDeliveryId,precondition:key()
+    })).status,409,"A quarantined artifact cannot be opened for a new delivery");
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=?","tenant-a",quarantinedDeliveryId))[0]?.n,0);
     assert.equal((await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).body.receipt?.replayed,true);
     assert.equal((await fixtureRpc(dispatch,rpc.getDocumentArtifactPolicy,admin,{documentId:winner.documentId,receiptIdempotencyKey:policyInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
     assert.equal((await fixtureRpcError(dispatch,rpc.setDocumentArtifactPolicy,admin,{
@@ -224,6 +233,9 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     await buyerBrowser.reload(403);
     await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{...policyInput,quarantined:false,reason:"Synthetic review",precondition:pre(1n)});
     assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body.sha256,initialFile.sha256);
+    assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
+      discoveryQuery:contentMarker,page:{pageSize:10}
+    })).body.documents.map(document=>document.documentId),[winner.documentId]);
     assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
     await buyerBrowser.reload(200);
     assert.equal((await fixtureRpcError(dispatch,rpc.setDocumentArtifactPolicy,admin,{
@@ -242,6 +254,15 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     });
     assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).status,404,
       "Retention expiry blocks staff artifact reads as well as buyer reads");
+    assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
+      discoveryQuery:contentMarker,page:{pageSize:10}
+    })).body.documents.map(document=>document.documentId),[],
+      "Expired original content is not searched");
+    const expiredDeliveryId="delivery-expired-"+randomUUID();
+    assert.equal((await fixtureRpcError(dispatch,rpc.requestDocumentDelivery,admin,{
+      ...requestDelivery,deliveryId:expiredDeliveryId,precondition:key()
+    })).status,409,"An expired artifact cannot be opened for a new delivery");
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=?","tenant-a",expiredDeliveryId))[0]?.n,0);
     assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,buyerRequest)).status,403);
     await buyerBrowser.reload(403);
     await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{
@@ -249,6 +270,9 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
       reason:"Retention extended after review",precondition:pre(4n)
     });
     assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body.sha256,initialFile.sha256);
+    assert.deepEqual((await fixtureRpc(dispatch,rpc.listDocuments,viewer,{
+      discoveryQuery:contentMarker,page:{pageSize:10}
+    })).body.documents.map(document=>document.documentId),[winner.documentId]);
     assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
     await buyerBrowser.reload(200);
     await assert.rejects(sql("UPDATE crm_document_artifact_policy_events SET action='set' WHERE tenant=? AND document_id=?","tenant-a",winner.documentId));

@@ -157,6 +157,15 @@ pub(crate) async fn request(ctx: &Context<'_>, input: RequestDelivery) -> Result
     {
         return replay_event(event, &digest);
     }
+    if policy(ctx.db, &ctx.actor.tenant, &input.document_id)
+        .await?
+        .is_some_and(|current| {
+            current.quarantined
+                || current.retain_until_ms.is_some_and(|expires| expires <= now())
+        })
+    {
+        return Err(conflict("DOCUMENT_ARTIFACT_UNAVAILABLE"));
+    }
     let doc = get(
         ctx.db,
         &ctx.actor.tenant,

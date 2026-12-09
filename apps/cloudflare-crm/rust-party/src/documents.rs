@@ -866,17 +866,17 @@ pub(super) async fn list(db: &D1Database, tenant: &str, f: Filter<'_>) -> Result
     let status = f.status.map(Status::as_str).unwrap_or("");
     let sort = if f.newest_first { "1" } else { "0" };
     let result = bind(db,concat!(
-        "SELECT state FROM (SELECT h.*, COALESCE(CAST(json_extract(h.state,'$.issued_at_ms') AS INTEGER),0) issue_ms FROM crm_document_heads h WHERE tenant=?)",
+        "SELECT state FROM (SELECT h.*, COALESCE(CAST(json_extract(h.state,'$.issued_at_ms') AS INTEGER),0) issue_ms FROM crm_document_heads h WHERE tenant=?) d",
         " WHERE ((?='0' AND document_id>?) OR (?='1' AND (issue_ms<CAST(? AS INTEGER) OR (issue_ms=CAST(? AS INTEGER) AND document_id>?))))",
         " AND (?='' OR account_id=?) AND (?='' OR kind=?) AND (?='' OR status=?) AND (?='' OR source_id=?)",
         " AND (?='' OR replaces_id=?) AND (?='0' OR status<>'cancelled')",
         " AND (?='' OR instr(lower(COALESCE(number,'')),lower(?))>0)",
-        " AND (?='' OR instr(lower(COALESCE(number,'')),lower(?))>0 OR instr(lower(document_id),lower(?))>0 OR instr(lower(json_extract(state,'$.template.title')),lower(?))>0 OR (status IN ('issued','void') AND instr(lower(COALESCE(json_extract(state,'$.issued_html'),'')),lower(?))>0))",
+        " AND (?='' OR instr(lower(COALESCE(number,'')),lower(?))>0 OR instr(lower(document_id),lower(?))>0 OR instr(lower(json_extract(state,'$.template.title')),lower(?))>0 OR (status IN ('issued','void') AND NOT EXISTS(SELECT 1 FROM crm_document_artifact_policy_heads p WHERE p.tenant=d.tenant AND p.document_id=d.document_id AND (json_extract(p.state,'$.quarantined')=1 OR COALESCE(json_extract(p.state,'$.retain_until_ms'),9223372036854775807)<=CAST(? AS INTEGER))) AND instr(lower(COALESCE(json_extract(state,'$.issued_html'),'')),lower(?))>0))",
         " AND (CAST(? AS INTEGER)=0 OR issue_ms>=CAST(? AS INTEGER)) AND (CAST(? AS INTEGER)=0 OR (issue_ms>0 AND issue_ms<CAST(? AS INTEGER)))",
         " ORDER BY CASE WHEN ?='1' THEN issue_ms ELSE 0 END DESC, document_id LIMIT CAST(? AS INTEGER)"),
         &[text(tenant),text(sort),text(cursor_id),text(sort),number(cursor_date),number(cursor_date),text(cursor_id),
         text(f.account),text(f.account),text(kind),text(kind),text(status),text(status),text(f.source),text(f.source),
-        text(f.replaces_document_id),text(f.replaces_document_id),text(if f.exclude_cancelled {"1"} else {"0"}),text(f.number_query),text(f.number_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),number(f.issued_from.unwrap_or(0)),number(f.issued_from.unwrap_or(0)),
+        text(f.replaces_document_id),text(f.replaces_document_id),text(if f.exclude_cancelled {"1"} else {"0"}),text(f.number_query),text(f.number_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),text(f.discovery_query),number(now()),text(f.discovery_query),number(f.issued_from.unwrap_or(0)),number(f.issued_from.unwrap_or(0)),
         number(f.issued_until.unwrap_or(0)),number(f.issued_until.unwrap_or(0)),text(sort),number(i64::from(f.size)+1)])
         .map_err(|_| storage())?.all().await.map_err(|_| storage())?;
     let rows = result.results::<Row>().map_err(|_| storage())?;
