@@ -24,6 +24,9 @@ const emailTables = [
   "crm_email_read_marks",
 ];
 
+const latestEmailTables = [...emailTables, "crm_email_draft_revisions"].sort();
+const revisionMigration = "0089_external_channel_exchange.sql";
+
 const seedPriorState = database => {
   database.prepare("INSERT INTO crm_tenants(id,name) VALUES(?,?)")
     .run("tenant-upgrade", "Communications migration tenant");
@@ -88,7 +91,7 @@ test("0082 clean install and populated upgrade preserve prior CRM state and buil
     const freshTables = fresh.prepare(
       "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'crm_email_%' ORDER BY name",
     ).all().map(row => String(row.name));
-    assert.deepEqual(freshTables, emailTables, "fresh install creates the complete local Email schema");
+    assert.deepEqual(freshTables, latestEmailTables, "fresh install creates the complete local Email schema");
     assert.deepEqual(fresh.prepare("PRAGMA foreign_key_check").all(), []);
 
     upgrade.exec("PRAGMA foreign_keys=ON");
@@ -102,7 +105,7 @@ test("0082 clean install and populated upgrade preserve prior CRM state and buil
     const upgradedTables = upgrade.prepare(
       "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'crm_email_%' ORDER BY name",
     ).all().map(row => String(row.name));
-    assert.deepEqual(upgradedTables, emailTables);
+    assert.deepEqual(upgradedTables, emailTables, "0082 retains its original exact schema");
     insertEmailAccount(upgrade);
 
     const parentKey = "a".repeat(64);
@@ -163,5 +166,67 @@ test("0082 clean install and populated upgrade preserve prior CRM state and buil
   } finally {
     fresh.close();
     upgrade.close();
+  }
+});
+
+test("0089 preserves populated Email history and adds versioned draft editing and discard", () => {
+  const database = new DatabaseSync(":memory:");
+  try {
+    database.exec("PRAGMA foreign_keys=ON");
+    const revisionIndex = migrationNames.indexOf(revisionMigration);
+    assert.ok(revisionIndex > targetIndex);
+    apply(database, migrationNames.slice(0, revisionIndex));
+    seedPriorState(database);
+    insertEmailAccount(database);
+    database.prepare(
+      "INSERT INTO crm_email_drafts(tenant,account_id,draft_id,thread_id,ciphertext,nonce,key_version,created_at,actor_identity,request_id,idempotency_key,payload_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+    ).run("tenant-upgrade", "email-account", "draft-1", "draft-1",
+      Buffer.alloc(16, 7), Buffer.alloc(12, 9), 1, 100,
+      "migration-owner@example.test", "draft-create-request", "draft-create-key", "c".repeat(64));
+    const historicalTables = [...emailTables, "crm_audit", "crm_tenants", "crm_users", "crm_party_records"];
+    const readHistory = () => Object.fromEntries(historicalTables.map(table => [
+      table, database.prepare("SELECT * FROM " + table + " ORDER BY rowid").all(),
+    ]));
+    const before = readHistory();
+    database.exec(readMigration(revisionMigration));
+    assert.deepEqual(readHistory(), before, "0089 must not rewrite existing encrypted drafts, receipts or audit");
+    const tables = database.prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'crm_email_%' ORDER BY name",
+    ).all().map(row => String(row.name));
+    assert.deepEqual(tables, latestEmailTables);
+    const current = () => database.prepare(
+      "SELECT version,hex(ciphertext) AS ciphertext,updated_at FROM crm_email_current_drafts WHERE tenant='tenant-upgrade' AND account_id='email-account' AND draft_id='draft-1'",
+    ).get();
+    assert.deepEqual({...current()}, {version: 1, ciphertext: "07".repeat(16), updated_at: 100});
+    const append = database.prepare(
+      "INSERT INTO crm_email_draft_revisions(tenant,account_id,draft_id,version,operation,ciphertext,nonce,key_version,changed_at,actor_identity,request_id,idempotency_key,payload_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    );
+    const revise = (version, operation, ciphertext, nonce, keyVersion, time, request, key) =>
+      append.run("tenant-upgrade", "email-account", "draft-1", version, operation, ciphertext, nonce,
+        keyVersion, time, "migration-owner@example.test", request, key, "d".repeat(64));
+    assert.throws(() => revise(3, "draft.update", Buffer.alloc(16, 8), Buffer.alloc(12, 10), 1, 200,
+      "draft-stale-request", "draft-stale-key"), /COMMUNICATIONS_EMAIL_DRAFT_REVISION_FENCE/);
+    revise(2, "draft.update", Buffer.alloc(16, 8), Buffer.alloc(12, 10), 1, 200,
+      "draft-update-request", "draft-update-key");
+    assert.deepEqual({...current()}, {version: 2, ciphertext: "08".repeat(16), updated_at: 200});
+    revise(3, "draft.discard", null, null, null, 300, "draft-discard-request", "draft-discard-key");
+    assert.equal(current(), undefined);
+    assert.throws(() => revise(4, "draft.update", Buffer.alloc(16, 9), Buffer.alloc(12, 11), 1, 400,
+      "draft-reopen-request", "draft-reopen-key"), /COMMUNICATIONS_EMAIL_DRAFT_REVISION_FENCE/);
+    assert.deepEqual(database.prepare(
+      "SELECT operation,resource_version FROM crm_email_all_mutation_receipts WHERE resource_id='draft-1' ORDER BY resource_version",
+    ).all().map(row => ({...row})), [
+      {operation: "draft.create", resource_version: 1},
+      {operation: "draft.update", resource_version: 2},
+      {operation: "draft.discard", resource_version: 3},
+    ]);
+    assert.deepEqual(database.prepare("SELECT * FROM crm_email_drafts ORDER BY rowid").all(),
+      before.crm_email_drafts, "the original encrypted draft stays immutable");
+    assert.equal(database.prepare(
+      "SELECT count(*) AS n FROM crm_audit WHERE request_id IN ('draft-update-request','draft-discard-request')",
+    ).get().n, 2);
+    assert.deepEqual(database.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    database.close();
   }
 });
