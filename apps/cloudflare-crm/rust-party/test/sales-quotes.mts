@@ -632,7 +632,7 @@ async function verifyBuyerBrowser(
       await page.getByLabel("Я ознакомился с этой редакцией и суммой.").check();
       const decisionRoute="**"+fixtureRpcPath(QuoteService.method.decideBuyerQuote);
       const committed:{raw:{grantId?:string;expectedGrantVersion?:string|number|bigint;quoteRevision?:string|number|bigint;termsSha256?:string;
-        outcome?:BuyerQuoteOutcome;precondition?:{idempotencyKey?:string;expectedVersion?:string|number|bigint}|undefined};requestId:string}[]=[];
+        outcome?:BuyerQuoteOutcome;precondition?:{idempotencyKey?:string|undefined;expectedVersion?:string|number|bigint|undefined}|undefined};requestId:string}[]=[];
       await page.route(decisionRoute,async route=>{
         // Connect application/proto requests are binary Protobuf, not JSON.
         const body=route.request().postDataBuffer();
