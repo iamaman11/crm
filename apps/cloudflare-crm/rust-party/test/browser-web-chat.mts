@@ -49,11 +49,15 @@ export async function verifyBrowserWebChat({page,viewerPage,foreignPage,base,ten
   const caseId=new URLSearchParams(originalCaseId).get("caseId");
   assert.ok(caseId);
   const accountLinks=page.getByRole("region",{name:"Связанные карточки клиентов",exact:true});
-  const accounts=await sql("SELECT a.id,a.name FROM crm_account_records a WHERE a.tenant=? AND EXISTS(SELECT 1 FROM json_each(a.state,'$.party_associations') p WHERE json_extract(p.value,'$.party_id')=(SELECT party_id FROM crm_support_cases WHERE tenant=? AND subject LIKE 'Manual Support %' AND id=?))",tenantA,tenantA,caseId);
+  const accounts=await sql("SELECT a.id,json_extract(a.state,'$.name') AS name,json_extract(a.state,'$.status') AS status FROM crm_account_records a WHERE a.tenant=? AND EXISTS(SELECT 1 FROM json_each(a.state,'$.party_associations') p WHERE json_extract(p.value,'$.party_id')=(SELECT party_id FROM crm_support_cases WHERE tenant=? AND subject LIKE 'Manual Support %' AND id=?))",tenantA,tenantA,caseId);
   assert.ok(accounts.length>=2,"fixture must include multiple explicit account associations");
+  assert.ok(accounts.some(account=>account.status==="inactive"));
+  checkpoint("W9D Web Chat independent Account fixture resolved");
   for(const account of accounts)
     await expect(accountLinks.locator('a[href="#accounts/'+encodeURIComponent(String(account.id))+'"]')).toHaveText(String(account.name));
   await expect(accountLinks.getByRole("link")).toHaveCount(accounts.length);
+  for(const account of accounts.filter(item=>item.status==="inactive"))
+    await expect(accountLinks.locator("li").filter({has:page.locator('a[href="#accounts/'+encodeURIComponent(String(account.id))+'"]')})).toContainText("Неактивен");
   checkpoint("W9D Web Chat original Account associations, no inferred account");
   const clearing=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(caseLink))&&r.request().method()==="POST");
   await page.getByRole("button",{name:"Убрать связь с обращением",exact:true}).click();

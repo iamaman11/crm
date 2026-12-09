@@ -52,8 +52,10 @@ export async function verifyBrowserCommunicationPreferences({page,viewerPage,for
   await region.getByLabel("Конец тихих часов",{exact:true}).fill("07:15");
   await region.getByLabel("Максимум начатых отправок за последние 24 часа",{exact:true}).fill("4");
   await persist();
+  await expect.poll(rows).toEqual([{preference:"preferred",include_support:0,timezone:"Europe/Warsaw",quiet_start:1350,quiet_end:435,daily_limit:4,version:1}]);
+  await expect(region).toBeVisible();
   await expect(region.getByText("Индивидуальные настройки ещё не заданы.",{exact:true})).toHaveCount(0);
-  assert.deepEqual(await rows(),[{preference:"preferred",include_support:0,timezone:"Europe/Warsaw",quiet_start:1350,quiet_end:435,daily_limit:4,version:1}]);
+  checkpoint("W9D communication preferences first signed save and persisted state");
   await reloadDocument();
   await open(page);
   await check(page,M.PREFERRED,"4",false);
@@ -80,12 +82,14 @@ export async function verifyBrowserCommunicationPreferences({page,viewerPage,for
   await check(viewerPage,M.AVOID,"2",true);
   await foreignPage.goto(base+"/#"+hash);
   await foreignPage.getByRole("button",{name:"Общий Inbox",exact:true}).click();
-  await foreignPage.getByRole("button",{name:"Настройки общения с клиентом",exact:true}).click();
   const denied=foreignPage.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(rpc.getContactPreferences))&&r.request().method()==="POST");
-  await foreignPage.getByLabel("Канал общения",{exact:true}).selectOption(String(C.TELEPHONY));
-  // The initial Telegram read may also be denied; either way there is no
-  // editor for this foreign Party and no mutation.
+  await foreignPage.getByRole("button",{name:"Настройки общения с клиентом",exact:true}).click();
+  // Wait for the first (Telegram) read of the foreign Party before checking
+  // the explicitly chosen telephony channel, so responses cannot be confused.
   assert.equal((await denied).status(),403);
+  const deniedTelephony=foreignPage.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(rpc.getContactPreferences))&&r.request().method()==="POST");
+  await foreignPage.getByLabel("Канал общения",{exact:true}).selectOption(String(C.TELEPHONY));
+  assert.equal((await deniedTelephony).status(),403);
   await expect(editor(foreignPage)).toHaveCount(0);
   assert.deepEqual(await audits(),[{n:2}]);
   checkpoint("W9D communication preferences edit, mobile read-only, tenant denial, no read audit");
