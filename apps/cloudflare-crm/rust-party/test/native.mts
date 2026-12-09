@@ -136,7 +136,9 @@ const commercialUpgradeSeed={
 };
 assert.ok(commercialUpgradeSeed.party&&commercialUpgradeSeed.account&&commercialUpgradeSeed.pipeline&&commercialUpgradeSeed.deal&&commercialUpgradeSeed.catalogItem);
 await verifySalesOpportunity({dispatch:rpcFetch,sql,statement,batch,admin,viewer,tenantB,saleCreate});
-await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,dealId,customerAccountId:accountId,base,sourceSha});
+// Run the partner portal fixture after the original Sales list/search/board/scale
+// acceptance: its two dedicated browser/API Deals intentionally share the
+// enterprise pipeline and must not contaminate the earlier exact-page fixture.
 const {saleUpdated}=await verifySalesUpdate({
  dispatch:rpcFetch,sql,admin,viewer,knownService,dealId,foreignSaleContactId,saleCreate,salesCreated
 });
@@ -468,5 +470,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   await verifySearchDiscoveryScale({dispatch:rpcFetch,sql,testHarness,admin,viewer,tenantB,
     reviewer:jwt(reviewerEmail),reviewerEmail,sourceSha,orderId:issuedDocument.source_id,accountId:issuedDocument.account_id});
   await verifySalesStageRules({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,base,sourceSha});
+  await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,dealId,customerAccountId:accountId,base,sourceSha});
 
 });
