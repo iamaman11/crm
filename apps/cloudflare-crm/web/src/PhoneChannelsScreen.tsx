@@ -8,6 +8,7 @@ import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} 
 import {telegramHref,phoneHref,type PhoneSelection} from "./routes";
 import {navigateTo} from "./navigation";
 import styles from "./TelegramScreen.module.css";
+import {CallMedia} from "./CallMedia";
 import {SmsGrants,PhoneThreadControls,SmsReplyItem,SmsReplyComposer,PhoneCaseLink,PhoneReadMarker} from "./SmsReplies";
 
 const smsLabels:Partial<Record<S,string>>={
@@ -92,7 +93,7 @@ function Evidence({threadId,recordId}:{threadId:string;recordId:string}){
       onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
   </>;
 }
-function RecordItem({record}:{record:PhoneRecord}){
+function RecordItem({record,admin}:{record:PhoneRecord;admin:boolean}){
   const [open,setOpen]=useState(false);
   const value=record.value;
   return <div className={styles.bubble}>
@@ -104,6 +105,7 @@ function RecordItem({record}:{record:PhoneRecord}){
     {record.hasConflict&&<p role="status">Есть противоречивые события источника — требуется сверка.</p>}
     <Button variant="secondary" onClick={()=>setOpen(v=>!v)}>{open?"Скрыть события":"История статусов"}</Button>
     {open&&<Evidence threadId={record.threadId} recordId={record.recordId}/>}
+    {value.case==="call"&&value.value.status===K.ENDED&&<CallMedia threadId={record.threadId} recordId={record.recordId} admin={admin}/>}
   </div>;
 }
 
@@ -123,7 +125,7 @@ function CorrelatedObservation({record,originalBody}:{record:PhoneRecord;origina
 }
 function TimelineItem({entry,identity,admin,refresh}:{entry:PhoneTimelineEntry;identity:string;admin:boolean;refresh:Refresh}){
   const value=entry.value;
-  if(value.case==="observation")return <RecordItem record={value.value}/>;
+  if(value.case==="observation")return <RecordItem record={value.value} admin={admin}/>;
   if(value.case==="smsReply"&&value.value.reply)return <SmsReplyItem item={value.value.reply} identity={identity} admin={admin} refresh={refresh}>
     {value.value.providerObservation&&<CorrelatedObservation record={value.value.providerObservation} originalBody={value.value.reply.body}/>}
   </SmsReplyItem>;
