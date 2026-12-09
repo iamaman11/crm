@@ -867,7 +867,10 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
       await reloadList;
       await assertListMoney(page);
+      const linkedDocumentsResponse=page.waitForResponse(r=>
+        r.url().endsWith("/crm.documents.v2.DocumentService/ListDocuments")&&r.request().method()==="POST");
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
+      assert.equal((await linkedDocumentsResponse).status(),200,"Issued invoice picker must use a supported document list page size");
       await page.getByText("Исполнен · версия 4",{exact:true}).waitFor();
       await assertDetailMoney(page);
       await page.getByText(sourceReference,{exact:false}).waitFor();
@@ -876,7 +879,7 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.getByLabel("Договор по заказу (необязательно)",{exact:true}).waitFor();
       await page.getByLabel("Выставленный счёт по заказу (необязательно)",{exact:true}).waitFor();
       const browserInvoice="INV-BROWSER-"+randomUUID();
-      await page.getByLabel("Сумма в минимальных единицах валюты",{exact:true}).fill("14");
+      await page.getByLabel("Сумма внешнего счёта в минимальных единицах валюты",{exact:true}).fill("14");
       await page.getByLabel("Внешний номер счёта",{exact:true}).fill(browserInvoice);
       const financialRoute="**"+fixtureRpcPath(OrderService.method.requestOrderFinancialReconciliation);
       const financialRequests:string[]=[];

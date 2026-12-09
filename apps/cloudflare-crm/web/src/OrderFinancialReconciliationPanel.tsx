@@ -43,7 +43,7 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
   },{signal}),[order.accountId]));
   const documents=useQuery(useCallback(signal=>api.documents.listDocuments({
     accountId:order.accountId,kind:DocumentKind.PAYMENT_REQUEST,status:DocumentStatus.ISSUED,
-    sourceId:order.orderId,page:{pageSize:50}
+    sourceId:order.orderId,page:{pageSize:25}
   },{signal}),[order.accountId,order.orderId]));
   const list=useQuery(useCallback(signal=>api.orders.listOrderFinancialReconciliations({
     orderId:order.orderId,page:{pageSize:25,pageToken:cursor}
@@ -143,7 +143,7 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
     <p>CRM хранит внутреннее намерение и неизменяемые наблюдения внешних источников. CRM не инициирует платёж и не вызывает внешний источник автоматически. Это не платёжный шлюз: CRM не списывает и не переводит деньги. «Источник сообщил» и тестовые данные не означают подтверждённую оплату и не меняют бухгалтерскую сверку заказа.</p>
     <QueryNotice query={list}/>
     {list.data?.reconciliations.map(item=><div key={item.reconciliationId}>
-      <p><strong>{directionLabel(item.direction)}</strong> · {orderMoney(order.quoteCalculation,item.amount)} · {sourceLabel(item.sourceSystem)} · {statusLabel(item.status)}</p>
+      <p><strong>{directionLabel(item.direction)}</strong> · {orderMoney(order.quoteCalculation,item.amount)} · {sourceLabel(item.sourceSystem)} · <span>{statusLabel(item.status)}</span></p>
       <p>Счёт: {item.invoiceReference} · Платёж: {item.paymentReference||"—"} · Налог: {item.taxReference||"—"} · ERP: {item.erpReference||"—"}</p>
       <p>Quote {item.quoteId} / редакция {item.quoteRevision.toString()} · Order v{item.orderVersion.toString()}
         {item.contractId?(" · Contract "+item.contractId+" v"+item.contractVersion?.toString()+" / Order v"+item.contractOrderVersion?.toString()):""}
@@ -216,7 +216,7 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
           sources.find(([source])=>String(source)===e.target.value)?.[0]??OrderFinancialSourceSystem.BANK_STATEMENT)}>
           {sources.map(([source,label])=><option key={source} value={source}>{label}</option>)}
         </SelectField>
-        <TextField label="Сумма в минимальных единицах валюты" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="Например, 12500 для 125.00 USD"/>
+        <TextField label="Сумма внешнего счёта в минимальных единицах валюты" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="Например, 12500 для 125.00 USD"/>
         <TextField label="Внешний номер счёта" value={invoiceReference} onChange={e=>setInvoiceReference(e.target.value)}/>
         <TextField label="Внешний ID платежа (если есть)" value={paymentReference} onChange={e=>setPaymentReference(e.target.value)}/>
         <TextField label="Налоговый reference (если есть)" value={taxReference} onChange={e=>setTaxReference(e.target.value)}/>
