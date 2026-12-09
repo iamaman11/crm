@@ -51,6 +51,20 @@ struct DocumentLineageRow {
     source_kind: String,
 }
 
+#[derive(Deserialize)]
+struct ExistsRow {
+    value: i64,
+}
+
+fn lineage_read_failed(_: worker::Error) -> MutationFailure {
+    MutationFailure::Rejected(Box::new(crm_module_sdk::SdkError::new(
+        "ORDERS_FINANCIAL_LINEAGE_UNAVAILABLE",
+        ErrorCategory::Unavailable,
+        true,
+        "A referenced commercial source could not be verified; no financial intent was submitted.",
+    )))
+}
+
 async fn load(db: &D1Database, tenant: &str, id: &str) -> Result<Option<FinancialReconciliation>> {
     let row = bind(
         db,
@@ -203,6 +217,39 @@ async fn validate_source_lineage(
     order: &Order,
     value: &FinancialReconciliation,
 ) -> WriteResult<()> {
+    if let Some(intent_id) = value.return_intent_id.as_deref() {
+        let available = bind(
+            ctx.db,
+            "SELECT 1 AS value FROM crm_order_return_intent_heads i WHERE i.tenant=? AND i.order_id=? AND i.intent_id=? AND i.action='request' AND json_extract(i.state,'$.request.kind')='refund' AND json_extract(i.state,'$.request.currency_code')=? AND CAST(? AS INTEGER)<=CAST(json_extract(i.state,'$.request.amount_minor') AS INTEGER)-i.reconciled_minor LIMIT 1",
+            &[
+                text(&ctx.actor.tenant),
+                text(&value.order_id),
+                text(intent_id),
+                text(&value.currency_code),
+                number(value.amount_minor),
+            ],
+        )
+        .map_err(lineage_read_failed)?
+        .first::<ExistsRow>(None)
+        .await
+        .map_err(lineage_read_failed)?;
+        if !available.is_some_and(|row| row.value == 1) {
+            return Err(conflict("ORDERS_FINANCIAL_RETURN_INTENT_CONFLICT"));
+        }
+        let already_linked = bind(
+            ctx.db,
+            "SELECT 1 AS value FROM crm_order_financial_reconciliation_events e WHERE e.tenant=? AND e.action='request' AND json_extract(e.state,'$.return_intent_id')=? LIMIT 1",
+            &[text(&ctx.actor.tenant), text(intent_id)],
+        )
+        .map_err(lineage_read_failed)?
+        .first::<ExistsRow>(None)
+        .await
+        .map_err(lineage_read_failed)?;
+        if already_linked.is_some_and(|row| row.value == 1) {
+            return Err(conflict("ORDERS_FINANCIAL_RETURN_INTENT_CONFLICT"));
+        }
+    }
+
     if let Some(contract_id) = value.contract_id.as_deref() {
         let contract_version = value
             .contract_version
@@ -219,10 +266,10 @@ async fn validate_source_lineage(
                 number(contract_version),
             ],
         )
-        .map_err(read_failed)?
+        .map_err(lineage_read_failed)?
         .first::<ContractLineageRow>(None)
         .await
-        .map_err(read_failed)?;
+        .map_err(lineage_read_failed)?;
         if row.is_none_or(|row| {
             row.order_id != value.order_id
                 || row.order_version != contract_order_version
@@ -250,10 +297,10 @@ async fn validate_source_lineage(
                 number(document_version),
             ],
         )
-        .map_err(read_failed)?
+        .map_err(lineage_read_failed)?
         .first::<DocumentLineageRow>(None)
         .await
-        .map_err(read_failed)?;
+        .map_err(lineage_read_failed)?;
         if row.is_none_or(|row| {
             row.kind != "payment_request"
                 || row.status != "issued"
@@ -324,7 +371,7 @@ pub(crate) async fn request(
     let encoded_event = encode(&event).map_err(|_| decode_failed())?;
     let write = bind(
         ctx.db,
-        "INSERT INTO crm_order_financial_reconciliation_events(tenant,reconciliation_id,order_id,version,action,source_system,source_event_reference,source_sequence,actor,request_id,idempotency_key,digest,state,event) SELECT ?,?,?,1,'request',?,NULL,NULL,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_order_records WHERE tenant=? AND order_id=? AND version=CAST(? AS INTEGER)) AND NOT EXISTS(SELECT 1 FROM crm_order_financial_reconciliation_events WHERE tenant=? AND reconciliation_id=?) AND NOT EXISTS(SELECT 1 FROM crm_order_financial_reconciliation_events WHERE tenant=? AND idempotency_key=?)",
+        "INSERT INTO crm_order_financial_reconciliation_events(tenant,reconciliation_id,order_id,version,action,source_system,source_event_reference,source_sequence,actor,request_id,idempotency_key,digest,state,event) SELECT ?,?,?,1,'request',?,NULL,NULL,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM crm_order_records WHERE tenant=? AND order_id=? AND version=CAST(? AS INTEGER)) AND NOT EXISTS(SELECT 1 FROM crm_order_financial_reconciliation_events WHERE tenant=? AND reconciliation_id=?) AND NOT EXISTS(SELECT 1 FROM crm_order_financial_reconciliation_events WHERE tenant=? AND idempotency_key=?) AND (?='' OR EXISTS(SELECT 1 FROM crm_order_return_intent_heads i WHERE i.tenant=? AND i.order_id=? AND i.intent_id=? AND i.action='request' AND json_extract(i.state,'$.request.kind')='refund' AND json_extract(i.state,'$.request.currency_code')=? AND CAST(? AS INTEGER)<=CAST(json_extract(i.state,'$.request.amount_minor') AS INTEGER)-i.reconciled_minor)) AND (?='' OR NOT EXISTS(SELECT 1 FROM crm_order_financial_reconciliation_events e WHERE e.tenant=? AND e.action='request' AND json_extract(e.state,'$.return_intent_id')=?))",
         &[
             text(&ctx.actor.tenant),
             text(id),
@@ -343,6 +390,15 @@ pub(crate) async fn request(
             text(id),
             text(&ctx.actor.tenant),
             text(ctx.key),
+            text(value.return_intent_id.as_deref().unwrap_or("")),
+            text(&ctx.actor.tenant),
+            text(order_id),
+            text(value.return_intent_id.as_deref().unwrap_or("")),
+            text(&value.currency_code),
+            number(value.amount_minor),
+            text(value.return_intent_id.as_deref().unwrap_or("")),
+            text(&ctx.actor.tenant),
+            text(value.return_intent_id.as_deref().unwrap_or("")),
         ],
     )
     .map_err(write_preparation_failed)?

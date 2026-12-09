@@ -929,8 +929,8 @@ pub(super) async fn download(
         state: String,
         current_status: Status,
     }
-    let row = bind(db, "SELECT d.state,h.status current_status FROM crm_document_events d JOIN crm_document_heads h ON h.tenant=d.tenant AND h.document_id=d.document_id WHERE d.tenant=? AND d.document_id=? AND d.version=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_document_artifact_policy_heads p WHERE p.tenant=d.tenant AND p.document_id=d.document_id AND json_extract(p.state,'$.quarantined')=1)",
-        &[text(tenant),text(document_id),number(version)])
+    let row = bind(db, "SELECT d.state,h.status current_status FROM crm_document_events d JOIN crm_document_heads h ON h.tenant=d.tenant AND h.document_id=d.document_id WHERE d.tenant=? AND d.document_id=? AND d.version=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_document_artifact_policy_heads p WHERE p.tenant=d.tenant AND p.document_id=d.document_id AND (json_extract(p.state,'$.quarantined')=1 OR COALESCE(json_extract(p.state,'$.retain_until_ms'),9223372036854775807)<=CAST(? AS INTEGER)))",
+        &[text(tenant),text(document_id),number(version),number(now())])
         .map_err(|_| storage())?.first::<Artifact>(None).await.map_err(|_| storage())?.ok_or_else(missing)?;
     file_from_document(decode(&row.state)?, row.current_status)
 }

@@ -212,6 +212,8 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     }finally{await sql("DROP TRIGGER fixture_document_policy_audit_abort");}
     const policy=(await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).body.policy;
     assert.ok(policy?.quarantined&&policy.legalHold);
+    assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).status,404,
+      "Quarantine blocks staff artifact reads as well as buyer reads");
     assert.equal((await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).body.receipt?.replayed,true);
     assert.equal((await fixtureRpc(dispatch,rpc.getDocumentArtifactPolicy,admin,{documentId:winner.documentId,receiptIdempotencyKey:policyInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
     assert.equal((await fixtureRpcError(dispatch,rpc.setDocumentArtifactPolicy,admin,{
@@ -221,6 +223,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,buyerRequest)).status,403);
     await buyerBrowser.reload(403);
     await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{...policyInput,quarantined:false,reason:"Synthetic review",precondition:pre(1n)});
+    assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body.sha256,initialFile.sha256);
     assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
     await buyerBrowser.reload(200);
     assert.equal((await fixtureRpcError(dispatch,rpc.setDocumentArtifactPolicy,admin,{
@@ -237,12 +240,15 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
       ...policyInput,retainUntilUnixMillis:BigInt(Date.now()-1000),legalHold:false,quarantined:false,
       reason:"Retention window expired after hold release",precondition:pre(3n)
     });
+    assert.equal((await fixtureRpcError(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).status,404,
+      "Retention expiry blocks staff artifact reads as well as buyer reads");
     assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,buyerRequest)).status,403);
     await buyerBrowser.reload(403);
     await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{
       ...policyInput,retainUntilUnixMillis:BigInt(Date.now()+86400000),legalHold:false,quarantined:false,
       reason:"Retention extended after review",precondition:pre(4n)
     });
+    assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:winner.documentId,version:issued.version})).body.sha256,initialFile.sha256);
     assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
     await buyerBrowser.reload(200);
     await assert.rejects(sql("UPDATE crm_document_artifact_policy_events SET action='set' WHERE tenant=? AND document_id=?","tenant-a",winner.documentId));

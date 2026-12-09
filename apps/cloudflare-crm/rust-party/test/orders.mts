@@ -560,8 +560,63 @@ export async function verifyOrderFinancialLineage(
   });
   assert.ok([400,409].includes(crossOrderDocument.status),"A payment-request document from another Order cannot be attached");
   await assertRejectedWithoutWrite(crossDocumentId);
+
+  const refundOrder=(await fixtureRpc(f.dispatch,rpc.getOrder,f.viewer,{orderId:contract.orderId})).body.order!;
+  const refundCurrency=refundOrder.quoteCalculation?.currencyCode;
+  assert.ok(refundCurrency);
+  assert.equal(refundCurrency,otherCurrency,"The isolated order fixtures must share a currency for cross-order lineage checks");
+  assert.ok((refundOrder.quoteCalculation?.netAmount?.minorUnits??0n)>2n,"The order total must exceed the over-refund test amount");
+  const createRefundIntent=async(intentId:string,minorUnits:bigint)=>{
+    const created=await fixtureRpc(f.dispatch,rpc.requestOrderReturnIntent,f.admin,{
+      orderId:contract.orderId,intentId,expectedOrderVersion:refundOrder.version,kind:OrderReturnKind.REFUND,
+      amount:{minorUnits,currencyCode:refundCurrency},reason:"Financial reconciliation refund lineage",precondition:key()
+    });
+    assert.equal(created.body.intent?.intentId,intentId);
+    return created.body.intent!;
+  };
+  const financialRefundRequest=(reconciliationId:string,orderId:string,expectedOrderVersion:bigint,
+    returnIntentId:string,minorUnits:bigint,currencyCode:string)=>({
+      orderId,reconciliationId,expectedOrderVersion,direction:OrderFinancialDirection.REFUND,
+      amount:{minorUnits,currencyCode},sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
+      invoiceReference:"INV-REFUND-"+randomUUID(),paymentReference:"",taxReference:"",erpReference:"",
+      returnIntentId,precondition:key()
+    });
+  const overIntentId="return-financial-over-"+randomUUID();
+  await createRefundIntent(overIntentId,1n);
+  const overRefundId="financial-over-refund-"+randomUUID();
+  const overRefund=await fixtureRpcError(f.dispatch,rpc.requestOrderFinancialReconciliation,f.admin,
+    financialRefundRequest(overRefundId,contract.orderId,refundOrder.version,overIntentId,2n,refundCurrency));
+  assert.equal(overRefund.status,409,"A refund reconciliation cannot exceed the remaining return-intent amount");
+  await assertRejectedWithoutWrite(overRefundId);
+  await fixtureRpc(f.dispatch,rpc.cancelOrderReturnIntent,f.admin,{
+    orderId:contract.orderId,intentId:overIntentId,reason:"Close the negative-test refund intent",precondition:pre(1n)
+  });
+
+  const refundIntentId="return-financial-"+randomUUID();
+  await createRefundIntent(refundIntentId,2n);
+  const beforeRefundSettlement=(await fixtureRpc(f.dispatch,rpc.getOrderSettlement,f.viewer,{orderId:contract.orderId})).body.settlement;
+  const validRefundId="financial-refund-"+randomUUID();
+  const validRefund=await fixtureRpc(f.dispatch,rpc.requestOrderFinancialReconciliation,f.admin,
+    financialRefundRequest(validRefundId,contract.orderId,refundOrder.version,refundIntentId,1n,refundCurrency));
+  assert.equal(validRefund.body.reconciliation?.direction,OrderFinancialDirection.REFUND);
+  assert.equal(validRefund.body.reconciliation?.returnIntentId,refundIntentId);
+  assert.deepEqual((await fixtureRpc(f.dispatch,rpc.getOrderSettlement,f.viewer,{orderId:contract.orderId})).body.settlement,
+    beforeRefundSettlement,"A financial refund intent never mutates settlement balances");
+  const duplicateRefundId="financial-refund-duplicate-"+randomUUID();
+  const duplicateRefund=await fixtureRpcError(f.dispatch,rpc.requestOrderFinancialReconciliation,f.admin,
+    financialRefundRequest(duplicateRefundId,contract.orderId,refundOrder.version,refundIntentId,1n,refundCurrency));
+  assert.equal(duplicateRefund.status,409,"A return intent can be linked to only one financial reconciliation");
+  await assertRejectedWithoutWrite(duplicateRefundId);
+  const crossRefundId="financial-cross-order-refund-"+randomUUID();
+  const crossRefund=await fixtureRpcError(f.dispatch,rpc.requestOrderFinancialReconciliation,f.admin,
+    financialRefundRequest(crossRefundId,otherOrderId,otherOrder.version,refundIntentId,1n,otherCurrency));
+  assert.equal(crossRefund.status,409,"A refund intent from another order cannot be attached");
+  await assertRejectedWithoutWrite(crossRefundId);
+
   console.log(JSON.stringify({event:"crm.native.order-financial-lineage",result:"PASS",
-    quote_revision:true,contract_version:true,document_version:true,cross_order_contract_denied:true,cross_order_document_denied:true}));
+    quote_revision:true,contract_version:true,document_version:true,cross_order_contract_denied:true,
+    cross_order_document_denied:true,refund_intent_lineage:true,duplicate_refund_intent_denied:true,
+    over_refund_denied:true,no_settlement_side_effect:true}));
 }
 
 async function verifySettlement(f:Fixture,orderId:string,cancelOrderId:string){
