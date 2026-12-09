@@ -18,8 +18,12 @@ export async function verifyBrowserCommunicationPreferences({page,viewerPage,for
   const rpc=CommunicationPreferencesService.method;
   const rows=()=>sql("SELECT preference,include_support,timezone,quiet_start,quiet_end,daily_limit,version FROM crm_contact_preferences WHERE tenant=? AND party_id=? AND channel='telephony'",tenantA,partyId);
   const editor=(p:Page)=>p.getByRole("region",{name:"Правила общения с клиентом",exact:true});
-  const open=async(p:Page)=>{
-    await p.getByRole("button",{name:"Общий Inbox",exact:true}).click();
+  const open=async(p:Page,alreadyInbox=false)=>{
+    if(!alreadyInbox)await p.getByRole("button",{name:"Общий Inbox",exact:true}).click();
+    await expect(p.getByRole("heading",{name:"Общий Inbox",exact:true})).toBeVisible();
+    const params=new URLSearchParams(new URL(p.url()).hash.split("?")[1]);
+    assert.equal(params.get("channel"),"inbox");
+    assert.equal(params.get("partyId"),partyId);
     await p.getByRole("button",{name:"Настройки общения с клиентом",exact:true}).click();
     const channel=p.getByRole("combobox",{name:"Канал общения",exact:true});
     await expect(channel).toHaveValue(String(C.TELEGRAM));
@@ -67,7 +71,7 @@ export async function verifyBrowserCommunicationPreferences({page,viewerPage,for
   await expect(region.getByText("Индивидуальные настройки ещё не заданы.",{exact:true})).toHaveCount(0);
   checkpoint("W9D communication preferences first signed save and persisted state");
   await reloadDocument();
-  await open(page);
+  await open(page,true);
   await check(page,M.PREFERRED,"4",false);
   checkpoint("W9D communication preferences desktop create and reload");
   await expect(save()).toBeEnabled();
@@ -77,7 +81,7 @@ export async function verifyBrowserCommunicationPreferences({page,viewerPage,for
   await persist();
   await expect.poll(rows).toEqual([{preference:"avoid",include_support:1,timezone:"Europe/Warsaw",quiet_start:1350,quiet_end:435,daily_limit:2,version:2}]);
   await reloadDocument();
-  await open(page);
+  await open(page,true);
   await check(page,M.AVOID,"2",true);
   const audits=()=>sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND action='communications.preferences.save' AND subject_id=(SELECT preference_id FROM crm_contact_preferences WHERE tenant=? AND party_id=? AND channel='telephony')",tenantA,tenantA,partyId);
   assert.deepEqual(await audits(),[{n:2}]);
@@ -88,7 +92,7 @@ export async function verifyBrowserCommunicationPreferences({page,viewerPage,for
   await expect(editor(viewerPage).getByRole("combobox",{name:"Предпочтение канала",exact:true})).toBeDisabled();
   await expect(editor(viewerPage).getByRole("button",{name:"Сохранить правила общения",exact:true})).toHaveCount(0);
   await viewerPage.reload();
-  await open(viewerPage);
+  await open(viewerPage,true);
   await check(viewerPage,M.AVOID,"2",true);
   await foreignPage.goto(base+"/#"+hash);
   await foreignPage.getByRole("button",{name:"Общий Inbox",exact:true}).click();
