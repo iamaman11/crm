@@ -298,11 +298,15 @@ test("common Inbox uses the exact bounded source page and authorization fence SQ
     const versions = scope => fence.all({...scope, "?4": keys}).map(row => [row.sort_id, row.version]).sort();
     assert.deepEqual(versions(identity), [["email:draft-1", "1"], ["observation:" + messageKey, "1"]]);
     assert.deepEqual(versions({...identity, "?2": "other@example.test"}), []);
+    const beforeTotal = database.prepare("SELECT total_changes() AS n").get().n;
     database.prepare(
       "INSERT INTO crm_email_draft_revisions(tenant,account_id,draft_id,version,operation,ciphertext,nonce,key_version,changed_at,actor_identity,request_id,idempotency_key,payload_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
     ).run("tenant-upgrade", "email-account", "draft-1", 2, "draft.update",
       Buffer.alloc(16, 8), Buffer.alloc(12, 10), 1, 300, identity["?2"],
       "search-update-request", "search-update-key", "d".repeat(64));
+    // D1 reports total_changes() delta, including atomic receipt/audit triggers.
+    assert.equal(database.prepare("SELECT changes() AS n").get().n, 1);
+    assert.ok(database.prepare("SELECT total_changes() AS n").get().n - beforeTotal > 1);
     assert.deepEqual(versions(identity), [["email:draft-1", "2"], ["observation:" + messageKey, "1"]]);
     assert.deepEqual(Buffer.from(read(identity)[1].ciphertext), Buffer.alloc(16, 8));
     database.prepare(

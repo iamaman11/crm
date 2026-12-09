@@ -249,14 +249,21 @@ async fn commit(
         return saved.check(digest);
     }
     let write = stmt.run().await;
-    let inserted = write.as_ref().is_ok_and(|value| {
-        value.success() && value.meta().ok().flatten().and_then(|meta| meta.changes) == Some(1)
+    // D1 counts trigger writes too; the exact receipt identifies the winning request.
+    let changed = write.as_ref().is_ok_and(|value| {
+        value.success()
+            && value
+                .meta()
+                .ok()
+                .flatten()
+                .and_then(|meta| meta.changes)
+                .is_some_and(|count| count > 0)
     });
     if let Some(mut saved) = receipt(db, op.actor, op.key)
         .await
         .map_err(|_| Error::Unconfirmed)?
     {
-        saved.fresh_commit = inserted && saved.original_request_id == op.request_id;
+        saved.fresh_commit = changed && saved.original_request_id == op.request_id;
         return saved.check(digest);
     }
     match write {
