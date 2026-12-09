@@ -429,8 +429,8 @@ export async function verifyOrderFinancialLineage(
       ...extra,
       $typeName:"crm.orders.v2.RequestOrderFinancialReconciliationRequest",
       orderId,reconciliationId,expectedOrderVersion:order.version,direction:OrderFinancialDirection.RECEIPT,
-      amount:{minorUnits:1n,currencyCode:currency},sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
-      invoiceReference:"INV-LINEAGE-"+randomUUID(),precondition:key()
+      amount:{$typeName:"crm.core.v2.ExactMoney",minorUnits:1n,currencyCode:currency},sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
+      invoiceReference:"INV-LINEAGE-"+randomUUID(),precondition:{$typeName:"crm.core.v2.MutationPrecondition",...key()}
     };
     const response=await fixtureRpc(f.dispatch,rpc.requestOrderFinancialReconciliation,f.admin,request);
     assert.equal(response.body.reconciliation?.quoteId,order.quoteId);

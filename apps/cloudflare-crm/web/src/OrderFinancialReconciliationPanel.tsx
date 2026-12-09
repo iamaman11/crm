@@ -1,6 +1,7 @@
 import {useCallback,useState} from "react";
 import {Button,FormGrid,SelectField,TextField} from "@ultimate-crm/ui";
 import {
+  DocumentKind,DocumentSourceKind,DocumentStatus,
   OrderFinancialAction,OrderFinancialDirection,OrderFinancialEvidenceOrigin,
   OrderFinancialObservationStatus,OrderFinancialSourceSystem,OrderFinancialStatus
 } from "@ultimate-crm/client/cloudflare";
@@ -37,10 +38,19 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
   order:Order;canWrite:boolean;returnIntentId?:string;
 }) {
   const [cursor,setCursor]=useState("");
+  const contracts=useQuery(useCallback(signal=>api.contracts.listContracts({
+    accountId:order.accountId,page:{pageSize:50}
+  },{signal}),[order.accountId]));
+  const documents=useQuery(useCallback(signal=>api.documents.listDocuments({
+    accountId:order.accountId,kind:DocumentKind.PAYMENT_REQUEST,status:DocumentStatus.ISSUED,
+    sourceId:order.orderId,page:{pageSize:50}
+  },{signal}),[order.accountId,order.orderId]));
   const list=useQuery(useCallback(signal=>api.orders.listOrderFinancialReconciliations({
     orderId:order.orderId,page:{pageSize:25,pageToken:cursor}
   },{signal}),[order.orderId,cursor]));
   const [selectedId,setSelectedId]=useState("");
+  const [contractId,setContractId]=useState("");
+  const [documentId,setDocumentId]=useState("");
   const detail=useQuery(useCallback(async signal=>{
     if(!selectedId)return undefined;
     return (await api.orders.getOrderFinancialReconciliation({reconciliationId:selectedId},{signal})).reconciliation;
@@ -74,11 +84,18 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
   const [reason,setReason]=useState("");
   const busy=requestMutation.busy||requestMutation.pending||observationMutation.busy||observationMutation.pending;
   const currency=order.quoteCalculation?.currencyCode??"";
+  const linkedContracts=contracts.data?.contracts.filter(value=>value.source?.orderId===order.orderId)??[];
+  const linkedDocuments=documents.data?.documents.filter(value=>value.source?.kind===DocumentSourceKind.ORDER
+    &&value.source.sourceId===order.orderId&&value.kind===DocumentKind.PAYMENT_REQUEST&&value.status===DocumentStatus.ISSUED)??[];
+  const selectedContract=linkedContracts.find(value=>value.contractId===contractId);
+  const selectedDocument=linkedDocuments.find(value=>value.documentId===documentId);
   const listed=list.data?.reconciliations.find(x=>x.reconciliationId===selectedId);
   const current=(detail.data?.reconciliationId===selectedId?detail.data:listed) as OrderFinancialReconciliation|undefined;
   const validSourceSequence=/^[1-9]\d{0,18}$/.test(sourceSequence)&&BigInt(sourceSequence)<=9223372036854775807n;
   const canRequest=!!currency&&!!invoiceReference.trim()&&/^[1-9]\d{0,18}$/.test(amount)
     &&BigInt(amount)<=9223372036854775807n
+    &&(!contractId||!!selectedContract?.source)
+    &&(!documentId||!!selectedDocument?.source)
     &&(direction!==OrderFinancialDirection.REFUND||!!returnIntentId);
   const submitRequest=()=>{
     if(!canRequest)return;
@@ -90,6 +107,10 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
       ...(paymentReference.trim()?{paymentReference:paymentReference.trim()}:{}),
       ...(taxReference.trim()?{taxReference:taxReference.trim()}:{}),
       ...(erpReference.trim()?{erpReference:erpReference.trim()}:{}),
+      ...(selectedContract?.source?{contractId:selectedContract.contractId,contractVersion:selectedContract.version,
+        contractOrderVersion:selectedContract.source.orderVersion}:{}),
+      ...(selectedDocument?.source?{documentId:selectedDocument.documentId,documentVersion:selectedDocument.version,
+        documentSourceVersion:selectedDocument.source.sourceVersion}:{}),
       ...(direction===OrderFinancialDirection.REFUND?{returnIntentId}:{}),
       precondition:{idempotencyKey:requestMutation.key}
     },reconciliationId),async()=>{
@@ -171,7 +192,21 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
       </>}
     </div>}
     {canWrite&&<><h4>Создать внутреннее намерение сверки</h4>
+      <QueryNotice query={contracts}/>
+      <QueryNotice query={documents}/>
       <FormGrid>
+        <SelectField label="Договор по заказу (необязательно)" value={contractId} onChange={e=>setContractId(e.target.value)}>
+          <option value="">Не связывать с договором</option>
+          {linkedContracts.map(value=><option key={value.contractId} value={value.contractId}>
+            {value.contractId} · v{value.version.toString()} · Order v{value.source?.orderVersion.toString()}
+          </option>)}
+        </SelectField>
+        <SelectField label="Выставленный счёт по заказу (необязательно)" value={documentId} onChange={e=>setDocumentId(e.target.value)}>
+          <option value="">Не связывать со счётом</option>
+          {linkedDocuments.map(value=><option key={value.documentId} value={value.documentId}>
+            {(value.number||value.documentId)} · v{value.version.toString()}
+          </option>)}
+        </SelectField>
         <SelectField label="Направление" value={direction} onChange={e=>setDirection(
           e.target.value===String(OrderFinancialDirection.REFUND)?OrderFinancialDirection.REFUND:OrderFinancialDirection.RECEIPT)}>
           <option value={OrderFinancialDirection.RECEIPT}>Поступление по счёту</option>
@@ -187,6 +222,8 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
         <TextField label="Налоговый reference (если есть)" value={taxReference} onChange={e=>setTaxReference(e.target.value)}/>
         <TextField label="ERP reference (если есть)" value={erpReference} onChange={e=>setErpReference(e.target.value)}/>
       </FormGrid>
+      {!contracts.busy&&linkedContracts.length===0&&<p>Для этого заказа пока нет связанных договоров.</p>}
+      {!documents.busy&&linkedDocuments.length===0&&<p>Для этого заказа пока нет выставленных счетов.</p>}
       {direction===OrderFinancialDirection.REFUND&&<p>{returnIntentId
         ?("Связано с намерением возврата "+returnIntentId)
         :"Сначала зарегистрируйте намерение возврата средств выше и выберите его через «Связать учётные сведения»."}</p>}
