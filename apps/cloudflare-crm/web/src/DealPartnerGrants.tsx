@@ -73,7 +73,7 @@ export function DealPartnerGrants({deal,canManage,refreshRegistrations,choices}:
   });
   return <section aria-label="Права регистрации партнёров">
     <h4>Права регистрации партнёров</h4>
-    <p>Ограниченное право на регистрацию конкретной организации и вида вклада. Решение о принятии остаётся у администратора.</p>
+    <p>Ограниченное право на регистрацию конкретной организации и вида вклада. CRM не отправляет приглашение по email: ссылку нужно передать партнёру отдельно. Решение о принятии остаётся у администратора.</p>
     <QueryNotice query={grants}/>
     {!canManage&&deal.status===DealStatus.OPEN&&<TextField label="Основание партнёрской регистрации" value={reference} onChange={event=>{setReference(event.target.value);register.changed();}}/>}
     {grants.data?.grants.map(grant=><div key={grant.grantId}>

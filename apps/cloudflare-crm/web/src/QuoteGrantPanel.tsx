@@ -23,7 +23,7 @@ export function QuoteGrantPanel({quote,choices}:{quote:Quote;choices:ReturnType<
   const busy=mutation.busy||mutation.pending;
   return <section aria-label="Ограниченные права на предложение">
     <h4>Ограниченные права на предложение</h4>
-    <p>Конкретный подписанный получатель, редакция и действие. Ссылка сама по себе не даёт доступа.</p>
+    <p>Конкретный подписанный получатель, редакция и действие. Ссылка сама по себе не даёт доступа. CRM не отправляет приглашение по email: после выдачи права передайте ссылку покупателю отдельно.</p>
     <QueryNotice query={grants}/>
     {grants.data?.grants.map(grant=><div key={grant.grantId}>
       <p>{grant.subject} · {grant.action===QuoteGrantAction.VIEW_QUOTE?"Просмотр":"Принятие"} · редакция {grant.quoteRevision.toString()} · действует до {dateText(grant.expiresAt)} · {grant.revokedAt?"Отозвано":grant.effective===true?"Действует":grant.quoteVersion!==quote.version?"Устаревшая версия":"Не действует"}</p>
