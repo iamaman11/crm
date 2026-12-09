@@ -145,7 +145,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
   const secondBuyerScoped:RpcDispatch=(path,options)=>dispatch(path,{...options,headers:{...options.headers,"x-crm-document-delivery":secondDeliveryId}});
   const secondBuyerRequest={deliveryId:secondDeliveryId,documentVersion:issued.version};
-  assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyerTwo,secondBuyerRequest,secondBuyerScoped)).body.artifact?.sha256,initialFile.sha256);
+  assert.equal((await fixtureRpc(secondBuyerScoped,rpc.getBuyerDocument,f.buyerTwo,secondBuyerRequest)).body.artifact?.sha256,initialFile.sha256);
   assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyerTwo,buyerRequest)).status,403,
     "A different signed buyer identity in the same tenant cannot reuse another recipient's delivery");
   assert.equal((await fixtureRpcError(dispatch,rpc.getBuyerDocument,f.buyer,{...buyerRequest,documentVersion:issued.version+1n},scoped)).status,403);
