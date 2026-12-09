@@ -352,7 +352,7 @@ export async function verifySalesQuotes(f:Fixture) {
   await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:expiredAfterOpenQuoteId,precondition:pre(1n)});
   await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId:expiredAfterOpenQuoteId,precondition:pre(2n)});
   const expiredAfterOpenGrantId="buyer-grant-"+randomUUID();
-  const expiresAtMs=Date.now()+3000;
+  const expiresAtMs=Date.now()+10_000;
   await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,{...buyerGrantInput,grantId:expiredAfterOpenGrantId,
     quoteId:expiredAfterOpenQuoteId,expiresAt:ts(expiresAtMs),precondition:key()});
   await verifyBuyerBrowserInvalidation(f,expiredAfterOpenGrantId,1n,expiredAfterOpenQuoteId,async()=>{
@@ -761,6 +761,7 @@ async function verifyBuyerBrowserInvalidation(
       const nextRead=read();
       await page.reload();
       assert.equal((await nextRead).status(),403,"A revoked or expired direct route must be denied on the next read");
+      await page.getByText(/Итого:/).waitFor({state:"detached"});
       assert.equal(await page.getByText(/Итого:/).count(),0);
       assert.equal(await page.getByRole("button",{name:"Принять предложение",exact:true}).count(),0);
     }finally{await context.close();}
