@@ -109,11 +109,30 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const requestDelivery={deliveryId,documentId:winner.documentId,documentVersion:issued.version,
     recipient:"native-buyer@example.test",expiresAtUnixMillis:BigInt(Date.now()+3600000),requestSignature:true,precondition:key()};
   assert.equal((await fixtureRpcError(dispatch,rpc.requestDocumentDelivery,viewer,requestDelivery)).status,403);
+  await sql("CREATE TRIGGER fixture_document_delivery_request_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='documents.delivery.request' BEGIN SELECT RAISE(ABORT,'FIXTURE_DOCUMENT_DELIVERY_REQUEST_ABORT'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,rpc.requestDocumentDelivery,admin,requestDelivery)).status,503);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=?","tenant-a",deliveryId))[0]?.n,0);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",deliveryId))[0]?.n,0);
+  }finally{await sql("DROP TRIGGER fixture_document_delivery_request_audit_abort");}
   const delivery=(await fixtureRpc(dispatch,rpc.requestDocumentDelivery,admin,requestDelivery)).body.delivery;
   assert.ok(delivery);
   assert.equal(delivery.artifactSha256,initialFile.sha256);
   assert.equal(delivery.signatureState,SignatureState.REQUESTED);
   assert.equal((await fixtureRpc(dispatch,rpc.requestDocumentDelivery,admin,requestDelivery)).body.receipt?.replayed,true);
+  const secondDeliveryId="delivery-list-"+randomUUID();
+  const secondDeliveryRequest={...requestDelivery,deliveryId:secondDeliveryId,
+    recipient:"native-buyer-two@example.test",requestSignature:false,precondition:key()};
+  await fixtureRpc(dispatch,rpc.requestDocumentDelivery,admin,secondDeliveryRequest);
+  const deliveryPage1=await fixtureRpc(dispatch,rpc.listDocumentDeliveries,admin,{documentId:winner.documentId,page:{pageSize:1}});
+  assert.equal(deliveryPage1.body.deliveries.length,1);
+  assert.ok(deliveryPage1.body.pageInfo?.nextPageToken);
+  const deliveryPage2=await fixtureRpc(dispatch,rpc.listDocumentDeliveries,admin,{
+    documentId:winner.documentId,page:{pageSize:1,pageToken:deliveryPage1.body.pageInfo!.nextPageToken}
+  });
+  assert.equal(deliveryPage2.body.deliveries.length,1);
+  assert.notEqual(deliveryPage1.body.deliveries[0]?.deliveryId,deliveryPage2.body.deliveries[0]?.deliveryId);
+  assert.equal((await fixtureRpc(dispatch,rpc.listDocumentDeliveries,tenantB,{documentId:winner.documentId,page:{pageSize:10}})).body.deliveries.length,0);
   const deliveryRead=(await fixtureRpc(dispatch,rpc.getDocumentDelivery,admin,{deliveryId,receiptIdempotencyKey:requestDelivery.precondition.idempotencyKey})).body;
   assert.equal(deliveryRead.confirmedMutation?.resourceVersion,1n);
   assert.ok((await fixtureRpc(dispatch,rpc.listDocumentDeliveries,admin,{documentId:winner.documentId})).body.deliveries.some(d=>d.deliveryId===deliveryId));
@@ -127,8 +146,29 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     envelopeReference:"fixture:"+randomUUID(),eventReference:"signature-"+randomUUID(),sequence:1n};
   const observe={deliveryId,action:DocumentDeliveryAction.OBSERVE,observation,precondition:pre(1n)};
   assert.equal((await fixtureRpcError(dispatch,rpc.changeDocumentDelivery,admin,{...observe,observation:{...observation,artifactSha256:"0".repeat(64)}})).status,400);
+  await sql("CREATE TRIGGER fixture_document_delivery_observe_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='documents.delivery.observe' BEGIN SELECT RAISE(ABORT,'FIXTURE_DOCUMENT_DELIVERY_OBSERVE_ABORT'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,rpc.changeDocumentDelivery,admin,observe)).status,503);
+    assert.deepEqual(await sql("SELECT version,json_extract(state,'$.signature_state') signature_state FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=? ORDER BY version DESC LIMIT 1","tenant-a",deliveryId),
+      [{version:1,signature_state:"requested"}]);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=?","tenant-a",deliveryId))[0]?.n,1);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",deliveryId))[0]?.n,1);
+  }finally{await sql("DROP TRIGGER fixture_document_delivery_observe_audit_abort");}
   const unknown=(await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,observe)).body.delivery;
   assert.equal(unknown?.signatureState,SignatureState.UNKNOWN);
+  assert.equal((await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,observe)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.changeDocumentDelivery,admin,{
+    ...observe,observation:{...observation,sequence:2n},precondition:pre(2n)
+  })).status,409,"An external signature event cannot be re-ingested under a new CRM key");
+  assert.equal((await fixtureRpcError(dispatch,rpc.changeDocumentDelivery,admin,{
+    ...observe,observation:{...observation,eventReference:"signature-out-of-order-"+randomUUID(),sequence:1n},precondition:pre(2n)
+  })).status,400,"Out-of-order signature events are rejected");
+  assert.equal((await fixtureRpcError(dispatch,rpc.changeDocumentDelivery,admin,{
+    ...observe,observation:{...observation,eventReference:"signature-wrong-signer-"+randomUUID(),signer:"attacker@example.test",sequence:2n},precondition:pre(2n)
+  })).status,400,"Signature evidence must match the granted recipient");
+  assert.equal((await fixtureRpcError(dispatch,rpc.changeDocumentDelivery,admin,{
+    ...observe,observation:{...observation,eventReference:"signature-wrong-envelope-"+randomUUID(),envelopeReference:"fixture:other-envelope",sequence:2n},precondition:pre(2n)
+  })).status,400,"Signature evidence must remain on the same envelope");
   const confirmedInput={...observe,observation:{...observation,state:SignatureState.CONFIRMED,eventReference:"signature-"+randomUUID(),sequence:2n},precondition:pre(2n)};
   const confirmed=(await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,confirmedInput)).body.delivery;
   assert.equal(confirmed?.signatureState,SignatureState.CONFIRMED);
@@ -138,8 +178,15 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   try{
     const policyInput={documentId:winner.documentId,documentVersion:issued.version,retainUntilUnixMillis:BigInt(Date.now()+86400000),
       legalHold:true,quarantined:true,reason:"Synthetic quarantine",precondition:key()};
+    await sql("CREATE TRIGGER fixture_document_policy_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='documents.artifact_policy.set' BEGIN SELECT RAISE(ABORT,'FIXTURE_DOCUMENT_POLICY_ABORT'); END");
+    try{
+      assert.equal((await fixtureRpcError(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).status,503);
+      assert.equal((await sql("SELECT COUNT(*) n FROM crm_document_artifact_policy_events WHERE tenant=? AND document_id=?","tenant-a",winner.documentId))[0]?.n,0);
+      assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",winner.documentId))[0]?.n,0);
+    }finally{await sql("DROP TRIGGER fixture_document_policy_audit_abort");}
     const policy=(await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).body.policy;
     assert.ok(policy?.quarantined&&policy.legalHold);
+    assert.equal((await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).body.receipt?.replayed,true);
     assert.equal((await fixtureRpc(dispatch,rpc.getDocumentArtifactPolicy,admin,{documentId:winner.documentId,receiptIdempotencyKey:policyInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
     assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,buyerRequest)).status,403);
     await buyerBrowser.reload(403);
@@ -167,6 +214,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     await assert.rejects(sql("UPDATE crm_document_delivery_events SET action='request' WHERE tenant=? AND delivery_id=?","tenant-a",deliveryId));
     await assert.rejects(sql("DELETE FROM crm_document_delivery_events WHERE tenant=? AND delivery_id=?","tenant-a",deliveryId));
     await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,{deliveryId,action:DocumentDeliveryAction.REVOKE,precondition:pre(3n)});
+    await fixtureRpc(dispatch,rpc.changeDocumentDelivery,admin,{deliveryId:secondDeliveryId,action:DocumentDeliveryAction.REVOKE,precondition:pre(1n)});
     assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,buyerRequest)).status,403);
     await buyerBrowser.reload(403);
   }finally{await buyerBrowser.close();}
