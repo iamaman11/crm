@@ -32,6 +32,9 @@ export function DocumentCirculationPanel({document,allowDelivery}:{document:Comm
   const selected=list.data?.deliveries.find(d=>d.deliveryId===selectedId);
   const [draft,setDraft]=useState<{retain:string;hold:boolean;quarantine:boolean;reason:string}>();
   const current=policy.data?.policy;
+  const currentRetainUntil=current?.retainUntilUnixMillis?Number(current.retainUntilUnixMillis):Number.POSITIVE_INFINITY;
+  const nextRetainUntil=draft?.retain?Date.parse(draft.retain+"Z"):Number.POSITIVE_INFINITY;
+  const shortensProtectedRetention=!!draft&&(!!current?.legalHold||draft.hold)&&nextRetainUntil<currentRetainUntil;
   const setField=(patch:Partial<NonNullable<typeof draft>>)=>{setDraft(v=>v?{...v,...patch}:v);policyMutation.changed();};
   return <section aria-label="Передача документа и свидетельства">
     <h3>Передача документа покупателю</h3>
@@ -86,7 +89,8 @@ export function DocumentCirculationPanel({document,allowDelivery}:{document:Comm
       <label><input type="checkbox" checked={draft.hold} onChange={e=>setField({hold:e.target.checked})}/>Правовое удержание</label>
       <label><input type="checkbox" checked={draft.quarantine} onChange={e=>setField({quarantine:e.target.checked})}/>Карантин: запрет выдачи оригинала</label>
       <TextField label="Причина изменения политики" value={draft.reason} onChange={e=>setField({reason:e.target.value})}/>
-      <Button disabled={busy||!draft.reason.trim()||!!(draft.retain&&!Number.isFinite(Date.parse(draft.retain+"Z")))} onClick={()=>void policyMutation.runIntent(()=>prepareMutation(api.documents.setDocumentArtifactPolicy,{
+      {shortensProtectedRetention&&<p role="alert">Нельзя сокращать срок хранения одновременно с включением или снятием правового удержания. Сначала сохраните изменение удержания без сокращения срока, затем измените срок отдельной операцией.</p>}
+      <Button disabled={busy||!draft.reason.trim()||shortensProtectedRetention||!!(draft.retain&&!Number.isFinite(Date.parse(draft.retain+"Z")))} onClick={()=>void policyMutation.runIntent(()=>prepareMutation(api.documents.setDocumentArtifactPolicy,{
         documentId,documentVersion:document.version,...(draft.retain?{retainUntilUnixMillis:BigInt(Date.parse(draft.retain+"Z"))}:{}),legalHold:draft.hold,quarantined:draft.quarantine,
         reason:draft.reason.trim(),precondition:{idempotencyKey:policyMutation.key,...(current?{expectedVersion:current.version}:{})}},documentId),
         async()=>{setDraft(undefined);await refresh();})}>Сохранить политику</Button>
