@@ -399,17 +399,16 @@ function TelegramChannel({initialConversationId,initialEntryKey,partyId}:{initia
   const conversations=useQuery(useCallback((signal:AbortSignal)=>api.telegramInbox.listConversations({
     page:{pageSize:50,pageToken:cursor},search,assignedToMe:mine,...(accountId?{accountId}:{}),...(partyId?{partyId}:{})
   },{signal}),[accountId,search,cursor,partyId,mine]));
-  useForegroundRefresh(!settings&&!cursor,conversations.reload);
+  useForegroundRefresh(!settings&&!showChannels&&!cursor,conversations.reload);
   return <>
-    <PageHeader title="Telegram" description="Рабочие личные диалоги" actions={<>
+    <PageHeader title="Telegram" description={showChannels&&!settings?"Общий поиск и настройки коммуникаций":"Рабочие диалоги Telegram"} actions={<>
       {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(emailHref())}>Email</Button>}
       {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(webChatHref())}>Web Chat</Button>}
       {!partyId&&<Button variant="secondary" onClick={()=>navigateTo(phoneHref())}>SMS и звонки</Button>}
-      {!settings&&<Button variant="secondary" onClick={()=>setShowChannels(value=>!value)}>{showChannels?"Скрыть общий Inbox":"Общий Inbox"}</Button>}
+      {!settings&&<Button variant="secondary" onClick={()=>setShowChannels(value=>!value)}>{showChannels?"К диалогам Telegram":"Общий Inbox"}</Button>}
       <Button variant="secondary" onClick={()=>setSettings(value=>!value)}>{settings?"К диалогам":"Аккаунты"}</Button>
     </>}/>
-    {!settings&&showChannels&&<ChannelIndex key={partyId} partyId={partyId}/>}
-    {settings?<TelegramAccounts onChanged={accounts.reload}/>:<div className={styles.layout}>
+    {settings?<TelegramAccounts onChanged={accounts.reload}/>:showChannels?<ChannelIndex key={partyId} partyId={partyId}/>:<div className={styles.layout}>
       <Card title="Диалоги">
         {partyId&&<p>Клиент: <PartyName partyId={partyId}/>{" · "}<a href={telegramHref({})}>Все диалоги</a></p>}
         <label htmlFor="telegram-account">Аккаунт</label>
