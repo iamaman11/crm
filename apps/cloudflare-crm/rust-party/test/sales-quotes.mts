@@ -631,13 +631,13 @@ async function verifyBuyerBrowser(
       assert.equal(await page.getByText("Итого: 0.14 USD",{exact:true}).count(),1);
       await page.getByLabel("Я ознакомился с этой редакцией и суммой.").check();
       const decisionRoute="**"+fixtureRpcPath(QuoteService.method.decideBuyerQuote);
-      const committed:{raw:{grantId?:string;expectedGrantVersion?:string|number;quoteRevision?:string|number;termsSha256?:string;
-        precondition?:{idempotencyKey?:string;expectedVersion?:string|number}};requestId:string}[]=[];
+      const committed:{raw:{grantId?:string;expectedGrantVersion?:string|number|bigint;quoteRevision?:string|number|bigint;termsSha256?:string;
+        outcome?:BuyerQuoteOutcome;precondition?:{idempotencyKey?:string;expectedVersion?:string|number|bigint}};requestId:string}[]=[];
       await page.route(decisionRoute,async route=>{
-        const raw=route.request().postDataJSON() as {
-          grantId?:string;expectedGrantVersion?:string|number;quoteRevision?:string|number;termsSha256?:string;
-          precondition?:{idempotencyKey?:string;expectedVersion?:string|number};
-        };
+        // Connect application/proto requests are binary Protobuf, not JSON.
+        const body=route.request().postDataBuffer();
+        assert.ok(body,"Buyer decision must carry a binary Protobuf request body");
+        const raw=fromBinary(QuoteService.method.decideBuyerQuote.input,body);
         const response=await route.fetch();
         assert.equal(response.status(),200);
         assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
@@ -651,21 +651,24 @@ async function verifyBuyerBrowser(
       assert.ok(captured);
       assert.ok(captured.requestId);
       const raw=captured.raw;
+      assert.equal(raw.grantId,grantId);
+      assert.equal(raw.expectedGrantVersion,grantVersion);
+      assert.equal(raw.quoteRevision,1n);
+      assert.equal(raw.termsSha256,termsSha256);
+      assert.equal(raw.outcome,BuyerQuoteOutcome.ACCEPTED);
+      assert.ok(raw.precondition?.idempotencyKey&&raw.precondition.idempotencyKey.length>=8);
+      assert.equal(raw.precondition?.expectedVersion,3n);
       const input={
         grantId:raw.grantId??grantId,
         expectedGrantVersion:BigInt(raw.expectedGrantVersion??grantVersion),
         quoteRevision:BigInt(raw.quoteRevision??1),
         termsSha256:raw.termsSha256??"",
-        outcome:BuyerQuoteOutcome.ACCEPTED,
+        outcome:raw.outcome??BuyerQuoteOutcome.ACCEPTED,
         precondition:{
           idempotencyKey:raw.precondition?.idempotencyKey??"",
           expectedVersion:BigInt(raw.precondition?.expectedVersion??3)
         }
       };
-      assert.equal(input.expectedGrantVersion,grantVersion);
-      assert.equal(input.quoteRevision,1n);
-      assert.equal(input.termsSha256,termsSha256);
-      assert.ok(input.precondition.idempotencyKey.length>=8);
       const requestId=captured.requestId;
       assert.ok(requestId);
       page.once("dialog",dialog=>void dialog.accept());
