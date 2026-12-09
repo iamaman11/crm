@@ -15,6 +15,8 @@ mod replies;
 pub(super) use replies::*;
 mod history;
 pub(super) use history::*;
+mod media;
+pub(super) use media::*;
 
 #[derive(Debug)]
 pub(super) enum Error {
