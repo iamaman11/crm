@@ -403,9 +403,13 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  const partnerDeal=(await sql("SELECT * FROM crm_sales_deal_records WHERE tenant=? AND id=?","tenant-a",partnerGrantHead.deal_id))[0];
  assert.ok(partnerDeal&&typeof partnerDeal.account_id==="string");
  const partnerDealState=JSON.parse(String(partnerDeal.state)) as {stage?:{pipeline_id?:string;stage_id?:string;ordinal?:number}};
- assert.ok(typeof partnerDealState.stage?.pipeline_id==="string"&&typeof partnerDealState.stage.stage_id==="string"&&typeof partnerDealState.stage.ordinal==="number");
- const partnerPipeline=(await sql("SELECT * FROM crm_sales_pipeline_records WHERE tenant=? AND id=?","tenant-a",partnerDealState.stage.pipeline_id))[0];
+ const partnerStage=partnerDealState.stage;
+ assert.ok(partnerStage&&typeof partnerStage.pipeline_id==="string"&&typeof partnerStage.stage_id==="string"&&typeof partnerStage.ordinal==="number");
+ const partnerPipeline=(await sql("SELECT * FROM crm_sales_pipeline_records WHERE tenant=? AND id=?","tenant-a",partnerStage.pipeline_id))[0];
  assert.ok(partnerPipeline,"The exact W8 pipeline catalog for the historical Deal is required");
+ const partnerPipelineState=JSON.parse(String(partnerPipeline.state)) as {archived?:boolean;stages?:Array<{stage_id?:string;ordinal?:number;archived?:boolean}>};
+ assert.ok(partnerPipelineState.archived!==true&&partnerPipelineState.stages?.some(stage=>stage.stage_id===partnerStage.stage_id&&stage.ordinal===partnerStage.ordinal&&stage.archived!==true),
+   "The historical Deal's exact stage must exist in its source pipeline catalog");
  const partnerDealAccount=(await sql("SELECT * FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",partnerDeal.account_id))[0];
  const partnerAccount=(await sql("SELECT * FROM crm_account_records WHERE tenant=? AND id=?","tenant-a",partnerGrantState.scope.partner_account_id))[0];
  assert.ok(partnerDealAccount&&partnerAccount&&typeof partnerDealAccount.primary_party==="string"&&typeof partnerAccount.primary_party==="string");
