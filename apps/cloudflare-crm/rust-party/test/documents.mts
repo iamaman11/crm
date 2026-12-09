@@ -146,8 +146,17 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const secondBuyerScoped:RpcDispatch=(path,options)=>dispatch(path,{...options,headers:{...options.headers,"x-crm-document-delivery":secondDeliveryId}});
   const secondBuyerRequest={deliveryId:secondDeliveryId,documentVersion:issued.version};
   assert.equal((await fixtureRpc(secondBuyerScoped,rpc.getBuyerDocument,f.buyerTwo,secondBuyerRequest)).body.artifact?.sha256,initialFile.sha256);
-  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyerTwo,buyerRequest)).status,403,
+  // The signed identity and header must resolve one scoped actor before the
+  // document owner runs. A mismatched recipient is deliberately rejected at
+  // that boundary, just like an unrelated tenant (401, no scoped actor).
+  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyerTwo,buyerRequest)).status,401,
     "A different signed buyer identity in the same tenant cannot reuse another recipient's delivery");
+  // A valid actor for delivery two must also be denied by the document owner
+  // when the body names delivery one, rather than the header's exact scope.
+  assert.equal((await fixtureRpcError(secondBuyerScoped,rpc.getBuyerDocument,f.buyerTwo,buyerRequest)).status,403,
+    "A valid scoped buyer cannot substitute another delivery in the request body");
+  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,secondBuyerRequest)).status,403,
+    "The first buyer cannot substitute the second buyer's delivery either");
   assert.equal((await fixtureRpcError(dispatch,rpc.getBuyerDocument,f.buyer,{...buyerRequest,documentVersion:issued.version+1n},scoped)).status,403);
   const observation={state:SignatureState.UNKNOWN,origin:SignatureEvidenceOrigin.FIXTURE,signer:requestDelivery.recipient,artifactSha256:initialFile.sha256,
     envelopeReference:"fixture:"+randomUUID(),eventReference:"signature-"+randomUUID(),sequence:1n};
