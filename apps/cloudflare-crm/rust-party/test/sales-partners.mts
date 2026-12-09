@@ -202,8 +202,20 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
   // A partner outside crm_users receives only the explicitly granted Deal capability.
   const externalSubject="external-partner@example.test";
   const externalJwt=jwt(externalSubject);
+  // Keep the external-recipient scenario independent of the preceding
+  // revoke race: if registration wins that race, it has already consumed the
+  // same account/contribution on the original Deal.
+  const externalDealId="deal-"+randomUUID();
+  const externalDealCreated=await fixtureRpc(dispatch,rpc.createDeal,admin,{
+    dealId:externalDealId,name:"External partner API test "+randomUUID(),
+    accountId:customerAccountId,stage:deal.stage,amount:deal.amount,precondition:key()
+  });
+  assert.equal(externalDealCreated.body.deal?.dealId,externalDealId);
+  const externalDealVersion=externalDealCreated.body.deal?.version;
+  assert.ok(externalDealVersion);
   const externalGrantId="partner-grant-"+randomUUID();
-  const externalIssue={...issue,grantId:externalGrantId,partnerAccountId:winner.partnerAccountId,
+  const externalIssue={...issue,grantId:externalGrantId,dealId:externalDealId,
+    dealVersion:externalDealVersion,partnerAccountId:winner.partnerAccountId,
     subject:externalSubject,externalRecipient:true,precondition:key()};
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_users WHERE tenant_id=? AND email=?","tenant-a",externalSubject))[0]?.n,0);
   const externalGrant=await fixtureRpc(dispatch,rpc.issueDealPartnerGrant,admin,externalIssue);
@@ -213,12 +225,13 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
   const externalHeader={"x-crm-partner-grant":externalGrantId};
   const portalInput={grantId:externalGrantId,expectedGrantVersion:1n};
   const portal=await fixtureRpc(dispatch,rpc.getPartnerPortal,externalJwt,portalInput,externalHeader);
-  assert.equal(portal.body.portal?.dealId,dealId);
+  assert.equal(portal.body.portal?.dealId,externalDealId);
   assert.equal(portal.body.portal?.partnerAccountId,winner.partnerAccountId);
   assert.equal(portal.body.portal?.canRegister,true);
   assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerPortal,viewer,portalInput,externalHeader)).status,401);
   assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerPortal,externalJwt,{...portalInput,expectedGrantVersion:2n},externalHeader)).status,403);
   const externalRegistration={...register(winner.partnerAccountId,PartnerContribution.INFLUENCE),
+    dealId:externalDealId,expectedDealVersion:externalDealVersion,
     grant:{grantId:externalGrantId,version:1n}};
   const externalSubmitted=await fixtureRpc(dispatch,rpc.registerDealPartner,externalJwt,externalRegistration,externalHeader);
   assert.equal(externalSubmitted.body.registration?.registeredBy,externalSubject);
@@ -229,11 +242,13 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
   assert.equal(submittedPortal.body.portal?.registration?.registrationId,externalRegistration.registrationId);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_users WHERE tenant_id=? AND email=?","tenant-a",externalSubject))[0]?.n,0,
     "External partner access must never create a CRM membership");
-  const externalRevoke={grantId:externalGrantId,dealId,precondition:{...key(),expectedVersion:1n}};
+  const externalRevoke={grantId:externalGrantId,dealId:externalDealId,precondition:{...key(),expectedVersion:1n}};
   await fixtureRpc(dispatch,rpc.revokeDealPartnerGrant,admin,externalRevoke);
   assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerPortal,externalJwt,portalInput,externalHeader)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.registerDealPartner,externalJwt,{
-    ...register(winner.partnerAccountId,PartnerContribution.INFLUENCE),grant:{grantId:externalGrantId,version:1n}
+    ...register(winner.partnerAccountId,PartnerContribution.INFLUENCE),
+    dealId:externalDealId,expectedDealVersion:externalDealVersion,
+    grant:{grantId:externalGrantId,version:1n}
   },externalHeader)).status,403);
   const recovered=await fixtureRpc(dispatch,rpc.getPartnerPortal,externalJwt,{
     ...portalInput,receiptIdempotencyKey:externalRegistration.precondition.idempotencyKey
