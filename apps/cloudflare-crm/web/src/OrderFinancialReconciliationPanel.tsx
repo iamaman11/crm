@@ -39,7 +39,7 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
 }) {
   const [cursor,setCursor]=useState("");
   const contracts=useQuery(useCallback(signal=>api.contracts.listContracts({
-    accountId:order.accountId,page:{pageSize:50}
+    accountId:order.accountId,orderId:order.orderId,page:{pageSize:50}
   },{signal}),[order.accountId]));
   const documents=useQuery(useCallback(signal=>api.documents.listDocuments({
     accountId:order.accountId,kind:DocumentKind.PAYMENT_REQUEST,status:DocumentStatus.ISSUED,

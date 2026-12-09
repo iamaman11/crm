@@ -161,18 +161,22 @@ pub(super) async fn list(
     cursor: &str,
     size: usize,
     account_id: Option<&str>,
+    order_id: Option<&str>,
 ) -> Result<(Vec<Contract>, Option<String>)> {
-    let (sql, args) = match account_id {
-        Some(account) => (
-            "SELECT e.snapshot FROM crm_contract_events e WHERE e.tenant=? AND e.account_id=? AND e.contract_id>? AND e.version=(SELECT MAX(p.version) FROM crm_contract_events p WHERE p.tenant=e.tenant AND p.contract_id=e.contract_id) ORDER BY e.contract_id LIMIT ?",
-            vec![
-                text(tenant),
-                text(account),
-                text(cursor),
-                number((size + 1) as i64),
-            ],
+    let (sql, args) = match (account_id, order_id) {
+        (Some(account), Some(order)) => (
+            "SELECT e.snapshot FROM crm_contract_events e WHERE e.tenant=? AND e.account_id=? AND e.order_id=? AND e.contract_id>? AND e.version=(SELECT MAX(p.version) FROM crm_contract_events p WHERE p.tenant=e.tenant AND p.contract_id=e.contract_id) ORDER BY e.contract_id LIMIT ?",
+            vec![text(tenant), text(account), text(order), text(cursor), number((size + 1) as i64)],
         ),
-        None => (
+        (Some(account), None) => (
+            "SELECT e.snapshot FROM crm_contract_events e WHERE e.tenant=? AND e.account_id=? AND e.contract_id>? AND e.version=(SELECT MAX(p.version) FROM crm_contract_events p WHERE p.tenant=e.tenant AND p.contract_id=e.contract_id) ORDER BY e.contract_id LIMIT ?",
+            vec![text(tenant), text(account), text(cursor), number((size + 1) as i64)],
+        ),
+        (None, Some(order)) => (
+            "SELECT e.snapshot FROM crm_contract_events e WHERE e.tenant=? AND e.order_id=? AND e.contract_id>? AND e.version=(SELECT MAX(p.version) FROM crm_contract_events p WHERE p.tenant=e.tenant AND p.contract_id=e.contract_id) ORDER BY e.contract_id LIMIT ?",
+            vec![text(tenant), text(order), text(cursor), number((size + 1) as i64)],
+        ),
+        (None, None) => (
             "SELECT e.snapshot FROM crm_contract_events e WHERE e.tenant=? AND e.contract_id>? AND e.version=(SELECT MAX(p.version) FROM crm_contract_events p WHERE p.tenant=e.tenant AND p.contract_id=e.contract_id) ORDER BY e.contract_id LIMIT ?",
             vec![text(tenant), text(cursor), number((size + 1) as i64)],
         ),

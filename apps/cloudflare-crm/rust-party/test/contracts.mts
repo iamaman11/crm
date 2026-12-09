@@ -60,6 +60,8 @@ export async function verifyContracts(f:Fixture,proposalQuoteId:string){
   assert.equal((await fixtureRpcError(dispatch,rpc.createContract,admin,{...input,terms:{...terms,terms:"different"}})).status,409);
   assert.equal((await fixtureRpcError(dispatch,rpc.getContract,tenantB,{contractId})).status,404);
   assert.equal((await fixtureRpc(dispatch,rpc.listContracts,tenantB,{page:{pageSize:20}})).body.contracts.length,0);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.listContracts,viewer,{orderId:source.orderId,page:{pageSize:10}})).body.contracts.map(value=>value.contractId),[contractId]);
+  assert.equal((await fixtureRpc(dispatch,rpc.listContracts,viewer,{orderId:cancelled.orderId,page:{pageSize:10}})).body.contracts.length,0);
   const execute={contractId,manualOrExternalReference:"manual-record-"+randomUUID(),precondition:pre(1n)};
   assert.equal((await fixtureRpcError(dispatch,rpc.executeContract,viewer,execute)).status,403);
   const executed=await fixtureRpc(dispatch,rpc.executeContract,admin,execute);
