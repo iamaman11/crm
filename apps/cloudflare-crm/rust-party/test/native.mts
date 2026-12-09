@@ -385,6 +385,8 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  assert.ok(documentParty);
  // Reuse actual pre-Case F1 events from the just-proven native usage scenario.
  const usageSeed=(await sql("SELECT subscription_id,contract_id FROM crm_subscription_events WHERE tenant=? AND usage_case_id IS NOT NULL LIMIT 1","tenant-a"))[0];
+ // Seed the real W8 internal partner-grant history before the populated migration snapshot.
+ await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,customerAccountId:accountId,base,sourceSha});
  // Prove the reserved Buyer Lifecycle migration preserves populated W8 owner history.
  const quoteGrantHead=(await sql("SELECT g.grant_id FROM crm_sales_quote_grant_events g WHERE g.tenant=? AND g.action='issue' AND json_extract(g.state,'$.member_version')>0 AND g.version=(SELECT MAX(n.version) FROM crm_sales_quote_grant_events n WHERE n.tenant=g.tenant AND n.grant_id=g.grant_id) AND EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=g.tenant AND m.email=json_extract(g.state,'$.subject') AND m.active=1 AND m.version=json_extract(g.state,'$.member_version')) ORDER BY g.occurred_at_unix_nanos DESC LIMIT 1","tenant-a"))[0];
  assert.ok(typeof quoteGrantHead?.grant_id==="string","A live W8 member quote grant is required");
@@ -471,6 +473,5 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   await verifySearchDiscoveryScale({dispatch:rpcFetch,sql,testHarness,admin,viewer,tenantB,
     reviewer:jwt(reviewerEmail),reviewerEmail,sourceSha,orderId:issuedDocument.source_id,accountId:issuedDocument.account_id});
   await verifySalesStageRules({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,base,sourceSha});
-  await verifyDealPartners({dispatch:rpcFetch,sql,admin,viewer,tenantB,jwt,customerAccountId:accountId,base,sourceSha});
 
 });
