@@ -873,6 +873,8 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.getByText(sourceReference,{exact:false}).waitFor();
       await page.getByText("Request: "+outcomeRequestId,{exact:false}).waitFor();
       await page.getByRole("heading",{name:"Внешний счёт и сверка источника",exact:true}).waitFor();
+      await page.getByLabel("Договор по заказу (необязательно)",{exact:true}).waitFor();
+      await page.getByLabel("Выставленный счёт по заказу (необязательно)",{exact:true}).waitFor();
       const browserInvoice="INV-BROWSER-"+randomUUID();
       await page.getByLabel("Сумма в минимальных единицах валюты",{exact:true}).fill("14");
       await page.getByLabel("Внешний номер счёта",{exact:true}).fill(browserInvoice);
@@ -904,20 +906,44 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       assert.equal(await page.getByRole("button",{name:"Оплатить",exact:true}).count(),0,
         "Buyer lifecycle never charges or transfers money from the Order UI");
       await page.getByRole("button",{name:"Открыть историю",exact:true}).click();
-      await page.getByLabel("ID события источника",{exact:true}).fill("manual:browser/"+randomUUID());
+      const browserFinancialEvent="manual:browser/"+randomUUID();
+      await page.getByLabel("ID события источника",{exact:true}).fill(browserFinancialEvent);
       await page.getByLabel("Порядковый номер события",{exact:true}).fill("1");
       await page.getByLabel("Дата события источника",{exact:true}).fill(new Date().toISOString());
       await page.getByLabel("Ссылка на подтверждающий материал",{exact:true}).fill("bank-statement/browser-row-1");
       await page.getByLabel("Обоснование",{exact:true}).fill("Оператор сверил выписку; платёж не проверен CRM");
       await page.getByLabel("Состояние источника",{exact:true}).selectOption(String(OrderFinancialObservationStatus.SOURCE_REPORTED));
-      const observationPending=page.waitForResponse(r=>
-        r.url().endsWith("/crm.orders.v2.OrderService/RecordOrderFinancialObservation")&&r.request().method()==="POST");
+      const observationRoute="**"+fixtureRpcPath(OrderService.method.recordOrderFinancialObservation);
+      const observationRequests:string[]=[];
+      await page.route(observationRoute,async route=>{
+        const response=await route.fetch();
+        assert.equal(response.status(),200);
+        assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+        observationRequests.push(response.headers()["x-request-id"]??"");
+        await route.abort("failed");
+      });
       await page.getByRole("button",{name:"Сохранить наблюдение",exact:true}).click();
-      const observationResponse=await observationPending;
-      assert.equal(observationResponse.status(),200);
-      assert.equal(observationResponse.headers()["x-crm-source-sha"],f.sourceSha);
+      await page.getByRole("heading",{name:/Результат записи не подтверждён/}).waitFor();
+      assert.equal(observationRequests.length,1);
+      assert.ok(observationRequests[0]);
+      page.once("dialog",dialog=>void dialog.accept());
+      await page.reload();
+      await page.getByRole("button",{name:"Проверить результат записи",exact:true}).click();
+      await page.getByRole("heading",{name:/Сохранено ранее\. Подтверждение найдено\./}).waitFor();
       await page.getByText("Источник сообщил · не подтверждено CRM",{exact:true}).waitFor();
       assert.equal(await page.getByText("Подтверждено доверенным источником",{exact:true}).count(),0);
+      assert.equal(observationRequests.length,1,"Receipt recovery must not resend RecordOrderFinancialObservation");
+      assert.deepEqual(await f.sql(
+        "SELECT COUNT(*) n FROM crm_order_financial_reconciliation_events WHERE tenant=? AND order_id=? AND action='observe' AND json_extract(state,'$.observation.source_event_reference')=?",
+        "tenant-a",orderId,browserFinancialEvent
+      ),[{n:1}]);
+      assert.deepEqual(await f.sql(
+        "SELECT COUNT(*) n FROM crm_order_financial_reconciliation_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.reconciliation_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=? AND e.action='observe' AND e.request_id=?",
+        "tenant-a",orderId,observationRequests[0]
+      ),[{n:1}]);
+      await page.unroute(observationRoute);
+      await page.getByRole("button",{name:"Открыть историю",exact:true}).click();
+      await page.getByText(browserFinancialEvent,{exact:false}).waitFor();
       await page.getByText("Исполнен · версия 4",{exact:true}).waitFor();
       // A real typed write from the mobile UI, with acknowledgement loss and
       // receipt-only recovery after reload. The Order lifecycle stays intact.
