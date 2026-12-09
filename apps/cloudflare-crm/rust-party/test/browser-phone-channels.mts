@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {expect} from "playwright/test";
-import type {Page,Response} from "playwright";
+import type {APIResponse,Dialog,Page,Response,Route} from "playwright";
 import type {BrowserSql} from "./browser-boundaries.mts";
 import {matchesRpcPath} from "./browser-boundaries.mts";
 import {PhoneChannelsService} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
@@ -9,7 +9,7 @@ import {phoneSmsSource,phoneCallSource,phoneSmsLabel,phoneBody,phoneReplySource,
 type Options={
   page:Page;viewerPage:Page;foreignPage:Page;base:string;tenantA:string;sql:BrowserSql;
   navigate:(hash:string,title:string)=>Promise<unknown>;reloadDocument:()=>Promise<unknown>;
-  assertMutation:(response:Response,method:string)=>Promise<unknown>;checkpoint:(name:string)=>void;
+  assertMutation:(response:APIResponse|Response,method:string)=>Promise<unknown>;checkpoint:(name:string)=>void;
 };
 export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,base,tenantA,sql,navigate,reloadDocument,assertMutation,checkpoint}:Options){
   const sms=(await sql("SELECT thread_id,record_id FROM crm_phone_events WHERE tenant=? AND source_id=? AND provider_event_id='sms-1'",tenantA,phoneSmsSource))[0];
@@ -103,11 +103,52 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   const read=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(readMethod))&&r.request().method()==="POST");
   await page.getByRole("button",{name:"Отметить прочитанным",exact:true}).click();
   await assertMutation(await read,readMethod.name);
+  checkpoint("W9D SMS individual read write and audit");
   await expect(page.getByText("Нет новых входящих записей",{exact:true})).toBeVisible();
+  await expect.poll(()=>page.evaluate(key=>sessionStorage.getItem(key),"crm.phone.read.v1:"+String(correlated.thread_id))).toBe(null);
+  checkpoint("W9D SMS same-version receipt clears pending marker");
   await reloadDocument();
   await expect(page.getByText("W9D one-shot SMS fixture body",{exact:true})).toHaveCount(1);
   await expect(page.getByText("Нет новых входящих записей",{exact:true})).toBeVisible();
   checkpoint("W9D SMS correlated provider evidence and read receipt");
+  // Exercise the same-version receipt after an actual lost acknowledgement,
+  // on the separate viewer thread that has not been marked read.
+  const readStorageKey="crm.phone.read.v1:"+String(browserThread.thread_id);
+  const versions=()=>sql("SELECT CAST(version AS TEXT) AS version FROM crm_phone_threads WHERE tenant=? AND thread_id=?",tenantA,String(browserThread.thread_id));
+  const beforeRead=await versions();
+  const readRoute="**"+fixtureRpcPath(readMethod);
+  let readCalls=0,originalReadId:string|undefined;
+  const loseReadAck=async(route:Route)=>{
+    readCalls++;
+    const committed=await route.fetch();
+    await assertMutation(committed,readMethod.name);
+    originalReadId=(await committed.headers())["x-request-id"];
+    await route.abort("failed");
+  };
+  await viewerPage.route(readRoute,loseReadAck);
+  try{
+    await viewerPage.getByRole("button",{name:"Отметить прочитанным",exact:true}).click();
+    const check=viewerPage.getByRole("button",{name:"Проверить результат записи",exact:true});
+    await expect(check).toBeVisible();
+    assert.deepEqual(await versions(),beforeRead);
+    const accept=(dialog:Dialog)=>void dialog.accept();
+    viewerPage.on("dialog",accept);
+    try{await viewerPage.reload();}finally{viewerPage.off("dialog",accept);}
+    await expect(check).toBeVisible();
+    const lookup=viewerPage.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(PhoneChannelsService.method.getPhoneMutationReceipt))&&r.request().method()==="POST");
+    await check.click();
+    const recovered=await lookup;
+    assert.equal(recovered.status(),200);
+    const lookupId=(await recovered.headers())["x-request-id"];
+    assert.ok(originalReadId&&lookupId&&originalReadId!==lookupId);
+    await expect.poll(()=>viewerPage.evaluate(key=>sessionStorage.getItem(key),readStorageKey)).toBe(null);
+    await expect(viewerPage.getByText("Нет новых входящих записей",{exact:true})).toBeVisible();
+    assert.equal(readCalls,1);
+    assert.deepEqual(await versions(),beforeRead);
+    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND request_id=? AND action='communications.phone.read'",tenantA,originalReadId),[{n:1}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND request_id=?",tenantA,lookupId),[{n:0}]);
+  }finally{await viewerPage.unroute(readRoute,loseReadAck);}
+  checkpoint("W9D SMS same-version receipt recovery after lost acknowledgement");
   const media=(await sql("SELECT thread_id,record_id FROM crm_phone_events WHERE tenant=? AND source_id=? AND provider_event_id='media-call-ended'",tenantA,phoneCallSource))[0];
   assert.ok(media?.thread_id&&media.record_id);
   const mediaHash=threadHash(phoneCallSource,media);

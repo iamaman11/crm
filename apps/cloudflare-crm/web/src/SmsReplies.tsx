@@ -203,7 +203,7 @@ export function PhoneCaseLink({thread,admin,refresh}:{thread:PhoneThread;admin:b
 }
 
 export function PhoneReadMarker({thread,refresh}:{thread:PhoneThread;refresh:Refresh}){
-  const mutation=useMutation({storageKey:"crm.phone.read.v1:"+thread.threadId,readOnlyRecovery:true,lookup,refresh});
+  const mutation=useMutation({storageKey:"crm.phone.read.v1:"+thread.threadId,readOnlyRecovery:true,receiptVersionDelta:0,lookup,refresh});
   return <section aria-label="Моя отметка прочтения">
     <p>{thread.unread?"Есть новые входящие записи":"Нет новых входящих записей"}</p>
     {thread.unread&&<Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>{
