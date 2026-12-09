@@ -1568,3 +1568,111 @@ CREATE TRIGGER crm_call_media_observation_no_update BEFORE UPDATE ON crm_call_me
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_CALL_MEDIA_OBSERVATION_IMMUTABLE'); END;
 CREATE TRIGGER crm_call_media_observation_no_delete BEFORE DELETE ON crm_call_media_observations
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_CALL_MEDIA_OBSERVATION_RETAINED'); END;
+
+-- Reusable composition text belongs to Communications, not a campaign or
+-- provider engine. No customer merge fields, automatic delivery or identity
+-- assertion. The final edited body still goes through original queue/Consent.
+CREATE TABLE crm_message_composition_receipts (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ idem_key TEXT NOT NULL,
+ actor_identity TEXT NOT NULL,
+ resource_id TEXT NOT NULL,
+ operation TEXT NOT NULL CHECK(operation IN ('template','signature')),
+ resource_version INTEGER NOT NULL CHECK(resource_version>0),
+ command_digest TEXT NOT NULL,
+ original_request_id TEXT NOT NULL,
+ PRIMARY KEY(tenant,idem_key)
+);
+CREATE TRIGGER crm_composition_receipt_no_update BEFORE UPDATE ON crm_message_composition_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_COMPOSITION_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_composition_receipt_no_delete BEFORE DELETE ON crm_message_composition_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_COMPOSITION_RECEIPT_RETAINED'); END;
+CREATE TABLE crm_message_templates (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ template_id TEXT NOT NULL,
+ channel TEXT NOT NULL CHECK(channel IN ('telegram','email','web_chat','sms')),
+ locale TEXT NOT NULL CHECK(length(locale) BETWEEN 2 AND 35),
+ title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 120),
+ subject TEXT CHECK(subject IS NULL OR (channel='email' AND length(CAST(subject AS BLOB))<=998)),
+ body TEXT NOT NULL CHECK(length(trim(body))>0 AND length(body)<=CASE channel WHEN 'sms' THEN 1600 WHEN 'telegram' THEN 4096 WHEN 'web_chat' THEN 16000 ELSE 65536 END AND length(CAST(body AS BLOB))<=65536),
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+ version INTEGER NOT NULL CHECK(version>0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,template_id)
+);
+CREATE INDEX crm_message_templates_catalog ON crm_message_templates(tenant,channel,locale,template_id);
+CREATE TABLE crm_employee_signatures (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ signature_id TEXT NOT NULL,
+ employee_identity TEXT NOT NULL CHECK(employee_identity NOT LIKE 'service:%'),
+ channel TEXT NOT NULL CHECK(channel IN ('telegram','email','web_chat','sms')),
+ locale TEXT NOT NULL CHECK(length(locale) BETWEEN 2 AND 35),
+ body TEXT NOT NULL CHECK(length(body)<=1000 AND (enabled=0 OR length(trim(body))>0)),
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+ version INTEGER NOT NULL CHECK(version>0),
+ actor_identity TEXT NOT NULL CHECK(actor_identity=employee_identity),
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,signature_id),
+ UNIQUE(tenant,employee_identity,channel,locale)
+);
+
+CREATE TRIGGER crm_template_insert_guard BEFORE INSERT ON crm_message_templates BEGIN
+ SELECT CASE WHEN NEW.version<>1
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+ AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ THEN RAISE(ABORT,'COMMUNICATIONS_COMPOSITION_WRITE_FENCE') END;
+END;
+CREATE TRIGGER crm_template_insert_receipt AFTER INSERT ON crm_message_templates BEGIN
+ INSERT INTO crm_message_composition_receipts(tenant,idem_key,actor_identity,resource_id,operation,resource_version,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.actor_identity,NEW.template_id,'template',NEW.version,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.composition.template',NEW.template_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TRIGGER crm_template_update_guard BEFORE UPDATE ON crm_message_templates BEGIN
+ SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.template_id<>OLD.template_id OR NEW.channel<>OLD.channel OR NEW.locale<>OLD.locale OR NEW.version<>OLD.version+1
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+ AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ THEN RAISE(ABORT,'COMMUNICATIONS_COMPOSITION_WRITE_FENCE') END;
+END;
+CREATE TRIGGER crm_template_update_receipt AFTER UPDATE ON crm_message_templates BEGIN
+ INSERT INTO crm_message_composition_receipts(tenant,idem_key,actor_identity,resource_id,operation,resource_version,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.actor_identity,NEW.template_id,'template',NEW.version,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.composition.template',NEW.template_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE TRIGGER crm_template_no_delete BEFORE DELETE ON crm_message_templates
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_COMPOSITION_RETAINED'); END;
+
+CREATE TRIGGER crm_signature_insert_guard BEFORE INSERT ON crm_employee_signatures BEGIN
+ SELECT CASE WHEN NEW.version<>1
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+ AND u.active=1 AND u.email=NEW.employee_identity AND u.email NOT LIKE 'service:%')
+ THEN RAISE(ABORT,'COMMUNICATIONS_COMPOSITION_WRITE_FENCE') END;
+END;
+CREATE TRIGGER crm_signature_insert_receipt AFTER INSERT ON crm_employee_signatures BEGIN
+ INSERT INTO crm_message_composition_receipts(tenant,idem_key,actor_identity,resource_id,operation,resource_version,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.actor_identity,NEW.signature_id,'signature',NEW.version,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.composition.signature',NEW.signature_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+CREATE TRIGGER crm_signature_update_guard BEFORE UPDATE ON crm_employee_signatures BEGIN
+ SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.signature_id<>OLD.signature_id OR NEW.employee_identity<>OLD.employee_identity OR NEW.channel<>OLD.channel OR NEW.locale<>OLD.locale OR NEW.version<>OLD.version+1
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+ AND u.active=1 AND u.email=NEW.employee_identity AND u.email NOT LIKE 'service:%')
+ THEN RAISE(ABORT,'COMMUNICATIONS_COMPOSITION_WRITE_FENCE') END;
+END;
+CREATE TRIGGER crm_signature_update_receipt AFTER UPDATE ON crm_employee_signatures BEGIN
+ INSERT INTO crm_message_composition_receipts(tenant,idem_key,actor_identity,resource_id,operation,resource_version,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.actor_identity,NEW.signature_id,'signature',NEW.version,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.composition.signature',NEW.signature_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE TRIGGER crm_signature_no_delete BEFORE DELETE ON crm_employee_signatures
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_COMPOSITION_RETAINED'); END;
