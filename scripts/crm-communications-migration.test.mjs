@@ -257,7 +257,7 @@ test("common Inbox uses the exact bounded source page and authorization fence SQ
     const compound = (source, name, terms) => {
       const match = source.match(new RegExp("\\b" + name + "(?:\\([^\\n]*\\))? AS \\(\\n([\\s\\S]*?)\\n\\)"));
       assert.ok(match, "missing bounded CTE: " + name);
-      assert.equal(1 + (match[1].match(/\\bUNION ALL\\b/g) ?? []).length, terms, name);
+      assert.equal(1 + match[1].split("\n").filter(line => line.trim() === "UNION ALL").length, terms, name);
       assert.ok(terms <= 5, "Workerd compound SELECT limit: " + name);
     };
     for (const channel of ["telegram", "email", "web_chat", "phone"]) {
