@@ -57,6 +57,7 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
   },[selectedId]));
   const requestMutation=useMutation({
     storageKey:"crm.orders.financial-reconciliation.request.v1:"+order.orderId,
+    readOnlyRecovery:true,
     lookup:async({resourceId,key},signal)=>(await api.orders.getOrderFinancialReconciliation({
       reconciliationId:resourceId,receiptIdempotencyKey:key
     },{signal})).confirmedMutation,
@@ -64,6 +65,7 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
   });
   const observationMutation=useMutation({
     storageKey:"crm.orders.financial-reconciliation.observation.v1:"+order.orderId,
+    readOnlyRecovery:true,
     lookup:async({resourceId,key},signal)=>(await api.orders.getOrderFinancialReconciliation({
       reconciliationId:resourceId,receiptIdempotencyKey:key
     },{signal})).confirmedMutation,

@@ -151,7 +151,7 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
     {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>Первая страница заказов</Button>}
     {!list.error&&list.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}>Следующая страница заказов</Button>}
     {selected&&<Card title={"Заказ "+selected.orderId}>
-      <p><a href={documentsHref(selected.accountId,{kind:"order",id:selected.orderId})}>Документы и счета заказа</a></p>
+      <p><a href={ordersHref(initialAccountId,selected.orderId)}>Постоянная ссылка на заказ</a> · <a href={documentsHref(selected.accountId,{kind:"order",id:selected.orderId})}>Документы и счета заказа</a></p>
       <p>{orderStatusLabel(selected.status)} · версия {selected.version.toString()}</p>
       <p>Клиент: {selected.accountId||"—"} · Сделка: {selected.dealId}</p>
       <p>Принятый Quote: {selected.quoteId}, редакция {selected.quoteRevision.toString()}, событие принятия v{selected.quoteAcceptedEventVersion.toString()}</p>

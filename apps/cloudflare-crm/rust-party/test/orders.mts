@@ -878,6 +878,10 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.getByRole("heading",{name:"Внешний счёт и сверка источника",exact:true}).waitFor();
       await page.getByLabel("Договор по заказу (необязательно)",{exact:true}).waitFor();
       await page.getByLabel("Выставленный счёт по заказу (необязательно)",{exact:true}).waitFor();
+      // Use the canonical exact-order route so its owner panel is mounted again after reload.
+      await page.getByRole("link",{name:"Постоянная ссылка на заказ",exact:true}).click();
+      await page.waitForURL(url=>new URLSearchParams(url.hash.split("?")[1]).get("orderId")===orderId);
+      await page.getByRole("heading",{name:"Внешний счёт и сверка источника",exact:true}).waitFor();
       const browserInvoice="INV-BROWSER-"+randomUUID();
       await page.getByLabel("Сумма внешнего счёта в минимальных единицах валюты",{exact:true}).fill("14");
       await page.getByLabel("Внешний номер счёта",{exact:true}).fill(browserInvoice);
@@ -894,7 +898,8 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.getByRole("heading",{name:/Результат записи не подтверждён/}).waitFor();
       assert.equal(financialRequests.length,1,"The Worker committed exactly one financial intent before its acknowledgement was dropped");
       assert.ok(financialRequests[0]);
-      page.once("dialog",dialog=>void dialog.accept());
+      await page.getByRole("button",{name:"Проверить результат записи",exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Повторить исходную операцию",exact:true}).count(),0);
       await page.reload();
       await page.getByRole("button",{name:"Проверить результат записи",exact:true}).click();
       await page.getByRole("heading",{name:/Сохранено ранее\. Подтверждение найдено\./}).waitFor();
@@ -929,7 +934,8 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.getByRole("heading",{name:/Результат записи не подтверждён/}).waitFor();
       assert.equal(observationRequests.length,1);
       assert.ok(observationRequests[0]);
-      page.once("dialog",dialog=>void dialog.accept());
+      await page.getByRole("button",{name:"Проверить результат записи",exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Повторить исходную операцию",exact:true}).count(),0);
       await page.reload();
       await page.getByRole("button",{name:"Проверить результат записи",exact:true}).click();
       await page.getByRole("heading",{name:/Сохранено ранее\. Подтверждение найдено\./}).waitFor();
