@@ -208,15 +208,21 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
       ...policyInput,retainUntilUnixMillis:BigInt(Date.now()+3600000),quarantined:false,
       reason:"Attempt to shorten legal-hold retention",precondition:pre(2n)
     })).status,400,"An active legal hold prevents retention from being shortened");
+    // Release the hold without shortening its protected retention period;
+    // only a subsequent, separate policy change may shorten the now-unheld record.
+    await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{
+      ...policyInput,legalHold:false,quarantined:false,
+      reason:"Legal hold released without shortening retention",precondition:pre(2n)
+    });
     await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{
       ...policyInput,retainUntilUnixMillis:BigInt(Date.now()-1000),legalHold:false,quarantined:false,
-      reason:"Retention window expired",precondition:pre(2n)
+      reason:"Retention window expired after hold release",precondition:pre(3n)
     });
     assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,buyerRequest)).status,403);
     await buyerBrowser.reload(403);
     await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{
       ...policyInput,retainUntilUnixMillis:BigInt(Date.now()+86400000),legalHold:false,quarantined:false,
-      reason:"Retention extended after review",precondition:pre(3n)
+      reason:"Retention extended after review",precondition:pre(4n)
     });
     assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
     await buyerBrowser.reload(200);
