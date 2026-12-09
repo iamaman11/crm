@@ -62,16 +62,20 @@ use proto::crm::sales::v2 as sale_wire;
 mod account_handlers;
 mod automation_handlers;
 mod catalog_handlers;
+mod communication_preferences_handlers;
 mod consent_handlers;
 mod contact_handlers;
 mod contract_handlers;
+mod external_calendar_handlers;
 mod identity_handlers;
 mod interaction_handlers;
 mod lead_handlers;
 mod member_handlers;
+mod message_composition_handlers;
 mod order_handlers;
 mod overview_handlers;
 mod party_handlers;
+mod phone_channels_handlers;
 mod quality_handlers;
 mod quality_stewardship_handlers;
 mod relationship_handlers;
@@ -81,11 +85,7 @@ mod service_terms_wire;
 mod subscription_handlers;
 mod task_handlers;
 mod telegram_handlers;
-mod external_calendar_handlers;
 mod web_chat_handlers;
-mod message_composition_handlers;
-mod communication_preferences_handlers;
-mod phone_channels_handlers;
 use overview_handlers::Customer360V2Service;
 use proto::crm::customer_360::v2 as overview_wire;
 mod data_operations_handlers;
@@ -2105,26 +2105,32 @@ pub(super) fn router(
         actor: verified.clone(),
         request_id: request_id.to_owned(),
     }))
-    .add_service(Arc::new(communication_preferences_handlers::CommunicationPreferencesV2Service {
-        env: Arc::clone(&env),
-        actor: verified.clone(),
-        request_id: request_id.to_owned(),
-    }))
-    .add_service(Arc::new(message_composition_handlers::MessageCompositionV2Service {
-        env: Arc::clone(&env),
-        actor: verified.clone(),
-        request_id: request_id.to_owned(),
-    }))
+    .add_service(Arc::new(
+        communication_preferences_handlers::CommunicationPreferencesV2Service {
+            env: Arc::clone(&env),
+            actor: verified.clone(),
+            request_id: request_id.to_owned(),
+        },
+    ))
+    .add_service(Arc::new(
+        message_composition_handlers::MessageCompositionV2Service {
+            env: Arc::clone(&env),
+            actor: verified.clone(),
+            request_id: request_id.to_owned(),
+        },
+    ))
     .add_service(Arc::new(web_chat_handlers::WebChatV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),
     }))
-    .add_service(Arc::new(external_calendar_handlers::ExternalCalendarV2Service {
-        env: Arc::clone(&env),
-        actor: verified.clone(),
-        request_id: request_id.to_owned(),
-    }))
+    .add_service(Arc::new(
+        external_calendar_handlers::ExternalCalendarV2Service {
+            env: Arc::clone(&env),
+            actor: verified.clone(),
+            request_id: request_id.to_owned(),
+        },
+    ))
     .add_service(Arc::new(TelegramInboxV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
