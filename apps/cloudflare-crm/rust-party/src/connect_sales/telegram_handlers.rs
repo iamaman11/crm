@@ -17,6 +17,7 @@ use crm_communications::{
 fn owner_error(error: telegram_accounts::OwnerConnectionError) -> ConnectError {
     use telegram_accounts::OwnerConnectionError as E;
     match error {
+        E::PreferenceRestricted(code) => ConnectError::permission_denied(code),
         E::NotAuthorized | E::IdentityMismatch => {
             ConnectError::permission_denied("TELEGRAM_NOT_AUTHORIZED")
         }

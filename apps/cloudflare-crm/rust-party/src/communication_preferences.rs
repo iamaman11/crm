@@ -1,6 +1,6 @@
 //! Contact preferences are owned by Communications, not a second Consent authority.
 use super::{access::Actor, bind, telegram_messages};
-use crm_communications::{ChannelPreference, DailyContactLimit, QuietHours};
+use crm_communications::{ChannelPreference, ContactPreferences, ContactPurpose, DailyContactLimit, PreferenceDecision, PreferenceScope, QuietHours};
 use serde::Deserialize;
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Env, d1::D1PreparedStatement};
@@ -191,4 +191,57 @@ pub(super) async fn get(env: &Env, actor: &Actor, party: &str, channel: Channel)
        JOIN crm_party_records a ON a.tenant=p.tenant AND a.id=p.party_id \
        WHERE p.tenant=?1 AND p.party_id=?2 AND p.channel=?3 AND u.active=1 AND u.email NOT LIKE 'service:%'",
        &[j(&actor.tenant),j(party),j(channel.name()),j(&actor.identity)])?.first::<Settings>(None).await.map_err(|_| Error::Storage)
+}
+
+#[derive(Debug)]
+pub(super) enum SupportError {
+    Blocked(&'static str),
+    Storage,
+}
+#[derive(Deserialize)]
+struct SupportSettings {
+    #[serde(flatten)]
+    settings: Settings,
+    checked_at: String,
+    recent_starts: String,
+}
+/// Only a verified Party link supplied by the original owner reaches here.
+/// Existing support replies remain unchanged unless the customer settings
+/// explicitly include them. This is never a substitute for Consent.
+pub(super) async fn check_support(db: &D1Database, tenant: &str, party: &str, channel: Channel)
+    -> std::result::Result<(), SupportError>
+{
+    let row=stmt(db,"SELECT preference,include_support,timezone,quiet_start,quiet_end,CAST(daily_limit AS TEXT) daily_limit,\
+        CAST(version AS TEXT) version,CAST(checked_at AS TEXT) checked_at,CAST(recent_starts AS TEXT) recent_starts \
+        FROM crm_contact_support_preferences WHERE tenant=? AND party_id=? AND channel=?",
+        &[j(tenant),j(party),j(channel.name())]).map_err(|_|SupportError::Storage)?
+        .first::<SupportSettings>(None).await.map_err(|_|SupportError::Storage)?;
+    let Some(row)=row else { return Ok(()); };
+    let quiet_hours=row.settings.quiet().map_err(|_|SupportError::Storage)?.map(|q|
+        QuietHours::try_new(&q.timezone,u16::try_from(q.start).map_err(|_|SupportError::Storage)?,
+            u16::try_from(q.end).map_err(|_|SupportError::Storage)?).map_err(|_|SupportError::Storage)
+    ).transpose()?;
+    let daily_limit=row.settings.daily_limit().map_err(|_|SupportError::Storage)?
+        .map(|limit|DailyContactLimit::try_new(limit).map_err(|_|SupportError::Storage)).transpose()?;
+    let rules=ContactPreferences{
+        channel:row.settings.mode().map_err(|_|SupportError::Storage)?,
+        scope:PreferenceScope::IncludeSupportReplies,quiet_hours,daily_limit,
+    };
+    let checked_at=row.checked_at.parse::<i64>().map_err(|_|SupportError::Storage)?;
+    let recent_starts=row.recent_starts.parse::<u64>().map_err(|_|SupportError::Storage)?;
+    let count=u32::try_from(recent_starts).unwrap_or(u32::MAX);
+    // Evaluate the UTC minute covered by the SQL revision fence. Check both
+    // endpoints so a rare sub-minute historical timezone transition cannot
+    // admit an effect across a different local quiet-hours state.
+    let minute=checked_at.div_euclid(60)*60;
+    for at in [minute,checked_at,minute+59] {
+        let decision=rules.evaluate(ContactPurpose::InboundSupportReply,at,count).map_err(|_|SupportError::Storage)?;
+        match decision {
+            PreferenceDecision::Unrestricted=>{},
+            PreferenceDecision::ChannelAvoided=>return Err(SupportError::Blocked("COMMUNICATIONS_PREFERENCE_CHANNEL_AVOIDED")),
+            PreferenceDecision::QuietHours=>return Err(SupportError::Blocked("COMMUNICATIONS_PREFERENCE_QUIET_HOURS")),
+            PreferenceDecision::FrequencyLimit=>return Err(SupportError::Blocked("COMMUNICATIONS_PREFERENCE_FREQUENCY_LIMIT")),
+        }
+    }
+    Ok(())
 }

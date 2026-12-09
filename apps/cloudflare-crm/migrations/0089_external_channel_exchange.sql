@@ -1,3 +1,105 @@
+-- Contact preferences supplement, never replace, the original Consent owner.
+CREATE TABLE crm_contact_preference_receipts (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ idem_key TEXT NOT NULL,
+ actor_identity TEXT NOT NULL,
+ resource_id TEXT NOT NULL,
+ resource_version INTEGER NOT NULL CHECK(resource_version>0),
+ command_digest TEXT NOT NULL,
+ original_request_id TEXT NOT NULL,
+ PRIMARY KEY(tenant,idem_key)
+);
+CREATE TRIGGER crm_contact_preference_receipt_no_update BEFORE UPDATE ON crm_contact_preference_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_RECEIPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_contact_preference_receipt_no_delete BEFORE DELETE ON crm_contact_preference_receipts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_RECEIPT_RETAINED'); END;
+CREATE TABLE crm_contact_preferences (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ preference_id TEXT NOT NULL,
+ party_id TEXT NOT NULL,
+ channel TEXT NOT NULL CHECK(channel IN ('telegram','email','web_chat','sms','telephony')),
+ preference TEXT NOT NULL CHECK(preference IN ('none','preferred','avoid')),
+ include_support INTEGER NOT NULL CHECK(include_support IN (0,1)),
+ timezone TEXT,
+ quiet_start INTEGER,
+ quiet_end INTEGER,
+ daily_limit INTEGER CHECK(daily_limit IS NULL OR daily_limit BETWEEN 1 AND 4294967295),
+ version INTEGER NOT NULL CHECK(version>0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,preference_id),
+ UNIQUE(tenant,party_id,channel),
+ CHECK((timezone IS NULL AND quiet_start IS NULL AND quiet_end IS NULL)
+ OR (timezone IS NOT NULL AND length(timezone) BETWEEN 1 AND 128
+ AND quiet_start IS NOT NULL AND quiet_end IS NOT NULL
+ AND quiet_start BETWEEN 0 AND 1439 AND quiet_end BETWEEN 0 AND 1439 AND quiet_start<>quiet_end))
+);
+CREATE TRIGGER crm_contact_preference_insert_guard BEFORE INSERT ON crm_contact_preferences BEGIN
+ SELECT CASE WHEN NEW.version<>1
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+ AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.party_id)
+ THEN RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_AUTHORITY') END;
+END;
+CREATE TRIGGER crm_contact_preference_update_guard BEFORE UPDATE ON crm_contact_preferences BEGIN
+ SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.preference_id<>OLD.preference_id OR NEW.party_id<>OLD.party_id
+ OR NEW.channel<>OLD.channel OR NEW.version<>OLD.version+1
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+ AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.party_id)
+ THEN RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_UPDATE_FENCE') END;
+END;
+CREATE TRIGGER crm_contact_preference_no_delete BEFORE DELETE ON crm_contact_preferences
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_RETAINED'); END;
+CREATE TRIGGER crm_contact_preference_insert_receipt AFTER INSERT ON crm_contact_preferences BEGIN
+ INSERT INTO crm_contact_preference_receipts(tenant,idem_key,actor_identity,resource_id,resource_version,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.actor_identity,NEW.preference_id,NEW.version,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.preferences.save',NEW.preference_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE TRIGGER crm_contact_preference_update_receipt AFTER UPDATE ON crm_contact_preferences BEGIN
+ INSERT INTO crm_contact_preference_receipts(tenant,idem_key,actor_identity,resource_id,resource_version,command_digest,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.actor_identity,NEW.preference_id,NEW.version,NEW.command_digest,NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.preferences.save',NEW.preference_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+
+-- Authoritative start facts, not delivery evidence. Track from migration activation.
+-- An attempt is counted only by a successful atomic effect-start transition.
+CREATE TABLE crm_contact_attempt_starts (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ party_id TEXT NOT NULL,
+ channel TEXT NOT NULL CHECK(channel IN ('telegram','web_chat','sms')),
+ operation_id TEXT NOT NULL,
+ operation_version INTEGER NOT NULL CHECK(operation_version>0),
+ started_at INTEGER NOT NULL CHECK(started_at>=0),
+ PRIMARY KEY(tenant,party_id,channel,operation_id,operation_version)
+);
+CREATE INDEX crm_contact_attempts_rolling_window ON crm_contact_attempt_starts(tenant,party_id,channel,started_at);
+CREATE TRIGGER crm_contact_attempt_no_update BEFORE UPDATE ON crm_contact_attempt_starts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_CONTACT_ATTEMPT_IMMUTABLE'); END;
+CREATE TRIGGER crm_contact_attempt_no_delete BEFORE DELETE ON crm_contact_attempt_starts
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_CONTACT_ATTEMPT_RETAINED'); END;
+-- Both the Rust decision and the atomic owner write use this same current
+-- snapshot. The minute fence is needed only for a configured quiet window;
+-- the rolling count is needed only for a configured frequency limit.
+CREATE VIEW crm_contact_support_preferences AS
+ SELECT p.*,unixepoch('now') AS checked_at,
+ CASE WHEN p.daily_limit IS NULL THEN 0 ELSE (
+  SELECT COUNT(*) FROM crm_contact_attempt_starts a WHERE a.tenant=p.tenant
+  AND a.party_id=p.party_id AND a.channel=p.channel
+  AND a.started_at>unixepoch('now')-86400 AND a.started_at<=unixepoch('now')
+ ) END AS recent_starts
+ FROM crm_contact_preferences p WHERE p.include_support=1;
+CREATE VIEW crm_contact_support_revision AS
+ SELECT tenant,party_id,channel,json_array(preference_id,CAST(version AS TEXT),
+ CASE WHEN timezone IS NULL THEN NULL ELSE CAST(checked_at/60 AS TEXT) END,
+ CASE WHEN daily_limit IS NULL THEN NULL ELSE CAST(recent_starts AS TEXT) END) AS revision
+ FROM crm_contact_support_preferences;
+
 -- Wave 9D: original Communications owner, external calendar observations only.
 -- No internal appointments, provider credentials or transport side effects.
 CREATE TABLE crm_external_calendar_sources (
@@ -681,7 +783,8 @@ CREATE VIEW crm_web_chat_reply_policy AS
   (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM
     (SELECT id,version FROM crm_consent_records WHERE tenant=t.tenant AND party_id=l.party_id ORDER BY id)),
   (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM
-    (SELECT id,version FROM crm_privacy_communication_restrictions WHERE tenant=t.tenant AND party_id=l.party_id ORDER BY id))
+    (SELECT id,version FROM crm_privacy_communication_restrictions WHERE tenant=t.tenant AND party_id=l.party_id ORDER BY id)),
+  (SELECT revision FROM crm_contact_support_revision p WHERE p.tenant=t.tenant AND p.party_id=l.party_id AND p.channel='web_chat')
  ) AS revision
  FROM crm_web_chat_threads t LEFT JOIN crm_web_chat_participant_links l
  ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id;
@@ -1216,7 +1319,8 @@ CREATE VIEW crm_sms_reply_policy AS
   (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM
     (SELECT id,version FROM crm_consent_records WHERE tenant=t.tenant AND party_id=l.party_id ORDER BY id)),
   (SELECT json_group_array(json_array(id,CAST(version AS TEXT))) FROM
-    (SELECT id,version FROM crm_privacy_communication_restrictions WHERE tenant=t.tenant AND party_id=l.party_id ORDER BY id))
+    (SELECT id,version FROM crm_privacy_communication_restrictions WHERE tenant=t.tenant AND party_id=l.party_id ORDER BY id)),
+  (SELECT revision FROM crm_contact_support_revision p WHERE p.tenant=t.tenant AND p.party_id=l.party_id AND p.channel='sms')
  ) AS revision
  FROM crm_phone_threads t JOIN crm_phone_participant_links l
  ON l.tenant=t.tenant AND l.source_id=t.source_id AND l.participant_source_id=t.participant_source_id;
@@ -1678,70 +1782,48 @@ CREATE TRIGGER crm_signature_no_delete BEFORE DELETE ON crm_employee_signatures
 BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_COMPOSITION_RETAINED'); END;
 
 
--- Contact preferences supplement, never replace, the original Consent owner.
-CREATE TABLE crm_contact_preference_receipts (
- tenant TEXT NOT NULL REFERENCES crm_tenants(id),
- idem_key TEXT NOT NULL,
- actor_identity TEXT NOT NULL,
- resource_id TEXT NOT NULL,
- resource_version INTEGER NOT NULL CHECK(resource_version>0),
- command_digest TEXT NOT NULL,
- original_request_id TEXT NOT NULL,
- PRIMARY KEY(tenant,idem_key)
-);
-CREATE TRIGGER crm_contact_preference_receipt_no_update BEFORE UPDATE ON crm_contact_preference_receipts
-BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_RECEIPT_IMMUTABLE'); END;
-CREATE TRIGGER crm_contact_preference_receipt_no_delete BEFORE DELETE ON crm_contact_preference_receipts
-BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_RECEIPT_RETAINED'); END;
-CREATE TABLE crm_contact_preferences (
- tenant TEXT NOT NULL REFERENCES crm_tenants(id),
- preference_id TEXT NOT NULL,
- party_id TEXT NOT NULL,
- channel TEXT NOT NULL CHECK(channel IN ('telegram','email','web_chat','sms','telephony')),
- preference TEXT NOT NULL CHECK(preference IN ('none','preferred','avoid')),
- include_support INTEGER NOT NULL CHECK(include_support IN (0,1)),
- timezone TEXT,
- quiet_start INTEGER,
- quiet_end INTEGER,
- daily_limit INTEGER CHECK(daily_limit IS NULL OR daily_limit BETWEEN 1 AND 4294967295),
- version INTEGER NOT NULL CHECK(version>0),
- actor_identity TEXT NOT NULL,
- request_id TEXT NOT NULL,
- idem_key TEXT NOT NULL,
- command_digest TEXT NOT NULL,
- PRIMARY KEY(tenant,preference_id),
- UNIQUE(tenant,party_id,channel),
- CHECK((timezone IS NULL AND quiet_start IS NULL AND quiet_end IS NULL)
- OR (timezone IS NOT NULL AND length(timezone) BETWEEN 1 AND 128
- AND quiet_start IS NOT NULL AND quiet_end IS NOT NULL
- AND quiet_start BETWEEN 0 AND 1439 AND quiet_end BETWEEN 0 AND 1439 AND quiet_start<>quiet_end))
-);
-CREATE TRIGGER crm_contact_preference_insert_guard BEFORE INSERT ON crm_contact_preferences BEGIN
- SELECT CASE WHEN NEW.version<>1
- OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
- AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
- OR NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.party_id)
- THEN RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_AUTHORITY') END;
+
+-- Atomic frequency reservation and immutable Party identity at effect start.
+CREATE TRIGGER crm_contact_sms_start_guard BEFORE UPDATE ON crm_sms_replies
+WHEN OLD.state='queued' AND NEW.state='started' BEGIN
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM crm_contact_support_preferences p WHERE p.tenant=NEW.tenant AND p.channel='sms'
+  AND p.party_id IN (SELECT party_id FROM crm_sms_reply_policy WHERE tenant=NEW.tenant AND thread_id=NEW.thread_id AND party_id IS NOT NULL)
+  AND (p.preference='avoid' OR (p.daily_limit IS NOT NULL AND p.recent_starts>=p.daily_limit))
+ ) THEN RAISE(ABORT,'COMMUNICATIONS_CONTACT_PREFERENCE_FENCE') END;
 END;
-CREATE TRIGGER crm_contact_preference_update_guard BEFORE UPDATE ON crm_contact_preferences BEGIN
- SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.preference_id<>OLD.preference_id OR NEW.party_id<>OLD.party_id
- OR NEW.channel<>OLD.channel OR NEW.version<>OLD.version+1
- OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
- AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
- OR NOT EXISTS(SELECT 1 FROM crm_party_records p WHERE p.tenant=NEW.tenant AND p.id=NEW.party_id)
- THEN RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_UPDATE_FENCE') END;
+CREATE TRIGGER crm_contact_sms_start_fact AFTER UPDATE ON crm_sms_replies
+WHEN OLD.state='queued' AND NEW.state='started' BEGIN
+ INSERT INTO crm_contact_attempt_starts(tenant,party_id,channel,operation_id,operation_version,started_at)
+ SELECT NEW.tenant,party_id,'sms',NEW.reply_id,NEW.version,unixepoch('now') FROM (SELECT party_id FROM crm_sms_reply_policy WHERE tenant=NEW.tenant AND thread_id=NEW.thread_id AND party_id IS NOT NULL);
 END;
-CREATE TRIGGER crm_contact_preference_no_delete BEFORE DELETE ON crm_contact_preferences
-BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_PREFERENCE_RETAINED'); END;
-CREATE TRIGGER crm_contact_preference_insert_receipt AFTER INSERT ON crm_contact_preferences BEGIN
- INSERT INTO crm_contact_preference_receipts(tenant,idem_key,actor_identity,resource_id,resource_version,command_digest,original_request_id)
- VALUES(NEW.tenant,NEW.idem_key,NEW.actor_identity,NEW.preference_id,NEW.version,NEW.command_digest,NEW.request_id);
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.preferences.save',NEW.preference_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+
+-- Atomic frequency reservation and immutable Party identity at effect start.
+CREATE TRIGGER crm_contact_web_chat_start_guard BEFORE UPDATE ON crm_web_chat_replies
+WHEN OLD.state='queued' AND NEW.state='started' BEGIN
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM crm_contact_support_preferences p WHERE p.tenant=NEW.tenant AND p.channel='web_chat'
+  AND p.party_id IN (SELECT party_id FROM crm_web_chat_reply_policy WHERE tenant=NEW.tenant AND thread_id=NEW.thread_id AND party_id IS NOT NULL)
+  AND (p.preference='avoid' OR (p.daily_limit IS NOT NULL AND p.recent_starts>=p.daily_limit))
+ ) THEN RAISE(ABORT,'COMMUNICATIONS_CONTACT_PREFERENCE_FENCE') END;
 END;
-CREATE TRIGGER crm_contact_preference_update_receipt AFTER UPDATE ON crm_contact_preferences BEGIN
- INSERT INTO crm_contact_preference_receipts(tenant,idem_key,actor_identity,resource_id,resource_version,command_digest,original_request_id)
- VALUES(NEW.tenant,NEW.idem_key,NEW.actor_identity,NEW.preference_id,NEW.version,NEW.command_digest,NEW.request_id);
- INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.preferences.save',NEW.preference_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+CREATE TRIGGER crm_contact_web_chat_start_fact AFTER UPDATE ON crm_web_chat_replies
+WHEN OLD.state='queued' AND NEW.state='started' BEGIN
+ INSERT INTO crm_contact_attempt_starts(tenant,party_id,channel,operation_id,operation_version,started_at)
+ SELECT NEW.tenant,party_id,'web_chat',NEW.reply_id,NEW.version,unixepoch('now') FROM (SELECT party_id FROM crm_web_chat_reply_policy WHERE tenant=NEW.tenant AND thread_id=NEW.thread_id AND party_id IS NOT NULL);
+END;
+
+-- Atomic frequency reservation and immutable Party identity at effect start.
+CREATE TRIGGER crm_contact_telegram_start_guard BEFORE UPDATE ON crm_telegram_outbox
+WHEN OLD.state='claimed' AND NEW.state='sending' BEGIN
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM crm_contact_support_preferences p WHERE p.tenant=NEW.tenant AND p.channel='telegram'
+  AND p.party_id IN (SELECT DISTINCT p.party_id FROM crm_telegram_conversations c JOIN crm_telegram_conversations p ON p.tenant=c.tenant AND p.peer_user_id=c.peer_user_id WHERE c.tenant=NEW.tenant AND c.conversation_id=NEW.conversation_id AND p.party_id IS NOT NULL)
+  AND (p.preference='avoid' OR (p.daily_limit IS NOT NULL AND p.recent_starts>=p.daily_limit))
+ ) THEN RAISE(ABORT,'COMMUNICATIONS_CONTACT_PREFERENCE_FENCE') END;
+END;
+CREATE TRIGGER crm_contact_telegram_start_fact AFTER UPDATE ON crm_telegram_outbox
+WHEN OLD.state='claimed' AND NEW.state='sending' BEGIN
+ INSERT INTO crm_contact_attempt_starts(tenant,party_id,channel,operation_id,operation_version,started_at)
+ SELECT NEW.tenant,party_id,'telegram',NEW.outbox_id,NEW.version,unixepoch('now') FROM (SELECT DISTINCT p.party_id FROM crm_telegram_conversations c JOIN crm_telegram_conversations p ON p.tenant=c.tenant AND p.peer_user_id=c.peer_user_id WHERE c.tenant=NEW.tenant AND c.conversation_id=NEW.conversation_id AND p.party_id IS NOT NULL);
 END;

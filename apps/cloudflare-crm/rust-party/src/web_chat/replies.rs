@@ -115,6 +115,10 @@ async fn support_policy(db:&D1Database,tenant:&str,selected:&Thread)->Result<Str
                 |crm_consents::CommunicationAuthorizationReason::NoApplicableGrant){
                 return Err(Error::Forbidden);
             }
+            crate::communication_preferences::check_support(db,tenant,party,crate::communication_preferences::Channel::WebChat).await.map_err(|e|match e{
+                crate::communication_preferences::SupportError::Blocked(code)=>Error::PreferenceRestricted(code),
+                crate::communication_preferences::SupportError::Storage=>Error::Storage,
+            })?;
         }
         (None,None)=>{}, // Original inbound support thread, not marketing consent.
         _=>return Err(Error::Storage),
@@ -150,7 +154,7 @@ pub(crate) async fn can_queue(env:&Env,actor:&Actor,selected:&Thread)->Result<bo
     }
     match support_policy(&db,&actor.tenant,selected).await{
         Ok(_)=>Ok(true),
-        Err(Error::Forbidden|Error::NotFound|Error::Conflict)=>Ok(false),
+        Err(Error::Forbidden|Error::PreferenceRestricted(_)|Error::NotFound|Error::Conflict)=>Ok(false),
         Err(e)=>Err(e),
     }
 }

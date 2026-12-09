@@ -36,6 +36,9 @@ function replyFailure(code:string|undefined):string{
     case "peer_flood":return "Отправки аккаунта ограничены Telegram";
     case "reauth_required":return "Требуется повторная авторизация аккаунта";
     case "peer_suppressed":return "Клиент запретил сообщения";
+    case "COMMUNICATIONS_PREFERENCE_CHANNEL_AVOIDED":return "Клиент предпочитает не использовать этот канал";
+    case "COMMUNICATIONS_PREFERENCE_QUIET_HOURS":return "Тихие часы клиента";
+    case "COMMUNICATIONS_PREFERENCE_FREQUENCY_LIMIT":return "Достигнут лимит частоты коммуникаций";
     case "provider_held":return "Telegram отклонил отправку";
     case "retry_exhausted":return "Лимит подтверждённых повторов исчерпан; проверьте сообщение перед новым действием";
     default:return code?"Операция не подтверждена":"";

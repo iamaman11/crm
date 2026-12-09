@@ -18,6 +18,7 @@ pub use external_calendar::*;
 pub use external_channel::*;
 pub use preferences::*;
 
+pub const CONTACT_ATTEMPT_START_RECORD_TYPE: &str = "communications.contact_attempt_start";
 pub const CONTACT_PREFERENCES_RECORD_TYPE: &str = "communications.contact_preferences";
 
 pub const MODULE_ID: &str = "crm.communications";

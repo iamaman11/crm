@@ -17,6 +17,7 @@ use worker::{D1Database, Env};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerConnectionError {
     NotAuthorized,
+    PreferenceRestricted(&'static str),
     InvalidAccount,
     InvalidInput,
     InvalidState,

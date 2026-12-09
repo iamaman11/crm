@@ -548,6 +548,7 @@ provides:
     - communications.message_template
     - communications.employee_signature
     - communications.contact_preferences
+    - communications.contact_attempt_start
   ui_extensions: []
 consumes:
   capabilities: []
@@ -591,6 +592,7 @@ storage:
     - communications.message_template
     - communications.employee_signature
     - communications.contact_preferences
+    - communications.contact_attempt_start
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -644,3 +646,4 @@ lifecycle:
     - communications.message_template
     - communications.employee_signature
     - communications.contact_preferences
+    - communications.contact_attempt_start

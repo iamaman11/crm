@@ -120,11 +120,15 @@ async fn support_policy(db:&D1Database,tenant:&str,selected:&Thread)->Result<Str
     // Only an inbound support reply is in scope. NoApplicableGrant is not
     // sufficient for a proactive SMS or any other grant-dependent purpose.
     let decision=crate::consents::evaluate_typed(crate::consents::ScopeInput{
-        party_id:before.party_id,contact_point_id:Some(before.contact_point_id),
+        party_id:before.party_id.clone(),contact_point_id:Some(before.contact_point_id),
         purpose:"customer_support".to_owned(),channel:crate::consents::ChannelInput::Sms,
     },db,tenant).await.map_err(|_|Error::Storage)?.map_err(|_|Error::Forbidden)?;
     if !matches!(decision.reason,crm_consents::CommunicationAuthorizationReason::ActiveGrant
         |crm_consents::CommunicationAuthorizationReason::NoApplicableGrant){return Err(Error::Forbidden);}
+    crate::communication_preferences::check_support(db,tenant,&before.party_id,crate::communication_preferences::Channel::Sms).await.map_err(|e|match e{
+        crate::communication_preferences::SupportError::Blocked(code)=>Error::PreferenceRestricted(code),
+        crate::communication_preferences::SupportError::Storage=>Error::Storage,
+    })?;
     if before.revision!=policy_snapshot(db,tenant,&selected.thread_id).await?.revision{return Err(Error::Conflict);}
     Ok(before.revision)
 }
@@ -147,7 +151,7 @@ pub(crate) async fn can_queue(env:&Env,actor:&Actor,selected:&Thread)->Result<bo
     if statement(&db,"SELECT reply_id FROM crm_sms_replies WHERE tenant=? AND thread_id=? AND state IN ('queued','started','unknown') LIMIT 1",
         &[j(&actor.tenant),j(&selected.thread_id)])?.first::<String>(Some("reply_id")).await.map_err(|_|Error::Storage)?.is_some(){return Ok(false);}
     match support_policy(&db,&actor.tenant,selected).await{
-        Ok(_)=>Ok(true),Err(Error::Forbidden|Error::NotFound|Error::Conflict)=>Ok(false),Err(e)=>Err(e),
+        Ok(_)=>Ok(true),Err(Error::Forbidden|Error::PreferenceRestricted(_)|Error::NotFound|Error::Conflict)=>Ok(false),Err(e)=>Err(e),
     }
 }
 pub(crate) async fn queue_reply(env:&Env,op:&Mutation<'_>,thread_id:&str,reply_id:&str,thread_version:i64,body:Zeroizing<String>)->Result<Receipt>{

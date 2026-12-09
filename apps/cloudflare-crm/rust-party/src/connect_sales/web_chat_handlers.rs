@@ -15,6 +15,7 @@ fn error(e: owner::Error) -> ConnectError {
     use owner::Error as E;
     match e {
         E::Invalid => ConnectError::invalid_argument("COMMUNICATIONS_WEB_CHAT_INPUT_INVALID"),
+        E::PreferenceRestricted(code)=>ConnectError::permission_denied(code),
         E::Forbidden => ConnectError::permission_denied("COMMUNICATIONS_WEB_CHAT_NOT_AUTHORIZED"),
         E::Conflict => ConnectError::new(connectrpc::ErrorCode::Aborted, "COMMUNICATIONS_WEB_CHAT_CONFLICT"),
         E::NotFound => ConnectError::not_found("COMMUNICATIONS_WEB_CHAT_NOT_FOUND"),

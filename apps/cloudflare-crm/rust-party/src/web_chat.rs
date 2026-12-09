@@ -20,6 +20,7 @@ pub(super) use history::*;
 pub(super) enum Error {
     Invalid,
     Forbidden,
+    PreferenceRestricted(&'static str),
     Conflict,
     NotFound,
     Unconfirmed,

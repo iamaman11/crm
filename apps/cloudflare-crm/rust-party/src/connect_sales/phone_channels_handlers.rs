@@ -16,6 +16,7 @@ fn error(e: owner::Error)->ConnectError{
     use owner::Error as E;
     match e{
         E::Invalid=>ConnectError::invalid_argument("COMMUNICATIONS_PHONE_INPUT_INVALID"),
+        E::PreferenceRestricted(code)=>ConnectError::permission_denied(code),
         E::Forbidden=>ConnectError::permission_denied("COMMUNICATIONS_PHONE_NOT_AUTHORIZED"),
         E::Conflict=>ConnectError::new(connectrpc::ErrorCode::Aborted,"COMMUNICATIONS_PHONE_CONFLICT"),
         E::NotFound=>ConnectError::not_found("COMMUNICATIONS_PHONE_NOT_FOUND"),
