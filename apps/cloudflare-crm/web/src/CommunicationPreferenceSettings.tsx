@@ -45,7 +45,7 @@ function Editor({partyId,channel,id,existing,admin,refresh}:{partyId:string;chan
   };
   return <section className={styles.settingsForm} aria-label="Правила общения с клиентом">
     {!existing&&<p>Индивидуальные настройки ещё не заданы.</p>}
-    <label>Предпочтение канала<select value={mode} disabled={disabled} onChange={event=>{
+    <label>Предпочтение канала<select aria-label="Предпочтение канала" value={mode} disabled={disabled} onChange={event=>{
       const selected=modes.find(value=>value.id===Number(event.target.value));
       if(selected){setMode(selected.id);changed();}
     }}>{modes.map(value=><option key={value.id} value={value.id}>{value.label}</option>)}</select></label>
@@ -95,7 +95,7 @@ export function CommunicationPreferenceSettings({initialPartyId=""}:{initialPart
     {open&&<>
       {!initialPartyId&&<PartyPicker label="Клиент для настроек общения" value={partyId} onSelect={setPartyId} required={false}/>}
       {partyId&&<>
-        <label>Канал общения<select value={channel} onChange={event=>{
+        <label>Канал общения<select aria-label="Канал общения" value={channel} onChange={event=>{
           const selected=channels.find(value=>value.id===Number(event.target.value));if(selected)setChannel(selected.id);
         }}>{channels.map(value=><option key={value.id} value={value.id}>{value.label}</option>)}</select></label>
         <SelectedPreferences key={partyId+":"+channel} partyId={partyId} channel={channel}/>

@@ -21,7 +21,14 @@ export async function verifyBrowserCommunicationPreferences({page,viewerPage,for
   const open=async(p:Page)=>{
     await p.getByRole("button",{name:"Общий Inbox",exact:true}).click();
     await p.getByRole("button",{name:"Настройки общения с клиентом",exact:true}).click();
-    await p.getByLabel("Канал общения",{exact:true}).selectOption(String(C.TELEPHONY));
+    const channel=p.getByRole("combobox",{name:"Канал общения",exact:true});
+    await expect(channel).toHaveValue(String(C.TELEGRAM));
+    await expect(editor(p)).toBeVisible();
+    const selected=p.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(rpc.getContactPreferences)));
+    await channel.selectOption({value:String(C.TELEPHONY)});
+    await expect(channel).toHaveValue(String(C.TELEPHONY));
+    await expect(editor(p)).toBeVisible();
+    assert.equal((await selected).status(),200);
   };
   const save=()=>editor(page).getByRole("button",{name:"Сохранить правила общения",exact:true});
   const persist=async()=>{
@@ -31,7 +38,7 @@ export async function verifyBrowserCommunicationPreferences({page,viewerPage,for
   };
   const check=async(p:Page,mode:M,limit:string,support:boolean)=>{
     const region=editor(p);
-    await expect(region.getByLabel("Предпочтение канала",{exact:true})).toHaveValue(String(mode));
+    await expect(region.getByRole("combobox",{name:"Предпочтение канала",exact:true})).toHaveValue(String(mode));
     await expect(region.getByLabel("Максимум начатых отправок за последние 24 часа",{exact:true})).toHaveValue(limit);
     await expect(region.getByLabel("Тихие часы",{exact:true})).toBeChecked();
     await expect(region.getByLabel("Часовой пояс клиента",{exact:true})).toHaveValue("Europe/Warsaw");
@@ -42,15 +49,18 @@ export async function verifyBrowserCommunicationPreferences({page,viewerPage,for
   assert.deepEqual(await rows(),[]);
   await navigate(hash,"Telegram");
   await open(page);
+  checkpoint("W9D communication preferences exact channel selected and editor mounted");
   await expect(save()).toBeEnabled();
   const region=editor(page);
-  await region.getByLabel("Предпочтение канала",{exact:true}).selectOption(String(M.PREFERRED));
+  await region.getByRole("combobox",{name:"Предпочтение канала",exact:true}).selectOption(String(M.PREFERRED));
   await region.getByLabel("Тихие часы",{exact:true}).check();
   await expect(save()).toBeDisabled();
   await region.getByLabel("Часовой пояс клиента",{exact:true}).fill("Europe/Warsaw");
   await region.getByLabel("Начало тихих часов",{exact:true}).fill("22:30");
   await region.getByLabel("Конец тихих часов",{exact:true}).fill("07:15");
   await region.getByLabel("Максимум начатых отправок за последние 24 часа",{exact:true}).fill("4");
+  await expect(save()).toBeEnabled();
+  checkpoint("W9D communication preferences overnight window and frequency form ready");
   await persist();
   await expect.poll(rows).toEqual([{preference:"preferred",include_support:0,timezone:"Europe/Warsaw",quiet_start:1350,quiet_end:435,daily_limit:4,version:1}]);
   await expect(region).toBeVisible();
@@ -61,7 +71,7 @@ export async function verifyBrowserCommunicationPreferences({page,viewerPage,for
   await check(page,M.PREFERRED,"4",false);
   checkpoint("W9D communication preferences desktop create and reload");
   await expect(save()).toBeEnabled();
-  await region.getByLabel("Предпочтение канала",{exact:true}).selectOption(String(M.AVOID));
+  await region.getByRole("combobox",{name:"Предпочтение канала",exact:true}).selectOption(String(M.AVOID));
   await region.getByRole("checkbox",{name:"Применять ограничения также к ответам на входящие обращения",exact:true}).check();
   await region.getByLabel("Максимум начатых отправок за последние 24 часа",{exact:true}).fill("2");
   await persist();
@@ -75,7 +85,7 @@ export async function verifyBrowserCommunicationPreferences({page,viewerPage,for
   await viewerPage.goto(base+"/#"+hash);
   await open(viewerPage);
   await check(viewerPage,M.AVOID,"2",true);
-  await expect(editor(viewerPage).getByLabel("Предпочтение канала",{exact:true})).toBeDisabled();
+  await expect(editor(viewerPage).getByRole("combobox",{name:"Предпочтение канала",exact:true})).toBeDisabled();
   await expect(editor(viewerPage).getByRole("button",{name:"Сохранить правила общения",exact:true})).toHaveCount(0);
   await viewerPage.reload();
   await open(viewerPage);
@@ -88,7 +98,7 @@ export async function verifyBrowserCommunicationPreferences({page,viewerPage,for
   // the explicitly chosen telephony channel, so responses cannot be confused.
   assert.equal((await denied).status(),403);
   const deniedTelephony=foreignPage.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(rpc.getContactPreferences))&&r.request().method()==="POST");
-  await foreignPage.getByLabel("Канал общения",{exact:true}).selectOption(String(C.TELEPHONY));
+  await foreignPage.getByRole("combobox",{name:"Канал общения",exact:true}).selectOption(String(C.TELEPHONY));
   assert.equal((await deniedTelephony).status(),403);
   await expect(editor(foreignPage)).toHaveCount(0);
   assert.deepEqual(await audits(),[{n:2}]);
