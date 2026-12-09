@@ -84,11 +84,11 @@ async fn lookup(db: &D1Database, actor: &Actor, key: &str) -> Result<Option<Stor
     bind(
         db,
         "SELECT resource_id,CAST(resource_version AS TEXT) AS resource_version,operation,\
-         payload_digest,original_request_id FROM crm_email_mutation_receipts r \
+         payload_digest,original_request_id FROM crm_email_all_mutation_receipts r \
          WHERE r.tenant=?1 AND r.actor_identity=?2 AND r.idempotency_key=?3 \
-         AND ((r.operation IN ('draft.create','observation.read') AND EXISTS(SELECT 1 FROM crm_email_account_access x \
+         AND ((r.operation IN ('draft.create','draft.update','draft.discard','observation.read') AND EXISTS(SELECT 1 FROM crm_email_account_access x \
            WHERE x.tenant=r.tenant AND x.account_id=r.account_id AND x.identity=?2)) \
-         OR (r.operation NOT IN ('draft.create','observation.read') AND EXISTS (SELECT 1 FROM crm_users \
+         OR (r.operation NOT IN ('draft.create','draft.update','draft.discard','observation.read') AND EXISTS (SELECT 1 FROM crm_users \
            WHERE tenant_id=?1 AND email=?2 AND active=1 AND role='admin')))",
         &[j(&actor.tenant), j(&actor.identity), j(key)],
     )
@@ -550,7 +550,7 @@ pub async fn create_draft(
          SELECT ?1,?2,?3,COALESCE((SELECT thread_id FROM crm_email_drafts WHERE tenant=?1 AND account_id=?2 AND draft_id=?4),?3),?4, \
          ?5,?6,?7,CAST(?8 AS INTEGER),?9,?10,?11,?12,?13,?14,CAST(?15 AS INTEGER),?16,CAST(?17 AS INTEGER),?18 \
          WHERE EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=?1 AND x.account_id=?2 AND x.identity=?9 AND x.can_reply=1) \
-         AND (?4 IS NULL OR EXISTS(SELECT 1 FROM crm_email_drafts WHERE tenant=?1 AND account_id=?2 AND draft_id=?4)) \
+         AND (?4 IS NULL OR EXISTS(SELECT 1 FROM crm_email_current_drafts WHERE tenant=?1 AND account_id=?2 AND draft_id=?4)) \
          ON CONFLICT DO NOTHING",
         &[
             j(&op.actor.tenant),
@@ -597,6 +597,7 @@ pub(super) struct DraftRow {
     pub(super) customer_account_id: Option<String>,
     pub(super) actor_identity: String,
     pub(super) created_at: String,
+    pub(super) version: String,
     pub(super) ciphertext: Vec<u8>,
     pub(super) nonce: Vec<u8>,
     pub(super) key_version: u32,
@@ -611,11 +612,12 @@ pub struct DraftView {
     pub party_link: Option<EmailDraftPartyLink>,
     pub actor_identity: String,
     pub created_at: String,
+    pub version: i64,
     pub content: EmailDraftContent,
 }
 
 const DRAFT_COLUMNS: &str = "d.draft_id,d.thread_id,d.parent_draft_id,d.parent_observation_id,d.party_id,d.contact_point_id,d.customer_account_id,d.actor_identity,\
-    CAST(d.created_at AS TEXT) AS created_at,d.ciphertext,d.nonce,d.key_version";
+    CAST(d.created_at AS TEXT) AS created_at,CAST(d.version AS TEXT) AS version,d.ciphertext,d.nonce,d.key_version";
 
 pub(super) async fn decode_draft(
     env: &Env,
@@ -659,6 +661,7 @@ pub(super) async fn decode_draft(
         party_link,
         actor_identity: row.actor_identity,
         created_at: row.created_at,
+        version: row.version.parse().map_err(|_| Error::Storage)?,
         content,
     })
 }
@@ -671,7 +674,7 @@ pub async fn get_draft(
 ) -> Result<DraftView> {
     let db = human_db(env, actor)?;
     let sql = format!(
-        "SELECT {DRAFT_COLUMNS} FROM crm_email_drafts d \
+        "SELECT {DRAFT_COLUMNS} FROM crm_email_current_drafts d \
          WHERE d.tenant=?1 AND d.account_id=?2 AND d.draft_id=?3 \
          AND EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=d.tenant AND x.account_id=d.account_id AND x.identity=?4)"
     );
@@ -692,6 +695,7 @@ pub async fn get_draft(
     .ok_or(Error::Forbidden)?;
     let view = decode_draft(env, actor, account, row).await?;
     draft_access(&db, actor, account, false).await?;
+    require_current_drafts(&db, actor, account, std::slice::from_ref(&view)).await?;
     Ok(view)
 }
 
@@ -723,7 +727,7 @@ pub async fn list_drafts(
     let db = human_db(env, actor)?;
     draft_access(&db, actor, account, false).await?;
     let sql = format!(
-        "SELECT {DRAFT_COLUMNS} FROM crm_email_drafts d WHERE d.tenant=?1 AND d.account_id=?2 \
+        "SELECT {DRAFT_COLUMNS} FROM crm_email_current_drafts d WHERE d.tenant=?1 AND d.account_id=?2 \
          AND (?3 IS NULL OR d.thread_id=?3) \
          AND (?4 IS NULL OR d.created_at<CAST(?4 AS INTEGER) OR (d.created_at=CAST(?4 AS INTEGER) AND d.draft_id<?5)) \
          AND EXISTS(SELECT 1 FROM crm_email_account_access x WHERE x.tenant=d.tenant AND x.account_id=d.account_id AND x.identity=?6) \
@@ -760,10 +764,91 @@ pub async fn list_drafts(
         items.push(decode_draft(env, actor, account, row).await?);
     }
     draft_access(&db, actor, account, false).await?;
+    require_current_drafts(&db, actor, account, &items).await?;
     Ok(Page {
         items,
         next_page_token,
     })
+}
+
+async fn require_current_drafts(
+    db: &D1Database,
+    actor: &Actor,
+    account: &EmailAccountId,
+    items: &[DraftView],
+) -> Result<()> {
+    if items.is_empty() { return Ok(()); }
+    // A read already decoded encrypted content. Recheck every inspected
+    // version and visibility after decryption, including a concurrent discard.
+    let versions=serde_json::to_string(&items.iter().map(|d|(&d.draft_id,d.version.to_string())).collect::<Vec<_>>())
+        .map_err(|_|Error::Storage)?;
+    let count=bind(db,"SELECT CAST(COUNT(*) AS TEXT) AS n FROM json_each(?4) v JOIN crm_email_current_drafts d \
+        ON d.tenant=?1 AND d.account_id=?2 AND d.draft_id=json_extract(v.value,'$[0]') \
+        AND CAST(d.version AS TEXT)=json_extract(v.value,'$[1]') WHERE EXISTS(SELECT 1 FROM crm_email_account_access x \
+        WHERE x.tenant=d.tenant AND x.account_id=d.account_id AND x.identity=?3)",
+        &[j(&actor.tenant),j(account.as_str()),j(&actor.identity),j(&versions)]).map_err(|_|Error::Storage)?
+        .first::<String>(Some("n")).await.map_err(|_|Error::Storage)?.ok_or(Error::Storage)?;
+    if count.parse::<usize>().map_err(|_|Error::Storage)?!=items.len() { return Err(Error::Conflict); }
+    Ok(())
+}
+
+pub enum DraftChange {
+    Update(EmailDraftContent),
+    Discard,
+}
+
+/// Only the original author with a current REPLY grant may change a local
+/// draft. Preserve identity, thread, author and reviewed Party association.
+/// No transport intent is created, including when a draft is discarded.
+pub async fn change_draft(
+    env: &Env,
+    op: &Mutation<'_>,
+    account: &EmailAccountId,
+    id: &EmailDraftId,
+    expected: i64,
+    change: DraftChange,
+) -> Result<StoredReceipt> {
+    use super::telegram_messages::{email_draft_digest,encrypt_email_draft};
+    if expected<=0 || expected==i64::MAX { return Err(Error::Invalid); }
+    let db=human_db(env,op.actor)?;
+    draft_access(&db,op.actor,account,true).await?;
+    let (operation,content)=match &change {
+        DraftChange::Update(content)=>("draft.update",Some((content.recipient().as_str(),content.subject(),content.body()))),
+        DraftChange::Discard=>("draft.discard",None),
+    };
+    let intent=Zeroizing::new(serde_json::to_string(&(operation,id.as_str(),expected,content)).map_err(|_|Error::Storage)?);
+    let hash=email_draft_digest(env,&op.actor.tenant,account.as_str(),&intent).await.map_err(|_|Error::Storage)?;
+    let validate=|saved:StoredReceipt| if saved.operation==operation && saved.payload_digest==hash {Ok(saved)} else {Err(Error::Conflict)};
+    // Recover exact committed evidence even after the visible row disappears.
+    if let Some(saved)=lookup(&db,op.actor,op.key).await? {return validate(saved);}
+    let current=get_draft(env,op.actor,account,id).await?;
+    if current.actor_identity!=op.actor.identity {return Err(Error::Forbidden);}
+    if current.version!=expected {return Err(Error::Conflict);}
+    let (ciphertext,nonce,key_version)=match &change {
+        DraftChange::Update(content)=>{
+            if (current.party_link.is_some()||current.parent_observation_id.is_some()) && current.content.recipient()!=content.recipient(){
+                return Err(Error::Invalid);
+            }
+            let payload=Zeroizing::new(serde_json::to_string(&(content.recipient().as_str(),content.subject(),content.body())).map_err(|_|Error::Storage)?);
+            let (ciphertext,nonce,version)=encrypt_email_draft(env,&op.actor.tenant,account.as_str(),id.as_str(),&payload)
+                .await.map_err(|_|Error::Storage)?;
+            (js_sys::Uint8Array::from(ciphertext.as_slice()).buffer().into(),
+             js_sys::Uint8Array::from(nonce.as_slice()).buffer().into(),JsValue::from_f64(f64::from(version)))
+        }
+        DraftChange::Discard=>(JsValue::NULL,JsValue::NULL,JsValue::NULL),
+    };
+    let write=bind(&db,"INSERT INTO crm_email_draft_revisions(tenant,account_id,draft_id,version,operation,ciphertext,nonce,key_version,changed_at,actor_identity,request_id,idempotency_key,payload_digest) \
+        SELECT ?1,?2,?3,d.version+1,?5,?6,?7,?8,max(d.updated_at,CAST(?9 AS INTEGER)),?10,?11,?12,?13 \
+        FROM crm_email_current_drafts d WHERE d.tenant=?1 AND d.account_id=?2 AND d.draft_id=?3 \
+        AND d.version=CAST(?4 AS INTEGER) AND d.actor_identity=?10 AND EXISTS(SELECT 1 FROM crm_email_account_access x \
+        WHERE x.tenant=d.tenant AND x.account_id=d.account_id AND x.identity=?10 AND x.can_reply=1) ON CONFLICT DO NOTHING",
+        &[j(&op.actor.tenant),j(account.as_str()),j(id.as_str()),j(&expected.to_string()),j(operation),
+          ciphertext,nonce,key_version,j(&now_nanos().to_string()),j(&op.actor.identity),j(op.request_id),j(op.key),j(&hash)])
+        .map_err(|_|Error::Storage)?;
+    let outcome=write.run().await;
+    if let Some(saved)=lookup(&db,op.actor,op.key).await.map_err(|_|Error::Unconfirmed)? {return validate(saved);}
+    draft_access(&db,op.actor,account,true).await?;
+    match outcome {Ok(_)=>Err(Error::Conflict),Err(_)=>Err(Error::Unconfirmed)}
 }
 
 #[derive(Deserialize)]

@@ -777,6 +777,30 @@ message CreateEmailDraftResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+// Edit the same local draft; author and reviewed references are immutable.
+message UpdateEmailDraftRequest {
+  string account_id = 1;
+  string draft_id = 2;
+  string recipient = 3;
+  string subject = 4;
+  string body = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message UpdateEmailDraftResponse {
+  string draft_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+// Discard from operational Inbox; retained history is not physical erasure.
+message DiscardEmailDraftRequest {
+  string account_id = 1;
+  string draft_id = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message DiscardEmailDraftResponse {
+  string draft_id = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
 message GetEmailDraftRequest {
   string account_id = 1;
   string draft_id = 2;
@@ -931,6 +955,12 @@ service EmailInboxService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc CreateEmailDraft(CreateEmailDraftRequest) returns (CreateEmailDraftResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc UpdateEmailDraft(UpdateEmailDraftRequest) returns (UpdateEmailDraftResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc DiscardEmailDraft(DiscardEmailDraftRequest) returns (DiscardEmailDraftResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetEmailDraft(GetEmailDraftRequest) returns (GetEmailDraftResponse) {

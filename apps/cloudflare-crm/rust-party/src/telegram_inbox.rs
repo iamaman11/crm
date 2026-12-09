@@ -296,7 +296,7 @@ pub async fn list_channel_inbox(
              OR instr(lower(c.conversation_id),lower(?4))>0 OR instr(lower(c.account_id),lower(?4))>0) \
          UNION ALL \
          SELECT 'email',d.draft_id,d.account_id,a.address,d.party_id,d.created_at,'email:'||d.draft_id \
-         FROM crm_email_drafts d JOIN crm_email_accounts a ON a.tenant=d.tenant AND a.account_id=d.account_id \
+         FROM crm_email_current_drafts d JOIN crm_email_accounts a ON a.tenant=d.tenant AND a.account_id=d.account_id \
          WHERE d.tenant=?1 AND EXISTS(SELECT 1 FROM crm_email_account_access x \
            WHERE x.tenant=d.tenant AND x.account_id=d.account_id AND x.identity=?2) \
            AND (?3 IS NULL OR d.party_id=?3) \

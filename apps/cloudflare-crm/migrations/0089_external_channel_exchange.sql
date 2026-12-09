@@ -1827,3 +1827,75 @@ WHEN OLD.state='claimed' AND NEW.state='sending' BEGIN
  INSERT INTO crm_contact_attempt_starts(tenant,party_id,channel,operation_id,operation_version,started_at)
  SELECT NEW.tenant,party_id,'telegram',NEW.outbox_id,NEW.version,unixepoch('now') FROM (SELECT DISTINCT p.party_id FROM crm_telegram_conversations c JOIN crm_telegram_conversations p ON p.tenant=c.tenant AND p.peer_user_id=c.peer_user_id WHERE c.tenant=NEW.tenant AND c.conversation_id=NEW.conversation_id AND p.party_id IS NOT NULL);
 END;
+
+-- Versioned local draft lifecycle; do not rewrite frozen 0082 or its
+-- creation receipts. The original draft remains the stable thread root.
+-- A discard is a logical removal from all operational projections, not
+-- physical erasure of retained business history.
+CREATE TABLE crm_email_draft_revisions (
+ tenant TEXT NOT NULL,
+ account_id TEXT NOT NULL,
+ draft_id TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version>1),
+ operation TEXT NOT NULL CHECK(operation IN ('draft.update','draft.discard')),
+ ciphertext BLOB,
+ nonce BLOB,
+ key_version INTEGER,
+ changed_at INTEGER NOT NULL CHECK(changed_at>=0),
+ actor_identity TEXT NOT NULL CHECK(actor_identity NOT LIKE 'service:%'),
+ request_id TEXT NOT NULL CHECK(length(request_id)>0),
+ idempotency_key TEXT NOT NULL CHECK(length(idempotency_key) BETWEEN 8 AND 120),
+ payload_digest TEXT NOT NULL CHECK(length(payload_digest)=64),
+ PRIMARY KEY(tenant,account_id,draft_id,version),
+ UNIQUE(tenant,idempotency_key),
+ FOREIGN KEY(tenant,account_id,draft_id) REFERENCES crm_email_drafts(tenant,account_id,draft_id),
+ CHECK((operation='draft.update' AND ciphertext IS NOT NULL AND length(ciphertext)>=16
+   AND nonce IS NOT NULL AND length(nonce)=12 AND key_version IS NOT NULL AND key_version>0)
+ OR (operation='draft.discard' AND ciphertext IS NULL AND nonce IS NULL AND key_version IS NULL))
+);
+CREATE VIEW crm_email_current_drafts AS
+ SELECT d.tenant,d.account_id,d.draft_id,d.thread_id,d.parent_draft_id,d.parent_observation_id,
+ d.party_id,d.contact_point_id,d.contact_point_version,d.customer_account_id,d.customer_account_version,
+ COALESCE(r.ciphertext,d.ciphertext) ciphertext,COALESCE(r.nonce,d.nonce) nonce,
+ COALESCE(r.key_version,d.key_version) key_version,d.state,COALESCE(r.version,d.version) version,
+ d.created_at,COALESCE(r.changed_at,d.created_at) updated_at,d.actor_identity
+ FROM crm_email_drafts d LEFT JOIN crm_email_draft_revisions r
+ ON r.tenant=d.tenant AND r.account_id=d.account_id AND r.draft_id=d.draft_id
+ AND r.version=(SELECT max(v.version) FROM crm_email_draft_revisions v
+  WHERE v.tenant=d.tenant AND v.account_id=d.account_id AND v.draft_id=d.draft_id)
+ WHERE r.operation IS NULL OR r.operation='draft.update';
+CREATE VIEW crm_email_all_mutation_receipts AS
+ SELECT tenant,idempotency_key,operation,account_id,resource_id,resource_version,actor_identity,payload_digest,original_request_id
+ FROM crm_email_mutation_receipts
+ UNION ALL
+ SELECT tenant,idempotency_key,operation,account_id,draft_id,version,actor_identity,payload_digest,request_id
+ FROM crm_email_draft_revisions;
+CREATE TRIGGER crm_email_revision_guard BEFORE INSERT ON crm_email_draft_revisions BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_email_current_drafts d
+  JOIN crm_email_account_access x ON x.tenant=d.tenant AND x.account_id=d.account_id
+  WHERE d.tenant=NEW.tenant AND d.account_id=NEW.account_id AND d.draft_id=NEW.draft_id
+  AND d.version=NEW.version-1 AND d.actor_identity=NEW.actor_identity
+  AND x.identity=NEW.actor_identity AND x.can_reply=1 AND NEW.changed_at>=d.updated_at)
+ THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_DRAFT_REVISION_FENCE') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM crm_email_mutation_receipts r
+  WHERE r.tenant=NEW.tenant AND r.idempotency_key=NEW.idempotency_key)
+ THEN RAISE(ABORT,'COMMUNICATIONS_EMAIL_IDEMPOTENCY_CONFLICT') END;
+END;
+CREATE TRIGGER crm_email_original_receipt_revision_key_guard BEFORE INSERT ON crm_email_mutation_receipts
+WHEN EXISTS(SELECT 1 FROM crm_email_draft_revisions r WHERE r.tenant=NEW.tenant AND r.idempotency_key=NEW.idempotency_key)
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_IDEMPOTENCY_CONFLICT'); END;
+CREATE TRIGGER crm_email_revision_no_update BEFORE UPDATE ON crm_email_draft_revisions
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_DRAFT_HISTORY_IMMUTABLE'); END;
+CREATE TRIGGER crm_email_revision_no_delete BEFORE DELETE ON crm_email_draft_revisions
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_DRAFT_HISTORY_IMMUTABLE'); END;
+CREATE TRIGGER crm_email_revision_audit AFTER INSERT ON crm_email_draft_revisions BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'communications.email.'||NEW.operation,
+ NEW.draft_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+-- The stable thread can outlive a discarded root. New continuations may
+-- reference only a currently visible parent, never a discarded draft.
+CREATE TRIGGER crm_email_active_parent_guard BEFORE INSERT ON crm_email_drafts
+WHEN NEW.parent_draft_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_email_current_drafts d
+ WHERE d.tenant=NEW.tenant AND d.account_id=NEW.account_id AND d.draft_id=NEW.parent_draft_id)
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_EMAIL_DRAFT_PARENT_DISCARDED'); END;

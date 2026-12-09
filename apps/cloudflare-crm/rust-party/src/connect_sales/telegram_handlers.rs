@@ -1636,7 +1636,7 @@ fn email_draft(
         )
         .into(),
         state: telegram_wire::EmailDraftState::EMAIL_DRAFT_STATE_LOCAL_ONLY.into(),
-        version: 1,
+        version: item.version,
         ..Default::default()
     })
 }
@@ -1932,6 +1932,36 @@ impl telegram_wire::EmailInboxService for EmailInboxV2Service {
             receipt: Some(self.email_receipt(&saved)?).into(),
             ..Default::default()
         })
+    }
+
+    #[worker::send]
+    async fn update_email_draft(
+        &self,_ctx: RequestContext,req: ServiceRequest<'_,telegram_wire::UpdateEmailDraftRequest>,
+    )->ServiceResult<telegram_wire::UpdateEmailDraftResponse>{
+        use crm_communications::{EmailAddress,EmailDraftContent};
+        let input=req.to_owned_message();
+        let (key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let expected=expected.ok_or_else(||email_error(crate::email_inbox::Error::Invalid))?;
+        let recipient=EmailAddress::try_new(&input.recipient).map_err(|_|email_error(crate::email_inbox::Error::Invalid))?;
+        let content=EmailDraftContent::try_new(recipient,input.subject,input.body)
+            .map_err(|_|email_error(crate::email_inbox::Error::Invalid))?;
+        let saved=crate::email_inbox::change_draft(&self.env,&self.email_op(&key),&email_id(&input.account_id)?,
+            &email_draft_id(&input.draft_id)?,expected,crate::email_inbox::DraftChange::Update(content)).await.map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::UpdateEmailDraftResponse{draft_id:saved.resource_id.clone(),
+            receipt:Some(self.email_receipt(&saved)?).into(),..Default::default()})
+    }
+
+    #[worker::send]
+    async fn discard_email_draft(
+        &self,_ctx: RequestContext,req: ServiceRequest<'_,telegram_wire::DiscardEmailDraftRequest>,
+    )->ServiceResult<telegram_wire::DiscardEmailDraftResponse>{
+        let input=req.to_owned_message();
+        let (key,expected)=wire_precondition(input.precondition.as_option(),false)?;
+        let expected=expected.ok_or_else(||email_error(crate::email_inbox::Error::Invalid))?;
+        let saved=crate::email_inbox::change_draft(&self.env,&self.email_op(&key),&email_id(&input.account_id)?,
+            &email_draft_id(&input.draft_id)?,expected,crate::email_inbox::DraftChange::Discard).await.map_err(email_error)?;
+        RpcResponse::ok(telegram_wire::DiscardEmailDraftResponse{draft_id:saved.resource_id.clone(),
+            receipt:Some(self.email_receipt(&saved)?).into(),..Default::default()})
     }
 
     #[worker::send]

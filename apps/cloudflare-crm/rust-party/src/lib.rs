@@ -3247,6 +3247,14 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.EmailInboxService/UpdateEmailDraft",
+        RpcPolicy { permission: RpcPermission::SelfWrite },
+    ),
+    (
+        "/crm.communications.v2.EmailInboxService/DiscardEmailDraft",
+        RpcPolicy { permission: RpcPermission::SelfWrite },
+    ),
+    (
         "/crm.communications.v2.EmailInboxService/CreateEmailDraft",
         RpcPolicy {
             permission: RpcPermission::SelfWrite,

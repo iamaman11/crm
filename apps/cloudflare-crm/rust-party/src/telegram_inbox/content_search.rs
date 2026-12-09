@@ -39,7 +39,7 @@ const CANDIDATES: &str = "WITH candidates AS (\
     UNION ALL \
     SELECT 'email',d.draft_id,d.account_id,NULL,a.address,d.party_id,d.created_at,\
       'email:'||d.draft_id,CAST(d.version AS TEXT) \
-    FROM crm_email_drafts d JOIN crm_email_accounts a ON a.tenant=d.tenant AND a.account_id=d.account_id \
+    FROM crm_email_current_drafts d JOIN crm_email_accounts a ON a.tenant=d.tenant AND a.account_id=d.account_id \
     WHERE d.tenant=?1 AND (?3 IS NULL OR d.party_id=?3) \
       AND EXISTS(SELECT 1 FROM crm_email_account_access x \
         WHERE x.tenant=d.tenant AND x.account_id=d.account_id AND x.identity=?2) \
@@ -209,7 +209,7 @@ pub(crate) async fn search_channel_content(
            cb.body_ciphertext AS correlated_ciphertext,cb.nonce AS correlated_nonce,cb.key_version AS correlated_key_version \
          FROM page p LEFT JOIN crm_telegram_messages m ON p.kind='message' AND m.tenant=?1 AND m.message_id=p.record_id \
          LEFT JOIN crm_telegram_outbox o ON p.kind='outbox' AND o.tenant=?1 AND o.outbox_id=p.record_id \
-         LEFT JOIN crm_email_drafts d ON p.kind='email' AND d.tenant=?1 AND d.account_id=p.account_id AND d.draft_id=p.record_id \
+         LEFT JOIN crm_email_current_drafts d ON p.kind='email' AND d.tenant=?1 AND d.account_id=p.account_id AND d.draft_id=p.record_id \
          LEFT JOIN crm_email_observations e ON p.kind='observation' AND e.tenant=?1 AND e.account_id=p.account_id AND e.message_key=p.record_id \
          LEFT JOIN crm_web_chat_events w ON p.kind='web_chat' AND w.tenant=?1 AND w.source_id=p.account_id AND w.entry_id=p.record_id \
          LEFT JOIN crm_web_chat_replies wr ON p.kind='web_chat_reply' AND wr.tenant=?1 AND wr.source_id=p.account_id AND wr.reply_id=p.record_id \
@@ -332,6 +332,7 @@ pub(crate) async fn search_channel_content(
                         customer_account_id: row.customer_account_id,
                         actor_identity: row.actor_identity.ok_or(OwnerConnectionError::Storage)?,
                         created_at: row.sort_at.clone(),
+                        version: row.version.clone(),
                         ciphertext: row.ciphertext,
                         nonce: row.nonce,
                         key_version: row.key_version,
