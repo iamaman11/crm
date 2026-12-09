@@ -802,7 +802,7 @@ fn financial_reconciliation_wire(
             .iter()
             .map(financial_event_wire)
             .collect::<std::result::Result<Vec<_>, _>>()?,
-        next_history_before_version: value.next_history_before_version.into(),
+        next_history_before_version: value.next_history_before_version,
         ..Default::default()
     })
 }
