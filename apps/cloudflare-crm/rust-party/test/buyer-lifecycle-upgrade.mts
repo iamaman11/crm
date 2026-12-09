@@ -148,7 +148,7 @@ export async function verifyBuyerLifecycleUpgrade(cwd:string,seed:Seed){
     assert.deepEqual(await snapshot(),before,"0086 must preserve every populated pre-existing CRM table, receipt and audit row");
     assert.equal(Number((await sql("SELECT COUNT(*) n FROM crm_sales_buyer_authority WHERE grant_id=?",seed.quoteGrantId))[0]?.n),1,
       "A still-active W8 member grant remains visible through the new buyer authority view");
-    for(const name of ["crm_sales_buyer_declines","crm_document_artifact_policy_events","crm_document_delivery_events"])
+    for(const name of ["crm_sales_buyer_declines","crm_document_artifact_policy_events","crm_document_delivery_events","crm_order_financial_reconciliation_events"])
       assert.equal(Number((await sql("SELECT COUNT(*) n FROM "+name))[0]?.n),0);
     for(const name of ["crm_sales_quote_grant_guard","crm_sales_partner_grant_guard"])
       assert.equal((await sql("SELECT COUNT(*) n FROM sqlite_master WHERE type='trigger' AND name=?",name))[0]?.n,1);

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
-import {OrderService,OrderOperationOutcome,OrderStatus,OrderSettlementAction,OrderSettlementDirection,OrderSettlementMatch,OrderSettlementSource,OrderReturnKind} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
+import {OrderService,OrderOperationOutcome,OrderStatus,OrderSettlementAction,OrderSettlementDirection,OrderSettlementMatch,OrderSettlementSource,OrderReturnKind,OrderFinancialAction,OrderFinancialDirection,OrderFinancialEvidenceOrigin,OrderFinancialObservationStatus,OrderFinancialSourceSystem,OrderFinancialStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
+import type {RequestOrderFinancialReconciliationRequest} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
 import {QuoteService} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -277,6 +278,133 @@ export async function verifyOrders(f:Fixture){
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId})).body.order,intentOrder);
   console.log(JSON.stringify({event:"crm.orders.refund-intent-reconciliation",result:"PASS",partial:true,full:true,correction:true,void:true,capacity:true,immutable_link:true,atomic_audit:true,no_external_effect:true}));
   await verifyLongSettlement(f,cancelOrderId);
+
+  const financialBaseline=(await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId})).body.settlement!;
+  const financialOrderBaseline=(await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId})).body.order!;
+  const financialId="financial-"+randomUUID();
+  const financialRequest={
+    orderId,reconciliationId:financialId,expectedOrderVersion:intentOrder.version,
+    direction:OrderFinancialDirection.RECEIPT,amount:{minorUnits:1n,currencyCode:"USD"},
+    sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
+    invoiceReference:"INV-"+randomUUID(),paymentReference:"PAY-"+randomUUID(),
+    taxReference:"TAX-"+randomUUID(),erpReference:"ERP-"+randomUUID(),precondition:key()
+  };
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderFinancialReconciliation,viewer,financialRequest)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderFinancialReconciliation,tenantB,financialRequest)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderFinancialReconciliation,admin,{
+    ...financialRequest,amount:{minorUnits:1n,currencyCode:"EUR"},precondition:key()
+  })).status,400,"Financial intent never converts currencies implicitly");
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderFinancialReconciliation,admin,{
+    ...financialRequest,expectedOrderVersion:intentOrder.version-1n,precondition:key()
+  })).status,409,"Financial intent pins the exact Order version");
+  const financialCreated=await fixtureRpc(dispatch,rpc.requestOrderFinancialReconciliation,admin,financialRequest);
+  assert.equal(financialCreated.body.reconciliation?.status,OrderFinancialStatus.REQUESTED);
+  assert.equal(financialCreated.body.reconciliation?.quoteId,intentOrder.quoteId);
+  assert.equal(financialCreated.body.reconciliation?.quoteRevision,intentOrder.quoteRevision);
+  assert.equal(financialCreated.body.reconciliation?.orderVersion,intentOrder.version);
+  assert.equal(financialCreated.body.reconciliation?.amount?.minorUnits,1n);
+  assert.equal(financialCreated.body.reconciliation?.currencyPrecision,2);
+  assert.equal(financialCreated.body.reconciliation?.invoiceReference,financialRequest.invoiceReference);
+  assert.equal(financialCreated.body.reconciliation?.paymentReference,financialRequest.paymentReference);
+  assert.equal(financialCreated.body.reconciliation?.taxReference,financialRequest.taxReference);
+  assert.equal(financialCreated.body.reconciliation?.erpReference,financialRequest.erpReference);
+  assert.equal((await fixtureRpc(dispatch,rpc.requestOrderFinancialReconciliation,admin,financialRequest)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderFinancialReconciliation,admin,{
+    ...financialRequest,invoiceReference:"different-invoice"
+  })).status,409,"Same idempotency key cannot change invoice lineage");
+  assert.equal((await fixtureRpcError(dispatch,rpc.getOrderFinancialReconciliation,tenantB,{reconciliationId:financialId})).status,404);
+  const financialRead=await fixtureRpc(dispatch,rpc.getOrderFinancialReconciliation,viewer,{
+    reconciliationId:financialId,receiptIdempotencyKey:financialRequest.precondition.idempotencyKey
+  });
+  assert.equal(financialRead.body.confirmedMutation?.resourceVersion,1n);
+  assert.equal(financialRead.body.reconciliation?.events.length,1);
+  assert.equal((await fixtureRpc(dispatch,rpc.listOrderFinancialReconciliations,viewer,{
+    orderId,page:{pageSize:10}
+  })).body.reconciliations.length,1);
+
+  const firstObservation={
+    status:OrderFinancialObservationStatus.UNKNOWN,origin:OrderFinancialEvidenceOrigin.MANUAL,
+    sourceEventReference:"manual:no-response/"+randomUUID(),sourceSequence:1n,
+    amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()-1000),
+    evidenceReference:"bank-statement/page-1/row-1",reason:"No source response; preserve UNKNOWN"
+  };
+  const observeInput={reconciliationId:financialId,action:OrderFinancialAction.OBSERVE,
+    observation:firstObservation,precondition:pre(1n)};
+  const unknown=await fixtureRpc(dispatch,rpc.recordOrderFinancialObservation,admin,observeInput);
+  assert.equal(unknown.body.reconciliation?.status,OrderFinancialStatus.UNKNOWN);
+  assert.equal(unknown.body.reconciliation?.observation?.origin,OrderFinancialEvidenceOrigin.MANUAL);
+  assert.equal((await fixtureRpc(dispatch,rpc.recordOrderFinancialObservation,admin,observeInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.recordOrderFinancialObservation,admin,{
+    ...observeInput,action:OrderFinancialAction.CORRECT,precondition:pre(2n),
+    observation:{...firstObservation,sourceSequence:2n}
+  })).status,409,"Duplicate external source event is rejected even with a new CRM idempotency key");
+  assert.equal((await fixtureRpcError(dispatch,rpc.recordOrderFinancialObservation,admin,{
+    ...observeInput,action:OrderFinancialAction.CORRECT,precondition:pre(2n),
+    observation:{...firstObservation,sourceEventReference:"manual:out-of-order/"+randomUUID(),sourceSequence:1n}
+  })).status,400,"Out-of-order source events cannot overwrite a newer observation");
+  assert.equal((await fixtureRpcError(dispatch,rpc.recordOrderFinancialObservation,admin,{
+    ...observeInput,action:OrderFinancialAction.CORRECT,precondition:pre(2n),
+    observation:{...firstObservation,sourceEventReference:"manual:wrong-currency/"+randomUUID(),sourceSequence:2n,
+      amount:{minorUnits:1n,currencyCode:"EUR"}}
+  })).status,400,"Source observation must use the exact intent currency and minor units");
+  const sourceReported=await fixtureRpc(dispatch,rpc.recordOrderFinancialObservation,admin,{
+    reconciliationId:financialId,action:OrderFinancialAction.CORRECT,
+    observation:{status:OrderFinancialObservationStatus.SOURCE_REPORTED,origin:OrderFinancialEvidenceOrigin.FIXTURE,
+      sourceEventReference:"fixture:erp-event/"+randomUUID(),sourceSequence:2n,
+      amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()-500),
+      evidenceReference:"fixture:erp-row/"+randomUUID(),reason:"Fixture reports paid; not provider verified"},
+    precondition:pre(2n)
+  });
+  assert.equal(sourceReported.body.reconciliation?.status,OrderFinancialStatus.SOURCE_REPORTED);
+  assert.notEqual(sourceReported.body.reconciliation?.status,OrderFinancialStatus.VERIFIED,
+    "A fixture source report is never verified payment");
+  assert.equal(sourceReported.body.reconciliation?.events.at(-1)?.observation?.origin,OrderFinancialEvidenceOrigin.FIXTURE);
+  const voidedFinancial=await fixtureRpc(dispatch,rpc.recordOrderFinancialObservation,admin,{
+    reconciliationId:financialId,action:OrderFinancialAction.VOID,
+    observation:{status:OrderFinancialObservationStatus.VOID,origin:OrderFinancialEvidenceOrigin.FIXTURE,
+      sourceEventReference:"fixture:void/"+randomUUID(),sourceSequence:3n,
+      amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()-300),
+      evidenceReference:"fixture:void-row/"+randomUUID(),reason:"Fixture reports void"},
+    precondition:pre(3n)
+  });
+  assert.equal(voidedFinancial.body.reconciliation?.status,OrderFinancialStatus.VOID);
+  const recoveredFinancial=await fixtureRpc(dispatch,rpc.recordOrderFinancialObservation,admin,{
+    reconciliationId:financialId,action:OrderFinancialAction.CORRECT,
+    observation:{status:OrderFinancialObservationStatus.SOURCE_REPORTED,origin:OrderFinancialEvidenceOrigin.FIXTURE,
+      sourceEventReference:"fixture:correction/"+randomUUID(),sourceSequence:4n,
+      amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()-200),
+      evidenceReference:"fixture:correction-row/"+randomUUID(),reason:"Later ordered correction; still unverified"},
+    precondition:pre(4n)
+  });
+  assert.equal(recoveredFinancial.body.reconciliation?.status,OrderFinancialStatus.SOURCE_REPORTED);
+  assert.equal(recoveredFinancial.body.reconciliation?.lastSourceSequence,4n);
+
+  const financialRefundIntentId="return-financial-"+randomUUID();
+  const financialRefundIntent=await fixtureRpc(dispatch,rpc.requestOrderReturnIntent,admin,{
+    orderId,intentId:financialRefundIntentId,expectedOrderVersion:intentOrder.version,kind:OrderReturnKind.REFUND,
+    amount:{minorUnits:1n,currencyCode:"USD"},reason:"Internal refund request for external reconciliation",precondition:key()
+  });
+  assert.equal(financialRefundIntent.body.intent?.version,1n);
+  const refundFinancialId="financial-refund-"+randomUUID();
+  const refundFinancial=await fixtureRpc(dispatch,rpc.requestOrderFinancialReconciliation,admin,{
+    orderId,reconciliationId:refundFinancialId,expectedOrderVersion:intentOrder.version,
+    direction:OrderFinancialDirection.REFUND,amount:{minorUnits:1n,currencyCode:"USD"},
+    sourceSystem:OrderFinancialSourceSystem.PAYMENT_PROCESSOR,invoiceReference:"INV-REFUND-"+randomUUID(),
+    paymentReference:"REFUND-"+randomUUID(),returnIntentId:financialRefundIntentId,precondition:key()
+  });
+  assert.equal(refundFinancial.body.reconciliation?.direction,OrderFinancialDirection.REFUND);
+  assert.equal(refundFinancial.body.reconciliation?.returnIntentId,financialRefundIntentId);
+  assert.equal((await fixtureRpc(dispatch,rpc.getOrderReturnIntent,viewer,{intentId:financialRefundIntentId})).body.intent?.reconciledAmount?.minorUnits,0n,
+    "A payment/refund intent does not mutate settlement evidence or refund accounting");
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId})).body.settlement,financialBaseline);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId})).body.order,financialOrderBaseline);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_financial_reconciliation_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.reconciliation_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,6);
+  await assert.rejects(sql("UPDATE crm_order_financial_reconciliation_events SET state='{}' WHERE tenant=? AND reconciliation_id=?","tenant-a",financialId));
+  await assert.rejects(sql("DELETE FROM crm_order_financial_reconciliation_events WHERE tenant=? AND reconciliation_id=?","tenant-a",financialId));
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.native.order-financial-reconciliation",result:"PASS",exact_order_quote:true,
+    invoice_payment_tax_erp_refs:true,receipt_refund_intents:true,unknown_recovery:true,fixture_ingestion:true,
+    duplicate_out_of_order_correction_void:true,unverified_is_not_paid:true,no_ledger_side_effect:true,immutable_audit:true}));
   await verifyOrdersBrowser(f,cancelOrderId);
   console.log(JSON.stringify({event:"crm.native.orders",result:"PASS",quote_to_order:true,accepted_quote_snapshot:true,
     account_owner_resolution:true,versioned_changes:true,cas_race:true,fulfillment_replay:true,
@@ -284,6 +412,58 @@ export async function verifyOrders(f:Fixture){
   return orderId;
 }
 
+
+
+export async function verifyOrderFinancialLineage(
+  f:Pick<Fixture,"dispatch"|"sql"|"admin"|"viewer"|"tenantB">,
+  contract:{id:string;orderId:string;version:number;orderVersion:number},
+  document:{id:string;orderId:string;version:number;sourceVersion:number}
+){
+  const rpc=OrderService.method;
+  const create=async(orderId:string,extra:Partial<RequestOrderFinancialReconciliationRequest>)=>{
+    const order=(await fixtureRpc(f.dispatch,rpc.getOrder,f.viewer,{orderId})).body.order!;
+    const currency=order.quoteCalculation?.currencyCode;
+    assert.ok(currency);
+    const reconciliationId="financial-lineage-"+randomUUID();
+    const response=await fixtureRpc(f.dispatch,rpc.requestOrderFinancialReconciliation,f.admin,{
+      orderId,reconciliationId,expectedOrderVersion:order.version,direction:OrderFinancialDirection.RECEIPT,
+      amount:{minorUnits:1n,currencyCode:currency},sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
+      invoiceReference:"INV-LINEAGE-"+randomUUID(),precondition:key(),...extra
+    });
+    assert.equal(response.body.reconciliation?.quoteId,order.quoteId);
+    assert.equal(response.body.reconciliation?.quoteRevision,order.quoteRevision);
+    assert.equal(response.body.reconciliation?.orderVersion,order.version);
+    assert.equal(response.body.reconciliation?.status,OrderFinancialStatus.REQUESTED);
+    assert.equal((await fixtureRpcError(f.dispatch,rpc.getOrderFinancialReconciliation,f.tenantB,{reconciliationId})).status,404);
+    return response.body.reconciliation!;
+  };
+  const contractLinked=await create(contract.orderId,{
+    contractId:contract.id,contractVersion:BigInt(contract.version),contractOrderVersion:BigInt(contract.orderVersion)
+  });
+  assert.equal(contractLinked.contractId,contract.id);
+  assert.equal(contractLinked.contractVersion,BigInt(contract.version));
+  assert.equal(contractLinked.contractOrderVersion,BigInt(contract.orderVersion));
+  const documentLinked=await create(document.orderId,{
+    documentId:document.id,documentVersion:BigInt(document.version),documentSourceVersion:BigInt(document.sourceVersion)
+  });
+  assert.equal(documentLinked.documentId,document.id);
+  assert.equal(documentLinked.documentVersion,BigInt(document.version));
+  assert.equal(documentLinked.documentSourceVersion,BigInt(document.sourceVersion));
+  if(contract.orderId!==document.orderId){
+    const order=(await fixtureRpc(f.dispatch,rpc.getOrder,f.viewer,{orderId:document.orderId})).body.order!;
+    const currency=order.quoteCalculation?.currencyCode;
+    assert.ok(currency);
+    assert.ok([400,409].includes((await fixtureRpcError(f.dispatch,rpc.requestOrderFinancialReconciliation,f.admin,{
+      orderId:document.orderId,reconciliationId:"financial-cross-contract-"+randomUUID(),
+      expectedOrderVersion:order.version,direction:OrderFinancialDirection.RECEIPT,
+      amount:{minorUnits:1n,currencyCode:currency},sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
+      invoiceReference:"INV-CROSS-"+randomUUID(),contractId:contract.id,
+      contractVersion:BigInt(contract.version),contractOrderVersion:BigInt(contract.orderVersion),precondition:key()
+    })).status),"A Contract from another Order cannot be attached to a financial intent");
+  }
+  console.log(JSON.stringify({event:"crm.native.order-financial-lineage",result:"PASS",
+    quote_revision:true,contract_version:true,document_version:true,cross_order_contract_denied:true}));
+}
 
 async function verifySettlement(f:Fixture,orderId:string,cancelOrderId:string){
   const {dispatch,sql,admin,viewer,tenantB}=f;
@@ -602,6 +782,36 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await assertDetailMoney(page);
       await page.getByText(sourceReference,{exact:false}).waitFor();
       await page.getByText("Request: "+outcomeRequestId,{exact:false}).waitFor();
+      await page.getByRole("heading",{name:"Внешний счёт и сверка источника",exact:true}).waitFor();
+      const browserInvoice="INV-BROWSER-"+randomUUID();
+      await page.getByLabel("Сумма в минимальных единицах валюты",{exact:true}).fill("14");
+      await page.getByLabel("Внешний номер счёта",{exact:true}).fill(browserInvoice);
+      const financialPending=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/RequestOrderFinancialReconciliation")&&r.request().method()==="POST");
+      await page.getByRole("button",{name:"Создать намерение сверки",exact:true}).click();
+      const financialResponse=await financialPending;
+      assert.equal(financialResponse.status(),200);
+      assert.equal(financialResponse.headers()["x-crm-source-sha"],f.sourceSha);
+      await page.getByText("Запрошено · источник ещё не проверен",{exact:true}).waitFor();
+      await page.getByText("Счёт: "+browserInvoice,{exact:false}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Оплатить",exact:true}).count(),0,
+        "Buyer lifecycle never charges or transfers money from the Order UI");
+      await page.getByRole("button",{name:"Открыть историю",exact:true}).click();
+      await page.getByLabel("ID события источника",{exact:true}).fill("manual:browser/"+randomUUID());
+      await page.getByLabel("Порядковый номер события",{exact:true}).fill("1");
+      await page.getByLabel("Дата события источника",{exact:true}).fill(new Date(Date.now()-1000).toISOString());
+      await page.getByLabel("Ссылка на подтверждающий материал",{exact:true}).fill("bank-statement/browser-row-1");
+      await page.getByLabel("Обоснование",{exact:true}).fill("Оператор сверил выписку; платёж не проверен CRM");
+      await page.getByLabel("Состояние источника",{exact:true}).selectOption(String(OrderFinancialObservationStatus.SOURCE_REPORTED));
+      const observationPending=page.waitForResponse(r=>
+        r.url().endsWith("/crm.orders.v2.OrderService/RecordOrderFinancialObservation")&&r.request().method()==="POST");
+      await page.getByRole("button",{name:"Сохранить наблюдение",exact:true}).click();
+      const observationResponse=await observationPending;
+      assert.equal(observationResponse.status(),200);
+      assert.equal(observationResponse.headers()["x-crm-source-sha"],f.sourceSha);
+      await page.getByText("Источник сообщил · не подтверждено CRM",{exact:true}).waitFor();
+      assert.equal(await page.getByText("Подтверждено доверенным источником",{exact:true}).count(),0);
+      await page.getByText("Исполнен · версия 4",{exact:true}).waitFor();
       // A real typed write from the mobile UI, with acknowledgement loss and
       // receipt-only recovery after reload. The Order lifecycle stays intact.
       await page.setViewportSize({width:390,height:844});

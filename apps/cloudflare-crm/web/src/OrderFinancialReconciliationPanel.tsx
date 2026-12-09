@@ -144,7 +144,7 @@ export function OrderFinancialReconciliationPanel({order,canWrite,returnIntentId
             · {event.observation.sourceEventReference} · seq {event.observation.sourceSequence.toString()}
             · доказательство {event.observation.evidenceReference} · {dateText(event.observation.occurredAt)}
           </>}
-          · {event.actor} · {dateText(event.recordedAt)} · {event.reason||event.observation?.reason||"Запрос"}
+          · {event.actor} · {dateText(event.recordedAt)} · {event.observation?.reason||"Запрос"}
         </p>)}
         {canWrite&&current.status!==OrderFinancialStatus.VERIFIED&&<>
           <h4>Записать наблюдение источника</h4>

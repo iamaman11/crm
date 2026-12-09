@@ -38,7 +38,7 @@ import {verifyCustomerDataOperationsJobs,verifyPrivacyDataOperations,verifyPriva
 import {verifyIdentityResolution,verifyIdentityCandidateScale} from "./identity-resolution.mts";
 import {verifyAccountOverview,verifyAccountBusinessOverview} from "./account-overview.mts";
 import {verifySalesQuotes} from "./sales-quotes.mts";
-import {verifyOrders} from "./orders.mts";
+import {verifyOrders,verifyOrderFinancialLineage} from "./orders.mts";
 import {verifyOrderSettlementUpgrade} from "./orders-settlement-upgrade.mts";
 import {verifyContracts} from "./contracts.mts";
 import {verifyContractsUpgrade} from "./contracts-upgrade.mts";
@@ -365,6 +365,11 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  // Reuse real typed-owner synthetic rows for the populated F3.1 upgrade.
  const issuedDocument=(await sql("SELECT document_id,source_id,source_version,account_id FROM crm_document_events WHERE tenant=? AND kind='payment_request' AND action='issue' ORDER BY sequence LIMIT 1","tenant-a"))[0];
  assert.ok(typeof issuedDocument?.document_id==="string"&&typeof issuedDocument.source_id==="string"&&typeof issuedDocument.account_id==="string"&&typeof issuedDocument.source_version==="number");
+ const issuedDocumentVersion=(await sql("SELECT MAX(version) version FROM crm_document_events WHERE tenant=? AND document_id=?","tenant-a",issuedDocument.document_id))[0]?.version;
+ assert.ok(typeof issuedDocumentVersion==="number");
+ await verifyOrderFinancialLineage({dispatch:rpcFetch,sql,admin,viewer,tenantB},
+   {id:contractFixtureId,orderId:String(contractSeed.order_id),version:Number(contractSeed.version),orderVersion:Number(contractSeed.order_version)},
+   {id:String(issuedDocument.document_id),orderId:String(issuedDocument.source_id),version:issuedDocumentVersion,sourceVersion:Number(issuedDocument.source_version)});
  const documentEvents=await sql("SELECT * FROM crm_document_events WHERE tenant=? AND document_id=? ORDER BY version","tenant-a",issuedDocument.document_id);
  const documentTemplates=await sql("SELECT DISTINCT t.* FROM crm_document_templates t JOIN crm_document_events e ON e.tenant=t.tenant AND e.template_id=t.template_id AND e.template_revision=t.revision WHERE e.tenant=? AND e.document_id=? ORDER BY t.revision","tenant-a",issuedDocument.document_id);
  const documentOrderEvents=await sql("SELECT tenant,order_id,version,action,actor,request_id,CAST(occurred_at_unix_nanos AS TEXT) occurred_at_unix_nanos,quote_id,quote_revision,account_id,quote_snapshot,snapshot,idempotency_key,idempotency_digest FROM crm_order_events WHERE tenant=? AND order_id=? AND version<=CAST(? AS INTEGER) ORDER BY version","tenant-a",issuedDocument.source_id,String(issuedDocument.source_version));
