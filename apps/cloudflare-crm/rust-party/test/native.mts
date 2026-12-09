@@ -356,6 +356,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  });
  const contractFixtureId=await verifyContracts({
    dispatch:rpcFetch,sql,admin,viewer,tenantB,buyer:jwt("native-buyer@example.test"),
+   buyerTwo:jwt("native-buyer-two@example.test"),
    buyerOrderId:settlementOrderId,buyerGrantId:orderQuoteFixture.buyerGrantId,
    accountId:quoteAccountId,base,sourceSha
  },orderQuoteFixture.buyerQuoteId);

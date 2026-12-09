@@ -15,7 +15,7 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;buyer:string;accountId:string;base:string;sourceSha:string;
+  admin:string;viewer:string;tenantB:string;buyer:string;buyerTwo:string;accountId:string;base:string;sourceSha:string;
 };
 const key=()=>({idempotencyKey:"documents-"+randomUUID()});
 const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
@@ -143,7 +143,12 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const scopedDispatch:RpcDispatch=(path,options)=>dispatch(path,{...options,headers:{...options.headers,...scoped}});
   assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,tenantB,buyerRequest)).status,401);
   assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyer,buyerRequest,scoped)).body.artifact?.sha256,initialFile.sha256);
-  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,{...buyerRequest,documentVersion:issued.version+1n})).status,403);
+  const secondBuyerScoped:RpcDispatch=(path,options)=>dispatch(path,{...options,headers:{...options.headers,"x-crm-document-delivery":secondDeliveryId}});
+  const secondBuyerRequest={deliveryId:secondDeliveryId,documentVersion:issued.version};
+  assert.equal((await fixtureRpc(dispatch,rpc.getBuyerDocument,f.buyerTwo,secondBuyerRequest,secondBuyerScoped)).body.artifact?.sha256,initialFile.sha256);
+  assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyerTwo,buyerRequest)).status,403,
+    "A different signed buyer identity in the same tenant cannot reuse another recipient's delivery");
+  assert.equal((await fixtureRpcError(dispatch,rpc.getBuyerDocument,f.buyer,{...buyerRequest,documentVersion:issued.version+1n},scoped)).status,403);
   const observation={state:SignatureState.UNKNOWN,origin:SignatureEvidenceOrigin.FIXTURE,signer:requestDelivery.recipient,artifactSha256:initialFile.sha256,
     envelopeReference:"fixture:"+randomUUID(),eventReference:"signature-"+randomUUID(),sequence:1n};
   const observe={deliveryId,action:DocumentDeliveryAction.OBSERVE,observation,precondition:pre(1n)};

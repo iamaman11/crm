@@ -330,6 +330,35 @@ export async function verifySalesQuotes(f:Fixture) {
   await fixtureRpc(dispatch,rpc.revokeQuoteGrant,admin,{grantId:buyerGrantId,quoteId:buyerQuoteId,precondition:pre(1n)});
   assert.equal((await fixtureRpcError(scoped,rpc.getBuyerQuote,f.buyer,getBuyer)).status,403);
   await verifyBuyerBrowserRevoked(f,buyerGrantId,1n);
+
+  // The buyer page is deliberately kept open while the grant is revoked.
+  // Both the commit boundary and the next read must re-check the live grant.
+  const revokedAfterOpenQuoteId="quote-buyer-revoked-open-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:revokedAfterOpenQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:revokedAfterOpenQuoteId,precondition:pre(1n)});
+  await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId:revokedAfterOpenQuoteId,precondition:pre(2n)});
+  const revokedAfterOpenGrantId="buyer-grant-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,{...buyerGrantInput,grantId:revokedAfterOpenGrantId,
+    quoteId:revokedAfterOpenQuoteId,precondition:key()});
+  await verifyBuyerBrowserInvalidation(f,revokedAfterOpenGrantId,1n,revokedAfterOpenQuoteId,async()=>{
+    await fixtureRpc(dispatch,rpc.revokeQuoteGrant,admin,{grantId:revokedAfterOpenGrantId,
+      quoteId:revokedAfterOpenQuoteId,precondition:pre(1n)});
+  });
+
+  // Expiry is also tested after the customer page has already received the
+  // quote; a stale rendered page must not be able to commit the decision.
+  const expiredAfterOpenQuoteId="quote-buyer-expired-open-"+randomUUID();
+  await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:expiredAfterOpenQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
+  await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:expiredAfterOpenQuoteId,precondition:pre(1n)});
+  await fixtureRpc(dispatch,rpc.approveQuote,reviewer,{quoteId:expiredAfterOpenQuoteId,precondition:pre(2n)});
+  const expiredAfterOpenGrantId="buyer-grant-"+randomUUID();
+  const expiresAtMs=Date.now()+3000;
+  await fixtureRpc(dispatch,rpc.issueQuoteGrant,admin,{...buyerGrantInput,grantId:expiredAfterOpenGrantId,
+    quoteId:expiredAfterOpenQuoteId,expiresAt:ts(expiresAtMs),precondition:key()});
+  await verifyBuyerBrowserInvalidation(f,expiredAfterOpenGrantId,1n,expiredAfterOpenQuoteId,async()=>{
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,expiresAtMs-Date.now()+100)));
+  });
+
   const declineQuoteId="quote-buyer-decline-"+randomUUID();
   await fixtureRpc(dispatch,rpc.cloneQuote,admin,{quoteId:declineQuoteId,sourceQuoteId:quoteId,sourceRevision:1n,expiresAt:draft.expiresAt,precondition:key()});
   await fixtureRpc(dispatch,rpc.submitQuote,admin,{quoteId:declineQuoteId,precondition:pre(1n)});
@@ -697,6 +726,43 @@ async function verifyBuyerBrowserRevoked(f:Fixture,grantId:string,grantVersion:b
       await page.goto(f.base+"#buyer/"+encodeURIComponent(grantId)+"/"+grantVersion.toString());
       assert.equal((await pending).status(),403);
       assert.equal(await page.getByText(/Итого:/).count(),0);
+    }finally{await context.close();}
+  }finally{await browser.close();}
+}
+
+async function verifyBuyerBrowserInvalidation(
+  f:Fixture,grantId:string,grantVersion:bigint,quoteId:string,invalidate:()=>Promise<void>
+){
+  const browser=await chromium.launch({headless:true});
+  try{
+    const context=await browser.newContext({
+      extraHTTPHeaders:{"cf-access-jwt-assertion":f.buyer},timezoneId:"UTC",viewport:{width:390,height:844}
+    });
+    try{
+      const page=await context.newPage();
+      const route=f.base+"#buyer/"+encodeURIComponent(grantId)+"/"+grantVersion.toString();
+      const read=()=>page.waitForResponse(response=>
+        response.url().endsWith("/crm.sales.v2.QuoteService/GetBuyerQuote")&&response.request().method()==="POST");
+      const initial=read();
+      await page.goto(route);
+      const initialResponse=await initial;
+      assert.equal(initialResponse.status(),200);
+      assert.equal(initialResponse.headers()["x-crm-source-sha"],f.sourceSha);
+      await page.getByRole("button",{name:"Принять предложение",exact:true}).waitFor();
+      await invalidate();
+      const decision=page.waitForResponse(response=>
+        response.url().endsWith("/crm.sales.v2.QuoteService/DecideBuyerQuote")&&response.request().method()==="POST");
+      await page.getByRole("button",{name:"Принять предложение",exact:true}).click();
+      assert.equal((await decision).status(),403,"A revoked or expired grant must be rechecked at commit");
+      const quote=(await fixtureRpc(f.dispatch,QuoteService.method.getQuote,f.viewer,{quoteId})).body.quote;
+      assert.equal(quote?.status,QuoteStatus.APPROVED);
+      assert.equal(quote?.acceptance,undefined);
+      assert.equal(quote?.buyerDeclined,false);
+      const nextRead=read();
+      await page.reload();
+      assert.equal((await nextRead).status(),403,"A revoked or expired direct route must be denied on the next read");
+      assert.equal(await page.getByText(/Итого:/).count(),0);
+      assert.equal(await page.getByRole("button",{name:"Принять предложение",exact:true}).count(),0);
     }finally{await context.close();}
   }finally{await browser.close();}
 }

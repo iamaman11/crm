@@ -12,7 +12,7 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 type Fixture={
   dispatch:RpcDispatch;
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;buyer:string;buyerOrderId:string;buyerGrantId:string;accountId:string;base:string;sourceSha:string;
+  admin:string;viewer:string;tenantB:string;buyer:string;buyerTwo:string;buyerOrderId:string;buyerGrantId:string;accountId:string;base:string;sourceSha:string;
 };
 const key=()=>({idempotencyKey:"contracts-"+randomUUID()});
 const pre=(expectedVersion:bigint)=>({...key(),expectedVersion});
