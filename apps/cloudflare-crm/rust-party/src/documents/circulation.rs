@@ -161,7 +161,9 @@ pub(crate) async fn request(ctx: &Context<'_>, input: RequestDelivery) -> Result
         .await?
         .is_some_and(|current| {
             current.quarantined
-                || current.retain_until_ms.is_some_and(|expires| expires <= now())
+                || current
+                    .retain_until_ms
+                    .is_some_and(|expires| expires <= now())
         })
     {
         return Err(conflict("DOCUMENT_ARTIFACT_UNAVAILABLE"));
