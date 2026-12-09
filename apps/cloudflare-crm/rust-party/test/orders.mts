@@ -539,7 +539,7 @@ export async function verifyOrderFinancialLineage(
     orderId:otherOrderId,reconciliationId:"financial-cross-contract-"+randomUUID(),
     expectedOrderVersion:otherOrder.version,direction:OrderFinancialDirection.RECEIPT,
     amount:{minorUnits:1n,currencyCode:otherCurrency},sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
-    invoiceReference:"INV-CROSS-CONTRACT-"+randomUUID(),contractId:contract.id,
+    invoiceReference:"INV-CROSS-CONTRACT-"+randomUUID(),paymentReference:"",taxReference:"",erpReference:"",contractId:contract.id,
     contractVersion:BigInt(contract.version),contractOrderVersion:otherOrder.version,precondition:key()
   });
   assert.ok([400,409].includes(crossOrderContract.status),"A Contract from another Order cannot be attached to a financial intent");
@@ -547,7 +547,7 @@ export async function verifyOrderFinancialLineage(
     orderId:otherOrderId,reconciliationId:"financial-cross-document-"+randomUUID(),
     expectedOrderVersion:otherOrder.version,direction:OrderFinancialDirection.RECEIPT,
     amount:{minorUnits:1n,currencyCode:otherCurrency},sourceSystem:OrderFinancialSourceSystem.ERP_EXPORT,
-    invoiceReference:"INV-CROSS-DOCUMENT-"+randomUUID(),documentId:document.id,
+    invoiceReference:"INV-CROSS-DOCUMENT-"+randomUUID(),paymentReference:"",taxReference:"",erpReference:"",documentId:document.id,
     documentVersion:BigInt(document.version),documentSourceVersion:otherOrder.version,precondition:key()
   });
   assert.ok([400,409].includes(crossOrderDocument.status),"A payment-request document from another Order cannot be attached");
