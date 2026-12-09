@@ -546,72 +546,140 @@ impl OrdersV2Service {
 }
 
 
-fn financial_source(value: buffa::EnumValue<wire::OrderFinancialSourceSystem>) -> std::result::Result<FinancialSourceSystem, ConnectError> {
+fn financial_source(
+    value: buffa::EnumValue<wire::OrderFinancialSourceSystem>,
+) -> std::result::Result<FinancialSourceSystem, ConnectError> {
     use wire::OrderFinancialSourceSystem as W;
     match value {
-        buffa::EnumValue::Known(W::ORDER_FINANCIAL_SOURCE_SYSTEM_BANK_STATEMENT) => Ok(FinancialSourceSystem::BankStatement),
-        buffa::EnumValue::Known(W::ORDER_FINANCIAL_SOURCE_SYSTEM_ERP_EXPORT) => Ok(FinancialSourceSystem::ErpExport),
-        buffa::EnumValue::Known(W::ORDER_FINANCIAL_SOURCE_SYSTEM_PAYMENT_PROCESSOR) => Ok(FinancialSourceSystem::PaymentProcessor),
-        buffa::EnumValue::Known(W::ORDER_FINANCIAL_SOURCE_SYSTEM_TAX_AUTHORITY) => Ok(FinancialSourceSystem::TaxAuthority),
-        buffa::EnumValue::Known(W::ORDER_FINANCIAL_SOURCE_SYSTEM_OTHER_EXTERNAL_RECORD) => Ok(FinancialSourceSystem::OtherExternalRecord),
-        _ => Err(ConnectError::invalid_argument("ORDERS_FINANCIAL_SOURCE_INVALID")),
+        buffa::EnumValue::Known(W::ORDER_FINANCIAL_SOURCE_SYSTEM_BANK_STATEMENT) => {
+            Ok(FinancialSourceSystem::BankStatement)
+        }
+        buffa::EnumValue::Known(W::ORDER_FINANCIAL_SOURCE_SYSTEM_ERP_EXPORT) => {
+            Ok(FinancialSourceSystem::ErpExport)
+        }
+        buffa::EnumValue::Known(W::ORDER_FINANCIAL_SOURCE_SYSTEM_PAYMENT_PROCESSOR) => {
+            Ok(FinancialSourceSystem::PaymentProcessor)
+        }
+        buffa::EnumValue::Known(W::ORDER_FINANCIAL_SOURCE_SYSTEM_TAX_AUTHORITY) => {
+            Ok(FinancialSourceSystem::TaxAuthority)
+        }
+        buffa::EnumValue::Known(W::ORDER_FINANCIAL_SOURCE_SYSTEM_OTHER_EXTERNAL_RECORD) => {
+            Ok(FinancialSourceSystem::OtherExternalRecord)
+        }
+        _ => Err(ConnectError::invalid_argument(
+            "ORDERS_FINANCIAL_SOURCE_INVALID",
+        )),
     }
 }
-fn financial_direction(value: buffa::EnumValue<wire::OrderFinancialDirection>) -> std::result::Result<FinancialDirection, ConnectError> {
+
+fn financial_direction(
+    value: buffa::EnumValue<wire::OrderFinancialDirection>,
+) -> std::result::Result<FinancialDirection, ConnectError> {
     match value {
-        buffa::EnumValue::Known(wire::OrderFinancialDirection::ORDER_FINANCIAL_DIRECTION_RECEIPT) => Ok(FinancialDirection::Receipt),
-        buffa::EnumValue::Known(wire::OrderFinancialDirection::ORDER_FINANCIAL_DIRECTION_REFUND) => Ok(FinancialDirection::Refund),
-        _ => Err(ConnectError::invalid_argument("ORDERS_FINANCIAL_DIRECTION_INVALID")),
+        buffa::EnumValue::Known(
+            wire::OrderFinancialDirection::ORDER_FINANCIAL_DIRECTION_RECEIPT,
+        ) => Ok(FinancialDirection::Receipt),
+        buffa::EnumValue::Known(
+            wire::OrderFinancialDirection::ORDER_FINANCIAL_DIRECTION_REFUND,
+        ) => Ok(FinancialDirection::Refund),
+        _ => Err(ConnectError::invalid_argument(
+            "ORDERS_FINANCIAL_DIRECTION_INVALID",
+        )),
     }
 }
-fn financial_action(value: buffa::EnumValue<wire::OrderFinancialAction>) -> std::result::Result<FinancialAction, ConnectError> {
+
+fn financial_action(
+    value: buffa::EnumValue<wire::OrderFinancialAction>,
+) -> std::result::Result<FinancialAction, ConnectError> {
     match value {
-        buffa::EnumValue::Known(wire::OrderFinancialAction::ORDER_FINANCIAL_ACTION_OBSERVE) => Ok(FinancialAction::Observe),
-        buffa::EnumValue::Known(wire::OrderFinancialAction::ORDER_FINANCIAL_ACTION_CORRECT) => Ok(FinancialAction::Correct),
-        buffa::EnumValue::Known(wire::OrderFinancialAction::ORDER_FINANCIAL_ACTION_VOID) => Ok(FinancialAction::Void),
-        _ => Err(ConnectError::invalid_argument("ORDERS_FINANCIAL_ACTION_INVALID")),
+        buffa::EnumValue::Known(wire::OrderFinancialAction::ORDER_FINANCIAL_ACTION_OBSERVE) => {
+            Ok(FinancialAction::Observe)
+        }
+        buffa::EnumValue::Known(wire::OrderFinancialAction::ORDER_FINANCIAL_ACTION_CORRECT) => {
+            Ok(FinancialAction::Correct)
+        }
+        buffa::EnumValue::Known(wire::OrderFinancialAction::ORDER_FINANCIAL_ACTION_VOID) => {
+            Ok(FinancialAction::Void)
+        }
+        _ => Err(ConnectError::invalid_argument(
+            "ORDERS_FINANCIAL_ACTION_INVALID",
+        )),
     }
 }
-fn financial_observation_status(value: buffa::EnumValue<wire::OrderFinancialObservationStatus>) -> std::result::Result<FinancialObservationStatus, ConnectError> {
+
+fn financial_observation_status(
+    value: buffa::EnumValue<wire::OrderFinancialObservationStatus>,
+) -> std::result::Result<FinancialObservationStatus, ConnectError> {
     match value {
-        buffa::EnumValue::Known(wire::OrderFinancialObservationStatus::ORDER_FINANCIAL_OBSERVATION_STATUS_UNKNOWN) => Ok(FinancialObservationStatus::Unknown),
-        buffa::EnumValue::Known(wire::OrderFinancialObservationStatus::ORDER_FINANCIAL_OBSERVATION_STATUS_SOURCE_REPORTED) => Ok(FinancialObservationStatus::SourceReported),
-        buffa::EnumValue::Known(wire::OrderFinancialObservationStatus::ORDER_FINANCIAL_OBSERVATION_STATUS_VOID) => Ok(FinancialObservationStatus::Void),
-        _ => Err(ConnectError::invalid_argument("ORDERS_FINANCIAL_OBSERVATION_STATUS_INVALID")),
+        buffa::EnumValue::Known(
+            wire::OrderFinancialObservationStatus::ORDER_FINANCIAL_OBSERVATION_STATUS_UNKNOWN,
+        ) => Ok(FinancialObservationStatus::Unknown),
+        buffa::EnumValue::Known(
+            wire::OrderFinancialObservationStatus::ORDER_FINANCIAL_OBSERVATION_STATUS_SOURCE_REPORTED,
+        ) => Ok(FinancialObservationStatus::SourceReported),
+        buffa::EnumValue::Known(
+            wire::OrderFinancialObservationStatus::ORDER_FINANCIAL_OBSERVATION_STATUS_VOID,
+        ) => Ok(FinancialObservationStatus::Void),
+        _ => Err(ConnectError::invalid_argument(
+            "ORDERS_FINANCIAL_OBSERVATION_STATUS_INVALID",
+        )),
     }
 }
-fn financial_origin(value: buffa::EnumValue<wire::OrderFinancialEvidenceOrigin>) -> std::result::Result<FinancialEvidenceOrigin, ConnectError> {
+
+fn financial_origin(
+    value: buffa::EnumValue<wire::OrderFinancialEvidenceOrigin>,
+) -> std::result::Result<FinancialEvidenceOrigin, ConnectError> {
     match value {
-        buffa::EnumValue::Known(wire::OrderFinancialEvidenceOrigin::ORDER_FINANCIAL_EVIDENCE_ORIGIN_MANUAL) => Ok(FinancialEvidenceOrigin::Manual),
-        buffa::EnumValue::Known(wire::OrderFinancialEvidenceOrigin::ORDER_FINANCIAL_EVIDENCE_ORIGIN_FIXTURE) => Ok(FinancialEvidenceOrigin::Fixture),
-        _ => Err(ConnectError::invalid_argument("ORDERS_FINANCIAL_EVIDENCE_ORIGIN_INVALID")),
+        buffa::EnumValue::Known(
+            wire::OrderFinancialEvidenceOrigin::ORDER_FINANCIAL_EVIDENCE_ORIGIN_MANUAL,
+        ) => Ok(FinancialEvidenceOrigin::Manual),
+        buffa::EnumValue::Known(
+            wire::OrderFinancialEvidenceOrigin::ORDER_FINANCIAL_EVIDENCE_ORIGIN_FIXTURE,
+        ) => Ok(FinancialEvidenceOrigin::Fixture),
+        _ => Err(ConnectError::invalid_argument(
+            "ORDERS_FINANCIAL_EVIDENCE_ORIGIN_INVALID",
+        )),
     }
 }
+
 fn financial_source_wire(value: FinancialSourceSystem) -> wire::OrderFinancialSourceSystem {
     use wire::OrderFinancialSourceSystem as W;
     match value {
         FinancialSourceSystem::BankStatement => W::ORDER_FINANCIAL_SOURCE_SYSTEM_BANK_STATEMENT,
         FinancialSourceSystem::ErpExport => W::ORDER_FINANCIAL_SOURCE_SYSTEM_ERP_EXPORT,
-        FinancialSourceSystem::PaymentProcessor => W::ORDER_FINANCIAL_SOURCE_SYSTEM_PAYMENT_PROCESSOR,
+        FinancialSourceSystem::PaymentProcessor => {
+            W::ORDER_FINANCIAL_SOURCE_SYSTEM_PAYMENT_PROCESSOR
+        }
         FinancialSourceSystem::TaxAuthority => W::ORDER_FINANCIAL_SOURCE_SYSTEM_TAX_AUTHORITY,
-        FinancialSourceSystem::OtherExternalRecord => W::ORDER_FINANCIAL_SOURCE_SYSTEM_OTHER_EXTERNAL_RECORD,
+        FinancialSourceSystem::OtherExternalRecord => {
+            W::ORDER_FINANCIAL_SOURCE_SYSTEM_OTHER_EXTERNAL_RECORD
+        }
     }
 }
+
 fn financial_direction_wire(value: FinancialDirection) -> wire::OrderFinancialDirection {
     match value {
-        FinancialDirection::Receipt => wire::OrderFinancialDirection::ORDER_FINANCIAL_DIRECTION_RECEIPT,
-        FinancialDirection::Refund => wire::OrderFinancialDirection::ORDER_FINANCIAL_DIRECTION_REFUND,
+        FinancialDirection::Receipt => {
+            wire::OrderFinancialDirection::ORDER_FINANCIAL_DIRECTION_RECEIPT
+        }
+        FinancialDirection::Refund => {
+            wire::OrderFinancialDirection::ORDER_FINANCIAL_DIRECTION_REFUND
+        }
     }
 }
+
 fn financial_status_wire(value: FinancialStatus) -> wire::OrderFinancialStatus {
     match value {
         FinancialStatus::Requested => wire::OrderFinancialStatus::ORDER_FINANCIAL_STATUS_REQUESTED,
         FinancialStatus::Unknown => wire::OrderFinancialStatus::ORDER_FINANCIAL_STATUS_UNKNOWN,
-        FinancialStatus::SourceReported => wire::OrderFinancialStatus::ORDER_FINANCIAL_STATUS_SOURCE_REPORTED,
+        FinancialStatus::SourceReported => {
+            wire::OrderFinancialStatus::ORDER_FINANCIAL_STATUS_SOURCE_REPORTED
+        }
         FinancialStatus::Verified => wire::OrderFinancialStatus::ORDER_FINANCIAL_STATUS_VERIFIED,
         FinancialStatus::Void => wire::OrderFinancialStatus::ORDER_FINANCIAL_STATUS_VOID,
     }
 }
+
 fn financial_action_wire(value: FinancialAction) -> wire::OrderFinancialAction {
     match value {
         FinancialAction::Request => wire::OrderFinancialAction::ORDER_FINANCIAL_ACTION_REQUEST,
@@ -620,37 +688,57 @@ fn financial_action_wire(value: FinancialAction) -> wire::OrderFinancialAction {
         FinancialAction::Void => wire::OrderFinancialAction::ORDER_FINANCIAL_ACTION_VOID,
     }
 }
-fn financial_observation_status_wire(value: FinancialObservationStatus) -> wire::OrderFinancialObservationStatus {
+
+fn financial_observation_status_wire(
+    value: FinancialObservationStatus,
+) -> wire::OrderFinancialObservationStatus {
     match value {
-        FinancialObservationStatus::Unknown => wire::OrderFinancialObservationStatus::ORDER_FINANCIAL_OBSERVATION_STATUS_UNKNOWN,
-        FinancialObservationStatus::SourceReported => wire::OrderFinancialObservationStatus::ORDER_FINANCIAL_OBSERVATION_STATUS_SOURCE_REPORTED,
-        FinancialObservationStatus::Void => wire::OrderFinancialObservationStatus::ORDER_FINANCIAL_OBSERVATION_STATUS_VOID,
+        FinancialObservationStatus::Unknown => {
+            wire::OrderFinancialObservationStatus::ORDER_FINANCIAL_OBSERVATION_STATUS_UNKNOWN
+        }
+        FinancialObservationStatus::SourceReported => {
+            wire::OrderFinancialObservationStatus::ORDER_FINANCIAL_OBSERVATION_STATUS_SOURCE_REPORTED
+        }
+        FinancialObservationStatus::Void => {
+            wire::OrderFinancialObservationStatus::ORDER_FINANCIAL_OBSERVATION_STATUS_VOID
+        }
     }
 }
+
 fn financial_origin_wire(value: FinancialEvidenceOrigin) -> wire::OrderFinancialEvidenceOrigin {
     match value {
-        FinancialEvidenceOrigin::Manual => wire::OrderFinancialEvidenceOrigin::ORDER_FINANCIAL_EVIDENCE_ORIGIN_MANUAL,
-        FinancialEvidenceOrigin::Fixture => wire::OrderFinancialEvidenceOrigin::ORDER_FINANCIAL_EVIDENCE_ORIGIN_FIXTURE,
+        FinancialEvidenceOrigin::Manual => {
+            wire::OrderFinancialEvidenceOrigin::ORDER_FINANCIAL_EVIDENCE_ORIGIN_MANUAL
+        }
+        FinancialEvidenceOrigin::Fixture => {
+            wire::OrderFinancialEvidenceOrigin::ORDER_FINANCIAL_EVIDENCE_ORIGIN_FIXTURE
+        }
     }
 }
-fn financial_observation_wire(value: &crm_orders::financial_reconciliation::FinancialObservation)
-    -> std::result::Result<wire::OrderFinancialObservation, ConnectError>
-{
+
+fn financial_observation_wire(
+    value: &crm_orders::financial_reconciliation::FinancialObservation,
+) -> std::result::Result<wire::OrderFinancialObservation, ConnectError> {
     Ok(wire::OrderFinancialObservation {
         status: financial_observation_status_wire(value.status).into(),
         origin: financial_origin_wire(value.origin).into(),
         source_event_reference: value.source_event_reference.clone(),
         source_sequence: value.source_sequence,
-        amount: Some(money(&value.amount_minor.to_string(), &value.currency_code)?).into(),
+        amount: Some(money(
+            &value.amount_minor.to_string(),
+            &value.currency_code,
+        )?)
+        .into(),
         occurred_at: Some(instant(value.occurred_at_unix_nanos)).into(),
         evidence_reference: value.evidence_reference.clone(),
         reason: value.reason.clone(),
         ..Default::default()
     })
 }
-fn financial_event_wire(value: &crm_orders::financial_reconciliation::FinancialEvent)
-    -> std::result::Result<wire::OrderFinancialEvent, ConnectError>
-{
+
+fn financial_event_wire(
+    value: &crm_orders::financial_reconciliation::FinancialEvent,
+) -> std::result::Result<wire::OrderFinancialEvent, ConnectError> {
     Ok(wire::OrderFinancialEvent {
         version: value.version,
         order_version: value.order_version,
@@ -658,16 +746,22 @@ fn financial_event_wire(value: &crm_orders::financial_reconciliation::FinancialE
         source_system: financial_source_wire(value.source_system).into(),
         source_event_reference: value.source_event_reference.clone(),
         source_sequence: value.source_sequence,
-        observation: value.observation.as_ref().map(financial_observation_wire).transpose()?.into(),
+        observation: value
+            .observation
+            .as_ref()
+            .map(financial_observation_wire)
+            .transpose()?
+            .into(),
         actor: value.actor.clone(),
         request_id: value.request_id.clone(),
         recorded_at: Some(instant(value.recorded_at_unix_nanos)).into(),
         ..Default::default()
     })
 }
-fn financial_reconciliation_wire(value: &FinancialReconciliation)
-    -> std::result::Result<wire::OrderFinancialReconciliation, ConnectError>
-{
+
+fn financial_reconciliation_wire(
+    value: &FinancialReconciliation,
+) -> std::result::Result<wire::OrderFinancialReconciliation, ConnectError> {
     Ok(wire::OrderFinancialReconciliation {
         reconciliation_id: value.reconciliation_id.clone(),
         order_id: value.order_id.clone(),
@@ -681,7 +775,11 @@ fn financial_reconciliation_wire(value: &FinancialReconciliation)
         document_version: value.document_version,
         document_source_version: value.document_source_version,
         direction: financial_direction_wire(value.direction).into(),
-        amount: Some(money(&value.amount_minor.to_string(), &value.currency_code)?).into(),
+        amount: Some(money(
+            &value.amount_minor.to_string(),
+            &value.currency_code,
+        )?)
+        .into(),
         currency_precision: value.currency_precision,
         source_system: financial_source_wire(value.source_system).into(),
         invoice_reference: value.invoice_reference.clone(),
@@ -693,9 +791,18 @@ fn financial_reconciliation_wire(value: &FinancialReconciliation)
         version: value.version,
         requested_by: value.requested_by.clone(),
         requested_at: Some(instant(value.requested_at_unix_nanos)).into(),
-        observation: value.observation.as_ref().map(financial_observation_wire).transpose()?.into(),
+        observation: value
+            .observation
+            .as_ref()
+            .map(financial_observation_wire)
+            .transpose()?
+            .into(),
         last_source_sequence: value.last_source_sequence,
-        events: value.events.iter().map(financial_event_wire).collect::<std::result::Result<Vec<_>, _>>()?,
+        events: value
+            .events
+            .iter()
+            .map(financial_event_wire)
+            .collect::<std::result::Result<Vec<_>, _>>()?,
         next_history_before_version: value.next_history_before_version.into(),
         ..Default::default()
     })
@@ -968,7 +1075,10 @@ impl wire::OrderService for OrdersV2Service {
         let input = req.to_owned_message();
         id(&input.order_id)?;
         id(&input.reconciliation_id)?;
-        let amount = input.amount.as_option().ok_or_else(|| ConnectError::invalid_argument("ORDERS_FINANCIAL_AMOUNT_REQUIRED"))?;
+        let amount = input
+            .amount
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("ORDERS_FINANCIAL_AMOUNT_REQUIRED"))?;
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
         let financial_request = FinancialRequest {
             expected_order_version: input.expected_order_version,
@@ -990,8 +1100,14 @@ impl wire::OrderService for OrdersV2Service {
         };
         let db = self.db()?;
         let saved = owner::financial_reconciliation::request(
-            &self.context(&db, &key), &input.reconciliation_id, &input.order_id, financial_request, now_nanos()
-        ).await.map_err(|failure| self.write_error("RequestOrderFinancialReconciliation", failure))?;
+            &self.context(&db, &key),
+            &input.reconciliation_id,
+            &input.order_id,
+            financial_request,
+            now_nanos(),
+        )
+        .await
+        .map_err(|failure| self.write_error("RequestOrderFinancialReconciliation", failure))?;
         let receipt = core_v2::MutationReceipt {
             request_id: self.request_id.clone(),
             resource_version: saved.reconciliation.version,
@@ -1014,10 +1130,16 @@ impl wire::OrderService for OrdersV2Service {
     ) -> ServiceResult<wire::RecordOrderFinancialObservationResponse> {
         let input = req.to_owned_message();
         id(&input.reconciliation_id)?;
-        let observation = input.observation.as_option().ok_or_else(|| ConnectError::invalid_argument("ORDERS_FINANCIAL_OBSERVATION_REQUIRED"))?;
-        let amount = observation.amount.as_option().ok_or_else(|| ConnectError::invalid_argument("ORDERS_FINANCIAL_AMOUNT_REQUIRED"))?;
+        let observation = input.observation.as_option().ok_or_else(|| {
+            ConnectError::invalid_argument("ORDERS_FINANCIAL_OBSERVATION_REQUIRED")
+        })?;
+        let amount = observation
+            .amount
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("ORDERS_FINANCIAL_AMOUNT_REQUIRED"))?;
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
-        let expected = expected.ok_or_else(|| ConnectError::invalid_argument("ORDERS_FINANCIAL_VERSION_REQUIRED"))?;
+        let expected = expected
+            .ok_or_else(|| ConnectError::invalid_argument("ORDERS_FINANCIAL_VERSION_REQUIRED"))?;
         let command = FinancialObservationInput {
             status: financial_observation_status(observation.status)?,
             origin: financial_origin(observation.origin)?,
@@ -1031,8 +1153,15 @@ impl wire::OrderService for OrdersV2Service {
         };
         let db = self.db()?;
         let saved = owner::financial_reconciliation::observe(
-            &self.context(&db, &key), &input.reconciliation_id, expected, financial_action(input.action)?, command, now_nanos()
-        ).await.map_err(|failure| self.write_error("RecordOrderFinancialObservation", failure))?;
+            &self.context(&db, &key),
+            &input.reconciliation_id,
+            expected,
+            financial_action(input.action)?,
+            command,
+            now_nanos(),
+        )
+        .await
+        .map_err(|failure| self.write_error("RecordOrderFinancialObservation", failure))?;
         let receipt = core_v2::MutationReceipt {
             request_id: self.request_id.clone(),
             resource_version: saved.reconciliation.version,
@@ -1056,19 +1185,37 @@ impl wire::OrderService for OrdersV2Service {
         let input = req.to_owned_message();
         id(&input.reconciliation_id)?;
         if input.history_before_version.is_some_and(|v| v <= 1) {
-            return Err(ConnectError::invalid_argument("ORDERS_FINANCIAL_HISTORY_CURSOR_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "ORDERS_FINANCIAL_HISTORY_CURSOR_INVALID",
+            ));
         }
         let db = self.db()?;
         let value = owner::financial_reconciliation::get(
-            &db, &self.actor.tenant, &input.reconciliation_id, input.history_before_version
-        ).await.map_err(|e| diagnostics::read_error(&self.request_id, &e))?
-            .ok_or_else(|| ConnectError::not_found("ORDERS_FINANCIAL_NOT_FOUND"))?;
+            &db,
+            &self.actor.tenant,
+            &input.reconciliation_id,
+            input.history_before_version,
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+        .ok_or_else(|| ConnectError::not_found("ORDERS_FINANCIAL_NOT_FOUND"))?;
         let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
-            Some(key) => owner::financial_reconciliation::evidence(&db, &self.actor.tenant, &input.reconciliation_id, key)
-                .await.map_err(|e| diagnostics::read_error(&self.request_id, &e))?
-                .map(|(version, original_request_id)| core_v2::MutationCommitEvidence {
-                    request_id: self.request_id.clone(), resource_version: version, original_request_id, ..Default::default()
-                }),
+            Some(key) => owner::financial_reconciliation::evidence(
+                &db,
+                &self.actor.tenant,
+                &input.reconciliation_id,
+                key,
+            )
+            .await
+            .map_err(|e| diagnostics::read_error(&self.request_id, &e))?
+            .map(
+                |(version, original_request_id)| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    resource_version: version,
+                    original_request_id,
+                    ..Default::default()
+                },
+            ),
             None => None,
         };
         RpcResponse::ok(wire::GetOrderFinancialReconciliationResponse {
@@ -1088,9 +1235,17 @@ impl wire::OrderService for OrdersV2Service {
         id(&input.order_id)?;
         let (cursor, size) = page(input.page.as_option())?;
         let (values, next) = owner::financial_reconciliation::list(
-            &self.db()?, &self.actor.tenant, &input.order_id, cursor, size
-        ).await.map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
-        let values = values.iter().map(financial_reconciliation_wire)
+            &self.db()?,
+            &self.actor.tenant,
+            &input.order_id,
+            cursor,
+            size,
+        )
+        .await
+        .map_err(|e| diagnostics::read_error(&self.request_id, &e))?;
+        let values = values
+            .iter()
+            .map(financial_reconciliation_wire)
             .collect::<std::result::Result<Vec<_>, _>>()?;
         RpcResponse::ok(wire::ListOrderFinancialReconciliationsResponse {
             reconciliations: values,

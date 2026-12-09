@@ -32,11 +32,7 @@ struct EvidenceRow {
     request_id: String,
 }
 
-async fn load(
-    db: &D1Database,
-    tenant: &str,
-    id: &str,
-) -> Result<Option<FinancialReconciliation>> {
+async fn load(db: &D1Database, tenant: &str, id: &str) -> Result<Option<FinancialReconciliation>> {
     let row = bind(
         db,
         "SELECT state FROM crm_order_financial_reconciliation_heads WHERE tenant=? AND reconciliation_id=?",
@@ -44,10 +40,8 @@ async fn load(
     )?
     .first::<StateRow>(None)
     .await?;
-    row.map(|r| {
-        serde_json::from_str(&r.state).map_err(|e| worker::Error::RustError(e.to_string()))
-    })
-    .transpose()
+    row.map(|r| serde_json::from_str(&r.state).map_err(|e| worker::Error::RustError(e.to_string())))
+        .transpose()
 }
 
 async fn history(
@@ -56,7 +50,9 @@ async fn history(
     value: &mut FinancialReconciliation,
     before: Option<i64>,
 ) -> Result<()> {
-    let upper = before.map_or(value.version, |cursor| value.version.min(cursor.saturating_sub(1)));
+    let upper = before.map_or(value.version, |cursor| {
+        value.version.min(cursor.saturating_sub(1))
+    });
     let mut rows = bind(
         db,
         "SELECT event FROM crm_order_financial_reconciliation_events WHERE tenant=? AND reconciliation_id=? AND version<=CAST(? AS INTEGER) ORDER BY version DESC LIMIT 51",
@@ -299,7 +295,9 @@ pub(crate) async fn observe(
             ErrorCategory::Authorization,
         ));
     }
-    if !valid_id(id) || !(8..=120).contains(&ctx.key.len()) || expected < 1
+    if !valid_id(id)
+        || !(8..=120).contains(&ctx.key.len())
+        || expected < 1
         || action == FinancialAction::Request
     {
         return Err(invalid("ORDERS_FINANCIAL_OBSERVATION_INVALID"));
