@@ -190,6 +190,10 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
     assert.ok(policy?.quarantined&&policy.legalHold);
     assert.equal((await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,policyInput)).body.receipt?.replayed,true);
     assert.equal((await fixtureRpc(dispatch,rpc.getDocumentArtifactPolicy,admin,{documentId:winner.documentId,receiptIdempotencyKey:policyInput.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
+    assert.equal((await fixtureRpcError(dispatch,rpc.setDocumentArtifactPolicy,admin,{
+      ...policyInput,retainUntilUnixMillis:BigInt(Date.now()+3600000),legalHold:false,quarantined:false,
+      reason:"Cannot release a legal hold and shorten retention atomically",precondition:pre(1n)
+    })).status,400,"An active legal hold cannot be released and shortened in one operation");
     assert.equal((await fixtureRpcError(scopedDispatch,rpc.getBuyerDocument,f.buyer,buyerRequest)).status,403);
     await buyerBrowser.reload(403);
     await fixtureRpc(dispatch,rpc.setDocumentArtifactPolicy,admin,{...policyInput,quarantined:false,reason:"Synthetic review",precondition:pre(1n)});

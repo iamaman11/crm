@@ -179,8 +179,7 @@ impl ArtifactPolicy {
             if p.document_id != self.document_id
                 || p.document_version != self.document_version
                 || p.artifact_sha256 != self.artifact_sha256
-                || (p.legal_hold
-                    && self.legal_hold
+                || ((p.legal_hold || self.legal_hold)
                     && self.retain_until_ms.unwrap_or(i64::MAX)
                         < p.retain_until_ms.unwrap_or(i64::MAX))
             {
@@ -194,6 +193,50 @@ impl ArtifactPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legal_hold_cannot_be_released_or_enabled_with_shorter_retention() {
+        let held = ArtifactPolicy {
+            document_id: "document".into(),
+            document_version: 1,
+            artifact_sha256: "a".repeat(64),
+            version: 1,
+            retain_until_ms: Some(10_000),
+            legal_hold: true,
+            quarantined: false,
+            reason: "Active legal hold".into(),
+        };
+        let release_and_shorten = ArtifactPolicy {
+            version: 2,
+            retain_until_ms: Some(5_000),
+            legal_hold: false,
+            reason: "Attempt to release and shorten".into(),
+            ..held.clone()
+        };
+        assert!(release_and_shorten.validate(Some(&held)).is_err());
+
+        let unheld = ArtifactPolicy {
+            legal_hold: false,
+            reason: "Ordinary retention".into(),
+            ..held.clone()
+        };
+        let enable_and_shorten = ArtifactPolicy {
+            version: 2,
+            retain_until_ms: Some(5_000),
+            legal_hold: true,
+            reason: "Attempt to enable hold after shortening".into(),
+            ..unheld.clone()
+        };
+        assert!(enable_and_shorten.validate(Some(&unheld)).is_err());
+
+        let release_without_shortening = ArtifactPolicy {
+            version: 2,
+            legal_hold: false,
+            reason: "Release after retaining the protected period".into(),
+            ..held.clone()
+        };
+        assert!(release_without_shortening.validate(Some(&held)).is_ok());
+    }
 
     #[test]
     fn exact_signature_observations_and_terminal_state() {
