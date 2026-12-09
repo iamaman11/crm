@@ -330,10 +330,15 @@ export async function verifyOrders(f:Fixture){
   };
   const observeInput={reconciliationId:financialId,action:OrderFinancialAction.OBSERVE,
     observation:firstObservation,precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,rpc.recordOrderFinancialObservation,viewer,observeInput)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.recordOrderFinancialObservation,tenantB,observeInput)).status,404);
   const unknown=await fixtureRpc(dispatch,rpc.recordOrderFinancialObservation,admin,observeInput);
   assert.equal(unknown.body.reconciliation?.status,OrderFinancialStatus.UNKNOWN);
   assert.equal(unknown.body.reconciliation?.observation?.origin,OrderFinancialEvidenceOrigin.MANUAL);
   assert.equal((await fixtureRpc(dispatch,rpc.recordOrderFinancialObservation,admin,observeInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,rpc.recordOrderFinancialObservation,admin,{
+    ...observeInput,observation:{...firstObservation,reason:"Changed payload under the same key"}
+  })).status,409,"Same idempotency key cannot change an observation");
   assert.equal((await fixtureRpcError(dispatch,rpc.recordOrderFinancialObservation,admin,{
     ...observeInput,action:OrderFinancialAction.CORRECT,precondition:pre(2n),
     observation:{...firstObservation,sourceSequence:2n}
@@ -379,6 +384,39 @@ export async function verifyOrders(f:Fixture){
   assert.equal(recoveredFinancial.body.reconciliation?.status,OrderFinancialStatus.SOURCE_REPORTED);
   assert.equal(recoveredFinancial.body.reconciliation?.lastSourceSequence,4n);
 
+  // The financial request and observation are atomic with their audit rows.
+  const faultFinancialId="financial-fault-"+randomUUID();
+  const faultFinancialRequest={...financialRequest,reconciliationId:faultFinancialId,
+    invoiceReference:"INV-FAULT-"+randomUUID(),precondition:key()};
+  await sql("CREATE TRIGGER fixture_financial_request_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='orders.financial_reconciliation.request' BEGIN SELECT RAISE(ABORT,'FIXTURE_FINANCIAL_REQUEST_AUDIT_ABORT'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,rpc.requestOrderFinancialReconciliation,admin,faultFinancialRequest)).status,503);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_financial_reconciliation_events WHERE tenant=? AND reconciliation_id=?","tenant-a",faultFinancialId))[0]?.n,0);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",faultFinancialId))[0]?.n,0);
+  }finally{await sql("DROP TRIGGER fixture_financial_request_audit_abort");}
+  const faultCreated=await fixtureRpc(dispatch,rpc.requestOrderFinancialReconciliation,admin,faultFinancialRequest);
+  assert.equal(faultCreated.body.receipt?.resourceVersion,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.requestOrderFinancialReconciliation,admin,faultFinancialRequest)).body.receipt?.replayed,true);
+  const faultObservation={
+    status:OrderFinancialObservationStatus.UNKNOWN,origin:OrderFinancialEvidenceOrigin.MANUAL,
+    sourceEventReference:"manual:fault-recovery/"+randomUUID(),sourceSequence:1n,
+    amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()),
+    evidenceReference:"bank-statement/fault-recovery",reason:"Retry after atomic audit rollback"
+  };
+  const faultObservationInput={reconciliationId:faultFinancialId,action:OrderFinancialAction.OBSERVE,
+    observation:faultObservation,precondition:pre(1n)};
+  await sql("CREATE TRIGGER fixture_financial_observation_audit_abort BEFORE INSERT ON crm_audit WHEN NEW.action='orders.financial_reconciliation.observe' BEGIN SELECT RAISE(ABORT,'FIXTURE_FINANCIAL_OBSERVATION_AUDIT_ABORT'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,rpc.recordOrderFinancialObservation,admin,faultObservationInput)).status,503);
+    assert.deepEqual(await sql("SELECT version,status FROM crm_order_financial_reconciliation_heads WHERE tenant=? AND reconciliation_id=?","tenant-a",faultFinancialId),
+      [{version:1,status:"requested"}]);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_financial_reconciliation_events WHERE tenant=? AND reconciliation_id=?","tenant-a",faultFinancialId))[0]?.n,1);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",faultFinancialId))[0]?.n,1);
+  }finally{await sql("DROP TRIGGER fixture_financial_observation_audit_abort");}
+  const faultObserved=await fixtureRpc(dispatch,rpc.recordOrderFinancialObservation,admin,faultObservationInput);
+  assert.equal(faultObserved.body.reconciliation?.version,2n);
+  assert.equal((await fixtureRpc(dispatch,rpc.recordOrderFinancialObservation,admin,faultObservationInput)).body.receipt?.replayed,true);
+
   const financialRefundIntentId="return-financial-"+randomUUID();
   const financialRefundIntent=await fixtureRpc(dispatch,rpc.requestOrderReturnIntent,admin,{
     orderId,intentId:financialRefundIntentId,expectedOrderVersion:intentOrder.version,kind:OrderReturnKind.REFUND,
@@ -396,9 +434,47 @@ export async function verifyOrders(f:Fixture){
   assert.equal(refundFinancial.body.reconciliation?.returnIntentId,financialRefundIntentId);
   assert.equal((await fixtureRpc(dispatch,rpc.getOrderReturnIntent,viewer,{intentId:financialRefundIntentId})).body.intent?.reconciledAmount?.minorUnits,0n,
     "A payment/refund intent does not mutate settlement evidence or refund accounting");
+
+  const longFinancialId="financial-history-"+randomUUID();
+  const longRequest={...financialRequest,reconciliationId:longFinancialId,
+    invoiceReference:"INV-HISTORY-"+randomUUID(),precondition:key()};
+  await fixtureRpc(dispatch,rpc.requestOrderFinancialReconciliation,admin,longRequest);
+  for(let sequence=1n;sequence<=55n;sequence++){
+    const response=await fixtureRpc(dispatch,rpc.recordOrderFinancialObservation,admin,{
+      reconciliationId:longFinancialId,
+      action:sequence===1n?OrderFinancialAction.OBSERVE:OrderFinancialAction.CORRECT,
+      observation:{status:OrderFinancialObservationStatus.UNKNOWN,origin:OrderFinancialEvidenceOrigin.MANUAL,
+        sourceEventReference:"manual:history/"+sequence,sourceSequence:sequence,
+        amount:{minorUnits:1n,currencyCode:"USD"},occurredAt:ts(Date.now()),
+        evidenceReference:"bank-statement/history/"+sequence,reason:"Ordered paginated history"},
+      precondition:pre(sequence)
+    });
+    assert.equal(response.body.reconciliation?.version,sequence+1n);
+    assert.ok((response.body.reconciliation?.events.length??0)<=50);
+  }
+  const historyPage=await fixtureRpc(dispatch,rpc.getOrderFinancialReconciliation,viewer,{reconciliationId:longFinancialId});
+  assert.equal(historyPage.body.reconciliation?.events.length,50);
+  assert.equal(historyPage.body.reconciliation?.version,56n);
+  assert.equal(historyPage.body.reconciliation?.nextHistoryBeforeVersion,7n);
+  const olderHistory=await fixtureRpc(dispatch,rpc.getOrderFinancialReconciliation,viewer,{
+    reconciliationId:longFinancialId,historyBeforeVersion:historyPage.body.reconciliation!.nextHistoryBeforeVersion
+  });
+  assert.equal(olderHistory.body.reconciliation?.events.length,6);
+  assert.equal(olderHistory.body.reconciliation?.events[0]?.version,1n);
+  assert.equal(olderHistory.body.reconciliation?.events.at(-1)?.version,6n);
+  const firstFinancialList=await fixtureRpc(dispatch,rpc.listOrderFinancialReconciliations,viewer,{orderId,page:{pageSize:1}});
+  assert.equal(firstFinancialList.body.reconciliations.length,1);
+  assert.ok(firstFinancialList.body.pageInfo?.nextPageToken);
+  const nextFinancialList=await fixtureRpc(dispatch,rpc.listOrderFinancialReconciliations,viewer,{
+    orderId,page:{pageSize:1,pageToken:firstFinancialList.body.pageInfo!.nextPageToken}
+  });
+  assert.equal(nextFinancialList.body.reconciliations.length,1);
+  assert.notEqual(nextFinancialList.body.reconciliations[0]?.reconciliationId,firstFinancialList.body.reconciliations[0]?.reconciliationId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listOrderFinancialReconciliations,tenantB,{orderId,page:{pageSize:10}})).status,404);
+
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrderSettlement,viewer,{orderId})).body.settlement,financialBaseline);
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getOrder,viewer,{orderId})).body.order,financialOrderBaseline);
-  assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_financial_reconciliation_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.reconciliation_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,6);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_order_financial_reconciliation_events e JOIN crm_audit a ON a.tenant_id=e.tenant AND a.subject_id=e.reconciliation_id AND a.request_id=e.request_id WHERE e.tenant=? AND e.order_id=?","tenant-a",orderId))[0]?.n,64);
   await assert.rejects(sql("UPDATE crm_order_financial_reconciliation_events SET state='{}' WHERE tenant=? AND reconciliation_id=?","tenant-a",financialId));
   await assert.rejects(sql("DELETE FROM crm_order_financial_reconciliation_events WHERE tenant=? AND reconciliation_id=?","tenant-a",financialId));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
