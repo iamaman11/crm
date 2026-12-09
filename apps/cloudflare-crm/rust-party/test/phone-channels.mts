@@ -1,7 +1,7 @@
 import {CommunicationPreferencesService,PreferenceChannel as PC,PreferenceMode as PM} from "../../../../packages/client/gen/crm/communications/v2/communication_preferences_pb.js";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {PhoneChannelsService,PhoneChannel as C,PhoneDirection as D,SmsProviderStatus as S,CallProviderStatus as K,PhoneObservationDisposition as O,SmsReplyState as R,CallMediaKind as MK,CallMediaState as MS} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
+import {PhoneChannelsService,PhoneChannel as C,PhoneDirection as D,SmsProviderStatus as S,CallProviderStatus as K,PhoneObservationDisposition as O,SmsReplyState as R,CallMediaKind as MK,CallMediaState as MS,type PhoneTimelineEntry} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
 import {ContactPointService,ContactPointKind} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {ConsentAuthorizationService,CommunicationChannel,EvaluationReason} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {CaseService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
@@ -363,7 +363,7 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
   assert.equal((await exactTimeline(providerRecordId))?.entryId,replyKey);
   const adapterView=await exactTimeline(replyKey,knownService);
   assert.equal(adapterView?.value.case==="smsReply"?adapterView.value.value.reply?.body:undefined,undefined);
-  const history=[];
+  const history:PhoneTimelineEntry[]=[];
   let timelineCursor="";
   do{
     const page=await fixtureRpc(dispatch,rpc.listPhoneTimeline,viewer,{threadId:replyThreadId,page:{pageSize:1,pageToken:timelineCursor}});

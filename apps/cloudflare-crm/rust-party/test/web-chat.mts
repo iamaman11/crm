@@ -1,7 +1,7 @@
 import {CommunicationPreferencesService,PreferenceChannel as PC,PreferenceMode as PM} from "../../../../packages/client/gen/crm/communications/v2/communication_preferences_pb.js";
 import assert from "node:assert/strict";
 import {randomUUID,createHash} from "node:crypto";
-import {WebChatService,WebChatHandling as H,WebChatMessageOrigin as O,WebChatReplyState as S} from "../../../../packages/client/gen/crm/communications/v2/web_chat_pb.js";
+import {WebChatService,WebChatHandling as H,WebChatMessageOrigin as O,WebChatReplyState as S,type WebChatTimelineEntry} from "../../../../packages/client/gen/crm/communications/v2/web_chat_pb.js";
 import {ContactPointService,ContactPointKind} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {ConsentAuthorizationService,CommunicationChannel,EvaluationReason} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {CaseService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
@@ -383,7 +383,7 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.ok([403,404].includes(denied.status));
   assert.equal((await get()).body.thread?.sourceEnabled,false);
   const beforeHistory=await snapshot();
-  const unified=[];
+  const unified:WebChatTimelineEntry[]=[];
   let historyCursor="";
   do{
     const page=await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId,page:{pageSize:2,pageToken:historyCursor}});
