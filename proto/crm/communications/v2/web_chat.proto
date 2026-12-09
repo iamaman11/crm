@@ -3,6 +3,7 @@ syntax = "proto3";
 package crm.communications.v2;
 
 import "crm/core/v2/operation.proto";
+import "crm/communications/v2/telegram.proto";
 
 enum WebChatMessageOrigin {
   WEB_CHAT_MESSAGE_ORIGIN_UNSPECIFIED = 0;
@@ -54,10 +55,29 @@ message ListWebChatSourcesResponse {
 
 // Provider identifiers must be opaque, stable and scoped to the enrolled site.
 // A participant ID is not a CRM Party identity or a verified contact.
+// The source reports opaque metadata, never file bytes or a download URL.
+message WebChatAttachmentObservation {
+  string provider_attachment_id = 1;
+  string media_type = 2;
+  optional uint64 size_bytes = 3;
+}
+message WebChatAttachmentObservations {
+  repeated WebChatAttachmentObservation attachments = 1;
+}
+message WebChatAttachmentMetadata {
+  string attachment_id = 1;
+  string source_entry_id = 2;
+  string provider_attachment_id = 3;
+  string media_type = 4;
+  optional uint64 size_bytes = 5;
+  AttachmentAvailability availability = 6;
+}
 message WebChatObservedMessage {
   string provider_message_id = 1;
   WebChatMessageOrigin origin = 2;
   string body = 3;
+  // Absent: source did not report attachments. Present empty: source reported none.
+  WebChatAttachmentObservations attachment_observations = 4;
 }
 
 message WebChatObservedHandoff {
@@ -132,6 +152,9 @@ message WebChatTimelineEntry {
     WebChatObservedHandoff handoff = 6;
     WebChatReply reply = 7;
   }
+  // Server-derived projection; no client-supplied availability or file ID.
+  repeated WebChatAttachmentMetadata attachments = 8;
+  bool attachment_metadata_observed = 9;
 }
 message ListWebChatTimelineRequest {
   string thread_id = 1;

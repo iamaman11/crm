@@ -424,6 +424,7 @@ CREATE TABLE crm_web_chat_events (
  body_ciphertext BLOB,
  nonce BLOB,
  key_version INTEGER,
+ attachments_json TEXT CHECK(attachments_json IS NULL OR (json_valid(attachments_json) AND json_type(attachments_json)='array' AND json_array_length(attachments_json)<=32)),
  payload_digest TEXT NOT NULL,
  actor_identity TEXT NOT NULL,
  request_id TEXT NOT NULL,
@@ -435,12 +436,29 @@ CREATE TABLE crm_web_chat_events (
  UNIQUE(tenant,thread_id,provider_message_id),
  FOREIGN KEY(tenant,source_id) REFERENCES crm_web_chat_sources(tenant,source_id),
  CHECK((kind='handoff' AND provider_message_id IS NULL AND body_ciphertext IS NULL
-     AND nonce IS NULL AND key_version IS NULL)
+     AND nonce IS NULL AND key_version IS NULL AND attachments_json IS NULL)
  OR (kind IN ('visitor','bot') AND provider_message_id IS NOT NULL
+     AND body_ciphertext IS NOT NULL AND nonce IS NOT NULL AND key_version IS NOT NULL
      AND length(body_ciphertext)>=16 AND length(nonce)=12 AND key_version>0))
 );
 CREATE INDEX crm_web_chat_event_sequence ON crm_web_chat_events(tenant,thread_id,provider_sequence);
 CREATE TRIGGER crm_web_chat_event_guard BEFORE INSERT ON crm_web_chat_events BEGIN
+ -- Validate the bounded canonical metadata at the same commit boundary.
+ SELECT CASE WHEN NEW.attachments_json IS NOT NULL AND (
+   EXISTS(SELECT 1 FROM json_each(NEW.attachments_json) x WHERE json_type(x.value)<>'object'
+     OR (SELECT COUNT(*) FROM json_each(x.value))<>3
+     OR COALESCE(json_type(x.value,'$.provider_attachment_id'),'')<>'text'
+     OR length(json_extract(x.value,'$.provider_attachment_id')) NOT BETWEEN 1 AND 128
+     OR json_extract(x.value,'$.provider_attachment_id') GLOB '*[^A-Za-z0-9._-]*'
+     OR COALESCE(json_type(x.value,'$.media_type'),'')<>'text'
+     OR length(json_extract(x.value,'$.media_type')) NOT BETWEEN 3 AND 255
+     OR COALESCE(json_type(x.value,'$.size_bytes'),'') NOT IN ('null','text')
+     OR (json_type(x.value,'$.size_bytes')='text' AND
+         (CAST(CAST(json_extract(x.value,'$.size_bytes') AS INTEGER) AS TEXT)<>json_extract(x.value,'$.size_bytes')
+          OR CAST(json_extract(x.value,'$.size_bytes') AS INTEGER)<0)))
+   OR (SELECT COUNT(*) FROM json_each(NEW.attachments_json))<>
+      (SELECT COUNT(DISTINCT json_extract(value,'$.provider_attachment_id')) FROM json_each(NEW.attachments_json))
+ ) THEN RAISE(ABORT,'COMMUNICATIONS_WEB_CHAT_ATTACHMENT_METADATA_INVALID') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_web_chat_sources s JOIN crm_users u
    ON u.tenant_id=s.tenant AND u.email=s.adapter_identity
    WHERE s.tenant=NEW.tenant AND s.source_id=NEW.source_id AND s.enabled=1
@@ -833,13 +851,13 @@ CREATE VIEW crm_web_chat_timeline AS
  SELECT e.tenant,e.source_id,e.thread_id,e.entry_id,e.occurred_at AS sort_at,
  'event:'||printf('%019d',e.provider_sequence)||':'||e.entry_id AS sort_key,
  e.provider_event_id,e.provider_sequence,e.kind,e.provider_message_id,
- e.body_ciphertext,e.nonce,e.key_version,NULL AS reply_id,NULL AS employee_identity,
+ e.body_ciphertext,e.nonce,e.key_version,e.attachments_json,NULL AS reply_id,NULL AS employee_identity,
  NULL AS reply_state,NULL AS reply_version,NULL AS provider_receipt_id
  FROM crm_web_chat_events e
  UNION ALL
  SELECT r.tenant,r.source_id,r.thread_id,'reply:'||r.reply_id,r.queued_at,
  'reply:'||r.reply_id,NULL,NULL,'reply',r.provider_message_id,
- r.body_ciphertext,r.nonce,r.key_version,r.reply_id,r.employee_identity,r.state,r.version,r.provider_receipt_id
+ r.body_ciphertext,r.nonce,r.key_version,NULL,r.reply_id,r.employee_identity,r.state,r.version,r.provider_receipt_id
  FROM crm_web_chat_replies r;
 CREATE INDEX crm_web_chat_event_chronology ON crm_web_chat_events(tenant,thread_id,occurred_at,provider_sequence);
 
