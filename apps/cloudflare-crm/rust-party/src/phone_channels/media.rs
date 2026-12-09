@@ -63,10 +63,10 @@ pub(crate) async fn authorize_media(env:&Env,op:&Mutation<'_>,input:MediaAuthori
     let (contact_version,revision)=policy(&db,&op.actor.tenant,&selected).await?;
     let now=now_nanos();
     if input.access_until<=now{return Err(Error::Invalid);}
-    let stmt=statement(&db,"INSERT INTO crm_call_media_authorizations(tenant,source_id,thread_id,record_id,authorization_id,kind,reader_identity,\
+    let stmt=statement(&db,"INSERT INTO crm_call_media_authorizations(tenant,source_id,thread_id,record_id,authorization_id,kind,reader_identity,reader_version,\
         authority_reference,party_id,contact_point_id,contact_version,policy_revision,access_until,created_at,revoked,version,actor_identity,request_id,idem_key,command_digest) \
-        SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,CAST(?11 AS INTEGER),?12,CAST(?13 AS INTEGER),CAST(?14 AS INTEGER),0,1,?15,?16,?17,?18 \
-        WHERE EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?7 AND active=1) ON CONFLICT DO NOTHING",
+        SELECT ?1,?2,?3,?4,?5,?6,?7,u.version,?8,?9,?10,CAST(?11 AS INTEGER),?12,CAST(?13 AS INTEGER),CAST(?14 AS INTEGER),0,1,?15,?16,?17,?18 \
+        FROM crm_users u WHERE u.tenant_id=?1 AND u.email=?7 AND u.active=1 ON CONFLICT DO NOTHING",
         &[j(&op.actor.tenant),j(&selected.source_id),j(&input.thread_id),j(&input.record_id),j(&input.authorization_id),j(input.kind.name()),
           j(&input.reader_identity),j(&input.authority_reference),j(party),j(contact),number(contact_version),j(&revision),
           number(input.access_until),number(now),j(&op.actor.identity),j(op.request_id),j(op.key),j(&hash)])?;
@@ -127,6 +127,7 @@ pub(crate) async fn observe_media(env:&Env,op:&Mutation<'_>,input:MediaObservati
             FROM crm_phone_receipts r JOIN crm_call_media_authorizations a ON a.tenant=r.tenant AND a.authorization_id=r.resource_id \
             JOIN crm_phone_sources s ON s.tenant=a.tenant AND s.source_id=a.source_id JOIN crm_users u ON u.tenant_id=s.tenant AND u.email=s.adapter_identity \
             JOIN crm_sms_reply_policy p ON p.tenant=a.tenant AND p.thread_id=a.thread_id AND p.revision=a.policy_revision \
+            JOIN crm_users reader ON reader.tenant_id=a.tenant AND reader.email=a.reader_identity AND reader.active=1 AND reader.version=a.reader_version \
             WHERE r.tenant=?2 AND r.idem_key=?3 AND r.actor_identity=?4 AND r.operation='observe_media' AND a.revoked=0 \
             AND a.version=CAST(?5 AS INTEGER) AND a.access_until>CAST(?6 AS INTEGER) AND s.enabled=1 AND s.version=CAST(?7 AS INTEGER) \
             AND s.adapter_identity=?4 AND u.active=1 AND u.role='admin' ON CONFLICT DO NOTHING",
@@ -168,8 +169,8 @@ pub(crate) async fn list_media(env:&Env,actor:&Actor,thread_id:&str,record_id:&s
     // SQL itself redacts the protected fields. Admin can manage grants
     // without automatically gaining access to another person's reference.
     let rows=statement(&db,"WITH visible AS (SELECT a.*,CAST(p.revision=a.policy_revision AND p.revision=?6 AS INTEGER) policy_matches,\
-        CAST(COALESCE(reader.active,0) AS INTEGER) reader_active,\
-        (a.reader_identity=?2 AND reader.active=1 AND a.revoked=0 AND a.access_until>CAST(?7 AS INTEGER) \
+        CAST(COALESCE(reader.active=1 AND reader.version=a.reader_version,0) AS INTEGER) reader_active,\
+        (a.reader_identity=?2 AND reader.active=1 AND reader.version=a.reader_version AND a.revoked=0 AND a.access_until>CAST(?7 AS INTEGER) \
          AND p.revision=a.policy_revision AND p.revision=?6 AND ?8=1) AS disclose \
         FROM crm_call_media_authorizations a JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=?2 AND u.active=1 AND u.email NOT LIKE 'service:%' \
         JOIN crm_phone_source_readers sr ON sr.tenant=a.tenant AND sr.source_id=a.source_id AND sr.identity=u.email \

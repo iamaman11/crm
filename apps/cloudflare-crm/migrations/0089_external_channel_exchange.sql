@@ -1431,6 +1431,7 @@ CREATE TABLE crm_call_media_authorizations (
  authorization_id TEXT NOT NULL,
  kind TEXT NOT NULL CHECK(kind IN ('recording','transcript')),
  reader_identity TEXT NOT NULL CHECK(reader_identity NOT LIKE 'service:%'),
+ reader_version INTEGER NOT NULL CHECK(reader_version>0),
  authority_reference TEXT NOT NULL CHECK(length(authority_reference) BETWEEN 1 AND 128),
  party_id TEXT NOT NULL,
  contact_point_id TEXT NOT NULL,
@@ -1453,7 +1454,7 @@ CREATE TRIGGER crm_call_media_authorize_guard BEFORE INSERT ON crm_call_media_au
  SELECT CASE WHEN NEW.version<>1 OR NEW.revoked<>0 OR NEW.access_until<=unixepoch('now')*1000000000
  OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
    AND u.role='admin' AND u.active=1 AND u.email NOT LIKE 'service:%')
- OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.reader_identity AND u.active=1)
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.reader_identity AND u.active=1 AND u.version=NEW.reader_version)
  OR NOT EXISTS(SELECT 1 FROM crm_phone_records r WHERE r.tenant=NEW.tenant AND r.source_id=NEW.source_id
    AND r.thread_id=NEW.thread_id AND r.record_id=NEW.record_id AND r.channel='telephony' AND r.status='ended')
  OR NOT EXISTS(SELECT 1 FROM crm_sms_reply_policy p JOIN crm_contact_point_records cp
@@ -1465,7 +1466,7 @@ END;
 CREATE TRIGGER crm_call_media_revoke_guard BEFORE UPDATE ON crm_call_media_authorizations BEGIN
  SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.source_id<>OLD.source_id OR NEW.thread_id<>OLD.thread_id
  OR NEW.record_id<>OLD.record_id OR NEW.authorization_id<>OLD.authorization_id OR NEW.kind<>OLD.kind
- OR NEW.reader_identity<>OLD.reader_identity OR NEW.authority_reference<>OLD.authority_reference
+ OR NEW.reader_identity<>OLD.reader_identity OR NEW.reader_version<>OLD.reader_version OR NEW.authority_reference<>OLD.authority_reference
  OR NEW.party_id<>OLD.party_id OR NEW.contact_point_id<>OLD.contact_point_id OR NEW.contact_version<>OLD.contact_version
  OR NEW.policy_revision<>OLD.policy_revision OR NEW.access_until<>OLD.access_until OR NEW.created_at<>OLD.created_at
  OR OLD.revoked<>0 OR NEW.revoked<>1 OR NEW.version<>OLD.version+1
@@ -1527,7 +1528,7 @@ CREATE TRIGGER crm_call_media_observe_guard BEFORE INSERT ON crm_call_media_obse
  AND a.source_id=NEW.source_id AND a.version=NEW.authorization_version AND a.revoked=0
  AND a.access_until>NEW.observed_at AND a.access_until>unixepoch('now')*1000000000
  AND s.enabled=1 AND s.version=NEW.source_version AND s.adapter_identity=NEW.actor_identity
- AND u.active=1 AND u.role='admin' AND reader.active=1 AND r.channel='telephony' AND r.status='ended'
+ AND u.active=1 AND u.role='admin' AND reader.active=1 AND reader.version=a.reader_version AND r.channel='telephony' AND r.status='ended'
  AND ((a.kind='recording' AND NEW.media_type LIKE 'audio/%')
    OR (a.kind='transcript' AND NEW.media_type IN ('text/plain','text/vtt','application/json')))
  ) THEN RAISE(ABORT,'COMMUNICATIONS_CALL_MEDIA_OBSERVATION_FENCE') END;
