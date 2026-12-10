@@ -722,9 +722,9 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
     assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,contractRequest)).body.code,"unavailable");
     assert.equal((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.contract?.revision,0n);
   }finally{await sql("DROP TRIGGER fixture_fail_contract_audit");}
-  const pinned=await fixtureRpc(dispatch,sync.changeSyncContract,admin,contractRequest);
-  assert.equal(pinned.body.contract?.revision,1n);
-  assert.equal(pinned.body.contract?.externalDeliveryAuthorized,false);
+  const pinnedContract=await fixtureRpc(dispatch,sync.changeSyncContract,admin,contractRequest);
+  assert.equal(pinnedContract.body.contract?.revision,1n);
+  assert.equal(pinnedContract.body.contract?.externalDeliveryAuthorized,false);
   const localProfile=(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.supportedProfile!;
   assert.equal(localProfile.schemaVersion,1);
   assert.deepEqual(localProfile.operations,[1,2,3,4]);
@@ -732,7 +732,7 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,{...contractRequest,state:2,importedProfile:{...localProfile,externalDeliveryAuthorized:true},precondition:{expectedVersion:1n,idempotencyKey:"sync-contract-invalid-profile"}})).body.code,"invalid_argument");
   assert.equal((await fixtureRpc(dispatch,sync.changeSyncContract,admin,contractRequest)).body.receipt?.replayed,true);
   const pinnedProof=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{sourceId,receiptIdempotencyKey:contractRequest.precondition.idempotencyKey})).body.confirmedMutation;
-  assert.equal(pinnedProof?.originalRequestId,pinned.body.receipt?.originalRequestId);
+  assert.equal(pinnedProof?.originalRequestId,pinnedContract.body.receipt?.originalRequestId);
   assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId})).body.code,"aborted");
   const pin={contractSchemaVersion:1,contractRevision:1n};
   assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...pin,contractSchemaVersion:99})).body.code,"invalid_argument");
@@ -747,7 +747,7 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{...managedAck,contractRevision:2n,precondition:{idempotencyKey:"sync-managed-new-suspended"}})).body.code,"failed_precondition");
   const recovery=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{sourceId,receiptIdempotencyKey:managedAck.precondition.idempotencyKey})).body.confirmedMutation;
   assert.equal(recovery?.originalRequestId,managedReceipt?.originalRequestId);
-  assert.deepEqual((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId,contractRevision:1n})).body.contract,pinned.body.contract);
+  assert.deepEqual((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId,contractRevision:1n})).body.contract,pinnedContract.body.contract);
   assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,{...suspend,precondition:{expectedVersion:1n,idempotencyKey:"sync-contract-stale-native"}})).body.code,"aborted");
   assert.equal((await fixtureRpc(dispatch,sync.changeSyncContract,admin,{...contractRequest,reason:"Resume",importedProfile:localProfile,precondition:{expectedVersion:2n,idempotencyKey:"sync-contract-native-resume"}})).body.contract?.revision,3n);
   const reconciled=(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body;
