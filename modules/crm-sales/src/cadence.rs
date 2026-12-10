@@ -38,11 +38,22 @@ fn label(value: &str, max: usize) -> Result<(), SdkError> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CadenceAction {
-    Task { subject: String },
-    Call { subject: String },
-    Meeting { subject: String },
-    EmailIntent { template_id: String, template_version: i64 },
-    Manual { subject: String },
+    Task {
+        subject: String,
+    },
+    Call {
+        subject: String,
+    },
+    Meeting {
+        subject: String,
+    },
+    EmailIntent {
+        template_id: String,
+        template_version: i64,
+    },
+    Manual {
+        subject: String,
+    },
     Wait,
 }
 
@@ -137,7 +148,11 @@ impl CadenceDefinition {
     }
 
     /// The caller appends the returned revision and retains all old revisions.
-    pub fn revise(mut self, previous: Option<&Self>, expected: Option<i64>) -> Result<Self, SdkError> {
+    pub fn revise(
+        mut self,
+        previous: Option<&Self>,
+        expected: Option<i64>,
+    ) -> Result<Self, SdkError> {
         if previous.is_some_and(|old| old.cadence_id != self.cadence_id) {
             return Err(invalid("SALES_CADENCE_ID_INVALID"));
         }
@@ -196,8 +211,13 @@ pub enum CadenceDecision {
     Wait,
     Stop(CadenceStopReason),
     Advance(Option<u32>),
-    Claim { operation_key: String, action: CadenceAction },
-    Reconcile { operation_key: String },
+    Claim {
+        operation_key: String,
+        action: CadenceAction,
+    },
+    Reconcile {
+        operation_key: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -434,12 +454,7 @@ impl CadenceEnrollment {
 
     /// Only call after the original owner confirms its persisted receipt.
     /// The adapter retains that receipt with this transition in its history.
-    pub fn confirm_effect(
-        &self,
-        expected: i64,
-        key: &str,
-        now: i64,
-    ) -> Result<Self, SdkError> {
+    pub fn confirm_effect(&self, expected: i64, key: &str, now: i64) -> Result<Self, SdkError> {
         let mut revised = self.revision(expected)?;
         self.check_claim(key)?;
         if now < self.entered_at {
@@ -595,7 +610,11 @@ mod tests {
     #[test]
     fn claim_denial_and_reassignment_are_version_fenced() {
         let first = enrollment();
-        assert!(first.reassign(2, SalesOwnerScope::Team("other".into())).is_err());
+        assert!(
+            first
+                .reassign(2, SalesOwnerScope::Team("other".into()))
+                .is_err()
+        );
         let moved = first
             .reassign(1, SalesOwnerScope::Team("other".into()))
             .unwrap();
