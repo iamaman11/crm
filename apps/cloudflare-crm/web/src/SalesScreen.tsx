@@ -304,16 +304,18 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       }
     });
   };
-  const pipelinesQuery=useQuery(useCallback(allPipelines,[]));
+  // A different explicit pipeline route may refer to a catalogue entry created
+  // by another session while this screen stayed mounted. Re-read the same owner.
+  const pipelinesQuery=useQuery(useCallback(allPipelines,[initialPipelineId]));
   const pipelines=pipelinesQuery.data?.pipelines??[];
   useEffect(()=>{
-    if(focusedDealId||initialViewId||!pipelinesQuery.data)return;
+    if(focusedDealId||initialViewId||!pipelinesQuery.data||pipelinesQuery.stale)return;
     // ListPipelines is tenant-scoped; a fabricated URL is not an authority.
     const id=initialPipelineId;
     setPipelineId(id&&pipelinesQuery.data.pipelines.some(p=>p.pipelineId===id)?id:"");
     setStageCursors(EMPTY_STAGE_CURSORS);
-  },[focusedDealId,initialPipelineId,initialViewId,pipelinesQuery.data]);
-  const missingPipeline=!!initialPipelineId&&!initialViewId&&!!pipelinesQuery.data&&
+  },[focusedDealId,initialPipelineId,initialViewId,pipelinesQuery.data,pipelinesQuery.stale]);
+  const missingPipeline=!!initialPipelineId&&!initialViewId&&!!pipelinesQuery.data&&!pipelinesQuery.stale&&
     !pipelines.some(p=>p.pipelineId===initialPipelineId);
   const activePipeline=pipelines.find(p=>p.pipelineId===pipelineId);
   const query=useQuery(useCallback(async(signal:AbortSignal)=>{
@@ -358,7 +360,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   const refreshSales=async()=>{
     await Promise.all([query.reload(),allDealsQuery.reload(),metricsQuery.reload()]);
   };
-  const bulkBlocked=mutation.busy||mutation.pending||pipelineMutation.busy||pipelineMutation.pending||viewMutation.busy||viewMutation.pending||editorMode!==null||pipelineEditor!==null||createViewOpen;
+  const bulkBlocked=pipelinesQuery.busy||!!pipelinesQuery.error||mutation.busy||mutation.pending||pipelineMutation.busy||pipelineMutation.pending||viewMutation.busy||viewMutation.pending||editorMode!==null||pipelineEditor!==null||createViewOpen;
   const bulk=useSalesBulk(activePipeline,bulkBlocked,async()=>{
     setDetailRevision(value=>value+1);setStageCursors(EMPTY_STAGE_CURSORS);setAllDealsCursor("");await refreshSales();
   });

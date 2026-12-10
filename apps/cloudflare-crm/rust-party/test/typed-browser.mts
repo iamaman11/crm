@@ -4654,7 +4654,14 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await assertMutation(reply,create.name);
      }
      await page.setViewportSize({width:390,height:844});
+     // The new pipeline was created outside the mounted Sales UI. The
+     // deep link must read the current catalogue without a document reload.
+     const catalogResponse=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(DealService.method.listPipelines)&&response.request().method()==="POST");
      await navigate("sales?pipelineId="+encodeURIComponent(pipelineId),"Сделки");
+     assert.equal((await catalogResponse).status(),200);
+     await expect(page.getByLabel("Воронка продаж",{exact:true})).toHaveValue(pipelineId);
+     await expect(page.getByRole("region",{name:"Kanban — этапы и сделки",exact:true})).toBeVisible();
+     checkpoint("W10C bulk Sales deep link confirmed newly created pipeline without document reload");
      const group=page.getByRole("region",{name:"Массовое перемещение сделок"});
      for(const deal of deals)await page.getByRole("checkbox",{name:"Выбрать сделку "+deal.name,exact:true}).check();
      await group.getByLabel("Общий целевой этап",{exact:true}).selectOption(targetId);
