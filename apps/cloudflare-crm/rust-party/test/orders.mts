@@ -901,6 +901,8 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
     await compare.check();
     await page.getByRole("button",{name:"Рассчитать экономику",exact:true}).click();
     await page.getByRole("heading",{name:"Выбранный период",exact:true}).waitFor();
+    const bookmark=await page.getByRole("link",{name:"Постоянная ссылка на фильтр экономики",exact:true}).getAttribute("href");
+    assert.ok(bookmark?.includes("economics=1")&&bookmark.includes("compare=1"));
     await page.getByRole("heading",{name:"Изменения относительно предшествующего периода",exact:true}).waitFor();
     await page.getByRole("link",{name:orderId,exact:true}).waitFor();
     await page.getByText("Неизвестно / Неизвестно / Неизвестно",{exact:true}).first().waitFor();

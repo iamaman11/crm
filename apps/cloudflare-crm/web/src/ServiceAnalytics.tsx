@@ -5,6 +5,8 @@ import type {Case,CaseFeedbackEvidence,FeedbackMeasurementSummary,FeedbackSurvey
 import {api,dateText,field} from "./api";
 import {casePriorityLabels,caseStatusLabels} from "./businessPresentation";
 import {enumValue} from "./enumFields";
+import {serviceReportHref,validServiceReportSelection} from "./routes";
+import type {ServiceReportSelection} from "./routes";
 import {MutationNotice,Paging,QueryNotice,prepareMutation,useMutation,useQuery} from "./hooks";
 
 const statuses=[CaseStatus.OPEN,CaseStatus.IN_PROGRESS,CaseStatus.RESOLVED] as const;
@@ -91,10 +93,10 @@ function ServicePeriodComparison({current,previous}:{current:Report;previous:Rep
     </tbody></table></ScrollTable>
   </section>;
 }
-export function ServiceAnalytics({queues,members,partyId,accountId}:{queues:SupportQueue[];members:Member[];partyId:string;accountId:string}){
-  const [filter,setFilter]=useState<Filter>(()=>({from:inputDate(Date.now()-30*86400000),to:inputDate(Date.now()),queue:"",status:"",priority:"",assignee:""}));
-  const [requested,setRequested]=useState<(Filter&{compare:boolean})>();
-  const [compare,setCompare]=useState(false);
+export function ServiceAnalytics({queues,members,partyId,accountId,initial}:{queues:SupportQueue[];members:Member[];partyId:string;accountId:string;initial?:ServiceReportSelection|undefined}){
+  const [filter,setFilter]=useState<Filter>(()=>initial??({from:inputDate(Date.now()-30*86400000),to:inputDate(Date.now()),queue:"",status:"",priority:"",assignee:""}));
+  const [requested,setRequested]=useState<ServiceReportSelection|undefined>(initial);
+  const [compare,setCompare]=useState(initial?.compare??false);
   const [cursor,setCursor]=useState("");
   const request=useCallback(async(signal:AbortSignal,previous:boolean)=>{
     if(!requested||previous&&!requested.compare)return undefined;
@@ -117,7 +119,7 @@ export function ServiceAnalytics({queues,members,partyId,accountId}:{queues:Supp
   const summary=report?.summary;
   return <section aria-label="Аналитика обращений" style={{overflowWrap:"anywhere"}}><Card title="Аналитика обращений">
     <p>Текущая очередь, статус и ответственный; возраст незакрытых обращений на момент отчёта. История первых ответа и решения за период [начало, конец), UTC; повторное открытие не заменяет первые события. Внутренний этап SLA и первый опубликованный ответ сотрудника учитываются отдельно; публикация не подтверждает внешнюю доставку. При отсутствии доказательства время неизвестно, а не равно нулю.</p>
-    <form onSubmit={event=>{event.preventDefault();setCursor("");setRequested({...filter,compare});}}>
+    <form onSubmit={event=>{event.preventDefault();if(!validServiceReportSelection({...filter,compare}))return;setCursor("");setRequested({...filter,compare});}}>
       <FormGrid>
         <TextField label="Отчёт: начало UTC" type="datetime-local" value={filter.from} onChange={e=>set("from",e.target.value)} required/>
         <TextField label="Отчёт: конец UTC" type="datetime-local" value={filter.to} onChange={e=>set("to",e.target.value)} required/>
@@ -127,10 +129,11 @@ export function ServiceAnalytics({queues,members,partyId,accountId}:{queues:Supp
         <SelectField label="Отчёт: ответственный" value={filter.assignee} onChange={e=>set("assignee",e.target.value)}><option value="">Все ответственные</option>{members.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}</SelectField>
       </FormGrid>
       <p><label><input type="checkbox" checked={compare} onChange={event=>setCompare(event.target.checked)}/> Сравнить события с предшествующим периодом той же длительности</label></p>
-      <Button type="submit" disabled={query.busy||baseline.busy}>Сформировать отчёт</Button>
+      <Button type="submit" disabled={query.busy||baseline.busy||!validServiceReportSelection({...filter,compare})}>Сформировать отчёт</Button>
     </form>
     <QueryNotice query={query}/>{requested?.compare&&<QueryNotice query={baseline}/>}
-    {report&&!query.stale&&summary&&<>
+    {report&&!query.stale&&!query.error&&summary&&<>
+      {requested&&<p><a href={serviceReportHref(partyId,accountId,requested)}>Постоянная ссылка на фильтр обращений</a> · текущие права и источники проверяются заново.</p>}
       <p>Снимок: {utc(report.capturedAtUnixSeconds)}. Период: {utc(report.fromUnixSeconds)} — {utc(report.toUnixSeconds)}.</p>
       <p>{report.completeScope?"Полный результат выбранной области":"Частичный результат: показатели только для текущей страницы, не итог всей области"}.</p>
       <p>Обращений: {summary.cases} · Backlog: {summary.backlog} · Решено: {summary.resolved} · Повторно открыто за период: {summary.reopenedCases}.</p>

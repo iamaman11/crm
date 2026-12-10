@@ -4,7 +4,8 @@ import type {OrderEconomicsAmounts} from "@ultimate-crm/client/cloudflare";
 import {api} from "./api";
 import {QueryNotice,useQuery,useReadAction} from "./hooks";
 import {downloadCsv} from "./downloadCsv";
-import {ordersHref} from "./routes";
+import {ordersHref,orderEconomicsHref,validEconomicsSelection} from "./routes";
+import type {EconomicsSelection} from "./routes";
 import {orderStatusLabel} from "./businessPresentation";
 
 function nanos(date:string){return BigInt(Date.parse(date+"T00:00:00Z"))*1000000n;}
@@ -50,15 +51,16 @@ function Changes({current,previous}:{current:OrderEconomicsAmounts[];previous:Or
   })}</tbody></table>{codes.length===0&&<p>В обоих периодах нет заказов.</p>}</ScrollTable>;
 }
 
-export function OrderEconomics({accountId,isAdmin}:{accountId:string;isAdmin:boolean}){
+export function OrderEconomics({accountId,isAdmin,initial}:{accountId:string;isAdmin:boolean;initial?:EconomicsSelection|undefined}){
   const year=new Date().getUTCFullYear();
-  const [start,setStart]=useState(year+"-01-01");
-  const [end,setEnd]=useState((year+1)+"-01-01");
-  const [compare,setCompare]=useState(false);
-  const [window,setWindow]=useState<Window>();
+  const [start,setStart]=useState(initial?.start??year+"-01-01");
+  const [end,setEnd]=useState(initial?.end??(year+1)+"-01-01");
+  const [compare,setCompare]=useState(initial?.compare??false);
+  const [window,setWindow]=useState<Window|undefined>(()=>initial?{start:nanos(initial.start),end:nanos(initial.end),compare:initial.compare}:undefined);
+  const [selection,setSelection]=useState<EconomicsSelection|undefined>(initial);
   const [cursor,setCursor]=useState<Cursor>(empty);
   const exported=useReadAction<Awaited<ReturnType<typeof api.orders.exportOrderEconomics>>>();
-  const valid=Number.isFinite(Date.parse(start+"T00:00:00Z"))&&Number.isFinite(Date.parse(end+"T00:00:00Z"))&&start<end;
+  const valid=validEconomicsSelection({start,end,compare});
   const query=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!window)return undefined;
     return api.orders.listOrders({...(accountId?{accountId}:{}),page:{pageSize:25,pageToken:cursor.after},
@@ -70,11 +72,11 @@ export function OrderEconomics({accountId,isAdmin}:{accountId:string;isAdmin:boo
       economics:{startUnixNanos:window.start-(window.end-window.start),endExclusiveUnixNanos:window.start}},{signal})).economics;
   },[accountId,window]));
   const report=query.data?.economics;
-  const current=window&&report?.startUnixNanos===window.start&&report.endExclusiveUnixNanos===window.end&&!query.error?report:undefined;
-  const previous=window?.compare&&baseline.data?.endExclusiveUnixNanos===window.start&&baseline.data.startUnixNanos===window.start-(window.end-window.start)&&!baseline.error?baseline.data:undefined;
+  const current=window&&report?.startUnixNanos===window.start&&report.endExclusiveUnixNanos===window.end&&!query.error&&!query.stale?report:undefined;
+  const previous=window?.compare&&baseline.data?.endExclusiveUnixNanos===window.start&&baseline.data.startUnixNanos===window.start-(window.end-window.start)&&!baseline.error&&!baseline.stale?baseline.data:undefined;
   return <Card title="Экономика клиента и заказов">
     <p>Текущее состояние заказов, созданных в выбранном периоде UTC. Суммы в минимальных денежных единицах каждой валюты; валюты не складываются. Себестоимость и маржа — только из утверждённого снимка предложения, без налогов и отдельных сборов. Намерение и учётная запись не подтверждают движение денег.</p>
-    <form onSubmit={event=>{event.preventDefault();if(!valid)return;setCursor(empty);setWindow({start:nanos(start),end:nanos(end),compare});}}>
+    <form onSubmit={event=>{event.preventDefault();if(!valid)return;setCursor(empty);setSelection({start,end,compare});setWindow({start:nanos(start),end:nanos(end),compare});}}>
       <FormGrid><TextField label="Начало периода экономики UTC" type="date" value={start} onChange={event=>setStart(event.target.value)}/>
       <TextField label="Конец периода экономики (не включительно) UTC" type="date" value={end} onChange={event=>setEnd(event.target.value)}/></FormGrid>
       <p><label><input type="checkbox" checked={compare} onChange={event=>setCompare(event.target.checked)}/> Сравнить с предшествующим периодом той же длительности</label></p>
@@ -82,6 +84,7 @@ export function OrderEconomics({accountId,isAdmin}:{accountId:string;isAdmin:boo
     </form>
     <QueryNotice query={query}/><QueryNotice query={baseline}/>
     {current&&<>
+      {selection&&<p><a href={orderEconomicsHref(accountId,selection)}>Постоянная ссылка на фильтр экономики</a> · при открытии заново проверяются права и рассчитываются текущие данные.</p>}
       <p>Формула v{current.formulaVersion} · прочитано {new Date(Number(current.readCompletedAtUnixNanos/1000000n)).toISOString()} · снимок {current.sourceFingerprint.slice(0,12)}</p>
       <h4>Выбранный период</h4><Amounts values={current.currencies} label="Итоги экономики по валютам"/>
       {isAdmin&&<Button variant="secondary" disabled={exported.busy||query.busy} onClick={()=>void exported.run(async signal=>{

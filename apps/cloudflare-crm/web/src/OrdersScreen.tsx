@@ -11,6 +11,7 @@ import {
 import type {Order} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId,timestamp} from "./api";
 import {accountHref,documentsHref,ordersHref} from "./routes";
+import type {EconomicsSelection} from "./routes";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 
 function operationLabel(kind:OrderOperationKind):string {
@@ -45,7 +46,7 @@ function settlementMatchLabel(value:OrderSettlementMatch):string {
   }
 }
 // Display the immutable Quote snapshot using its own authoritative currency precision.
-export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAccountId?:string;initialOrderId?:string}={}) {
+export function OrdersScreen({initialAccountId="",initialOrderId="",initialEconomics}:{initialAccountId?:string;initialOrderId?:string;initialEconomics?:EconomicsSelection}={}) {
   const [cursor,setCursor]=useState("");
   const list=useQuery(useCallback((signal:AbortSignal)=>
     api.orders.listOrders({page:{pageSize:50,pageToken:cursor},
@@ -128,7 +129,7 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
     <PageHeader title="Заказы" description="Заказ создаётся только из принятой клиентом редакции Quote. Исполнение и отмена сверяются по явным подтверждениям."/>
     {initialAccountId&&<p><a href={accountHref(initialAccountId)}>Карточка клиента</a> · <a href={ordersHref("")}>Все заказы</a></p>}
     {initialOrderId&&<QueryNotice query={focused}/>}
-    <OrderEconomics key={initialAccountId} accountId={initialAccountId} isAdmin={canWrite}/>
+    <OrderEconomics key={initialAccountId} accountId={initialAccountId} isAdmin={canWrite} initial={initialEconomics}/>
     {canWrite&&!initialAccountId&&<Card title="Создать заказ из принятого предложения">
       <FormGrid>
         <TextField label="Order ID" value={orderId} onChange={e=>setOrderId(e.target.value)}/>

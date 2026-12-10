@@ -81,7 +81,7 @@ function App() {
     route.screen==="team"?<MemberScreen key={route.reportId??""} reportId={route.reportId??""} scorecard={route.scorecard}/>:
     route.screen==="quality"?<QualityScreen initialPartyId={route.partyId} dataQuality={api.dataQualityGovernance}/>:
     route.screen==="catalog"?<CatalogScreen/>:
-    route.screen==="orders"?<OrdersScreen key={route.accountId+"/"+(route.orderId??"")} initialAccountId={route.accountId} initialOrderId={route.orderId??""}/>:
+    route.screen==="orders"?<OrdersScreen key={route.economicsSelection?hash:route.accountId+"/"+(route.orderId??"")} initialAccountId={route.accountId} initialOrderId={route.orderId??""} {...(route.economicsSelection?{initialEconomics:route.economicsSelection}:{})}/>:
     route.screen==="contracts"?<ContractsScreen key={route.accountId+"/"+(route.contractId??"")} initialAccountId={route.accountId} initialContractId={route.contractId??""}/>:
     route.screen==="documents"?<DocumentsScreen key={route.accountId+"/"+(route.documentSource?.kind??"")+"/"+(route.documentSource?.id??"")+"/"+(route.documentSelection?.documentId??"")+"/"+String(route.documentSelection?.version??"")} initialAccountId={route.accountId} initialSource={route.documentSource} initialDocument={route.documentSelection}/>:
     route.screen==="leads"?<LeadScreen/>:
@@ -94,8 +94,8 @@ function App() {
     route.screen==="review"?<ReviewScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="privacy"?<PrivacyScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="enrichment"?<EnrichmentScreen key={route.partyId} initialPartyId={route.partyId}/>:route.screen==="data"?<DataScreen/>:
-    route.screen==="service"?<ServiceScreen key={route.caseId??route.partyId+"/"+route.accountId}
-      initialPartyId={route.partyId} initialAccountId={route.accountId} focusedCaseId={route.caseId??""}/>:
+    route.screen==="service"?<ServiceScreen key={route.serviceReportSelection?hash:route.caseId??route.partyId+"/"+route.accountId}
+      initialPartyId={route.partyId} initialAccountId={route.accountId} focusedCaseId={route.caseId??""} {...(route.serviceReportSelection?{initialReport:route.serviceReportSelection}:{})}/>:
     route.screen==="projects"?<ProjectsScreen key={hash} {...(route.projectSelection?{selection:route.projectSelection}:{})}/>:
     route.screen==="field-service"?<FieldWorkScreen key={hash} {...(route.fieldSelection?{selection:route.fieldSelection}:{})}/>:
     route.screen==="knowledge"?<KnowledgeScreen key={route.knowledgeSelection?JSON.stringify(route.knowledgeSelection):""} initialRevision={route.knowledgeSelection}/>:

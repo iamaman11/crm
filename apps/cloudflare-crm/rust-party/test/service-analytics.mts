@@ -184,6 +184,8 @@ export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,che
   await report.getByRole("button",{name:"Сформировать отчёт",exact:true}).click();
   assert.equal((await reportResponse).status(),200);
   await expect(report.getByRole("region",{name:"Сравнение периодов обращений",exact:true})).toBeVisible();
+  const bookmark=await report.getByRole("link",{name:"Постоянная ссылка на фильтр обращений",exact:true}).getAttribute("href");
+  assert.ok(bookmark?.includes("report=1")&&bookmark.includes("compare=1"));
   const link=report.getByRole("link",{name:"Источник: "+String(row.subject),exact:true});
   await expect(link).toBeVisible();await expect(link).toHaveAttribute("href","#service?caseId="+encodeURIComponent(caseId));
   await link.click();

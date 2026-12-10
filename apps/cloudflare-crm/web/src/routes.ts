@@ -1,5 +1,5 @@
 import type {AccountStatus} from "@ultimate-crm/client/cloudflare";
-import {SalesQuotaCadence,SalesScorecardAxis} from "@ultimate-crm/client/cloudflare";
+import {SalesQuotaCadence,SalesScorecardAxis,CaseStatus,CasePriority} from "@ultimate-crm/client/cloudflare";
 import type {api} from "./api";
 import {inputDate,parseDate} from "./calendarInput";
 import {boundedInt,enumValue} from "./enumFields";
@@ -50,6 +50,23 @@ export type AccountFilters = {search:string;status:AccountFilterStatus|null;curs
 export type ProjectView = "list"|"kanban"|"calendar"|"timeline";
 export type ProjectSelection = {projectId:string;view:ProjectView;accountId:string;owner:string;search:string;day:string;status:string};
 export type FieldSelection = {workOrderId:string;appointmentId:string;tab:"orders"|"schedule"|"resources";accountId:string;day:string;mine:boolean};
+// Bookmarkable criteria only: no report rows, receipts, cursors or authority in URLs.
+export type EconomicsSelection={start:string;end:string;compare:boolean};
+export type ServiceReportSelection={from:string;to:string;queue:string;status:string;priority:string;assignee:string;compare:boolean};
+export function validEconomicsSelection(value:EconomicsSelection):boolean{
+  const valid=(day:string)=>/^\d{4}-\d{2}-\d{2}$/.test(day)&&day>="2000-01-01"&&day<="2100-12-31"&&
+    Number.isFinite(Date.parse(day+"T00:00:00Z"))&&new Date(day+"T00:00:00Z").toISOString().slice(0,10)===day;
+  return valid(value.start)&&valid(value.end)&&value.start<value.end;
+}
+export function validServiceReportSelection(value:ServiceReportSelection):boolean{
+  const valid=(time:string)=>/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(time)&&time>="2000-01-01T00:00"&&time<="2100-12-31T23:59"&&
+    Number.isFinite(Date.parse(time+"Z"))&&new Date(time+"Z").toISOString().slice(0,16)===time;
+  return valid(value.from)&&valid(value.to)&&value.from<value.to&&
+    (!value.queue||validTeamId(value.queue))&&
+    (!value.status||[CaseStatus.OPEN,CaseStatus.IN_PROGRESS,CaseStatus.RESOLVED].some(v=>String(v)===value.status))&&
+    (!value.priority||[CasePriority.LOW,CasePriority.NORMAL,CasePriority.HIGH,CasePriority.URGENT].some(v=>String(v)===value.priority))&&
+    value.assignee.length<=254&&!/\p{Cc}/u.test(value.assignee)&&value.assignee===value.assignee.trim();
+}
 export type Route =
   | {kind:"customer-project";grantId:string}
   | {kind:"insights";start:string;end:string;pipelineId:string;includeArchived:boolean;compare:boolean;owner?:string;historyZone?:string}
@@ -62,7 +79,7 @@ export type Route =
   | {kind:"buyer-document";deliveryId:string;documentVersion:bigint}
   | {kind:"partner-portal";grantId:string;grantVersion:bigint}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string;economicsSelection?:EconomicsSelection;serviceReportSelection?:ServiceReportSelection;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
   | {kind:"service-portal";grantId:string;caseId:string}
   | {kind:"not-found";path:string};
 
@@ -259,6 +276,26 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       return {kind:"not-found",path:source};
     return {kind:"section",screen:"automation",partyId:"",accountId,
       ...(id?{interactionId:id}:{})};
+  }
+  if(path==="orders"&&params.has("economics")){
+    const allowed=["accountId","economics","start","end","compare"];
+    const accountId=params.get("accountId")??"",compare=params.get("compare");
+    const selection={start:params.get("start")??"",end:params.get("end")??"",compare:compare==="1"};
+    if([...params.keys()].some(k=>!allowed.includes(k)||params.getAll(k).length!==1)||
+       params.get("economics")!=="1"||(params.has("accountId")&&!validTeamId(accountId))||
+       (compare!==null&&compare!=="1")||!validEconomicsSelection(selection))return {kind:"not-found",path:source};
+    return {kind:"section",screen:"orders",partyId:"",accountId,economicsSelection:selection};
+  }
+  if(path==="service"&&params.has("report")){
+    const allowed=["partyId","accountId","report","from","to","queue","status","priority","assignee","compare"];
+    const partyId=params.get("partyId")??"",accountId=params.get("accountId")??"",compare=params.get("compare");
+    const selection={from:params.get("from")??"",to:params.get("to")??"",queue:params.get("queue")??"",
+      status:params.get("status")??"",priority:params.get("priority")??"",assignee:params.get("assignee")??"",compare:compare==="1"};
+    if([...params.keys()].some(k=>!allowed.includes(k)||params.getAll(k).length!==1)||
+       params.get("report")!=="1"||(params.has("partyId")&&!validTeamId(partyId))||
+       (params.has("accountId")&&!validTeamId(accountId))||(compare!==null&&compare!=="1")||
+       !validServiceReportSelection(selection))return {kind:"not-found",path:source};
+    return {kind:"section",screen:"service",partyId,accountId,serviceReportSelection:selection};
   }
   if(path==="orders"||path==="contracts"){
     const key=path==="orders"?"orderId":"contractId";
@@ -639,6 +676,20 @@ export function ordersHref(accountId:string,orderId=""):string {
   if(accountId)params.set("accountId",accountId);
   if(orderId)params.set("orderId",orderId);
   return "#orders"+(params.size?"?"+params.toString():"");
+}
+export function orderEconomicsHref(accountId:string,selection:EconomicsSelection):string{
+  const p=new URLSearchParams({economics:"1",start:selection.start,end:selection.end});
+  if(accountId)p.set("accountId",accountId);
+  if(selection.compare)p.set("compare","1");
+  return "#orders?"+p.toString();
+}
+export function serviceReportHref(partyId:string,accountId:string,selection:ServiceReportSelection):string{
+  const p=new URLSearchParams({report:"1",from:selection.from,to:selection.to});
+  if(partyId)p.set("partyId",partyId);
+  if(accountId)p.set("accountId",accountId);
+  for(const key of ["queue","status","priority","assignee"] as const)if(selection[key])p.set(key,selection[key]);
+  if(selection.compare)p.set("compare","1");
+  return "#service?"+p.toString();
 }
 export function contractsHref(accountId:string,contractId=""):string {
   const params=new URLSearchParams();

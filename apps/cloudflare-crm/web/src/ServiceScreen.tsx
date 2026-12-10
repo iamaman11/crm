@@ -48,8 +48,8 @@ async function allQueues(signal:AbortSignal) {
 type CaseEditor={kind:"create";id:string}|{kind:"assign"|"priority"|"start"|"resolve"|"reopen"|"note"|"commercial_correction";record:Case};
 type QueueEditor={kind:"create";id:string}|{kind:"update";queue:SupportQueue};
 
-export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCaseId=""}:{
-  initialPartyId?:string;initialAccountId?:string;focusedCaseId?:string;
+export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCaseId="",initialReport}:{
+  initialPartyId?:string;initialAccountId?:string;focusedCaseId?:string;initialReport?:import("./routes").ServiceReportSelection;
 }={}) {
   const [cursor,setCursor]=useState("");
   const [eventCursor,setEventCursor]=useState("");
@@ -135,7 +135,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
     <ServiceRouting queues={catalog.queues} members={catalog.members} record={record}
       canWrite={canWrite} parentLocked={locked||detail.stale} refreshCase={refresh}/>
     <FeedbackConfiguration parentLocked={locked}/>
-    <ServiceAnalytics queues={catalog.queues} members={catalog.members} partyId={initialPartyId} accountId={initialAccountId}/>
+    <ServiceAnalytics queues={catalog.queues} members={catalog.members} partyId={initialPartyId} accountId={initialAccountId} initial={initialReport}/>
     <Card title="Фильтры обращений">
       <FormGrid>
         <SelectField label="Очередь" value={queueFilter} onChange={e=>filter(setQueueFilter,e.target.value)}>
