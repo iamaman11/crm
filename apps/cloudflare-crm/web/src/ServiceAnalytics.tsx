@@ -65,7 +65,13 @@ type Filter={from:string;to:string;queue:string;status:string;priority:string;as
 type Report=Awaited<ReturnType<typeof api.support.getServiceReport>>;
 function sameScope(a:Report,b:Report){
   return a.completeScope&&b.completeScope&&a.cases.length===b.cases.length&&
-    a.cases.every((row,i)=>row.caseId===b.cases[i]?.caseId&&row.caseVersion===b.cases[i]?.caseVersion);
+    a.cases.every((row,i)=>{
+      const other=b.cases[i];
+      return other!==undefined&&row.caseId===other.caseId&&row.caseVersion===other.caseVersion&&
+        row.firstPublicReplyVersion===other.firstPublicReplyVersion&&
+        row.responseClock?.slaVersion===other.responseClock?.slaVersion&&
+        row.resolutionClock?.slaVersion===other.resolutionClock?.slaVersion;
+    });
 }
 function ServicePeriodComparison({current,previous}:{current:Report;previous:Report}){
   const a=current.summary,b=previous.summary;
