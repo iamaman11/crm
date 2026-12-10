@@ -3476,6 +3476,34 @@ struct PrivacyExportExecutionRow {
     chunk_sha256: Option<String>,
     chunk_hex: Option<String>,
     size_bytes: Option<i64>,
+    disposed_state: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ExportRowDisposition {
+    job_id: String,
+    manifest_position: u32,
+    stage_id: String,
+    chunk_id: String,
+    chunk_index: u32,
+    chunk_sha256: String,
+    size_bytes: u64,
+}
+
+fn export_row_chunk_id(tenant: &str, item: &PartyExportSelectionItem, index: u32) -> String {
+    format!(
+        "export-row-chunk-{}",
+        digest(
+            &json!([
+                "customer-data-export-row-chunk/v1",
+                tenant,
+                item.job_id().as_str(),
+                item.manifest_position(),
+                index,
+            ])
+            .to_string()
+        )
+    )
 }
 
 /// Exact per-subject export evidence. Mixed jobs and entire mixed artifacts
@@ -3492,7 +3520,11 @@ fn privacy_export_execution_inventory(
     let invalid =
         || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_EXPORT_EVIDENCE_INVALID".into());
     let Some(outcome_state) = row.outcome_state else {
-        if row.stage_state.is_some() || row.stage_sha256.is_some() || row.chunk_index.is_some() {
+        if row.stage_state.is_some()
+            || row.stage_sha256.is_some()
+            || row.chunk_index.is_some()
+            || row.disposed_state.is_some()
+        {
             return Err(invalid());
         }
         return Ok(Vec::new());
@@ -3503,11 +3535,11 @@ fn privacy_export_execution_inventory(
     {
         return Err(invalid());
     }
-    let reference = |kind, id: &str, evidence, retention| {
+    let reference = |kind, id: &str, version, evidence, retention| {
         ScopeResource::new(
             kind,
             RecordId::try_new(id).map_err(|_| invalid())?,
-            1,
+            version,
             DataClass::Personal,
             evidence,
             RetentionPolicyId::try_new(retention).map_err(|_| invalid())?,
@@ -3517,6 +3549,7 @@ fn privacy_export_execution_inventory(
     let mut resources = vec![reference(
         "crm.customer-data-operations.export-execution-outcome",
         outcome.outcome_id().as_str(),
+        1,
         EvidenceClass::ImmutableRequiredEvidence,
         EXPORT_EXECUTION_OUTCOME_STATE_RETENTION_POLICY_ID,
     )?];
@@ -3526,6 +3559,46 @@ fn privacy_export_execution_inventory(
             chunk_sha256,
             chunk_size_bytes,
         } => {
+            if let Some(disposed) = row.disposed_state.as_deref() {
+                let proof: ExportRowDisposition =
+                    serde_json::from_str(disposed).map_err(|_| invalid())?;
+                let expected_stage = PartyExportExecutionStageId::for_job_position(
+                    item.job_id(),
+                    item.manifest_position(),
+                )
+                .map_err(sdk_error)?;
+                if proof.job_id != item.job_id().as_str()
+                    || proof.manifest_position != item.manifest_position()
+                    || proof.stage_id != expected_stage.as_str()
+                    || proof.chunk_id != export_row_chunk_id(tenant, item, *artifact_chunk_index)
+                    || proof.chunk_index != *artifact_chunk_index
+                    || proof.chunk_sha256 != *chunk_sha256
+                    || proof.size_bytes != *chunk_size_bytes
+                    || row.stage_state.is_some()
+                    || row.stage_sha256.is_some()
+                    || row.chunk_index.is_some()
+                    || row.chunk_sha256.is_some()
+                    || row.chunk_hex.is_some()
+                    || row.size_bytes.is_some()
+                {
+                    return Err(invalid());
+                }
+                resources.push(reference(
+                    "crm.customer-data-operations.export-execution-stage",
+                    &proof.stage_id,
+                    2,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    EXPORT_EXECUTION_STAGE_STATE_RETENTION_POLICY_ID,
+                )?);
+                resources.push(reference(
+                    "crm.customer-data-operations.export-row-chunk",
+                    &proof.chunk_id,
+                    2,
+                    EvidenceClass::ImmutableRequiredEvidence,
+                    EXPORT_EXECUTION_STAGE_STATE_RETENTION_POLICY_ID,
+                )?);
+                return Ok(resources);
+            }
             let stage = decode_export_execution_stage_state(
                 row.stage_state.as_deref().ok_or_else(invalid)?.as_bytes(),
             )
@@ -3556,33 +3629,26 @@ fn privacy_export_execution_inventory(
             resources.push(reference(
                 "crm.customer-data-operations.export-execution-stage",
                 stage.stage_id().as_str(),
+                1,
                 EvidenceClass::RetainMinimizedEvidence,
                 EXPORT_EXECUTION_STAGE_STATE_RETENTION_POLICY_ID,
             )?);
             // The opaque chunk reference is tied to the exact original
             // outcome, not a content hash that may leak personal data.
-            let opaque = format!(
-                "export-row-chunk-{}",
-                digest(
-                    &json!([
-                        "customer-data-export-row-chunk/v1",
-                        tenant,
-                        item.job_id().as_str(),
-                        item.manifest_position(),
-                        artifact_chunk_index,
-                    ])
-                    .to_string()
-                )
-            );
+            let opaque = export_row_chunk_id(tenant, item, *artifact_chunk_index);
             resources.push(reference(
                 "crm.customer-data-operations.export-row-chunk",
                 &opaque,
+                1,
                 EvidenceClass::DestroyableSubjectData,
                 EXPORT_EXECUTION_STAGE_STATE_RETENTION_POLICY_ID,
             )?);
         }
         PartyExportExecutionOutcomeKind::Excluded(_) => {
-            if row.stage_state.is_some() || row.stage_sha256.is_some() || row.chunk_index.is_some()
+            if row.stage_state.is_some()
+                || row.stage_sha256.is_some()
+                || row.chunk_index.is_some()
+                || row.disposed_state.is_some()
             {
                 return Err(invalid());
             }
@@ -3973,6 +4039,7 @@ struct PrivacyDataCensus {
     stages: u64,
     outcomes: u64,
     export_chunks: u64,
+    export_row_dispositions: u64,
     receipts: u64,
     inbound: u64,
     outbound: u64,
@@ -4003,6 +4070,7 @@ async fn privacy_data_census(db: &D1Database, tenant: &str) -> Result<PrivacyDat
          (SELECT COUNT(*) FROM crm_customer_data_export_stages WHERE tenant=?1) AS stages,
          (SELECT COUNT(*) FROM crm_customer_data_export_outcomes WHERE tenant=?1) AS outcomes,
          (SELECT COUNT(*) FROM crm_customer_data_export_chunks WHERE tenant=?1) AS export_chunks,
+         (SELECT COUNT(*) FROM crm_privacy_export_row_dispositions WHERE tenant=?1) AS export_row_dispositions,
          (SELECT COUNT(*) FROM crm_customer_data_operation_receipts WHERE tenant=?1) AS receipts,
          (SELECT COUNT(*) FROM crm_customer_data_sync_inbound WHERE tenant=?1) AS inbound,
          (SELECT COUNT(*) FROM crm_customer_data_sync_outbound WHERE tenant=?1) AS outbound,
@@ -4116,6 +4184,143 @@ pub(super) async fn prepare_privacy_import_minimization(
         "attempt_state": attempt_state,
         "outcome_state": outcome_state
     })))
+}
+
+/// Prepare only ordinary completed export rows with BOTH approved owner
+/// actions. The completion transaction verifies the exact live row again and
+/// destroys the two payload copies together; the original outcome stays intact.
+pub(super) async fn prepare_privacy_export_row_dispositions(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    retention: &crm_customer_privacy::PrivacyRetentionDecisionSet,
+    at: i64,
+) -> Result<(Vec<serde_json::Value>, BTreeSet<u32>)> {
+    use crm_customer_privacy::{
+        PlannedPrivacyAction, PrivacyOwnerActionAttempt, PrivacyOwnerActionOutcome,
+        PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
+        encode_owner_action_outcome_state,
+    };
+    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_EXPORT_EVIDENCE_INVALID".into());
+    let mut states = Vec::new();
+    let mut settled = BTreeSet::new();
+    let mut after = String::new();
+    loop {
+        let rows = bind(
+            db,
+            "SELECT s.job_id,s.manifest_position,s.party_resource_version,s.state,
+              o.state AS outcome_state,e.state AS stage_state,e.row_sha256 AS stage_sha256,
+              c.chunk_index,c.chunk_sha256,c.chunk_hex,c.size_bytes,NULL AS disposed_state
+             FROM crm_customer_data_export_selection s
+             JOIN crm_customer_data_export_jobs j ON j.tenant=s.tenant AND j.id=s.job_id
+             JOIN crm_customer_data_export_outcomes o ON o.tenant=s.tenant AND o.job_id=s.job_id AND o.manifest_position=s.manifest_position
+             JOIN crm_customer_data_export_stages e ON e.tenant=s.tenant AND e.job_id=s.job_id AND e.manifest_position=s.manifest_position
+             JOIN crm_customer_data_export_chunks c ON c.tenant=o.tenant AND c.job_id=o.job_id
+              AND c.chunk_index=json_extract(o.state,'$.artifact_chunk_index')
+             WHERE s.tenant=? AND s.party_id=? AND s.job_id>? AND j.status='completed'
+              AND json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL
+             ORDER BY s.job_id LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<PrivacySelectionRow>()?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let item = decode_export_selection_item_state(row.state.as_bytes()).map_err(sdk_error)?;
+            if item.job_id().as_str() != row.job_id
+                || item.party_id().as_str() != party_id
+                || item.manifest_position() != row.manifest_position
+                || item.party_resource_version() != row.party_resource_version
+                || row.job_id <= after
+            {
+                return Err(invalid());
+            }
+            after = row.job_id.clone();
+            let index = row.execution.chunk_index.ok_or_else(invalid)?;
+            let chunk_id = export_row_chunk_id(tenant, &item, index);
+            let stage_id = PartyExportExecutionStageId::for_job_position(
+                item.job_id(),
+                item.manifest_position(),
+            )
+            .map_err(sdk_error)?;
+            let find = |kind: &str, id: &str, action| {
+                retention.items().iter().find(|entry| {
+                    entry.owner_module_id().as_str() == MODULE_ID
+                        && entry.resource_type() == kind
+                        && entry.resource_id().as_str() == id
+                        && entry.resource_version() == 1
+                        && entry.final_action() == action
+                        && entry.legal_hold().is_none()
+                })
+            };
+            let Some(stage) = find(
+                "crm.customer-data-operations.export-execution-stage",
+                stage_id.as_str(),
+                PlannedPrivacyAction::Anonymize,
+            ) else {
+                continue;
+            };
+            let Some(chunk) = find(
+                "crm.customer-data-operations.export-row-chunk",
+                &chunk_id,
+                PlannedPrivacyAction::Delete,
+            ) else {
+                continue;
+            };
+            let chunk_sha256 = row.execution.chunk_sha256.clone().ok_or_else(invalid)?;
+            let size_bytes = row.execution.size_bytes.ok_or_else(invalid)?;
+            // Decode and compare the actual original bytes, not just IDs.
+            privacy_export_execution_inventory(tenant, &item, row.execution)?;
+            let mut effects = Vec::new();
+            for entry in [stage, chunk] {
+                let attempt = PrivacyOwnerActionAttempt::build(
+                    retention.tenant_id().clone(),
+                    retention.privacy_case_id().clone(),
+                    retention.action_plan_id().clone(),
+                    *retention.action_plan_digest(),
+                    retention.decision_id().clone(),
+                    *retention.digest(),
+                    entry,
+                    1,
+                    retention.evaluated_at_unix_nanos(),
+                )
+                .map_err(sdk_error)?;
+                let outcome = PrivacyOwnerActionOutcome::record(
+                    &attempt,
+                    PrivacyOwnerOutcomeStatus::Succeeded,
+                    None,
+                    at,
+                )
+                .map_err(sdk_error)?;
+                effects.push(json!({
+                    "attempt_state": String::from_utf8(encode_owner_action_attempt_state(&attempt).map_err(sdk_error)?).map_err(|_| invalid())?,
+                    "outcome_state": String::from_utf8(encode_owner_action_outcome_state(&outcome).map_err(sdk_error)?).map_err(|_| invalid())?,
+                }));
+                if !settled.insert(entry.sequence()) {
+                    return Err(invalid());
+                }
+            }
+            states.push(json!({
+                "job_id": row.job_id,
+                "manifest_position": row.manifest_position,
+                "stage_id": stage_id.as_str(),
+                "chunk_id": chunk_id,
+                "chunk_index": index,
+                "chunk_sha256": chunk_sha256,
+                "size_bytes": size_bytes,
+                "effects": effects
+            }));
+        }
+        if terminal {
+            break;
+        }
+    }
+    Ok((states, settled))
 }
 
 pub(super) struct PrivacyImportDisclosure {
@@ -4401,12 +4606,13 @@ pub(super) async fn privacy_scope_inventory(
             db,
             "SELECT s.job_id,s.manifest_position,s.party_resource_version,s.state,
               o.state AS outcome_state,e.state AS stage_state,e.row_sha256 AS stage_sha256,
-              c.chunk_index,c.chunk_sha256,c.chunk_hex,c.size_bytes
+              c.chunk_index,c.chunk_sha256,c.chunk_hex,c.size_bytes,d.state AS disposed_state
              FROM crm_customer_data_export_selection s
              LEFT JOIN crm_customer_data_export_outcomes o ON o.tenant=s.tenant AND o.job_id=s.job_id AND o.manifest_position=s.manifest_position
              LEFT JOIN crm_customer_data_export_stages e ON e.tenant=s.tenant AND e.job_id=s.job_id AND e.manifest_position=s.manifest_position
              LEFT JOIN crm_customer_data_export_chunks c ON c.tenant=o.tenant AND c.job_id=o.job_id
               AND c.chunk_index=json_extract(o.state,'$.artifact_chunk_index')
+             LEFT JOIN crm_privacy_export_row_dispositions d ON d.tenant=s.tenant AND d.job_id=s.job_id AND d.manifest_position=s.manifest_position
              WHERE s.tenant=? AND s.party_id=? AND s.job_id>?
              ORDER BY s.job_id LIMIT ?",
             &[
@@ -4443,7 +4649,7 @@ pub(super) async fn privacy_scope_inventory(
                 )
                 .map_err(|_| invalid())?,
             );
-            let emitted = row.execution.chunk_index.is_some();
+            let emitted = row.execution.chunk_index.is_some() || row.execution.disposed_state.is_some();
             resources.extend(privacy_export_execution_inventory(
                 tenant,
                 &item,
