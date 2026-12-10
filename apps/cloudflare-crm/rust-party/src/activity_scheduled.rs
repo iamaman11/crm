@@ -14,7 +14,7 @@ pub(super) async fn scheduled(event: ScheduledEvent, env: &Env, _ctx: ScheduleCo
     } else {
         None
     };
-    let result = async {
+    let result: worker::Result<_> = async {
         let db = env.d1("DB")?;
         let scheduled_nanos = scheduled_nanos.ok_or_else(|| {
             worker::Error::RustError("CRM_AUTOMATION_INVALID_SCHEDULED_TIME".to_owned())
