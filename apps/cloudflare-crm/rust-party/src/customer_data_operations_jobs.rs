@@ -3874,16 +3874,18 @@ async fn privacy_source_row_inventory(
     let invalid =
         || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_SOURCE_EVIDENCE_INVALID".into());
     let mut pages = 0u32;
-    let mut unresolved_source_data = before.unbound > 0;
+    let mut unresolved_source_data = false;
     let mut observed_jobs = 0u64;
     let mut observed_versions = 0u64;
     let retention =
         RetentionPolicyId::try_new(IMPORT_ROW_STATE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
     let mut resources = Vec::new();
     let mut evidence = Sha256::new();
-    evidence.update(b"customer-data-privacy-source-rows/v3");
+    evidence.update(b"customer-data-privacy-source-rows/v4");
     let mut subject_jobs = BTreeMap::new();
     let mut subject_artifacts = BTreeSet::new();
+    let mut known_content = BTreeSet::new();
+    let mut subject_content = BTreeSet::new();
     let mut after_job = String::new();
     loop {
         let jobs = bind(
@@ -3919,6 +3921,11 @@ async fn privacy_source_row_inventory(
             if hex(Sha256::digest(&bytes)) != job.source().content_sha256() {
                 return Err(invalid());
             }
+            let content = (
+                job.source().content_sha256().to_owned(),
+                bytes.len() as u64,
+            );
+            known_content.insert(content.clone());
             let parsed =
                 parse_import_source(&bytes, job.source().parser_profile()).map_err(sdk_error)?;
             if parsed.row_count() != job.source().row_count() {
@@ -3985,6 +3992,7 @@ async fn privacy_source_row_inventory(
                     return Err(invalid());
                 }
                 subject_artifacts.insert(row.artifact_id.clone());
+                subject_content.insert(content);
                 evidence.update(
                     serde_json::to_vec(&(
                         &row.source_id,
@@ -4003,6 +4011,75 @@ async fn privacy_source_row_inventory(
         }
     }
     if observed_jobs != before.jobs || observed_versions != before.job_versions {
+        return Err(worker::Error::RustError(
+            "CUSTOMER_DATA_PRIVACY_SOURCE_INVENTORY_CHANGED".into(),
+        ));
+    }
+    // An unbound upload is not automatically an unknown source: every
+    // complete, byte-verified alias of an already observed original content
+    // has exactly the same row attribution under the bound job mappings.
+    // Incomplete or unknown content stays unresolved; the declared SHA alone
+    // is never authority to classify its bytes.
+    let mut observed_unbound = 0u64;
+    let mut after_artifact = String::new();
+    if before.unbound > 0 {
+        loop {
+            let aliases = bind(
+                db,
+                "SELECT a.id,a.expected_size_bytes,a.expected_sha256,a.received_size_bytes,a.next_chunk_index,a.finalized
+                 FROM crm_customer_data_source_artifacts a
+                 WHERE a.tenant=? AND a.id>? AND NOT EXISTS(
+                  SELECT 1 FROM crm_customer_data_import_jobs j WHERE j.tenant=a.tenant AND j.artifact_id=a.id)
+                 ORDER BY a.id LIMIT 100",
+                &[JsValue::from_str(tenant), JsValue::from_str(&after_artifact)],
+            )?
+            .all()
+            .await?
+            .results::<SourceArtifactRow>()?;
+            pages = pages.checked_add(1).ok_or_else(invalid)?;
+            let terminal = aliases.len() < 100;
+            for row in aliases {
+                let alias = artifact_snapshot(row)?;
+                if alias.id <= after_artifact {
+                    return Err(invalid());
+                }
+                after_artifact = alias.id.clone();
+                observed_unbound = observed_unbound.checked_add(1).ok_or_else(invalid)?;
+                let content = (alias.expected_sha256_hex.clone(), alias.expected_size_bytes);
+                if alias.received_size_bytes != alias.expected_size_bytes
+                    || alias.next_chunk_index <= 1
+                    || !known_content.contains(&content)
+                {
+                    unresolved_source_data = true;
+                    continue;
+                }
+                let bytes = source_bytes(db, tenant, &alias.id, false).await?;
+                if bytes.len() as u64 != alias.expected_size_bytes
+                    || hex(Sha256::digest(&bytes)) != alias.expected_sha256_hex
+                {
+                    unresolved_source_data = true;
+                    continue;
+                }
+                if subject_content.contains(&content) {
+                    subject_artifacts.insert(alias.id.clone());
+                    evidence.update(
+                        serde_json::to_vec(&(
+                            "verified-content-alias/v1",
+                            &alias.id,
+                            &content,
+                            alias.finalized,
+                            alias.next_chunk_index,
+                        ))
+                        .map_err(|_| invalid())?,
+                    );
+                }
+            }
+            if terminal {
+                break;
+            }
+        }
+    }
+    if observed_unbound != before.unbound {
         return Err(worker::Error::RustError(
             "CUSTOMER_DATA_PRIVACY_SOURCE_INVENTORY_CHANGED".into(),
         ));

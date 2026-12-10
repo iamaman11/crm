@@ -181,6 +181,9 @@ pub fn minimize_import_source_rows(
         )
     };
     let original = parse_import_source(bytes, profile)?;
+    if profile.delimiter() == b' ' || profile.quote() == b' ' {
+        return Err(invalid());
+    }
     if positions.is_empty()
         || positions
             .iter()
@@ -210,7 +213,7 @@ pub fn minimize_import_source_rows(
         if !positions.contains(&position) {
             continue;
         }
-        let start = usize::try_from(record.position().ok_or_else(invalid)?.byte())
+        let mut start = usize::try_from(record.position().ok_or_else(invalid)?.byte())
             .map_err(|_| invalid())?
             .checked_add(bom)
             .ok_or_else(invalid)?;
@@ -218,6 +221,11 @@ pub fn minimize_import_source_rows(
             .map_err(|_| invalid())?
             .checked_add(bom)
             .ok_or_else(invalid)?;
+        // csv-core can leave the LF of a CRLF terminator pending at
+        // the next record position; keep preceding separators unchanged.
+        while start < end && matches!(bytes.get(start), Some(b'\r' | b'\n')) {
+            start += 1;
+        }
         let span = result.get_mut(start..end).ok_or_else(invalid)?;
         // Preserve the record terminator exactly (CRLF, LF, CR or EOF).
         let terminator = if span.ends_with(b"\r\n") {
@@ -228,7 +236,7 @@ pub fn minimize_import_source_rows(
             0
         };
         let body_len = span.len().checked_sub(terminator).ok_or_else(invalid)?;
-        // One nonempty safe placeholder field followed by empty fields.
+        // Nonempty whitespace placeholders and empty fields.
         // Fixed byte length keeps the existing D1 chunk coordinates valid.
         // A space is nonempty to the CSV parser, even for one-column rows.
         if body_len < record.len().max(1) {
@@ -385,5 +393,4 @@ mod tests {
             );
         }
     }
-
 }

@@ -1348,7 +1348,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   assert.ok(pending);
   const pendingChunk={artifactId:pending.artifactId,chunkIndex:1,chunkSha256:sha256(bytes),chunkBytes:bytes,
     precondition:{idempotencyKey:"privacy-min-pending-chunk"}};
-  await fixtureRpc(dispatch,sourceMethods.appendPartyImportSourceChunk,admin,pendingChunk);
+
   // A verified, subsequently cancelled access case owns a separate exact
   // subject CSV. Its payload is not the shared export above.
   const accessCase="privacy-min-bound-access";
@@ -1358,6 +1358,20 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     caseId:accessCase,precondition:{expectedVersion:1n,idempotencyKey:accessCase+"-submit"}});
   await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
     caseId:accessCase,partyId:own.party_id,contactPointId,precondition:{expectedVersion:2n,idempotencyKey:accessCase+"-verify"}});
+  const incompleteAliasPreview=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:accessCase})).body;
+  assert.equal(incompleteAliasPreview.owners.find(owner=>owner.ownerModuleId==="crm.customer-data-operations")?.partial,true,
+    "A declared digest without its complete bytes is not attribution proof");
+  await fixtureRpc(dispatch,sourceMethods.appendPartyImportSourceChunk,admin,pendingChunk);
+  const knownAliasPreview=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:accessCase})).body;
+  assert.equal(knownAliasPreview.owners.find(owner=>owner.ownerModuleId==="crm.customer-data-operations")?.partial,false,
+    "Complete verified aliases of the known bound source do not hide rows");
+  const sharedSourceRef=(id:string)=>"data-evidence-"+createHash("sha256").update(JSON.stringify([
+    "customer-data-subject-shared-reference/v1",tenant,own.party_id,"source-artifact-reference",id])).digest("hex");
+  for(const id of [artifactId,duplicate,pending.artifactId]){
+    assert.ok(knownAliasPreview.resources.some(resource=>
+      resource.resourceType==="crm.customer-data-operations.source-artifact-reference"&&resource.resourceId===sharedSourceRef(id)));
+    assert.ok(!knownAliasPreview.resources.some(resource=>resource.resourceId===id),"Raw source artifact ID is not a subject reference");
+  }
   const boundExportId="privacy-min-bound-export";
   const boundCreated=(await fixtureRpc(dispatch,exportMethods.createPartyExportJob,admin,{
     exportJobId:boundExportId,kindFilter:PartyExportKind.PERSON,maximumResources:1,
