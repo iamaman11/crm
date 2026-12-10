@@ -3834,7 +3834,17 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        data:Buffer.from(encodeFixtureRpcInput(create,{...nextTask,accountId,priority:TaskPriority.NORMAL,
          dueAt,precondition:{idempotencyKey:crypto.randomUUID()}}))});
      await assertMutation(nextCreated,create.name);
-     await reloadDocument();
+     // A second signed request creates a Task while the mobile workday is open.
+     // Refresh must reveal it without changing route/date or causing another write.
+     const workdayHash=new URL(page.url()).hash;
+     const refreshAudit=record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]).n;
+     await expect(page.getByRole("link",{name:nextTask.subject,exact:true})).toHaveCount(0);
+     await page.getByRole("button",{name:"Обновить рабочий день",exact:true}).click();
+     await page.getByRole("link",{name:nextTask.subject,exact:true}).waitFor();
+     await expect(page.getByLabel("Дата рабочего дня",{exact:true})).toHaveValue("2030-01-02");
+     assert.equal(new URL(page.url()).hash,workdayHash);
+     assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]).n,refreshAudit,
+       "refreshing the Workday after an independent write must remain read-only");
      const preview=group.getByRole("region",{name:"Предварительный просмотр массового действия"});
      const changeTasks=[stale,nextTask];
      for(const task of changeTasks)

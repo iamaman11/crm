@@ -32,11 +32,12 @@ function TaskBucket({title,kind,start,before,mine,teamId,batch,canComplete}:{tit
     ...(kind==="today"||kind==="after"?{dueFrom:timestamp(kind==="today"?start:before)}:{}),
     ...(kind==="before"||kind==="today"?{dueBefore:timestamp(kind==="before"?start:before)}:{}),
   },{signal}),[kind,start,before,cursor,mine,teamId]));
-  const tasks=query.data?.tasks??[];
-  const next=query.data?.pageInfo?.nextPageToken??"";
+  const current=!query.busy&&!query.error&&!query.stale?query.data:undefined;
+  const tasks=current?.tasks??[];
+  const next=current?.pageInfo?.nextPageToken??"";
   return <section aria-label={title}>
     <h2>{title}</h2>
-    <QueryNotice query={query}/>
+    <QueryNotice query={{...query,stale:false}}/>
     {!query.busy&&!query.error&&tasks.length===0&&<p>Нет открытых задач в этом разделе.</p>}
     <ul>{tasks.map(task=><li key={task.taskId}>
       {canComplete(task)&&<input type="checkbox" aria-label={"Выбрать задачу "+task.subject}
@@ -46,7 +47,7 @@ function TaskBucket({title,kind,start,before,mine,teamId,batch,canComplete}:{tit
       <a href={taskHref(task.taskId,task.accountId)}><strong>{task.subject}</strong></a>
       {" · "}{dateText(task.dueAt)}
       <p>Клиент: <a href={accountHref(task.accountId)}>
-        {query.data?.accountNames[task.accountId]||"Открыть клиента"}
+        {current?.accountNames[task.accountId]||"Открыть клиента"}
       </a>{task.relatedDealId?<> · <a href={dealHref(task.relatedDealId)}>Связанная сделка</a></>:null}</p>
     </li>)}</ul>
     {next&&<Button variant="secondary" type="button" disabled={query.busy}
@@ -68,18 +69,19 @@ function RecentInteractions() {
   const query=useQuery(useCallback((signal:AbortSignal)=>api.interactions.listInteractions({
     recentAcrossAccounts:true,page:{pageSize:12,pageToken:cursor}
   },{signal}),[cursor]));
-  const items=query.data?.interactions??[];
-  const next=query.data?.pageInfo?.nextPageToken??"";
+  const current=!query.busy&&!query.error&&!query.stale?query.data:undefined;
+  const items=current?.interactions??[];
+  const next=current?.pageInfo?.nextPageToken??"";
   return <section aria-label="Последние взаимодействия">
     <h2>Последние взаимодействия</h2>
     <p>Реальные звонки, встречи и заметки из доступного tenant, по времени события.</p>
-    <QueryNotice query={query}/>
+    <QueryNotice query={{...query,stale:false}}/>
     {!query.busy&&!query.error&&items.length===0&&<p>Взаимодействий ещё нет.</p>}
     <ul>{items.map(item=><li key={item.interactionId}>
       <strong>{interactionKind(item.kind)}</strong>{" · "}{dateText(item.occurredAt)}
       <p>{item.text}</p>
       <p>Клиент: <a href={accountHref(item.accountId)}>
-        {query.data?.accountNames[item.accountId]||"Открыть клиента"}
+        {current?.accountNames[item.accountId]||"Открыть клиента"}
       </a>{item.dealId?<> · <a href={dealHref(item.dealId)}>Связанная сделка</a></>:null}
       {" · "}Автор: {item.author}</p>
     </li>)}</ul>
@@ -96,12 +98,14 @@ function Appointments({start,before,mine,day}:{start:string;before:string;mine:b
     page:{pageSize:25,pageToken:cursor},assignedToMe:mine,status:AppointmentStatus.RESERVED,
     startsBefore:timestamp(before),endsAfter:timestamp(start)
   },{signal}),[cursor,mine,start,before]));
-  return <section aria-label="Встречи и выезды"><h2>Встречи и выезды</h2><QueryNotice query={query}/>
-    {!query.busy&&!query.error&&!query.data?.appointments.length&&<p>Назначений на дату нет.</p>}
-    <ul>{query.data?.appointments.map(a=><li key={a.appointmentId}><a href={fieldWorkHref({tab:"schedule",appointmentId:a.appointmentId})}>{a.title}</a>
+  const current=!query.busy&&!query.error&&!query.stale?query.data:undefined;
+  const next=current?.pageInfo?.nextPageToken??"";
+  return <section aria-label="Встречи и выезды"><h2>Встречи и выезды</h2><QueryNotice query={{...query,stale:false}}/>
+    {!query.busy&&!query.error&&!current?.appointments.length&&<p>Назначений на дату нет.</p>}
+    <ul>{current?.appointments.map(a=><li key={a.appointmentId}><a href={fieldWorkHref({tab:"schedule",appointmentId:a.appointmentId})}>{a.title}</a>
       {" · "}{dateText(a.reservation?.window?.start)} — {dateText(a.reservation?.window?.end)} · {a.reservation?.memberIdentity}
       {a.workOrderId&&<> · <a href={fieldWorkHref({workOrderId:a.workOrderId})}>Наряд</a></>}</li>)}</ul>
-    {query.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}>Следующие назначения</Button>}
+    {next&&<Button variant="secondary" onClick={()=>setCursor(next)}>Следующие назначения</Button>}
     {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>В начало</Button>}
     <p><a href={fieldWorkHref({tab:"schedule",day,mine})}>Открыть календарь</a></p></section>;
 }
@@ -116,6 +120,12 @@ export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boole
   const choices=members.busy||members.error||teams.busy||teams.error?[]:ownerChoices(members.data??[],teams.data??[]);
   const [revision,setRevision]=useState(0);
   const batch=useWorkdayBulk(()=>setRevision(value=>value+1),canAdmin,choices);
+  const refreshWorkday=()=>{
+    // Do not discard an outstanding bulk intent or its receipt markers.
+    void me.reload().catch(()=>{});
+    void teams.reload().catch(()=>{});
+    setRevision(value=>value+1);
+  };
   const canComplete=(task:Task)=>!me.busy&&!me.error&&me.data?.active===true&&humanMember(me.data.email)&&
     (me.data.role===MemberRole.ADMIN||(me.data.role===MemberRole.VIEWER&&ownerValue(task.owner)==="actor:"+me.data.email));
   // Browser-local calendar bounds; explicit local date, not a 24h UTC guess.
@@ -135,6 +145,8 @@ export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boole
       <a href={workdayHref(day,true)}>Моя очередь по подписанной сессии</a>{" · "}
       <a href="#team">Команда и нагрузка</a>{" · "}
       <a href={workdayHref("",false,teamId,true)}>Очередь исключений руководителя</a></p>
+    <Button variant="secondary" disabled={batch.busy||me.busy||teams.busy} onClick={refreshWorkday}>Обновить рабочий день</Button>
+    <p><small>Обновление перечитывает текущие данные с первой страницы, сохраняя дату и очередь. Выбранные для массового действия версии проверяются при записи.</small></p>
     <QueryNotice query={teams}/>
     <SelectField label="Командная очередь" value={teamId} onChange={e=>navigateTo(workdayHref(day,false,e.target.value))}>
       <option value="">Все команды</option>{teams.data?.map(t=><option key={t.teamId} value={t.teamId}>{t.name}{t.active?"":" (архив)"}</option>)}
@@ -158,8 +170,8 @@ export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boole
       start={bounds.start} before={bounds.before} mine={mine} teamId={teamId} batch={batch} canComplete={canComplete}/>
     <TaskBucket key={chosen+"/undated/"+revision} title="Без срока" kind="undated"
       start={bounds.start} before={bounds.before} mine={mine} teamId={teamId} batch={batch} canComplete={canComplete}/>
-    {!teamId?<Appointments key={chosen+"/"+mine} start={bounds.start} before={bounds.before} mine={mine} day={chosen}/>:<p>Встречи назначаются сотрудникам. <a href={fieldWorkHref({tab:"schedule",day:chosen})}>Календарь назначений</a>.</p>}
-    <RecentInteractions/>
+    {!teamId?<Appointments key={chosen+"/"+mine+"/"+revision} start={bounds.start} before={bounds.before} mine={mine} day={chosen}/>:<p>Встречи назначаются сотрудникам. <a href={fieldWorkHref({tab:"schedule",day:chosen})}>Календарь назначений</a>.</p>}
+    <RecentInteractions key={revision}/>
     <p><a href="#tasks">Все задачи</a>{" · "}<a href="#sales">Все сделки</a>
       {" · "}<a href="#insights">Аналитика бизнеса и риски</a></p>
   </>;
