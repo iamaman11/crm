@@ -157,8 +157,8 @@ export async function verifyServiceAnalytics({dispatch,sql,admin,viewer,tenantB}
   console.log(JSON.stringify({event:"crm.native-service-analytics",result:"PASS",page_count:all.length,tenant_viewer:true,source_drilldown:true,receipt:true,cas_race:true,rollback:true}));
 }
 
-type BrowserFixture={page:Page;sql:BrowserSql;tenantA:string;caseId:string;checkpoint:(label:string)=>void;reloadDocument:()=>Promise<unknown>;assertMutation:(response:Response,method:string,options?:{replay?:boolean})=>Promise<void>};
-export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,checkpoint,reloadDocument,assertMutation}:BrowserFixture){
+type BrowserFixture={page:Page;sql:BrowserSql;tenantA:string;caseId:string;surveyId:string;checkpoint:(label:string)=>void;reloadDocument:()=>Promise<unknown>;assertMutation:(response:Response,method:string,options?:{replay?:boolean})=>Promise<void>};
+export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,surveyId,checkpoint,reloadDocument,assertMutation}:BrowserFixture){
   const row=(await sql("SELECT queue_id,subject,status FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0];
   assert.ok(row);
   // Start without a focused case; the report link must actually open it.
@@ -185,10 +185,11 @@ export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,che
     await mutate("Сохранить",c.resolveCase);
   }
   const panel=page.getByRole("region",{name:"Документированная обратная связь"});
-  const surveyRow=(await sql("SELECT survey_id,kind FROM crm_support_survey_current WHERE tenant=? AND question='Browser depth survey'",tenantA))[0];
-  assert.ok(surveyRow);assert.equal(surveyRow.kind,"csat");
-  const survey=String(surveyRow.survey_id);
-  await panel.getByLabel("Опрос для документирования",{exact:true}).selectOption(survey);
+  const surveyRow=(await sql("SELECT survey_id,kind FROM crm_support_survey_current WHERE tenant=? AND survey_id=?",tenantA,surveyId))[0];
+  assert.ok(surveyRow,"Expected the exact survey created by the Service depth fixture");
+  assert.equal(surveyRow.kind,"csat");assert.equal(surveyRow.survey_id,surveyId);
+  checkpoint("service-analytics-exact-depth-survey");
+  await panel.getByLabel("Опрос для документирования",{exact:true}).selectOption(surveyId);
   await panel.getByLabel("Ссылка на источник",{exact:true}).fill("browser-evidence");
   await panel.getByLabel("Результат обратной связи",{exact:true}).selectOption(String(FeedbackEvidenceOutcome.NO_RESPONSE));
   await panel.getByLabel("Описание свидетельства",{exact:true}).fill("Browser documented attempt");

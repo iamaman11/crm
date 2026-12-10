@@ -4581,8 +4581,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      navigate,reloadDocument,checkpoint,selectPagedPicker,assertMutation});
    await verifyBrowserServiceSla({page,sql,tenantA,caseId:browserServiceCase.caseId,checkpoint,reloadDocument,assertMutation});
    // The writer's Knowledge/Service fixtures are native-only, not published tenants.
-   if(features.includes("native-ci"))await verifyBrowserServiceDepth({page,sql,tenantA,caseId:browserServiceCase.caseId,adminIdentity,checkpoint,reloadDocument,assertMutation});
-   if(features.includes("native-ci"))await verifyBrowserServiceAnalytics({page,sql,tenantA,caseId:browserServiceCase.caseId,checkpoint,reloadDocument,assertMutation});
+   if(features.includes("native-ci")){
+     const surveyId=await verifyBrowserServiceDepth({page,sql,tenantA,caseId:browserServiceCase.caseId,adminIdentity,checkpoint,reloadDocument,assertMutation});
+     await verifyBrowserServiceAnalytics({page,sql,tenantA,caseId:browserServiceCase.caseId,surveyId,checkpoint,reloadDocument,assertMutation});
+   }
    await navigate("parties?partyId="+encodeURIComponent(partyId),"Люди и организации");
    // The primary navigation also has an "Обращения" link. Assert the owner
    // card's link in main content, not the unfiltered navigation destination.

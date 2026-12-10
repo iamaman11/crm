@@ -213,6 +213,7 @@ export async function verifyBrowserServiceDepth({page,sql,tenantA,caseId,adminId
   }
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_feedback_responses WHERE tenant=? AND case_id=? AND survey_id=?",tenantA,caseId,surveyId))[0]?.n,1);
   checkpoint("service-depth-relationship-swarm-knowledge-feedback-reload");
+  return surveyId;
 }
 export async function verifyBrowserServiceDepthViewer(page:Page,base:string,caseId:string){
   await page.goto(base+"/#service?caseId="+encodeURIComponent(caseId));
