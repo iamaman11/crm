@@ -59,6 +59,7 @@ pub(super) struct Snapshot {
     pub actual_candidate_count: u64,
     pub forecast: ForecastAccumulator,
     pub sources: Vec<ForecastSource>,
+    pub bridge_context: Vec<ForecastSource>,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +146,7 @@ pub(super) async fn snapshot(
             .map_err(|_| invalid())?,
         forecast: ForecastAccumulator::default(),
         sources: Vec::new(),
+        bridge_context: Vec::new(),
     };
     let teams = sales_deals::credit_teams_projection(
         "d.tenant",
@@ -238,7 +240,13 @@ pub(super) async fn snapshot(
             if let Some(source) =
                 ForecastSource::capture(quota, &deal, context).map_err(|_| invalid())?
             {
-                snapshot.forecast.observe(&source).map_err(|_| invalid())?;
+                let context_only = source.bridge_context_only();
+                if context_only && keep.is_some() {
+                    continue;
+                }
+                if !context_only {
+                    snapshot.forecast.observe(&source).map_err(|_| invalid())?;
+                }
                 let bytes = serde_json::to_vec(&source).map_err(|_| invalid())?.len();
                 source_bytes = source_bytes
                     .checked_add(bytes + 2)
@@ -246,7 +254,9 @@ pub(super) async fn snapshot(
                 if bytes > MAX_SOURCE_BYTES || source_bytes > MAX_CAPTURE_BYTES {
                     return Err(CaptureFailure::Capacity);
                 }
-                if keep.is_none_or(|limit| snapshot.sources.len() < limit) {
+                if context_only {
+                    snapshot.bridge_context.push(source);
+                } else if keep.is_none_or(|limit| snapshot.sources.len() < limit) {
                     snapshot.sources.push(source);
                 }
             }
@@ -330,10 +340,13 @@ pub(super) async fn save(
     ctx: &SaveContext<'_>,
     report: PerformanceReport,
     sources: &[ForecastSource],
+    bridge_context: &[ForecastSource],
 ) -> Result<std::result::Result<Saved, Failure>> {
     report.validate().map_err(|_| invalid())?;
     if report.forecast.source_count() != Some(sources.len() as u64)
         || report.captured_by != ctx.actor
+        || sources.iter().any(ForecastSource::bridge_context_only)
+        || bridge_context.iter().any(|source| !source.bridge_context_only())
     {
         return Err(invalid());
     }
@@ -364,6 +377,12 @@ pub(super) async fn save(
         let json = serde_json::to_string(chunk).map_err(|_| invalid())?;
         writes.push(bind(ctx.db,
             "INSERT INTO crm_sales_performance_forecast_sources(tenant,report_id,deal_id,state) SELECT ?1,?2,json_extract(j.value,'$.deal_id'),j.value FROM json_each(?3) j WHERE EXISTS (SELECT 1 FROM crm_sales_performance_reports r WHERE r.tenant=?1 AND r.id=?2 AND r.request_id=?4)",
+            &[JsValue::from_str(ctx.tenant), JsValue::from_str(&report.report_id), JsValue::from_str(&json), JsValue::from_str(ctx.request_id)])?);
+    }
+    for chunk in bridge_context.chunks(100) {
+        let json = serde_json::to_string(chunk).map_err(|_| invalid())?;
+        writes.push(bind(ctx.db,
+            "INSERT INTO crm_sales_performance_bridge_context(tenant,report_id,deal_id,state) SELECT ?1,?2,json_extract(j.value,'$.deal_id'),j.value FROM json_each(?3) j WHERE EXISTS (SELECT 1 FROM crm_sales_performance_reports r WHERE r.tenant=?1 AND r.id=?2 AND r.request_id=?4)",
             &[JsValue::from_str(ctx.tenant), JsValue::from_str(&report.report_id), JsValue::from_str(&json), JsValue::from_str(ctx.request_id)])?);
     }
     let count = writes.len();
@@ -463,7 +482,7 @@ pub(super) async fn bridge_page(
     verify_source_count(db, tenant, baseline).await?;
     verify_source_count(db, tenant, selected).await?;
     let rows = bind(db,
-        "WITH ids AS (SELECT deal_id FROM crm_sales_performance_forecast_sources WHERE tenant=?1 AND report_id=?2 AND deal_id>?4 UNION SELECT deal_id FROM crm_sales_performance_forecast_sources WHERE tenant=?1 AND report_id=?3 AND deal_id>?4 ORDER BY deal_id LIMIT ?5) SELECT ids.deal_id,b.state baseline,s.state selected FROM ids LEFT JOIN crm_sales_performance_forecast_sources b ON b.tenant=?1 AND b.report_id=?2 AND b.deal_id=ids.deal_id LEFT JOIN crm_sales_performance_forecast_sources s ON s.tenant=?1 AND s.report_id=?3 AND s.deal_id=ids.deal_id ORDER BY ids.deal_id",
+        "WITH ids AS (SELECT deal_id FROM crm_sales_performance_forecast_sources WHERE tenant=?1 AND report_id=?2 AND deal_id>?4 UNION SELECT deal_id FROM crm_sales_performance_forecast_sources WHERE tenant=?1 AND report_id=?3 AND deal_id>?4 ORDER BY deal_id LIMIT ?5) SELECT ids.deal_id,COALESCE(b.state,bc.state) baseline,COALESCE(s.state,sc.state) selected FROM ids LEFT JOIN crm_sales_performance_forecast_sources b ON b.tenant=?1 AND b.report_id=?2 AND b.deal_id=ids.deal_id LEFT JOIN crm_sales_performance_forecast_sources s ON s.tenant=?1 AND s.report_id=?3 AND s.deal_id=ids.deal_id LEFT JOIN crm_sales_performance_bridge_context bc ON bc.tenant=?1 AND bc.report_id=?2 AND bc.deal_id=ids.deal_id LEFT JOIN crm_sales_performance_bridge_context sc ON sc.tenant=?1 AND sc.report_id=?3 AND sc.deal_id=ids.deal_id ORDER BY ids.deal_id",
         &[JsValue::from_str(tenant), JsValue::from_str(&baseline.report_id), JsValue::from_str(&selected.report_id), JsValue::from_str(after), JsValue::from_f64((size+1) as f64)])?
         .all().await?.results::<BridgeRow>()?;
     let more = rows.len() > size;

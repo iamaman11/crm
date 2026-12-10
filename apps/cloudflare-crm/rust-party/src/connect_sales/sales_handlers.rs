@@ -930,7 +930,11 @@ impl SalesV2Service {
         name: String,
         keep: Option<usize>,
     ) -> std::result::Result<
-        (crm_sales::PerformanceReport, Vec<crm_sales::ForecastSource>),
+        (
+            crm_sales::PerformanceReport,
+            Vec<crm_sales::ForecastSource>,
+            Vec<crm_sales::ForecastSource>,
+        ),
         ConnectError,
     > {
         if quota_version <= 0 {
@@ -998,6 +1002,7 @@ impl SalesV2Service {
                 actual_candidate_count: count,
             },
             snapshot.sources,
+            snapshot.bridge_context,
         ))
     }
 
@@ -1091,6 +1096,7 @@ impl SalesV2Service {
             deal_id: value.deal_id,
             deal_version: value.deal_version,
             pipeline_id: value.pipeline_id,
+            stage_id: value.stage_id,
             expected_close_date: value
                 .expected_close_date
                 .map(|d| core_v2::CalendarDate {
@@ -1122,6 +1128,8 @@ impl SalesV2Service {
                 Domain::Omitted => Wire::SALES_FORECAST_DISPOSITION_OMITTED,
                 Domain::MissingAmount => Wire::SALES_FORECAST_DISPOSITION_MISSING_AMOUNT,
                 Domain::OtherCurrency => Wire::SALES_FORECAST_DISPOSITION_OTHER_CURRENCY,
+                Domain::OutsidePeriod => Wire::SALES_FORECAST_DISPOSITION_OUTSIDE_PERIOD,
+                Domain::OutsideScope => Wire::SALES_FORECAST_DISPOSITION_OUTSIDE_SCOPE,
             }
             .into(),
             ..Default::default()
@@ -2266,7 +2274,7 @@ impl sale_wire::DealService for SalesV2Service {
         let input = req.to_owned_message();
         let id = Self::id(&input.quota_id)?;
         let size = Self::performance_page_size(input.page_size)?;
-        let (report, sources) = self
+        let (report, sources, _) = self
             .capture_performance(
                 &id,
                 input.quota_version,
@@ -2320,10 +2328,10 @@ impl sale_wire::DealService for SalesV2Service {
         let saved = if let Some(saved) = prior {
             saved
         } else {
-            let (report, sources) = self
+            let (report, sources, bridge_context) = self
                 .capture_performance(&quota_id, input.quota_version, id, input.name, None)
                 .await?;
-            sales_performance::save(&ctx, report, &sources)
+            sales_performance::save(&ctx, report, &sources, &bridge_context)
                 .await
                 .map_err(|_| preparation())?
         }

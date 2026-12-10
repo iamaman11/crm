@@ -1158,6 +1158,9 @@ enum SalesForecastDisposition {
   SALES_FORECAST_DISPOSITION_OMITTED = 4;
   SALES_FORECAST_DISPOSITION_MISSING_AMOUNT = 5;
   SALES_FORECAST_DISPOSITION_OTHER_CURRENCY = 6;
+  // Bridge-only, never included in the report's source counts.
+  SALES_FORECAST_DISPOSITION_OUTSIDE_PERIOD = 7;
+  SALES_FORECAST_DISPOSITION_OUTSIDE_SCOPE = 8;
 }
 message SalesForecastSource {
   string deal_id = 1;
@@ -1172,6 +1175,8 @@ message SalesForecastSource {
   CommercialDimension credited_team = 10;
   CommercialDimension credited_territory = 11;
   SalesForecastDisposition disposition = 12;
+  // Unavailable in pre-W10 captures; never reconstructed from live state.
+  optional string stage_id = 13;
 }
 message SalesForecastBucket {
   ForecastCategory category = 1;

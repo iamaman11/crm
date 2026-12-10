@@ -89,6 +89,8 @@ pub enum ForecastDisposition {
     Omitted,
     MissingAmount,
     OtherCurrency,
+    OutsidePeriod,
+    OutsideScope,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +99,8 @@ pub struct ForecastSource {
     pub deal_id: String,
     pub deal_version: i64,
     pub pipeline_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_id: Option<String>,
     pub expected_close_date: Option<QuotaDate>,
     pub amount: Option<CommercialAmount>,
     pub probability_basis_points: u16,
@@ -109,9 +113,19 @@ pub struct ForecastSource {
 }
 
 impl ForecastSource {
+    pub fn bridge_context_only(&self) -> bool {
+        matches!(
+            self.disposition,
+            ForecastDisposition::OutsidePeriod | ForecastDisposition::OutsideScope
+        )
+    }
+
     pub fn validate(&self) -> Result<(), SdkError> {
         crate::territories::check_id(&self.deal_id)?;
         crate::territories::check_id(&self.pipeline_id)?;
+        if let Some(stage) = &self.stage_id {
+            crate::territories::check_id(stage)?;
+        }
         if self.deal_version < 1 || self.probability_basis_points > 10_000 {
             return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
         }
@@ -133,6 +147,11 @@ impl ForecastSource {
                 return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
             }
         }
+        if self.disposition == ForecastDisposition::OutsidePeriod
+            && self.expected_close_date.is_none()
+        {
+            return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
+        }
         if self.disposition == ForecastDisposition::Included
             && (self.amount.is_none()
                 || self.expected_close_date.is_none()
@@ -144,7 +163,8 @@ impl ForecastSource {
     }
 
     /// Current automatic attribution is an estimate, not a historical close.
-    /// A known different scope or a date outside the period is not a candidate.
+    /// A known different scope or date outside the period is bridge-only
+    /// context and must never be observed by the forecast accumulator.
     /// Remaining exclusion reasons are disjoint and ordered deliberately.
     pub fn capture(
         quota: &SalesQuota,
@@ -160,12 +180,13 @@ impl ForecastSource {
             return Ok(None);
         }
         let date = deal.expected_close_date();
-        if let Some(date) = date
-            && (date < quota.period.start_date.calendar()?
-                || date > quota.period.end_date.calendar()?)
-        {
-            return Ok(None);
-        }
+        let outside_period = match date {
+            Some(date) => {
+                date < quota.period.start_date.calendar()?
+                    || date > quota.period.end_date.calendar()?
+            }
+            None => false,
+        };
         let credit = context.resolve(deal.owner());
         let dimension = match &quota.scope {
             SalesQuotaScope::Tenant => None,
@@ -178,12 +199,15 @@ impl ForecastSource {
                 .as_ref()
                 .map(|territory| territory.id.as_str()),
         };
-        if let Some(id) = quota.scope.dimension_id()
-            && dimension.is_some_and(|value| value != id)
-        {
-            return Ok(None);
-        }
-        let disposition = if quota.scope.dimension_id().is_some() && dimension.is_none() {
+        let outside_scope = quota
+            .scope
+            .dimension_id()
+            .is_some_and(|id| dimension.is_some_and(|value| value != id));
+        let disposition = if outside_period {
+            ForecastDisposition::OutsidePeriod
+        } else if outside_scope {
+            ForecastDisposition::OutsideScope
+        } else if quota.scope.dimension_id().is_some() && dimension.is_none() {
             ForecastDisposition::Unallocated
         } else if date.is_none() {
             ForecastDisposition::Undated
@@ -202,6 +226,7 @@ impl ForecastSource {
             deal_id: deal.deal_id().as_str().to_owned(),
             deal_version: deal.version(),
             pipeline_id: deal.stage().pipeline_id().as_str().to_owned(),
+            stage_id: Some(deal.stage().stage_id().as_str().to_owned()),
             expected_close_date: date.map(|value| QuotaDate {
                 year: value.year(),
                 month: value.month(),
@@ -360,6 +385,9 @@ impl ForecastAccumulator {
             ForecastDisposition::Omitted => &mut self.value.omitted_count,
             ForecastDisposition::MissingAmount => &mut self.value.missing_amount_count,
             ForecastDisposition::OtherCurrency => &mut self.value.other_currency_count,
+            ForecastDisposition::OutsidePeriod | ForecastDisposition::OutsideScope => {
+                return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
+            }
         };
         *counter = counter.checked_add(1).ok_or_else(overflow)?;
         if source.disposition != ForecastDisposition::Included {
@@ -727,6 +755,7 @@ mod tests {
             deal_id: "deal-a".into(),
             deal_version: 1,
             pipeline_id: "pipeline-a".into(),
+            stage_id: Some("stage-a".into()),
             expected_close_date: Some(QuotaDate {
                 year: 2026,
                 month: 11,
@@ -758,6 +787,11 @@ mod tests {
         let exit = forecast_bridge_delta(Some(&source), None, "EUR").unwrap();
         assert_eq!(exit.open, "-9007199254740993");
         assert_eq!(exit.amount_effect, None);
+        let mut outside = source.clone();
+        outside.disposition = ForecastDisposition::OutsidePeriod;
+        let known_exit = forecast_bridge_delta(Some(&source), Some(&outside), "EUR").unwrap();
+        assert_eq!(known_exit, exit);
+        assert!(ForecastAccumulator::default().observe(&outside).is_err());
         assert!(forecast_bridge_delta(Some(&source), None, "USD").is_err());
         assert!(forecast_bridge_delta(None, None, "EUR").is_err());
         let mut excluded = source.clone();

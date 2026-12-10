@@ -27,6 +27,8 @@ function disposition(value:SalesForecastDisposition):string {
     case SalesForecastDisposition.OMITTED:return "Исключена";
     case SalesForecastDisposition.MISSING_AMOUNT:return "Нет суммы";
     case SalesForecastDisposition.OTHER_CURRENCY:return "Другая валюта";
+    case SalesForecastDisposition.OUTSIDE_PERIOD:return "За пределами периода";
+    case SalesForecastDisposition.OUTSIDE_SCOPE:return "За пределами области цели";
     default:return "Неизвестная причина";
   }
 }
@@ -110,7 +112,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
   const delta=comparison?.delta;
   const bridge=comparison?.forecastBridge;
   const snapshotSource=(s:SalesForecastSource|undefined)=>s?<>
-    v{s.dealVersion.toString()} · {inputDate(s.expectedCloseDate)||"Нет даты"} · {s.amount?money(s.amount.minorUnits.toString(),s.amount.currencyCode,currencies):"Нет суммы"} · {percent(s.probabilityBasisPoints)}% · {forecastCategoryText(s.category)} · {disposition(s.disposition)} · {s.creditedActor??"—"} / {s.creditedTeam?.name??"—"} / {s.creditedTerritory?.name??"—"}
+    v{s.dealVersion.toString()} · Этап: {s.stageId??"Не зафиксирован"} · {inputDate(s.expectedCloseDate)||"Нет даты"} · {s.amount?money(s.amount.minorUnits.toString(),s.amount.currencyCode,currencies):"Нет суммы"} · {percent(s.probabilityBasisPoints)}% · {forecastCategoryText(s.category)} · {disposition(s.disposition)} · {s.creditedActor??"—"} / {s.creditedTeam?.name??"—"} / {s.creditedTerritory?.name??"—"}
   </>:<>Нет в снимке — причина неизвестна</>;
   const signed=(value:string,format:(v:string)=>string)=>value.startsWith("-")?"−"+format(value.slice(1)):value==="0"?format(value):"+"+format(value);
   const pp=(value:string|undefined)=>value===undefined?"Не применимо":signed(value,v=>ratio(v).replace("%"," п. п."));
@@ -196,7 +198,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
           </ScrollTable>
           {bridge&&<section aria-label="Объяснение изменения прогноза">
             <h5>Вклад сделок в изменение прогноза</h5>
-            <p>Одна строка на сделку из двух снимков. Сумма вкладов на всех страницах равна изменению портфеля в валюте отчёта. Отсутствие сделки в снимке не доказывает перенос или закрытие; исторические скидки, стадия и курсы без источника не восстановлены.</p>
+            <p>Одна строка на сделку из двух снимков. Сумма вкладов на всех страницах равна изменению портфеля в валюте отчёта. Перенос за пределы периода и изменение области показаны только при наличии сохранённого свидетельства. Отсутствие сделки в снимке не доказывает перенос или закрытие; исторические скидки и курсы без источника не восстановлены.</p>
             <ScrollTable label="Вклад сделок">
               <table><thead><tr><th scope="col">Сделка</th><th scope="col">Базовый снимок</th><th scope="col">Выбранный снимок</th><th scope="col">Открытая сумма</th><th scope="col">Взвешенный вклад</th><th scope="col">Изменение суммы / вероятности</th></tr></thead>
                 <tbody>{bridge.rows.map(row=><tr key={row.dealId}><th scope="row"><a href={dealHref(row.dealId)}>{row.dealId}</a></th>

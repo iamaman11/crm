@@ -34,6 +34,7 @@ import {verifyServiceAnalytics} from "./service-analytics.mts";
 import {verifyServiceAnalyticsUpgrade} from "./service-analytics-upgrade.mts";
 import {verifyServicePublicRepliesUpgrade} from "./service-public-replies-upgrade.mts";
 import {verifySalesForecastUpgrade} from "./sales-forecast-upgrade.mts";
+import {verifyForecastBridgeUpgrade} from "./forecast-bridge-upgrade.mts";
 import {verifyServiceDepthUpgrade} from "./service-depth-upgrade.mts";
 import {verifyServiceRoutingUpgrade} from "./service-routing-upgrade.mts";
 import {verifyRecentInteractions} from "./interaction-recent.mts";
@@ -318,6 +319,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  await verifyServiceRoutingUpgrade(cwd);
  await verifyCustomerSuccessRenewalUpgrade(cwd);
  await verifySalesForecastUpgrade(cwd);
+ await verifyForecastBridgeUpgrade(cwd);
  const forecastReviewerEmail="native-forecast-reviewer@example.test";
  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1)",forecastReviewerEmail,"tenant-a","admin");
  const forecastReviewer=jwt(forecastReviewerEmail);

@@ -662,6 +662,7 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
      assertUnconfirmed(await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...reportIntent,reportId:faultId,precondition:pre("report-fault")}),"SALES_PERFORMANCE_REPORT_WRITE_UNCONFIRMED");
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_performance_reports WHERE tenant=? AND id=?","tenant-a",faultId))[0]?.n,0);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_performance_forecast_sources WHERE tenant=? AND report_id=?","tenant-a",faultId))[0]?.n,0);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_performance_bridge_context WHERE tenant=? AND report_id=?","tenant-a",faultId))[0]?.n,0);
    }finally{await sql("DROP TRIGGER fixture_report_audit_fail");}
    const beforeOwnerFence=await revision("tenant-a");
    const changedForecast=(await fixtureRpc(dispatch,sales.updateDeal,admin,{dealId:required(forecastInputs[0]).dealId,amount:{operation:{case:"set",value:{currencyCode:"EUR",minorUnits:9000n}}},precondition:pre("forecast-update",1n)})).body;
@@ -670,7 +671,32 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(await revision("tenant-b"),otherFence);
    assert.equal(required(required(((await fixtureRpc(dispatch,sales.previewSalesPerformanceReport,viewer,{quotaId,quotaVersion:2n})).body).report).forecast).openMinorUnits,"11000");
    assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,getReport)).body,readReport);
-   for(const [index,input] of forecastInputs.entries())(await fixtureRpc(dispatch,sales.closeDeal,admin,{dealId:input.dealId,outcome:3,reasonCode:"qa.report.cleanup",precondition:pre("report-close-"+index,index===0?2n:1n)})).body;
+   const movedDeal=required(forecastInputs[1]).dealId;
+   const moved=(await fixtureRpc(dispatch,sales.updateDeal,admin,{dealId:movedDeal,
+     expectedCloseDate:{operation:{case:"set",value:{year:year+1,month:1,day:1}}},
+     precondition:pre("forecast-period-exit",1n)})).body;
+   assert.equal(required(moved.deal).version,2n);
+   const movedReportId="report-moved-"+suffix;
+   const movedReport=(await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,{...reportIntent,
+     reportId:movedReportId,precondition:pre("report-period-exit")})).body;
+   assert.equal(required(required(movedReport.report).forecast).openMinorUnits,"9000");
+   const movedCompare={reportId:movedReportId,baselineReportId:reportId,pageSize:100};
+   const movedBridge=required(required((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,movedCompare)).body.comparison).forecastBridge);
+   const exitRow=required(movedBridge.rows.find(row=>row.dealId===movedDeal));
+   assert.equal(required(exitRow.baseline).disposition,1);
+   assert.equal(required(exitRow.selected).disposition,7);
+   assert.equal(required(exitRow.selected).expectedCloseDate?.year,year+1);
+   assert.equal(required(exitRow.selected).stageId,stage.stageId);
+   assert.equal(exitRow.openDeltaMinorUnits,"-2000");
+   assert.equal(exitRow.weightedDeltaMinorUnitsTimesBasisPoints,"-5000000");
+   const changeRow=required(movedBridge.rows.find(row=>row.dealId===required(forecastInputs[0]).dealId));
+   assert.equal(changeRow.openDeltaMinorUnits,"7999");
+   assert.equal(changeRow.weightedDeltaMinorUnitsTimesBasisPoints,"39995000");
+   assert.equal(movedBridge.rows.reduce((sum,row)=>sum+BigInt(row.weightedDeltaMinorUnitsTimesBasisPoints),0n),34995000n);
+   assert.deepEqual(movedBridge,required(required((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,movedCompare)).body.comparison).forecastBridge));
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,tenantB,movedCompare)).status,404);
+   for(const [index,input] of forecastInputs.entries())(await fixtureRpc(dispatch,sales.closeDeal,admin,{dealId:input.dealId,outcome:3,reasonCode:"qa.report.cleanup",precondition:pre("report-close-"+index,index<=1?2n:1n)})).body;
+   assert.deepEqual(movedBridge,required(required((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,movedCompare)).body.comparison).forecastBridge));
    assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,getReport)).body,readReport);
    assert.equal((await fixtureRpc(dispatch,member.updateTeam,admin,{teamId:reportTeam,active:false,precondition:pre("archive-report-team",1n)})).status,200);
    // Forecast governance is layered on the pinned report even after mutable deals change.
