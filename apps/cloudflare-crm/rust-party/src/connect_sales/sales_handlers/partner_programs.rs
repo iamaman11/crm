@@ -17,6 +17,7 @@ fn wire(value: &PartnerProgram) -> sale_wire::PartnerProgram {
             source: terms.source,
             influence: terms.influence,
             active: terms.active,
+            referral_points: terms.referral_points,
             ..Default::default()
         })
         .into(),
@@ -64,6 +65,7 @@ impl SalesV2Service {
                 source: terms.source,
                 influence: terms.influence,
                 active: terms.active,
+                referral_points: terms.referral_points,
             },
         )
         .await
@@ -116,6 +118,101 @@ impl SalesV2Service {
                     },
                 )
                 .into(),
+            ..Default::default()
+        })
+    }
+}
+
+impl SalesV2Service {
+    pub(super) async fn write_referral_credit(
+        &self,
+        input: sale_wire::AwardReferralCreditRequest,
+    ) -> ServiceResult<sale_wire::AwardReferralCreditResponse> {
+        Self::id(&input.deal_id)?;
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let db = self.d1()?;
+        let saved = owner::award_referral(
+            &partner_registration::Context {
+                db: &db,
+                tenant: &self.tenant,
+                actor: &self.actor,
+                admin: self.admin,
+                key: &key,
+                request_id: &self.request_id,
+            },
+            &input.deal_id,
+            input.expected_deal_version,
+        )
+        .await
+        .map_err(|failure| {
+            diagnostics::mutation_error("AwardReferralCredit", &self.request_id, failure)
+        })?;
+        let receipt = diagnostics::receipt(
+            "AwardReferralCredit",
+            &self.request_id,
+            Some(&saved.request_id),
+            1,
+            saved.request_id != self.request_id,
+            None,
+        );
+        RpcResponse::ok(sale_wire::AwardReferralCreditResponse {
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    pub(super) async fn read_referral_credit(
+        &self,
+        input: sale_wire::GetReferralCreditRequest,
+    ) -> ServiceResult<sale_wire::GetReferralCreditResponse> {
+        Self::id(&input.deal_id)?;
+        let db = self.d1()?;
+        crate::sales_deals::load(&db, &self.tenant, &input.deal_id)
+            .await
+            .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(|| ConnectError::not_found("SALES_DEAL_NOT_FOUND"))?;
+        let saved = owner::referral_credit(&db, &self.tenant, &input.deal_id)
+            .await
+            .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
+        let key = receipt_key(input.receipt_idempotency_key.as_deref())?;
+        let evidence = saved
+            .as_ref()
+            .filter(|s| key.as_deref() == Some(s.idem_key.as_str()))
+            .map(|s| core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                resource_version: 1,
+                original_request_id: s.request_id.clone(),
+                ..Default::default()
+            });
+        let eligible_points = if saved.is_none() {
+            owner::eligible_points(&db, &self.tenant, &input.deal_id)
+                .await
+                .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
+        } else {
+            None
+        };
+        let credit = saved
+            .map(|s| {
+                let invalid = || ConnectError::internal("SALES_REFERRAL_STATE_INVALID");
+                Ok::<_, ConnectError>(sale_wire::ReferralCredit {
+                    deal_id: s.deal_id,
+                    won_deal_version: s.won_deal_version.parse().map_err(|_| invalid())?,
+                    won_request_id: s.won_request_id,
+                    registration_id: s.registration_id,
+                    registration_version: s.registration_version.parse().map_err(|_| invalid())?,
+                    partner_account_id: s.partner_account_id,
+                    program_version: s.program_version.parse().map_err(|_| invalid())?,
+                    points: s.points,
+                    request_id: s.request_id,
+                    awarded_by: s.awarded_by,
+                    ..Default::default()
+                })
+            })
+            .transpose()?;
+        RpcResponse::ok(sale_wire::GetReferralCreditResponse {
+            credit: credit.into(),
+            eligible_points,
+            confirmed_mutation: evidence.into(),
             ..Default::default()
         })
     }

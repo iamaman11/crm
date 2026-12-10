@@ -551,6 +551,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.DealService.ListDealPartners
+    - id: sales.referral.credit.award
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.AwardReferralCredit
+    - id: sales.referral.credit.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.GetReferralCredit
     - id: sales.partner_program.set
       version: 2.0.0
       binding:
@@ -611,6 +621,7 @@ provides:
     - sales.partner_registration
     - sales.partner_grant
     - sales.partner_program
+    - sales.referral_credit
     - sales.territory
     - sales.account_assignment
     - sales.routing_rule
@@ -662,6 +673,7 @@ storage:
     - sales.partner_registration
     - sales.partner_grant
     - sales.partner_program
+    - sales.referral_credit
     - sales.territory
     - sales.account_assignment
     - sales.routing_rule
@@ -699,6 +711,7 @@ lifecycle:
     - sales.partner_registration
     - sales.partner_grant
     - sales.partner_program
+    - sales.referral_credit
     - sales.territory
     - sales.account_assignment
     - sales.routing_rule

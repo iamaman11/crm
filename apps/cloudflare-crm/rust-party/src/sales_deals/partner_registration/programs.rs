@@ -118,3 +118,73 @@ pub(crate) async fn record(
         Confirmation::Replayed(receipt) => replay(receipt, &digest),
     }
 }
+
+#[derive(Deserialize)]
+pub(crate) struct ReferralCredit {
+    pub deal_id: String,
+    pub won_deal_version: String,
+    pub won_request_id: String,
+    pub registration_id: String,
+    pub registration_version: String,
+    pub partner_account_id: String,
+    pub program_version: String,
+    pub points: u32,
+    pub request_id: String,
+    pub awarded_by: String,
+    pub idem_key: String,
+    digest: String,
+}
+const REFERRAL_FIELDS: &str = "deal_id,CAST(won_deal_version AS TEXT) won_deal_version,won_request_id,registration_id,CAST(registration_version AS TEXT) registration_version,partner_account_id,CAST(program_version AS TEXT) program_version,points,request_id,awarded_by,idem_key,digest";
+pub(crate) async fn referral_credit(
+    db: &D1Database,
+    tenant: &str,
+    deal_id: &str,
+) -> Result<Option<ReferralCredit>> {
+    bind(db,&format!("SELECT {REFERRAL_FIELDS} FROM crm_sales_referral_credits WHERE tenant=? AND deal_id=?"),&[text(tenant),text(deal_id)])?.first(None).await
+}
+pub(crate) async fn eligible_points(
+    db: &D1Database,
+    tenant: &str,
+    deal_id: &str,
+) -> Result<Option<u32>> {
+    bind(db,"SELECT points FROM crm_sales_referral_eligible WHERE tenant=? AND deal_id=?",
+        &[text(tenant),text(deal_id)])?.first(Some("points")).await
+}
+async fn referral_receipt(ctx: &Context<'_>) -> Result<Option<ReferralCredit>> {
+    bind(ctx.db,&format!("SELECT {REFERRAL_FIELDS} FROM crm_sales_referral_credits WHERE tenant=? AND idem_key=?"),&[text(ctx.tenant),text(ctx.key)])?.first(None).await
+}
+pub(crate) async fn award_referral(
+    ctx: &Context<'_>,
+    deal_id: &str,
+    expected_deal_version: i64,
+) -> WriteResult<ReferralCredit> {
+    if !ctx.admin || ctx.actor.starts_with("service:") {
+        return Err(rejected("SALES_REFERRAL_DENIED", ErrorCategory::Authorization));
+    }
+    if expected_deal_version <= 0 {
+        return Err(rejected("SALES_REFERRAL_INVALID", ErrorCategory::InvalidArgument));
+    }
+    let bytes = serde_json::to_vec(&(ctx.actor, deal_id, expected_deal_version))
+        .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    let check = |saved: ReferralCredit| {
+        if saved.digest == digest {
+            Ok(saved)
+        } else {
+            Err(rejected("SALES_REFERRAL_CONFLICT", ErrorCategory::Conflict))
+        }
+    };
+    if let Some(saved) = referral_receipt(ctx).await.map_err(read_failed)? {
+        return check(saved);
+    }
+    let write=bind(ctx.db,"INSERT INTO crm_sales_referral_credits(tenant,deal_id,won_deal_version,won_request_id,registration_id,registration_version,partner_account_id,program_version,points,request_id,awarded_by,idem_key,digest) SELECT tenant,deal_id,won_deal_version,won_request_id,registration_id,registration_version,partner_account_id,program_version,points,?,?,?,? FROM crm_sales_referral_eligible WHERE tenant=? AND deal_id=? AND won_deal_version=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_referral_credits c WHERE c.tenant=? AND (c.deal_id=? OR c.idem_key=?))",
+        &[text(ctx.request_id),text(ctx.actor),text(ctx.key),text(&digest),text(ctx.tenant),text(deal_id),number(expected_deal_version),text(ctx.tenant),text(deal_id),text(ctx.key)]).map_err(read_failed)?.run().await;
+    if let Some(saved) = referral_receipt(ctx).await.map_err(read_failed)? {
+        return check(saved);
+    }
+    if write.is_ok() {
+        Err(rejected("SALES_REFERRAL_CONFLICT", ErrorCategory::Conflict))
+    } else {
+        Err(uncertain(ReceiptUncertainty::ReadFailed))
+    }
+}

@@ -1569,6 +1569,24 @@ pub(super) fn deal_create_input(
 
 impl sale_wire::DealService for SalesV2Service {
     #[worker::send]
+    async fn award_referral_credit(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::AwardReferralCreditRequest>,
+    ) -> ServiceResult<sale_wire::AwardReferralCreditResponse> {
+        self.write_referral_credit(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn get_referral_credit(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetReferralCreditRequest>,
+    ) -> ServiceResult<sale_wire::GetReferralCreditResponse> {
+        self.read_referral_credit(req.to_owned_message()).await
+    }
+
+    #[worker::send]
     async fn set_partner_program(
         &self,
         _ctx: RequestContext,

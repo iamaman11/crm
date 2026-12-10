@@ -783,3 +783,60 @@ CREATE VIEW crm_sales_campaign_lineage AS
  WHERE e.campaign_id IS NOT NULL AND d.action='closed' AND d.status='won' AND d.occurred_at_unix_nanos>=e.started_at
  AND e.id=(SELECT x.id FROM crm_sales_cadence_enrollments x WHERE x.tenant=e.tenant AND x.campaign_id=e.campaign_id
  AND x.deal_id=d.deal_id AND x.started_at<=d.occurred_at_unix_nanos ORDER BY x.started_at DESC,x.id DESC LIMIT 1);
+
+-- Optional non-monetary referral recognition. Accepted original source and
+-- the program edition effective at the actual won event, never a payout.
+CREATE VIEW crm_sales_referral_eligible AS
+ SELECT d.tenant,d.id deal_id,e.deal_version won_deal_version,e.request_id won_request_id,
+ r.registration_id,r.version registration_version,r.partner_account_id,p.version program_version,
+ CAST(json_extract(p.state,'$.terms.referral_points') AS INTEGER) points
+ FROM crm_sales_deal_records d
+ JOIN crm_sales_deal_events e ON e.tenant=d.tenant AND e.deal_id=d.id AND e.deal_version=d.version
+ JOIN crm_sales_partner_registration_events r ON r.tenant=d.tenant AND r.deal_id=d.id AND r.action='accept'
+ JOIN crm_sales_partner_program_events p ON p.tenant=r.tenant AND p.account_id=r.partner_account_id
+ AND p.version=json_extract(r.state,'$.decision_program_version')
+ WHERE json_extract(d.state,'$.status')='won' AND e.action='closed' AND e.status='won'
+ AND json_extract(r.state,'$.input.contribution')='source'
+ AND json_extract(r.state,'$.decision.at_unix_nanos')<=e.occurred_at_unix_nanos
+ AND json_extract(p.state,'$.terms.active')=1 AND json_extract(p.state,'$.terms.source')=1
+ AND json_extract(p.state,'$.terms.referral_points') BETWEEN 1 AND 1000000
+ AND json_extract(p.state,'$.updated_at')<=e.occurred_at_unix_nanos
+ AND json_extract(p.state,'$.terms.certified_until')>e.occurred_at_unix_nanos
+ AND NOT EXISTS(SELECT 1 FROM crm_sales_partner_program_events n WHERE n.tenant=p.tenant AND n.account_id=p.account_id
+ AND n.version>p.version AND json_extract(n.state,'$.updated_at')<=e.occurred_at_unix_nanos);
+CREATE TABLE crm_sales_referral_credits (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ deal_id TEXT NOT NULL,
+ won_deal_version INTEGER NOT NULL,
+ won_request_id TEXT NOT NULL,
+ registration_id TEXT NOT NULL,
+ registration_version INTEGER NOT NULL,
+ partner_account_id TEXT NOT NULL,
+ program_version INTEGER NOT NULL,
+ points INTEGER NOT NULL CHECK(points BETWEEN 1 AND 1000000),
+ request_id TEXT NOT NULL,
+ awarded_by TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,deal_id),
+ UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,deal_id,won_deal_version) REFERENCES crm_sales_deal_events(tenant,deal_id,deal_version),
+ FOREIGN KEY(tenant,registration_id,registration_version) REFERENCES crm_sales_partner_registration_events(tenant,registration_id,version),
+ FOREIGN KEY(tenant,partner_account_id,program_version) REFERENCES crm_sales_partner_program_events(tenant,account_id,version)
+);
+CREATE TRIGGER crm_sales_referral_credit_guard BEFORE INSERT ON crm_sales_referral_credits BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_sales_referral_eligible e WHERE e.tenant=NEW.tenant AND e.deal_id=NEW.deal_id
+ AND e.won_deal_version=NEW.won_deal_version AND e.won_request_id=NEW.won_request_id
+ AND e.registration_id=NEW.registration_id AND e.registration_version=NEW.registration_version
+ AND e.partner_account_id=NEW.partner_account_id AND e.program_version=NEW.program_version AND e.points=NEW.points)
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.awarded_by AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ THEN RAISE(ABORT,'SALES_REFERRAL_CREDIT_FENCE') END;
+END;
+CREATE TRIGGER crm_sales_referral_credit_no_update BEFORE UPDATE ON crm_sales_referral_credits
+BEGIN SELECT RAISE(ABORT,'SALES_REFERRAL_CREDIT_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_referral_credit_no_delete BEFORE DELETE ON crm_sales_referral_credits
+BEGIN SELECT RAISE(ABORT,'SALES_REFERRAL_CREDIT_RETAINED'); END;
+CREATE TRIGGER crm_sales_referral_credit_audit AFTER INSERT ON crm_sales_referral_credits BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.referral.credit.award',NEW.deal_id,datetime('now'),NEW.request_id,NEW.awarded_by);
+END;

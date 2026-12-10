@@ -26,7 +26,7 @@ function ProgramEditor({accountId}:{accountId:string}){
         return prepareMutation(api.deals.setPartnerProgram,{
           accountId,terms:{program:String(data.get("program")??"").trim(),tier:String(data.get("tier")??"").trim(),
             certificationReference:String(data.get("certification")??"").trim(),certifiedUntil,
-            source:data.has("source"),influence:data.has("influence"),active:data.has("active")},
+            source:data.has("source"),influence:data.has("influence"),active:data.has("active"),referralPoints:Number(data.get("referralPoints")??0)},
           precondition:{idempotencyKey:mutation.key,...(current?{expectedVersion:current.version}:{})}
         },accountId);
       },async()=>{await read.reload();});
@@ -39,6 +39,8 @@ function ProgramEditor({accountId}:{accountId:string}){
       <label><input type="checkbox" name="source" defaultChecked={terms?.source??true}/> Регистрация источника</label>
       <label><input type="checkbox" name="influence" defaultChecked={terms?.influence??true}/> Регистрация влияния</label>
       <label><input type="checkbox" name="active" defaultChecked={terms?.active??true}/> Участие действует</label>
+      <TextField name="referralPoints" label="Баллы за выигрыш по принятому источнику (0 — отключено)" type="number" step={1} min={0} max={1000000} defaultValue={String(terms?.referralPoints??0)} required/>
+      <p>Внутренние неденежные баллы. Не комиссия и не платёж.</p>
       <Button type="submit" disabled={mutation.busy||mutation.pending}>Сохранить участие в программе</Button>
     </form>}
     <MutationNotice state={mutation}/>
