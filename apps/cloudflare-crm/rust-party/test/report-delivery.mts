@@ -7,12 +7,12 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 
 type Fixture={
   dispatch:RpcDispatch;sql:(statement:string,...bindings:(string|number)[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;stale:string;tenantB:string;
+  admin:string;viewer:string;stale:string;inactive:string;tenantB:string;
   runScheduled:(input:{cron:string;scheduledTime:Date})=>Promise<{outcome:string;noRetry:boolean}>;
 };
 const pre=(expectedVersion?:bigint)=>({idempotencyKey:"report-delivery-"+randomUUID(),...(expectedVersion===undefined?{}:{expectedVersion})});
 
-export async function verifyScheduledReportDelivery({dispatch,sql,admin,viewer,stale,tenantB,runScheduled}:Fixture){
+export async function verifyScheduledReportDelivery({dispatch,sql,admin,viewer,stale,inactive,tenantB,runScheduled}:Fixture){
   const sales=DealService.method,member=MemberService.method;
   const revoked=(await sql("SELECT id,report_id,CAST(due_at AS TEXT) due_at FROM crm_sales_report_delivery_intents WHERE tenant=? AND id LIKE 'delivery-revoked-%'","tenant-a"))[0];
   assert.ok(typeof revoked?.id==="string"&&typeof revoked.report_id==="string"&&typeof revoked.due_at==="string");
@@ -21,17 +21,21 @@ export async function verifyScheduledReportDelivery({dispatch,sql,admin,viewer,s
   const reportId=shared.id, dueAtUnixNanos=BigInt(revoked.due_at);
   const viewerMember=(await fixtureRpc(dispatch,member.getMyMembership,viewer,{})).body.member;
   const staleMember=(await fixtureRpc(dispatch,member.getMyMembership,stale,{})).body.member;
-  assert.ok(viewerMember&&staleMember);
+  const inactiveMember=(await fixtureRpc(dispatch,member.getMyMembership,inactive,{})).body.member;
+  assert.ok(viewerMember&&staleMember&&inactiveMember);
   const positive={deliveryId:"delivery-positive-"+randomUUID(),reportId,recipient:{email:viewerMember.email,memberVersion:viewerMember.version},dueAtUnixNanos,precondition:pre()};
   const staleIntent={...positive,deliveryId:"delivery-stale-"+randomUUID(),recipient:{email:staleMember.email,memberVersion:staleMember.version},precondition:pre()};
+  const inactiveIntent={...positive,deliveryId:"delivery-inactive-"+randomUUID(),recipient:{email:inactiveMember.email,memberVersion:inactiveMember.version},precondition:pre()};
   assert.equal((await fixtureRpcError(dispatch,sales.scheduleSalesReportDelivery,admin,{...positive,dueAtUnixNanos:1n,precondition:pre()})).status,400);
   assert.equal((await fixtureRpcError(dispatch,sales.scheduleSalesReportDelivery,tenantB,positive)).status,409);
   const created=(await fixtureRpc(dispatch,sales.scheduleSalesReportDelivery,admin,positive)).body;
   assert.equal(created.delivery?.outcome,Outcome.PENDING);
   await fixtureRpc(dispatch,sales.scheduleSalesReportDelivery,admin,staleIntent);
+  await fixtureRpc(dispatch,sales.scheduleSalesReportDelivery,admin,inactiveIntent);
   await fixtureRpc(dispatch,member.updateMember,admin,{email:staleMember.email,role:MemberRole.ADMIN,precondition:pre(staleMember.version)});
+  await fixtureRpc(dispatch,member.updateMember,admin,{email:inactiveMember.email,active:false,precondition:pre(inactiveMember.version)});
   assert.equal((await fixtureRpc(dispatch,sales.listSalesReportDeliveries,viewer,{reportId})).body.deliveries.length,0);
-  const state=async()=>await sql("SELECT i.id,COALESCE(o.outcome,'pending') outcome FROM crm_sales_report_delivery_intents i LEFT JOIN crm_sales_report_delivery_outcomes o ON o.tenant=i.tenant AND o.delivery_id=i.id WHERE i.tenant=? AND i.id IN (?,?,?) ORDER BY i.id","tenant-a",positive.deliveryId,staleIntent.deliveryId,revoked.id as string);
+  const state=async()=>await sql("SELECT i.id,COALESCE(o.outcome,'pending') outcome FROM crm_sales_report_delivery_intents i LEFT JOIN crm_sales_report_delivery_outcomes o ON o.tenant=i.tenant AND o.delivery_id=i.id WHERE i.tenant=? AND i.id IN (?,?,?,?) ORDER BY i.id","tenant-a",positive.deliveryId,staleIntent.deliveryId,inactiveIntent.deliveryId,revoked.id as string);
   assert.ok((await state()).every(row=>row.outcome==="pending"));
   const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Number(dueAtUnixNanos/1000000n)+1)})).outcome,"ok");
   // A failure in the same D1 statement must roll back terminal rows and audit.
@@ -44,12 +48,14 @@ export async function verifyScheduledReportDelivery({dispatch,sql,admin,viewer,s
   const outcome=new Map((await state()).map(row=>[row.id,row.outcome]));
   assert.equal(outcome.get(positive.deliveryId),"released");
   assert.equal(outcome.get(staleIntent.deliveryId),"excluded");
+  assert.equal(outcome.get(inactiveIntent.deliveryId),"excluded");
   assert.equal(outcome.get(revoked.id),"excluded");
   const revokedResult=(await fixtureRpc(dispatch,sales.listSalesReportDeliveries,admin,{reportId:revoked.report_id})).body.deliveries.find(row=>row.deliveryId===revoked.id);
   assert.equal(revokedResult?.outcome,Outcome.EXCLUDED);
   assert.equal(revokedResult?.exclusionReason,Reason.REVOKED);
   const adminHistory=(await fixtureRpc(dispatch,sales.listSalesReportDeliveries,admin,{reportId})).body.deliveries;
   assert.equal(adminHistory.find(row=>row.deliveryId===staleIntent.deliveryId)?.exclusionReason,Reason.MEMBERSHIP_CHANGED);
+  assert.equal(adminHistory.find(row=>row.deliveryId===inactiveIntent.deliveryId)?.exclusionReason,Reason.MEMBERSHIP_INACTIVE);
   assert.equal(adminHistory.find(row=>row.deliveryId===positive.deliveryId)?.exclusionReason,Reason.UNSPECIFIED);
   const received=(await fixtureRpc(dispatch,sales.listSalesReportDeliveries,viewer,{reportId})).body.deliveries;
   assert.deepEqual(received.map(row=>row.deliveryId),[positive.deliveryId]);
@@ -60,10 +66,11 @@ export async function verifyScheduledReportDelivery({dispatch,sql,admin,viewer,s
   assert.equal(inbox.pageInfo?.nextPageToken??"","");
   assert.equal((await fixtureRpc(dispatch,sales.listSalesReportDeliveries,admin,{})).body.deliveries.some(row=>row.deliveryId===positive.deliveryId),false);
   assert.equal((await fixtureRpc(dispatch,sales.listSalesReportDeliveries,stale,{})).body.deliveries.some(row=>row.deliveryId===staleIntent.deliveryId),false);
+  assert.equal((await fixtureRpcError(dispatch,sales.listSalesReportDeliveries,inactive,{page:{pageSize:1}})).status,401);
   assert.equal((await fixtureRpc(dispatch,sales.listSalesReportDeliveries,tenantB,{})).body.deliveries.length,0);
   assert.equal((await fixtureRpcError(dispatch,sales.listSalesReportDeliveries,admin,{receiptIdempotencyKey:positive.precondition.idempotencyKey})).status,400);
   assert.equal((await fixtureRpc(dispatch,sales.scheduleSalesReportDelivery,admin,positive)).body.receipt?.replayed,true);
-  for(const id of [positive.deliveryId,staleIntent.deliveryId,revoked.id]){
+  for(const id of [positive.deliveryId,staleIntent.deliveryId,inactiveIntent.deliveryId,revoked.id]){
     assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action IN ('sales.report_delivery.released','sales.report_delivery.excluded')","tenant-a",id))[0]?.n,1);
   }
   await assert.rejects(sql("UPDATE crm_sales_report_delivery_outcomes SET outcome='excluded' WHERE tenant=? AND delivery_id=?","tenant-a",positive.deliveryId));
@@ -72,5 +79,5 @@ export async function verifyScheduledReportDelivery({dispatch,sql,admin,viewer,s
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,audit);
   await fixtureRpc(dispatch,member.updateMember,admin,{email:viewerMember.email,active:false,precondition:pre(viewerMember.version)});
   assert.equal((await fixtureRpcError(dispatch,sales.listSalesReportDeliveries,viewer,{reportId})).status,401);
-  console.log(JSON.stringify({event:"crm.wave10.report-delivery",result:"PASS",revoked_before_release:true,membership_recheck:true,atomic_rollback:true,replay:true,read_only:true,tenant_isolation:true}));
+  console.log(JSON.stringify({event:"crm.wave10.report-delivery",result:"PASS",revoked_before_release:true,membership_version_and_active_recheck:true,atomic_rollback:true,replay:true,read_only:true,tenant_isolation:true}));
 }
