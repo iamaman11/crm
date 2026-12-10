@@ -509,6 +509,10 @@ pub struct PerformanceReport {
     // published through the shared Forecast governance projection.
     #[serde(default, skip_serializing_if = "shared_report")]
     pub admin_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_member_version: Option<i64>,
 }
 
 fn shared_report(value: &bool) -> bool {
@@ -516,6 +520,10 @@ fn shared_report(value: &bool) -> bool {
 }
 
 impl PerformanceReport {
+    pub fn restricted(&self) -> bool {
+        self.admin_only || self.recipient_email.is_some()
+    }
+
     pub fn validate_name(name: &str) -> Result<(), SdkError> {
         if name.is_empty()
             || name.trim() != name
@@ -533,7 +541,21 @@ impl PerformanceReport {
         self.quota.validate()?;
         self.actuals.validate(&self.quota)?;
         self.forecast.validate(&self.actuals)?;
-        if self.formula_version != 1
+        let valid_recipient = match (&self.recipient_email, self.recipient_member_version) {
+            (None, None) => true,
+            (Some(email), Some(version)) => {
+                !self.admin_only
+                    && version > 0
+                    && email.len() <= 254
+                    && email.contains('@')
+                    && !email.starts_with("service:")
+                    && email.to_lowercase() == *email
+                    && !email.chars().any(|c| c.is_whitespace() || c.is_control())
+            }
+            _ => false,
+        };
+        if !valid_recipient
+            || self.formula_version != 1
             || self.captured_by.is_empty()
             || self.captured_at.parse::<i64>().ok().is_none_or(|n| n < 0)
             || self
@@ -706,6 +728,8 @@ mod tests {
             actuals,
             actual_candidate_count: 0,
             admin_only: false,
+            recipient_email: None,
+            recipient_member_version: None,
         };
         let mut selected = baseline.clone();
         selected.report_id = "report-b".into();

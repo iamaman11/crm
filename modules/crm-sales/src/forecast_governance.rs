@@ -239,7 +239,7 @@ impl ForecastRevision {
     ) -> Result<Self, SdkError> {
         let version = crate::territories::next_version(prior.map(|p| p.version), expected)?;
         let source = input.source;
-        if source.admin_only
+        if source.restricted()
             || !source.quota.published
             || source.quota.archived
             || source.quota.currency_code != input.currency_code
@@ -360,7 +360,7 @@ impl ForecastRevision {
                 .map(|s| s.adjustment.clone())
                 .collect(),
         )?;
-        if self.source.admin_only
+        if self.source.restricted()
             || !self.source.quota.published
             || self.source.quota.archived
             || scenarios != self.scenarios
@@ -470,6 +470,8 @@ mod tests {
             actuals,
             actual_candidate_count: 0,
             admin_only: false,
+            recipient_email: None,
+            recipient_member_version: None,
         }
     }
 
@@ -496,6 +498,12 @@ mod tests {
     fn restricted_capture_cannot_enter_shared_forecast() {
         let mut source = report();
         source.admin_only = true;
+        let result = ForecastRevision::submit(None, None, input(source), "author", 2);
+        assert!(result.is_err());
+        let mut source = report();
+        source.recipient_email = Some("viewer@example.test".into());
+        source.recipient_member_version = Some(1);
+        assert!(source.validate().is_ok());
         let result = ForecastRevision::submit(None, None, input(source), "author", 2);
         assert!(result.is_err());
     }

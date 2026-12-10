@@ -289,6 +289,21 @@ pub(super) async fn get(
     .transpose()
 }
 
+// A named recipient is tied to a specific active human membership revision.
+// Read and list authorization is evaluated inside the same D1 statement.
+pub(super) async fn get_visible(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    admin: bool,
+    actor: &str,
+) -> Result<Option<PerformanceReport>> {
+    bind(db,
+        "SELECT r.state FROM crm_sales_performance_reports r WHERE r.tenant=?1 AND r.id=?2 AND (?3=1 OR (COALESCE(json_extract(r.state,'$.admin_only'),0)=0 AND (json_extract(r.state,'$.recipient_email') IS NULL OR EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=r.tenant AND m.email=?4 AND m.active=1 AND m.email=json_extract(r.state,'$.recipient_email') AND m.version=json_extract(r.state,'$.recipient_member_version')))))",
+        &[JsValue::from_str(tenant), JsValue::from_str(id), JsValue::from_f64(if admin {1.0} else {0.0}), JsValue::from_str(actor)])?
+        .first::<StateRow>(None).await?.map(|row| decode(&row.state)).transpose()
+}
+
 pub(super) struct SaveContext<'a> {
     pub db: &'a D1Database,
     pub tenant: &'a str,
@@ -310,9 +325,12 @@ pub(super) fn digest(
     quota_id: &str,
     quota_version: i64,
     admin_only: bool,
+    recipient: Option<(&str, i64)>,
 ) -> String {
     // Preserve the exact digest for legacy tenant-shared replay.
-    let bytes = if admin_only {
+    let bytes = if let Some((email, version)) = recipient {
+        serde_json::to_vec(&(report_id, name, quota_id, quota_version, admin_only, email, version))
+    } else if admin_only {
         serde_json::to_vec(&(report_id, name, quota_id, quota_version, true))
     } else {
         serde_json::to_vec(&(report_id, name, quota_id, quota_version))
@@ -375,9 +393,11 @@ pub(super) async fn save(
         JsValue::from_str(ctx.digest),
         JsValue::from_str(ctx.request_id),
         JsValue::from_str(ctx.actor),
+        report.recipient_email.as_deref().map_or(JsValue::NULL, JsValue::from_str),
+        report.recipient_member_version.map_or(JsValue::NULL, |v| JsValue::from_str(&v.to_string())),
     ]);
     let insert = format!(
-        "INSERT INTO crm_sales_performance_reports(tenant,id,quota_id,quota_version,state,idem_key,idem_digest,request_id,actor) SELECT ?1,?8,?9,CAST(?10 AS INTEGER),?11,?12,?13,?14,?15 WHERE ({MEMBERSHIP} AND e.occurred_at_unix_nanos<=CAST(?5 AS INTEGER) AND o.sequence<=CAST(?6 AS INTEGER))=CAST(?7 AS INTEGER) ON CONFLICT(tenant,id) DO NOTHING"
+        "INSERT INTO crm_sales_performance_reports(tenant,id,quota_id,quota_version,state,idem_key,idem_digest,request_id,actor) SELECT ?1,?8,?9,CAST(?10 AS INTEGER),?11,?12,?13,?14,?15 WHERE ({MEMBERSHIP} AND e.occurred_at_unix_nanos<=CAST(?5 AS INTEGER) AND o.sequence<=CAST(?6 AS INTEGER))=CAST(?7 AS INTEGER) AND (?16 IS NULL OR EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=?1 AND m.email=?16 AND m.active=1 AND m.version=CAST(?17 AS INTEGER))) ON CONFLICT(tenant,id) DO NOTHING"
     );
     let mut writes = vec![bind(ctx.db, &insert, &args)?];
     // Chunk JSON payloads, not individual binds. A source row is a frozen
@@ -433,10 +453,11 @@ pub(super) async fn list(
     after: &str,
     size: usize,
     admin: bool,
+    actor: &str,
 ) -> Result<(Vec<PerformanceReport>, String)> {
     let rows = bind(db,
-        "SELECT state FROM crm_sales_performance_reports WHERE tenant=?1 AND id>?2 AND (?3 IS NULL OR quota_id=?3) AND (?5=1 OR COALESCE(json_extract(state,'$.admin_only'),0)=0) ORDER BY id LIMIT ?4",
-        &[JsValue::from_str(tenant), JsValue::from_str(after), quota_id.map_or(JsValue::NULL, JsValue::from_str), JsValue::from_f64((size+1) as f64), JsValue::from_f64(if admin {1.0} else {0.0})])?
+        "SELECT r.state FROM crm_sales_performance_reports r WHERE r.tenant=?1 AND r.id>?2 AND (?3 IS NULL OR r.quota_id=?3) AND (?5=1 OR (COALESCE(json_extract(r.state,'$.admin_only'),0)=0 AND (json_extract(r.state,'$.recipient_email') IS NULL OR EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=r.tenant AND m.email=?6 AND m.active=1 AND m.email=json_extract(r.state,'$.recipient_email') AND m.version=json_extract(r.state,'$.recipient_member_version'))))) ORDER BY r.id LIMIT ?4",
+        &[JsValue::from_str(tenant), JsValue::from_str(after), quota_id.map_or(JsValue::NULL, JsValue::from_str), JsValue::from_f64((size+1) as f64), JsValue::from_f64(if admin {1.0} else {0.0}), JsValue::from_str(actor)])?
         .all().await?.results::<StateRow>()?;
     let more = rows.len() > size;
     let reports = rows

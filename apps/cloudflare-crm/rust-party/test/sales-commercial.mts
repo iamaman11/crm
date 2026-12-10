@@ -829,13 +829,32 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    const downgraded=required((await fixtureRpc(dispatch,member.updateMember,admin,{
      email:reviewer.email,role:MemberRole.VIEWER,precondition:pre("restricted-revoke-role",reviewer.version)
    })).body.member);
+   const addressedId="addressed-report-"+suffix;
+   const addressedIntent={...reportIntent,reportId:addressedId,recipientEmail:reviewer.email,recipientMemberVersion:downgraded.version,precondition:pre("addressed-report")};
    try{
      assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,restrictedRead)).status,404);
      assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{...getReport,baselineReportId:restrictedId})).status,404);
      assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,getReport)).body.report?.reportId,reportId);
      assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,forecastReviewer,{kind:1,scope:{case:"report",value:{reportId:restrictedId}}})).status,403);
+     assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...addressedIntent,recipientMemberVersion:reviewer.version,precondition:pre("addressed-stale")})).status,409);
+     const addressed=(await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,addressedIntent)).body;
+     assert.equal(addressed.report?.recipientEmail,reviewer.email);
+     assert.equal(addressed.report?.recipientMemberVersion,downgraded.version);
+     assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:addressedId})).body.report?.reportId,addressedId);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{reportId:addressedId})).status,404);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,tenantB,{reportId:addressedId})).status,404);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{...getReport,baselineReportId:addressedId})).status,404);
+     assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,forecastReviewer,{kind:1,scope:{case:"report",value:{reportId:addressedId}}})).status,403);
    }finally{
      await fixtureRpc(dispatch,member.updateMember,admin,{email:reviewer.email,role:MemberRole.ADMIN,precondition:pre("restricted-restore-role",downgraded.version)});
+   }
+   const restored=required((await fixtureRpc(dispatch,member.getMyMembership,forecastReviewer,{})).body.member);
+   const downgradedAgain=required((await fixtureRpc(dispatch,member.updateMember,admin,{email:reviewer.email,role:MemberRole.VIEWER,precondition:pre("addressed-revoke",restored.version)})).body.member);
+   try{
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:addressedId})).status,404);
+     assert.equal((await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,addressedIntent)).body.receipt?.replayed,true);
+   }finally{
+     await fixtureRpc(dispatch,member.updateMember,admin,{email:reviewer.email,role:MemberRole.ADMIN,precondition:pre("addressed-restore",downgradedAgain.version)});
    }
    assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,restrictedRead)).body.report?.adminOnly,true);
    console.log(JSON.stringify({event:"crm.w10d.restricted-report",result:"PASS",viewer_denial:true,comparison_denial:true,receipt_denial:true,immutable_visibility:true,keyset:true,role_revocation:true}));

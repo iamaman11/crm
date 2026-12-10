@@ -11,6 +11,7 @@ import {dealHref,salesPerformanceReportHref} from "./routes";
 import {navigateTo} from "./navigation";
 import {SalesForecastGovernance} from "./SalesForecastGovernance";
 import {SalesExportButton} from "./SalesExportButton";
+import {allMembers,humanMember} from "./memberCatalog";
 import styles from "./App.module.css";
 import {forecastCategoryText,probabilitySourceText} from "./DealRecord";
 
@@ -77,6 +78,11 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
   const [draftId,setDraftId]=useState(newId);
   const [name,setName]=useState("");
   const [adminOnly,setAdminOnly]=useState(false);
+  const [recipient,setRecipient]=useState("");
+  const members=useQuery(useCallback(async(signal:AbortSignal)=>isAdmin?allMembers(signal):[],[isAdmin]));
+  const member=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const selectedRecipient=!members.stale&&!members.error?members.data?.find(m=>m.email===recipient&&m.active&&humanMember(m.email)):undefined;
+  const canSee=(r:SalesPerformanceReport)=>isAdmin||(!r.adminOnly&&(!r.recipientEmail||(!member.stale&&!member.error&&member.data?.active&&member.data.email===r.recipientEmail&&member.data.version===r.recipientMemberVersion)));
   const [opened,setOpened]=useState(reportId);
   const [actualAfter,setActualAfter]=useState<SalesQuotaFactCursor>();
   const [forecastAfter,setForecastAfter]=useState("");
@@ -106,11 +112,11 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
     refresh:async marker=>{open(marker.resourceId);await list.reload();}
   });
   const pending=mutation.busy||mutation.pending;
-  const report=!saved.stale&&!saved.error&&saved.data?.report?.reportId===opened&&(isAdmin||!saved.data.report.adminOnly)?saved.data.report:undefined;
+  const report=!saved.stale&&!saved.error&&saved.data?.report?.reportId===opened&&canSee(saved.data.report)?saved.data.report:undefined;
   const code=report?.quota?.configuration?.target?.currencyCode;
-  const visibleReports=!list.stale&&!list.error?list.data?.reports.filter(r=>isAdmin||!r.adminOnly):undefined;
+  const visibleReports=!list.stale&&!list.error?list.data?.reports.filter(canSee):undefined;
   const comparison=!compare.stale&&!compare.error&&compare.data?.comparison?.baseline?.reportId===compareId&&
-    compare.data?.report?.reportId===opened&&(isAdmin||!compare.data.comparison?.baseline?.adminOnly)?compare.data?.comparison:undefined;
+    compare.data?.report?.reportId===opened&&canSee(compare.data.comparison.baseline)?compare.data?.comparison:undefined;
   const delta=comparison?.delta;
   const bridge=comparison?.forecastBridge;
   const snapshotSource=(s:SalesForecastSource|undefined)=>s?<>
@@ -132,12 +138,13 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
       {isAdmin&&<form aria-label="Сохранение коммерческого отчёта" onSubmit={event=>{
         event.preventDefault();const id=draftId;
         void mutation.runIntent(()=>prepareMutation(api.deals.saveSalesPerformanceReport,{
-          reportId:id,name:name.trim(),quotaId,quotaVersion:version,adminOnly,precondition:{idempotencyKey:mutation.key}
+          reportId:id,name:name.trim(),quotaId,quotaVersion:version,adminOnly,...(selectedRecipient?{recipientEmail:selectedRecipient.email,recipientMemberVersion:selectedRecipient.version}:{}),precondition:{idempotencyKey:mutation.key}
         },id),async()=>{setName("");setDraftId(newId());open(id);await list.reload();});
       }}>
         <TextField label="Название отчёта" value={name} disabled={pending} required onChange={event=>{setName(event.target.value);mutation.changed();}}/>
-        <p><label><input type="checkbox" checked={adminOnly} disabled={pending} onChange={event=>{setAdminOnly(event.target.checked);mutation.changed();}}/> Только администраторы</label> · ограниченный снимок нельзя подать в общий прогноз.</p>
-        <Button type="submit" disabled={pending||!name.trim()}>Сохранить коммерческий отчёт</Button>
+        <p><label><input type="checkbox" checked={adminOnly} disabled={pending} onChange={event=>{setAdminOnly(event.target.checked);setRecipient("");mutation.changed();}}/> Только администраторы</label> · ограниченный снимок нельзя подать в общий прогноз.</p>
+        {!adminOnly&&<><SelectField label="Ограничить доступ сотрудником" value={recipient} disabled={pending||members.busy||!!members.error} onChange={event=>{setRecipient(event.target.value);mutation.changed();}}><option value="">Общий отчёт</option>{members.data?.filter(m=>m.active&&humanMember(m.email)).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}</SelectField><QueryNotice query={members}/><p>Администраторы и выбранный сотрудник. Изменение версии его членства прекращает адресный доступ.</p></>}
+        <Button type="submit" disabled={pending||!name.trim()||!!recipient&&!selectedRecipient}>Сохранить коммерческий отчёт</Button>
       </form>}
     </>}
     <MutationNotice state={mutation}/>
@@ -145,7 +152,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
     <QueryNotice query={list}/>
     <ScrollTable label="Сохранённые коммерческие отчёты">
       <table><thead><tr><th scope="col">Отчёт</th><th scope="col">Цель</th><th scope="col">Снимок UTC</th><th scope="col">Выполнение</th><th scope="col">Взвешенное покрытие</th></tr></thead>
-        <tbody>{visibleReports?.map(r=><tr key={r.reportId}><th scope="row"><a href={salesPerformanceReportHref(r.reportId)} onClick={event=>{if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();navigateTo(salesPerformanceReportHref(r.reportId));}}}>{r.name}</a>{r.adminOnly?" · Только администраторы":""}</th>
+        <tbody>{visibleReports?.map(r=><tr key={r.reportId}><th scope="row"><a href={salesPerformanceReportHref(r.reportId)} onClick={event=>{if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();navigateTo(salesPerformanceReportHref(r.reportId));}}}>{r.name}</a>{r.adminOnly?" · Только администраторы":r.recipientEmail?" · Адресный доступ":""}</th>
           <td>{r.quota?.configuration?.name} · v{r.quota?.version.toString()}</td><td>{time(r.capturedAtUnixNanos)}</td><td>{ratio(r.actuals?.attainmentBasisPoints)}</td><td>{ratio(r.forecast?.weightedCoverageBasisPoints)}</td></tr>)}</tbody>
       </table>
       {visibleReports?.length===0&&<p>Сохранённых отчётов нет.</p>}
@@ -161,7 +168,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
         <SalesExportButton key={report.reportId+":actual"} disabled={!saved.data.actualHistoryAvailable} label="Скачать факты CSV" request={{kind:SalesAnalyticsExportKind.REPORT_ACTUALS,scope:{case:"report",value:{reportId:report.reportId}}}}/>
         <SalesExportButton key={report.reportId+":forecast"} label="Скачать прогноз CSV" request={{kind:SalesAnalyticsExportKind.REPORT_FORECAST,scope:{case:"report",value:{reportId:report.reportId}}}}/>
       </div>}
-      {report.adminOnly?<p>Только администраторы. Публикация этого снимка в общем прогнозе недоступна.</p>:<SalesForecastGovernance key={report.reportId} report={report} isAdmin={isAdmin}/>}
+      {(report.adminOnly||report.recipientEmail)?<p>{report.adminOnly?"Только администраторы":"Адресный доступ: "+report.recipientEmail}. Публикация этого снимка в общем прогнозе недоступна.</p>:<SalesForecastGovernance key={report.reportId} report={report} isAdmin={isAdmin}/>}
       <h5>Исторические коммерческие факты</h5>
       {!saved.data.actualHistoryAvailable?<p role="alert">Исходная история больше не подтверждается. Сохранённые итоги не пересчитаны; детализация недоступна.</p>:
         <><ul>{saved.data.actualFacts.map(f=><li key={f.dealId+":"+f.dealVersion.toString()}><a href={dealHref(f.dealId)}>Сделка {f.dealId}</a> · v{f.dealVersion.toString()} · {f.reversal?"Сторно":"Закрытие"} · {f.signedMinorUnits===undefined?"Сумма неизвестна":money(f.signedMinorUnits,code,currencies)}</li>)}</ul>
@@ -176,7 +183,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
         {visibleReports?.filter(r=>r.reportId!==report.reportId&&r.quota?.quotaId===report.quota?.quotaId).map(r=><option key={r.reportId} value={r.reportId}>{r.name}</option>)}
       </SelectField>
       <QueryNotice query={compare}/>
-      {comparison?.baseline&&(isAdmin||!comparison.baseline.adminOnly)&&<section aria-label="Сравнение коммерческих отчётов">
+      {comparison?.baseline&&canSee(comparison.baseline)&&<section aria-label="Сравнение коммерческих отчётов">
         <h5>Базовый отчёт: {comparison.baseline.name}</h5>
         <Summary report={comparison.baseline} currencies={currencies}/>
         {isAdmin&&<>

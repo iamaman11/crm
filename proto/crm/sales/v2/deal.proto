@@ -1210,6 +1210,8 @@ message SalesPerformanceReport {
   uint64 actual_candidate_count = 10;
   // Immutable visibility for this capture. Legacy default is tenant-shared.
   bool admin_only = 11;
+  optional string recipient_email = 12;
+  optional int64 recipient_member_version = 13;
 }
 message PreviewSalesPerformanceReportRequest {
   string quota_id = 1;
@@ -1228,6 +1230,9 @@ message SaveSalesPerformanceReportRequest {
   int64 quota_version = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
   bool admin_only = 6;
+  // Named recipient must match an active human Access membership version.
+  optional string recipient_email = 7;
+  optional int64 recipient_member_version = 8;
 }
 message SaveSalesPerformanceReportResponse {
   SalesPerformanceReport report = 1;

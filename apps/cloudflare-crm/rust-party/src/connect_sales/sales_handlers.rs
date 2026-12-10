@@ -565,17 +565,21 @@ impl SalesV2Service {
             }
         }
         let db = self.d1()?;
-        let report = sales_performance::get(&db, &self.tenant, &id)
+        let report = sales_performance::get_visible(&db, &self.tenant, &id, self.admin, &self.actor)
             .await
             .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_READ_FAILED"))?
-            .filter(|report| self.admin || !report.admin_only)
             .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
         let comparison = if let Some(baseline_id) = input.baseline_report_id.as_deref() {
             let baseline_id = Self::id(baseline_id)?;
-            let baseline = sales_performance::get(&db, &self.tenant, &baseline_id)
-                .await
-                .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_READ_FAILED"))?
-                .filter(|report| self.admin || !report.admin_only)
+            let baseline = sales_performance::get_visible(
+                &db,
+                &self.tenant,
+                &baseline_id,
+                self.admin,
+                &self.actor,
+            )
+            .await
+            .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_READ_FAILED"))?
                 .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
             let (status, delta) = report
                 .compare(&baseline)
@@ -1003,6 +1007,8 @@ impl SalesV2Service {
                 forecast,
                 actual_candidate_count: count,
                 admin_only: false,
+                recipient_email: None,
+                recipient_member_version: None,
             },
             snapshot.sources,
             snapshot.bridge_context,
@@ -1028,6 +1034,8 @@ impl SalesV2Service {
             formula_version: value.formula_version,
             actual_candidate_count: value.actual_candidate_count,
             admin_only: value.admin_only,
+            recipient_email: value.recipient_email,
+            recipient_member_version: value.recipient_member_version,
             actuals: Some(sale_wire::SalesPerformanceActuals {
                 gross_minor_units: a.gross,
                 reversal_minor_units: a.reversals,
@@ -2311,12 +2319,24 @@ impl sale_wire::DealService for SalesV2Service {
         let id = Self::id(&input.report_id)?;
         let quota_id = Self::id(&input.quota_id)?;
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let recipient = match (input.recipient_email.as_deref(), input.recipient_member_version) {
+            (None, None) => None,
+            (Some(email), Some(version))
+                if !input.admin_only
+                    && version > 0
+                    && access_members::email(email).ok().as_deref() == Some(email) =>
+            {
+                Some((email, version))
+            }
+            _ => return Err(ConnectError::invalid_argument("SALES_REPORT_RECIPIENT_INVALID")),
+        };
         let digest = sales_performance::digest(
             &id,
             &input.name,
             &quota_id,
             input.quota_version,
             input.admin_only,
+            recipient,
         );
         let db = self.d1()?;
         let ctx = sales_performance::SaveContext {
@@ -2339,10 +2359,21 @@ impl sale_wire::DealService for SalesV2Service {
         let saved = if let Some(saved) = prior {
             saved
         } else {
+            if let Some((email, version)) = recipient {
+                if access_members::member_version(&db, &self.tenant, email)
+                    .await
+                    .map_err(|_| preparation())?
+                    != Some(version)
+                {
+                    return Err(ConnectError::aborted("SALES_REPORT_RECIPIENT_VERSION_CONFLICT"));
+                }
+            }
             let (mut report, sources, bridge_context) = self
                 .capture_performance(&quota_id, input.quota_version, id, input.name, None)
                 .await?;
             report.admin_only = input.admin_only;
+            report.recipient_email = recipient.map(|(email, _)| email.to_owned());
+            report.recipient_member_version = recipient.map(|(_, version)| version);
             sales_performance::save(&ctx, report, &sources, &bridge_context)
                 .await
                 .map_err(|_| preparation())?
@@ -2393,6 +2424,7 @@ impl sale_wire::DealService for SalesV2Service {
             &input.page.page_token,
             size,
             self.admin,
+            &self.actor,
         )
         .await
         .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_LIST_FAILED"))?;
