@@ -164,6 +164,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             &key,
             expected,
             &self.request_id,
+            Some(draft.draft_version),
         )
         .await?;
         RpcResponse::ok(auto_wire::PublishAutomationDraftResponse {
@@ -382,6 +383,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             &key,
             expected,
             &self.request_id,
+            None,
         )
         .await?;
         RpcResponse::ok(auto_wire::PutAutomationRuleResponse {

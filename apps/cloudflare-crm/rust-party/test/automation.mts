@@ -72,16 +72,27 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,admin,{
      ...save,precondition:{idempotencyKey:"draft-stale-save-"+suffix,expectedVersion:1n}
    })).status,409);
+   // An identical candidate in a different saved revision is a different publication intent.
+   const v3=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{
+     ...save,candidate:{...candidate,taskSubject:"Second "+suffix},precondition:{idempotencyKey:"draft-v3-"+suffix,expectedVersion:2n}
+   });
+   assert.equal(v3.status,200,formatRpcFailure(v3));assert.equal(v3.body.draft?.draftVersion,3n);
+   const beforePublication=await draftRows(),auditBeforePublication=await auditCount();
+   assert.deepEqual(beforePublication.slice(0,2),beforeFault);
    const publish={ruleId,draftVersion:2n,precondition:{idempotencyKey:"draft-publish-"+suffix}};
    assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,viewer,publish)).status,403);
    const p=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,publish);
    assert.equal(p.status,200,formatRpcFailure(p));assert.equal(p.body.rule?.taskSubject,"Second "+suffix);
    assert.equal((await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,publish)).body.receipt?.replayed,true);
+   assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,admin,{...publish,draftVersion:3n})).status,409);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...candidate,taskSubject:"Second "+suffix,precondition:publish.precondition
+   })).status,409);
    assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,admin,{...publish,draftVersion:1n,precondition:{idempotencyKey:"draft-stale-"+suffix}})).status,409);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationDraft,admin,{ruleId})).body.draft?.currentPublishedVersion,1n);
    assert.equal((await published()).length,1);
-   assert.deepEqual(await draftRows(),beforeFault);
-   assert.deepEqual(await auditCount(),auditBeforeFault);
+   assert.deepEqual(await draftRows(),beforePublication);
+   assert.deepEqual(await auditCount(),auditBeforePublication);
  }
  // P185 bounded: exact assignment events for account-linked Support Cases.
  {

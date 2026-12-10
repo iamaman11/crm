@@ -608,9 +608,16 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         schedule_local_start: row.schedule_local_start.clone(),
     }
 }
-fn digest(input: &RuleInput, version: Option<i64>) -> Result<String, ConnectError> {
-    let bytes = serde_json::to_vec(&json!(["put_automation_rule", input, version]))
-        .map_err(|_| storage())?;
+fn digest(
+    input: &RuleInput,
+    version: Option<i64>,
+    draft_version: Option<i64>,
+) -> Result<String, ConnectError> {
+    let intent = match draft_version {
+        Some(draft) => json!(["publish_automation_draft", input, version, draft]),
+        None => json!(["put_automation_rule", input, version]),
+    };
+    let bytes = serde_json::to_vec(&intent).map_err(|_| storage())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 async fn receipt(
@@ -816,7 +823,7 @@ impl DraftRow {
 fn draft_candidate(input: RuleInput, version: i64) -> RuleRow {
     RuleRow {
         rule_id: input.rule_id,
-        version: version,
+        version,
         trigger: input.trigger,
         enabled: i64::from(input.enabled),
         task_subject: input.task_subject,
@@ -1009,6 +1016,7 @@ pub(super) async fn put(
     key: &str,
     expected: Option<i64>,
     request_id: &str,
+    draft_version: Option<i64>,
 ) -> Result<RuleSaved, ConnectError> {
     let tenant = &principal.tenant;
     let next_version = match expected {
@@ -1018,7 +1026,7 @@ pub(super) async fn put(
     .filter(|version| *version > 0)
     .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_RULE_VERSION_INVALID"))?;
     let _checked = normalize_rule(&mut input, next_version)?;
-    let hash = digest(&input, expected)?;
+    let hash = digest(&input, expected, draft_version)?;
     let schedule_occurrences_json =
         serde_json::to_string(&calendar_occurrences(&input)?).map_err(|_| storage())?;
     if let Some(prior) = receipt(db, tenant, key).await.map_err(|_| storage())? {
