@@ -77,7 +77,31 @@ export async function verifyScheduledReportDelivery({dispatch,sql,admin,viewer,s
   const audit=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
   await fixtureRpc(dispatch,sales.listSalesReportDeliveries,viewer,{reportId,page:{pageSize:1}});
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,audit);
+  // C238/P458: obtain a real source reference from an already saved shared
+  // report; a cached report must never substitute for the live Deal owner.
+  const source=(await sql("SELECT r.id report_id,f.deal_id FROM crm_sales_performance_reports r JOIN crm_sales_performance_forecast_sources f ON f.tenant=r.tenant AND f.report_id=r.id JOIN crm_sales_deal_records d ON d.tenant=f.tenant AND d.id=f.deal_id WHERE r.tenant=? AND COALESCE(json_extract(r.state,'$.admin_only'),0)=0 AND json_extract(r.state,'$.recipient_email') IS NULL AND COALESCE(json_array_length(r.state,'$.recipients'),0)=0 AND f.deal_id=(SELECT MIN(fs0.deal_id) FROM crm_sales_performance_forecast_sources fs0 WHERE fs0.tenant=r.tenant AND fs0.report_id=r.id) ORDER BY r.id LIMIT 1","tenant-a"))[0];
+  assert.ok(typeof source?.report_id==="string"&&typeof source.deal_id==="string");
+  const sourceRead={reportId:source.report_id,pageSize:1};
+  const frozen=(await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,sourceRead)).body;
+  const cached=frozen.forecastSources[0];
+  assert.equal(cached?.dealId,source.deal_id);
+  assert.ok(cached);
+  const target={dealId:cached.dealId};
+  const original=(await fixtureRpc(dispatch,sales.getDeal,viewer,target)).body;
+  assert.equal(original.deal?.dealId,target.dealId);
+  assert.deepEqual((await fixtureRpc(dispatch,sales.getDeal,admin,target)).body.deal,original.deal);
+  assert.equal((await fixtureRpcError(dispatch,sales.getDeal,tenantB,target)).status,404);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,audit);
   await fixtureRpc(dispatch,member.updateMember,admin,{email:viewerMember.email,active:false,precondition:pre(viewerMember.version)});
+  const afterRevoke=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
   assert.equal((await fixtureRpcError(dispatch,sales.listSalesReportDeliveries,viewer,{reportId})).status,401);
+  assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,sourceRead)).status,401);
+  assert.equal((await fixtureRpcError(dispatch,sales.getDeal,viewer,target)).status,401);
+  const retained=(await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,sourceRead)).body;
+  assert.deepEqual(retained.report,frozen.report);
+  assert.deepEqual(retained.forecastSources,frozen.forecastSources);
+  assert.deepEqual((await fixtureRpc(dispatch,sales.getDeal,admin,target)).body.deal,original.deal);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,afterRevoke);
+  console.log(JSON.stringify({event:"crm.wave10.live-source-drilldown",result:"PASS",cached_source:true,current_membership:true,cross_tenant_denial:true,admin_source_unchanged:true,no_read_audit:true}));
   console.log(JSON.stringify({event:"crm.wave10.report-delivery",result:"PASS",revoked_before_release:true,membership_version_and_active_recheck:true,atomic_rollback:true,replay:true,read_only:true,tenant_isolation:true}));
 }
