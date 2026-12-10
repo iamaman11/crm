@@ -492,6 +492,56 @@ impl ForecastCoverage {
     }
 }
 
+/// Immutable presentation selection; never a new source of business facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportMetricField {
+    Target,
+    Net,
+    Remaining,
+    Attainment,
+    WonCount,
+    LostCount,
+    OpenForecast,
+    WeightedForecast,
+    WeightedCoverage,
+    UnknownHistoryCount,
+    OtherCurrencyCount,
+    RecipientCount,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportMetricUnit {
+    Money,
+    WeightedMoney,
+    BasisPoints,
+    Count,
+}
+
+impl ReportMetricField {
+    pub fn unit(self) -> ReportMetricUnit {
+        use ReportMetricUnit as Unit;
+        match self {
+            Self::Target | Self::Net | Self::Remaining | Self::OpenForecast => Unit::Money,
+            Self::WeightedForecast => Unit::WeightedMoney,
+            Self::Attainment | Self::WeightedCoverage => Unit::BasisPoints,
+            Self::WonCount | Self::LostCount | Self::UnknownHistoryCount | Self::OtherCurrencyCount | Self::RecipientCount => Unit::Count,
+        }
+    }
+
+    pub fn admin_only(self) -> bool {
+        self == Self::RecipientCount
+    }
+
+    pub fn valid_selection(fields: &[Self]) -> bool {
+        fields.len() <= 12
+            && fields
+                .iter()
+                .enumerate()
+                .all(|(index, field)| !fields[..index].contains(field))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PerformanceReport {
@@ -515,6 +565,8 @@ pub struct PerformanceReport {
     pub recipient_member_version: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recipients: Vec<ReportRecipient>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metric_fields: Vec<ReportMetricField>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -545,6 +597,34 @@ fn shared_report(value: &bool) -> bool {
 impl PerformanceReport {
     pub fn restricted(&self) -> bool {
         self.admin_only || self.recipient_email.is_some() || !self.recipients.is_empty()
+    }
+
+    /// Evaluate only selected fields against this immutable capture. The
+    /// audience count is administrative metadata, never a Viewer metric.
+    pub fn metric_projection(&self, admin: bool) -> Vec<(ReportMetricField, Option<String>)> {
+        use ReportMetricField as Field;
+        self.metric_fields
+            .iter()
+            .copied()
+            .filter(|field| admin || !field.admin_only())
+            .map(|field| {
+                let value = match field {
+                    Field::Target => Some(self.quota.target_minor_units.clone()),
+                    Field::Net => Some(self.actuals.net.clone()),
+                    Field::Remaining => Some(self.actuals.remaining.clone()),
+                    Field::Attainment => Some(self.actuals.attainment.clone()),
+                    Field::WonCount => Some(self.actuals.won_count.to_string()),
+                    Field::LostCount => Some(self.actuals.lost_count.to_string()),
+                    Field::OpenForecast => Some(self.forecast.open.clone()),
+                    Field::WeightedForecast => Some(self.forecast.weighted.clone()),
+                    Field::WeightedCoverage => self.forecast.weighted_coverage.clone(),
+                    Field::UnknownHistoryCount => Some(self.actuals.unknown_history_count.to_string()),
+                    Field::OtherCurrencyCount => Some(self.forecast.other_currency_count.to_string()),
+                    Field::RecipientCount => Some((self.recipients.len() + usize::from(self.recipient_email.is_some())).to_string()),
+                };
+                (field, value)
+            })
+            .collect()
     }
 
     pub fn validate_name(name: &str) -> Result<(), SdkError> {
@@ -589,6 +669,7 @@ impl PerformanceReport {
                     .all(|pair| pair[0].email < pair[1].email));
         if !valid_recipient
             || !valid_group
+            || !ReportMetricField::valid_selection(&self.metric_fields)
             || self.formula_version != 1
             || self.captured_by.is_empty()
             || self.captured_at.parse::<i64>().ok().is_none_or(|n| n < 0)
@@ -765,6 +846,7 @@ mod tests {
             recipient_email: None,
             recipient_member_version: None,
             recipients: Vec::new(),
+            metric_fields: Vec::new(),
         };
         let mut selected = baseline.clone();
         selected.report_id = "report-b".into();

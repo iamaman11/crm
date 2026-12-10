@@ -3,6 +3,76 @@
 use super::*;
 use crate::diagnostics;
 
+fn metric_field_domain(
+    field: &buffa::EnumValue<sale_wire::SalesReportMetricField>,
+) -> std::result::Result<crm_sales::ReportMetricField, ConnectError> {
+    use crm_sales::ReportMetricField as D;
+    use sale_wire::SalesReportMetricField as W;
+    match field {
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_TARGET) => Ok(D::Target),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_NET) => Ok(D::Net),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_REMAINING) => Ok(D::Remaining),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_ATTAINMENT) => Ok(D::Attainment),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_WON_COUNT) => Ok(D::WonCount),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_LOST_COUNT) => Ok(D::LostCount),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_OPEN_FORECAST) => Ok(D::OpenForecast),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_WEIGHTED_FORECAST) => Ok(D::WeightedForecast),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_WEIGHTED_COVERAGE) => Ok(D::WeightedCoverage),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_UNKNOWN_HISTORY_COUNT) => Ok(D::UnknownHistoryCount),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_OTHER_CURRENCY_COUNT) => Ok(D::OtherCurrencyCount),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_RECIPIENT_COUNT) => Ok(D::RecipientCount),
+        _ => Err(ConnectError::invalid_argument("SALES_REPORT_METRIC_FIELD_INVALID")),
+    }
+}
+
+fn metric_field_wire(field: crm_sales::ReportMetricField) -> sale_wire::SalesReportMetricField {
+    use crm_sales::ReportMetricField as D;
+    use sale_wire::SalesReportMetricField as W;
+    match field {
+        D::Target => W::SALES_REPORT_METRIC_FIELD_TARGET,
+        D::Net => W::SALES_REPORT_METRIC_FIELD_NET,
+        D::Remaining => W::SALES_REPORT_METRIC_FIELD_REMAINING,
+        D::Attainment => W::SALES_REPORT_METRIC_FIELD_ATTAINMENT,
+        D::WonCount => W::SALES_REPORT_METRIC_FIELD_WON_COUNT,
+        D::LostCount => W::SALES_REPORT_METRIC_FIELD_LOST_COUNT,
+        D::OpenForecast => W::SALES_REPORT_METRIC_FIELD_OPEN_FORECAST,
+        D::WeightedForecast => W::SALES_REPORT_METRIC_FIELD_WEIGHTED_FORECAST,
+        D::WeightedCoverage => W::SALES_REPORT_METRIC_FIELD_WEIGHTED_COVERAGE,
+        D::UnknownHistoryCount => W::SALES_REPORT_METRIC_FIELD_UNKNOWN_HISTORY_COUNT,
+        D::OtherCurrencyCount => W::SALES_REPORT_METRIC_FIELD_OTHER_CURRENCY_COUNT,
+        D::RecipientCount => W::SALES_REPORT_METRIC_FIELD_RECIPIENT_COUNT,
+    }
+}
+
+fn metric_projection(
+    report: &crm_sales::PerformanceReport,
+    admin: bool,
+) -> Vec<sale_wire::SalesReportMetric> {
+    use crm_sales::ReportMetricUnit as D;
+    use sale_wire::SalesReportMetricUnit as W;
+    report
+        .metric_projection(admin)
+        .into_iter()
+        .map(|(field, exact_value)| {
+            let unit = field.unit();
+            sale_wire::SalesReportMetric {
+                field: metric_field_wire(field).into(),
+                unit: match unit {
+                    D::Money => W::SALES_REPORT_METRIC_UNIT_MINOR_UNITS,
+                    D::WeightedMoney => W::SALES_REPORT_METRIC_UNIT_WEIGHTED_MINOR_UNITS,
+                    D::BasisPoints => W::SALES_REPORT_METRIC_UNIT_BASIS_POINTS,
+                    D::Count => W::SALES_REPORT_METRIC_UNIT_COUNT,
+                }
+                .into(),
+                exact_value,
+                currency_code: matches!(unit, D::Money | D::WeightedMoney)
+                    .then(|| report.quota.currency_code.clone()),
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
 fn delivery_wire(
     row: crate::sales_report_delivery::Delivery,
 ) -> std::result::Result<sale_wire::SalesReportDelivery, ConnectError> {
@@ -811,7 +881,9 @@ impl SalesV2Service {
         )
         .await
         .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_FORECAST_READ_FAILED"))?;
+        let metrics = metric_projection(&report, self.admin);
         Ok(sale_wire::GetSalesPerformanceReportResponse {
+            metrics,
             report: Some(self.visible_report_wire(report)?).into(),
             confirmed_mutation: confirmed_mutation.into(),
             actual_history_available,
@@ -1101,6 +1173,7 @@ impl SalesV2Service {
                 recipient_email: None,
                 recipient_member_version: None,
                 recipients: Vec::new(),
+                metric_fields: Vec::new(),
             },
             snapshot.sources,
             snapshot.bridge_context,
@@ -1138,6 +1211,7 @@ impl SalesV2Service {
             admin_only: value.admin_only,
             recipient_email: value.recipient_email,
             recipient_member_version: value.recipient_member_version,
+            metric_fields: value.metric_fields.into_iter().map(|field| metric_field_wire(field).into()).collect(),
             recipients: value
                 .recipients
                 .into_iter()
@@ -2471,6 +2545,10 @@ impl sale_wire::DealService for SalesV2Service {
                 "SALES_REPORT_RECIPIENT_INVALID",
             ));
         }
+        let metric_fields = input.metric_fields.iter().map(metric_field_domain).collect::<std::result::Result<Vec<_>, _>>()?;
+        if !crm_sales::ReportMetricField::valid_selection(&metric_fields) {
+            return Err(ConnectError::invalid_argument("SALES_REPORT_METRIC_SELECTION_INVALID"));
+        }
         let digest = sales_performance::digest(
             &id,
             &input.name,
@@ -2480,6 +2558,7 @@ impl sale_wire::DealService for SalesV2Service {
             recipient,
             &recipients,
         );
+        let digest = sales_performance::metric_digest(digest, &metric_fields);
         let db = self.d1()?;
         let ctx = sales_performance::SaveContext {
             db: &db,
@@ -2529,6 +2608,7 @@ impl sale_wire::DealService for SalesV2Service {
             report.recipient_email = recipient.map(|(email, _)| email.to_owned());
             report.recipient_member_version = recipient.map(|(_, version)| version);
             report.recipients = recipients;
+            report.metric_fields = metric_fields;
             sales_performance::save(&ctx, report, &sources, &bridge_context)
                 .await
                 .map_err(|_| preparation())?

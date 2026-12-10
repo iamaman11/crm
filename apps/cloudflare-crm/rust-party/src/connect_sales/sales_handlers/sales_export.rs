@@ -768,9 +768,11 @@ impl SalesV2Service {
                 let compare = bridge_export || kind == Kind::SALES_ANALYTICS_EXPORT_KIND_COMPARISON;
                 let actual = kind == Kind::SALES_ANALYTICS_EXPORT_KIND_REPORT_ACTUALS;
                 let sources = kind == Kind::SALES_ANALYTICS_EXPORT_KIND_REPORT_FORECAST;
+                let selected = kind == Kind::SALES_ANALYTICS_EXPORT_KIND_REPORT_METRICS;
                 if (!compare
                     && !actual
                     && !sources
+                    && !selected
                     && kind != Kind::SALES_ANALYTICS_EXPORT_KIND_REPORT)
                     || compare != scope.baseline_report_id.is_some()
                 {
@@ -788,6 +790,45 @@ impl SalesV2Service {
                 };
                 let mut page = self.read_performance_report(request.clone()).await?;
                 let r = page.report.as_option().ok_or_else(malformed)?;
+                if selected {
+                    if r.metric_fields.is_empty() {
+                        return Err(invalid());
+                    }
+                    csv.fields(
+                        "report",
+                        &r.report_id,
+                        [
+                            ("formula_version", n(r.formula_version)),
+                            ("captured_at_unix_nanos", n(r.captured_at_unix_nanos)),
+                            ("event_sequence", n(r.event_sequence)),
+                            ("quota_id", t(&r.quota.as_option().ok_or_else(malformed)?.quota_id)),
+                            ("quota_version", n(r.quota.as_option().ok_or_else(malformed)?.version)),
+                        ],
+                    )?;
+                    for metric in &page.metrics {
+                        use sale_wire::SalesReportMetricField as Field;
+                        let key = match metric.field {
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_TARGET) => "target",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_NET) => "net",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_REMAINING) => "remaining",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_ATTAINMENT) => "attainment",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_WON_COUNT) => "won_count",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_LOST_COUNT) => "lost_count",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_OPEN_FORECAST) => "open_forecast",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_WEIGHTED_FORECAST) => "weighted_forecast",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_WEIGHTED_COVERAGE) => "weighted_coverage",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_UNKNOWN_HISTORY_COUNT) => "unknown_history_count",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_OTHER_CURRENCY_COUNT) => "other_currency_count",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_RECIPIENT_COUNT) => "recipient_count",
+                            _ => return Err(malformed()),
+                        };
+                        csv.field("metric", &r.report_id, key, opt(metric.exact_value.as_deref()))?;
+                        if let Some(currency) = &metric.currency_code {
+                            csv.field("metric_currency", &r.report_id, key, t(currency))?;
+                        }
+                    }
+                    return Ok(csv.finish("crm-sales-report-metrics.csv"));
+                }
                 report(&mut csv, "report", r)?;
                 let actual_candidate_count = r.actual_candidate_count;
                 csv.field(

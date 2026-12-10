@@ -473,6 +473,7 @@ mod tests {
             recipient_email: None,
             recipient_member_version: None,
             recipients: Vec::new(),
+            metric_fields: Vec::new(),
         }
     }
 

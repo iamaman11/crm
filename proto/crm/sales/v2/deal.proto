@@ -1197,6 +1197,37 @@ message SalesForecastCoverage {
   uint64 other_currency_count = 10;
   repeated SalesForecastBucket buckets = 11;
 }
+// Stable semantic allowlist for a saved commercial report presentation.
+enum SalesReportMetricField {
+  SALES_REPORT_METRIC_FIELD_UNSPECIFIED = 0;
+  SALES_REPORT_METRIC_FIELD_TARGET = 1;
+  SALES_REPORT_METRIC_FIELD_NET = 2;
+  SALES_REPORT_METRIC_FIELD_REMAINING = 3;
+  SALES_REPORT_METRIC_FIELD_ATTAINMENT = 4;
+  SALES_REPORT_METRIC_FIELD_WON_COUNT = 5;
+  SALES_REPORT_METRIC_FIELD_LOST_COUNT = 6;
+  SALES_REPORT_METRIC_FIELD_OPEN_FORECAST = 7;
+  SALES_REPORT_METRIC_FIELD_WEIGHTED_FORECAST = 8;
+  SALES_REPORT_METRIC_FIELD_WEIGHTED_COVERAGE = 9;
+  SALES_REPORT_METRIC_FIELD_UNKNOWN_HISTORY_COUNT = 10;
+  SALES_REPORT_METRIC_FIELD_OTHER_CURRENCY_COUNT = 11;
+  SALES_REPORT_METRIC_FIELD_RECIPIENT_COUNT = 12;
+}
+enum SalesReportMetricUnit {
+  SALES_REPORT_METRIC_UNIT_UNSPECIFIED = 0;
+  SALES_REPORT_METRIC_UNIT_MINOR_UNITS = 1;
+  SALES_REPORT_METRIC_UNIT_WEIGHTED_MINOR_UNITS = 2;
+  SALES_REPORT_METRIC_UNIT_BASIS_POINTS = 3;
+  SALES_REPORT_METRIC_UNIT_COUNT = 4;
+}
+message SalesReportMetric {
+  SalesReportMetricField field = 1;
+  SalesReportMetricUnit unit = 2;
+  // Absent means the selected metric is not applicable, never a fabricated zero.
+  optional string exact_value = 3;
+  optional string currency_code = 4;
+}
+
 message SalesPerformanceReport {
   string report_id = 1;
   string name = 2;
@@ -1213,6 +1244,7 @@ message SalesPerformanceReport {
   optional string recipient_email = 12;
   optional int64 recipient_member_version = 13;
   repeated SalesReportRecipient recipients = 14;
+  repeated SalesReportMetricField metric_fields = 15;
 }
 message SalesReportRecipient {
   string email = 1;
@@ -1240,6 +1272,8 @@ message SaveSalesPerformanceReportRequest {
   optional int64 recipient_member_version = 8;
   // Up to 20 distinct active members; mutually exclusive with legacy single recipient.
   repeated SalesReportRecipient recipients = 9;
+  // Empty retains legacy presentation; order is immutable.
+  repeated SalesReportMetricField metric_fields = 10;
 }
 message SaveSalesPerformanceReportResponse {
   SalesPerformanceReport report = 1;
@@ -1371,6 +1405,8 @@ message GetSalesPerformanceReportResponse {
   SalesPerformanceComparison comparison = 8;
   SalesReportRecipientRevocation recipient_revocation = 9;
   repeated SalesReportRecipientRevocation recipient_revocations = 10;
+  // Selected fields visible to the current authorized caller.
+  repeated SalesReportMetric metrics = 11;
 }
 message ListSalesPerformanceReportsRequest {
   crm.core.v2.PageRequest page = 1;
@@ -1392,6 +1428,7 @@ enum SalesAnalyticsExportKind {
   SALES_ANALYTICS_EXPORT_KIND_HISTORY = 7;
   SALES_ANALYTICS_EXPORT_KIND_HISTORY_DETAIL = 8;
   SALES_ANALYTICS_EXPORT_KIND_FORECAST_BRIDGE = 9;
+  SALES_ANALYTICS_EXPORT_KIND_REPORT_METRICS = 10;
 }
 message SalesReportExportScope {
   string report_id = 1;

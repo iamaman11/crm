@@ -62,7 +62,8 @@ export { SalesForecastDecision, SalesForecastAction } from "../gen/crm/sales/v2/
 export type { SalesForecastRevision, SalesForecastAdjustment } from "../gen/crm/sales/v2/deal_pb.js";
 export type { SalesPerformanceReport, GetSalesPerformanceReportResponse, PreviewSalesPerformanceReportResponse, SalesForecastSource } from "../gen/crm/sales/v2/deal_pb.js";
 export type { ExportSalesAnalyticsRequest, ExportSalesAnalyticsResponse } from "../gen/crm/sales/v2/deal_pb.js";
-export { SalesAnalyticsExportKind, SalesReportDeliveryOutcome } from "../gen/crm/sales/v2/deal_pb.js";
+export { SalesAnalyticsExportKind, SalesReportDeliveryOutcome, SalesReportMetricField, SalesReportMetricUnit } from "../gen/crm/sales/v2/deal_pb.js";
+export type { SalesReportMetric } from "../gen/crm/sales/v2/deal_pb.js";
 export type { GetSalesScorecardRequest, GetSalesScorecardResponse, SalesScorecardCell, SalesScorecardBucket, SalesScorecardDetailRequest, SalesScorecardDetail } from "../gen/crm/sales/v2/deal_pb.js";
 export { SalesForecastDisposition, SalesQuotaCadence, SalesPerformanceComparisonStatus, SalesScorecardAxis } from "../gen/crm/sales/v2/deal_pb.js";
 export type { CommercialCloseFact, DealEvent } from "../gen/crm/sales/v2/deal_pb.js";

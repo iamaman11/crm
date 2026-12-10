@@ -462,6 +462,17 @@ pub(super) fn digest(
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// Preserve the legacy digest when no presentation selection was saved.
+pub(super) fn metric_digest(base: String, fields: &[crm_sales::ReportMetricField]) -> String {
+    if fields.is_empty() {
+        return base;
+    }
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&("sales-report-metrics-v1", base, fields)).expect("typed metric selection"))
+    )
+}
+
 pub(super) async fn replay(
     ctx: &SaveContext<'_>,
 ) -> Result<Option<std::result::Result<Saved, Failure>>> {
