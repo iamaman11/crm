@@ -706,6 +706,7 @@ fn history_csv_window(
                     opt(stage.conversion_basis_points),
                 ),
                 ("loss_basis_points", opt(stage.loss_basis_points)),
+                ("retention_basis_points", opt(stage.retention_basis_points)),
             ],
         )?;
         history_csv_duration(

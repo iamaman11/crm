@@ -259,6 +259,7 @@ pub struct HistoryStage {
     pub conversion_denominator: u64,
     pub conversion_basis_points: Option<u32>,
     pub loss_basis_points: Option<u32>,
+    pub retention_basis_points: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -586,6 +587,10 @@ impl HistoryAccumulator {
                 let loss_basis_points = (conversion_denominator > 0).then(|| {
                     (u128::from(stats.lost) * 10_000 / u128::from(conversion_denominator)) as u32
                 });
+                let retention_basis_points = (conversion_denominator > 0).then(|| {
+                    (u128::from(stats.open_at_cutoff) * 10_000
+                        / u128::from(conversion_denominator)) as u32
+                });
                 HistoryStage {
                     pipeline_id,
                     stage_id,
@@ -602,6 +607,7 @@ impl HistoryAccumulator {
                     conversion_denominator,
                     conversion_basis_points,
                     loss_basis_points,
+                    retention_basis_points,
                 }
             })
             .collect();
@@ -793,6 +799,63 @@ mod tests {
         assert_eq!(later.cohort.total(), 0);
         assert!(!later.complete);
         assert_eq!(previous_history_period(&next).unwrap(), period);
+    }
+
+    #[test]
+    fn stage_cohort_counts_backward_return_and_open_retention() {
+        use DealStatus::Open;
+        use HistoryKind::{Created, Moved};
+        let date = QuotaDate {
+            year: 2026,
+            month: 11,
+            day: 1,
+        };
+        let period = QuotaPeriod::new(date, date, "UTC".into(), QuotaCadence::Custom).unwrap();
+        let (lo, _) = period.bounds().unwrap();
+        let second = 1_000_000_000;
+        let history = DealHistory {
+            id: "return".into(),
+            pipeline_id: "p".into(),
+            version: 3,
+            created_at: lo,
+            events: vec![
+                event(1, Created, lo, Open, None, "lead", None),
+                event(2, Moved, lo + second, Open, Some(Open), "offer", Some("lead")),
+                event(3, Moved, lo + 2 * second, Open, Some(Open), "lead", Some("offer")),
+            ],
+        };
+        let mut accumulator = HistoryAccumulator::new(&period, lo + 3 * second, 10).unwrap();
+        accumulator.add(&history);
+        let result = accumulator.finish();
+        assert_eq!(result.total_deals, 1);
+        assert_eq!(result.unknown_history, 0);
+        let lead = result
+            .stages
+            .iter()
+            .find(|stage| stage.stage_id == "lead")
+            .unwrap();
+        assert_eq!(lead.entered, 2);
+        assert_eq!(lead.moved_out, 1);
+        assert_eq!(lead.advanced, 1);
+        assert_eq!(lead.open_at_cutoff, 1);
+        assert_eq!(lead.retention_basis_points, Some(5_000));
+        assert_eq!(lead.conversion_numerator, 1);
+        assert_eq!(lead.conversion_denominator, 2);
+        assert_eq!(lead.conversion_basis_points, Some(5_000));
+        let offer = result
+            .stages
+            .iter()
+            .find(|stage| stage.stage_id == "offer")
+            .unwrap();
+        assert_eq!(offer.entered, 1);
+        assert_eq!(offer.moved_out, 1);
+        assert_eq!(offer.returned, 1);
+        assert_eq!(offer.advanced, 0);
+        assert_eq!(offer.open_at_cutoff, 0);
+        assert_eq!(offer.retention_basis_points, Some(0));
+        assert_eq!(offer.conversion_numerator, 0);
+        assert_eq!(offer.conversion_denominator, 1);
+        assert_eq!(offer.conversion_basis_points, Some(0));
     }
 
     #[test]

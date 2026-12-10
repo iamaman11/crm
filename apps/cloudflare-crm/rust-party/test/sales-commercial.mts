@@ -319,6 +319,7 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(leadFunnel.conversionDenominator,6n);
    assert.equal(leadFunnel.conversionBasisPoints,3333);
    assert.equal(leadFunnel.lossBasisPoints,6666);
+   assert.equal(leadFunnel.retentionBasisPoints,0);
    assert.equal(leadFunnel.duration?.count,6n);
    const proposalFunnel=required(history.current.stages.find(s=>s.stageId==="proposal"));
    assert.equal(proposalFunnel.enteredCount,1n);
@@ -326,6 +327,7 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(proposalFunnel.conversionNumerator,1n);
    assert.equal(proposalFunnel.conversionDenominator,1n);
    assert.equal(proposalFunnel.conversionBasisPoints,10000);
+   assert.equal(proposalFunnel.retentionBasisPoints,0);
    assert.equal(proposalFunnel.duration?.count,1n);
    assert.equal(required(history.current.finalCloses).wonCount,1n);
    assert.equal(required(history.current.finalCloses).lostCount,4n);

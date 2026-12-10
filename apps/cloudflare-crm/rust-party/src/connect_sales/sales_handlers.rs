@@ -1696,6 +1696,7 @@ fn history_window(value: crm_sales::HistoryWindow) -> sale_wire::SalesHistoryWin
                 conversion_denominator: stage.conversion_denominator,
                 conversion_basis_points: stage.conversion_basis_points,
                 loss_basis_points: stage.loss_basis_points,
+                retention_basis_points: stage.retention_basis_points,
                 ..Default::default()
             })
             .collect(),

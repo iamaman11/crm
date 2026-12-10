@@ -1637,6 +1637,7 @@ message SalesHistoryStage {
   uint64 conversion_denominator = 13;
   optional uint32 conversion_basis_points = 14;
   optional uint32 loss_basis_points = 15;
+  optional uint32 retention_basis_points = 16;
 }
 message SalesHistoryVisit {
   string stage_id = 1;

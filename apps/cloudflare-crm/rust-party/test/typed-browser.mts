@@ -3709,6 +3709,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await historical.getByText(/формула v1 · ревизия источника/).waitFor();
    await historyCurrent.getByRole("heading",{name:"Воронка и время на этапах",exact:true}).waitFor();
    await historyCurrent.getByRole("columnheader",{name:"Вошло",exact:true}).waitFor();
+   await historyCurrent.getByRole("columnheader",{name:"Удержание на срез",exact:true}).waitFor();
    await historyCurrent.getByRole("columnheader",{name:"Конверсия",exact:true}).waitFor();
    await historyCurrent.locator("details > summary").first().click();
    const historyDetailDownload=page.waitForEvent("download");
