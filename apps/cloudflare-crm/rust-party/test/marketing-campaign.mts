@@ -128,7 +128,7 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
           assert.equal(request.dealId,dealId);assert.equal(request.orderByDue,true);
           const body=fromBinary(enrollment.listCadenceEnrollments.output,new Uint8Array(await response.body()));
           assert.deepEqual(body.enrollments,[completed]);
-          const plan=region.locator("details").filter({has:region.getByText("План работы и следующие действия",{exact:true})});
+          const plan=region.locator("details").filter({has:page.getByText("План работы и следующие действия",{exact:true})});
           await expect(plan.getByRole("heading",{name:"Campaign journey · редакция 1",exact:true})).toBeVisible();
           await expect(plan.getByText(/^Завершено · версия /)).toBeVisible();
           await expect(plan.getByText(/Запланированный шаг:/)).toHaveCount(0);
