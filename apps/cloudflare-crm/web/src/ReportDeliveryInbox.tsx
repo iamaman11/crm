@@ -11,8 +11,7 @@ export function ReportDeliveryInbox(){
   const [cursor,setCursor]=useState("");
   const query=useQuery(useCallback((signal:AbortSignal)=>api.deals.listSalesReportDeliveries({page:{pageSize:25,pageToken:cursor}},{signal}),[cursor]));
   const rows=!query.stale&&!query.error?query.data?.deliveries:undefined;
-  return <Card><section aria-label="Полученные отчёты">
-    <h3>Полученные отчёты</h3>
+  return <Card title="Полученные отчёты"><section aria-label="Полученные отчёты">
     <p>Личные ссылки на выданные сохранённые отчёты. Доступ проверяется при каждом чтении и переходе к источнику.</p>
     <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload()}>Обновить полученные отчёты</Button>
     <QueryNotice query={query}/>
