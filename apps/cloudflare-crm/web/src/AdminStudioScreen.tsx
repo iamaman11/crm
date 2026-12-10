@@ -5,9 +5,11 @@ import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate
 import {api} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 
-type Values={workspaceName:string;formatLocale:string;homeSection:string};
-const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts"};
-const readValues=(settings:WorkspaceSettings):Values=>settings.values??defaults;
+type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string};
+const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard"};
+const homeLabels:Record<string,string>={accounts:"Клиенты",workday:"Рабочий день",sales:"Сделки",tasks:"Задачи",service:"Обращения",projects:"Проекты","customer-success":"Успех клиентов",insights:"Аналитика бизнеса"};
+const navigationLabels:Record<string,string>={standard:"Стандартный",sales:"Продажи",service:"Сервис",operations:"Операции"};
+const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard"}:defaults;
 const validVersion=(value:string)=>/^(0|[1-9][0-9]{0,15})$/.test(value)&&BigInt(value)<=9_007_199_254_740_991n;
 
 export function AdminStudioScreen({current,reload}:{current:WorkspaceSettings|undefined;reload:()=>Promise<unknown>}) {
@@ -119,7 +121,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
     finally{setHistoryBusy(false);}
   };
   return <section aria-label="Настройки рабочей области" style={{minWidth:0,overflowWrap:"anywhere"}}>
-    <p>Текущая версия: {current.version.toString()} · {original.workspaceName} · {original.formatLocale} · {original.homeSection==="workday"?"Рабочий день":"Клиенты"}</p>
+    <p>Текущая версия: {current.version.toString()} · {original.workspaceName} · {original.formatLocale} · {homeLabels[original.homeSection]??original.homeSection} · {navigationLabels[original.navigationProfile]??original.navigationProfile}</p>
     {current.publishedBy&&<p>Автор: {current.publishedBy} · ID публикации: {current.publicationRequestId}</p>}
     <p>Локаль определяет формат дат, не перевод текста интерфейса. Стартовый раздел применяется при открытии CRM без явной ссылки.</p>
     <Button variant="secondary" disabled={pending||previewBusy||historyBusy} onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button>
@@ -149,7 +151,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
       <Button variant="secondary" disabled={historyBusy||!validVersion(historyVersion)||BigInt(historyVersion)>current.version}
         onClick={()=>void loadHistory()}>Открыть версию</Button>
       {historyError&&<p role="alert">{historyError}</p>}
-      {history&&<><p>Версия {history.version.toString()}: {readValues(history).workspaceName} · {readValues(history).formatLocale} · {readValues(history).homeSection}</p>
+      {history&&<><p>Версия {history.version.toString()}: {readValues(history).workspaceName} · {readValues(history).formatLocale} · {homeLabels[readValues(history).homeSection]??readValues(history).homeSection} · {navigationLabels[readValues(history).navigationProfile]??readValues(history).navigationProfile}</p>
         {history.publicationRequestId&&<p>ID публикации: {history.publicationRequestId}</p>}
         {isAdmin&&<Button variant="secondary" disabled={pending||previewBusy} onClick={()=>change(readValues(history))}>Восстановить в черновике</Button>}
       </>}
@@ -170,8 +172,13 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
       </SelectField>
       <SelectField label="Стартовый раздел" value={values.homeSection} disabled={pending||previewBusy}
         onChange={event=>change({homeSection:event.target.value})}>
-        <option value="accounts">Клиенты</option><option value="workday">Рабочий день</option>
+        {Object.entries(homeLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
       </SelectField>
+      <SelectField label="Профиль навигации" value={values.navigationProfile} disabled={pending||previewBusy}
+        onChange={event=>change({navigationProfile:event.target.value})}>
+        {Object.entries(navigationLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
+      </SelectField>
+      <p>Профиль переносит часто используемые разделы в начало меню. Все разделы и прямые ссылки остаются доступны согласно действующим правам.</p>
       <Button type="button" variant="secondary" disabled={pending||previewBusy||!values.workspaceName.trim()}
         onClick={()=>void validate()}>Проверить влияние</Button>
       {previewError&&<p role="alert">{previewError}</p>}
@@ -180,6 +187,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         <p>Название: {preview.brandingChanged?original.workspaceName+" → "+preview.candidate.workspaceName:"без изменений"}</p>
         <p>Формат дат: {preview.dateFormatChanged?original.formatLocale+" → "+preview.candidate.formatLocale:"без изменений"}</p>
         <p>Стартовый раздел: {preview.homeChanged?original.homeSection+" → "+preview.candidate.homeSection:"без изменений"}</p>
+        <p>Профиль навигации: {preview.navigationChanged?(navigationLabels[original.navigationProfile]??original.navigationProfile)+" → "+(navigationLabels[preview.candidate.navigationProfile]??preview.candidate.navigationProfile):"без изменений"}</p>
         <p>Роли, записи и активные процессы не изменяются.</p>
       </div>}
       <Button type="submit" disabled={pending||previewBusy||!preview?.candidate}>Опубликовать настройки</Button>

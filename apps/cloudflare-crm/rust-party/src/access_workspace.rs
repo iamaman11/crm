@@ -15,6 +15,7 @@ pub(super) struct Values {
     pub workspace_name: String,
     pub format_locale: String,
     pub home_section: String,
+    pub navigation_profile: String,
 }
 
 impl Values {
@@ -24,7 +25,21 @@ impl Values {
             || self.workspace_name.chars().count() > 80
             || self.workspace_name.chars().any(char::is_control)
             || !matches!(self.format_locale.as_str(), "ru-RU" | "en-GB" | "pl-PL")
-            || !matches!(self.home_section.as_str(), "accounts" | "workday")
+            || !matches!(
+                self.home_section.as_str(),
+                "accounts"
+                    | "workday"
+                    | "sales"
+                    | "tasks"
+                    | "service"
+                    | "projects"
+                    | "customer-success"
+                    | "insights"
+            )
+            || !matches!(
+                self.navigation_profile.as_str(),
+                "standard" | "sales" | "service" | "operations"
+            )
         {
             return Err("ACCESS_WORKSPACE_VALUES_INVALID");
         }
@@ -49,6 +64,7 @@ fn defaults() -> Publication {
             workspace_name: "CRM".into(),
             format_locale: "ru-RU".into(),
             home_section: "accounts".into(),
+            navigation_profile: "standard".into(),
         },
         actor: String::new(),
         request_id: String::new(),
@@ -66,7 +82,7 @@ pub(super) async fn read(
     }
     let row = bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version=?2) ORDER BY version DESC LIMIT 1",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version=?2) ORDER BY version DESC LIMIT 1",
         &[
             JsValue::from_str(tenant),
             version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
@@ -89,7 +105,7 @@ pub(super) async fn list(
 ) -> Result<(Vec<Publication>, Option<i64>)> {
     let rows = bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version<?2) ORDER BY version DESC LIMIT ?3",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version<?2) ORDER BY version DESC LIMIT ?3",
         &[
             JsValue::from_str(tenant),
             before.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
@@ -127,9 +143,15 @@ pub(super) enum AuditScope {
 impl AuditScope {
     fn predicate(self) -> &'static str {
         match self {
-            Self::All => "action IN ('access.member.provision','access.member.update','access.team.create','access.team.update','access.workspace.publish','automation.draft.save','activities.automation.rule.create','activities.automation.rule.update')",
-            Self::Access => "action IN ('access.member.provision','access.member.update','access.team.create','access.team.update','access.workspace.publish')",
-            Self::Automation => "action IN ('automation.draft.save','activities.automation.rule.create','activities.automation.rule.update')",
+            Self::All => {
+                "action IN ('access.member.provision','access.member.update','access.team.create','access.team.update','access.workspace.publish','automation.draft.save','activities.automation.rule.create','activities.automation.rule.update')"
+            }
+            Self::Access => {
+                "action IN ('access.member.provision','access.member.update','access.team.create','access.team.update','access.workspace.publish')"
+            }
+            Self::Automation => {
+                "action IN ('automation.draft.save','activities.automation.rule.create','activities.automation.rule.update')"
+            }
         }
     }
 }
@@ -195,7 +217,7 @@ pub(super) async fn receipt(
 ) -> Result<Option<Publication>> {
     bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=? AND idem_key=?",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=? AND idem_key=?",
         &[JsValue::from_str(tenant), JsValue::from_str(key)],
     )?
     .first::<Publication>(None)
@@ -268,8 +290,8 @@ pub(super) async fn publish(
     let write = bind(
         ctx.db,
         concat!(
-            "INSERT INTO crm_access_workspace_versions(tenant,version,workspace_name,format_locale,home_section,actor,request_id,idem_key,idem_digest)",
-            " SELECT ?1,?2+1,?3,?4,?5,?6,?7,?8,?9",
+            "INSERT INTO crm_access_workspace_versions(tenant,version,workspace_name,format_locale,home_section,actor,request_id,idem_key,idem_digest,navigation_profile)",
+            " SELECT ?1,?2+1,?3,?4,?5,?6,?7,?8,?9,?10",
             " WHERE COALESCE((SELECT MAX(version) FROM crm_access_workspace_versions WHERE tenant=?1),0)=?2",
             " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?6 AND active=1 AND role='admin')",
             " ON CONFLICT DO NOTHING"
@@ -284,6 +306,7 @@ pub(super) async fn publish(
             JsValue::from_str(trace),
             JsValue::from_str(key),
             JsValue::from_str(&digest),
+            JsValue::from_str(&values.navigation_profile),
         ],
     )
     .map_err(|_| unconfirmed(ReceiptUncertainty::AdapterFailed))?

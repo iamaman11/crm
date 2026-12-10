@@ -140,6 +140,8 @@ message WorkspaceSettingsInput {
   string workspace_name = 1;
   string format_locale = 2;
   string home_section = 3;
+  // Empty selects standard navigation. Other values are fixed server-validated profiles.
+  string navigation_profile = 4;
 }
 message WorkspaceSettings {
   int64 version = 1;
@@ -176,6 +178,7 @@ message PreviewWorkspaceSettingsResponse {
   bool branding_changed = 3;
   bool date_format_changed = 4;
   bool home_changed = 5;
+  bool navigation_changed = 6;
 }
 message PublishWorkspaceSettingsRequest {
   WorkspaceSettingsInput values = 1;

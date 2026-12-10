@@ -4313,6 +4313,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        const workspaceForm=page.getByRole("form",{name:"Черновик настроек"});
        await workspaceForm.getByLabel("Название рабочей области").fill("CRM "+runId);
        await workspaceForm.getByLabel("Формат дат").selectOption("pl-PL");
+       await workspaceForm.getByLabel("Профиль навигации").selectOption("service");
+       await workspaceForm.getByLabel("Стартовый раздел").selectOption("service");
        const beforeWorkspace=await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA);
        await workspaceForm.getByRole("button",{name:"Проверить влияние",exact:true}).click();
        await expect(workspaceForm.getByRole("status")).toContainText("Проверено без записи");
@@ -4321,6 +4323,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await reloadDocument();
        await expect(page.getByRole("region",{name:"Настройки рабочей области"})).toContainText("CRM "+runId);
        await expect(page.locator("[data-workspace-locale]")).toHaveAttribute("data-workspace-locale","pl-PL");
+       const workspaceNav=page.getByRole("navigation",{name:"Primary navigation"});
+       await expect(workspaceNav.getByRole("link").nth(1)).toHaveAttribute("href","#service");
+       await expect(workspaceNav.getByRole("link",{name:"Администрирование"})).toBeVisible();
        const adminAudit=page.getByRole("region",{name:"Журнал администрирования"});
        await adminAudit.getByLabel("Область журнала").selectOption("1");
        await expect(adminAudit.getByRole("list",{name:"Подтверждённые операции"})).toContainText("Публикация настроек");
@@ -4331,6 +4336,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(page.getByRole("button",{name:"Восстановить в черновике"})).toBeVisible();
        assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA),publishedBeforeRead);
        const workspaceViewer=await emailViewer.newPage();
+       await workspaceViewer.goto(base+"/");
+       await expect(workspaceViewer.locator("[data-crm-route-kind]")).toHaveAttribute("data-crm-route-kind","section");
+       await expect(workspaceViewer.getByRole("navigation",{name:"Primary navigation"}).getByRole("link",{name:"Обращения",exact:true})).toHaveAttribute("aria-current","page");
        await workspaceViewer.goto(base+"/#admin-studio");
        await expect(workspaceViewer.getByRole("region",{name:"Настройки рабочей области"})).toContainText("CRM "+runId);
        await expect(workspaceViewer.getByRole("form",{name:"Черновик настроек"})).toHaveCount(0);
@@ -4343,10 +4351,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        assert.ok(await page.getByRole("region",{name:"Настройки рабочей области"}).evaluate(el=>el.getBoundingClientRect().width<=innerWidth+1));
        await workspaceForm.getByLabel("Название рабочей области").fill("CRM");
        await workspaceForm.getByLabel("Формат дат").selectOption("ru-RU");
+       await workspaceForm.getByLabel("Профиль навигации").selectOption("standard");
+       await workspaceForm.getByLabel("Стартовый раздел").selectOption("accounts");
        await workspaceForm.getByRole("button",{name:"Проверить влияние",exact:true}).click();
        await expect(workspaceForm.getByRole("status")).toContainText("Проверено без записи");
        await mutation(workspaceForm.getByRole("button",{name:"Опубликовать настройки",exact:true}),MemberService.method.publishWorkspaceSettings);
        await expect(page.locator("[data-workspace-locale]")).toHaveAttribute("data-workspace-locale","ru-RU");
+       await expect(workspaceNav.getByRole("link").nth(1)).toHaveAttribute("href","#insights");
        await page.setViewportSize({width:1280,height:720});
        checkpoint("W10 workspace preview, publication, tenant viewer and mobile readback");
        await verifyBrowserEmail({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),

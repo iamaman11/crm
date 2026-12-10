@@ -48,6 +48,17 @@ const screens=[
   {id:"accounts",label:"Клиенты"},
   ...Object.entries(sectionLabels).map(([id,label])=>({id,label})),
 ] as const;
+const navigationProfiles:Record<string,readonly string[]>={
+  sales:["workday","sales","leads","accounts","catalog","orders","contracts","documents","tasks"],
+  service:["workday","service","tasks","knowledge","field-service","projects","customer-success","accounts"],
+  operations:["workday","tasks","projects","field-service","automation","quality","data","team","accounts"],
+};
+const startSections=["accounts","workday","sales","tasks","service","projects","customer-success","insights"];
+function navigationOrder(profile:string){
+  const priority=navigationProfiles[profile]??[];
+  const rank=(id:string)=>{const index=priority.indexOf(id);return index<0?priority.length:index;};
+  return [...screens].sort((a,b)=>rank(a.id)-rank(b.id));
+}
 function unreachable(screen:never):never {throw Error("Unknown CRM screen "+screen);}
 function App() {
   const hash=useSyncExternalStore(subscribeNavigation,currentRouteHash);
@@ -64,7 +75,9 @@ function App() {
     setWorkspaceFormatLocale(locale);
     setAppliedLocale(locale);
   },[locale]);
-  const route=!hash&&values?.homeSection==="workday"?parseRoute("#workday",accountFilterStatuses):urlRoute;
+  const home=values?.homeSection??"accounts";
+  const route=!hash&&startSections.includes(home)?parseRoute("#"+home,accountFilterStatuses):urlRoute;
+  const orderedScreens=navigationOrder(values?.navigationProfile??"standard");
   if(route.kind==="buyer-document")return <BuyerDocumentScreen key={route.deliveryId+"/"+route.documentVersion} deliveryId={route.deliveryId} documentVersion={route.documentVersion}/>;
   if(route.kind==="buyer-quote")return <BuyerQuoteScreen key={route.grantId+"/"+route.grantVersion} grantId={route.grantId} grantVersion={route.grantVersion}/>;
   if(route.kind==="partner-portal")return <PartnerPortalScreen key={route.grantId+"/"+route.grantVersion} grantId={route.grantId} grantVersion={route.grantVersion}/>;
@@ -117,7 +130,7 @@ function App() {
     route.screen==="knowledge"?<KnowledgeScreen key={route.knowledgeSelection?JSON.stringify(route.knowledgeSelection):""} initialRevision={route.knowledgeSelection}/>:
     route.screen==="customer-success"?<CustomerSuccessScreen key={route.accountId} initialAccountId={route.accountId}/>:unreachable(route.screen);
   return <AppShell productName={values?.workspaceName??"CRM"} accountSlot={<ThemePicker/>}
-    navigation={screens.map(s=>({id:s.id,label:s.label,href:"#"+s.id,current:s.id===current}))}>
+    navigation={orderedScreens.map(s=>({id:s.id,label:s.label,href:"#"+s.id,current:s.id===current}))}>
     <div data-workspace-locale={appliedLocale} data-crm-route-kind={route.kind} data-crm-account-status={route.kind==="accounts"?(route.status??""):undefined}>
       {content}
     </div>

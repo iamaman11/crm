@@ -161,12 +161,14 @@ impl member_wire::MemberService for MemberV2Service {
         let branding_changed = current.values.workspace_name != candidate.workspace_name;
         let date_format_changed = current.values.format_locale != candidate.format_locale;
         let home_changed = current.values.home_section != candidate.home_section;
+        let navigation_changed = current.values.navigation_profile != candidate.navigation_profile;
         RpcResponse::ok(member_wire::PreviewWorkspaceSettingsResponse {
             current: Some(workspace_wire(current)).into(),
             candidate: Some(workspace_values(candidate)).into(),
             branding_changed,
             date_format_changed,
             home_changed,
+            navigation_changed,
             ..Default::default()
         })
     }
@@ -545,6 +547,11 @@ fn workspace_input(
         workspace_name: input.workspace_name.clone(),
         format_locale: input.format_locale.clone(),
         home_section: input.home_section.clone(),
+        navigation_profile: if input.navigation_profile.is_empty() {
+            "standard".into()
+        } else {
+            input.navigation_profile.clone()
+        },
     };
     values.validate().map_err(ConnectError::invalid_argument)?;
     Ok(values)
@@ -555,6 +562,7 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
         workspace_name: values.workspace_name,
         format_locale: values.format_locale,
         home_section: values.home_section,
+        navigation_profile: values.navigation_profile,
         ..Default::default()
     }
 }
