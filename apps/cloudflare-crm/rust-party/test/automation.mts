@@ -778,6 +778,15 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // Keep one durable claim without a Task; test the commit-time D1 guard
    // against the exact pending row after rule revocation, not a mock.
    const blocked="automation-blocked-"+suffix;
+   // Separate rule holders let the tenant cap be tested below while the
+   // target rule still has capacity. Publish before revoking the assignee.
+   const tenantQuotaRules=Array.from({length:4},(_,i)=>"automation-tenant-capacity-"+i+"-"+suffix);
+   for(const [i,id] of tenantQuotaRules.entries()){
+     const createdQuotaRule=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+       ...put,ruleId:id,precondition:rkey("tenant-capacity-rule-"+i)
+     });
+     assert.equal(createdQuotaRule.status,200,formatRpcFailure(createdQuotaRule));
+   }
    assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(blocked,"blocked"))).status,200);
    assert.equal((await fixtureRpc(dispatch,member.updateMember,admin,{
      email:person,active:false,precondition:rkey("revoke-blocked",3n)
@@ -786,6 +795,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    for(const [i,id] of quotaSources.entries()){
      assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(id,"capacity-"+i))).status,200);
      assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,runInput(id,"capacity-"+i))).status,400);
+   }
+   const tenantQuotaHolders=tenantQuotaRules.flatMap((id,i)=>Array.from({length:4},(_,j)=>({ruleId:id,sourceId:"automation-tenant-holder-"+i+"-"+j+"-"+suffix,keyLabel:"tenant-holder-"+i+"-"+j})));
+   for(const holder of tenantQuotaHolders){
+     assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(holder.sourceId,holder.keyLabel))).status,200);
+     assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,{
+       ...runInput(holder.sourceId,holder.keyLabel),ruleId:holder.ruleId
+     })).status,400);
    }
    const blockedInput=runInput(blocked,"blocked-run");
    assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,blockedInput)).status,400);
@@ -826,7 +842,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,capacityInput)).status,409);
    assert.equal((await sql("SELECT attempt_count FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",capacityBefore.taskId))[0]?.attempt_count,0);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",capacityBefore.taskId))[0]?.n,0);
-   await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=? AND interaction_id=?","tenant-a",ruleId,holders[0]);
+   await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=? AND interaction_id=?","tenant-a",ruleId,holders[0]!);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:capacitySource})).body.run?.disposition,2);
    const capacityResumed=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,capacityInput);
    assert.equal(capacityResumed.status,200,formatRpcFailure(capacityResumed));
@@ -836,6 +852,41 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    for(const [i,id] of holders.entries()){
      await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=? AND interaction_id=?","tenant-a",ruleId,id);
      assert.equal((await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,{ruleId,interactionId:id,expectedRuleVersion:1n,precondition:rkey("cancel-capacity-"+i)})).status,200);
+   }
+   // The target rule has zero active leases. All sixteen holders belong to
+   // four different rules; only the tenant-wide limit can block this run.
+   for(const holder of tenantQuotaHolders){
+     await sql("UPDATE crm_activity_automation_runs SET attempt_count=1,lease_request_id=?,lease_actor=?,lease_until_unix_millis=unixepoch('now')*1000+60000,next_attempt_at_unix_millis=unixepoch('now')*1000+65000 WHERE tenant=? AND rule_id=? AND interaction_id=?",
+       "fixture-"+holder.keyLabel+"-"+suffix,person,"tenant-a",holder.ruleId,holder.sourceId);
+   }
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND status='pending' AND cancel_request_id IS NULL AND lease_until_unix_millis>unixepoch('now')*1000","tenant-a"))[0]?.n,16);
+   const tenantCapacitySource="automation-tenant-target-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(tenantCapacitySource,"tenant-target"))).status,200);
+   const tenantCapacityInput=runInput(tenantCapacitySource,"tenant-target");
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,tenantCapacityInput)).status,409);
+   const tenantCapacity=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:tenantCapacitySource})).body.run;
+   assert.ok(tenantCapacity);
+   assert.equal(tenantCapacity.disposition,17);
+   assert.equal(tenantCapacity.attemptCount,0n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",tenantCapacity.taskId))[0]?.n,0);
+   // A foreign tenant cannot inspect the queued intent. Existing committed
+   // receipt replay remains available even when tenant capacity is full.
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,{ruleId,interactionId:tenantCapacitySource})).status,404);
+   assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,firstRun)).body.receipt?.replayed,true);
+   const firstHolder=tenantQuotaHolders[0]!;
+   await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=? AND interaction_id=?","tenant-a",firstHolder.ruleId,firstHolder.sourceId);
+   const tenantResumed=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,tenantCapacityInput);
+   assert.equal(tenantResumed.status,200,formatRpcFailure(tenantResumed));
+   assert.equal(tenantResumed.body.run?.taskId,tenantCapacity.taskId);
+   assert.equal(tenantResumed.body.run?.attemptCount,1n);
+   for(const holder of tenantQuotaHolders){
+     await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=? AND interaction_id=?","tenant-a",holder.ruleId,holder.sourceId);
+     assert.equal((await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,{ruleId:holder.ruleId,interactionId:holder.sourceId,expectedRuleVersion:1n,precondition:rkey("cancel-"+holder.keyLabel)})).status,200);
+   }
+   for(const [i,id] of tenantQuotaRules.entries()){
+     assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+       ...put,ruleId:id,enabled:false,precondition:rkey("disable-tenant-capacity-rule-"+i,1n)
+     })).status,200);
    }
    // Native D1 aborts only the run finalization audit; original Task and
    // receipt were committed in their own atomic owner statement.
