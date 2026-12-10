@@ -435,6 +435,38 @@ export async function verifyOrders(f:Fixture){
   assert.equal((await fixtureRpc(dispatch,rpc.getOrderReturnIntent,viewer,{intentId:financialRefundIntentId})).body.intent?.reconciledAmount?.minorUnits,0n,
     "A payment/refund intent does not mutate settlement evidence or refund accounting");
 
+  // Economics is current owner evidence, not a financial ledger. Independently
+  // reconcile the per-currency cohort and pin the next-page source fingerprint.
+  const economicsFilter={startUnixNanos:0n,endExclusiveUnixNanos:9223372036854775807n};
+  const economicsRequest={accountId:intentOrder.accountId,page:{pageSize:100},economics:economicsFilter};
+  const economicsAudit=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
+  const economics=(await fixtureRpc(dispatch,rpc.listOrders,viewer,economicsRequest)).body.economics!;
+  const econAdmin=(await fixtureRpc(dispatch,rpc.listOrders,admin,economicsRequest)).body.economics!;
+  assert.deepEqual({...economics,readCompletedAtUnixNanos:0n},{...econAdmin,readCompletedAtUnixNanos:0n});
+  const economicOrder=economics.rows.find(row=>row.orderId===orderId)!;
+  assert.equal(economicOrder.orderVersion,intentOrder.version);
+  assert.equal(economicOrder.amounts?.activeOrderValueMinorUnits,intentOrder.quoteCalculation?.netAmount?.minorUnits.toString());
+  assert.equal(economicOrder.amounts?.confirmedReceiptMinorUnits,undefined);
+  assert.equal(economicOrder.amounts?.confirmedRefundMinorUnits,undefined);
+  assert.equal(economicOrder.amounts?.recognizedRevenueMinorUnits,undefined);
+  assert.ok(economicOrder.financialSources.some(row=>row.resourceId===financialId));
+  assert.ok(economicOrder.returnSources.some(row=>row.resourceId===financialRefundIntentId));
+  for(const currency of economics.currencies){
+    const same=economics.rows.filter(row=>row.amounts?.currencyCode===currency.currencyCode);
+    assert.equal(BigInt(currency.activeOrderValueMinorUnits),same.reduce((sum,row)=>sum+BigInt(row.amounts!.activeOrderValueMinorUnits),0n));
+    assert.equal(BigInt(currency.cancelledOrderValueMinorUnits),same.reduce((sum,row)=>sum+BigInt(row.amounts!.cancelledOrderValueMinorUnits),0n));
+  }
+  const firstEconomics=(await fixtureRpc(dispatch,rpc.listOrders,viewer,{...economicsRequest,page:{pageSize:1}})).body;
+  if(firstEconomics.pageInfo?.nextPageToken){
+    const nextEconomics=(await fixtureRpc(dispatch,rpc.listOrders,viewer,{...economicsRequest,page:{pageSize:1,pageToken:firstEconomics.pageInfo.nextPageToken},economics:{...economicsFilter,sourceFingerprint:firstEconomics.economics!.sourceFingerprint}})).body.economics!;
+    assert.notEqual(nextEconomics.rows[0]?.orderId,firstEconomics.economics?.rows[0]?.orderId);
+    assert.deepEqual(nextEconomics.currencies,economics.currencies);
+    assert.equal((await fixtureRpcError(dispatch,rpc.listOrders,viewer,{...economicsRequest,page:{pageSize:1,pageToken:firstEconomics.pageInfo.nextPageToken},economics:{...economicsFilter,sourceFingerprint:"0".repeat(64)}})).status,409);
+  }
+  assert.equal((await fixtureRpc(dispatch,rpc.listOrders,tenantB,economicsRequest)).body.economics?.rows.length,0);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,economicsAudit);
+  console.log(JSON.stringify({event:"crm.orders.economics",result:"PASS",exact_currency:true,unknown_payment:true,viewer:true,tenant_ab:true,read_only:true}));
+
   const longFinancialId="financial-history-"+randomUUID();
   const longRequest={...financialRequest,reconciliationId:longFinancialId,
     invoiceReference:"INV-HISTORY-"+randomUUID(),precondition:key()};

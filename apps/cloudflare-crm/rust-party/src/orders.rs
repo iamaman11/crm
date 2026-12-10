@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
+pub(super) mod economics;
 pub(super) mod financial_reconciliation;
 pub(super) mod refund_intents;
 pub(super) mod settlement;

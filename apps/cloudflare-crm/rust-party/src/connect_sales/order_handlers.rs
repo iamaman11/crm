@@ -1389,6 +1389,28 @@ impl wire::OrderService for OrdersV2Service {
         if let Some(account) = input.account_id.as_deref() {
             id(account)?;
         }
+        if let Some(filter) = input.economics.as_option() {
+            if status.is_some() {
+                return Err(ConnectError::invalid_argument("ORDER_ECONOMICS_STATUS_FILTER"));
+            }
+            if !cursor.is_empty() {
+                id(cursor)?;
+            }
+            let (economics, next) = owner::economics::read(
+                &self.db()?,
+                &self.actor.tenant,
+                input.account_id.as_deref(),
+                filter,
+                cursor,
+                size,
+            )
+            .await?;
+            return RpcResponse::ok(wire::ListOrdersResponse {
+                economics: Some(economics).into(),
+                page_info: Some(page_info(next)).into(),
+                ..Default::default()
+            });
+        }
         let (values, next) = owner::list(
             &self.db()?,
             &self.actor.tenant,

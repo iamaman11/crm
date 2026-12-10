@@ -11,3 +11,6 @@ CREATE TABLE crm_sales_performance_bridge_context (
  CHECK(json_extract(state,'$.deal_id')=deal_id),
  CHECK(json_extract(state,'$.disposition') IN ('outside_period','outside_scope'))
 );
+-- Bound current order economics cohort selection with original-owner indexes.
+CREATE INDEX idx_crm_order_economics_period ON crm_order_records(tenant,created_at_unix_nanos,order_id);
+CREATE INDEX idx_crm_order_economics_account_period ON crm_order_records(tenant,account_id,created_at_unix_nanos,order_id);

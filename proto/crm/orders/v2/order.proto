@@ -91,10 +91,73 @@ message ListOrdersRequest {
   crm.core.v2.PageRequest page = 1;
   OrderStatus status = 2;
   optional string account_id = 3;
+  // Opt-in read-only current economics of orders created in [start,end).
+  // Uses page for detail; totals cover the complete bounded cohort.
+  OrderEconomicsFilter economics = 4;
+}
+message OrderEconomicsFilter {
+  int64 start_unix_nanos = 1;
+  int64 end_exclusive_unix_nanos = 2;
+  // Required on subsequent pages; changes abort rather than mixing cohorts.
+  optional string source_fingerprint = 3;
+}
+message OrderEconomicsAmounts {
+  string currency_code = 1;
+  uint64 order_count = 2;
+  uint64 cancelled_count = 3;
+  string active_order_value_minor_units = 4;
+  string cancelled_order_value_minor_units = 5;
+  string discount_minor_units = 6;
+  // Sums for the active orders with governed cost evidence only.
+  string known_cost_minor_units = 7;
+  string known_margin_minor_units = 8;
+  uint64 unknown_cost_order_count = 9;
+  string return_intent_minor_units = 10;
+  string refund_intent_minor_units = 11;
+  // Internal operator observations, NOT verified movement of money.
+  string recorded_receipt_minor_units = 12;
+  string recorded_refund_minor_units = 13;
+  uint64 settlement_evidence_order_count = 14;
+  uint64 settlement_currency_mismatch_count = 15;
+  uint64 requested_financial_count = 16;
+  uint64 unknown_financial_count = 17;
+  uint64 source_reported_financial_count = 18;
+  uint64 void_financial_count = 19;
+  // No authoritative financial provider in W10: these remain absent.
+  optional string confirmed_receipt_minor_units = 20;
+  optional string confirmed_refund_minor_units = 21;
+  optional string recognized_revenue_minor_units = 22;
+}
+message OrderEconomicsReference {
+  string resource_id = 1;
+  int64 version = 2;
+}
+message OrderEconomicsRow {
+  string order_id = 1;
+  string account_id = 2;
+  int64 order_version = 3;
+  string quote_id = 4;
+  int64 quote_revision = 5;
+  OrderStatus status = 6;
+  int64 created_at_unix_nanos = 7;
+  OrderEconomicsAmounts amounts = 8;
+  optional int64 settlement_version = 9;
+  repeated OrderEconomicsReference return_sources = 10;
+  repeated OrderEconomicsReference financial_sources = 11;
+}
+message OrderEconomicsReport {
+  int64 start_unix_nanos = 1;
+  int64 end_exclusive_unix_nanos = 2;
+  string source_fingerprint = 3;
+  repeated OrderEconomicsAmounts currencies = 4;
+  repeated OrderEconomicsRow rows = 5;
+  int64 read_completed_at_unix_nanos = 6;
+  uint32 formula_version = 7;
 }
 message ListOrdersResponse {
   repeated Order orders = 1;
   crm.core.v2.PageInfo page_info = 2;
+  OrderEconomicsReport economics = 3;
 }
 message ChangeOrderRequest {
   string order_id = 1;
