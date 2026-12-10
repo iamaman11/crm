@@ -481,7 +481,9 @@ fn bridge_row(csv: &mut Csv, row: &sale_wire::SalesForecastBridgeRow) -> ExportR
             ),
             (
                 "probability_effect_minor_units_times_basis_points",
-                opt(row.probability_effect_minor_units_times_basis_points.as_deref()),
+                opt(row
+                    .probability_effect_minor_units_times_basis_points
+                    .as_deref()),
             ),
             ("baseline_available", t(row.baseline.as_option().is_some())),
             ("selected_available", t(row.selected.as_option().is_some())),
@@ -844,7 +846,8 @@ impl SalesV2Service {
                                     .parse::<i128>()
                                     .map_err(|_| malformed())?;
                                 open = open.checked_add(delta_open).ok_or_else(malformed)?;
-                                weighted = weighted.checked_add(delta_weighted).ok_or_else(malformed)?;
+                                weighted =
+                                    weighted.checked_add(delta_weighted).ok_or_else(malformed)?;
                                 bridge_row(&mut csv, row)?;
                             }
                             if bridge.next_deal_id.is_empty() {

@@ -2,6 +2,7 @@
 //! owner, mutable aggregate, financial recognition or provider effects.
 use super::{bind, text};
 use connectrpc::ConnectError;
+use crm_connect_contracts::proto::crm::orders::v2 as wire;
 use crm_customer_data_operations::{
     CanonicalCsvCell, PARTY_EXPORT_CSV_MEDIA_TYPE, encode_typed_csv_record, party_export_hex,
     party_export_sha256,
@@ -11,7 +12,6 @@ use crm_orders::{
     financial_reconciliation::FinancialReconciliation, refund_intents::RefundIntent,
     settlement::Settlement,
 };
-use crm_connect_contracts::proto::crm::orders::v2 as wire;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -121,10 +121,15 @@ pub(crate) async fn read(
         || filter.end_exclusive_unix_nanos <= filter.start_unix_nanos
         || (!after.is_empty() && filter.source_fingerprint.is_none())
         || filter.source_fingerprint.as_ref().is_some_and(|s| {
-            s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            s.len() != 64
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         })
     {
-        return Err(ConnectError::invalid_argument("ORDER_ECONOMICS_FILTER_INVALID"));
+        return Err(ConnectError::invalid_argument(
+            "ORDER_ECONOMICS_FILTER_INVALID",
+        ));
     }
     // Static variants retain the account/tenant time index. Source
     // projections are bounded separately, with an explicit overflow probe.
@@ -190,13 +195,19 @@ pub(crate) async fn read(
                 return Err(invalid());
             }
             let amounts = EconomicsAmounts::from_order(&order).map_err(|_| invalid())?;
-            if rows.insert(entry.order_id, Row {
-                order,
-                amounts,
-                settlement_version: None,
-                returns: Vec::new(),
-                financial: Vec::new(),
-            }).is_some() {
+            if rows
+                .insert(
+                    entry.order_id,
+                    Row {
+                        order,
+                        amounts,
+                        settlement_version: None,
+                        returns: Vec::new(),
+                        financial: Vec::new(),
+                    },
+                )
+                .is_some()
+            {
                 return Err(invalid());
             }
             continue;
@@ -208,7 +219,9 @@ pub(crate) async fn read(
                 if value.order_id != entry.order_id || value.order_version > row.order.version {
                     return Err(invalid());
                 }
-                row.amounts.observe_settlement(&value).map_err(|_| invalid())?;
+                row.amounts
+                    .observe_settlement(&value)
+                    .map_err(|_| invalid())?;
                 row.settlement_version = Some(value.version);
             }
             2 => {
@@ -228,41 +241,57 @@ pub(crate) async fn read(
                 {
                     return Err(invalid());
                 }
-                row.amounts.observe_financial(&value).map_err(|_| invalid())?;
-                row.financial.push(reference(value.reconciliation_id, value.version));
+                row.amounts
+                    .observe_financial(&value)
+                    .map_err(|_| invalid())?;
+                row.financial
+                    .push(reference(value.reconciliation_id, value.version));
             }
             _ => return Err(invalid()),
         }
     }
     let fingerprint = format!("{:x}", hash.finalize());
-    if filter.source_fingerprint.as_ref().is_some_and(|s| s != &fingerprint) {
+    if filter
+        .source_fingerprint
+        .as_ref()
+        .is_some_and(|s| s != &fingerprint)
+    {
         return Err(ConnectError::aborted("ORDER_ECONOMICS_SOURCE_CHANGED"));
     }
     let mut currencies: BTreeMap<String, EconomicsAmounts> = BTreeMap::new();
     for row in rows.values() {
-        let total = currencies.entry(row.amounts.currency.clone()).or_insert_with(|| {
-            EconomicsAmounts { currency: row.amounts.currency.clone(), ..Default::default() }
-        });
+        let total = currencies
+            .entry(row.amounts.currency.clone())
+            .or_insert_with(|| EconomicsAmounts {
+                currency: row.amounts.currency.clone(),
+                ..Default::default()
+            });
         total.add(&row.amounts).map_err(|_| invalid())?;
     }
-    let mut page: Vec<_> = rows.into_values().filter(|row| row.order.order_id.as_str() > after)
-        .take(size + 1).collect();
+    let mut page: Vec<_> = rows
+        .into_values()
+        .filter(|row| row.order.order_id.as_str() > after)
+        .take(size + 1)
+        .collect();
     let next = if page.len() > size {
         page.pop();
         page.last().map(|row| row.order.order_id.clone())
     } else {
         None
     };
-    Ok((wire::OrderEconomicsReport {
-        start_unix_nanos: filter.start_unix_nanos,
-        end_exclusive_unix_nanos: filter.end_exclusive_unix_nanos,
-        source_fingerprint: fingerprint,
-        currencies: currencies.into_values().map(amounts).collect(),
-        rows: page.into_iter().map(row_wire).collect(),
-        read_completed_at_unix_nanos: crate::now_nanos(),
-        formula_version: 1,
-        ..Default::default()
-    }, next))
+    Ok((
+        wire::OrderEconomicsReport {
+            start_unix_nanos: filter.start_unix_nanos,
+            end_exclusive_unix_nanos: filter.end_exclusive_unix_nanos,
+            source_fingerprint: fingerprint,
+            currencies: currencies.into_values().map(amounts).collect(),
+            rows: page.into_iter().map(row_wire).collect(),
+            read_completed_at_unix_nanos: crate::now_nanos(),
+            formula_version: 1,
+            ..Default::default()
+        },
+        next,
+    ))
 }
 
 const EXPORT_SPEC: &str = "order-economics-csv/v1";
@@ -313,7 +342,12 @@ impl Csv {
         field: &str,
         value: impl ToString,
     ) -> Result<(), ConnectError> {
-        self.field(section, record, field, CanonicalCsvCell::Integer(&value.to_string()))
+        self.field(
+            section,
+            record,
+            field,
+            CanonicalCsvCell::Integer(&value.to_string()),
+        )
     }
 
     fn amounts(
@@ -326,29 +360,83 @@ impl Csv {
         for (field, number) in [
             ("order_count", value.order_count.to_string()),
             ("cancelled_count", value.cancelled_count.to_string()),
-            ("active_order_value_minor_units", value.active_order_value_minor_units.clone()),
-            ("cancelled_order_value_minor_units", value.cancelled_order_value_minor_units.clone()),
+            (
+                "active_order_value_minor_units",
+                value.active_order_value_minor_units.clone(),
+            ),
+            (
+                "cancelled_order_value_minor_units",
+                value.cancelled_order_value_minor_units.clone(),
+            ),
             ("discount_minor_units", value.discount_minor_units.clone()),
-            ("known_cost_minor_units", value.known_cost_minor_units.clone()),
-            ("known_margin_minor_units", value.known_margin_minor_units.clone()),
-            ("unknown_cost_order_count", value.unknown_cost_order_count.to_string()),
-            ("return_intent_minor_units", value.return_intent_minor_units.clone()),
-            ("refund_intent_minor_units", value.refund_intent_minor_units.clone()),
-            ("recorded_receipt_minor_units", value.recorded_receipt_minor_units.clone()),
-            ("recorded_refund_minor_units", value.recorded_refund_minor_units.clone()),
-            ("settlement_evidence_order_count", value.settlement_evidence_order_count.to_string()),
-            ("settlement_currency_mismatch_count", value.settlement_currency_mismatch_count.to_string()),
-            ("requested_financial_count", value.requested_financial_count.to_string()),
-            ("unknown_financial_count", value.unknown_financial_count.to_string()),
-            ("source_reported_financial_count", value.source_reported_financial_count.to_string()),
-            ("void_financial_count", value.void_financial_count.to_string()),
+            (
+                "known_cost_minor_units",
+                value.known_cost_minor_units.clone(),
+            ),
+            (
+                "known_margin_minor_units",
+                value.known_margin_minor_units.clone(),
+            ),
+            (
+                "unknown_cost_order_count",
+                value.unknown_cost_order_count.to_string(),
+            ),
+            (
+                "return_intent_minor_units",
+                value.return_intent_minor_units.clone(),
+            ),
+            (
+                "refund_intent_minor_units",
+                value.refund_intent_minor_units.clone(),
+            ),
+            (
+                "recorded_receipt_minor_units",
+                value.recorded_receipt_minor_units.clone(),
+            ),
+            (
+                "recorded_refund_minor_units",
+                value.recorded_refund_minor_units.clone(),
+            ),
+            (
+                "settlement_evidence_order_count",
+                value.settlement_evidence_order_count.to_string(),
+            ),
+            (
+                "settlement_currency_mismatch_count",
+                value.settlement_currency_mismatch_count.to_string(),
+            ),
+            (
+                "requested_financial_count",
+                value.requested_financial_count.to_string(),
+            ),
+            (
+                "unknown_financial_count",
+                value.unknown_financial_count.to_string(),
+            ),
+            (
+                "source_reported_financial_count",
+                value.source_reported_financial_count.to_string(),
+            ),
+            (
+                "void_financial_count",
+                value.void_financial_count.to_string(),
+            ),
         ] {
             self.integer(section, record, field, number)?;
         }
         for (field, evidence) in [
-            ("confirmed_receipt_minor_units", value.confirmed_receipt_minor_units.as_deref()),
-            ("confirmed_refund_minor_units", value.confirmed_refund_minor_units.as_deref()),
-            ("recognized_revenue_minor_units", value.recognized_revenue_minor_units.as_deref()),
+            (
+                "confirmed_receipt_minor_units",
+                value.confirmed_receipt_minor_units.as_deref(),
+            ),
+            (
+                "confirmed_refund_minor_units",
+                value.confirmed_refund_minor_units.as_deref(),
+            ),
+            (
+                "recognized_revenue_minor_units",
+                value.recognized_revenue_minor_units.as_deref(),
+            ),
         ] {
             if let Some(number) = evidence {
                 self.integer(section, record, field, number)?;
@@ -367,7 +455,9 @@ pub(crate) async fn export(
     filter: &wire::OrderEconomicsFilter,
 ) -> Result<wire::ExportOrderEconomicsResponse, ConnectError> {
     if filter.source_fingerprint.is_none() {
-        return Err(ConnectError::invalid_argument("ORDER_ECONOMICS_FINGERPRINT_REQUIRED"));
+        return Err(ConnectError::invalid_argument(
+            "ORDER_ECONOMICS_FINGERPRINT_REQUIRED",
+        ));
     }
     let (report, next) = read(db, tenant, account, filter, "", MAX_ORDERS).await?;
     if next.is_some() {
@@ -380,14 +470,24 @@ pub(crate) async fn export(
     csv.text("section", "record_id", "field", "value")?;
     csv.rows = 0;
     csv.text("metadata", "", "specification_version", EXPORT_SPEC)?;
-    csv.text("metadata", "", "source_fingerprint", &report.source_fingerprint)?;
+    csv.text(
+        "metadata",
+        "",
+        "source_fingerprint",
+        &report.source_fingerprint,
+    )?;
     csv.text("metadata", "", "account_id", account.unwrap_or(""))?;
     csv.text("metadata", "", "money_unit", "currency_minor_units")?;
     csv.text("metadata", "", "scope", "current_orders_by_creation_period")?;
     csv.text("metadata", "", "external_financial_confirmation", "unknown")?;
     csv.integer("metadata", "", "formula_version", report.formula_version)?;
     csv.integer("metadata", "", "start_unix_nanos", report.start_unix_nanos)?;
-    csv.integer("metadata", "", "end_exclusive_unix_nanos", report.end_exclusive_unix_nanos)?;
+    csv.integer(
+        "metadata",
+        "",
+        "end_exclusive_unix_nanos",
+        report.end_exclusive_unix_nanos,
+    )?;
     csv.integer("metadata", "", "order_count", report.rows.len())?;
     for currency in &report.currencies {
         csv.amounts("currency_total", &currency.currency_code, currency)?;
@@ -398,13 +498,22 @@ pub(crate) async fn export(
         csv.integer("order", id, "order_version", row.order_version)?;
         csv.text("order", id, "quote_id", &row.quote_id)?;
         csv.integer("order", id, "quote_revision", row.quote_revision)?;
-        csv.integer("order", id, "created_at_unix_nanos", row.created_at_unix_nanos)?;
+        csv.integer(
+            "order",
+            id,
+            "created_at_unix_nanos",
+            row.created_at_unix_nanos,
+        )?;
         use wire::OrderStatus as Status;
         let status = match row.status {
             buffa::EnumValue::Known(Status::ORDER_STATUS_CONFIRMED) => "confirmed",
-            buffa::EnumValue::Known(Status::ORDER_STATUS_FULFILLMENT_PENDING) => "fulfillment_pending",
+            buffa::EnumValue::Known(Status::ORDER_STATUS_FULFILLMENT_PENDING) => {
+                "fulfillment_pending"
+            }
             buffa::EnumValue::Known(Status::ORDER_STATUS_FULFILLED) => "fulfilled",
-            buffa::EnumValue::Known(Status::ORDER_STATUS_CANCELLATION_PENDING) => "cancellation_pending",
+            buffa::EnumValue::Known(Status::ORDER_STATUS_CANCELLATION_PENDING) => {
+                "cancellation_pending"
+            }
             buffa::EnumValue::Known(Status::ORDER_STATUS_CANCELLED) => "cancelled",
             _ => return Err(invalid()),
         };

@@ -2198,7 +2198,8 @@ impl sale_wire::DealService for SalesV2Service {
                 }
                 .into(),
                 baseline: Some(Self::forecast_revision_wire(baseline)?).into(),
-                factual_weighted_delta_minor_units_times_basis_points: result.factual_weighted_delta,
+                factual_weighted_delta_minor_units_times_basis_points: result
+                    .factual_weighted_delta,
                 scenarios: result
                     .scenarios
                     .into_iter()

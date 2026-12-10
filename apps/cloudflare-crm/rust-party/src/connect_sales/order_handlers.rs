@@ -1391,7 +1391,9 @@ impl wire::OrderService for OrdersV2Service {
         }
         if let Some(filter) = input.economics.as_option() {
             if status.is_some() {
-                return Err(ConnectError::invalid_argument("ORDER_ECONOMICS_STATUS_FILTER"));
+                return Err(ConnectError::invalid_argument(
+                    "ORDER_ECONOMICS_STATUS_FILTER",
+                ));
             }
             if !cursor.is_empty() {
                 id(cursor)?;
@@ -1439,7 +1441,9 @@ impl wire::OrderService for OrdersV2Service {
     ) -> ServiceResult<wire::ExportOrderEconomicsResponse> {
         let input = req.to_owned_message();
         if self.actor.role != "admin" {
-            return Err(ConnectError::permission_denied("ORDER_ECONOMICS_EXPORT_DENIED"));
+            return Err(ConnectError::permission_denied(
+                "ORDER_ECONOMICS_EXPORT_DENIED",
+            ));
         }
         if let Some(account) = input.account_id.as_deref() {
             id(account)?;
@@ -1449,8 +1453,13 @@ impl wire::OrderService for OrdersV2Service {
             .as_option()
             .ok_or_else(|| ConnectError::invalid_argument("ORDER_ECONOMICS_FILTER_INVALID"))?;
         RpcResponse::ok(
-            owner::economics::export(&self.db()?, &self.actor.tenant, input.account_id.as_deref(), filter)
-                .await?,
+            owner::economics::export(
+                &self.db()?,
+                &self.actor.tenant,
+                input.account_id.as_deref(),
+                filter,
+            )
+            .await?,
         )
     }
 

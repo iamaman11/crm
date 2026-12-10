@@ -346,7 +346,9 @@ pub(super) async fn save(
     if report.forecast.source_count() != Some(sources.len() as u64)
         || report.captured_by != ctx.actor
         || sources.iter().any(ForecastSource::bridge_context_only)
-        || bridge_context.iter().any(|source| !source.bridge_context_only())
+        || bridge_context
+            .iter()
+            .any(|source| !source.bridge_context_only())
     {
         return Err(invalid());
     }

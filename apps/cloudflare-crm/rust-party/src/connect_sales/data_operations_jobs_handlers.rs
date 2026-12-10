@@ -76,7 +76,9 @@ impl CustomerDataOperationsJobsV2Service {
             schema_version: SCHEMA_VERSION,
             revision: item.revision,
             state: match item.state {
-                SyncContractState::Active => csv_wire::SyncContractState::SYNC_CONTRACT_STATE_ACTIVE,
+                SyncContractState::Active => {
+                    csv_wire::SyncContractState::SYNC_CONTRACT_STATE_ACTIVE
+                }
                 SyncContractState::Suspended => {
                     csv_wire::SyncContractState::SYNC_CONTRACT_STATE_SUSPENDED
                 }
