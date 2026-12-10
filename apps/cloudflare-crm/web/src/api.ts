@@ -17,7 +17,10 @@ let workspaceFormatLocale="ru-RU";
 export function setWorkspaceFormatLocale(locale:string) {
   workspaceFormatLocale=["ru-RU","en-GB","pl-PL"].includes(locale)?locale:"ru-RU";
 }
+export function dateMillisText(value:number,timeZone?:string):string {
+  return new Date(value).toLocaleString(workspaceFormatLocale,timeZone?{timeZone}:undefined);
+}
 export function dateText(value:{seconds:bigint;nanos:number}|undefined):string {
   if(!value)return "—";
-  return new Date(Number(value.seconds)*1000+Math.floor(value.nanos/1000000)).toLocaleString(workspaceFormatLocale);
+  return dateMillisText(Number(value.seconds)*1000+Math.floor(value.nanos/1000000));
 }

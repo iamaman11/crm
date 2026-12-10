@@ -4,7 +4,7 @@ import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,Automatio
   AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse} from "@ultimate-crm/client/cloudflare";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import {api,newId} from "./api";
+import {api,newId,dateMillisText} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {taskHref} from "./routes";
 import {allMembers,humanMember} from "./memberCatalog";
@@ -1262,12 +1262,12 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <h3>{approvalStatusLabel(gate.status)}</h3>
           <p>Согласуемая задача: {gate.pinnedSubject} · Исполнитель: {gate.pinnedAssigneeEmail}</p>
           {gate.pinnedDueAfterSeconds>0n&&<p>Срок задачи после начала создания: {gate.pinnedDueAfterSeconds.toString()} сек.</p>}
-          {gate.pinnedDueAtUnixNanos!==undefined&&<p>Срок задачи: {new Date(Number(gate.pinnedDueAtUnixNanos/1_000_000n)).toLocaleString("ru-RU")}</p>}
+          {gate.pinnedDueAtUnixNanos!==undefined&&<p>Срок задачи: {dateMillisText(Number(gate.pinnedDueAtUnixNanos/1_000_000n))}</p>}
           {gate.mode===AutomationApprovalMode.PARALLEL&&<p>Объединение: {gate.joinAny?"достаточно одного одобрения":"требуются оба одобрения"}</p>}
           <p>{gate.firstApprover}{gate.firstDelegate&&" → "+gate.firstDelegate}: {decisionLabel(gate.firstDecision)}</p>
           {gate.secondApprover&&<p>{gate.secondApprover}{gate.secondDelegate&&" → "+gate.secondDelegate}: {decisionLabel(gate.secondDecision)}</p>}
-          <p>Не ранее: {new Date(Number(gate.notBeforeUnixMillis)).toLocaleString("ru-RU")} ·
-            Истекает: {new Date(Number(gate.expiresAtUnixMillis)).toLocaleString("ru-RU")}</p>
+          <p>Не ранее: {dateMillisText(Number(gate.notBeforeUnixMillis))} ·
+            Истекает: {dateMillisText(Number(gate.expiresAtUnixMillis))}</p>
           {gate.escalationSlot>0n&&<p>Эскалация: шаг {gate.escalationSlot.toString()} → {gate.escalationApprover} ·
             {gate.escalatedAtUnixMillis>0n?" передано "+new Date(Number(gate.escalatedAtUnixMillis)).toISOString():
               " срок "+new Date(Number(gate.escalationDueUnixMillis)).toISOString()}</p>}
@@ -1301,7 +1301,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         </details>}
         {run.lastErrorCode&&<p>Причина последней попытки: {automationErrorLabel(run.lastErrorCode)}</p>}
         {run.disposition===AutomationRunDisposition.BACKOFF&&
-          <p>Следующая попытка: {new Date(Number(run.nextAttemptAtUnixMillis)).toLocaleString("ru-RU")}</p>}
+          <p>Следующая попытка: {dateMillisText(Number(run.nextAttemptAtUnixMillis))}</p>}
         {run.status===AutomationRunStatus.CANCELLED&&
           <p>Отмена: {run.cancelledBy} · Запрос: {run.cancelRequestId}</p>}
         {run.status===AutomationRunStatus.COMMITTED?

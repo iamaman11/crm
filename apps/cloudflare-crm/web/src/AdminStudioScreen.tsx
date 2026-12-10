@@ -2,7 +2,7 @@ import {useCallback,useEffect,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {AdministrativeAuditScope,CompiledPermission,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
-import {api} from "./api";
+import {api,dateMillisText} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 
 type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string};
@@ -85,6 +85,16 @@ const auditLabels:Record<string,string>={
   "activities.automation.rule.update":"Изменение правила",
 };
 
+// The existing audit owner emits UTC timestamps. Preserve the exact source
+// value for investigation, while presenting the tenant's selected date format.
+function AuditTime({value}:{value:string}){
+  const normalized=value.replace(" ","T");
+  const instant=/(?:Z|[+-]\d{2}:\d{2})$/i.test(normalized)?normalized:normalized+"Z";
+  const ms=Date.parse(instant);
+  if(!Number.isFinite(ms))return <span>{value} UTC</span>;
+  return <time dateTime={new Date(ms).toISOString()} title={value}>{dateMillisText(ms,"UTC")} UTC</time>;
+}
+
 function AdministrativeAudit({version}:{version:bigint}){
   const [scope,setScope]=useState(AdministrativeAuditScope.UNSPECIFIED);
   const [cursor,setCursor]=useState("");
@@ -113,7 +123,7 @@ function AdministrativeAudit({version}:{version:bigint}){
         {audit.data.events.length===0&&<p>Нет операций в выбранной области.</p>}
         <ol aria-label="Подтверждённые операции">{audit.data.events.map(event=><li key={event.auditId}>
           <strong>{auditLabels[event.action]??event.action}</strong>
-          <p>{event.createdAt} UTC · {event.actor||"Автор не указан"} · {event.subjectId}</p>
+          <p><AuditTime value={event.createdAt}/> · {event.actor||"Автор не указан"} · {event.subjectId}</p>
           <p>ID операции: {event.auditId} · ID запроса: {event.requestId||"Не указан"}</p>
         </li>)}</ol>
         <Paging next={audit.data.pageInfo?.nextPageToken??""} busy={audit.busy}
