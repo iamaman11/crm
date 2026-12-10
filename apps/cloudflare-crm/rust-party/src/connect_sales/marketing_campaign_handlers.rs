@@ -405,7 +405,10 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
             None
         };
         RpcResponse::ok(wire::ListCampaignAdObservationsResponse {
-            observations: values.into_iter().map(ad_observation_wire).collect::<Outcome<Vec<_>>>()?,
+            observations: values
+                .into_iter()
+                .map(ad_observation_wire)
+                .collect::<Outcome<Vec<_>>>()?,
             page_info: Some(core_v2::PageInfo {
                 next_page_token: next,
                 ..Default::default()

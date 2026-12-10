@@ -832,7 +832,8 @@ pub(super) async fn record_ad_observation(
         .await?
         .ok_or_else(missing)?;
     let plan = campaign.definition.ad_plan.ok_or_else(invalid)?;
-    if plan.account_ref != input.account_ref || campaign.definition.budget.currency != input.currency
+    if plan.account_ref != input.account_ref
+        || campaign.definition.budget.currency != input.currency
     {
         return Err(invalid());
     }
@@ -844,7 +845,9 @@ pub(super) async fn record_ad_observation(
     if write.is_ok() {
         Err(conflict())
     } else {
-        Err(ConnectError::unavailable("SALES_AD_OBSERVATION_UNCONFIRMED"))
+        Err(ConnectError::unavailable(
+            "SALES_AD_OBSERVATION_UNCONFIRMED",
+        ))
     }
 }
 pub(super) async fn list_ad_observations(
@@ -877,7 +880,12 @@ pub(super) async fn list_ad_observations(
     let next = if more {
         values
             .last()
-            .map(|v| format!("{}:{}:{}", v.observed_at, v.source_system, v.source_record_id))
+            .map(|v| {
+                format!(
+                    "{}:{}:{}",
+                    v.observed_at, v.source_system, v.source_record_id
+                )
+            })
             .unwrap_or_default()
     } else {
         String::new()

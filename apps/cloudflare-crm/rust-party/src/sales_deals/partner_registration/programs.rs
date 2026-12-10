@@ -140,18 +140,39 @@ pub(crate) async fn referral_credit(
     tenant: &str,
     deal_id: &str,
 ) -> Result<Option<ReferralCredit>> {
-    bind(db,&format!("SELECT {REFERRAL_FIELDS} FROM crm_sales_referral_credits WHERE tenant=? AND deal_id=?"),&[text(tenant),text(deal_id)])?.first(None).await
+    bind(
+        db,
+        &format!(
+            "SELECT {REFERRAL_FIELDS} FROM crm_sales_referral_credits WHERE tenant=? AND deal_id=?"
+        ),
+        &[text(tenant), text(deal_id)],
+    )?
+    .first(None)
+    .await
 }
 pub(crate) async fn eligible_points(
     db: &D1Database,
     tenant: &str,
     deal_id: &str,
 ) -> Result<Option<u32>> {
-    bind(db,"SELECT points FROM crm_sales_referral_eligible WHERE tenant=? AND deal_id=?",
-        &[text(tenant),text(deal_id)])?.first(Some("points")).await
+    bind(
+        db,
+        "SELECT points FROM crm_sales_referral_eligible WHERE tenant=? AND deal_id=?",
+        &[text(tenant), text(deal_id)],
+    )?
+    .first(Some("points"))
+    .await
 }
 async fn referral_receipt(ctx: &Context<'_>) -> Result<Option<ReferralCredit>> {
-    bind(ctx.db,&format!("SELECT {REFERRAL_FIELDS} FROM crm_sales_referral_credits WHERE tenant=? AND idem_key=?"),&[text(ctx.tenant),text(ctx.key)])?.first(None).await
+    bind(
+        ctx.db,
+        &format!(
+            "SELECT {REFERRAL_FIELDS} FROM crm_sales_referral_credits WHERE tenant=? AND idem_key=?"
+        ),
+        &[text(ctx.tenant), text(ctx.key)],
+    )?
+    .first(None)
+    .await
 }
 pub(crate) async fn award_referral(
     ctx: &Context<'_>,
@@ -159,10 +180,16 @@ pub(crate) async fn award_referral(
     expected_deal_version: i64,
 ) -> WriteResult<ReferralCredit> {
     if !ctx.admin || ctx.actor.starts_with("service:") {
-        return Err(rejected("SALES_REFERRAL_DENIED", ErrorCategory::Authorization));
+        return Err(rejected(
+            "SALES_REFERRAL_DENIED",
+            ErrorCategory::Authorization,
+        ));
     }
     if expected_deal_version <= 0 {
-        return Err(rejected("SALES_REFERRAL_INVALID", ErrorCategory::InvalidArgument));
+        return Err(rejected(
+            "SALES_REFERRAL_INVALID",
+            ErrorCategory::InvalidArgument,
+        ));
     }
     let bytes = serde_json::to_vec(&(ctx.actor, deal_id, expected_deal_version))
         .map_err(|_| uncertain(ReceiptUncertainty::DecodeFailed))?;

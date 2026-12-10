@@ -267,7 +267,11 @@ impl wire::CadenceEnrollmentService for CadenceEnrollmentV2Service {
             Some(s) if s == S::CADENCE_ENROLLMENT_STATUS_UNKNOWN => Some("unknown"),
             Some(s) if s == S::CADENCE_ENROLLMENT_STATUS_COMPLETED => Some("completed"),
             Some(s) if s == S::CADENCE_ENROLLMENT_STATUS_STOPPED => Some("stopped"),
-            _ => return Err(ConnectError::invalid_argument("SALES_CADENCE_STATUS_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "SALES_CADENCE_STATUS_INVALID",
+                ));
+            }
         };
         let (rows, next) = owner::list(
             &self.db()?,
