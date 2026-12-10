@@ -111,7 +111,7 @@ export { PartyKind } from "../gen/crm/parties/v3/party_pb.js";
 export { ContactPointKind, ContactPointStatus } from "../gen/crm/contact_points/v2/contact_point_pb.js";
 export { RelationshipDirectionality, RelationshipStatus } from "../gen/crm/party_relationships/v2/relationship_pb.js";
 export { TaskPriority, TaskStatus } from "../gen/crm/activities/v2/task_pb.js";
-export { AdministrativeAuditScope, MemberRole } from "../gen/crm/access/v2/member_pb.js";
+export { AdministrativeAuditScope, CompiledPermission, MemberRole } from "../gen/crm/access/v2/member_pb.js";
 export { InteractionKind } from "../gen/crm/activities/v2/interaction_pb.js";
 export { DealStatus, DealCloseClassification, DealEventKind, ProbabilitySource, ForecastCategory, PartnerContribution, PartnerDecision } from "../gen/crm/sales/v2/deal_pb.js";
 export { CommunicationChannel, ConsentEffect, ConsentStatus, EvaluationReason } from "../gen/crm/consents/v2/consent_pb.js";

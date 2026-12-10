@@ -4326,6 +4326,11 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        const workspaceNav=page.getByRole("navigation",{name:"Primary navigation"});
        await expect(workspaceNav.getByRole("link").nth(1)).toHaveAttribute("href","#service");
        await expect(workspaceNav.getByRole("link",{name:"Администрирование"})).toBeVisible();
+       const permissions=page.getByRole("region",{name:"Действующие полномочия"});
+       await permissions.getByLabel("Сервис",{exact:true}).selectOption("crm.access.v2.MemberService");
+       await permissions.getByLabel("Тип полномочия").selectOption("3");
+       await expect(permissions.getByRole("list",{name:"Штатные операции"})).toContainText("PublishWorkspaceSettings");
+       await expect(permissions.getByRole("list",{name:"Штатные операции"})).not.toContainText("GetWorkspaceSettings");
        const adminAudit=page.getByRole("region",{name:"Журнал администрирования"});
        await adminAudit.getByLabel("Область журнала").selectOption("1");
        await expect(adminAudit.getByRole("list",{name:"Подтверждённые операции"})).toContainText("Публикация настроек");
@@ -4343,6 +4348,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(workspaceViewer.getByRole("region",{name:"Настройки рабочей области"})).toContainText("CRM "+runId);
        await expect(workspaceViewer.getByRole("form",{name:"Черновик настроек"})).toHaveCount(0);
        await expect(workspaceViewer.getByRole("region",{name:"Журнал администрирования"})).toHaveCount(0);
+       await expect(workspaceViewer.getByRole("region",{name:"Действующие полномочия"})).toHaveCount(0);
        await expect(workspaceViewer.getByRole("list",{name:"Опубликованные версии"})).toContainText("CRM "+runId);
        await workspaceViewer.getByRole("list",{name:"Опубликованные версии"}).getByRole("button").first().click();
        await expect(workspaceViewer.getByRole("button",{name:"Восстановить в черновике"})).toHaveCount(0);

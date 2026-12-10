@@ -213,7 +213,36 @@ message ListAdministrativeAuditResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+// Read-only projection of the compiled authorization table, not a configurable ACL.
+enum CompiledPermission {
+  COMPILED_PERMISSION_UNSPECIFIED = 0;
+  COMPILED_PERMISSION_READ = 1;
+  COMPILED_PERMISSION_ADMIN_READ = 2;
+  COMPILED_PERMISSION_WRITE = 3;
+  COMPILED_PERMISSION_SELF_WRITE = 4;
+}
+message CompiledOperation {
+  string service = 1;
+  string method = 2;
+  CompiledPermission permission = 3;
+}
+message ListCompiledOperationsRequest {
+  crm.core.v2.PageRequest page = 1;
+  // Exact fully qualified service name, or empty for all.
+  string service = 2;
+  CompiledPermission permission = 3;
+}
+message ListCompiledOperationsResponse {
+  repeated CompiledOperation operations = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  // Same compiled table, not another registry.
+  repeated string services = 3;
+}
+
 service MemberService {
+  rpc ListCompiledOperations(ListCompiledOperationsRequest) returns (ListCompiledOperationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc ListAdministrativeAudit(ListAdministrativeAuditRequest) returns (ListAdministrativeAuditResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

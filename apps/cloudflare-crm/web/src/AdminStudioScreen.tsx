@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import {AdministrativeAuditScope,MemberRole} from "@ultimate-crm/client/cloudflare";
+import {AdministrativeAuditScope,CompiledPermission,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {api} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
@@ -22,7 +22,7 @@ export function AdminStudioScreen({current,reload}:{current:WorkspaceSettings|un
       {!current?<><p>Настройки пока не получены.</p><Button variant="secondary" onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button></>:
         <WorkspaceEditor current={current} reload={reload} isAdmin={isAdmin}/>}
     </Card>
-    {isAdmin&&<AdministrativeAudit version={current?.version??0n}/>}
+    {isAdmin&&<><CompiledPermissions/><AdministrativeAudit version={current?.version??0n}/></>}
     <Card title="Встроенные модули">
       <p>Переход к исходным владельцам настроек. Настройки оформления не предоставляют дополнительных прав.</p>
       <ul>
@@ -37,6 +37,43 @@ export function AdminStudioScreen({current,reload}:{current:WorkspaceSettings|un
   </>;
 }
 
+const permissionLabels:Record<number,string>={
+  [CompiledPermission.READ]:"Чтение",
+  [CompiledPermission.ADMIN_READ]:"Чтение администратора",
+  [CompiledPermission.WRITE]:"Изменение администратором",
+  [CompiledPermission.SELF_WRITE]:"Ограниченная операция",
+};
+function CompiledPermissions(){
+  const [service,setService]=useState("");
+  const [permission,setPermission]=useState(CompiledPermission.UNSPECIFIED);
+  const [cursor,setCursor]=useState("");
+  const query=useQuery(useCallback(async(signal:AbortSignal)=>
+    api.members.listCompiledOperations({service,permission,page:{pageSize:25,pageToken:cursor}},{signal}),[service,permission,cursor]));
+  return <section aria-label="Действующие полномочия" style={{minWidth:0,overflowWrap:"anywhere"}}>
+    <Card title="Действующие полномочия">
+      <p>Каталог штатных операций из действующей серверной политики. Ограниченная операция требует дополнительных проверок владельца данных; наличие в списке не означает право изменять любую запись.</p>
+      <SelectField label="Сервис" value={service} onChange={event=>{setService(event.target.value);setCursor("");}}>
+        <option value="">Все сервисы</option>
+        {(query.data?.services??[]).map(name=><option key={name} value={name}>{name}</option>)}
+      </SelectField>
+      <SelectField label="Тип полномочия" value={String(permission)} onChange={event=>{setPermission(Number(event.target.value) as CompiledPermission);setCursor("");}}>
+        <option value={CompiledPermission.UNSPECIFIED}>Все типы</option>
+        {Object.entries(permissionLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
+      </SelectField>
+      <QueryNotice query={query}/>
+      {query.data&&<>
+        {query.data.operations.length===0&&<p>Нет операций по выбранным условиям.</p>}
+        <ul aria-label="Штатные операции">{query.data.operations.map(operation=><li key={operation.service+"/"+operation.method}>
+          <strong>{operation.method}</strong> · {permissionLabels[operation.permission]??"Неизвестный тип"}
+          <p>{operation.service}</p>
+        </li>)}</ul>
+        <Paging next={query.data.pageInfo?.nextPageToken??""} busy={query.busy}
+          onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+      </>}
+      <p>Роли и ограниченные назначения изменяются в <a href="#team">разделе команды</a>. Этот каталог не изменяет доступ.</p>
+    </Card>
+  </section>;
+}
 const auditLabels:Record<string,string>={
   "access.member.provision":"Подключение сотрудника",
   "access.member.update":"Изменение сотрудника",

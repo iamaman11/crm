@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {AdministrativeAuditScope,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {AdministrativeAuditScope,CompiledPermission,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {formatRpcFailure} from "../../scripts/rpc-error-response.mts";
@@ -100,6 +100,28 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   });
   assert.equal(final.status,200,formatRpcFailure(final));
   const beforeAuditRead=await audit();
+  const compiled=await fixtureRpc(dispatch,service.listCompiledOperations,admin,{
+    service:"crm.access.v2.MemberService",page:{pageSize:100}
+  });
+  assert.equal(compiled.status,200,formatRpcFailure(compiled));
+  assert.equal(compiled.body.operations.find(row=>row.method==="GetWorkspaceSettings")?.permission,CompiledPermission.READ);
+  assert.equal(compiled.body.operations.find(row=>row.method==="PublishWorkspaceSettings")?.permission,CompiledPermission.WRITE);
+  assert.equal(compiled.body.operations.find(row=>row.method==="ListCompiledOperations")?.permission,CompiledPermission.ADMIN_READ);
+  assert.ok(compiled.body.services.includes("crm.activities.v2.TaskService"));
+  const filter={service:"crm.activities.v2.TaskService",permission:CompiledPermission.SELF_WRITE,page:{pageSize:1}};
+  const firstOp=await fixtureRpc(dispatch,service.listCompiledOperations,admin,filter);
+  assert.equal(firstOp.status,200,formatRpcFailure(firstOp));assert.equal(firstOp.body.operations.length,1);
+  assert.ok(firstOp.body.pageInfo?.nextPageToken);
+  const secondOp=await fixtureRpc(dispatch,service.listCompiledOperations,admin,{
+    ...filter,page:{pageSize:1,pageToken:firstOp.body.pageInfo?.nextPageToken}
+  });
+  assert.equal(secondOp.status,200,formatRpcFailure(secondOp));
+  assert.notEqual(secondOp.body.operations[0]?.method,firstOp.body.operations[0]?.method);
+  assert.equal(secondOp.body.operations[0]?.permission,CompiledPermission.SELF_WRITE);
+  assert.equal((await fixtureRpcError(dispatch,service.listCompiledOperations,viewer,{})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,service.listCompiledOperations,admin,{service:"unknown"})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,service.listCompiledOperations,admin,{service:"crm.access.v2.MemberService",page:{pageToken:firstOp.body.pageInfo?.nextPageToken}})).status,400);
+  assert.deepEqual(await audit(),beforeAuditRead);
   const firstAudit=await fixtureRpc(dispatch,service.listAdministrativeAudit,admin,{
     scope:AdministrativeAuditScope.ACCESS,page:{pageSize:1}
   });

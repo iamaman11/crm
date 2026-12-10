@@ -5,6 +5,96 @@ use crate::{access_workspace, diagnostics};
 
 impl member_wire::MemberService for MemberV2Service {
     #[worker::send]
+    async fn list_compiled_operations(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, member_wire::ListCompiledOperationsRequest>,
+    ) -> ServiceResult<member_wire::ListCompiledOperationsResponse> {
+        use crate::RpcPermission;
+        use member_wire::CompiledPermission as Permission;
+        let size = if req.page.page_size == 0 {
+            25
+        } else {
+            req.page.page_size
+        };
+        if size > 100 {
+            return Err(ConnectError::invalid_argument("page_size exceeds 100"));
+        }
+        let input = req.to_owned_message();
+        let selected = match input.permission {
+            buffa::EnumValue::Known(Permission::COMPILED_PERMISSION_UNSPECIFIED) => None,
+            buffa::EnumValue::Known(Permission::COMPILED_PERMISSION_READ) => {
+                Some(RpcPermission::Read)
+            }
+            buffa::EnumValue::Known(Permission::COMPILED_PERMISSION_ADMIN_READ) => {
+                Some(RpcPermission::AdminRead)
+            }
+            buffa::EnumValue::Known(Permission::COMPILED_PERMISSION_WRITE) => {
+                Some(RpcPermission::Write)
+            }
+            buffa::EnumValue::Known(Permission::COMPILED_PERMISSION_SELF_WRITE) => {
+                Some(RpcPermission::SelfWrite)
+            }
+            _ => return Err(ConnectError::invalid_argument("COMPILED_PERMISSION_INVALID")),
+        };
+        let mut services = std::collections::BTreeSet::new();
+        let mut rows = Vec::new();
+        let page_token = req.page.page_token;
+        for (path, policy) in crate::RPC_POLICIES {
+            let Some((service, method)) = path.trim_start_matches('/').split_once('/') else {
+                continue;
+            };
+            services.insert(service);
+            if (input.service.is_empty() || input.service == service)
+                && selected.is_none_or(|value| value == policy.permission)
+            {
+                rows.push((*path, service, method, policy.permission));
+            }
+        }
+        if !input.service.is_empty() && !services.contains(input.service.as_str()) {
+            return Err(ConnectError::invalid_argument("COMPILED_SERVICE_INVALID"));
+        }
+        rows.sort_unstable_by_key(|row| row.0);
+        if !page_token.is_empty() && !rows.iter().any(|row| row.0 == page_token) {
+            return Err(ConnectError::invalid_argument("COMPILED_CURSOR_INVALID"));
+        }
+        rows.retain(|row| row.0 > page_token);
+        let next = if rows.len() > size as usize {
+            rows.get(size as usize - 1)
+                .map(|row| row.0.to_owned())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let operations = rows
+            .into_iter()
+            .take(size as usize)
+            .map(|(_, service, method, permission)| member_wire::CompiledOperation {
+                service: service.into(),
+                method: method.into(),
+                permission: match permission {
+                    RpcPermission::Read => Permission::COMPILED_PERMISSION_READ,
+                    RpcPermission::AdminRead => Permission::COMPILED_PERMISSION_ADMIN_READ,
+                    RpcPermission::Write => Permission::COMPILED_PERMISSION_WRITE,
+                    RpcPermission::SelfWrite => Permission::COMPILED_PERMISSION_SELF_WRITE,
+                }
+                .into(),
+                ..Default::default()
+            })
+            .collect();
+        RpcResponse::ok(member_wire::ListCompiledOperationsResponse {
+            operations,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next,
+                ..Default::default()
+            })
+            .into(),
+            services: services.into_iter().map(str::to_owned).collect(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn list_administrative_audit(
         &self,
         _ctx: RequestContext,
