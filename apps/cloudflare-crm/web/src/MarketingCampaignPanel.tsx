@@ -1,0 +1,106 @@
+import {useCallback,useState} from "react";
+import {Button,Card,FormGrid,TextField,SelectField} from "@ultimate-crm/ui";
+import {CampaignStatus as S,CampaignCohort as H,MemberRole} from "@ultimate-crm/client/cloudflare";
+import type {MarketingCampaignVersion} from "@ultimate-crm/client/cloudflare";
+import {api,newId} from "./api";
+import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
+import {humanMember} from "./memberCatalog";
+import {enumValue} from "./enumFields";
+import {PartyName,AccountName} from "./Pickers";
+const states=[S.DRAFT,S.ACTIVE,S.PAUSED,S.COMPLETED] as const;
+const stateNames:Record<number,string>={[S.DRAFT]:"Черновик",[S.ACTIVE]:"Активная",[S.PAUSED]:"Пауза",[S.COMPLETED]:"Завершена"};
+const cohortNames:Record<number,string>={[H.CONTROL]:"Контроль",[H.TREATMENT]:"Вариант",[H.SUPPRESSED]:"Исключён"};
+type Draft={id:string;version?:bigint;name:string;goal:string;parent:string;segment:string;segmentVersion:string;journey:string;journeyVersion:string;status:S;currency:string;minor:string;control:string;variant:string;excluded:string[]};
+const initial=():Draft=>({id:newId(),name:"",goal:"",parent:"",segment:"",segmentVersion:"1",journey:"",journeyVersion:"1",status:S.DRAFT,currency:"EUR",minor:"0",control:"1000",variant:"B",excluded:[]});
+function fromVersion(v:MarketingCampaignVersion):Draft{
+  const d=v.definition;
+  if(!d)throw Error("Отсутствует редакция кампании");
+  return {id:d.campaignId,version:v.version,name:d.name,goal:d.goal,parent:d.parentId??"",segment:d.segment?.id??"",segmentVersion:String(d.segment?.version??1n),journey:d.journey?.id??"",journeyVersion:String(d.journey?.version??1n),status:d.status,currency:d.ownBudget?.currencyCode??"",minor:String(d.ownBudget?.minorUnits??0n),control:String(d.controlBasisPoints),variant:d.treatmentName,excluded:d.suppressedPartyIds};
+}
+function Cohorts({v}:{v:MarketingCampaignVersion}){
+  const [page,setPage]=useState(0);
+  return <section>
+    <p>Контроль: {v.members.filter(m=>m.cohort===H.CONTROL).length} · вариант: {v.members.filter(m=>m.cohort===H.TREATMENT).length} · исключено: {v.members.filter(m=>m.cohort===H.SUPPRESSED).length}</p>
+    <ul>{v.members.slice(page*20,(page+1)*20).map(m=><li key={m.accountId}><PartyName partyId={m.partyId}/> · <AccountName accountId={m.accountId}/> · v{String(m.accountVersion)} · {cohortNames[m.cohort]}</li>)}</ul>
+    <Button variant="secondary" disabled={page===0} onClick={()=>setPage(v=>v-1)}>Предыдущие</Button>{" "}
+    <Button variant="secondary" disabled={(page+1)*20>=v.members.length} onClick={()=>setPage(v=>v+1)}>Следующие</Button>
+  </section>;
+}
+export function MarketingCampaignPanel(){
+  const [cursor,setCursor]=useState("");
+  const [draft,setDraft]=useState<Draft>();
+  const [details,setDetails]=useState("");
+  const [historyId,setHistoryId]=useState("");
+  const [historyCursor,setHistoryCursor]=useState("");
+  const [audiencePage,setAudiencePage]=useState(0);
+  const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.marketingCampaigns.listMarketingCampaigns({page:{pageSize:20,pageToken:cursor}},{signal}),[cursor]));
+  const segments=useQuery(useCallback((signal:AbortSignal)=>draft?api.marketingSegments.listMarketingSegments({page:{pageSize:100}},{signal}):Promise.resolve(undefined),[!!draft]));
+  const cadences=useQuery(useCallback((signal:AbortSignal)=>draft?api.cadences.listCadenceVersions({page:{pageSize:100}},{signal}):Promise.resolve(undefined),[!!draft]));
+  const history=useQuery(useCallback((signal:AbortSignal)=>historyId?api.marketingCampaigns.listMarketingCampaigns({campaignId:historyId,page:{pageSize:20,pageToken:historyCursor}},{signal}):Promise.resolve(undefined),[historyId,historyCursor]));
+  const segmentId=draft?.segment??"",segmentVersion=draft?.segmentVersion??"";
+  const audience=useQuery(useCallback((signal:AbortSignal)=>segmentId&&segmentVersion?api.marketingSegments.getMarketingSegment({segmentId,version:BigInt(segmentVersion)},{signal}):Promise.resolve(undefined),[segmentId,segmentVersion]));
+  const mutation=useMutation({storageKey:"crm.marketing.campaign.pending.v1",lookup:async({resourceId,key},signal)=>(await api.marketingCampaigns.getMarketingCampaign({campaignId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,refresh:async()=>{await query.reload();await history.reload();}});
+  const admin=me.data?.active===true&&me.data.role===MemberRole.ADMIN&&humanMember(me.data.email);
+  const blocked=mutation.busy||mutation.pending;
+  const patch=(p:Partial<Draft>)=>{mutation.changed();setDraft(v=>v?{...v,...p}:v);};
+  const partyIds=[...new Set(audience.data?.segment?.members.map(m=>m.partyId)??[])];
+  return <Card title="Маркетинговые кампании">
+    <p>Версии кампании закрепляют снимок аудитории, цель, бюджет и распределение по вариантам. Данные не отправляются наружу. Связь со сценарием пока не запускает участников автоматически.</p>
+    <QueryNotice query={query}/><QueryNotice query={me}/>
+    {admin&&<Button disabled={blocked} onClick={()=>{mutation.changed();setAudiencePage(0);setDraft(initial());}}>Новая кампания</Button>}
+    {admin&&draft&&<form onSubmit={event=>{
+      event.preventDefault();
+      void mutation.runIntent(()=>prepareMutation(api.marketingCampaigns.publishMarketingCampaign,{
+        definition:{campaignId:draft.id,name:draft.name,goal:draft.goal,...(draft.parent?{parentId:draft.parent}:{}),segment:{id:draft.segment,version:BigInt(draft.segmentVersion)},...(draft.journey?{journey:{id:draft.journey,version:BigInt(draft.journeyVersion)}}:{}),status:draft.status,ownBudget:{currencyCode:draft.currency,minorUnits:BigInt(draft.minor)},controlBasisPoints:Number(draft.control),treatmentName:draft.variant,suppressedPartyIds:draft.excluded},
+        precondition:{idempotencyKey:mutation.key,...(draft.version!==undefined?{expectedVersion:draft.version}:{})}
+      },draft.id),async()=>{setDraft(undefined);await query.reload();await history.reload();});
+    }}>
+      <FormGrid>
+        <TextField label="Название кампании" value={draft.name} required onChange={e=>patch({name:e.target.value})}/>
+        <TextField label="Цель" value={draft.goal} required onChange={e=>patch({goal:e.target.value})}/>
+        <TextField label="ID родительской кампании (необязательно)" value={draft.parent} disabled={draft.version!==undefined} onChange={e=>patch({parent:e.target.value})}/>
+        <TextField label="ID сегмента" value={draft.segment} required onChange={e=>{setAudiencePage(0);patch({segment:e.target.value,excluded:[]});}}/>
+        <TextField label="Версия сегмента" value={draft.segmentVersion} type="number" min={1} required onChange={e=>{setAudiencePage(0);patch({segmentVersion:e.target.value,excluded:[]});}}/>
+        <TextField label="ID сценария (необязательно)" value={draft.journey} onChange={e=>patch({journey:e.target.value})}/>
+        {draft.journey&&<TextField label="Версия сценария" type="number" min={1} required value={draft.journeyVersion} onChange={e=>patch({journeyVersion:e.target.value})}/>}
+        <SelectField label="Статус" value={String(draft.status)} onChange={e=>patch({status:enumValue(e.target.value,states,"Статус")})}>{states.map(v=><option key={v} value={v}>{stateNames[v]}</option>)}</SelectField>
+        <TextField label="Валюта ISO" required value={draft.currency} onChange={e=>patch({currency:e.target.value})}/>
+        <TextField label="Бюджет в минимальных единицах" type="number" min={0} step={1} required value={draft.minor} onChange={e=>patch({minor:e.target.value})}/>
+        <TextField label="Контрольная группа (100 = 1%)" type="number" min={0} max={10000} required disabled={draft.version!==undefined} value={draft.control} onChange={e=>patch({control:e.target.value})}/>
+        <TextField label="Название варианта" required disabled={draft.version!==undefined} value={draft.variant} onChange={e=>patch({variant:e.target.value})}/>
+      </FormGrid>
+      <QueryNotice query={segments}/><QueryNotice query={cadences}/><QueryNotice query={audience}/>
+      <p>Сегменты:</p>
+      {segments.data?.segments.slice(0,20).map(v=><Button type="button" key={v.segmentId} variant="secondary" onClick={()=>{setAudiencePage(0);patch({segment:v.segmentId,segmentVersion:String(v.version),excluded:[]});}}>{v.name} v{String(v.version)}</Button>)}
+      <p>Сценарии:</p>
+      {cadences.data?.definitions.slice(0,20).map(v=><Button type="button" key={v.cadenceId} variant="secondary" onClick={()=>patch({journey:v.cadenceId,journeyVersion:String(v.version)})}>{v.name} v{String(v.version)}</Button>)}
+      <details><summary>Исключения из аудитории ({draft.excluded.length})</summary>
+        {partyIds.slice(audiencePage*20,(audiencePage+1)*20).map(id=><label key={id}><input type="checkbox" checked={draft.excluded.includes(id)} onChange={e=>patch({excluded:e.target.checked?[...draft.excluded,id]:draft.excluded.filter(x=>x!==id)})}/><PartyName partyId={id}/>{" "}</label>)}
+        <Button type="button" variant="secondary" disabled={audiencePage===0} onClick={()=>setAudiencePage(v=>v-1)}>Предыдущие</Button>{" "}
+        <Button type="button" variant="secondary" disabled={(audiencePage+1)*20>=partyIds.length} onClick={()=>setAudiencePage(v=>v+1)}>Следующие</Button>
+      </details>
+      <Button type="submit" disabled={blocked}>Сохранить редакцию кампании</Button>{" "}
+      <Button type="button" variant="secondary" disabled={blocked} onClick={()=>setDraft(undefined)}>Отмена</Button>
+    </form>}
+    {query.data?.campaigns.map(v=>{
+      const d=v.definition;if(!d)return null;
+      return <Card key={d.campaignId} title={d.name}>
+        <p>{stateNames[d.status]} · редакция {String(v.version)} · цель: {d.goal}</p>
+        <p>ID: {d.campaignId} · сегмент {d.segment?.id} v{String(d.segment?.version)}{d.parentId?" · родитель "+d.parentId:""}</p>
+        <p>Собственный бюджет: {String(d.ownBudget?.minorUnits)} {d.ownBudget?.currencyCode} (мин. единицы) · Фактические затраты: нет данных.</p>
+        {admin&&d.status!==S.COMPLETED&&<Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();setAudiencePage(0);setDraft(fromVersion(v));}}>Новая редакция</Button>}{" "}
+        <Button variant="secondary" onClick={()=>{setHistoryId(d.campaignId);setHistoryCursor("");}}>История</Button>{" "}
+        <Button variant="secondary" onClick={()=>setDetails(old=>old===d.campaignId?"":d.campaignId)}>{details===d.campaignId?"Скрыть":"Состав"}</Button>
+        {details===d.campaignId&&<Cohorts key={String(v.version)} v={v}/>}
+      </Card>;
+    })}
+    <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+    {historyId&&<Card title="История кампании"><QueryNotice query={history}/>
+      {history.data?.campaigns.map(v=><section key={String(v.version)}><h3>{v.definition?.name} · v{String(v.version)}</h3><p>{stateNames[v.definition?.status??S.UNSPECIFIED]} · {String(v.definition?.ownBudget?.minorUnits)} {v.definition?.ownBudget?.currencyCode}</p><p>Контроль: {v.members.filter(m=>m.cohort===H.CONTROL).length}, вариант: {v.members.filter(m=>m.cohort===H.TREATMENT).length}, исключено: {v.members.filter(m=>m.cohort===H.SUPPRESSED).length}</p></section>)}
+      <Paging next={history.data?.pageInfo?.nextPageToken??""} busy={history.busy} onFirst={()=>setHistoryCursor("")} onNext={()=>setHistoryCursor(history.data?.pageInfo?.nextPageToken??"")}/>
+      <Button variant="secondary" onClick={()=>setHistoryId("")}>Закрыть историю</Button>
+    </Card>}
+    <MutationNotice state={mutation}/>
+  </Card>;
+}

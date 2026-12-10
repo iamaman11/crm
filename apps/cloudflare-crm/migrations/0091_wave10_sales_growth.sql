@@ -435,3 +435,69 @@ CREATE TRIGGER crm_sales_cadence_enrollment_update_event AFTER UPDATE ON crm_sal
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.cadence.'||NEW.status,NEW.id,datetime('now'),NEW.request_id,NEW.actor_identity);
 END;
+
+-- Immutable campaign editions with exact audience and journey references.
+CREATE TABLE crm_sales_marketing_campaigns (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ campaign_id TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version>0),
+ parent_id TEXT,
+ segment_id TEXT NOT NULL,
+ segment_version INTEGER NOT NULL,
+ journey_id TEXT,
+ journey_version INTEGER,
+ state TEXT NOT NULL CHECK(json_valid(state)),
+ budget_currency TEXT NOT NULL,
+ budget_minor INTEGER NOT NULL CHECK(budget_minor>=0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,campaign_id,version),
+ UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,segment_id,segment_version) REFERENCES crm_sales_marketing_segments(tenant,segment_id,version),
+ FOREIGN KEY(tenant,journey_id,journey_version) REFERENCES crm_sales_cadence_versions(tenant,cadence_id,version),
+ CHECK((journey_id IS NULL)=(journey_version IS NULL))
+);
+CREATE INDEX crm_sales_campaign_parent ON crm_sales_marketing_campaigns(tenant,parent_id,campaign_id,version);
+CREATE VIEW crm_sales_marketing_campaign_current AS
+ SELECT v.* FROM crm_sales_marketing_campaigns v WHERE NOT EXISTS(
+  SELECT 1 FROM crm_sales_marketing_campaigns n WHERE n.tenant=v.tenant AND n.campaign_id=v.campaign_id AND n.version>v.version);
+CREATE TRIGGER crm_sales_campaign_publish_guard BEFORE INSERT ON crm_sales_marketing_campaigns BEGIN
+ SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version)+1 FROM crm_sales_marketing_campaigns WHERE tenant=NEW.tenant AND campaign_id=NEW.campaign_id),1)
+ OR json_extract(NEW.state,'$.definition.campaign_id') IS NOT NEW.campaign_id
+ OR json_extract(NEW.state,'$.version') IS NOT NEW.version
+ OR json_extract(NEW.state,'$.definition.parent_id') IS NOT NEW.parent_id
+ OR json_extract(NEW.state,'$.definition.segment.id') IS NOT NEW.segment_id
+ OR json_extract(NEW.state,'$.definition.segment.version') IS NOT NEW.segment_version
+ OR json_extract(NEW.state,'$.definition.journey.id') IS NOT NEW.journey_id
+ OR json_extract(NEW.state,'$.definition.journey.version') IS NOT NEW.journey_version
+ OR json_extract(NEW.state,'$.definition.budget.currency') IS NOT NEW.budget_currency
+ OR json_extract(NEW.state,'$.definition.budget.minor_units') IS NOT NEW.budget_minor
+ OR (NEW.parent_id IS NOT NULL AND (NEW.parent_id=NEW.campaign_id OR NOT EXISTS(
+  SELECT 1 FROM crm_sales_marketing_campaign_current p WHERE p.tenant=NEW.tenant AND p.campaign_id=NEW.parent_id)))
+ OR EXISTS(SELECT 1 FROM crm_sales_marketing_campaign_current p WHERE p.tenant=NEW.tenant AND p.campaign_id=NEW.campaign_id
+  AND (p.parent_id IS NOT NEW.parent_id
+   OR json_extract(p.state,'$.definition.control_bps') IS NOT json_extract(NEW.state,'$.definition.control_bps')
+   OR json_extract(p.state,'$.definition.variant_name') IS NOT json_extract(NEW.state,'$.definition.variant_name')
+   OR json_extract(p.state,'$.definition.status')='completed'
+   OR (json_extract(p.state,'$.definition.status')<>'draft' AND json_extract(NEW.state,'$.definition.status')='draft')))
+ OR NOT EXISTS(SELECT 1 FROM crm_sales_marketing_segments s WHERE s.tenant=NEW.tenant AND s.segment_id=NEW.segment_id AND s.version=NEW.segment_version
+  AND json_array_length(s.state,'$.members')=json_array_length(NEW.state,'$.members')
+  AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.members') m WHERE NOT EXISTS(
+   SELECT 1 FROM json_each(NEW.state,'$.members') n WHERE json(m.value)=json(json_extract(n.value,'$.source')))))
+ OR EXISTS(SELECT 1 FROM json_each(NEW.state,'$.members') m WHERE
+  (json_extract(m.value,'$.cohort')='suppressed')<>EXISTS(
+   SELECT 1 FROM json_each(NEW.state,'$.definition.suppressed_party_ids') s WHERE s.value=json_extract(m.value,'$.source.party_id')))
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+ AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ THEN RAISE(ABORT,'SALES_CAMPAIGN_PUBLISH_FENCE') END;
+END;
+CREATE TRIGGER crm_sales_campaign_no_update BEFORE UPDATE ON crm_sales_marketing_campaigns
+BEGIN SELECT RAISE(ABORT,'SALES_CAMPAIGN_EDITION_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_campaign_no_delete BEFORE DELETE ON crm_sales_marketing_campaigns
+BEGIN SELECT RAISE(ABORT,'SALES_CAMPAIGN_EDITION_RETAINED'); END;
+CREATE TRIGGER crm_sales_campaign_audit AFTER INSERT ON crm_sales_marketing_campaigns BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.marketing.campaign.publish',NEW.campaign_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;

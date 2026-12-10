@@ -3,6 +3,7 @@
 pub const MODULE_ID: &str = "crm.sales";
 
 pub mod cadence;
+pub mod campaign;
 pub mod commercial;
 pub mod domain;
 pub mod forecast_governance;

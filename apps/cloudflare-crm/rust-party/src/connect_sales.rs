@@ -72,6 +72,7 @@ mod external_calendar_handlers;
 mod identity_handlers;
 mod interaction_handlers;
 mod lead_handlers;
+mod marketing_campaign_handlers;
 mod marketing_segment_handlers;
 mod member_handlers;
 mod message_composition_handlers;
@@ -2182,6 +2183,11 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(super::catalog::CatalogV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(marketing_campaign_handlers::MarketingCampaignV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),

@@ -21,6 +21,21 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
+    - id: sales.marketing.campaign.publish
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.PublishMarketingCampaign
+    - id: sales.marketing.campaign.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.GetMarketingCampaign
+    - id: sales.marketing.campaign.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.ListMarketingCampaigns
     - id: sales.cadence.enrollment.enroll
       version: 1.0.0
       binding:
@@ -559,6 +574,7 @@ provides:
     - sales.cadence_enrollment
     - sales.cadence_enrollment_event
     - sales.marketing_segment
+    - sales.marketing_campaign
   ui_extensions:
     - id: sales.pipeline.navigation
       type: navigation.item
@@ -607,6 +623,7 @@ storage:
     - sales.cadence_enrollment
     - sales.cadence_enrollment_event
     - sales.marketing_segment
+    - sales.marketing_campaign
   private_state_namespaces:
     - crm.sales
 security:
@@ -641,3 +658,4 @@ lifecycle:
     - sales.cadence_enrollment
     - sales.cadence_enrollment_event
     - sales.marketing_segment
+    - sales.marketing_campaign

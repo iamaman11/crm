@@ -1,0 +1,91 @@
+syntax = "proto3";
+
+package crm.sales.v2;
+
+import "crm/core/v2/operation.proto";
+
+enum CampaignStatus {
+  CAMPAIGN_STATUS_UNSPECIFIED = 0;
+  CAMPAIGN_STATUS_DRAFT = 1;
+  CAMPAIGN_STATUS_ACTIVE = 2;
+  CAMPAIGN_STATUS_PAUSED = 3;
+  CAMPAIGN_STATUS_COMPLETED = 4;
+}
+
+enum CampaignCohort {
+  CAMPAIGN_COHORT_UNSPECIFIED = 0;
+  CAMPAIGN_COHORT_CONTROL = 1;
+  CAMPAIGN_COHORT_TREATMENT = 2;
+  CAMPAIGN_COHORT_SUPPRESSED = 3;
+}
+
+message CampaignEditionRef {
+  string id = 1;
+  int64 version = 2;
+}
+
+message CampaignDefinition {
+  string campaign_id = 1;
+  string name = 2;
+  string goal = 3;
+  optional string parent_id = 4;
+  CampaignEditionRef segment = 5;
+  CampaignEditionRef journey = 6;
+  CampaignStatus status = 7;
+  crm.core.v2.ExactMoney own_budget = 8;
+  uint32 control_basis_points = 9;
+  string treatment_name = 10;
+  repeated string suppressed_party_ids = 11;
+}
+
+message CampaignMember {
+  string account_id = 1;
+  int64 account_version = 2;
+  string party_id = 3;
+  CampaignCohort cohort = 4;
+}
+
+message MarketingCampaignVersion {
+  CampaignDefinition definition = 1;
+  int64 version = 2;
+  repeated CampaignMember members = 3;
+}
+
+message PublishMarketingCampaignRequest {
+  CampaignDefinition definition = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message PublishMarketingCampaignResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+
+message GetMarketingCampaignRequest {
+  string campaign_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetMarketingCampaignResponse {
+  MarketingCampaignVersion campaign = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListMarketingCampaignsRequest {
+  optional string campaign_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListMarketingCampaignsResponse {
+  repeated MarketingCampaignVersion campaigns = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+service MarketingCampaignService {
+  rpc PublishMarketingCampaign(PublishMarketingCampaignRequest) returns (PublishMarketingCampaignResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetMarketingCampaign(GetMarketingCampaignRequest) returns (GetMarketingCampaignResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListMarketingCampaigns(ListMarketingCampaignsRequest) returns (ListMarketingCampaignsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

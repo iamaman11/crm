@@ -67,6 +67,8 @@ mod identity_resolution;
 #[cfg(feature = "native")]
 mod knowledge;
 #[cfg(feature = "native")]
+mod marketing_campaigns;
+#[cfg(feature = "native")]
 mod marketing_segments;
 #[cfg(feature = "native")]
 mod message_composition;
@@ -3000,6 +3002,24 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.sales.v2.LeadService/ListLeadEvents",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/PublishMarketingCampaign",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/GetMarketingCampaign",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/ListMarketingCampaigns",
         RpcPolicy {
             permission: RpcPermission::Read,
         },

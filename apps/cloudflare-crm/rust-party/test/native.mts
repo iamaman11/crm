@@ -9,6 +9,7 @@ import {verifyPurposeContact} from "./purpose-contact.mts";
 import {verifyCadenceVersions} from "./cadence.mts";
 import {verifyCadenceEnrollment} from "./cadence-enrollment.mts";
 import {verifyMarketingSegments} from "./marketing-segment.mts";
+import {verifyMarketingCampaign} from "./marketing-campaign.mts";
 import {verifyTelegramAccountStorage} from "./communications-migration.mts";
 import {verifyTelegramAccountRpc} from "./telegram-accounts.mts";
 import {verifyExternalCalendar} from "./external-calendar.mts";
@@ -507,6 +508,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    assert.equal(result.outcome,"ok");
  }});
  await verifyMarketingSegments({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha});
+ await verifyMarketingCampaign({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha});
  await verifyPurposeContact({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,runScheduled:async()=>{
    const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
    assert.equal(result.outcome,"ok");
