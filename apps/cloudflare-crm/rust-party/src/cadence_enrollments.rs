@@ -657,7 +657,7 @@ async fn reconcile(
         .steps
         .get(value.step as usize)
         .ok_or_else(storage)?;
-    let input = contact(
+    let mut input = contact(
         row,
         value,
         subject(&current.action)?,
@@ -679,6 +679,35 @@ async fn reconcile(
             .deny_effect(value.version, key)
             .map_err(|_| conflict())?;
         return system_save(db, row, next, "POLICY_DENIED", None, now).await;
+    }
+    if let CadenceAction::EmailIntent {
+        template_id,
+        template_version,
+    } = &current.action
+    {
+        let Some(template) = super::message_composition::template_revision(
+            db,
+            &row.tenant,
+            template_id,
+            super::message_composition::Channel::Email,
+            *template_version,
+            false,
+        )
+        .await
+        .map_err(|_| storage())?
+        else {
+            let next = value
+                .deny_effect(value.version, key)
+                .map_err(|_| conflict())?;
+            return system_save(db, row, next, "TEMPLATE_NOT_AVAILABLE", None, now).await;
+        };
+        input.subject = format!(
+            "Prepare email: {} ({} v{})",
+            template.title, template_id, template_version
+        )
+        .chars()
+        .take(240)
+        .collect();
     }
     // A deterministic intent key; even an uncertain response is reconciled
     // through its original owner before another effect is considered.

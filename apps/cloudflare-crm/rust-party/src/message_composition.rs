@@ -303,6 +303,45 @@ impl Template {
         self.version.parse().map_err(|_| Error::Storage)
     }
 }
+/// Read an exact retained edition. No reconstruction of overwritten text.
+pub(super) async fn template_revision(
+    db: &D1Database,
+    tenant: &str,
+    template_id: &str,
+    channel: Channel,
+    version: i64,
+    include_disabled: bool,
+) -> Result<Option<Template>> {
+    id(template_id)?;
+    if version <= 0 {
+        return Err(Error::Invalid);
+    }
+    statement(db,"SELECT v.template_id,v.locale,v.title,v.subject,v.body,v.enabled,CAST(v.version AS TEXT) version FROM crm_message_template_versions v JOIN crm_message_templates t ON t.tenant=v.tenant AND t.template_id=v.template_id WHERE v.tenant=? AND v.template_id=? AND v.channel=? AND v.version=CAST(? AS INTEGER) AND ((v.enabled=1 AND t.enabled=1) OR ?=1)",
+        &[j(tenant),j(template_id),j(channel.name()),number(version),JsValue::from_f64(if include_disabled {1.0} else {0.0})])?
+        .first::<Template>(None).await.map_err(|_|Error::Storage)
+}
+pub(super) async fn get_template_revision(
+    env: &Env,
+    actor: &Actor,
+    template_id: &str,
+    channel: Channel,
+    version: i64,
+) -> Result<Option<Template>> {
+    let db = db(env)?;
+    human(&db, actor).await?;
+    if actor.role == "admin" {
+        human_admin(&db, actor).await?;
+    }
+    template_revision(
+        &db,
+        &actor.tenant,
+        template_id,
+        channel,
+        version,
+        actor.role == "admin",
+    )
+    .await
+}
 pub(super) struct Page<T> {
     pub items: Vec<T>,
     pub next: String,

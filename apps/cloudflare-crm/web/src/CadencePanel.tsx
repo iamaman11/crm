@@ -1,7 +1,7 @@
 import {useCallback,useState} from "react";
 import {CadenceEnrollmentPanel} from "./CadenceEnrollmentPanel";
 import {Button,Card,FormGrid,TextField,SelectField} from "@ultimate-crm/ui";
-import {CadenceActionKind as A,CadenceConditionKind as C,MemberRole} from "@ultimate-crm/client/cloudflare";
+import {CadenceActionKind as A,CadenceConditionKind as C,CompositionChannel,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {CadenceDefinitionVersion,CadenceStepInput} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
@@ -15,6 +15,19 @@ const toWire=(s:Step)=>{const {minimumScore,otherwiseStep,...rest}=s;return {...
 const fresh=():Step=>({action:A.TASK,subject:"",templateId:"",templateVersion:0n,delaySeconds:0,condition:C.ALWAYS,stageId:"",minimumScore:undefined,otherwiseStep:undefined});
 const actionLabels:Record<number,string>={[A.TASK]:"Задача",[A.CALL]:"Звонок",[A.MEETING]:"Встреча",[A.EMAIL_INTENT]:"Email — намерение",[A.MANUAL]:"Ручное действие",[A.WAIT]:"Ожидание"};
 const conditions:Record<number,string>={[C.ALWAYS]:"Всегда",[C.ACTIVITY_COMPLETED]:"Действие выполнено",[C.STAGE_EQUALS]:"Этап сделки",[C.SCORE_AT_LEAST]:"Оценка не ниже"};
+function TemplatePreview({id,version}:{id:string;version:bigint}){
+  const [open,setOpen]=useState(false);
+  const query=useQuery(useCallback((signal:AbortSignal)=>open?api.messageComposition.getMessageTemplateVersion({templateId:id,channel:CompositionChannel.EMAIL,version},{signal}):Promise.resolve(undefined),[open,id,version]));
+  return <details onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary>Точный шаблон v{String(version)}</summary>
+    {open&&<><QueryNotice query={query}/>{query.data?.template&&<>
+      <p>{query.data.template.title} · {query.data.template.locale}</p>
+      {query.data.template.subject&&<p>Тема: {query.data.template.subject}</p>}
+      <p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{query.data.template.body}</p>
+      {!query.data.template.enabled&&<p>Эта редакция отключена.</p>}
+    </>}</>}
+  </details>;
+}
 export function CadencePanel(){
   const [cursor,setCursor]=useState("");
   const [historyId,setHistoryId]=useState("");
@@ -71,7 +84,7 @@ export function CadencePanel(){
       <Button type="button" variant="secondary" disabled={blocked} onClick={()=>setDraft(undefined)}>Закрыть редактор</Button>
     </form>}
     {query.data?.definitions.map(v=><Card title={v.name} key={v.cadenceId}>
-      <p>Версия {String(v.version)} · {v.purpose}</p><ol>{v.steps.map((s,i)=><li key={i}>{description(s)}</li>)}</ol>
+      <p>Версия {String(v.version)} · {v.purpose}</p><ol>{v.steps.map((s,i)=><li key={i}>{description(s)}{s.action===A.EMAIL_INTENT&&<TemplatePreview id={s.templateId} version={s.templateVersion}/>}</li>)}</ol>
       {admin&&<Button variant="secondary" disabled={blocked} onClick={()=>edit(v)}>Новая редакция</Button>}{" "}
       <Button variant="secondary" onClick={()=>{setHistoryId(v.cadenceId);setHistoryCursor("");}}>История версий</Button>
       {" "}<Button variant="secondary" onClick={()=>setParticipantsId(old=>old===v.cadenceId?"":v.cadenceId)}>{participantsId===v.cadenceId?"Скрыть участников":"Участники"}</Button>
@@ -79,7 +92,7 @@ export function CadencePanel(){
     </Card>)}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
     {historyId&&<Card title="История сценария"><QueryNotice query={history}/>
-      {history.data?.definitions.map(v=><section key={String(v.version)}><h3>{v.name} · версия {String(v.version)}</h3><ol>{v.steps.map((s,i)=><li key={i}>{description(s)}</li>)}</ol></section>)}
+      {history.data?.definitions.map(v=><section key={String(v.version)}><h3>{v.name} · версия {String(v.version)}</h3><ol>{v.steps.map((s,i)=><li key={i}>{description(s)}{s.action===A.EMAIL_INTENT&&<TemplatePreview id={s.templateId} version={s.templateVersion}/>}</li>)}</ol></section>)}
       <Paging next={history.data?.pageInfo?.nextPageToken??""} busy={history.busy} onFirst={()=>setHistoryCursor("")} onNext={()=>setHistoryCursor(history.data?.pageInfo?.nextPageToken??"")}/>
       <Button variant="secondary" onClick={()=>setHistoryId("")}>Закрыть историю</Button>
     </Card>}

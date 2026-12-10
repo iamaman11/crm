@@ -703,6 +703,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.communications.v2.MessageCompositionService/GetMessageTemplateVersion",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.communications.v2.MessageCompositionService/ListMessageTemplates",
         RpcPolicy {
             permission: RpcPermission::Read,

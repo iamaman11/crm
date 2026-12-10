@@ -504,6 +504,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.communications.v2.MessageCompositionService.SaveMessageTemplate
+    - id: communications.composition.get-message-template-version
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.MessageCompositionService.GetMessageTemplateVersion
     - id: communications.composition.list-message-templates
       version: 1.0.0
       binding:

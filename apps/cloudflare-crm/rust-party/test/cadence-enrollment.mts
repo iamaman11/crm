@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {SalesCadenceService,CadenceActionKind as A,CadenceConditionKind as C} from "../../../../packages/client/gen/crm/sales/v2/cadence_pb.js";
 import {CadenceEnrollmentService,CadenceEnrollmentCommand as Command,CadenceEnrollmentStatus as Status} from "../../../../packages/client/gen/crm/sales/v2/cadence_enrollment_pb.js";
+import {MessageCompositionService,CompositionChannel} from "../../../../packages/client/gen/crm/communications/v2/message_composition_pb.js";
 import {MarketingSegmentService} from "../../../../packages/client/gen/crm/sales/v2/marketing_segment_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
@@ -96,6 +97,39 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   await runScheduled();
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_sales_cadence_enrollments WHERE tenant=? AND segment_id=? AND status='stopped'","tenant-a",segmentId),[{n:2}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_sales_cadence_enrollments e ON e.tenant=i.tenant AND e.id=i.cadence_enrollment_id WHERE e.tenant=? AND e.segment_id=?","tenant-a",segmentId),[{n:0}]);
+  const composition=MessageCompositionService.method,templateId="cadence-email-"+randomUUID();
+  const template={templateId,channel:CompositionChannel.EMAIL,locale:"en",title:"Original email title",subject:"Original subject",body:"Original body",enabled:true,precondition:key()};
+  const templateCadence="cadence-email-"+randomUUID();
+  const definition={cadenceId:templateCadence,name:"Email preparation",purpose,steps:[{action:A.EMAIL_INTENT,templateId,templateVersion:1n,condition:C.ALWAYS}],precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,definition)).status,400);
+  const initialTemplate=await fixtureRpc(dispatch,composition.saveMessageTemplate,admin,template);
+  await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,definition);
+  await fixtureRpc(dispatch,composition.saveMessageTemplate,admin,{...template,title:"Revised email title",body:"Revised body",precondition:{...key(),expectedVersion:1n}});
+  const old=(await fixtureRpc(dispatch,composition.getMessageTemplateVersion,viewer,{templateId,channel:CompositionChannel.EMAIL,version:1n})).body.template;
+  assert.equal(old?.body,"Original body");assert.equal(old?.title,"Original email title");
+  assert.equal((await fixtureRpcError(dispatch,composition.getMessageTemplateVersion,tenantB,{templateId,channel:CompositionChannel.EMAIL,version:1n})).status,404);
+  assert.deepEqual(await sql("SELECT request_id FROM crm_message_template_versions WHERE tenant=? AND template_id=? AND version=1","tenant-a",templateId),[{request_id:initialTemplate.body.receipt?.requestId}]);
+  const emailTarget=await create("Historical email"),disabledTarget=await create("Disabled email");
+  const emailInput={...emailTarget.input,cadenceId:templateCadence},disabledInput={...disabledTarget.input,cadenceId:templateCadence};
+  await fixtureRpc(dispatch,rpc.enrollCadence,admin,emailInput);
+  let emailResult;
+  for(let i=0;i<6;i++){
+    await runScheduled();
+    emailResult=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:emailInput.enrollmentId})).body.enrollment;
+    if(emailResult?.status===Status.COMPLETED)break;
+  }
+  assert.equal(emailResult?.status,Status.COMPLETED);assert.ok(emailResult.lastTaskId);
+  const taskTitle=await sql("SELECT json_extract(state,'$.subject') subject FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",emailResult.lastTaskId);
+  assert.equal(taskTitle[0]?.subject,"Prepare email: Original email title ("+templateId+" v1)");
+  await fixtureRpc(dispatch,rpc.enrollCadence,admin,disabledInput);
+  await fixtureRpc(dispatch,composition.saveMessageTemplate,admin,{...template,enabled:false,precondition:{...key(),expectedVersion:2n}});
+  assert.equal((await fixtureRpcError(dispatch,composition.getMessageTemplateVersion,viewer,{templateId,channel:CompositionChannel.EMAIL,version:1n})).status,404);
+  assert.equal((await fixtureRpc(dispatch,composition.getMessageTemplateVersion,admin,{templateId,channel:CompositionChannel.EMAIL,version:1n})).body.template?.body,"Original body");
+  for(let i=0;i<3;i++)await runScheduled();
+  const disabledResult=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:disabledInput.enrollmentId})).body.enrollment;
+  assert.equal(disabledResult?.status,Status.STOPPED);assert.equal(disabledResult.lastTaskId,undefined);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",disabledInput.enrollmentId),[{n:0}]);
+  console.log(JSON.stringify({event:"crm.native.cadence-template",result:"PASS",source_sha:sourceSha,exact_revision:true,original_task:true,disabled_stop:true,role_tenant:true}));
   console.log(JSON.stringify({event:"crm.native.cadence-batch",result:"PASS",source_sha:sourceSha,segment_version:true,partial_result:true,individual_receipts:true,replay:true,stale_cancel:true,zero_cancelled_effects:true,role_tenant:true}));
   console.log(JSON.stringify({event:"crm.native.cadence-enrollment",result:"PASS",source_sha:sourceSha,immutable_version:true,original_task_receipt:true,revocation_stop:true,role_tenant:true,replay:true}));
 }

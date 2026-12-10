@@ -131,6 +131,28 @@ pub(super) async fn publish(
     let value = definition
         .revise(old.as_ref(), op.expected)
         .map_err(|e| ConnectError::invalid_argument(e.code))?;
+    for step in &value.steps {
+        if let crm_sales::cadence::CadenceAction::EmailIntent {
+            template_id,
+            template_version,
+        } = &step.action
+            && super::message_composition::template_revision(
+                db,
+                tenant,
+                template_id,
+                super::message_composition::Channel::Email,
+                *template_version,
+                false,
+            )
+            .await
+            .map_err(|_| storage())?
+            .is_none()
+        {
+            return Err(ConnectError::invalid_argument(
+                "SALES_CADENCE_TEMPLATE_NOT_AVAILABLE",
+            ));
+        }
+    }
     let state = serde_json::to_string(&value).map_err(|_| storage())?;
     let write = bind(
         db,

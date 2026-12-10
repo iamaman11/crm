@@ -96,6 +96,41 @@ impl wire::MessageCompositionService for MessageCompositionV2Service {
         })
     }
     #[worker::send]
+    async fn get_message_template_version(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetMessageTemplateVersionRequest>,
+    ) -> ServiceResult<wire::GetMessageTemplateVersionResponse> {
+        let input = req.to_owned_message();
+        let row = owner::get_template_revision(
+            &self.env,
+            &self.actor,
+            &input.template_id,
+            channel(input.channel)?,
+            input.version,
+        )
+        .await
+        .map_err(error)?
+        .ok_or_else(|| ConnectError::not_found("COMMUNICATIONS_TEMPLATE_VERSION_NOT_FOUND"))?;
+        let version = row.version().map_err(error)?;
+        let enabled = row.enabled();
+        RpcResponse::ok(wire::GetMessageTemplateVersionResponse {
+            template: Some(wire::MessageTemplate {
+                template_id: row.template_id,
+                channel: input.channel,
+                locale: row.locale,
+                title: row.title,
+                subject: row.subject,
+                body: row.body,
+                enabled,
+                version,
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+    #[worker::send]
     async fn list_message_templates(
         &self,
         _ctx: RequestContext,

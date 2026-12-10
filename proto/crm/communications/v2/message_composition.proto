@@ -36,6 +36,14 @@ message SaveMessageTemplateRequest {
 message SaveMessageTemplateResponse {
   crm.core.v2.MutationReceipt receipt = 1;
 }
+message GetMessageTemplateVersionRequest {
+  string template_id = 1;
+  CompositionChannel channel = 2;
+  int64 version = 3;
+}
+message GetMessageTemplateVersionResponse {
+  MessageTemplate template = 1;
+}
 message ListMessageTemplatesRequest {
   CompositionChannel channel = 1;
   string locale = 2;
@@ -82,6 +90,9 @@ message GetCompositionReceiptResponse {
 service MessageCompositionService {
   rpc SaveMessageTemplate(SaveMessageTemplateRequest) returns (SaveMessageTemplateResponse) {
     option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetMessageTemplateVersion(GetMessageTemplateVersionRequest) returns (GetMessageTemplateVersionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc ListMessageTemplates(ListMessageTemplatesRequest) returns (ListMessageTemplatesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;

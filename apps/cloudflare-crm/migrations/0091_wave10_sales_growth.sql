@@ -183,6 +183,49 @@ WHEN NEW.actor='service:crm-automation' AND NEW.id LIKE 'purpose-contact-%' BEGI
  FROM crm_purpose_contact_intents WHERE tenant=NEW.tenant AND task_id=NEW.id;
 END;
 
+-- Original Communications template owner. Retain the current edition on
+-- upgrade and exact post-images thereafter; do not reconstruct lost history.
+CREATE TABLE crm_message_template_versions (
+ tenant TEXT NOT NULL,
+ template_id TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version>0),
+ channel TEXT NOT NULL,
+ locale TEXT NOT NULL,
+ title TEXT NOT NULL,
+ subject TEXT,
+ body TEXT NOT NULL,
+ enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+ request_id TEXT NOT NULL,
+ PRIMARY KEY(tenant,template_id,version),
+ FOREIGN KEY(tenant,template_id) REFERENCES crm_message_templates(tenant,template_id)
+);
+INSERT INTO crm_message_template_versions
+ SELECT tenant,template_id,version,channel,locale,title,subject,body,enabled,request_id
+ FROM crm_message_templates;
+CREATE TRIGGER crm_message_template_version_insert_guard BEFORE INSERT ON crm_message_template_versions BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_message_templates t
+  WHERE t.tenant=NEW.tenant AND t.template_id=NEW.template_id AND t.version=NEW.version
+  AND t.channel=NEW.channel AND t.locale=NEW.locale AND t.title=NEW.title
+  AND t.subject IS NEW.subject AND t.body=NEW.body AND t.enabled=NEW.enabled AND t.request_id=NEW.request_id)
+ THEN RAISE(ABORT,'COMMUNICATIONS_TEMPLATE_VERSION_SOURCE_FENCE') END;
+END;
+CREATE TRIGGER crm_message_template_version_insert AFTER INSERT ON crm_message_templates BEGIN
+ INSERT INTO crm_message_template_versions VALUES(NEW.tenant,NEW.template_id,NEW.version,
+  NEW.channel,NEW.locale,NEW.title,NEW.subject,NEW.body,NEW.enabled,NEW.request_id);
+END;
+CREATE TRIGGER crm_message_template_version_update AFTER UPDATE ON crm_message_templates BEGIN
+ INSERT INTO crm_message_template_versions VALUES(NEW.tenant,NEW.template_id,NEW.version,
+  NEW.channel,NEW.locale,NEW.title,NEW.subject,NEW.body,NEW.enabled,NEW.request_id);
+END;
+CREATE TRIGGER crm_message_template_version_no_update BEFORE UPDATE ON crm_message_template_versions
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_TEMPLATE_VERSION_IMMUTABLE'); END;
+CREATE TRIGGER crm_message_template_version_no_delete BEFORE DELETE ON crm_message_template_versions
+BEGIN SELECT RAISE(ABORT,'COMMUNICATIONS_TEMPLATE_VERSION_RETAINED'); END;
+CREATE VIEW crm_message_template_available_versions AS
+ SELECT v.* FROM crm_message_template_versions v JOIN crm_message_templates t
+ ON t.tenant=v.tenant AND t.template_id=v.template_id
+ WHERE v.enabled=1 AND t.enabled=1;
+
 -- Immutable Sales cadence editions: compare-and-append, never rewrite a version.
 CREATE TABLE crm_sales_cadence_versions (
  tenant TEXT NOT NULL REFERENCES crm_tenants(id),
@@ -201,6 +244,11 @@ CREATE TRIGGER crm_sales_cadence_publish_guard BEFORE INSERT ON crm_sales_cadenc
  WHERE tenant=NEW.tenant AND cadence_id=NEW.cadence_id),1)
  OR json_extract(NEW.state,'$.cadence_id') IS NOT NEW.cadence_id
  OR json_extract(NEW.state,'$.version') IS NOT NEW.version
+ OR EXISTS(SELECT 1 FROM json_each(NEW.state,'$.steps') s
+  WHERE json_type(s.value,'$.action.email_intent') IS NOT NULL AND NOT EXISTS(
+   SELECT 1 FROM crm_message_template_available_versions t WHERE t.tenant=NEW.tenant AND t.channel='email'
+   AND t.template_id=json_extract(s.value,'$.action.email_intent.template_id')
+   AND t.version=json_extract(s.value,'$.action.email_intent.template_version')))
  OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
  AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
  THEN RAISE(ABORT,'SALES_CADENCE_PUBLISH_FENCE') END;
@@ -362,7 +410,7 @@ CREATE VIEW crm_sales_cadence_safety AS
  AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=e.tenant AND u.email=e.publisher_identity AND u.role='admin' AND u.active=1 AND u.version=e.publisher_version)
  AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=e.tenant AND u.email=e.assignee_identity AND u.active=1 AND u.version=e.assignee_version)
  AND (json_type(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].action.email_intent') IS NULL OR EXISTS(
-  SELECT 1 FROM crm_message_templates t WHERE t.tenant=e.tenant AND t.channel='email' AND t.enabled=1
+  SELECT 1 FROM crm_message_template_available_versions t WHERE t.tenant=e.tenant AND t.channel='email'
    AND t.template_id=json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].action.email_intent.template_id')
    AND t.version=json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].action.email_intent.template_version')
  ))
