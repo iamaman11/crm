@@ -402,7 +402,26 @@ CREATE VIEW crm_sales_cadence_stop_facts AS
   WHERE v.tenant=e.tenant AND l.party_id=e.party_id AND v.kind='visitor' AND v.occurred_at>=e.started_at)
  OR EXISTS(SELECT 1 FROM crm_phone_records v JOIN crm_phone_participant_links l ON l.tenant=v.tenant AND l.source_id=v.source_id AND l.participant_source_id=v.participant_source_id
   JOIN crm_contact_point_records cp ON cp.tenant=l.tenant AND cp.id=l.contact_point_id AND cp.version=l.contact_version AND cp.party_id=l.party_id
-  WHERE v.tenant=e.tenant AND l.party_id=e.party_id AND v.direction='inbound' AND v.occurred_at>=e.started_at)) AS replied,
+  WHERE v.tenant=e.tenant AND l.party_id=e.party_id AND v.direction='inbound' AND v.occurred_at>=e.started_at)
+ -- Telegram's original conversation owner verifies the peer identity. A
+ -- current verified messaging endpoint is still required; no content read.
+ OR EXISTS(SELECT 1 FROM crm_telegram_messages m JOIN crm_telegram_conversations c
+  ON c.tenant=m.tenant AND c.conversation_id=m.conversation_id
+  JOIN crm_contact_point_records cp ON cp.tenant=c.tenant AND cp.id=c.contact_point_id AND cp.party_id=c.party_id
+  WHERE m.tenant=e.tenant AND c.party_id=e.party_id AND m.direction='inbound' AND m.origin='telegram'
+  AND m.occurred_at>=e.started_at
+  AND json_extract(cp.state,'$.status')='active' AND json_extract(cp.state,'$.verification.state')='verified'
+  AND json_extract(cp.state,'$.normalized_value')='telegram:'||c.peer_user_id)
+ -- Email observations intentionally have no general Party link. Only an
+ -- original human-reviewed reply draft with matching recipient, parent
+ -- inbound observation and current exact verified contact proves identity.
+ OR EXISTS(SELECT 1 FROM crm_email_drafts d JOIN crm_email_observations o
+  ON o.tenant=d.tenant AND o.account_id=d.account_id AND o.message_key=d.parent_observation_id
+  JOIN crm_contact_point_records cp ON cp.tenant=d.tenant AND cp.id=d.contact_point_id
+   AND cp.party_id=d.party_id AND cp.version=d.contact_point_version
+  WHERE d.tenant=e.tenant AND d.party_id=e.party_id AND d.contact_point_id=e.contact_point_id
+  AND o.direction='inbound' AND o.occurred_at>=e.started_at
+  AND json_extract(cp.state,'$.status')='active' AND json_extract(cp.state,'$.verification.state')='verified')) AS replied,
  (SELECT json_extract(d.state,'$.stage.stage_id') FROM crm_sales_deal_records d WHERE d.tenant=e.tenant AND d.id=e.deal_id) AS stage_id
  FROM crm_sales_cadence_enrollments e;
 CREATE VIEW crm_sales_cadence_safety AS

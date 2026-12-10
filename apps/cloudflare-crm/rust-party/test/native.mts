@@ -503,7 +503,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  // The scale fixture must run after all tests that assume smaller datasets.
  await verifyConsentCustomerScope({dispatch:rpcFetch,sql,admin,viewer});
  await verifyCadenceVersions({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha});
- await verifyCadenceEnrollment({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,runScheduled:async()=>{
+ await verifyCadenceEnrollment({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,sourceSha,runScheduled:async()=>{
    const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
    assert.equal(result.outcome,"ok");
  }});

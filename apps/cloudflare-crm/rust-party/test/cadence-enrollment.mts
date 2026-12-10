@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
+import {randomUUID,createHash} from "node:crypto";
+import {WebChatService,WebChatMessageOrigin} from "../../../../packages/client/gen/crm/communications/v2/web_chat_pb.js";
 import {SalesCadenceService,CadenceActionKind as A,CadenceConditionKind as C} from "../../../../packages/client/gen/crm/sales/v2/cadence_pb.js";
 import {CadenceEnrollmentService,CadenceEnrollmentCommand as Command,CadenceEnrollmentStatus as Status} from "../../../../packages/client/gen/crm/sales/v2/cadence_enrollment_pb.js";
 import {MessageCompositionService,CompositionChannel} from "../../../../packages/client/gen/crm/communications/v2/message_composition_pb.js";
@@ -11,9 +12,9 @@ import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/c
 import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
-export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB,runScheduled,sourceSha}:{
+export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB,knownService,runScheduled,sourceSha}:{
   dispatch:RpcDispatch;sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;runScheduled:()=>Promise<unknown>;sourceSha:string;
+  admin:string;viewer:string;tenantB:string;knownService:string;runScheduled:()=>Promise<unknown>;sourceSha:string;
 }){
   const rpc=CadenceEnrollmentService.method,consent=ConsentAuthorizationService.method;
   const key=()=>({idempotencyKey:randomUUID()});
@@ -141,6 +142,42 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.deepEqual(await scoreTasks(high),[{subject:"Needs qualification"},{subject:"Qualified follow-up"}]);
   assert.deepEqual(await scoreTasks(low),[{subject:"Needs qualification"}]);
   console.log(JSON.stringify({event:"crm.native.cadence-assessment",result:"PASS",source_sha:sourceSha,unknown_wait:true,branch:true,history:true,role:true,replay:true,cas:true}));
+  // A real linked WebChat inbound observation after enrollment stops the
+  // same Party before any Task. An earlier message is not a reply.
+  const replyTarget=await create("Cadence web reply"),otherTarget=await create("Cadence other party");
+  const chat=WebChatService.method,sourceId="w9-web-chat-fixture",siteOrigin="https://web-chat-fixture.example.test",participantSourceId="cadence-visitor-"+randomUUID();
+  const providerThreadId="cadence-thread-"+randomUUID();
+  const observation=(sequence:bigint,at:bigint,expectedVersion?:bigint)=>({
+    sourceId,sourceVersion:1n,siteOrigin,providerThreadId,participantSourceId,
+    providerEventId:"cadence-chat-"+randomUUID(),providerSequence:sequence,occurredAtUnixNanos:at,
+    event:{case:"message" as const,value:{providerMessageId:"cadence-chat-msg-"+randomUUID(),origin:WebChatMessageOrigin.VISITOR,body:"Synthetic reply"}},
+    precondition:{...key(),...(expectedVersion===undefined?{}:{expectedVersion})}
+  });
+  const firstChat=await fixtureRpc(dispatch,chat.observeWebChatEvent,knownService,observation(1n,BigInt(Date.now()-1000)*1000000n));
+  const threadId=firstChat.body.threadId;
+  const hash=createHash("sha256");
+  for(const field of ["tenant-a",sourceId,participantSourceId]){
+    const value=Buffer.from(field),size=Buffer.alloc(8);size.writeBigUInt64BE(BigInt(value.length));hash.update(size);hash.update(value);
+  }
+  const messagingId="cadence-chat-contact-"+randomUUID();
+  await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{partyId:replyTarget.input.partyId,contactPointId:messagingId,kind:4,value:"webchat:participant-"+hash.digest("hex"),preferred:false,precondition:key()});
+  // Existing signed fixture convention: no external verification provider
+  // in this wave. Seed only the verified endpoint using original owner triggers.
+  await sql("UPDATE crm_contact_point_records SET state=json_set(state,'$.verification',json_object('state','verified','evidence_ref','fixture:cadence-webchat-proof','verified_at_unix_nanos',json_extract(state,'$.updated_at_unix_nanos')),'$.version',2),version=2,idem_key=?,idem_digest=?,request_id=?,last_action='contact_points.verify' WHERE tenant='tenant-a' AND id=?",randomUUID(),randomUUID(),randomUUID(),messagingId);
+  const linkedChat=await fixtureRpc(dispatch,chat.linkWebChatParticipant,admin,{threadId,partyId:replyTarget.input.partyId,contactPointId:messagingId,precondition:{...key(),expectedVersion:1n}});
+  assert.equal(linkedChat.body.receipt?.resourceVersion,2n);
+  for(const target of [replyTarget,otherTarget])await fixtureRpc(dispatch,rpc.enrollCadence,admin,target.input);
+  assert.deepEqual(await sql("SELECT replied FROM crm_sales_cadence_stop_facts WHERE tenant=? AND id=?","tenant-a",replyTarget.input.enrollmentId),[{replied:0}]);
+  const secondChat=await fixtureRpc(dispatch,chat.observeWebChatEvent,knownService,observation(2n,BigInt(Date.now())*1000000n,2n));
+  assert.equal(secondChat.body.receipt?.resourceVersion,3n);
+  assert.deepEqual(await sql("SELECT replied FROM crm_sales_cadence_stop_facts WHERE tenant=? AND id=?","tenant-a",replyTarget.input.enrollmentId),[{replied:1}]);
+  assert.deepEqual(await sql("SELECT replied FROM crm_sales_cadence_stop_facts WHERE tenant=? AND id=?","tenant-a",otherTarget.input.enrollmentId),[{replied:0}]);
+  for(let i=0;i<6;i++)await runScheduled();
+  const replied=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:replyTarget.input.enrollmentId})).body.enrollment;
+  assert.equal(replied?.status,Status.STOPPED);assert.equal(replied.outcomeCode,"REPLIED");assert.equal(replied.lastTaskId,undefined);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",replyTarget.input.enrollmentId),[{n:0}]);
+  assert.equal((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:otherTarget.input.enrollmentId})).body.enrollment?.status,Status.COMPLETED);
+  console.log(JSON.stringify({event:"crm.native.cadence-reply-stop",result:"PASS",source_sha:sourceSha,old_reply_ignored:true,original_linked_observation:true,zero_effects:true,independent_party:true}));
   const composition=MessageCompositionService.method,templateId="cadence-email-"+randomUUID();
   const template={templateId,channel:CompositionChannel.EMAIL,locale:"en",title:"Original email title",subject:"Original subject",body:"Original body",enabled:true,precondition:key()};
   const templateCadence="cadence-email-"+randomUUID();
