@@ -349,6 +349,24 @@ pub(super) async fn check_support(
         FROM crm_contact_support_preferences WHERE tenant=? AND party_id=? AND channel=?",
         &[j(tenant),j(party),j(channel.name())]).map_err(|_|SupportError::Storage)?
         .first::<SupportSettings>(None).await.map_err(|_|SupportError::Storage)?;
+    evaluate_settings(row, ContactPurpose::InboundSupportReply)
+}
+
+pub(super) async fn check_proactive_email(
+    db: &D1Database,
+    tenant: &str,
+    party: &str,
+) -> std::result::Result<(), SupportError> {
+    let row=stmt(db,"SELECT preference,include_support,timezone,quiet_start,quiet_end,CAST(daily_limit AS TEXT) daily_limit,\n        CAST(version AS TEXT) version,CAST(checked_at AS TEXT) checked_at,CAST(recent_starts AS TEXT) recent_starts FROM crm_proactive_email_preferences WHERE tenant=? AND party_id=?",
+        &[j(tenant),j(party)]).map_err(|_|SupportError::Storage)?
+        .first::<SupportSettings>(None).await.map_err(|_|SupportError::Storage)?;
+    evaluate_settings(row, ContactPurpose::ProactiveContact)
+}
+
+fn evaluate_settings(
+    row: Option<SupportSettings>,
+    purpose: ContactPurpose,
+) -> std::result::Result<(), SupportError> {
     let Some(row) = row else {
         return Ok(());
     };
@@ -392,7 +410,7 @@ pub(super) async fn check_support(
     let minute = checked_at.div_euclid(60) * 60;
     for at in [minute, checked_at, minute + 59] {
         let decision = rules
-            .evaluate(ContactPurpose::InboundSupportReply, at, count)
+            .evaluate(purpose, at, count)
             .map_err(|_| SupportError::Storage)?;
         match decision {
             PreferenceDecision::Unrestricted => {}

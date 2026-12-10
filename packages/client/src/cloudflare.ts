@@ -24,6 +24,7 @@ import { ExternalCalendarService } from "../gen/crm/communications/v2/external_c
 import { WebChatService } from "../gen/crm/communications/v2/web_chat_pb.js";
 import { CommunicationPreferencesService } from "../gen/crm/communications/v2/communication_preferences_pb.js";
 import { MessageCompositionService } from "../gen/crm/communications/v2/message_composition_pb.js";
+import { PurposeContactService } from "../gen/crm/communications/v2/purpose_contact_pb.js";
 import { PhoneChannelsService } from "../gen/crm/communications/v2/phone_channels_pb.js";
 import { LeadService } from "../gen/crm/sales/v2/lead_pb.js";
 import { DealService as DealServiceV2 } from "../gen/crm/sales/v2/deal_pb.js";
@@ -298,6 +299,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     webChat: createClient(WebChatService, transport),
     communicationPreferences: createClient(CommunicationPreferencesService, transport),
     messageComposition: createClient(MessageCompositionService, transport),
+    purposeContacts: createClient(PurposeContactService, transport),
     phoneChannels: createClient(PhoneChannelsService, transport),
     leads: createClient(LeadService, transport),
     deals: createClient(DealServiceV2, transport),
@@ -413,3 +415,6 @@ export { CompositionChannel } from "../gen/crm/communications/v2/message_composi
 
 export { PreferenceChannel, PreferenceMode } from "../gen/crm/communications/v2/communication_preferences_pb.js";
 export type { ContactPreferenceSettings, QuietHoursRule } from "../gen/crm/communications/v2/communication_preferences_pb.js";
+
+export { PurposeContactStatus } from "../gen/crm/communications/v2/purpose_contact_pb.js";
+export type { PurposeContact } from "../gen/crm/communications/v2/purpose_contact_pb.js";

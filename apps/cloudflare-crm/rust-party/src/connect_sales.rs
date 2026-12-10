@@ -76,6 +76,7 @@ mod order_handlers;
 mod overview_handlers;
 mod party_handlers;
 mod phone_channels_handlers;
+mod purpose_contact_handlers;
 mod quality_handlers;
 mod quality_stewardship_handlers;
 mod relationship_handlers;
@@ -2124,6 +2125,11 @@ pub(super) fn router(
             request_id: request_id.to_owned(),
         },
     ))
+    .add_service(Arc::new(purpose_contact_handlers::PurposeContactV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
     .add_service(Arc::new(web_chat_handlers::WebChatV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),

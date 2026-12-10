@@ -77,6 +77,8 @@ mod phone_channels;
 #[cfg(feature = "native")]
 mod projects;
 #[cfg(feature = "native")]
+mod purpose_contact;
+#[cfg(feature = "native")]
 mod sales_activities_link;
 #[cfg(feature = "native")]
 mod sales_contract;
@@ -658,6 +660,30 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.communications.v2.CommunicationPreferencesService/GetPreferenceReceipt",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PurposeContactService/QueuePurposeContact",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PurposeContactService/CancelPurposeContact",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.communications.v2.PurposeContactService/GetPurposeContact",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.communications.v2.PurposeContactService/ListPurposeContacts",
         RpcPolicy {
             permission: RpcPermission::Read,
         },

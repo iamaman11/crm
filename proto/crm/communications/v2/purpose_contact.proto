@@ -1,0 +1,88 @@
+syntax = "proto3";
+
+package crm.communications.v2;
+
+import "crm/core/v2/operation.proto";
+
+// An internal scheduled contact preparation. Completion means an original
+// CRM Task exists, never that a message was delivered.
+enum PurposeContactStatus {
+  PURPOSE_CONTACT_STATUS_UNSPECIFIED = 0;
+  PURPOSE_CONTACT_STATUS_QUEUED = 1;
+  PURPOSE_CONTACT_STATUS_CLAIMED = 2;
+  PURPOSE_CONTACT_STATUS_COMPLETED = 3;
+  PURPOSE_CONTACT_STATUS_DENIED = 4;
+  PURPOSE_CONTACT_STATUS_CANCELLED = 5;
+}
+
+message PurposeContact {
+  string intent_id = 1;
+  string party_id = 2;
+  string contact_point_id = 3;
+  string account_id = 4;
+  string purpose = 5;
+  string subject = 6;
+  string assignee_identity = 7;
+  int64 due_at_unix_nanos = 8;
+  PurposeContactStatus status = 9;
+  int64 version = 10;
+  string outcome_code = 11;
+  optional string task_id = 12;
+  optional string task_request_id = 13;
+}
+
+message QueuePurposeContactRequest {
+  string intent_id = 1;
+  string party_id = 2;
+  string contact_point_id = 3;
+  string account_id = 4;
+  string purpose = 5;
+  string subject = 6;
+  string assignee_identity = 7;
+  int64 due_at_unix_nanos = 8;
+  crm.core.v2.MutationPrecondition precondition = 9;
+}
+message QueuePurposeContactResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+
+message CancelPurposeContactRequest {
+  string intent_id = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message CancelPurposeContactResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+
+message GetPurposeContactRequest {
+  string intent_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetPurposeContactResponse {
+  PurposeContact intent = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListPurposeContactsRequest {
+  optional string party_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListPurposeContactsResponse {
+  repeated PurposeContact intents = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+service PurposeContactService {
+  rpc QueuePurposeContact(QueuePurposeContactRequest) returns (QueuePurposeContactResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc CancelPurposeContact(CancelPurposeContactRequest) returns (CancelPurposeContactResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetPurposeContact(GetPurposeContactRequest) returns (GetPurposeContactResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListPurposeContacts(ListPurposeContactsRequest) returns (ListPurposeContactsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

@@ -5,6 +5,7 @@ import {verifyDataQualityStewardship,verifyDataQualityBrowser} from "./data-qual
 import {verifyKnowledge} from "./knowledge.mts";
 import {verifySearchDiscoveryScale} from "./search-discovery-scale.mts";
 import {verifyConsent,verifyConsentCustomerScope} from "./consent.mts";
+import {verifyPurposeContact} from "./purpose-contact.mts";
 import {verifyTelegramAccountStorage} from "./communications-migration.mts";
 import {verifyTelegramAccountRpc} from "./telegram-accounts.mts";
 import {verifyExternalCalendar} from "./external-calendar.mts";
@@ -497,6 +498,10 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    admin:jwt("privacy-import-min-admin@example.test"),viewer:jwt("privacy-import-min-viewer@example.test")});
  // The scale fixture must run after all tests that assume smaller datasets.
  await verifyConsentCustomerScope({dispatch:rpcFetch,sql,admin,viewer});
+ await verifyPurposeContact({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,runScheduled:async()=>{
+   const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
+   assert.equal(result.outcome,"ok");
+ }});
   // Identity scale is independent of the legacy tenant A bounded CSV fixtures.
   await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-identity-scale","Identity scale fixture");
   await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",

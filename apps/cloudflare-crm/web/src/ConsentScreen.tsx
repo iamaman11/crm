@@ -1,4 +1,5 @@
 import {useCallback,useState} from "react";
+import {PurposeContactPanel} from "./PurposeContactPanel";
 import {Button,Card,RecordPanel,RecordActions,FeedbackPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,field,newId} from "./api";
 import {CommunicationChannel,ConsentEffect,ConsentStatus,EvaluationReason} from "@ultimate-crm/client/cloudflare";
@@ -71,6 +72,7 @@ export function ConsentScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   return <>
     <PageHeader title="Коммуникации" description="Проверка разрешений, отзыв и запрет. Подписанный Access-владелец выдаёт личное согласие; сервисный администратор dev может проводить отдельный тестовый сценарий." actions={<RecordActions><Button disabled={mutation.busy||mutation.pending} onClick={()=>{setGrantPartyId(initialPartyId);setGrantContactId("");setComposer("grant");mutation.changed();}}>Выдать согласие</Button><Button disabled={mutation.busy||mutation.pending} variant="secondary" onClick={()=>{setComposer("suppress");mutation.changed();}}>Запретить коммуникацию</Button></RecordActions>}/>
     {initialPartyId&&<p><a href={partyHref(initialPartyId)}>К карточке участника</a></p>}
+    <PurposeContactPanel initialPartyId={initialPartyId}/>
     <Card title="Проверить возможность контакта"><form onSubmit={e=>{
       e.preventDefault();const data=new FormData(e.currentTarget);
       setEvaluatedAuthorizationId("");setEvaluationVisible(true);

@@ -19,6 +19,26 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
+    - id: communications.purpose-contact.queue
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PurposeContactService.QueuePurposeContact
+    - id: communications.purpose-contact.cancel
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PurposeContactService.CancelPurposeContact
+    - id: communications.purpose-contact.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PurposeContactService.GetPurposeContact
+    - id: communications.purpose-contact.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.communications.v2.PurposeContactService.ListPurposeContacts
     - id: communications.privacy.scope.contribute
       version: 1.0.0
       binding:
@@ -559,6 +579,9 @@ provides:
     - communications.employee_signature
     - communications.contact_preferences
     - communications.contact_attempt_start
+    - communications.purpose_contact_intent
+    - communications.purpose_contact_event
+    - communications.purpose_contact_effect
   ui_extensions: []
 consumes:
   capabilities: []
@@ -603,6 +626,9 @@ storage:
     - communications.employee_signature
     - communications.contact_preferences
     - communications.contact_attempt_start
+    - communications.purpose_contact_intent
+    - communications.purpose_contact_event
+    - communications.purpose_contact_effect
   private_state_namespaces:
     - crm.communications.telegram.session
 security:
@@ -657,3 +683,6 @@ lifecycle:
     - communications.employee_signature
     - communications.contact_preferences
     - communications.contact_attempt_start
+    - communications.purpose_contact_intent
+    - communications.purpose_contact_event
+    - communications.purpose_contact_effect
