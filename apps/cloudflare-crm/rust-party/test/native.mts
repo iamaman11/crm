@@ -487,7 +487,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
 
  // Keep this write-heavy fixture last: it creates a bounded set of Parties and
  // proves the durable CSV job path without changing earlier acceptance fixtures.
- await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer});
+ await verifyCustomerDataOperationsJobs({dispatch:rpcFetch,sql,admin,viewer,tenantB});
  await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-privacy-data","Privacy data fixture");
  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
    "privacy-data-admin@example.test","tenant-privacy-data","admin",

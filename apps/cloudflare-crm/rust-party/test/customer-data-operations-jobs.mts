@@ -128,7 +128,7 @@ async function executeAllRows(dispatch:RpcDispatch,admin:string,job:NonNullable<
   return current;
 }
 
-export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewer}:JobFixture){
+export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewer,tenantB}:JobFixture&{tenantB:string}){
   const count=async(query:string,...params:(string|number|null|ArrayBuffer)[])=>{
     const [row]=await sql(query,...params);
     if(!row||typeof row.n!=="number")throw new Error("D1 count must be numeric");
@@ -757,6 +757,58 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(reconciled.reconciliation?.localOutboundAcknowledgements,2n);
   assert.equal(reconciled.reconciliation?.externalOutcome,1);
   assert.equal((await fixtureRpcError(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId:"missing-source"})).body.code,"not_found");
+  // Prepare an independent actual import in tenant B before saturating tenant A.
+  const registeredB=await fixtureRpc(dispatch,PartyCsvService.method.registerPartyImportSource,tenantB,{
+    displayName:"Independent sync quota source",precondition:{idempotencyKey:"sync-quota-b-source"}});
+  const sourceB=registeredB.body.source?.sourceId;assert.ok(sourceB);
+  const bytesB=new TextEncoder().encode("party_id,kind,display_name\r\nquota-tenant-b,person,Independent Quota B\r\n");
+  const artifactB=await uploadArtifact(dispatch,tenantB,bytesB,"sync-quota-b-artifact");
+  let jobB=await createImportJob(dispatch,tenantB,artifactB,sourceB,"Independent sync quota source","sync-quota-b-job","sync-quota-b-job-create");
+  jobB=await validateAllRows(dispatch,tenantB,jobB,"sync-quota-b-validate");
+  jobB=(await fixtureRpc(dispatch,sync.finalizePartyImportValidation,tenantB,{importJobId:jobB.importJobId,expectedVersion:jobB.version,precondition:{idempotencyKey:"sync-quota-b-finalize"}})).body.importJob!;
+  jobB=await executeAllRows(dispatch,tenantB,jobB,"sync-quota-b-execute");
+  assert.equal(jobB.status,ImportJobStatus.COMPLETED);
+  const bInput={sourceId:sourceB,expectedSequence:0n,previousCursorSha256:"",nextCursorSha256:"b".repeat(64),importJobId:jobB.importJobId,importJobVersion:jobB.version,mappingVersionId:jobB.mappingVersionId,artifactSha256:jobB.sourceSha256Hex,precondition:{idempotencyKey:"sync-quota-b-commit"}};
+  const bBefore=(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,tenantB,{sourceId:sourceB})).body.quota;
+  assert.ok(bBefore);
+  assert.equal(bBefore.limit,120);
+  const quotaPin={contractSchemaVersion:1,contractRevision:3n};
+  const pending=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...quotaPin,page:{pageSize:2}})).body.records;
+  assert.equal(pending.length,2);
+  const quotaAck=(record:typeof pending[number],idempotencyKey:string)=>({
+    sourceId,...quotaPin,externalIdSha256:record.externalIdSha256,partyId:record.partyId,partyVersion:record.partyVersion,envelopeSha256:record.envelopeSha256,precondition:{idempotencyKey}});
+  const allowed=quotaAck(pending[0]!,"sync-quota-a-last-allowed"),blocked=quotaAck(pending[1]!,"sync-quota-a-blocked");
+  // Fixture-only seed of the counter, not fabricated journal entries. Use a
+  // fresh minute if close to the boundary, to avoid a time-dependent test.
+  const clock=(await sql("SELECT unixepoch()%60 AS second"))[0]?.second;
+  assert.equal(typeof clock,"number");
+  if(Number(clock)>=55)await new Promise(resolve=>setTimeout(resolve,(60-Number(clock))*1000+100));
+  await sql("INSERT INTO crm_customer_data_sync_quota(tenant,minute,used) VALUES('tenant-a',unixepoch()/60,119) ON CONFLICT(tenant) DO UPDATE SET minute=excluded.minute,used=excluded.used");
+  const quotaState=async()=>(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.quota;
+  assert.equal((await quotaState())?.used,119);
+  const beforeQuotaAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+  await sql("CREATE TRIGGER fixture_fail_quota_audit BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.sync.outbound.acknowledge' BEGIN SELECT RAISE(ABORT,'quota audit rollback'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,allowed)).body.code,"unavailable");
+    assert.equal((await quotaState())?.used,119);
+  }finally{await sql("DROP TRIGGER fixture_fail_quota_audit");}
+  assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,allowed)).body.receipt?.replayed,false);
+  assert.equal((await quotaState())?.used,120);
+  assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,allowed)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,blocked)).body.code,"resource_exhausted");
+  const quotaInbound={...inbound,...quotaPin,expectedSequence:1n,previousCursorSha256:inbound.nextCursorSha256,nextCursorSha256:"c".repeat(64),precondition:{idempotencyKey:"sync-quota-a-blocked-inbound"}};
+  assert.equal((await fixtureRpcError(dispatch,sync.commitInboundSyncCheckpoint,admin,quotaInbound)).body.code,"resource_exhausted");
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_customer_data_sync_receipts WHERE tenant='tenant-a' AND key IN (?,?)",blocked.precondition.idempotencyKey,quotaInbound.precondition.idempotencyKey),0);
+  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeQuotaAudit+1);
+  assert.equal((await fixtureRpc(dispatch,sync.commitInboundSyncCheckpoint,tenantB,bInput)).body.checkpoint?.sequence,1n);
+  assert.equal((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,tenantB,{sourceId:sourceB})).body.quota?.used,1);
+  assert.equal((await quotaState())?.used,120);
+  // Expire the fixture window; the next original write resets the bounded row.
+  await sql("UPDATE crm_customer_data_sync_quota SET minute=minute-1 WHERE tenant='tenant-a'");
+  assert.equal((await quotaState())?.used,0);
+  assert.equal((await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,blocked)).body.receipt?.replayed,false);
+  assert.equal((await quotaState())?.used,1);
+  console.log(JSON.stringify({event:"crm.wave10.sync-quota",result:"PASS",atomic_rollback:true,committed_only:true,tenant_isolation:true,receipt_replay:true,minute_reset:true}));
   console.log(JSON.stringify({event:"crm.native-sync-contract-lifecycle",result:"PASS",version_pin:true,viewer_denied:true,audit_rollback:true,replay:true,archive:true,suspend_resume:true,provider_delivery:false}));
   console.log(JSON.stringify({event:"crm.native-w8-internal-sync",result:"PASS",inbound_complete_only:true,cursor_cas:true,replay:true,
     audit_atomic:true,viewer_denied:true,outbound_versioned:true,local_edit_reappears:true,provider_delivery:false}));
