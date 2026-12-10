@@ -257,6 +257,15 @@ export async function verifyServiceRouting({
   const inactiveRead=profiles.find(profile=>profile.memberEmail===inactive);
   assert.equal(inactiveRead?.version,2n);
   assert.equal(inactiveRead?.active,false);
+  const activeProfiles=await collectPages<import("../../../../packages/client/gen/crm/support/v2/routing_pb.js").MemberRoutingProfile>(async pageToken=>{
+    const body=(await fixtureRpc(dispatch,routing.listMemberRoutingProfiles,viewer,{
+      page:{pageSize:1,...(pageToken?{pageToken}:{})},includeInactive:false,
+    })).body;
+    const nextPageToken=body.pageInfo?.nextPageToken;
+    return {items:body.profiles,...(nextPageToken?{nextPageToken}:{})};
+  });
+  assert.ok(activeProfiles.every(profile=>profile.active));
+  assert.deepEqual(activeProfiles.map(profile=>profile.memberEmail),profiles.filter(profile=>profile.active).map(profile=>profile.memberEmail));
   assert.deepEqual((await fixtureRpc(dispatch,routing.listSupportSkills,tenantB,{page:{pageSize:20}})).body.skills,[]);
   assert.deepEqual((await fixtureRpc(dispatch,routing.listMemberRoutingProfiles,tenantB,{page:{pageSize:20}})).body.profiles,[]);
 
@@ -399,12 +408,31 @@ export async function verifyServiceRouting({
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_support_receipts WHERE tenant=? AND resource_id=? AND resource_kind='case'",tenantId,targetCase))[0]?.n,2);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='support.routing.dispatch'",tenantId,targetCase))[0]?.n,1);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_support_routing_receipts WHERE tenant=? AND resource_kind='skill'",tenantId))[0]?.n,4);
+  const retiredSkill=(await fixtureRpc(dispatch,routing.saveSupportSkill,admin,{
+    skillId:returnsSkill,name:"Retired routing skill",description:"Inactive catalogue read regression",
+    active:false,precondition:pre(1n),
+  })).body.skill;
+  assert.equal(retiredSkill?.version,2n);
+  assert.equal(retiredSkill?.active,false);
+  const auditBeforeList=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantId);
+  const listSkills=async(includeInactive:boolean)=>collectPages<import("../../../../packages/client/gen/crm/support/v2/routing_pb.js").SupportSkill>(async pageToken=>{
+    const body=(await fixtureRpc(dispatch,routing.listSupportSkills,viewer,{
+      page:{pageSize:1,...(pageToken?{pageToken}:{})},includeInactive,
+    })).body;
+    const nextPageToken=body.pageInfo?.nextPageToken;
+    return {items:body.skills,...(nextPageToken?{nextPageToken}:{})};
+  });
+  const allSkills=await listSkills(true),activeSkills=await listSkills(false);
+  assert.equal(allSkills.find(skill=>skill.skillId===returnsSkill)?.version,2n);
+  assert.equal(allSkills.find(skill=>skill.skillId===returnsSkill)?.active,false);
+  assert.deepEqual(activeSkills.map(skill=>skill.skillId),allSkills.filter(skill=>skill.active).map(skill=>skill.skillId));
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantId),auditBeforeList);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.service-routing.native",result:"PASS",
     deterministic_selection:true,version_pinned_skills:true,profile_capacity:true,
     eligibility_explanations:true,tenant_isolation:true,capacity_race:true,
     atomic_rollback_retry:true,manual_assignment_unchanged:true,
-    immutable_decision_receipts_audit:true}));
+    immutable_decision_receipts_audit:true,inactive_profile_and_skill_paged_filters:true}));
 }
 
 type BrowserFixture={
