@@ -4019,7 +4019,11 @@ pub(super) async fn finish_privacy_case(
                     .await?;
                 let (sources, sequences) =
                     super::customer_data_operations_jobs::prepare_privacy_source_dispositions(
-                        db, tenant, target, retention, now_nanos(),
+                        db,
+                        tenant,
+                        target,
+                        retention,
+                        now_nanos(),
                     )
                     .await?;
                 source_rows_state = sources;

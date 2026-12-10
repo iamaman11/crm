@@ -3931,10 +3931,7 @@ async fn privacy_source_row_inventory(
             {
                 return Err(invalid());
             }
-            let content = (
-                job.source().content_sha256().to_owned(),
-                bytes.len() as u64,
-            );
+            let content = (job.source().content_sha256().to_owned(), bytes.len() as u64);
             known_content.insert(content.clone());
             let parsed =
                 parse_import_source(&bytes, job.source().parser_profile()).map_err(sdk_error)?;
@@ -3949,7 +3946,11 @@ async fn privacy_source_row_inventory(
             let mut digests = BTreeSet::new();
             for source_row in parsed.rows() {
                 if let Some(owner) = disposed.get(&source_row.row_position) {
-                    if source_row.columns.values().any(|value| !value.trim().is_empty()) {
+                    if source_row
+                        .columns
+                        .values()
+                        .any(|value| !value.trim().is_empty())
+                    {
                         return Err(invalid());
                     }
                     if owner == party_id {
@@ -3957,13 +3958,17 @@ async fn privacy_source_row_inventory(
                             ScopeResource::new(
                                 "crm.customer-data-operations.import-source-row",
                                 RecordId::try_new(source_privacy::row_id(
-                                    tenant, &row.id, source_row.row_position,
-                                )).map_err(|_| invalid())?,
+                                    tenant,
+                                    &row.id,
+                                    source_row.row_position,
+                                ))
+                                .map_err(|_| invalid())?,
                                 2,
                                 DataClass::Personal,
                                 EvidenceClass::ImmutableRequiredEvidence,
                                 retention.clone(),
-                            ).map_err(|_| invalid())?,
+                            )
+                            .map_err(|_| invalid())?,
                         );
                     }
                     continue;
@@ -4347,9 +4352,11 @@ pub(super) async fn prepare_privacy_export_row_dispositions(
             after = row.job_id.clone();
             let index = row.execution.chunk_index.ok_or_else(invalid)?;
             let chunk_id = export_row_chunk_id(tenant, &item, index);
-            let stage_id =
-                PartyExportExecutionStageId::for_job_position(item.job_id(), item.manifest_position())
-                    .map_err(sdk_error)?;
+            let stage_id = PartyExportExecutionStageId::for_job_position(
+                item.job_id(),
+                item.manifest_position(),
+            )
+            .map_err(sdk_error)?;
             let find = |kind: &str, id: &str, action| {
                 retention.items().iter().find(|entry| {
                     entry.owner_module_id().as_str() == MODULE_ID
@@ -4821,7 +4828,8 @@ pub(super) async fn privacy_scope_inventory(
                 )
                 .map_err(|_| invalid())?,
             );
-            let emitted = row.execution.chunk_index.is_some() || row.execution.disposed_state.is_some();
+            let emitted =
+                row.execution.chunk_index.is_some() || row.execution.disposed_state.is_some();
             resources.extend(privacy_export_execution_inventory(
                 tenant,
                 &item,

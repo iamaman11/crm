@@ -43,16 +43,27 @@ pub(super) async fn current_digest(
     tenant: &str,
     artifact: &SourceArtifactSnapshot,
 ) -> Result<Option<String>> {
-    Ok(current(db, tenant, &artifact.expected_sha256_hex, artifact.expected_size_bytes)
-        .await?
-        .map(|state| state.result_sha256))
+    Ok(current(
+        db,
+        tenant,
+        &artifact.expected_sha256_hex,
+        artifact.expected_size_bytes,
+    )
+    .await?
+    .map(|state| state.result_sha256))
 }
 
 pub(super) fn row_id(tenant: &str, job_id: &str, position: u32) -> String {
     format!(
         "import-source-row-{}",
         digest(
-            &json!(["customer-data-import-source-row/v1", tenant, job_id, position]).to_string()
+            &json!([
+                "customer-data-import-source-row/v1",
+                tenant,
+                job_id,
+                position
+            ])
+            .to_string()
         )
     )
 }
@@ -165,7 +176,11 @@ async fn prepare_group(
     }
     let prior = current(db, tenant, original_sha, *size).await?;
     let before_sha = hex(Sha256::digest(&original));
-    if before_sha != prior.as_ref().map_or(original_sha.as_str(), |p| p.result_sha256.as_str()) {
+    if before_sha
+        != prior
+            .as_ref()
+            .map_or(original_sha.as_str(), |p| p.result_sha256.as_str())
+    {
         return Err(invalid());
     }
     let parsed = parse_import_source(&original, profile).map_err(sdk_error)?;
@@ -176,9 +191,12 @@ async fn prepare_group(
         if job.job_id().as_str() != row.id
             || job.version() != row.version
             || import_job_status_text(job.status()) != row.status
-            || job.source().content_sha256() != original_sha
+            || job.source().content_sha256() != original_sha.as_str()
             || job.source().source_system_id().as_str() != row.source_id
-            || job.source().source_artifact_id().is_none_or(|id| id.as_str() != row.artifact_id)
+            || job
+                .source()
+                .source_artifact_id()
+                .is_none_or(|id| id.as_str() != row.artifact_id)
         {
             return Err(invalid());
         }
@@ -222,8 +240,12 @@ async fn prepare_group(
             approved.insert(position, (external, entry));
         }
         let identities = parties::source_identities_for_privacy(
-            db, tenant, &row.source_id, &digests.into_iter().collect::<Vec<_>>(),
-        ).await?;
+            db,
+            tenant,
+            &row.source_id,
+            &digests.into_iter().collect::<Vec<_>>(),
+        )
+        .await?;
         approved.retain(|_, (external, _)| {
             identities.get(external).is_some_and(|owner| owner == party_id)
         });
@@ -278,7 +300,7 @@ async fn prepare_group(
             if source_bytes(db, tenant, &alias.id, false).await? != original {
                 return Ok(None);
             }
-            let mut offset = 0;
+            let mut offset = 0usize;
             let mut chunks = Vec::new();
             for index in 1..alias.next_chunk_index {
                 let chunk = source_chunk(db, tenant, &alias.id, index)
@@ -332,10 +354,15 @@ async fn prepare_group(
                 entry,
                 1,
                 retention.evaluated_at_unix_nanos(),
-            ).map_err(sdk_error)?;
+            )
+            .map_err(sdk_error)?;
             let outcome = PrivacyOwnerActionOutcome::record(
-                &attempt, PrivacyOwnerOutcomeStatus::Succeeded, None, at,
-            ).map_err(sdk_error)?;
+                &attempt,
+                PrivacyOwnerOutcomeStatus::Succeeded,
+                None,
+                at,
+            )
+            .map_err(sdk_error)?;
             if !settled.insert(entry.sequence()) {
                 return Err(invalid());
             }
@@ -354,17 +381,24 @@ async fn prepare_group(
             "rows": effects
         }));
     }
-    Ok(Some((json!({
-        "original_sha256": original_sha,
-        "size_bytes": size,
-        "revision": prior.map_or(1, |p| p.revision.saturating_add(1)),
-        "before_sha256": before_sha,
-        "result_sha256": result_sha,
-        "delimiter_hex": hex([profile.delimiter()]),
-        "positions": positions,
-        "jobs": jobs,
-        "aliases": aliases
-    }), settled)))
+    let revision = match prior {
+        Some(state) => state.revision.checked_add(1).ok_or_else(invalid)?,
+        None => 1,
+    };
+    Ok(Some((
+        json!({
+            "original_sha256": original_sha,
+            "size_bytes": size,
+            "revision": revision,
+            "before_sha256": before_sha,
+            "result_sha256": result_sha,
+            "delimiter_hex": hex([profile.delimiter()]),
+            "positions": positions,
+            "jobs": jobs,
+            "aliases": aliases
+        }),
+        settled,
+    )))
 }
 
 pub(super) async fn prepare(
@@ -381,7 +415,7 @@ pub(super) async fn prepare(
     }) {
         return Ok((Vec::new(), BTreeSet::new()));
     }
-    let mut groups = BTreeMap::<(String,u64),Vec<JobRow>>::new();
+    let mut groups = BTreeMap::<(String, u64), Vec<JobRow>>::new();
     let mut after = String::new();
     loop {
         let rows = bind(
@@ -401,8 +435,10 @@ pub(super) async fn prepare(
                 return Err(invalid());
             }
             after = row.id.clone();
-            groups.entry((row.expected_sha256.clone(), row.expected_size_bytes))
-                .or_default().push(row);
+            groups
+                .entry((row.expected_sha256.clone(), row.expected_size_bytes))
+                .or_default()
+                .push(row);
         }
         if terminal {
             break;
@@ -412,7 +448,9 @@ pub(super) async fn prepare(
     let mut settled = BTreeSet::new();
     let mut proof_bytes = 0usize;
     for (key, rows) in groups {
-        if let Some((state, sequences)) = prepare_group(db,tenant,party_id,&key,&rows,retention,at).await? {
+        if let Some((state, sequences)) =
+            prepare_group(db, tenant, party_id, &key, &rows, retention, at).await?
+        {
             // Bound the completion evidence, not the discovery inventory.
             // Over-limit groups remain explicitly unresolved, never partly changed.
             let size = state.to_string().len();
