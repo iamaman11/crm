@@ -269,6 +269,42 @@ function RuleRevisionPicker({current,canWrite,pending,onRestore,onClone}:{curren
   </>;
 }
 
+type SavedDraft=NonNullable<Awaited<ReturnType<typeof api.automations.getAutomationDraft>>["draft"]>;
+function DraftHistory({latest,pending,onRestore}:{latest:SavedDraft;pending:boolean;onRestore:(rule:AutomationRule)=>void}){
+  const [open,setOpen]=useState(false);
+  return <section aria-label="История черновика">
+    <Button variant="secondary" onClick={()=>setOpen(!open)}>{open?"Скрыть историю черновика":"История черновика"}</Button>
+    {open&&<DraftHistoryPicker latest={latest} pending={pending} onRestore={onRestore}/>}
+  </section>;
+}
+function DraftHistoryPicker({latest,pending,onRestore}:{latest:SavedDraft;pending:boolean;onRestore:(rule:AutomationRule)=>void}){
+  const [version,setVersion]=useState((latest.draftVersion>1n?latest.draftVersion-1n:latest.draftVersion).toString());
+  const ruleId=latest.candidate?.ruleId??"";
+  const valid=/^[1-9][0-9]{0,15}$/.test(version)&&BigInt(version)<=latest.draftVersion;
+  const query=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!valid||!ruleId)return undefined;
+    return (await api.automations.getAutomationDraft({ruleId,draftVersion:BigInt(version)},{signal})).draft;
+  },[ruleId,version,valid]));
+  const historical=valid&&query.data?.draftVersion===BigInt(version)&&query.data.candidate?.ruleId===ruleId?query.data:undefined;
+  const candidate=historical?.candidate;
+  const previous=new Map(candidate?revisionFields(candidate):[]);
+  const changes=latest.candidate?revisionFields(latest.candidate).filter(([name,value])=>previous.get(name)!==value):[];
+  return <>
+    <TextField label="Номер сохранённого черновика" type="number" value={version} onChange={event=>setVersion(event.target.value)}/>
+    {!valid&&<p role="alert">Укажите версию черновика от 1 до {latest.draftVersion.toString()}.</p>}
+    <QueryNotice query={query}/>
+    {historical&&candidate&&<>
+      <p>Черновик {historical.draftVersion.toString()} → последний {latest.draftVersion.toString()} · {historical.savedBy}</p>
+      <p>Основа выбранного черновика: {historical.baseVersion.toString()} · действующая публикация: {latest.currentPublishedVersion.toString()}</p>
+      {changes.length===0?<p>Настройки черновиков совпадают.</p>:<dl>{changes.map(([name,value])=>
+        <div key={name}><dt>{name}</dt><dd>{previous.get(name)} → {value}</dd></div>)}</dl>}
+      {historical.draftVersion!==latest.draftVersion&&<Button variant="secondary" disabled={pending||query.busy}
+        onClick={()=>onRestore(candidate)}>Восстановить черновик в редакторе</Button>}
+      <p>Просмотр не меняет историю. Восстановление подготавливает значения на текущей основе; сохранение создаёт новую ревизию с проверкой последней версии черновика.</p>
+    </>}
+  </>;
+}
+
 function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
   const [open,setOpen]=useState(false);
   return <>
@@ -717,6 +753,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             const stale=draft.baseVersion!==draft.currentPublishedVersion;
             return <Card key={candidate.ruleId} title={"Черновик: "+candidate.taskSubject}>
               <p>Черновик {draft.draftVersion.toString()} · Основа {draft.baseVersion.toString()} · {stale?"Основа изменилась":"Готов к проверке"} · {draft.savedBy}</p>
+              <DraftHistory key={draft.draftVersion.toString()} latest={draft} pending={pending} onRestore={historical=>{
+                beginEdit(historical,draft.currentPublishedVersion===0n?"clone":"edit",{...candidate,version:draft.currentPublishedVersion});
+                setDraftId(candidate.ruleId);setDraftVersion(draft.draftVersion);setEnabled(historical.enabled);
+              }}/>
               <Button variant="secondary" disabled={pending} onClick={()=>{
                 beginEdit(candidate,draft.baseVersion===0n?"clone":"edit",{...candidate,version:draft.baseVersion});
                 setDraftId(candidate.ruleId);setDraftVersion(draft.draftVersion);setEnabled(candidate.enabled);
