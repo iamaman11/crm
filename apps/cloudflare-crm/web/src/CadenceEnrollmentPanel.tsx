@@ -7,6 +7,8 @@ import {AccountPicker,PartyPicker,ContactPointPicker,PartyName,AccountName} from
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {allMembers,humanMember} from "./memberCatalog";
 import {dealHref,taskHref} from "./routes";
+import {CadenceBatchPanel} from "./CadenceBatchPanel";
+import type {BatchAudience} from "./CadenceBatchPanel";
 
 const statuses:Record<number,string>={[S.ACTIVE]:"Активно",[S.PAUSED]:"Пауза",[S.CLAIMED]:"Ожидает подтверждения действия",[S.UNKNOWN]:"Результат уточняется",[S.COMPLETED]:"Завершено",[S.STOPPED]:"Остановлено"};
 function progress(v:CadenceParticipation){
@@ -28,7 +30,7 @@ function CadenceDealPicker({accountId}:{accountId:string}){
     {cursor&&<Button type="button" variant="secondary" onClick={()=>{setSelected("");setCursor("");}}>В начало списка</Button>}
   </div>;
 }
-export function CadenceEnrollmentPanel({definition,campaign}:{definition:CadenceDefinitionVersion;campaign?:{id:string;version:bigint}}){
+export function CadenceEnrollmentPanel({definition,campaign,audience}:{definition:CadenceDefinitionVersion;campaign?:{id:string;version:bigint};audience?:BatchAudience}){
   const [cursor,setCursor]=useState("");
   const [draft,setDraft]=useState<string>();
   const [party,setParty]=useState("");
@@ -75,8 +77,10 @@ export function CadenceEnrollmentPanel({definition,campaign}:{definition:Cadence
       <Button type="submit" disabled={blocked}>Зачислить</Button>{" "}
       <Button type="button" variant="secondary" disabled={blocked} onClick={()=>setDraft(undefined)}>Отмена</Button>
     </form>}
+    {admin&&<CadenceBatchPanel key={campaignId||definition.cadenceId} definition={definition} campaign={campaign} audience={audience} enrollments={query.data?.enrollments??[]} disabled={blocked||!!draft} refresh={refresh}/>}
     {query.data?.enrollments.map(v=><Card title="Участник" key={v.enrollmentId}>
       <p><PartyName partyId={v.partyId}/> · <AccountName accountId={v.accountId}/> · редакция {String(v.cadenceVersion)}{v.campaignId&&" · кампания "+v.campaignId+" v"+String(v.campaignVersion)}</p>
+      {v.segmentId&&<p>Сегмент {v.segmentId} · снимок {String(v.segmentVersion)}</p>}
       {v.dealId&&<p><a href={dealHref(v.dealId)}>Связанная сделка</a></p>}
       {progress(v)}
       {admin&&(v.status===S.ACTIVE||v.status===S.PAUSED)&&<>

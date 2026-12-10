@@ -33,7 +33,7 @@ function CampaignJourney({v}:{v:MarketingCampaignVersion}){
   const d=v.definition,journeyId=d?.journey?.id??"",journeyVersion=d?.journey?.version;
   const query=useQuery(useCallback((signal:AbortSignal)=>journeyId&&journeyVersion!==undefined?api.cadences.getCadenceVersion({cadenceId:journeyId,version:journeyVersion},{signal}):Promise.resolve(undefined),[journeyId,journeyVersion]));
   if(!d||!journeyId)return null;
-  return <section><h3>Сценарий кампании</h3><QueryNotice query={query}/>{query.data?.definition&&<CadenceEnrollmentPanel definition={query.data.definition} campaign={{id:d.campaignId,version:v.version}}/>}</section>;
+  return <section><h3>Сценарий кампании</h3><QueryNotice query={query}/>{query.data?.definition&&<CadenceEnrollmentPanel definition={query.data.definition} campaign={{id:d.campaignId,version:v.version}} {...(d.segment?{audience:{id:d.segment.id,version:d.segment.version,accountIds:v.members.filter(m=>m.cohort===H.TREATMENT).map(m=>m.accountId)}}:{})}/>}</section>;
 }
 export function MarketingCampaignPanel(){
   const [cursor,setCursor]=useState("");

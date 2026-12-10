@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {SalesCadenceService,CadenceActionKind as A,CadenceConditionKind as C} from "../../../../packages/client/gen/crm/sales/v2/cadence_pb.js";
 import {CadenceEnrollmentService,CadenceEnrollmentCommand as Command,CadenceEnrollmentStatus as Status} from "../../../../packages/client/gen/crm/sales/v2/cadence_enrollment_pb.js";
+import {MarketingSegmentService} from "../../../../packages/client/gen/crm/sales/v2/marketing_segment_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
@@ -61,5 +62,39 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.equal(history.enrollments[0]?.version,1n);assert.ok(history.pageInfo?.nextPageToken);
   assert.equal((await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,{cadenceId,page:{pageSize:10}})).body.enrollments.length,2);
   assert.equal((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId,receiptIdempotencyKey:granted.input.precondition.idempotencyKey})).body.confirmedMutation?.originalRequestId,saved.body.receipt?.requestId);
+  // A bounded batch uses the same individual owner writes and receipt keys.
+  const allowedA=await create("Batch allowed A"),allowedB=await create("Batch allowed B"),revoked=await create("Batch revoked"),outside=await create("Batch outside");
+  const segmentId="batch-segment-"+randomUUID();
+  await fixtureRpc(dispatch,MarketingSegmentService.method.captureMarketingSegment,admin,{
+    segmentId,name:"Batch source",selection:{selection:{case:"staticAccounts",value:{accountIds:[allowedA.input.accountId,allowedB.input.accountId,revoked.input.accountId]}}},precondition:key()
+  });
+  await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:revoked.authorizationId,precondition:{...key(),expectedVersion:1n}});
+  const batch={enrollments:[allowedA,revoked,allowedB,outside].map(v=>({...v.input,segmentId,segmentVersion:1n}))};
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyCadenceBatch,viewer,batch)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.applyCadenceBatch,admin,{enrollments:[batch.enrollments[0]!,batch.enrollments[0]!]})).status,400);
+  const applied=(await fixtureRpc(dispatch,rpc.applyCadenceBatch,admin,batch)).body.items;
+  assert.equal(applied.length,4);
+  assert.deepEqual(applied.map(v=>[!!v.receipt,v.errorCode,v.unconfirmed]),[[true,"",false],[false,"permission_denied",false],[true,"",false],[false,"permission_denied",false]]);
+  assert.ok(applied[0]?.receipt?.originalRequestId);
+  assert.ok(applied[2]?.receipt?.originalRequestId);
+  const again=(await fixtureRpc(dispatch,rpc.applyCadenceBatch,admin,batch)).body.items;
+  assert.equal(again[0]?.receipt?.replayed,true);assert.equal(again[2]?.receipt?.replayed,true);
+  assert.equal(again[0]?.receipt?.originalRequestId,applied[0]?.receipt?.originalRequestId);
+  const memberA=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:allowedA.input.enrollmentId,receiptIdempotencyKey:allowedA.input.precondition.idempotencyKey})).body;
+  assert.equal(memberA.enrollment?.segmentId,segmentId);assert.equal(memberA.enrollment?.segmentVersion,1n);
+  assert.equal(memberA.confirmedMutation?.originalRequestId,applied[0]?.receipt?.originalRequestId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getCadenceEnrollment,tenantB,{enrollmentId:allowedA.input.enrollmentId})).status,404);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_sales_cadence_enrollments WHERE tenant=? AND segment_id=?","tenant-a",segmentId),[{n:2}]);
+  const cancellations=[allowedA,allowedB].map((v,i)=>({enrollmentId:v.input.enrollmentId,command:Command.CANCEL,precondition:{...key(),expectedVersion:i===0?1n:2n}}));
+  const cancel=(await fixtureRpc(dispatch,rpc.applyCadenceBatch,admin,{cancellations})).body.items;
+  assert.equal(cancel[0]?.receipt?.resourceVersion,2n);assert.equal(cancel[1]?.errorCode,"aborted");
+  const cancelReplay=(await fixtureRpc(dispatch,rpc.applyCadenceBatch,admin,{cancellations})).body.items;
+  assert.equal(cancelReplay[0]?.receipt?.replayed,true);
+  const correction=(await fixtureRpc(dispatch,rpc.applyCadenceBatch,admin,{cancellations:[{...cancellations[1]!,precondition:{...key(),expectedVersion:1n}}]})).body.items;
+  assert.equal(correction[0]?.receipt?.resourceVersion,2n);
+  await runScheduled();
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_sales_cadence_enrollments WHERE tenant=? AND segment_id=? AND status='stopped'","tenant-a",segmentId),[{n:2}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_sales_cadence_enrollments e ON e.tenant=i.tenant AND e.id=i.cadence_enrollment_id WHERE e.tenant=? AND e.segment_id=?","tenant-a",segmentId),[{n:0}]);
+  console.log(JSON.stringify({event:"crm.native.cadence-batch",result:"PASS",source_sha:sourceSha,segment_version:true,partial_result:true,individual_receipts:true,replay:true,stale_cancel:true,zero_cancelled_effects:true,role_tenant:true}));
   console.log(JSON.stringify({event:"crm.native.cadence-enrollment",result:"PASS",source_sha:sourceSha,immutable_version:true,original_task_receipt:true,revocation_stop:true,role_tenant:true,replay:true}));
 }
