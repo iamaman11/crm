@@ -104,6 +104,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.activities.v2.AutomationService.GetAutomationRule
+    - id: activities.automation.rule.simulate
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.activities.v2.AutomationService.SimulateAutomationRule
     - id: activities.automation.rule.list
       version: 1.0.0
       binding:
