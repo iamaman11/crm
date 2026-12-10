@@ -171,6 +171,7 @@ WHEN NEW.id LIKE 'purpose-contact-%' BEGIN
  JOIN crm_purpose_contact_policy p ON p.tenant=i.tenant AND p.id=i.id
  WHERE i.tenant=NEW.tenant AND i.task_id=NEW.id AND i.account_id=NEW.account_id
  AND i.state='claimed' AND p.authority=1 AND p.revision=i.policy_revision
+ AND CAST(json_extract(NEW.state,'$.due_at_unix_nanos') AS INTEGER) IS i.due_at
  AND (SELECT json_extract(link.value,'$.resource_id') FROM json_each(NEW.state,'$.related_resources') link
       WHERE json_extract(link.value,'$.resource_type')='sales.deal') IS
      (SELECT e.deal_id FROM crm_sales_cadence_enrollments e WHERE e.tenant=i.tenant AND e.id=i.cadence_enrollment_id))

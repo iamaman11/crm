@@ -65,6 +65,7 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   const oldPlan=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId,version:1n})).body.enrollment;
   assert.equal(oldPlan?.plannedStep?.subject,"Prepare cadence task");
   assert.ok(active.lastTaskId&&active.lastTaskRequestId);
+  assert.deepEqual(await sql("SELECT CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) task_due,CAST(i.due_at AS TEXT) intent_due FROM crm_activity_task_records t JOIN crm_purpose_contact_effects e ON e.tenant=t.tenant AND e.task_id=t.id JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.id=e.intent_id WHERE t.tenant=? AND t.id=?","tenant-a",active.lastTaskId),[{task_due:String(planned?.dueAtUnixNanos),intent_due:String(planned?.dueAtUnixNanos)}]);
   const stopped=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:withdrawn.input.enrollmentId})).body.enrollment;
   assert.equal(stopped?.status,Status.STOPPED);assert.equal(stopped.lastTaskId,undefined);
   await runScheduled();
@@ -188,7 +189,27 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.equal(probabilityResults[0]?.status,Status.COMPLETED);assert.ok(probabilityResults[0]?.lastTaskId);
   assert.equal(probabilityResults[1]?.status,Status.COMPLETED);assert.equal(probabilityResults[1]?.lastTaskId,undefined);
   assert.equal(probabilityResults[2]?.status,Status.ACTIVE);assert.equal(probabilityResults[2]?.lastTaskId,undefined);
-  console.log(JSON.stringify({event:"crm.native.cadence-deal-probability",result:"PASS",source_sha:sourceSha,exact_threshold:true,unknown_wait:true,original_deal:true}));
+  // A real late Task insert failure leaves the original claim. An actual
+  // Deal update below the threshold must fence the retry, not create a Task.
+  const lateTarget=await create("Probability drops after claim"),lateDealId="cadence-deal-"+randomUUID();
+  await fixtureRpc(dispatch,deals.createDeal,admin,{...dealCreationInput(lateDealId,lateTarget.input.accountId,lateTarget.input.contactPointId),stage:{pipelineId:"pipeline.enterprise",stageId:stage.stageId,ordinal:stage.ordinal},probabilityBasisPoints:7500,precondition:key()});
+  await fixtureRpc(dispatch,rpc.enrollCadence,admin,{...lateTarget.input,cadenceId:probabilityCadence,dealId:lateDealId});
+  await sql("CREATE TRIGGER fixture_cadence_probability_late BEFORE INSERT ON crm_activity_task_records WHEN NEW.account_id='"+lateTarget.input.accountId+"' AND NEW.id LIKE 'purpose-contact-%' BEGIN SELECT RAISE(ABORT,'FIXTURE_CADENCE_PROBABILITY_LATE'); END");
+  try{
+    await runScheduled();
+    const claimed=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:lateTarget.input.enrollmentId})).body.enrollment;
+    assert.ok(claimed);assert.ok([Status.CLAIMED,Status.UNKNOWN].includes(claimed.status));
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",lateTarget.input.enrollmentId),[{n:1}]);
+    const edit=await fixtureRpc(dispatch,deals.updateDeal,admin,{dealId:lateDealId,probabilityBasisPoints:7499,precondition:{...key(),expectedVersion:1n}});
+    assert.equal(edit.body.deal?.probabilityBasisPoints,7499);
+  }finally{await sql("DROP TRIGGER fixture_cadence_probability_late");}
+  for(let i=0;i<6;i++)await runScheduled();
+  const late=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:lateTarget.input.enrollmentId})).body.enrollment;
+  assert.equal(late?.status,Status.STOPPED);assert.equal(late.lastTaskId,undefined);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects e JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.id=e.intent_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateTarget.input.enrollmentId),[{n:0}]);
+  await runScheduled();
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:lateTarget.input.enrollmentId})).body.enrollment,late);
+  console.log(JSON.stringify({event:"crm.native.cadence-deal-probability",result:"PASS",source_sha:sourceSha,exact_threshold:true,unknown_wait:true,original_deal:true,late_change_zero_effects:true,replay:true}));
   // A real linked WebChat inbound observation after enrollment stops the
   // same Party before any Task. An earlier message is not a reply.
   const replyTarget=await create("Cadence web reply"),otherTarget=await create("Cadence other party");

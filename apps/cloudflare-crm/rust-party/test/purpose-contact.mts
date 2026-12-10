@@ -61,6 +61,7 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   const secondRead=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,{intentId:second.intentId})).body.intent;
   assert.equal(secondRead?.status,PurposeContactStatus.COMPLETED);
   assert.ok(secondRead.taskId&&secondRead.taskRequestId);
+  assert.deepEqual(await sql("SELECT CAST(json_extract(state,'$.due_at_unix_nanos') AS TEXT) task_due FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",secondRead.taskId),[{task_due:String(second.dueAtUnixNanos)}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects WHERE tenant=? AND intent_id=?","tenant-a",first.intentId),[{n:0}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects e JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id WHERE e.tenant=? AND e.intent_id=?","tenant-a",second.intentId),[{n:1}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records t JOIN crm_purpose_contact_intents i ON i.tenant=t.tenant AND i.task_id=t.id WHERE i.tenant=? AND i.id=?","tenant-a",first.intentId),[{n:0}]);

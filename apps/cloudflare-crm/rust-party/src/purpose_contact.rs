@@ -540,6 +540,7 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
     if current.resource_version()? != saved.resource_version()? || current.state != "claimed" {
         return Err(conflict());
     }
+    let due_at_unix_nanos = Some(row.due()?);
     let task = activity_tasks::CreateInput {
         id: row.task_id.clone(),
         subject: row.subject,
@@ -549,7 +550,7 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
         assignee_email: Some(row.assignee_identity),
         owner_team_id: None,
         priority: activity_tasks::Priority::Normal,
-        due_at_unix_nanos: None,
+        due_at_unix_nanos,
         reminder_at_unix_nanos: None,
     };
     let trace = super::native_request_id().map_err(|_| storage())?;
