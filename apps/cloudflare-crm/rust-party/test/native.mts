@@ -56,6 +56,7 @@ import {verifyBuyerLifecycleUpgrade} from "./buyer-lifecycle-upgrade.mts";
 import {verifyCatalogPricebook} from "./catalog.mts";
 import {verifyCustomerSuccess} from "./customer-success.mts";
 import {verifyRetentionPortfolioScale} from "./retention-portfolio.mts";
+import {verifyScheduledReportDelivery} from "./report-delivery.mts";
 import {verifyCustomerSuccessRenewals} from "./customer-success-renewals.mts";
 import {verifyCustomerSuccessRenewalUpgrade} from "./customer-success-renewal-upgrade.mts";
 import {typedBrowser} from "./typed-browser.mts";
@@ -525,5 +526,10 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
     "retention-scale-viewer@example.test","tenant-retention-scale","viewer");
   await verifyRetentionPortfolioScale({dispatch:rpcFetch,sql,
     admin:jwt("retention-scale-admin@example.test"),viewer:jwt("retention-scale-viewer@example.test"),tenantB});
+  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
+    "report-delivery-viewer@example.test","tenant-a","viewer",
+    "report-delivery-stale@example.test","tenant-a","viewer");
+  await verifyScheduledReportDelivery({dispatch:rpcFetch,sql,admin,viewer:jwt("report-delivery-viewer@example.test"),
+    stale:jwt("report-delivery-stale@example.test"),tenantB,runScheduled});
 
 });

@@ -859,8 +859,26 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
      assert.equal(group.report?.recipients.length,2);
      assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,{reportId:groupId})).body.report?.recipients.map(r=>r.email),[viewerMember.email]);
      assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:groupId})).body.report?.recipients.map(r=>r.email),[reviewer.email]);
+     // The final isolated Cron fixture will advance to this due time only after
+     // all existing automation and browser scenarios have completed.
+     const deliveryId="delivery-revoked-"+suffix;
+     const deliveryIntent={deliveryId,reportId:groupId,recipient:{email:viewerMember.email,memberVersion:viewerMember.version},
+       dueAtUnixNanos:BigInt(Date.now()+300*86400000)*1000000n,precondition:pre("delivery-revoked")};
+     assert.equal((await fixtureRpcError(dispatch,sales.scheduleSalesReportDelivery,viewer,deliveryIntent)).status,403);
+     const scheduled=(await fixtureRpc(dispatch,sales.scheduleSalesReportDelivery,admin,deliveryIntent)).body;
+     assert.equal(scheduled.delivery?.deliveryId,deliveryId);
+     assert.equal(scheduled.delivery?.outcome,1);
+     assert.equal((await fixtureRpc(dispatch,sales.scheduleSalesReportDelivery,admin,deliveryIntent)).body.receipt?.replayed,true);
+     assert.equal((await fixtureRpcError(dispatch,sales.scheduleSalesReportDelivery,admin,{...deliveryIntent,dueAtUnixNanos:deliveryIntent.dueAtUnixNanos+1000000n})).status,409);
+     assert.equal((await fixtureRpc(dispatch,sales.listSalesReportDeliveries,viewer,{reportId:groupId})).body.deliveries.length,0);
+     const deliveryReceipt=(await fixtureRpc(dispatch,sales.listSalesReportDeliveries,admin,{reportId:groupId,receiptIdempotencyKey:deliveryIntent.precondition.idempotencyKey})).body;
+     assert.equal(deliveryReceipt.confirmedMutation?.originalRequestId,scheduled.receipt?.originalRequestId??scheduled.receipt?.requestId);
+     assert.equal(deliveryReceipt.confirmedMutation?.resourceVersion,1n);
+     assert.equal((await fixtureRpcError(dispatch,sales.listSalesReportDeliveries,tenantB,{reportId:groupId})).status,404);
      const groupRevoke={reportId:groupId,recipientEmail:viewerMember.email,reason:"Revoke one of two",precondition:pre("group-revoke",1n)};
      assert.equal((await fixtureRpc(dispatch,sales.revokeSalesReportRecipient,admin,groupRevoke)).body.revocation?.recipientEmail,viewerMember.email);
+     assert.equal((await fixtureRpcError(dispatch,sales.scheduleSalesReportDelivery,admin,{...deliveryIntent,deliveryId:deliveryId+"-new",precondition:pre("delivery-revoked-denied")})).status,409);
+     assert.equal((await fixtureRpcError(dispatch,sales.listSalesReportDeliveries,viewer,{reportId:groupId})).status,404);
      assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{reportId:groupId})).status,404);
      assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:groupId})).body.report?.reportId,groupId);
      assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,{reportId:groupId})).body.recipientRevocations.length,1);
