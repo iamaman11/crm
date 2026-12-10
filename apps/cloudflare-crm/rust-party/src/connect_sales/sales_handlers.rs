@@ -1217,15 +1217,10 @@ impl SalesV2Service {
         .await?;
         let captured_at = snapshot.captured_at.to_string();
         let event_sequence = snapshot.event_sequence.to_string();
-        let count = sales_performance::membership_count(
-            db,
-            tenant,
-            &quota,
-            &captured_at,
-            &event_sequence,
-        )
-        .await
-        .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_MEMBERSHIP_READ_FAILED"))?;
+        let count =
+            sales_performance::membership_count(db, tenant, &quota, &captured_at, &event_sequence)
+                .await
+                .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_MEMBERSHIP_READ_FAILED"))?;
         if count != snapshot.actual_candidate_count {
             return Err(ConnectError::aborted("SALES_PERFORMANCE_HISTORY_CHANGED"));
         }
@@ -2675,15 +2670,16 @@ impl sale_wire::DealService for SalesV2Service {
                 &self.request_id,
             )
         };
-        let actor_version = sales_performance::current_admin_version(&db, &self.tenant, &self.actor)
-            .await
-            .map_err(|_| preparation())?
-            .ok_or_else(|| {
-                ConnectError::new(
-                    connectrpc::ErrorCode::PermissionDenied,
-                    "SALES_PERFORMANCE_REPORT_AUTHOR_DENIED",
-                )
-            })?;
+        let actor_version =
+            sales_performance::current_admin_version(&db, &self.tenant, &self.actor)
+                .await
+                .map_err(|_| preparation())?
+                .ok_or_else(|| {
+                    ConnectError::new(
+                        connectrpc::ErrorCode::PermissionDenied,
+                        "SALES_PERFORMANCE_REPORT_AUTHOR_DENIED",
+                    )
+                })?;
         let ctx = sales_performance::SaveContext {
             db: &db,
             tenant: &self.tenant,
