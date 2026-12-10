@@ -1522,6 +1522,19 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w8-automation-rule-revision-read",result:"PASS",
      current_and_historical_distinct:true,exact_original_rule:true,tenant_isolation:true,read_only:true,
      missing_version_denied:true,invalid_version_denied:true,native_reload:true}));
+   // Rollback is a new revision, even while the original v1 run is waiting.
+   const restore={...baseRule,precondition:{...key("waiting-revision"),expectedVersion:2n}};
+   const restored=await fixtureRpc(dispatch,automation.putAutomationRule,admin,restore);
+   assert.equal(restored.status,200,formatRpcFailure(restored));
+   assert.equal(restored.body.rule?.version,3n);
+   assert.equal(restored.body.rule?.taskSubject,baseRule.taskSubject);
+   assert.equal(restored.body.rule?.waitAfterSeconds,120n);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,restore)).status,200);
+   assert.equal((await physicalRules()).length,3);
+   assert.deepEqual((await physicalRules()).slice(0,2),rulesBefore);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,pinnedRead)).body,exact);
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId})).body.rule?.version,3n);
+   assert.deepEqual(await readStoredRun(),persistedBefore);
    await tick(due-1);
    assert.equal((await get()).body.run?.disposition,15);
    assert.equal((await readReceiptCount())[0]?.n,0);
@@ -1541,9 +1554,6 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await sql("SELECT json_extract(task_intent,'$.subject') subject FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",pending.taskId))[0]?.subject,baseRule.taskSubject);
    // A new waiting v3 run is irrevocably fenced by explicit disable, unlike
    // an ordinary enabled revision. Re-enable starts only newly eligible sources.
-   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
-     ...baseRule,precondition:{...key("waiting-revision"),expectedVersion:2n}
-   })).status,200);
    const fencedDeal="w8-wait-fenced-"+suffix;
    assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
      ...dealCreationInput(fencedDeal,accountId,contactId),name:"W8 disable fence",precondition:key("fenced-deal")

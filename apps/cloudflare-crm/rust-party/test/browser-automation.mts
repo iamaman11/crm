@@ -96,6 +96,35 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    // DealCreated is also autonomous: publish the rule, create a Deal, unload
    // the CRM document, and only then invoke the actual scheduled Worker.
    await navigate("automation","Автоматизация");
+   // W10: compare a changed head with v1, restore through the normal CAS
+   // editor, then clone as a new disabled rule. Original receipt stays exact.
+   const revisions=page.getByRole("region",{name:"Версии правила"});
+   await page.getByRole("button",{name:"Редактировать",exact:true}).click();
+   await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle+" v2");
+   await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
+   await expect(page.getByRole("region",{name:"Правила автоматизации"}).getByText(autoTitle+" v2",{exact:true})).toBeVisible();
+   await revisions.getByRole("button",{name:"Сравнить версии",exact:true}).click();
+   await expect(revisions).toContainText("Версия 1 → текущая 2");
+   await expect(revisions).toContainText(autoTitle+" → "+autoTitle+" v2");
+   await revisions.getByRole("button",{name:"Восстановить в редакторе",exact:true}).click();
+   await expect(page.getByLabel("Название новой задачи",{exact:true})).toHaveValue(autoTitle);
+   await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
+   await expect(page.getByRole("region",{name:"Правила автоматизации"}).getByText(autoTitle,{exact:true})).toBeVisible();
+   await revisions.getByRole("button",{name:"Сравнить версии",exact:true}).click();
+   await revisions.getByLabel("Номер версии для сравнения").fill("1");
+   await expect(revisions).toContainText("Настройки совпадают.");
+   await revisions.getByRole("button",{name:"Клонировать версию",exact:true}).click();
+   await expect(page.getByLabel("Активировать правило",{exact:true})).not.toBeChecked();
+   await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle+" clone");
+   await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
+   const history=await sql("SELECT version FROM crm_activity_automation_rule_versions WHERE tenant=? AND rule_id=? ORDER BY version",tenantA,autoRuleId);
+   assert.deepEqual(history.map(row=>row.version),[1,2,3]);
+   const clone=await sql("SELECT id,version,enabled FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,autoTitle+" clone");
+   assert.equal(clone.length,1);assert.notEqual(clone[0]?.id,autoRuleId);assert.equal(clone[0]?.version,1);assert.equal(clone[0]?.enabled,0);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,autoTaskId))[0]?.n,1);
+   await reloadDocument();
+   await expect(page.getByRole("region",{name:"Правила автоматизации"}).getByText(autoTitle+" clone",{exact:true})).toBeVisible();
+   checkpoint("W10 automation immutable revision comparison, CAS restoration, disabled clone and original receipt preserved");
    const dealFollowupTitle="Browser Deal-created follow-up "+runId;
    await page.getByLabel("Событие запуска",{exact:true}).selectOption("3");
    await page.getByLabel("Название новой задачи",{exact:true}).fill(dealFollowupTitle);
