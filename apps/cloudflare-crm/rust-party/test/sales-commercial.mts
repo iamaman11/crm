@@ -851,7 +851,10 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
      const groupId="group-report-"+suffix;
      const viewerMember=required((await fixtureRpc(dispatch,member.getMyMembership,viewer,{})).body.member);
      const groupIntent={...reportIntent,reportId:groupId,recipients:[{email:reviewer.email,memberVersion:downgraded.version},{email:viewerMember.email,memberVersion:viewerMember.version}],precondition:pre("group-report")};
+     assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...groupIntent,recipients:[groupIntent.recipients[0],groupIntent.recipients[0]],precondition:pre("group-duplicate")})).status,400);
+     assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...groupIntent,adminOnly:true,precondition:pre("group-admin-conflict")})).status,400);
      const group=(await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,groupIntent)).body;
+     assert.equal((await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,{...groupIntent,recipients:[...groupIntent.recipients].reverse()})).body.receipt?.replayed,true);
      assert.equal(group.report?.recipients.length,2);
      assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,{reportId:groupId})).body.report?.recipients.map(r=>r.email),[viewerMember.email]);
      assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:groupId})).body.report?.recipients.map(r=>r.email),[reviewer.email]);
@@ -860,6 +863,22 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
      assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{reportId:groupId})).status,404);
      assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:groupId})).body.report?.reportId,groupId);
      assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,{reportId:groupId})).body.recipientRevocations.length,1);
+     for(const [token,expected] of [[viewer,false],[forecastReviewer,true]] as const){
+       let cursor="",found=false;
+       do{
+         const page=(await fixtureRpc(dispatch,sales.listSalesPerformanceReports,token,{quotaId,page:{pageSize:1,pageToken:cursor}})).body;
+         found ||= page.reports.some(r=>r.reportId===groupId);
+         cursor=page.pageInfo?.nextPageToken??"";
+       }while(cursor);
+       assert.equal(found,expected);
+     }
+     const groupRevokeSecond={...groupRevoke,recipientEmail:reviewer.email,reason:"Revoke remaining recipient",precondition:pre("group-revoke-second",1n)};
+     await fixtureRpc(dispatch,sales.revokeSalesReportRecipient,admin,groupRevokeSecond);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:groupId})).status,404);
+     const allRevoked=(await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,{reportId:groupId,receiptIdempotencyKey:groupRevokeSecond.precondition.idempotencyKey})).body;
+     assert.deepEqual(allRevoked.report,group.report);
+     assert.equal(allRevoked.recipientRevocations.length,2);
+     assert.equal(allRevoked.confirmedMutation?.resourceVersion,2n);
      const revokeIntent={reportId:addressedId,reason:"End temporary access",precondition:pre("report-revoke",1n)};
      assert.equal((await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,forecastReviewer,revokeIntent)).status,403);
      assert.equal((await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,tenantB,revokeIntent)).status,404);

@@ -791,14 +791,17 @@ impl SalesV2Service {
                 .collect::<std::result::Result<Vec<_>, _>>()?,
             forecast_next: next,
             comparison: comparison.into(),
-            recipient_revocation: revocations.first().map(|r| sale_wire::SalesReportRecipientRevocation {
-                report_id: r.report_id.clone(),
-                recipient_email: r.recipient_email.clone(),
-                reason: r.reason.clone(),
-                actor: r.actor.clone(),
-                original_request_id: r.request_id.clone(),
-                ..Default::default()
-            }).into(),
+            recipient_revocation: revocations
+                .first()
+                .map(|r| sale_wire::SalesReportRecipientRevocation {
+                    report_id: r.report_id.clone(),
+                    recipient_email: r.recipient_email.clone(),
+                    reason: r.reason.clone(),
+                    actor: r.actor.clone(),
+                    original_request_id: r.request_id.clone(),
+                    ..Default::default()
+                })
+                .into(),
             recipient_revocations: revocations
                 .into_iter()
                 .map(Self::recipient_revocation_wire)
@@ -2565,14 +2568,11 @@ impl sale_wire::DealService for SalesV2Service {
             input.recipient_email.as_deref(),
             &input.reason,
         )
-            .await
-            .map_err(|_| {
-                diagnostics::mutation_preparation_failure(
-                    "RevokeSalesReportRecipient",
-                    &self.request_id,
-                )
-            })?
-            .map_err(|failure| failure.connect("RevokeSalesReportRecipient", &self.request_id))?;
+        .await
+        .map_err(|_| {
+            diagnostics::mutation_preparation_failure("RevokeSalesReportRecipient", &self.request_id)
+        })?
+        .map_err(|failure| failure.connect("RevokeSalesReportRecipient", &self.request_id))?;
         let receipt = diagnostics::receipt(
             "RevokeSalesReportRecipient",
             &self.request_id,
