@@ -11,6 +11,14 @@ impl member_wire::MemberService for MemberV2Service {
         req: ServiceRequest<'_, member_wire::GetWorkspaceSettingsRequest>,
     ) -> ServiceResult<member_wire::GetWorkspaceSettingsResponse> {
         let input = req.to_owned_message();
+        if input
+            .version
+            .is_some_and(|version| !(0..=9_007_199_254_740_991).contains(&version))
+        {
+            return Err(ConnectError::invalid_argument(
+                "ACCESS_WORKSPACE_VERSION_INVALID",
+            ));
+        }
         let db = self.d1()?;
         let settings = access_workspace::read(&db, &self.actor.tenant, input.version)
             .await
@@ -83,15 +91,10 @@ impl member_wire::MemberService for MemberV2Service {
             tenant: &self.actor.tenant,
             actor: &self.actor.identity,
         };
-        let (saved, replayed) = access_workspace::publish(
-            &ctx,
-            values,
-            expected.unwrap_or(0),
-            &key,
-            &self.request_id,
-        )
-        .await
-        .map_err(|error| error.connect("PublishWorkspaceSettings", &self.request_id))?;
+        let (saved, replayed) =
+            access_workspace::publish(&ctx, values, expected.unwrap_or(0), &key, &self.request_id)
+                .await
+                .map_err(|error| error.connect("PublishWorkspaceSettings", &self.request_id))?;
         let receipt = core_v2::MutationReceipt {
             request_id: self.request_id.clone(),
             resource_version: saved.version,
@@ -105,7 +108,6 @@ impl member_wire::MemberService for MemberV2Service {
             ..Default::default()
         })
     }
-
 
     #[worker::send]
     async fn get_team(

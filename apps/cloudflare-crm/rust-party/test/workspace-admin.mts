@@ -42,10 +42,24 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   const v1=await snapshots();assert.equal(v1.length,1);
   assert.equal((await audit()).length,beforeAudit.length+1);
   assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values})).status,409);
+  // Fault before audit must roll back both publication and original receipt.
+  const failed={values:defaultValues,precondition:{idempotencyKey:"workspace-fault-"+suffix,expectedVersion:1n}};
+  await sql("CREATE TRIGGER fixture_fail_workspace_audit BEFORE INSERT ON crm_audit WHEN NEW.action='access.workspace.publish' BEGIN SELECT RAISE(ABORT,'fixture workspace audit unavailable'); END");
+  try{
+    assert.ok((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,failed)).status>=400);
+    assert.deepEqual(await snapshots(),v1);
+    assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,admin,{
+      receiptIdempotencyKey:failed.precondition.idempotencyKey
+    })).body.confirmedMutation,undefined);
+  }finally{await sql("DROP TRIGGER fixture_fail_workspace_audit");}
   const restore={values:defaultValues,precondition:{idempotencyKey:"workspace-restore-"+suffix,expectedVersion:1n}};
   const restored=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,restore);
   assert.equal(restored.status,200,formatRpcFailure(restored));assert.equal(restored.body.settings?.version,2n);
   assert.deepEqual((await snapshots()).slice(0,1),v1);
+  assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{
+    ...restore,precondition:{idempotencyKey:"workspace-stale-"+suffix,expectedVersion:1n}
+  })).status,409);
+  assert.equal((await snapshots()).length,2);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.workspaceName,values.workspaceName);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{})).body.settings?.values?.workspaceName,"CRM");
   assert.equal((await audit()).length,beforeAudit.length+2);

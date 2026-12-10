@@ -1,4 +1,4 @@
-import {useCallback,useState} from "react";
+import {useCallback,useEffect,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
@@ -18,7 +18,7 @@ export function AdminStudioScreen({current,reload}:{current:WorkspaceSettings|un
     <QueryNotice query={me}/>
     <Card title="Рабочая область">
       {!current?<><p>Настройки пока не получены.</p><Button variant="secondary" onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button></>:
-        <WorkspaceEditor key={current.version.toString()} current={current} reload={reload} isAdmin={isAdmin}/>}
+        <WorkspaceEditor current={current} reload={reload} isAdmin={isAdmin}/>}
     </Card>
     <Card title="Встроенные модули">
       <p>Переход к исходным владельцам настроек. Настройки оформления не предоставляют дополнительных прав.</p>
@@ -50,6 +50,11 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
     refresh:reload
   });
   const pending=mutation.busy||mutation.pending;
+  useEffect(()=>{
+    setValues(readValues(current));setPreview(undefined);setPreviewError("");
+    setHistoryVersion(current.version>0n?(current.version-1n).toString():"0");
+    setHistory(undefined);setHistoryError("");
+  },[current]);
   const change=(patch:Partial<Values>)=>{
     setValues(old=>({...old,...patch}));setPreview(undefined);setPreviewError("");mutation.changed();
   };
@@ -70,7 +75,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
     <p>Текущая версия: {current.version.toString()} · {original.workspaceName} · {original.formatLocale} · {original.homeSection==="workday"?"Рабочий день":"Клиенты"}</p>
     {current.publishedBy&&<p>Автор: {current.publishedBy} · ID публикации: {current.publicationRequestId}</p>}
     <p>Локаль определяет формат дат, не перевод текста интерфейса. Стартовый раздел применяется при открытии CRM без явной ссылки.</p>
-    <Button variant="secondary" disabled={pending} onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button>
+    <Button variant="secondary" disabled={pending||previewBusy||historyBusy} onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button>
     <fieldset style={{minInlineSize:0}}>
       <legend>История публикаций</legend>
       <TextField label="Версия настроек" type="number" value={historyVersion} disabled={historyBusy}
