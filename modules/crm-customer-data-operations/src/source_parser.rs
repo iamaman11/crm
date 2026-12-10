@@ -163,6 +163,112 @@ pub fn parse_import_source(
     Ok(ParsedImportSource { headers, rows })
 }
 
+/// Byte-preserving minimization of explicitly selected CSV data records.
+/// The caller owns authorization, attribution and durable disposition.
+/// No external identifier or other original cell in a selected record is
+/// retained in the returned payload. Unselected record bytes are untouched.
+/// Reparse under the same immutable profile before permitting persistence.
+pub fn minimize_import_source_rows(
+    bytes: &[u8],
+    profile: &ImportParserProfile,
+    positions: &BTreeSet<u32>,
+) -> Result<Vec<u8>, SdkError> {
+    let invalid = || {
+        parser_error(
+            "CUSTOMER_DATA_IMPORT_SOURCE_PRIVACY_SELECTION_INVALID",
+            "customer_data.import.source.rows",
+            "Source minimization requires an exact, nonempty valid row selection.",
+        )
+    };
+    let original = parse_import_source(bytes, profile)?;
+    if positions.is_empty()
+        || positions
+            .iter()
+            .any(|position| *position == 0 || *position > original.row_count())
+    {
+        return Err(invalid());
+    }
+    let bom = usize::from(bytes.starts_with(b"\xEF\xBB\xBF")) * 3;
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(true)
+        .flexible(false)
+        .delimiter(profile.delimiter())
+        .quote(profile.quote())
+        .double_quote(true)
+        .from_reader(&bytes[bom..]);
+    reader
+        .headers()
+        .map_err(|error| csv_error("CUSTOMER_DATA_IMPORT_SOURCE_HEADER_INVALID", error))?;
+    let mut result = bytes.to_vec();
+    let mut record = csv::StringRecord::new();
+    let mut position = 0u32;
+    while reader
+        .read_record(&mut record)
+        .map_err(|error| csv_error("CUSTOMER_DATA_IMPORT_SOURCE_ROW_INVALID", error))?
+    {
+        position = position.checked_add(1).ok_or_else(invalid)?;
+        if !positions.contains(&position) {
+            continue;
+        }
+        let start = usize::try_from(record.position().ok_or_else(invalid)?.byte())
+            .map_err(|_| invalid())?
+            .checked_add(bom)
+            .ok_or_else(invalid)?;
+        let end = usize::try_from(reader.position().byte())
+            .map_err(|_| invalid())?
+            .checked_add(bom)
+            .ok_or_else(invalid)?;
+        let span = result.get_mut(start..end).ok_or_else(invalid)?;
+        // Preserve the record terminator exactly (CRLF, LF, CR or EOF).
+        let terminator = if span.ends_with(b"\r\n") {
+            2
+        } else if span.ends_with(b"\n") || span.ends_with(b"\r") {
+            1
+        } else {
+            0
+        };
+        let body_len = span.len().checked_sub(terminator).ok_or_else(invalid)?;
+        // One nonempty safe placeholder field followed by empty fields.
+        // Fixed byte length keeps the existing D1 chunk coordinates valid.
+        // A space is nonempty to the CSV parser, even for one-column rows.
+        if body_len < record.len().max(1) {
+            // A legal row of all empty cells is already non-personal, but
+            // this operation does not silently classify it as disposed.
+            return Err(invalid());
+        }
+        let body = &mut span[..body_len];
+        body.fill(b' ');
+        for cell in 1..record.len() {
+            body[cell] = profile.delimiter();
+        }
+    }
+    if position != original.row_count() {
+        return Err(invalid());
+    }
+    let minimized = parse_import_source(&result, profile)?;
+    if minimized.headers() != original.headers()
+        || minimized.row_count() != original.row_count()
+        || result.len() != bytes.len()
+    {
+        return Err(invalid());
+    }
+    for (before, after) in original.rows().iter().zip(minimized.rows()) {
+        if before.row_position != after.row_position
+            || if positions.contains(&before.row_position) {
+                after
+                    .columns
+                    .values()
+                    .any(|value| !value.bytes().all(|byte| byte == b' '))
+            } else {
+                before != after
+            }
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(result)
+}
+
 fn csv_error(code: &'static str, error: csv::Error) -> SdkError {
     parser_error(
         code,
@@ -210,4 +316,74 @@ mod tests {
         let error = parse_import_source(b"kind, kind \nperson,person\n", &profile).unwrap_err();
         assert_eq!(error.code, "CUSTOMER_DATA_IMPORT_SOURCE_HEADER_DUPLICATE");
     }
+
+    #[test]
+    fn minimizes_only_selected_record_bytes_with_quoted_newlines_and_bom() {
+        let profile = ImportParserProfile::csv_v1(b',', b'"').unwrap();
+        let original = b"\xEF\xBB\xBFexternal_id,name,notes\r\nother,\"Other, Inc\",unchanged\r\nsecret,\"Private\",\"line 1\r\nline 2\"\r\nlast,Final,keep";
+        let result = minimize_import_source_rows(original, &profile, &BTreeSet::from([2])).unwrap();
+        assert_eq!(result.len(), original.len());
+        let before = parse_import_source(original, &profile).unwrap();
+        let after = parse_import_source(&result, &profile).unwrap();
+        assert_eq!(before.headers(), after.headers());
+        assert_eq!(before.rows()[0], after.rows()[0]);
+        assert_eq!(before.rows()[2], after.rows()[2]);
+        assert!(
+            after.rows()[1]
+                .columns
+                .values()
+                .all(|value| value.trim().is_empty())
+        );
+        assert!(!String::from_utf8_lossy(&result).contains("secret"));
+        assert!(!String::from_utf8_lossy(&result).contains("Private"));
+        assert!(!String::from_utf8_lossy(&result).contains("line 2"));
+        let prefix = b"\xEF\xBB\xBFexternal_id,name,notes\r\nother,\"Other, Inc\",unchanged\r\n";
+        let suffix = b"last,Final,keep";
+        assert!(result.starts_with(prefix));
+        assert!(result.ends_with(suffix));
+    }
+
+    #[test]
+    fn minimizes_multiple_rows_with_custom_delimiter_and_final_eof() {
+        let profile = ImportParserProfile::csv_v1(b';', b'"').unwrap();
+        let original = b"id;name\nfirst;Alpha\nsecond;\"B;eta\"\nthird;Gamma";
+        let result =
+            minimize_import_source_rows(original, &profile, &BTreeSet::from([1, 3])).unwrap();
+        let before = parse_import_source(original, &profile).unwrap();
+        let after = parse_import_source(&result, &profile).unwrap();
+        assert_eq!(before.rows()[1], after.rows()[1]);
+        assert_eq!(result.len(), original.len());
+        assert!(
+            result
+                .windows(b"second;\"B;eta\"\n".len())
+                .any(|window| window == b"second;\"B;eta\"\n")
+        );
+        assert!(
+            after.rows()[0]
+                .columns
+                .values()
+                .all(|value| value.trim().is_empty())
+        );
+        assert!(
+            after.rows()[2]
+                .columns
+                .values()
+                .all(|value| value.trim().is_empty())
+        );
+    }
+
+    #[test]
+    fn source_minimization_rejects_empty_or_out_of_range_selection() {
+        let profile = ImportParserProfile::csv_v1(b',', b'"').unwrap();
+        let bytes = b"id,name\nprivate,Name";
+        for positions in [BTreeSet::new(), BTreeSet::from([0]), BTreeSet::from([2])] {
+            assert_eq!(
+                minimize_import_source_rows(bytes, &profile, &positions)
+                    .unwrap_err()
+                    .code,
+                "CUSTOMER_DATA_IMPORT_SOURCE_PRIVACY_SELECTION_INVALID"
+            );
+        }
+    }
+
 }
