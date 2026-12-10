@@ -8,6 +8,7 @@ import {humanMember} from "./memberCatalog";
 import {enumValue} from "./enumFields";
 import {PartyName,AccountName} from "./Pickers";
 import {CampaignCostPanel} from "./CampaignCostPanel";
+import {CadenceEnrollmentPanel} from "./CadenceEnrollmentPanel";
 const states=[S.DRAFT,S.ACTIVE,S.PAUSED,S.COMPLETED] as const;
 const stateNames:Record<number,string>={[S.DRAFT]:"Черновик",[S.ACTIVE]:"Активная",[S.PAUSED]:"Пауза",[S.COMPLETED]:"Завершена"};
 const cohortNames:Record<number,string>={[H.CONTROL]:"Контроль",[H.TREATMENT]:"Вариант",[H.SUPPRESSED]:"Исключён"};
@@ -26,6 +27,12 @@ function Cohorts({v}:{v:MarketingCampaignVersion}){
     <Button variant="secondary" disabled={page===0} onClick={()=>setPage(v=>v-1)}>Предыдущие</Button>{" "}
     <Button variant="secondary" disabled={(page+1)*20>=v.members.length} onClick={()=>setPage(v=>v+1)}>Следующие</Button>
   </section>;
+}
+function CampaignJourney({v}:{v:MarketingCampaignVersion}){
+  const d=v.definition,journeyId=d?.journey?.id??"",journeyVersion=d?.journey?.version;
+  const query=useQuery(useCallback((signal:AbortSignal)=>journeyId&&journeyVersion!==undefined?api.cadences.getCadenceVersion({cadenceId:journeyId,version:journeyVersion},{signal}):Promise.resolve(undefined),[journeyId,journeyVersion]));
+  if(!d||!journeyId)return null;
+  return <section><h3>Сценарий кампании</h3><QueryNotice query={query}/>{query.data?.definition&&<CadenceEnrollmentPanel definition={query.data.definition} campaign={{id:d.campaignId,version:v.version}}/>}</section>;
 }
 export function MarketingCampaignPanel(){
   const [cursor,setCursor]=useState("");
@@ -47,7 +54,7 @@ export function MarketingCampaignPanel(){
   const patch=(p:Partial<Draft>)=>{mutation.changed();setDraft(v=>v?{...v,...p}:v);};
   const partyIds=[...new Set(audience.data?.segment?.members.map(m=>m.partyId)??[])];
   return <Card title="Маркетинговые кампании">
-    <p>Версии кампании закрепляют снимок аудитории, цель, бюджет и распределение по вариантам. Данные не отправляются наружу. Связь со сценарием пока не запускает участников автоматически.</p>
+    <p>Версии кампании закрепляют снимок аудитории, цель, бюджет и распределение по вариантам. Данные не отправляются наружу. Участники варианта могут быть зачислены в связанный сценарий; контрольная группа и исключения не активируются.</p>
     <QueryNotice query={query}/><QueryNotice query={me}/>
     {admin&&<Button disabled={blocked} onClick={()=>{mutation.changed();setAudiencePage(0);setDraft(initial());}}>Новая кампания</Button>}
     {admin&&draft&&<form onSubmit={event=>{
@@ -93,7 +100,7 @@ export function MarketingCampaignPanel(){
         {admin&&d.status!==S.COMPLETED&&<Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();setAudiencePage(0);setDraft(fromVersion(v));}}>Новая редакция</Button>}{" "}
         <Button variant="secondary" onClick={()=>{setHistoryId(d.campaignId);setHistoryCursor("");}}>История</Button>{" "}
         <Button variant="secondary" onClick={()=>setDetails(old=>old===d.campaignId?"":d.campaignId)}>{details===d.campaignId?"Скрыть":"Состав и затраты"}</Button>
-        {details===d.campaignId&&<><Cohorts key={String(v.version)} v={v}/><CampaignCostPanel campaignId={d.campaignId} admin={admin}/></>}
+        {details===d.campaignId&&<><Cohorts key={String(v.version)} v={v}/><CampaignCostPanel campaignId={d.campaignId} admin={admin}/><CampaignJourney key={d.campaignId} v={v}/></>}
       </Card>;
     })}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>

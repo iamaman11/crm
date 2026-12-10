@@ -373,11 +373,12 @@ pub(super) async fn cancel(
 struct Policy {
     revision: String,
     authority: i64,
+    campaign_gate: String,
 }
 async fn policy(db: &D1Database, row: &Row) -> Result<Policy> {
     stmt(
         db,
-        "SELECT revision,authority FROM crm_purpose_contact_policy WHERE tenant=? AND id=?",
+        "SELECT revision,authority,campaign_gate FROM crm_purpose_contact_policy WHERE tenant=? AND id=?",
         &[j(&row.tenant), j(&row.id)],
     )?
     .first::<Policy>(None)
@@ -451,7 +452,12 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
         return completed(db, &row, &request).await;
     }
     let before = policy(db, &row).await?;
-    let eligible = before.authority == 1 && grant(db, &row.tenant, &row.input()?).await?;
+    let granted = grant(db, &row.tenant, &row.input()?).await?;
+    if before.campaign_gate == "paused" && granted {
+        system_transition(db, &row, SystemChange { state: "queued", code: "CAMPAIGN_PAUSED", revision: None, task_request_id: None, next_check_at: now.saturating_add(300_000_000_000) }).await?;
+        return Ok(());
+    }
+    let eligible = before.authority == 1 && granted;
     let restriction = if eligible {
         match super::communication_preferences::check_proactive_email(
             db,

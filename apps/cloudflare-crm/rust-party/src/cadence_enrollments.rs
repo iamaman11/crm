@@ -125,6 +125,8 @@ pub(super) struct Row {
     pub id: String,
     pub account_id: String,
     pub deal_id: Option<String>,
+    pub campaign_id: Option<String>,
+    pub campaign_version: Option<String>,
     pub timezone: String,
     pub started_at: String,
     pub state: String,
@@ -157,8 +159,8 @@ impl Row {
         self.publisher_version.parse().map_err(|_| storage())
     }
 }
-const ROW: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.timezone,CAST(e.started_at AS TEXT) started_at,e.state,e.assignee_identity,CAST(e.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,e.last_task_id,e.last_task_request_id,e.outcome_code";
-const HISTORY: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.timezone,CAST(e.started_at AS TEXT) started_at,h.state,h.assignee_identity,CAST(h.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,h.last_task_id,h.last_task_request_id,h.outcome_code";
+const ROW: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.campaign_id,CAST(e.campaign_version AS TEXT) campaign_version,e.timezone,CAST(e.started_at AS TEXT) started_at,e.state,e.assignee_identity,CAST(e.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,e.last_task_id,e.last_task_request_id,e.outcome_code";
+const HISTORY: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.campaign_id,CAST(e.campaign_version AS TEXT) campaign_version,e.timezone,CAST(e.started_at AS TEXT) started_at,h.state,h.assignee_identity,CAST(h.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,h.last_task_id,h.last_task_request_id,h.outcome_code";
 pub(super) async fn get(
     db: &D1Database,
     tenant: &str,
@@ -196,10 +198,11 @@ pub(super) async fn list(
     tenant: &str,
     cadence: Option<&str>,
     enrollment: Option<&str>,
+    campaign: Option<&str>,
     cursor: &str,
     size: u32,
 ) -> Result<(Vec<Row>, String)> {
-    if !(1..=100).contains(&size) || cursor.len() > 180 || cadence.is_some() && enrollment.is_some()
+    if !(1..=100).contains(&size) || cursor.len() > 180 || enrollment.is_some() && (cadence.is_some() || campaign.is_some())
     {
         return Err(invalid());
     }
@@ -228,14 +231,18 @@ pub(super) async fn list(
         if let Some(cadence) = cadence {
             id(cadence)?;
         }
+        if let Some(campaign) = campaign {
+            id(campaign)?;
+        }
         (
             format!(
-                "SELECT {ROW} FROM crm_sales_cadence_enrollments e WHERE e.tenant=?1 AND e.id>?2 AND (?3 IS NULL OR e.cadence_id=?3) ORDER BY e.id LIMIT ?4"
+                "SELECT {ROW} FROM crm_sales_cadence_enrollments e WHERE e.tenant=?1 AND e.id>?2 AND (?3 IS NULL OR e.cadence_id=?3) AND (?4 IS NULL OR e.campaign_id=?4) ORDER BY e.id LIMIT ?5"
             ),
             vec![
                 j(tenant),
                 j(cursor),
                 opt(cadence),
+                opt(campaign),
                 JsValue::from_f64(f64::from(size + 1)),
             ],
         )
@@ -285,6 +292,8 @@ pub(super) struct Input {
     pub contact_point_id: String,
     pub account_id: String,
     pub deal_id: Option<String>,
+    pub campaign_id: Option<String>,
+    pub campaign_version: Option<i64>,
     pub assignee_identity: String,
     pub timezone: String,
 }
@@ -336,6 +345,25 @@ pub(super) async fn enroll(db: &D1Database, op: Mutation<'_>, input: Input) -> R
         sales_cadences::get(db, tenant, &input.cadence_id, Some(input.cadence_version))
             .await?
             .ok_or_else(missing)?;
+    match (&input.campaign_id, input.campaign_version) {
+        (None, None) => {}
+        (Some(campaign_id), Some(version)) if version > 0 => {
+            use crm_sales::campaign::{CampaignCohort, CampaignStatus};
+            let campaign = super::marketing_campaigns::get(db, tenant, campaign_id, None)
+                .await?
+                .ok_or_else(missing)?;
+            if campaign.version != version {
+                return Err(conflict());
+            }
+            if campaign.definition.status != CampaignStatus::Active
+                || campaign.definition.journey.as_ref().is_none_or(|j| j.id != input.cadence_id || j.version != input.cadence_version)
+                || !campaign.members.iter().any(|m| m.source.account_id == input.account_id && m.source.party_id == input.party_id && m.cohort == CampaignCohort::Treatment)
+            {
+                return Err(forbidden());
+            }
+        }
+        _ => return Err(invalid()),
+    }
     if let Some(deal_id) = &input.deal_id {
         id(deal_id)?;
         let deal = sales_deals::load(db, tenant, deal_id)
@@ -381,8 +409,8 @@ pub(super) async fn enroll(db: &D1Database, op: Mutation<'_>, input: Input) -> R
         return Err(forbidden());
     }
     let state = serde_json::to_string(&value).map_err(|_| storage())?;
-    let write=bind(db,"INSERT INTO crm_sales_cadence_enrollments(tenant,id,cadence_id,cadence_version,account_id,party_id,contact_point_id,deal_id,publisher_identity,publisher_version,assignee_identity,assignee_version,timezone,started_at,version,state,status,next_check_at,outcome_code,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,?,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),1,?,'active',CAST(? AS INTEGER),'',?,?,?,?) ON CONFLICT DO NOTHING",
-        &[j(tenant),j(&input.enrollment_id),j(&input.cadence_id),n(input.cadence_version),j(&input.account_id),j(&input.party_id),j(&input.contact_point_id),opt(input.deal_id.as_deref()),j(&op.actor.identity),n(publisher_version),j(&assignee.email),n(assignee.version),j(&input.timezone),n(now),j(&state),n(check_time(&value,now)?),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d)]).map_err(|_|storage())?.run().await;
+    let write=bind(db,"INSERT INTO crm_sales_cadence_enrollments(tenant,id,cadence_id,cadence_version,account_id,party_id,contact_point_id,deal_id,campaign_id,campaign_version,publisher_identity,publisher_version,assignee_identity,assignee_version,timezone,started_at,version,state,status,next_check_at,outcome_code,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,?,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),1,?,'active',CAST(? AS INTEGER),'',?,?,?,?) ON CONFLICT DO NOTHING",
+        &[j(tenant),j(&input.enrollment_id),j(&input.cadence_id),n(input.cadence_version),j(&input.account_id),j(&input.party_id),j(&input.contact_point_id),opt(input.deal_id.as_deref()),opt(input.campaign_id.as_deref()),input.campaign_version.map_or(JsValue::NULL,n),j(&op.actor.identity),n(publisher_version),j(&assignee.email),n(assignee.version),j(&input.timezone),n(now),j(&state),n(check_time(&value,now)?),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d)]).map_err(|_|storage())?.run().await;
     confirm(db, tenant, op.key, &d, write.is_ok()).await
 }
 #[derive(Serialize)]
@@ -487,9 +515,10 @@ struct Safety {
     critical_service: i64,
     stage_id: Option<String>,
     allowed: i64,
+    campaign_gate: String,
 }
 async fn safety(db: &D1Database, row: &Row) -> Result<Safety> {
-    bind(db,"SELECT replied,converted,disqualified,critical_service,stage_id,allowed FROM crm_sales_cadence_safety WHERE tenant=? AND id=?",&[j(&row.tenant),j(&row.id)]).map_err(|_|storage())?.first::<Safety>(None).await.map_err(|_|storage())?.ok_or_else(storage)
+    bind(db,"SELECT replied,converted,disqualified,critical_service,stage_id,allowed,campaign_gate FROM crm_sales_cadence_safety WHERE tenant=? AND id=?",&[j(&row.tenant),j(&row.id)]).map_err(|_|storage())?.first::<Safety>(None).await.map_err(|_|storage())?.ok_or_else(storage)
 }
 async fn system_save(
     db: &D1Database,
@@ -599,7 +628,11 @@ async fn reconcile(
         value.due_at().map_err(|_| invalid())?,
     );
     let s = safety(db, row).await?;
-    if s.allowed != 1 || !purpose_contact::grant(db, &row.tenant, &input).await? {
+    let granted = purpose_contact::grant(db, &row.tenant, &input).await?;
+    if s.campaign_gate == "paused" && granted && s.replied == 0 && s.converted == 0 && s.disqualified == 0 && s.critical_service == 0 {
+        return defer(db, row, value, now).await;
+    }
+    if s.allowed != 1 || !granted {
         let next = value
             .deny_effect(value.version, key)
             .map_err(|_| conflict())?;
@@ -646,6 +679,8 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
     let facts = CadenceFacts {
         eligibility: if !granted {
             CadenceEligibility::Denied
+        } else if s.campaign_gate == "paused" && s.replied == 0 && s.converted == 0 && s.disqualified == 0 && s.critical_service == 0 {
+            CadenceEligibility::Deferred
         } else if s.allowed == 1
             || s.replied == 1
             || s.converted == 1

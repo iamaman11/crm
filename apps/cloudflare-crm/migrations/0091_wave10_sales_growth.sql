@@ -81,14 +81,16 @@ CREATE VIEW crm_purpose_contact_policy AS
    AND started_at>unixepoch('now')-86400 AND started_at<=unixepoch('now')),
   unixepoch('now'),
   (SELECT e.version FROM crm_sales_cadence_enrollments e WHERE e.tenant=i.tenant AND e.id=i.cadence_enrollment_id),
-  (SELECT s.allowed FROM crm_sales_cadence_safety s WHERE s.tenant=i.tenant AND s.id=i.cadence_enrollment_id)
+  (SELECT s.allowed FROM crm_sales_cadence_safety s WHERE s.tenant=i.tenant AND s.id=i.cadence_enrollment_id),
+  (SELECT s.campaign_gate FROM crm_sales_cadence_safety s WHERE s.tenant=i.tenant AND s.id=i.cadence_enrollment_id)
  ) AS revision,
  EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=i.tenant AND u.email=i.publisher_identity
   AND u.active=1 AND u.role='admin' AND u.version=i.publisher_version AND u.email NOT LIKE 'service:%')
  AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=i.tenant AND u.email=i.assignee_identity
   AND u.active=1 AND u.version=i.assignee_version AND u.email NOT LIKE 'service:%')
  AND (i.cadence_enrollment_id IS NULL OR EXISTS(SELECT 1 FROM crm_sales_cadence_enrollments e JOIN crm_sales_cadence_safety s ON s.tenant=e.tenant AND s.id=e.id
-  WHERE e.tenant=i.tenant AND e.id=i.cadence_enrollment_id AND e.operation_key=i.id AND e.status IN ('claimed','unknown') AND s.allowed=1)) AS authority
+  WHERE e.tenant=i.tenant AND e.id=i.cadence_enrollment_id AND e.operation_key=i.id AND e.status IN ('claimed','unknown') AND s.allowed=1)) AS authority,
+ COALESCE((SELECT s.campaign_gate FROM crm_sales_cadence_safety s WHERE s.tenant=i.tenant AND s.id=i.cadence_enrollment_id),'active') AS campaign_gate
  FROM crm_purpose_contact_intents i;
 
 CREATE VIEW crm_proactive_email_preferences AS
@@ -277,6 +279,8 @@ CREATE TABLE crm_sales_cadence_enrollments (
  party_id TEXT NOT NULL,
  contact_point_id TEXT NOT NULL,
  deal_id TEXT,
+ campaign_id TEXT,
+ campaign_version INTEGER,
  publisher_identity TEXT NOT NULL,
  publisher_version INTEGER NOT NULL CHECK(publisher_version>0),
  assignee_identity TEXT NOT NULL,
@@ -301,6 +305,8 @@ CREATE TABLE crm_sales_cadence_enrollments (
  FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id),
  FOREIGN KEY(tenant,contact_point_id) REFERENCES crm_contact_point_records(tenant,id),
  FOREIGN KEY(tenant,deal_id) REFERENCES crm_sales_deal_records(tenant,id),
+ FOREIGN KEY(tenant,campaign_id,campaign_version) REFERENCES crm_sales_marketing_campaigns(tenant,campaign_id,version),
+ CHECK((campaign_id IS NULL)=(campaign_version IS NULL)),
  CHECK((status IN ('claimed','unknown'))=(operation_key IS NOT NULL)),
  CHECK((last_task_id IS NULL)=(last_task_request_id IS NULL))
 );
@@ -308,6 +314,7 @@ CREATE UNIQUE INDEX crm_sales_cadence_single_active ON crm_sales_cadence_enrollm
  WHERE status IN ('active','paused','claimed','unknown');
 CREATE INDEX crm_sales_cadence_due ON crm_sales_cadence_enrollments(status,next_check_at,tenant,id);
 CREATE INDEX crm_sales_cadence_member_list ON crm_sales_cadence_enrollments(tenant,cadence_id,id);
+CREATE INDEX crm_sales_cadence_campaign_list ON crm_sales_cadence_enrollments(tenant,campaign_id,id);
 CREATE TABLE crm_sales_cadence_enrollment_events (
  tenant TEXT NOT NULL,
  enrollment_id TEXT NOT NULL,
@@ -344,7 +351,7 @@ CREATE VIEW crm_sales_cadence_stop_facts AS
  (SELECT json_extract(d.state,'$.stage.stage_id') FROM crm_sales_deal_records d WHERE d.tenant=e.tenant AND d.id=e.deal_id) AS stage_id
  FROM crm_sales_cadence_enrollments e;
 CREATE VIEW crm_sales_cadence_safety AS
- SELECT f.*, (f.critical_service=0 AND f.converted=0 AND f.disqualified=0 AND f.replied=0
+ SELECT f.*,g.gate AS campaign_gate, (g.gate='active' AND f.critical_service=0 AND f.converted=0 AND f.disqualified=0 AND f.replied=0
  AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=e.tenant AND u.email=e.publisher_identity AND u.role='admin' AND u.active=1 AND u.version=e.publisher_version)
  AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=e.tenant AND u.email=e.assignee_identity AND u.active=1 AND u.version=e.assignee_version)
  AND (json_type(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].action.email_intent') IS NULL OR EXISTS(
@@ -359,11 +366,16 @@ CREATE VIEW crm_sales_cadence_safety AS
   OR (json_type(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.stage_equals')='object'
    AND f.stage_id=json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.stage_equals.stage_id'))
  )) AS allowed
- FROM crm_sales_cadence_stop_facts f JOIN crm_sales_cadence_enrollments e ON e.tenant=f.tenant AND e.id=f.id;
+ FROM crm_sales_cadence_stop_facts f JOIN crm_sales_cadence_enrollments e ON e.tenant=f.tenant AND e.id=f.id
+ JOIN crm_sales_cadence_campaign_gate g ON g.tenant=e.tenant AND g.id=e.id;
 
 CREATE TRIGGER crm_sales_cadence_enroll_guard BEFORE INSERT ON crm_sales_cadence_enrollments BEGIN
  SELECT CASE WHEN NEW.version<>1 OR NEW.status<>'active' OR NEW.actor_identity<>NEW.publisher_identity
  OR NEW.last_task_id IS NOT NULL OR NEW.operation_key IS NOT NULL
+ OR (NEW.campaign_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_sales_marketing_campaign_current c WHERE c.tenant=NEW.tenant AND c.campaign_id=NEW.campaign_id AND c.version=NEW.campaign_version
+  AND c.journey_id=NEW.cadence_id AND c.journey_version=NEW.cadence_version AND json_extract(c.state,'$.definition.status')='active'
+  AND EXISTS(SELECT 1 FROM json_each(c.state,'$.members') m WHERE json_extract(m.value,'$.source.account_id')=NEW.account_id
+   AND json_extract(m.value,'$.source.party_id')=NEW.party_id AND json_extract(m.value,'$.cohort')='treatment')))
  OR json_extract(NEW.state,'$.enrollment_id') IS NOT NEW.id
  OR json_extract(NEW.state,'$.version') IS NOT NEW.version
  OR json_extract(NEW.state,'$.party_id') IS NOT NEW.party_id
@@ -379,6 +391,7 @@ END;
 CREATE TRIGGER crm_sales_cadence_enrollment_guard BEFORE UPDATE ON crm_sales_cadence_enrollments WHEN NEW.version<>OLD.version BEGIN
  SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.id<>OLD.id OR NEW.cadence_id<>OLD.cadence_id OR NEW.cadence_version<>OLD.cadence_version
  OR NEW.account_id<>OLD.account_id OR NEW.party_id<>OLD.party_id OR NEW.contact_point_id<>OLD.contact_point_id
+ OR NEW.campaign_id IS NOT OLD.campaign_id OR NEW.campaign_version IS NOT OLD.campaign_version
  OR NEW.deal_id IS NOT OLD.deal_id OR NEW.publisher_identity<>OLD.publisher_identity OR NEW.publisher_version<>OLD.publisher_version
  OR NEW.timezone<>OLD.timezone OR NEW.started_at<>OLD.started_at OR NEW.version<>OLD.version+1
  OR OLD.status IN ('completed','stopped')
@@ -411,6 +424,7 @@ CREATE TRIGGER crm_sales_cadence_poll_guard BEFORE UPDATE ON crm_sales_cadence_e
  SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id OR NEW.cadence_id IS NOT OLD.cadence_id
  OR NEW.cadence_version IS NOT OLD.cadence_version OR NEW.account_id IS NOT OLD.account_id OR NEW.party_id IS NOT OLD.party_id
  OR NEW.contact_point_id IS NOT OLD.contact_point_id OR NEW.deal_id IS NOT OLD.deal_id OR NEW.publisher_identity IS NOT OLD.publisher_identity
+ OR NEW.campaign_id IS NOT OLD.campaign_id OR NEW.campaign_version IS NOT OLD.campaign_version
  OR NEW.publisher_version IS NOT OLD.publisher_version OR NEW.assignee_identity IS NOT OLD.assignee_identity OR NEW.assignee_version IS NOT OLD.assignee_version
  OR NEW.timezone IS NOT OLD.timezone OR NEW.started_at IS NOT OLD.started_at OR NEW.state IS NOT OLD.state OR NEW.status IS NOT OLD.status
  OR NEW.operation_key IS NOT OLD.operation_key OR NEW.last_task_id IS NOT OLD.last_task_id OR NEW.last_task_request_id IS NOT OLD.last_task_request_id
@@ -536,3 +550,21 @@ CREATE TRIGGER crm_sales_campaign_cost_audit AFTER INSERT ON crm_sales_campaign_
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.marketing.campaign.cost',NEW.campaign_id,datetime('now'),NEW.request_id,NEW.actor_identity);
 END;
+
+-- A campaign participates through the existing Cadence/Communications
+-- execution seam. A holdout, removal, or completed campaign cannot create
+-- another internal Task; pause defers without declaring an effect.
+CREATE VIEW crm_sales_cadence_campaign_gate AS
+ SELECT e.tenant,e.id,CASE
+  WHEN e.campaign_id IS NULL THEN 'active'
+  WHEN c.campaign_id IS NULL OR NOT EXISTS(
+   SELECT 1 FROM json_each(c.state,'$.members') m
+   WHERE json_extract(m.value,'$.source.account_id')=e.account_id
+    AND json_extract(m.value,'$.source.party_id')=e.party_id
+    AND json_extract(m.value,'$.cohort')='treatment') THEN 'blocked'
+  WHEN json_extract(c.state,'$.definition.status')='active' THEN 'active'
+  WHEN json_extract(c.state,'$.definition.status')='paused' THEN 'paused'
+  ELSE 'blocked'
+ END AS gate
+ FROM crm_sales_cadence_enrollments e
+ LEFT JOIN crm_sales_marketing_campaign_current c ON c.tenant=e.tenant AND c.campaign_id=e.campaign_id;

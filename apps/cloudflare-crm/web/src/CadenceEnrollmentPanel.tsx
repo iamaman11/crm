@@ -15,7 +15,7 @@ function progress(v:CadenceParticipation){
     {v.outcomeCode&&<p>{v.outcomeCode}</p>}
     {v.lastTaskId&&<a href={taskHref(v.lastTaskId,v.accountId)}>Открыть подтверждённую задачу</a>}</>;
 }
-export function CadenceEnrollmentPanel({definition}:{definition:CadenceDefinitionVersion}){
+export function CadenceEnrollmentPanel({definition,campaign}:{definition:CadenceDefinitionVersion;campaign?:{id:string;version:bigint}}){
   const [cursor,setCursor]=useState("");
   const [draft,setDraft]=useState<string>();
   const [party,setParty]=useState("");
@@ -24,10 +24,11 @@ export function CadenceEnrollmentPanel({definition}:{definition:CadenceDefinitio
   const [historyCursor,setHistoryCursor]=useState("");
   const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
   const members=useQuery(useCallback(allMembers,[]));
-  const query=useQuery(useCallback((signal:AbortSignal)=>api.cadenceEnrollments.listCadenceEnrollments({cadenceId:definition.cadenceId,page:{pageSize:20,pageToken:cursor}},{signal}),[definition.cadenceId,cursor]));
+  const campaignId=campaign?.id??"";
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.cadenceEnrollments.listCadenceEnrollments({...(campaignId?{campaignId}:{cadenceId:definition.cadenceId}),page:{pageSize:20,pageToken:cursor}},{signal}),[definition.cadenceId,campaignId,cursor]));
   const history=useQuery(useCallback((signal:AbortSignal)=>historyId?api.cadenceEnrollments.listCadenceEnrollments({enrollmentId:historyId,page:{pageSize:20,pageToken:historyCursor}},{signal}):Promise.resolve(undefined),[historyId,historyCursor]));
   const refresh=async()=>{await query.reload();await history.reload();};
-  const mutation=useMutation({storageKey:"crm.cadence.enrollment.pending."+definition.cadenceId,lookup:async({resourceId,key},signal)=>(await api.cadenceEnrollments.getCadenceEnrollment({enrollmentId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,refresh});
+  const mutation=useMutation({storageKey:"crm.cadence.enrollment.pending."+(campaignId||definition.cadenceId),lookup:async({resourceId,key},signal)=>(await api.cadenceEnrollments.getCadenceEnrollment({enrollmentId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,refresh});
   const admin=me.data?.active===true&&me.data.role===MemberRole.ADMIN&&humanMember(me.data.email);
   const blocked=mutation.busy||mutation.pending;
   const change=(v:CadenceParticipation,command:C,assigneeIdentity?:string)=>void mutation.runIntent(()=>prepareMutation(api.cadenceEnrollments.changeCadenceEnrollment,{
@@ -36,7 +37,7 @@ export function CadenceEnrollmentPanel({definition}:{definition:CadenceDefinitio
   const options=members.data?.filter(m=>m.active&&humanMember(m.email)).map(m=><option key={m.email} value={m.email}>{m.email}</option>);
   return <section aria-label="Участники сценария">
     <h3>Участники сценария</h3>
-    <p>Участие закрепляется за опубликованной редакцией. Задачи создаются штатным планировщиком после проверки действующего согласия; автоматической отправки нет.</p>
+    <p>Участие закрепляется за опубликованной редакцией. Задачи создаются штатным планировщиком после проверки действующего согласия; автоматической отправки нет.{campaign&&" Зачисляются только участники варианта из актуального состава кампании."}</p>
     <QueryNotice query={query}/><QueryNotice query={me}/>
     {admin&&<Button disabled={blocked||!!draft} onClick={()=>{mutation.changed();setParty("");setDraft(newId());}}>Добавить участника</Button>}{" "}
     <Button variant="secondary" disabled={query.busy} onClick={()=>void refresh().catch(()=>{})}>Обновить участников</Button>
@@ -44,7 +45,7 @@ export function CadenceEnrollmentPanel({definition}:{definition:CadenceDefinitio
       event.preventDefault();const data=new FormData(event.currentTarget);
       void mutation.runIntent(()=>prepareMutation(api.cadenceEnrollments.enrollCadence,{
         enrollmentId:draft,cadenceId:definition.cadenceId,cadenceVersion:definition.version,partyId:field(data,"partyId"),contactPointId:field(data,"cadenceContact"),accountId:field(data,"accountId"),assigneeIdentity:field(data,"cadenceOwner"),timezone:field(data,"cadenceTimezone"),
-        precondition:{idempotencyKey:mutation.key}
+        ...(campaign?{campaignId:campaign.id,campaignVersion:campaign.version}:{}),precondition:{idempotencyKey:mutation.key}
       },draft),async()=>{setDraft(undefined);await refresh();});
     }}>
       <FormGrid>
@@ -59,7 +60,7 @@ export function CadenceEnrollmentPanel({definition}:{definition:CadenceDefinitio
       <Button type="button" variant="secondary" disabled={blocked} onClick={()=>setDraft(undefined)}>Отмена</Button>
     </form>}
     {query.data?.enrollments.map(v=><Card title="Участник" key={v.enrollmentId}>
-      <p><PartyName partyId={v.partyId}/> · <AccountName accountId={v.accountId}/> · редакция {String(v.cadenceVersion)}</p>
+      <p><PartyName partyId={v.partyId}/> · <AccountName accountId={v.accountId}/> · редакция {String(v.cadenceVersion)}{v.campaignId&&" · кампания "+v.campaignId+" v"+String(v.campaignVersion)}</p>
       {progress(v)}
       {admin&&(v.status===S.ACTIVE||v.status===S.PAUSED)&&<>
         <Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();change(v,v.status===S.ACTIVE?C.PAUSE:C.RESUME);}}>{v.status===S.ACTIVE?"Приостановить":"Продолжить"}</Button>{" "}

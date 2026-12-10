@@ -61,6 +61,7 @@ fn projection(row: owner::Row) -> Outcome<wire::CadenceParticipation> {
         )
     };
     let total_steps = value.definition.steps.len() as u32;
+    let campaign_version = row.campaign_version.as_ref().map(|v| v.parse::<i64>().map_err(|_| ConnectError::unavailable("SALES_CADENCE_STATE_INVALID"))).transpose()?;
     Ok(wire::CadenceParticipation {
         enrollment_id: row.id,
         cadence_id: value.definition.cadence_id,
@@ -70,6 +71,8 @@ fn projection(row: owner::Row) -> Outcome<wire::CadenceParticipation> {
         contact_point_id: value.contact_point_id,
         account_id: row.account_id,
         deal_id: row.deal_id,
+        campaign_id: row.campaign_id,
+        campaign_version,
         assignee_identity: row.assignee_identity,
         timezone: row.timezone,
         status: status.into(),
@@ -104,6 +107,8 @@ impl wire::CadenceEnrollmentService for CadenceEnrollmentV2Service {
                 contact_point_id: input.contact_point_id,
                 account_id: input.account_id,
                 deal_id: input.deal_id,
+                campaign_id: input.campaign_id,
+                campaign_version: input.campaign_version,
                 assignee_identity: input.assignee_identity,
                 timezone: input.timezone,
             },
@@ -195,6 +200,7 @@ impl wire::CadenceEnrollmentService for CadenceEnrollmentV2Service {
             &self.actor.tenant,
             input.cadence_id.as_deref(),
             input.enrollment_id.as_deref(),
+            input.campaign_id.as_deref(),
             cursor,
             size,
         )

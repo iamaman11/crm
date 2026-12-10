@@ -42,6 +42,8 @@ message CadenceParticipation {
   optional string last_task_id = 17;
   optional string last_task_request_id = 18;
   string outcome_code = 19;
+  optional string campaign_id = 20;
+  optional int64 campaign_version = 21;
 }
 
 message EnrollCadenceRequest {
@@ -55,6 +57,8 @@ message EnrollCadenceRequest {
   string assignee_identity = 8;
   string timezone = 9;
   crm.core.v2.MutationPrecondition precondition = 10;
+  optional string campaign_id = 11;
+  optional int64 campaign_version = 12;
 }
 
 message EnrollCadenceResponse {
@@ -87,6 +91,7 @@ message ListCadenceEnrollmentsRequest {
   optional string cadence_id = 1;
   optional string enrollment_id = 2;
   crm.core.v2.PageRequest page = 3;
+  optional string campaign_id = 4;
 }
 
 message ListCadenceEnrollmentsResponse {
