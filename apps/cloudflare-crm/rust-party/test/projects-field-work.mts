@@ -270,6 +270,9 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await page.goto(base+"/#projects?projectId="+projectId);
    await expect(page.getByRole("heading",{name:title+" revised",exact:true})).toBeVisible();
    await expect(page.getByRole("button",{name:"Добавить направление",exact:true})).toHaveCount(0);
+   const linkedTask=page.getByRole("listitem").filter({has:page.getByRole("link",{name:"W9C linked original",exact:true})});
+   await expect(linkedTask.getByText(/Задача выполнена.*Ответственный:.*срок/)).toBeVisible();
+   await expect(linkedTask.getByText("Исходная версия связи: 1",{exact:true})).toBeVisible();
    await page.reload();await expect(page.getByRole("heading",{name:title+" revised",exact:true})).toBeVisible();
    const recurringSection=page.getByRole("region",{name:"Расписание задач клиента"});
    await expect(recurringSection.getByText(recurringSubject,{exact:false})).toBeVisible();
@@ -295,6 +298,32 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await expect(ap.getByLabel("Событие запуска",{exact:true})).toHaveValue(String(AutomationTrigger.SCHEDULE_DUE));
    await expect(ap.getByLabel("Клиент для расписания",{exact:true})).toHaveValue(accountId);
    await ap.reload();await expect(ap.getByLabel("Клиент для расписания",{exact:true})).toHaveValue(accountId);
+   // A real reservation from the work-order screen must refresh the
+   // linked projection without reload or navigation.
+   const uiOrderId=randomUUID(),uiTitle="W10C dispatch "+uiOrderId;
+   await fixtureRpc(dispatch,f.createWorkOrder,admin,{workOrderId:uiOrderId,source:{accountId,accountVersion:account.version},title:uiTitle,instructions:"Verify dispatch refresh",territory:"north",checklist:[],precondition:pre()});
+   await ap.goto(base+"/#field-service?workOrderId="+uiOrderId);
+   await expect(ap.getByText("Нет действующего назначения.",{exact:true})).toBeVisible();
+   await ap.getByLabel("Сотрудник / техник",{exact:true}).selectOption(tech);
+   await ap.getByLabel("Часовой пояс IANA",{exact:true}).fill("UTC");
+   await ap.getByLabel("Начало, местное время",{exact:true}).fill("2030-01-10T14:00:00");
+   await ap.getByLabel("Конец, местное время",{exact:true}).fill("2030-01-10T15:00:00");
+   await ap.getByRole("button",{name:"Зарезервировать",exact:true}).click();
+   await expect(ap.getByRole("link",{name:"Открыть назначение",exact:true})).toBeVisible();
+   await expect(ap.getByRole("button",{name:"Зарезервировать",exact:true})).toHaveCount(0);
+   const savedAppointments=(await fixtureRpc(dispatch,f.listAppointments,admin,{workOrderId:uiOrderId,status:AppointmentStatus.RESERVED})).body.appointments;
+   assert.equal(savedAppointments.length,1);
+   const savedAppointment=savedAppointments[0]!;
+   assert.equal(savedAppointment.reservation?.memberIdentity,tech);
+   await ap.reload();
+   await expect(ap.getByRole("link",{name:"Открыть назначение",exact:true})).toBeVisible();
+   await ap.getByRole("link",{name:"Открыть назначение",exact:true}).click();
+   await ap.getByRole("button",{name:"Отменить назначение",exact:true}).click();
+   await expect(ap.getByText(/Отменено · /)).toBeVisible();
+   await ap.goBack();
+   await expect(ap.getByRole("button",{name:"Зарезервировать",exact:true})).toBeVisible();
+   assert.equal((await fixtureRpc(dispatch,f.listAppointments,admin,{workOrderId:uiOrderId,status:AppointmentStatus.RESERVED})).body.appointments.length,0);
+   console.log(JSON.stringify({event:"crm.projects.appointment-refresh",result:"PASS",source_sha:sourceSha,positive_ui:true,one_reservation:true,reload_back:true,cancel_readback:true}));
    await adminContext.close();
    await page.goto(base+"/#field-service?workOrderId="+workOrderId);
    await expect(page.getByText("Equipment inspected",{exact:true})).toBeVisible();

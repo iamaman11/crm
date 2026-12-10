@@ -16,6 +16,8 @@ import {navigateTo} from "./navigation";
 
 const defaultSelection:FieldSelection={tab:"orders",accountId:"",day:"",mine:false,workOrderId:"",appointmentId:""};
 type Mutation=ReturnType<typeof useMutation>;
+type AppointmentQuery=ReturnType<typeof useQuery<Appointment|undefined>>;
+type WorkQuery=ReturnType<typeof useQuery<WorkOrder|undefined>>;
 type WorkAction=NonNullable<Extract<Parameters<typeof api.fieldWork.performWorkOrder>[0],{$typeName?:never}>["action"]>;
 const dataOf=(e:FormEvent<HTMLFormElement>)=>{e.preventDefault();return new FormData(e.currentTarget);};
 const workStatus=(s:WorkStatus)=>({[WorkStatus.READY]:"Готов к назначению",[WorkStatus.IN_PROGRESS]:"В работе",
@@ -90,7 +92,18 @@ export function FieldWorkScreen({selection=defaultSelection}:{selection?:FieldSe
     if(!selection.appointmentId)return undefined;
     return (await api.fieldWork.getAppointment({appointmentId:selection.appointmentId},{signal})).appointment;
   },[selection.appointmentId]));
-  const refresh=async()=>{await Promise.all([orderList.reload(),schedule.reload(),order.reload(),appointment.reload(),profiles.reload()]);};
+  // The screen owns both related reads so live completion and receipt-only
+  // recovery refresh exactly the same authoritative projection.
+  const activeAppointment=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!selection.workOrderId)return undefined;
+    const result=await api.fieldWork.listAppointments({workOrderId:selection.workOrderId,status:AppointmentStatus.RESERVED,page:{pageSize:2,pageToken:""}},{signal});
+    if(result.appointments.length>1||result.pageInfo?.nextPageToken)throw Error("Не подтверждено единственное действующее назначение.");
+    return result.appointments[0];
+  },[selection.workOrderId]));
+  const linkedWorkId=appointment.data?.workOrderId;
+  const linkedWork=useQuery(useCallback(async(signal:AbortSignal)=>linkedWorkId?
+    (await api.fieldWork.getWorkOrder({workOrderId:linkedWorkId},{signal})).workOrder:undefined,[linkedWorkId]));
+  const refresh=async()=>{await Promise.all([orderList.reload(),schedule.reload(),order.reload(),appointment.reload(),profiles.reload(),activeAppointment.reload(),linkedWork.reload()]);};
   const mutation=useMutation({storageKey:"crm.field-work.pending.v1",lookup:async({resourceId,key},signal)=>{
     const [kind="",id=""]=resourceId.split("/");
     if(kind==="order")return (await api.fieldWork.getWorkOrder({workOrderId:id,receiptIdempotencyKey:key},{signal})).confirmedMutation;
@@ -109,9 +122,9 @@ export function FieldWorkScreen({selection=defaultSelection}:{selection?:FieldSe
       <a href={fieldWorkHref({...selection,tab:"resources",workOrderId:"",appointmentId:""})}>Ресурсы</a></p>
     <QueryNotice query={staff}/><QueryNotice query={profiles}/><QueryNotice query={skills}/><ConnectionNotice mutation={mutation}/>
     {selection.workOrderId?<><p><a href={fieldWorkHref({...selection,workOrderId:""})}>К нарядам</a></p><QueryNotice query={order}/>
-      {order.data&&<WorkDetail work={order.data} admin={admin} identity={staffIdentity} profiles={profiles.data??[]} skills={skills.data??[]} mutation={mutation} refresh={refresh}/>}</>:
+      {order.data&&<WorkDetail work={order.data} appointments={activeAppointment} current={!order.busy&&!order.error} admin={admin&&!profiles.busy&&!profiles.error&&!skills.busy&&!skills.error} identity={staffIdentity} profiles={profiles.data??[]} skills={skills.data??[]} mutation={mutation} refresh={refresh}/>}</>:
       selection.appointmentId?<><p><a href={fieldWorkHref({...selection,appointmentId:""})}>К календарю</a></p><QueryNotice query={appointment}/>
-        {appointment.data&&<AppointmentDetail appointment={appointment.data} admin={admin} profiles={profiles.data??[]} skills={skills.data??[]} mutation={mutation} refresh={refresh}/>}</>:
+        {appointment.data&&<AppointmentDetail appointment={appointment.data} work={linkedWork} current={!appointment.busy&&!appointment.error} admin={admin&&!profiles.busy&&!profiles.error&&!skills.busy&&!skills.error} profiles={profiles.data??[]} skills={skills.data??[]} mutation={mutation} refresh={refresh}/>}</>:
       selection.tab==="resources"?<Resources admin={admin} profiles={profiles.data??[]} mutation={mutation} refresh={refresh}/>:
       <>
         <AccountPicker label="Клиент: фильтр" required={false} value={selection.accountId} onSelect={accountId=>change({accountId})}/>
@@ -267,18 +280,18 @@ function AppointmentEditor({profiles,skills,initialAccount="",work,appointment,m
     <Button type="submit" disabled={!profile||!account}>{appointment?"Перенести":"Зарезервировать"}</Button>
   </fieldset></form></Card>;
 }
-function AppointmentDetail({appointment:a,admin,profiles,skills,mutation,refresh}:{appointment:Appointment;admin:boolean;profiles:ResourceProfile[];skills:SupportSkill[];mutation:Mutation;refresh:()=>Promise<unknown>}) {
+function AppointmentDetail({appointment:a,work,current,admin,profiles,skills,mutation,refresh}:{appointment:Appointment;work:WorkQuery;current:boolean;admin:boolean;profiles:ResourceProfile[];skills:SupportSkill[];mutation:Mutation;refresh:()=>Promise<unknown>}) {
   const [cursor,setCursor]=useState("");
   const history=useQuery(useCallback((signal:AbortSignal)=>api.fieldWork.listAppointmentHistory({appointmentId:a.appointmentId,page:{pageSize:25,pageToken:cursor}},{signal}),[a.appointmentId,a.version,cursor]));
-  const work=useQuery(useCallback(async(signal:AbortSignal)=>a.workOrderId?(await api.fieldWork.getWorkOrder({workOrderId:a.workOrderId},{signal})).workOrder:undefined,[a.workOrderId]));
   const busy=mutation.busy||mutation.pending;
+  const writable=current&&admin&&(!a.workOrderId||!work.busy&&!work.error&&!!work.data);
   const finish=(status:AppointmentStatus)=>void mutation.runIntent(()=>prepareMutation(api.fieldWork.changeAppointment,{appointmentId:a.appointmentId,
     change:{case:"finish",value:status},precondition:{idempotencyKey:mutation.key,expectedVersion:a.version}},"appointment/"+a.appointmentId),refresh);
   return <><AppointmentCard appointment={a}/><QueryNotice query={work}/>
-    {admin&&a.status===AppointmentStatus.RESERVED&&(!a.workOrderId||work.data?.status===WorkStatus.READY)&&<>
+    {writable&&a.status===AppointmentStatus.RESERVED&&(!a.workOrderId||work.data?.status===WorkStatus.READY)&&<>
       <AppointmentEditor key={a.version.toString()} profiles={profiles} skills={skills} work={work.data} appointment={a} mutation={mutation} refresh={refresh}/>
       <Button disabled={busy} onClick={()=>finish(AppointmentStatus.CANCELLED)}>Отменить назначение</Button></>}
-    {admin&&a.status===AppointmentStatus.RESERVED&&(!a.workOrderId||work.data?.status===WorkStatus.COMPLETED)&&
+    {writable&&a.status===AppointmentStatus.RESERVED&&(!a.workOrderId||work.data?.status===WorkStatus.COMPLETED)&&
       <Button disabled={busy} onClick={()=>finish(AppointmentStatus.FINISHED)}>Закрыть назначение</Button>}
     <Card title="История назначений"><QueryNotice query={history}/>
       {history.data?.appointments.map(v=><p key={v.version.toString()}>v{v.version.toString()} · {appointmentStatus(v.status)} · {v.reservation?.memberIdentity} · {windowText(v)}</p>)}
@@ -286,20 +299,18 @@ function AppointmentDetail({appointment:a,admin,profiles,skills,mutation,refresh
     </Card>
   </>;
 }
-function WorkDetail({work:w,admin,identity,profiles,skills,mutation,refresh}:{work:WorkOrder;admin:boolean;identity:string;profiles:ResourceProfile[];skills:SupportSkill[];mutation:Mutation;refresh:()=>Promise<unknown>}) {
+function WorkDetail({work:w,appointments,current,admin,identity,profiles,skills,mutation,refresh}:{work:WorkOrder;appointments:AppointmentQuery;current:boolean;admin:boolean;identity:string;profiles:ResourceProfile[];skills:SupportSkill[];mutation:Mutation;refresh:()=>Promise<unknown>}) {
   const [cursor,setCursor]=useState("");const [partId,setPartId]=useState(newId);
   const [partProduct,setPartProduct]=useState("");
-  const appointments=useQuery(useCallback((signal:AbortSignal)=>api.fieldWork.listAppointments({workOrderId:w.workOrderId,status:AppointmentStatus.RESERVED,page:{pageSize:25,pageToken:""}},{signal}),[w.workOrderId]));
   const history=useQuery(useCallback((signal:AbortSignal)=>api.fieldWork.listWorkOrderHistory({workOrderId:w.workOrderId,page:{pageSize:25,pageToken:cursor}},{signal}),[w.workOrderId,w.version,cursor]));
   const products=useQuery(useCallback(loadProducts,[]));
-  const appointment=appointments.data?.appointments[0];
-  const canWork=!!identity&&appointment?.reservation?.memberIdentity===identity&&w.status!==WorkStatus.CANCELLED&&w.status!==WorkStatus.COMPLETED;
+  const appointment=appointments.data;
+  const canWork=current&&!appointments.busy&&!appointments.error&&!!identity&&appointment?.reservation?.memberIdentity===identity&&w.status!==WorkStatus.CANCELLED&&w.status!==WorkStatus.COMPLETED;
   const busy=mutation.busy||mutation.pending;
-  const update=async()=>{await refresh();await appointments.reload();};
   const submit=(make:()=>WorkAction,personal=true,after?:()=>void)=>void mutation.runIntent(()=>prepareMutation(api.fieldWork.performWorkOrder,{
     workOrderId:w.workOrderId,action:make(),precondition:{expectedVersion:w.version,idempotencyKey:mutation.key},
     ...(personal&&appointment?{expectedAppointmentVersion:appointment.version}:{})
-  },"order/"+w.workOrderId),async()=>{after?.();await update();});
+  },"order/"+w.workOrderId),async()=>{after?.();await refresh();});
   const source=w.source;
   return <><Card title={w.title}><p>{workStatus(w.status)} · v{w.version.toString()} · территория {w.territory}</p><p>{w.instructions}</p>
     {source&&<><p>Клиент: <AccountName accountId={source.accountId}/> · исходная версия {source.accountVersion.toString()}</p>
@@ -310,9 +321,10 @@ function WorkDetail({work:w,admin,identity,profiles,skills,mutation,refresh}:{wo
     <p>Навыки: {w.requiredSkills.map(s=>(skills.find(k=>k.skillId===s.skillId)?.name??s.skillId)+" v"+s.skillVersion.toString()).join(", ")||"не требуются"}</p>
   </Card>
   <Card title="Диспетчеризация"><QueryNotice query={appointments}/>
+    <Button variant="secondary" disabled={busy||appointments.busy} onClick={()=>void refresh().catch(()=>{})}>Обновить назначение и наряд</Button>
     {appointment?<AppointmentCard appointment={appointment}/>:!appointments.busy&&!appointments.error&&<p>Нет действующего назначения.</p>}
-    {admin&&w.status===WorkStatus.READY&&!appointments.busy&&!appointments.error&&!appointment&&<>
-      <AppointmentEditor profiles={profiles} skills={skills} work={w} mutation={mutation} refresh={update}/>
+    {current&&admin&&w.status===WorkStatus.READY&&!appointments.busy&&!appointments.error&&!appointment&&<>
+      <AppointmentEditor profiles={profiles} skills={skills} work={w} mutation={mutation} refresh={refresh}/>
       <Button disabled={busy} onClick={()=>submit(()=>({case:"cancel",value:true}),false)}>Отменить наряд</Button>
     </>}
     {canWork&&w.status===WorkStatus.READY&&<Button disabled={busy} onClick={()=>submit(()=>({case:"start",value:true}))}>Начать выполнение</Button>}
@@ -332,7 +344,7 @@ function WorkDetail({work:w,admin,identity,profiles,skills,mutation,refresh}:{wo
     <p>Запрос не означает фактическое списание. Внешний склад не подключён к этой операции.</p>
     {w.parts.map(p=><section key={p.partRequestId}><p>{products.data?.find(v=>v.versionId===p.catalogRevisionId)?.name??p.catalogRevisionId} · {p.quantityCoefficient.toString()} × 10^-{p.quantityScale} {p.unit} · {partStatus(p.outcome)}</p>
       {p.rejectionReason&&<p>Причина: {p.rejectionReason}</p>}
-      {admin&&p.outcome===PartOutcome.UNKNOWN&&<form onChange={mutation.changed} onSubmit={e=>{const data=dataOf(e);submit(()=>({case:"rejectPart",value:{partRequestId:p.partRequestId,reason:field(data,"reason")}}),false);}}>
+      {current&&admin&&p.outcome===PartOutcome.UNKNOWN&&<form onChange={mutation.changed} onSubmit={e=>{const data=dataOf(e);submit(()=>({case:"rejectPart",value:{partRequestId:p.partRequestId,reason:field(data,"reason")}}),false);}}>
         <fieldset disabled={busy}><TextField label="Причина внутреннего отказа" name="reason" required/><Button type="submit">Отклонить запрос</Button></fieldset></form>}
     </section>)}
     {canWork&&w.status===WorkStatus.IN_PROGRESS&&<form key={partId} onChange={mutation.changed} onSubmit={e=>{

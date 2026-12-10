@@ -1,7 +1,7 @@
 import {useCallback,useState} from "react";
 import type {FormEvent} from "react";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import {MemberRole,ProjectKind,ProjectStatus,ProjectRecordKind,AutomationTrigger,AutomationRunStatus,AutomationCalendarFrequency} from "@ultimate-crm/client/cloudflare";
+import {MemberRole,ProjectKind,ProjectStatus,ProjectRecordKind,AutomationTrigger,AutomationRunStatus,AutomationCalendarFrequency,TaskStatus} from "@ultimate-crm/client/cloudflare";
 import type {Project,Milestone} from "@ultimate-crm/client/cloudflare";
 import {api,newId,field,dateText,timestamp} from "./api";
 import {useMutation,useQuery,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
@@ -268,6 +268,7 @@ function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Proje
         </form></details></>}
     </Card>
     <Card title="Рабочие направления и этапы">
+      <QueryNotice query={tasks}/><Button variant="secondary" disabled={tasks.busy||busy} onClick={()=>void tasks.reload().catch(()=>{})}>Обновить связанные задачи</Button>
       {p.workstreams.length===0&&<p>Пока нет направлений.</p>}
       {p.workstreams.map(stream=><section key={stream.workstreamId}><h3>{stream.title}</h3>
         {p.milestones.filter(m=>m.workstreamId===stream.workstreamId).map(m=><div key={m.milestoneId}>
@@ -276,7 +277,13 @@ function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Proje
           <p>Зависимости: {m.dependencyIds.map(id=>p.milestones.find(x=>x.milestoneId===id)?.title??id).join(", ")||"нет"}</p>
           {m.checklist.map(c=><label key={c.itemId}><input type="checkbox" checked={c.completed} disabled={!editable||busy||!!m.completedAt}
             onChange={e=>submit(()=>({case:"setChecklist",value:{milestoneId:m.milestoneId,itemId:c.itemId,completed:e.target.checked}}))}/>{c.title}</label>)}
-          <ul>{p.tasks.filter(t=>t.milestoneId===m.milestoneId).map(t=><li key={t.taskId}><a href={taskHref(t.taskId,p.accountId)}>{tasks.data?.find(x=>x.taskId===t.taskId)?.subject??"Связанная задача"}</a> · исходная версия {t.linkedTaskVersion.toString()}</li>)}</ul>
+          <ul>{p.tasks.filter(t=>t.milestoneId===m.milestoneId).map(t=>{
+            const task=tasks.data?.find(x=>x.taskId===t.taskId);
+            return <li key={t.taskId}><a href={taskHref(t.taskId,p.accountId)}>{task?.subject??"Связанная задача"}</a>
+              {task&&!tasks.busy&&!tasks.error?<p>{task.status===TaskStatus.COMPLETED?"Задача выполнена":"Задача открыта"} · Ответственный: {ownerLabel(task.owner,choices)} · срок {dateText(task.dueAt)} · текущая версия {task.version.toString()}</p>:<p>Актуальное состояние задачи не подтверждено.</p>}
+              <small>Исходная версия связи: {t.linkedTaskVersion.toString()}</small>
+            </li>;
+          })}</ul>
           {editable&&!m.completedAt&&<><Button variant="secondary" disabled={busy} onClick={()=>{setMilestoneId(m.milestoneId);mutation.changed();}}>Изменить этап</Button>{" "}
             {p.status===ProjectStatus.ACTIVE&&<Button disabled={busy} onClick={()=>submit(()=>({case:"completeMilestoneId",value:m.milestoneId}))}>Завершить этап</Button>}</>}
         </div>)}
@@ -292,10 +299,10 @@ function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Proje
               title:field(data,"title"),owner:requiredOwner(field(data,"owner")),...(deadline?{deadline}:{}),
               dependencyIds:data.getAll("dependencies").map(String),checklist:[...(selected?.checklist??[]),...checks],customerVisible:data.has("customerVisible")}};
           },()=>{setMilestoneId("");setDraftMilestone(newId());})}/></>}
-        <QueryNotice query={tasks}/><form onChange={mutation.changed} onSubmit={onForm(data=>{
+        <form onChange={mutation.changed} onSubmit={onForm(data=>{
           const task=tasks.data?.find(t=>t.taskId===field(data,"task"));if(!task)throw Error("Выберите задачу");
           return {case:"linkTask",value:{milestoneId:field(data,"milestone"),taskId:task.taskId,expectedTaskVersion:task.version}};
-        })}><fieldset disabled={busy||tasks.busy||p.milestones.length===0}><FormGrid>
+        })}><fieldset disabled={busy||tasks.busy||!!tasks.error||p.milestones.length===0}><FormGrid>
           <SelectField label="Этап для задачи" name="milestone" required><option value="">Выберите</option>{p.milestones.filter(m=>!m.completedAt).map(m=><option key={m.milestoneId} value={m.milestoneId}>{m.title}</option>)}</SelectField>
           <SelectField label="Существующая задача клиента" name="task" required><option value="">Выберите задачу</option>{tasks.data?.filter(t=>!p.tasks.some(x=>x.taskId===t.taskId)).map(t=><option key={t.taskId} value={t.taskId}>{t.subject}</option>)}</SelectField>
         </FormGrid><Button type="submit">Связать задачу</Button> <a href={scopeHref("tasks",p.accountId)}>Создать или открыть задачи клиента</a></fieldset></form>
