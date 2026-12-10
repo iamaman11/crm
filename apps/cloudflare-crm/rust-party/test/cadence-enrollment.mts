@@ -16,7 +16,7 @@ import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-
 
 export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB,knownService,runScheduled,sourceSha}:{
   dispatch:RpcDispatch;sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;knownService:string;runScheduled:()=>Promise<unknown>;sourceSha:string;
+  admin:string;viewer:string;tenantB:string;knownService:string;runScheduled:(offsetMs?:number)=>Promise<unknown>;sourceSha:string;
 }){
   const rpc=CadenceEnrollmentService.method,consent=ConsentAuthorizationService.method;
   const key=()=>({idempotencyKey:randomUUID()});
@@ -203,11 +203,17 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
     const edit=await fixtureRpc(dispatch,deals.updateDeal,admin,{dealId:lateDealId,probabilityBasisPoints:7499,precondition:{...key(),expectedVersion:1n}});
     assert.equal(edit.body.deal?.probabilityBasisPoints,7499);
   }finally{await sql("DROP TRIGGER fixture_cadence_probability_late");}
-  for(let i=0;i<6;i++)await runScheduled();
+  // The intent is denied by the next real scheduler invocation. The
+  // Cadence owner may already have scheduled its reconciliation 5 minutes
+  // later, so cross that interval using the actual scheduled event clock.
+  await runScheduled();
+  assert.deepEqual(await sql("SELECT state FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",lateTarget.input.enrollmentId),[{state:"denied"}]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects e JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.id=e.intent_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateTarget.input.enrollmentId),[{n:0}]);
+  await runScheduled(300001);
   const late=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:lateTarget.input.enrollmentId})).body.enrollment;
   assert.equal(late?.status,Status.STOPPED);assert.equal(late.lastTaskId,undefined);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects e JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.id=e.intent_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateTarget.input.enrollmentId),[{n:0}]);
-  await runScheduled();
+  await runScheduled(600002);
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:lateTarget.input.enrollmentId})).body.enrollment,late);
   console.log(JSON.stringify({event:"crm.native.cadence-deal-probability",result:"PASS",source_sha:sourceSha,exact_threshold:true,unknown_wait:true,original_deal:true,late_change_zero_effects:true,replay:true}));
   // A real linked WebChat inbound observation after enrollment stops the
