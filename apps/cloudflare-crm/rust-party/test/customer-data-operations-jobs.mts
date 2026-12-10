@@ -1406,8 +1406,8 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   // before performing the normal Privacy discovery and completion RPCs.
   const headerOnlyId="privacy-min-bound-header-only";
   const headerOnlyArtifact="cdo-export-artifact-"+createHash("sha256").update(headerOnlyId).digest("hex");
-  const header=boundChunks[0];assert.ok(header);
-  assert.ok(typeof header.chunk_sha256==="string"&&typeof header.chunk_hex==="string"&&typeof header.size_bytes==="number");
+  const headerRecord=boundChunks[0];assert.ok(headerRecord);
+  assert.ok(typeof headerRecord.chunk_sha256==="string"&&typeof headerRecord.chunk_hex==="string"&&typeof headerRecord.size_bytes==="number");
   const [selected]=await sql("SELECT party_resource_version FROM crm_customer_data_export_selection WHERE tenant=? AND job_id=?",tenant,boundExportId);
   assert.ok(selected&&typeof selected.party_resource_version==="number"&&Number.isSafeInteger(selected.party_resource_version));
   const u64=(value:bigint)=>{const bytes=Buffer.alloc(8);bytes.writeBigUInt64BE(value);return bytes;};
@@ -1424,7 +1424,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     idBytes,u64(1n),u32(1),Buffer.from(own.party_id),u64(BigInt(selected.party_resource_version)));
   await sql("INSERT INTO crm_customer_data_export_jobs(tenant,id,state,status,version,actor,idem_key,idem_digest,request_id) "+
     "SELECT tenant,?,json_set(state,'$.job_id',?,'$.selection.manifest_sha256',?,'$.artifact.file_id',?,'$.artifact.content_sha256',?,'$.artifact.size_bytes',?,'$.reconciliation.emitted_rows',0,'$.reconciliation.excluded_version_changed',1),status,version,actor,?,?,? FROM crm_customer_data_export_jobs WHERE tenant=? AND id=?",
-    headerOnlyId,headerOnlyId,manifest,headerOnlyArtifact,header.chunk_sha256,header.size_bytes,
+    headerOnlyId,headerOnlyId,manifest,headerOnlyArtifact,headerRecord.chunk_sha256,headerRecord.size_bytes,
     headerOnlyId+"-historical",createHash("sha256").update(headerOnlyId+"-historical").digest("hex"),headerOnlyId+"-historical",tenant,boundExportId);
   await sql("INSERT INTO crm_customer_data_export_selection(tenant,job_id,manifest_position,party_id,party_resource_version,state) "+
     "SELECT tenant,?,manifest_position,party_id,party_resource_version,json_set(state,'$.item_id',?,'$.export_job_id',?) FROM crm_customer_data_export_selection WHERE tenant=? AND job_id=?",
@@ -1433,10 +1433,10 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     "SELECT tenant,?,manifest_position,json_set(state,'$.outcome_id',?,'$.export_job_id',?,'$.outcome_kind','excluded_version_changed','$.artifact_chunk_index',NULL,'$.chunk_sha256',NULL,'$.chunk_size_bytes',NULL,'$.redacted_fields',0) FROM crm_customer_data_export_outcomes WHERE tenant=? AND job_id=?",
     headerOnlyId,outcomeId,headerOnlyId,tenant,boundExportId);
   await sql("INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
-    tenant,headerOnlyId,0,header.chunk_sha256,header.chunk_hex,header.size_bytes);
+    tenant,headerOnlyId,0,headerRecord.chunk_sha256,headerRecord.chunk_hex,headerRecord.size_bytes);
   const headerJob=(await fixtureRpc(dispatch,exportMethods.getPartyExportJob,admin,{exportJobId:headerOnlyId})).body.exportJob;
   assert.ok(headerJob);assert.equal(headerJob.artifactId,headerOnlyArtifact);assert.equal(headerJob.chunkCount,1);
-  assert.equal(await readCsv(headerOnlyId,1),Buffer.from(header.chunk_hex,"hex").toString("utf8"));
+  assert.equal(await readCsv(headerOnlyId,1),Buffer.from(headerRecord.chunk_hex,"hex").toString("utf8"));
   const headerOutcomes=await sql("SELECT * FROM crm_customer_data_export_outcomes WHERE tenant=? AND job_id=?",tenant,headerOnlyId);
   const headerChunks=await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=?",tenant,headerOnlyId);
   await fixtureRpc(dispatch,privacy.cancelPrivacyCase,admin,{
@@ -1596,7 +1596,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   assert.equal((await fixtureRpc(dispatch,exportMethods.getPartyExportJob,admin,{exportJobId:headerOnlyId})).body.exportJob?.privacyStale,true);
   assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{exportJobId:headerOnlyId,chunkIndex:0})).body.code,"not_found");
   await assert.rejects(sql("INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
-    tenant,headerOnlyId,0,header.chunk_sha256,header.chunk_hex,header.size_bytes),/EXPORT_ROW_PRIVACY_DISPOSED/);
+    tenant,headerOnlyId,0,headerRecord.chunk_sha256,headerRecord.chunk_hex,headerRecord.size_bytes),/EXPORT_ROW_PRIVACY_DISPOSED/);
   assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{
     exportJobId:boundExportId,chunkIndex:0})).body.code,"not_found");
   const boundHeader=boundChunks[0];
