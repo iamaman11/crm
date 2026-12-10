@@ -27,11 +27,23 @@ function originalLink(row:Link){
   }
 }
 function OriginalLinks({links}:{links:Link[]}){
-  return <ul>{links.map(row=>{const link=originalLink(row);return <li key={row.kind+":"+row.resourceId+":"+row.partyId}>
-    <a href={link.href}>{link.title} {row.resourceId}</a> · версия {row.resourceVersion.toString()} · <a href={partyHref(row.partyId)}>{row.kind===UnmergeLinkKind.SUPPORT_CASE?"Исходный участник":"Связанный участник"}</a>
-    {row.accountId&&<> · <a href={accountHref(row.accountId)}>Исходный клиент</a> · версия клиента {row.accountVersion.toString()}</>}
-    {row.kind!==UnmergeLinkKind.SUPPORT_CASE&&<span> · Принадлежность определяется клиентом, не участником.</span>}
-  </li>;})}</ul>;
+  const groups=new Map<string,Link[]>();
+  for(const row of links){
+    const key=row.kind+":"+row.resourceId+":"+row.accountId;
+    const group=groups.get(key);
+    if(group)group.push(row);else groups.set(key,[row]);
+  }
+  return <ul style={{overflowWrap:"anywhere"}}>{[...groups.entries()].map(([key,rows])=>{
+    const row=rows[0];if(!row)return null;
+    const link=originalLink(row);
+    return <li key={key}>
+      <a href={link.href}>{link.title} {row.resourceId}</a> · версия {row.resourceVersion.toString()}
+      {row.accountId&&<> · <a href={accountHref(row.accountId)}>Исходный клиент</a> · версия клиента {row.accountVersion.toString()}</>}
+      <p>{row.kind===UnmergeLinkKind.SUPPORT_CASE?"Исходный участник: ":"Связанные участники: "}
+        {rows.map((member,i)=><span key={member.partyId}>{i>0?", ":""}<a href={partyHref(member.partyId)}>{member.partyId}</a></span>)}</p>
+      {row.kind!==UnmergeLinkKind.SUPPORT_CASE&&<p>{rows.length>1?"Неоднозначная принадлежность участнику: ":""}запись сохраняется у исходного клиента. Участник не назначается автоматически.</p>}
+    </li>;
+  })}</ul>;
 }
 async function loadMergeReview(operationId:string,signal?:AbortSignal):Promise<MergeRead>{
   const options=signal?{signal}:{};

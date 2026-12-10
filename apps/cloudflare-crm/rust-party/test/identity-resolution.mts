@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { IdentityResolutionService, SharedContactKind } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
+import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import { AccountService } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import { CaseService, CasePriority } from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
+import { IdentityResolutionService, SharedContactKind, UnmergeLinkKind } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import { ContactPointKind, ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
@@ -246,7 +249,7 @@ export async function verifyIdentityResolution(
  assert.ok(got.body.confirmedMutation?.originalRequestId);
  const committedSnapshot=got.body.originalReferenceSnapshot;
  assert.ok(committedSnapshot);
- assert.equal(committedSnapshot.scopeVersion,1);
+ assert.equal(committedSnapshot.scopeVersion,2);
  assert.deepEqual(committedSnapshot.references,referencePreview.body.originalReferences);
  const exactReferences=await sql("SELECT party_id,resource_kind,record_key,observed_version "+
    "FROM crm_identity_merge_original_references WHERE tenant=? AND operation_id=? ORDER BY party_id,resource_kind,record_key",
@@ -823,5 +826,56 @@ export async function verifyIdentityCandidateScale(
  console.log(JSON.stringify({event:"crm.native-w8-reviewed-merge",result:"PASS",review_required:true,
    stale_review_denied:true,dismissed_denied:true,immutable_decision:true,replay_after_unmerge:true,
    direct_trigger_denial:true,read_freshness:true,changed_witness_denied:true,read_only:true}));
+
+ // The 101 real Case creations exercise the production keyset and full
+ // reviewed-set commit, isolated from the legacy tenant-A fixtures.
+ const suffix=randomUUID(),sourcePartyId="scale-link-source-"+suffix,survivorPartyId="scale-link-target-"+suffix;
+ const accountId="scale-link-account-"+suffix,teamId="scale-link-team-"+suffix,queueId="scale-link-queue-"+suffix;
+ const operationId="scale-link-merge-"+suffix;
+ const pre=()=>({idempotencyKey:randomUUID()});
+ for(const partyId of [sourcePartyId,survivorPartyId]){
+   await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,kind:PartyKind.ORGANIZATION,
+     displayName:"Independent scale organization "+partyId,precondition:pre()});
+ }
+ const identity=(await fixtureRpc(dispatch,MemberService.method.getMyMembership,admin,{})).body.member?.email;
+ assert.ok(identity);
+ await fixtureRpc(dispatch,MemberService.method.createTeam,admin,{teamId,name:"Review scale team",roster:{memberEmails:[identity]},precondition:pre()});
+ await fixtureRpc(dispatch,CaseService.method.createQueue,admin,{queueId,teamId,name:"Review scale queue",precondition:pre()});
+ await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId,primaryPartyId:sourcePartyId,name:"Scale account",precondition:pre()});
+ await fixtureRpc(dispatch,methods.mergeParty,admin,{operationId,sourcePartyId,survivorPartyId,
+   sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"manual_identity_review",precondition:pre()});
+ const ids=Array.from({length:101},(_,i)=>"scale-link-"+suffix+"-"+String(i).padStart(3,"0"));
+ for(const caseId of ids){
+   await fixtureRpc(dispatch,CaseService.method.createCase,admin,{caseId,accountId,queueId,
+     subject:"Scale Case "+caseId,description:"Synthetic original Account association",priority:CasePriority.NORMAL,precondition:pre()});
+ }
+ const beforeScaleReview=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'");
+ const firstPage=(await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId,reviewPage:{pageSize:100}})).body.linkReview;
+ assert.ok(firstPage&&!firstPage.complete&&firstPage.pageInfo?.nextPageToken);
+ assert.equal(firstPage.links.length,100);
+ const lastPage=(await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId,reviewPage:{pageSize:100,pageToken:firstPage.pageInfo.nextPageToken}})).body.linkReview;
+ assert.ok(lastPage?.complete&&lastPage.links.length===1);
+ const links=[...firstPage.links,...lastPage.links];
+ assert.deepEqual(links.map(link=>link.resourceId),ids);
+ assert.ok(links.every(link=>link.kind===UnmergeLinkKind.ACCOUNT_CASE&&link.partyId===sourcePartyId&&link.accountId===accountId&&link.resourceVersion===1n&&link.accountVersion===1n));
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),beforeScaleReview);
+ const undoScale={operationId,sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"incorrect_merge",
+   precondition:{expectedVersion:1n,idempotencyKey:randomUUID()}};
+ await sendFixtureRpc(dispatch,methods.unmergeParty,admin,{...undoScale,reviewedLinks:firstPage.links},409);
+ await sendFixtureRpc(dispatch,methods.unmergeParty,viewer,{...undoScale,reviewedLinks:links},403);
+ await sendFixtureRpc(dispatch,methods.getMergeOperation,foreignViewer,{operationId},404);
+ const scaleUndo={...undoScale,reviewedLinks:links};
+ assert.equal((await fixtureRpc(dispatch,methods.unmergeParty,admin,scaleUndo)).body.operation?.active,false);
+ assert.equal((await fixtureRpc(dispatch,methods.unmergeParty,admin,scaleUndo)).body.receipt?.replayed,true);
+ const history=await collectFixturePages(async pageToken=>{
+   const value=(await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId,reviewPage:{pageSize:100,pageToken}})).body.linkReview;
+   assert.ok(value?.committed);
+   return {items:value.links,nextPageToken:value.pageInfo?.nextPageToken};
+ },100);
+ assert.deepEqual(history,links);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_support_cases WHERE tenant='tenant-identity-scale' AND account_id=?",accountId),101);
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'"),beforeScaleReview+1);
+ console.log(JSON.stringify({event:"crm.native-w10c-unmerge-link-scale",result:"PASS",links:101,
+   stable_keyset:true,partial_commit_denied:true,receipt_replay:true,immutable_history:true,no_owner_rewrite:true}));
 }
 

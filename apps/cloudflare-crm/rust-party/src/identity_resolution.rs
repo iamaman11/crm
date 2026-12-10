@@ -417,8 +417,8 @@ pub(super) async fn reference_snapshot(
     let args = [JsValue::from_str(tenant), JsValue::from_str(operation_id)];
     let Some(header) = bind(
         db,
-        "SELECT scope_version FROM crm_identity_merge_reference_snapshots
-         WHERE tenant=? AND operation_id=?",
+        "SELECT scope_version+account_scope_version AS scope_version
+         FROM crm_identity_merge_reference_snapshots WHERE tenant=? AND operation_id=?",
         &args,
     )?
     .first::<StoredReferenceSnapshot>(None)

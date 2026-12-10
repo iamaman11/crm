@@ -5,6 +5,10 @@ import {chromium} from "playwright";
 import {getDocument as readPdf} from "pdfjs-dist/legacy/build/pdf.mjs";
 import type {Page} from "playwright";
 import {DocumentService,DocumentKind,DocumentSourceKind,DocumentStatus,DocumentDeliveryAction,SignatureState,SignatureEvidenceOrigin} from "../../../../packages/client/gen/crm/documents/v2/document_pb.js";
+import {IdentityResolutionService,UnmergeLinkKind} from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
+import {AccountService,AccountPartyRole} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {ContractService} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {QuoteService,QuoteStatus} from "../../../../packages/client/gen/crm/sales/v2/quote_pb.js";
 import {OrderService,OrderStatus} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
@@ -498,6 +502,28 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const oldProposal=(await fixtureRpc(dispatch,rpc.getDocument,viewer,{documentId:proposalId})).body.document;
   assert.ok(oldProposal?.template&&oldProposal.source);
   const oldProposalFile=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:proposalId,version:oldProposal.version})).body;
+  // Capture preexisting commercial links and exercise the real planned
+  // document correction while a governed canonical edge is active.
+  const ir=IdentityResolutionService.method;
+  const originalAccount=(await fixtureRpc(dispatch,AccountService.method.getAccount,viewer,{accountId})).body.account;
+  const primaryId=originalAccount?.parties.find(member=>member.role===AccountPartyRole.PRIMARY)?.partyId;
+  assert.ok(primaryId&&originalAccount);
+  const primary=(await fixtureRpc(dispatch,PartyService.method.getParty,viewer,{partyId:primaryId})).body.party;
+  assert.ok(primary);
+  const aliasId="doc-review-party-"+randomUUID(),mergeId="doc-review-merge-"+randomUUID();
+  await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId:aliasId,kind:primary.kind,
+    displayName:"Independent document review fixture",precondition:key()});
+  const originalDeal=(await fixtureRpc(dispatch,DealService.method.getDeal,viewer,{dealId:order.dealId})).body.deal;
+  const originalOrder=(await fixtureRpc(dispatch,OrderService.method.getOrder,viewer,{orderId:order.orderId})).body.order;
+  const originalContract=(await fixtureRpc(dispatch,ContractService.method.getContract,viewer,{contractId})).body.contract;
+  await fixtureRpc(dispatch,ir.mergeParty,admin,{operationId:mergeId,sourcePartyId:aliasId,survivorPartyId:primaryId,
+    sourcePartyVersion:1n,survivorPartyVersion:primary.version,reason:"manual_identity_review",precondition:key()});
+  const originalMerge=(await fixtureRpc(dispatch,ir.getMergeOperation,viewer,{operationId:mergeId})).body;
+  assert.equal(originalMerge.originalReferenceSnapshot?.scopeVersion,2);
+  for(const kind of ["account_deal","account_order","account_contract","account_document"]){
+    assert.ok(originalMerge.originalReferenceSnapshot?.references.some(row=>row.partyId===primaryId&&row.resourceKind===kind&&row.referenceCount>0n),kind);
+  }
+  assert.equal(originalMerge.linkReview?.links.length,0);
   await fixtureRpc(dispatch,rpc.voidDocument,admin,{documentId:proposalId,reason:"Synthetic source revision correction",precondition:pre(oldProposal.version)});
   const correctionId="doc-"+randomUUID();
   await fixtureRpc(dispatch,rpc.createDocument,admin,{documentId:correctionId,templateId:oldProposal.template.templateId,templateRevision:oldProposal.template.revision,source:oldProposal.source,replacesDocumentId:proposalId,precondition:key()});
@@ -521,6 +547,54 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const corrected=(await fixtureRpc(dispatch,rpc.issueDocument,admin,{documentId:correctionId,precondition:pre(2n)})).body.document;
   assert.ok(corrected?.number&&corrected.status===DocumentStatus.ISSUED);
   assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:proposalId,version:oldProposal.version})).body.sha256,oldProposalFile.sha256);
+  const review=(await fixtureRpc(dispatch,ir.getMergeOperation,viewer,{operationId:mergeId})).body.linkReview;
+  assert.ok(review?.complete&&!review.committed);
+  for(const documentId of [proposalId,correctionId]){
+    assert.ok(review.links.some(row=>row.kind===UnmergeLinkKind.ACCOUNT_DOCUMENT&&row.resourceId===documentId&&row.accountId===accountId&&row.partyId===primaryId));
+  }
+  const correctedFile=(await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:correctionId,version:corrected.version})).body;
+  const beforeUndoAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  const remediationBrowser=await chromium.launch({headless:true});
+  try{
+    const mobile=await remediationBrowser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":admin},viewport:{width:390,height:844},isMobile:true});
+    try{
+      const page=await mobile.newPage();
+      const route=f.base+"/#review?partyId="+encodeURIComponent(aliasId);
+      await page.goto(route);
+      const start=page.getByRole("button",{name:"Отменить объединение",exact:true});
+      await start.waitFor();await start.click();
+      const region=page.getByRole("region",{name:"Проверка новых исходных связей"});
+      await region.getByRole("link",{name:"Документ "+correctionId,exact:true}).waitFor();
+      const confirm=page.getByRole("button",{name:"Подтвердить разъединение",exact:true});
+      assert.equal(await confirm.isDisabled(),true);
+      await page.reload();await start.waitFor();await start.click();
+      await region.getByRole("link",{name:"Документ "+correctionId,exact:true}).waitFor();
+      assert.equal(await confirm.isDisabled(),true);
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+      await region.getByLabel("Я проверил все перечисленные связи; сохранить исходную принадлежность записей.").check();
+      const pending=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(ir.unmergeParty)&&response.request().method()==="POST");
+      await confirm.click();assert.equal((await pending).status(),200);
+      await page.getByText(/^Отменено:/).waitFor();
+      await page.reload();await page.getByText(/^Отменено:/).waitFor();
+      await page.getByRole("button",{name:"Снимок исходных ссылок",exact:true}).click();
+      await page.getByRole("heading",{name:"Сохранённые связи при отмене объединения",exact:true}).waitFor();
+      await page.getByRole("link",{name:"Документ "+correctionId,exact:true}).waitFor();
+    }finally{await mobile.close();}
+  }finally{await remediationBrowser.close();}
+  const finalMerge=(await fixtureRpc(dispatch,ir.getMergeOperation,viewer,{operationId:mergeId})).body;
+  assert.equal(finalMerge.operation?.active,false);
+  assert.equal(finalMerge.linkReview?.committed,true);
+  assert.deepEqual(finalMerge.linkReview?.links,review.links);
+  assert.deepEqual(finalMerge.originalReferenceSnapshot,originalMerge.originalReferenceSnapshot);
+  assert.deepEqual((await fixtureRpc(dispatch,AccountService.method.getAccount,viewer,{accountId})).body.account,originalAccount);
+  assert.deepEqual((await fixtureRpc(dispatch,DealService.method.getDeal,viewer,{dealId:order.dealId})).body.deal,originalDeal);
+  assert.deepEqual((await fixtureRpc(dispatch,OrderService.method.getOrder,viewer,{orderId:order.orderId})).body.order,originalOrder);
+  assert.deepEqual((await fixtureRpc(dispatch,ContractService.method.getContract,viewer,{contractId})).body.contract,originalContract);
+  assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:proposalId,version:oldProposal.version})).body.sha256,oldProposalFile.sha256);
+  assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:correctionId,version:corrected.version})).body.sha256,correctedFile.sha256);
+  assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,Number(beforeUndoAudit[0]?.n)+1);
+  console.log(JSON.stringify({event:"crm.native-w10c-commercial-unmerge",result:"PASS",old_document_bytes:true,new_document_bytes:true,
+    account_deal_order_contract_unchanged:true,original_review_snapshot:true,mobile_confirmation_reload:true,one_unmerge_audit:true}));
   const actId=issuedIds[3];assert.ok(actId);
   await browserAcceptance(f,order,winner.documentId,template.title,actId);
   const discoveryBrowser=await chromium.launch({headless:true});

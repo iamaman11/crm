@@ -122,6 +122,11 @@ CREATE VIEW crm_identity_account_link_scope AS
  FROM crm_identity_account_membership a JOIN crm_identity_account_link_resources r
  ON r.tenant=a.tenant AND r.account_id=a.account_id;
 
+-- Mark the extended scope only on newly captured snapshots. Existing
+-- snapshots retain the old meaning; no historical references are fabricated.
+ALTER TABLE crm_identity_merge_reference_snapshots ADD COLUMN account_scope_version INTEGER NOT NULL DEFAULT 0
+ CHECK(account_scope_version IN (0,1));
+
 DROP TRIGGER crm_identity_reference_capture;
 CREATE TRIGGER crm_identity_reference_capture AFTER INSERT ON crm_identity_merge_records
 WHEN NEW.status='active' BEGIN
@@ -232,8 +237,8 @@ WHEN NEW.status='active' BEGIN
    json_array(l.resource_id,l.account_id,l.account_version),l.resource_version
  FROM crm_identity_account_link_scope l
  WHERE l.tenant=NEW.tenant AND l.party_id IN (NEW.source_party,NEW.survivor_party);
- INSERT INTO crm_identity_merge_reference_snapshots(tenant,operation_id,scope_version)
- VALUES(NEW.tenant,NEW.id,1);
+ INSERT INTO crm_identity_merge_reference_snapshots(tenant,operation_id,scope_version,account_scope_version)
+ VALUES(NEW.tenant,NEW.id,1,1);
 END;
 
 -- Keep the committed review in the original merge row. NULL means legacy,
