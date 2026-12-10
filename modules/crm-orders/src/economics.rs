@@ -64,9 +64,11 @@ impl EconomicsAmounts {
         } else {
             result.active_value = value;
             result.discount = exact(&calc.discount_minor)?;
-            if let Some((cost, margin)) = calc.economics.as_ref().and_then(|e| {
-                e.cost_minor.as_deref().zip(e.gross_margin_minor.as_deref())
-            }) {
+            if let Some((cost, margin)) = calc
+                .economics
+                .as_ref()
+                .and_then(|e| e.cost_minor.as_deref().zip(e.gross_margin_minor.as_deref()))
+            {
                 result.known_cost = exact(cost)?;
                 result.known_margin = exact(margin)?;
             } else {

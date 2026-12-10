@@ -72,13 +72,25 @@ mod tests {
         assert!(compatible(Some(2), Some(1)).is_err());
         assert!(compatible(Some(1), None).is_err());
         assert_eq!(
-            next_revision(0, SyncContractState::Active, SyncContractState::Active, 1, "Pin")
-                .unwrap(),
+            next_revision(
+                0,
+                SyncContractState::Active,
+                SyncContractState::Active,
+                1,
+                "Pin"
+            )
+            .unwrap(),
             1
         );
         assert!(
-            next_revision(1, SyncContractState::Active, SyncContractState::Active, 1, "Again")
-                .is_err()
+            next_revision(
+                1,
+                SyncContractState::Active,
+                SyncContractState::Active,
+                1,
+                "Again"
+            )
+            .is_err()
         );
     }
 }

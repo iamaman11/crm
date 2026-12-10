@@ -191,7 +191,10 @@ impl ForecastRevision {
         };
         let mut scenarios = Vec::new();
         for name in names {
-            let old = baseline.scenarios.iter().find(|s| s.adjustment.name == name);
+            let old = baseline
+                .scenarios
+                .iter()
+                .find(|s| s.adjustment.name == name);
             let new = self.scenarios.iter().find(|s| s.adjustment.name == name);
             let (adjustment_delta, total_delta) = match (old, new) {
                 (Some(a), Some(b)) => {
