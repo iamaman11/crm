@@ -15,6 +15,7 @@ export const sectionLabels={
   tasks:"Задачи",
   automation:"Автоматизация",
   team:"Команда",
+  "admin-studio":"Администрирование",
   telegram:"Коммуникации",
   "external-calendar":"Внешний календарь",
   consents:"Коммуникации",

@@ -48,7 +48,7 @@ export type { Account } from "../gen/crm/accounts/v2/account_pb.js";
 export type { ContactPoint } from "../gen/crm/contact_points/v2/contact_point_pb.js";
 export type { PartyRelationship } from "../gen/crm/party_relationships/v2/relationship_pb.js";
 export type { Task } from "../gen/crm/activities/v2/task_pb.js";
-export type { Member, Team } from "../gen/crm/access/v2/member_pb.js";
+export type { Member, Team, WorkspaceSettings, WorkspaceSettingsInput, PreviewWorkspaceSettingsResponse } from "../gen/crm/access/v2/member_pb.js";
 export type { Interaction } from "../gen/crm/activities/v2/interaction_pb.js";
 export type { AutomationRule, AutomationRun, AutomationApprovalGate, SimulateAutomationRuleResponse } from "../gen/crm/activities/v2/automation_pb.js";
 export { AutomationTrigger, AutomationCalendarFrequency, AutomationRunStatus, AutomationRunDisposition, AutomationApprovalMode,

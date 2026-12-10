@@ -1,0 +1,204 @@
+//! Governed workspace presentation in the original Access tenant boundary.
+//! No settings value can grant or revoke permissions.
+use super::access_members::MemberContext;
+use super::d1_write::{self, Confirmation, OwnerFailure};
+use super::diagnostics::{MutationFailure, ReceiptUncertainty};
+use super::{access_members, bind};
+use connectrpc::ErrorCode;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use wasm_bindgen::JsValue;
+use worker::{D1Database, Result};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct Values {
+    pub workspace_name: String,
+    pub format_locale: String,
+    pub home_section: String,
+}
+
+impl Values {
+    pub(super) fn validate(&self) -> std::result::Result<(), &'static str> {
+        if self.workspace_name.is_empty()
+            || self.workspace_name.trim() != self.workspace_name
+            || self.workspace_name.chars().count() > 80
+            || self.workspace_name.chars().any(char::is_control)
+            || !matches!(self.format_locale.as_str(), "ru-RU" | "en-GB" | "pl-PL")
+            || !matches!(self.home_section.as_str(), "accounts" | "workday")
+        {
+            return Err("ACCESS_WORKSPACE_VALUES_INVALID");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Publication {
+    pub version: i64,
+    #[serde(flatten)]
+    pub values: Values,
+    pub actor: String,
+    pub request_id: String,
+    idem_digest: String,
+}
+
+fn defaults() -> Publication {
+    Publication {
+        version: 0,
+        values: Values {
+            workspace_name: "CRM".into(),
+            format_locale: "ru-RU".into(),
+            home_section: "accounts".into(),
+        },
+        actor: String::new(),
+        request_id: String::new(),
+        idem_digest: String::new(),
+    }
+}
+
+pub(super) async fn read(
+    db: &D1Database,
+    tenant: &str,
+    version: Option<i64>,
+) -> Result<Option<Publication>> {
+    if version == Some(0) {
+        return Ok(Some(defaults()));
+    }
+    let row = bind(
+        db,
+        "SELECT version,workspace_name,format_locale,home_section,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version=?2) ORDER BY version DESC LIMIT 1",
+        &[
+            JsValue::from_str(tenant),
+            version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
+        ],
+    )?
+    .first::<Publication>(None)
+    .await?;
+    Ok(if version.is_none() {
+        Some(row.unwrap_or_else(defaults))
+    } else {
+        row
+    })
+}
+
+pub(super) async fn receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<Publication>> {
+    bind(
+        db,
+        "SELECT version,workspace_name,format_locale,home_section,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=? AND idem_key=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<Publication>(None)
+    .await
+}
+
+fn unconfirmed(reason: ReceiptUncertainty) -> OwnerFailure {
+    OwnerFailure::Write(MutationFailure::CommitUnconfirmed {
+        code: "ACCESS_WORKSPACE_WRITE_UNCONFIRMED",
+        reason,
+    })
+}
+
+fn check_receipt(
+    saved: Publication,
+    digest: &str,
+    trace: Option<&str>,
+) -> std::result::Result<Publication, OwnerFailure> {
+    if saved.idem_digest != digest {
+        return Err(OwnerFailure::domain(
+            "IDEMPOTENCY_CONFLICT",
+            ErrorCode::Aborted,
+        ));
+    }
+    if saved.version <= 0
+        || saved.values.validate().is_err()
+        || saved.request_id.is_empty()
+        || trace.is_some_and(|request| request != saved.request_id)
+    {
+        return Err(unconfirmed(ReceiptUncertainty::DecodeFailed));
+    }
+    Ok(saved)
+}
+
+pub(super) async fn publish(
+    ctx: &MemberContext<'_>,
+    values: Values,
+    expected: i64,
+    key: &str,
+    trace: &str,
+) -> std::result::Result<(Publication, bool), OwnerFailure> {
+    values
+        .validate()
+        .map_err(|code| OwnerFailure::domain(code, ErrorCode::InvalidArgument))?;
+    if !(0..9_007_199_254_740_991).contains(&expected) {
+        return Err(OwnerFailure::domain(
+            "ACCESS_WORKSPACE_VERSION_INVALID",
+            ErrorCode::InvalidArgument,
+        ));
+    }
+    let active_admin = access_members::get(ctx.db, ctx.tenant, ctx.actor)
+        .await
+        .map_err(|_| unconfirmed(ReceiptUncertainty::ReadFailed))?
+        .is_some_and(|member| member.active == 1 && member.role == "admin");
+    if !active_admin {
+        return Err(OwnerFailure::domain(
+            "ACCESS_WORKSPACE_ADMIN_REQUIRED",
+            ErrorCode::PermissionDenied,
+        ));
+    }
+    let encoded = serde_json::to_vec(&("publish_workspace", ctx.actor, expected, &values))
+        .map_err(|_| unconfirmed(ReceiptUncertainty::AdapterFailed))?;
+    let digest = format!("{:x}", Sha256::digest(encoded));
+    if let Some(prior) = receipt(ctx.db, ctx.tenant, key)
+        .await
+        .map_err(|_| unconfirmed(ReceiptUncertainty::ReadFailed))?
+    {
+        return Ok((check_receipt(prior, &digest, None)?, true));
+    }
+    let write = bind(
+        ctx.db,
+        concat!(
+            "INSERT INTO crm_access_workspace_versions(tenant,version,workspace_name,format_locale,home_section,actor,request_id,idem_key,idem_digest)",
+            " SELECT ?1,?2+1,?3,?4,?5,?6,?7,?8,?9",
+            " WHERE COALESCE((SELECT MAX(version) FROM crm_access_workspace_versions WHERE tenant=?1),0)=?2",
+            " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?6 AND active=1 AND role='admin')",
+            " ON CONFLICT DO NOTHING"
+        ),
+        &[
+            JsValue::from_str(ctx.tenant),
+            JsValue::from_f64(expected as f64),
+            JsValue::from_str(&values.workspace_name),
+            JsValue::from_str(&values.format_locale),
+            JsValue::from_str(&values.home_section),
+            JsValue::from_str(ctx.actor),
+            JsValue::from_str(trace),
+            JsValue::from_str(key),
+            JsValue::from_str(&digest),
+        ],
+    )
+    .map_err(|_| unconfirmed(ReceiptUncertainty::AdapterFailed))?
+    .run()
+    .await;
+    match d1_write::confirm(
+        write,
+        receipt(ctx.db, ctx.tenant, key),
+        "ACCESS_WORKSPACE_VERSION_CONFLICT",
+        "ACCESS_WORKSPACE_WRITE_UNCONFIRMED",
+    )
+    .await
+    .map_err(OwnerFailure::Write)?
+    {
+        Confirmation::Applied => {
+            let saved = d1_write::require_receipt(
+                receipt(ctx.db, ctx.tenant, key),
+                "ACCESS_WORKSPACE_WRITE_UNCONFIRMED",
+            )
+            .await?;
+            Ok((check_receipt(saved, &digest, Some(trace))?, false))
+        }
+        Confirmation::Replayed(saved) => Ok((check_receipt(saved, &digest, None)?, true)),
+    }
+}

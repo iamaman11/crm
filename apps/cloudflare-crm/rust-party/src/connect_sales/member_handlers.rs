@@ -1,9 +1,112 @@
 //! Typed Access Membership RPCs over the ORIGINAL native Access authority.
 //! This is only a signed staff roster, not a JS identity backend.
 use super::*;
-use crate::diagnostics;
+use crate::{access_workspace, diagnostics};
 
 impl member_wire::MemberService for MemberV2Service {
+    #[worker::send]
+    async fn get_workspace_settings(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, member_wire::GetWorkspaceSettingsRequest>,
+    ) -> ServiceResult<member_wire::GetWorkspaceSettingsResponse> {
+        let input = req.to_owned_message();
+        let db = self.d1()?;
+        let settings = access_workspace::read(&db, &self.actor.tenant, input.version)
+            .await
+            .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(|| ConnectError::not_found("ACCESS_WORKSPACE_VERSION_NOT_FOUND"))?;
+        let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
+            None => None,
+            Some(key) => access_workspace::receipt(&db, &self.actor.tenant, key)
+                .await
+                .map_err(|_| ConnectError::unavailable("ACCESS_WORKSPACE_RECEIPT_READ_FAILED"))?
+                .map(|saved| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    original_request_id: saved.request_id,
+                    resource_version: saved.version,
+                    ..Default::default()
+                }),
+        };
+        RpcResponse::ok(member_wire::GetWorkspaceSettingsResponse {
+            settings: Some(workspace_wire(settings)).into(),
+            confirmed_mutation: evidence.into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn preview_workspace_settings(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, member_wire::PreviewWorkspaceSettingsRequest>,
+    ) -> ServiceResult<member_wire::PreviewWorkspaceSettingsResponse> {
+        let input = req.to_owned_message();
+        let candidate = workspace_input(input.values.as_option())?;
+        let current = access_workspace::read(&self.d1()?, &self.actor.tenant, None)
+            .await
+            .map_err(|error| diagnostics::read_error(&self.request_id, &error))?
+            .ok_or_else(|| ConnectError::internal("ACCESS_WORKSPACE_READ_FAILED"))?;
+        if current.version != input.base_version {
+            return Err(ConnectError::aborted("ACCESS_WORKSPACE_VERSION_CONFLICT"));
+        }
+        let branding_changed = current.values.workspace_name != candidate.workspace_name;
+        let date_format_changed = current.values.format_locale != candidate.format_locale;
+        let home_changed = current.values.home_section != candidate.home_section;
+        RpcResponse::ok(member_wire::PreviewWorkspaceSettingsResponse {
+            current: Some(workspace_wire(current)).into(),
+            candidate: Some(workspace_values(candidate)).into(),
+            branding_changed,
+            date_format_changed,
+            home_changed,
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn publish_workspace_settings(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, member_wire::PublishWorkspaceSettingsRequest>,
+    ) -> ServiceResult<member_wire::PublishWorkspaceSettingsResponse> {
+        let input = req.to_owned_message();
+        let create = input
+            .precondition
+            .as_option()
+            .and_then(|value| value.expected_version)
+            .is_none();
+        let (key, expected) = wire_precondition(input.precondition.as_option(), create)?;
+        let values = workspace_input(input.values.as_option())?;
+        let db = self.d1()?;
+        let ctx = access_members::MemberContext {
+            db: &db,
+            tenant: &self.actor.tenant,
+            actor: &self.actor.identity,
+        };
+        let (saved, replayed) = access_workspace::publish(
+            &ctx,
+            values,
+            expected.unwrap_or(0),
+            &key,
+            &self.request_id,
+        )
+        .await
+        .map_err(|error| error.connect("PublishWorkspaceSettings", &self.request_id))?;
+        let receipt = core_v2::MutationReceipt {
+            request_id: self.request_id.clone(),
+            resource_version: saved.version,
+            replayed,
+            original_request_id: Some(saved.request_id.clone()),
+            ..Default::default()
+        };
+        RpcResponse::ok(member_wire::PublishWorkspaceSettingsResponse {
+            settings: Some(workspace_wire(saved)).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+
     #[worker::send]
     async fn get_team(
         &self,
@@ -329,6 +432,38 @@ impl member_wire::MemberService for MemberV2Service {
             receipt: Some(self.receipt(&saved)).into(),
             ..Default::default()
         })
+    }
+}
+
+fn workspace_input(
+    input: Option<&member_wire::WorkspaceSettingsInput>,
+) -> std::result::Result<access_workspace::Values, ConnectError> {
+    let input = input.ok_or_else(|| ConnectError::invalid_argument("ACCESS_WORKSPACE_REQUIRED"))?;
+    let values = access_workspace::Values {
+        workspace_name: input.workspace_name.clone(),
+        format_locale: input.format_locale.clone(),
+        home_section: input.home_section.clone(),
+    };
+    values.validate().map_err(ConnectError::invalid_argument)?;
+    Ok(values)
+}
+
+fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceSettingsInput {
+    member_wire::WorkspaceSettingsInput {
+        workspace_name: values.workspace_name,
+        format_locale: values.format_locale,
+        home_section: values.home_section,
+        ..Default::default()
+    }
+}
+
+fn workspace_wire(row: access_workspace::Publication) -> member_wire::WorkspaceSettings {
+    member_wire::WorkspaceSettings {
+        version: row.version,
+        values: Some(workspace_values(row.values)).into(),
+        published_by: row.actor,
+        publication_request_id: row.request_id,
+        ..Default::default()
     }
 }
 

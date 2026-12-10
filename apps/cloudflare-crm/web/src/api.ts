@@ -13,7 +13,11 @@ export function timestamp(value:string) {
   const seconds=Math.floor(ms/1000);
   return {seconds:BigInt(seconds),nanos:(ms-seconds*1000)*1000000};
 }
+let workspaceFormatLocale="ru-RU";
+export function setWorkspaceFormatLocale(locale:string) {
+  workspaceFormatLocale=["ru-RU","en-GB","pl-PL"].includes(locale)?locale:"ru-RU";
+}
 export function dateText(value:{seconds:bigint;nanos:number}|undefined):string {
   if(!value)return "—";
-  return new Date(Number(value.seconds)*1000+Math.floor(value.nanos/1000000)).toLocaleString("ru");
+  return new Date(Number(value.seconds)*1000+Math.floor(value.nanos/1000000)).toLocaleString(workspaceFormatLocale);
 }

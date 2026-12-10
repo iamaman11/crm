@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {formatRpcFailure} from "../../scripts/rpc-error-response.mts";
+
+type Fixture={dispatch:RpcDispatch;sql:(query:string,...params:(string|number)[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
+  admin:string;viewer:string;tenantB:string};
+export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:Fixture) {
+  const service=MemberService.method;
+  const suffix=randomUUID();
+  const defaultValues={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts"};
+  const values={workspaceName:"Workspace "+suffix,formatLocale:"pl-PL",homeSection:"workday"};
+  const snapshots=()=>sql("SELECT version,workspace_name,format_locale,home_section,idem_key,request_id FROM crm_access_workspace_versions WHERE tenant=? ORDER BY version","tenant-a");
+  const audit=()=>sql("SELECT request_id FROM crm_audit WHERE tenant_id=? AND action='access.workspace.publish' ORDER BY created_at,request_id","tenant-a");
+  const original=await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{});
+  assert.equal(original.status,200);assert.equal(original.body.settings?.version,0n);
+  assert.equal(original.body.settings?.values?.workspaceName,"CRM");
+  const before=await snapshots(),beforeAudit=await audit();
+  const preview=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values});
+  assert.equal(preview.status,200,formatRpcFailure(preview));
+  assert.equal(preview.body.brandingChanged,true);assert.equal(preview.body.dateFormatChanged,true);assert.equal(preview.body.homeChanged,true);
+  assert.deepEqual(await snapshots(),before);assert.deepEqual(await audit(),beforeAudit);
+  assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,viewer,{baseVersion:0n,values})).status,403);
+  const put={values,precondition:{idempotencyKey:"workspace-v1-"+suffix}};
+  assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,viewer,put)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{
+    ...put,values:{...values,formatLocale:"invalid"},precondition:{idempotencyKey:"workspace-invalid-"+suffix}
+  })).status,400);
+  const saved=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,put);
+  assert.equal(saved.status,200,formatRpcFailure(saved));
+  assert.equal(saved.body.settings?.version,1n);
+  assert.equal((await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,put)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{...put,values:defaultValues})).status,409);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{})).body.settings?.values?.workspaceName,values.workspaceName);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,tenantB,{})).body.settings?.version,0n);
+  assert.equal((await fixtureRpcError(dispatch,service.getWorkspaceSettings,tenantB,{version:1n})).status,404);
+  const evidence=await fixtureRpc(dispatch,service.getWorkspaceSettings,admin,{receiptIdempotencyKey:put.precondition.idempotencyKey});
+  assert.equal(evidence.body.confirmedMutation?.resourceVersion,1n);
+  assert.equal(evidence.body.confirmedMutation?.originalRequestId,saved.body.receipt?.originalRequestId);
+  const v1=await snapshots();assert.equal(v1.length,1);
+  assert.equal((await audit()).length,beforeAudit.length+1);
+  assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values})).status,409);
+  const restore={values:defaultValues,precondition:{idempotencyKey:"workspace-restore-"+suffix,expectedVersion:1n}};
+  const restored=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,restore);
+  assert.equal(restored.status,200,formatRpcFailure(restored));assert.equal(restored.body.settings?.version,2n);
+  assert.deepEqual((await snapshots()).slice(0,1),v1);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.workspaceName,values.workspaceName);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{})).body.settings?.values?.workspaceName,"CRM");
+  assert.equal((await audit()).length,beforeAudit.length+2);
+  console.log(JSON.stringify({event:"crm.native-w10-workspace",result:"PASS",preview_no_effects:true,tenant_isolation:true,immutable_restore:true,receipt_replay:true,viewer_denial:true}));
+}

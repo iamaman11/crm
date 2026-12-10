@@ -1,0 +1,119 @@
+import {useCallback,useState} from "react";
+import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
+import {MemberRole} from "@ultimate-crm/client/cloudflare";
+import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
+import {api} from "./api";
+import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice} from "./hooks";
+
+type Values={workspaceName:string;formatLocale:string;homeSection:string};
+const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts"};
+const readValues=(settings:WorkspaceSettings):Values=>settings.values??defaults;
+const validVersion=(value:string)=>/^(0|[1-9][0-9]{0,15})$/.test(value)&&BigInt(value)<=9_007_199_254_740_991n;
+
+export function AdminStudioScreen({current,reload}:{current:WorkspaceSettings|undefined;reload:()=>Promise<unknown>}) {
+  const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({}, {signal})).member,[]));
+  const isAdmin=me.data?.role===MemberRole.ADMIN;
+  return <>
+    <PageHeader title="Администрирование" description="Управление рабочей областью, настройками и действующими полномочиями."/>
+    <QueryNotice query={me}/>
+    <Card title="Рабочая область">
+      {!current?<><p>Настройки пока не получены.</p><Button variant="secondary" onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button></>:
+        <WorkspaceEditor key={current.version.toString()} current={current} reload={reload} isAdmin={isAdmin}/>}
+    </Card>
+    <Card title="Встроенные модули">
+      <p>Переход к исходным владельцам настроек. Настройки оформления не предоставляют дополнительных прав.</p>
+      <ul>
+        <li><a href="#team">Сотрудники, роли, команды и узкие полномочия</a></li>
+        <li><a href="#automation">Процессы, тестирование и версии правил</a></li>
+        <li><a href="#sales">Воронки и представления сделок</a></li>
+        <li><a href="#service">Очереди, SLA и рабочие календари</a></li>
+        <li><a href="#knowledge">База знаний и локализованные публикации</a></li>
+      </ul>
+      <p>Admin публикует поддерживаемые настройки. Viewer читает бизнес-данные и использует только явно разрешённые ограниченные операции. Произвольные права, скрипты и SQL отсутствуют.</p>
+    </Card>
+  </>;
+}
+
+function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;reload:()=>Promise<unknown>;isAdmin:boolean}) {
+  const original=readValues(current);
+  const [values,setValues]=useState<Values>(original);
+  const [preview,setPreview]=useState<PreviewWorkspaceSettingsResponse>();
+  const [previewBusy,setPreviewBusy]=useState(false);
+  const [previewError,setPreviewError]=useState("");
+  const [historyVersion,setHistoryVersion]=useState(current.version>0n?(current.version-1n).toString():"0");
+  const [history,setHistory]=useState<WorkspaceSettings>();
+  const [historyError,setHistoryError]=useState("");
+  const [historyBusy,setHistoryBusy]=useState(false);
+  const mutation=useMutation({
+    storageKey:"crm.access.workspace.pending.v1",readOnlyRecovery:true,
+    lookup:async({key},signal)=>(await api.members.getWorkspaceSettings({receiptIdempotencyKey:key},{signal})).confirmedMutation,
+    refresh:reload
+  });
+  const pending=mutation.busy||mutation.pending;
+  const change=(patch:Partial<Values>)=>{
+    setValues(old=>({...old,...patch}));setPreview(undefined);setPreviewError("");mutation.changed();
+  };
+  const validate=async()=>{
+    setPreviewBusy(true);setPreview(undefined);setPreviewError("");
+    try{setPreview(await api.members.previewWorkspaceSettings({baseVersion:current.version,values}));}
+    catch(error){setPreviewError(api.describeError(error));}
+    finally{setPreviewBusy(false);}
+  };
+  const loadHistory=async()=>{
+    if(!validVersion(historyVersion)||BigInt(historyVersion)>current.version)return;
+    setHistoryBusy(true);setHistory(undefined);setHistoryError("");
+    try{setHistory((await api.members.getWorkspaceSettings({version:BigInt(historyVersion)})).settings);}
+    catch(error){setHistoryError(api.describeError(error));}
+    finally{setHistoryBusy(false);}
+  };
+  return <section aria-label="Настройки рабочей области" style={{minWidth:0,overflowWrap:"anywhere"}}>
+    <p>Текущая версия: {current.version.toString()} · {original.workspaceName} · {original.formatLocale} · {original.homeSection==="workday"?"Рабочий день":"Клиенты"}</p>
+    {current.publishedBy&&<p>Автор: {current.publishedBy} · ID публикации: {current.publicationRequestId}</p>}
+    <p>Локаль определяет формат дат, не перевод текста интерфейса. Стартовый раздел применяется при открытии CRM без явной ссылки.</p>
+    <Button variant="secondary" disabled={pending} onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button>
+    <fieldset style={{minInlineSize:0}}>
+      <legend>История публикаций</legend>
+      <TextField label="Версия настроек" type="number" value={historyVersion} disabled={historyBusy}
+        onChange={event=>{setHistoryVersion(event.target.value);setHistory(undefined);setHistoryError("");}}/>
+      <Button variant="secondary" disabled={historyBusy||!validVersion(historyVersion)||BigInt(historyVersion)>current.version}
+        onClick={()=>void loadHistory()}>Открыть версию</Button>
+      {historyError&&<p role="alert">{historyError}</p>}
+      {history&&<><p>Версия {history.version.toString()}: {readValues(history).workspaceName} · {readValues(history).formatLocale} · {readValues(history).homeSection}</p>
+        {history.publicationRequestId&&<p>ID публикации: {history.publicationRequestId}</p>}
+        {isAdmin&&<Button variant="secondary" disabled={pending||previewBusy} onClick={()=>change(readValues(history))}>Восстановить в черновике</Button>}
+      </>}
+    </fieldset>
+    {isAdmin&&<form aria-label="Черновик настроек" onSubmit={event=>{
+      event.preventDefault();
+      if(!preview?.candidate||preview.current?.version!==current.version)return;
+      void mutation.runIntent(()=>prepareMutation(api.members.publishWorkspaceSettings,{
+        values:preview.candidate,
+        precondition:{idempotencyKey:mutation.key,...(current.version>0n?{expectedVersion:current.version}:{})}
+      },"workspace"),async()=>{setPreview(undefined);await reload();});
+    }}>
+      <TextField label="Название рабочей области" value={values.workspaceName} required disabled={pending||previewBusy}
+        onChange={event=>change({workspaceName:event.target.value})}/>
+      <SelectField label="Формат дат" value={values.formatLocale} disabled={pending||previewBusy}
+        onChange={event=>change({formatLocale:event.target.value})}>
+        <option value="ru-RU">Русский (Россия)</option><option value="en-GB">English (UK)</option><option value="pl-PL">Polski</option>
+      </SelectField>
+      <SelectField label="Стартовый раздел" value={values.homeSection} disabled={pending||previewBusy}
+        onChange={event=>change({homeSection:event.target.value})}>
+        <option value="accounts">Клиенты</option><option value="workday">Рабочий день</option>
+      </SelectField>
+      <Button type="button" variant="secondary" disabled={pending||previewBusy||!values.workspaceName.trim()}
+        onClick={()=>void validate()}>Проверить влияние</Button>
+      {previewError&&<p role="alert">{previewError}</p>}
+      {preview?.candidate&&<div role="status">
+        <p>Проверено без записи. Будущая версия: {(current.version+1n).toString()}.</p>
+        <p>Название: {preview.brandingChanged?original.workspaceName+" → "+preview.candidate.workspaceName:"без изменений"}</p>
+        <p>Формат дат: {preview.dateFormatChanged?original.formatLocale+" → "+preview.candidate.formatLocale:"без изменений"}</p>
+        <p>Стартовый раздел: {preview.homeChanged?original.homeSection+" → "+preview.candidate.homeSection:"без изменений"}</p>
+        <p>Роли, записи и активные процессы не изменяются.</p>
+      </div>}
+      <Button type="submit" disabled={pending||previewBusy||!preview?.candidate}>Опубликовать настройки</Button>
+      <p>Восстановление прежней конфигурации создаёт новую версию. Предыдущие версии и квитанции сохраняются.</p>
+    </form>}
+    <MutationNotice state={mutation}/>
+  </section>;
+}

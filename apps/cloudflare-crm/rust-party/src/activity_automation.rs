@@ -1243,7 +1243,9 @@ pub(super) async fn simulate(
     let draft = draft_input.is_some();
     let (rule, version, domain) = if let Some(mut input) = draft_input {
         if principal.role != "admin" || principal.scope_grant_id.is_some() {
-            return Err(ConnectError::permission_denied("AUTOMATION_DRAFT_ADMIN_REQUIRED"));
+            return Err(ConnectError::permission_denied(
+                "AUTOMATION_DRAFT_ADMIN_REQUIRED",
+            ));
         }
         if input.rule_id != rule_name || version < 0 {
             return Err(invalid("ACTIVITIES_AUTOMATION_RULE_INVALID"));

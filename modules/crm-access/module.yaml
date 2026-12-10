@@ -19,6 +19,21 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
+    - id: access.workspace.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.access.v2.MemberService.GetWorkspaceSettings
+    - id: access.workspace.preview
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.access.v2.MemberService.PreviewWorkspaceSettings
+    - id: access.workspace.publish
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.access.v2.MemberService.PublishWorkspaceSettings
     - id: access.membership.me
       version: 2.0.0
       binding:
@@ -68,6 +83,7 @@ provides:
   objects:
     - access.member
     - access.team
+    - access.workspace
   ui_extensions: []
 consumes:
   capabilities: []
@@ -76,9 +92,11 @@ storage:
   record_types:
     - access.member
     - access.team
+    - access.workspace
   private_state_namespaces:
     - crm.access.member
     - crm.access.team
+    - crm.access.workspace
 security:
   data_classes:
     - personal
@@ -92,3 +110,4 @@ lifecycle:
   retained_record_types:
     - access.member
     - access.team
+    - access.workspace

@@ -134,7 +134,58 @@ message UpdateTeamResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+// Workspace settings are presentation configuration only. No security policy,
+// arbitrary metadata scripts or tenant selector can be supplied here.
+message WorkspaceSettingsInput {
+  string workspace_name = 1;
+  string format_locale = 2;
+  string home_section = 3;
+}
+message WorkspaceSettings {
+  int64 version = 1;
+  WorkspaceSettingsInput values = 2;
+  string published_by = 3;
+  string publication_request_id = 4;
+}
+message GetWorkspaceSettingsRequest {
+  // Omitted: current version; 0: the immutable built-in defaults.
+  optional int64 version = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetWorkspaceSettingsResponse {
+  WorkspaceSettings settings = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message PreviewWorkspaceSettingsRequest {
+  int64 base_version = 1;
+  WorkspaceSettingsInput values = 2;
+}
+message PreviewWorkspaceSettingsResponse {
+  WorkspaceSettings current = 1;
+  WorkspaceSettingsInput candidate = 2;
+  bool branding_changed = 3;
+  bool date_format_changed = 4;
+  bool home_changed = 5;
+}
+message PublishWorkspaceSettingsRequest {
+  WorkspaceSettingsInput values = 1;
+  crm.core.v2.MutationPrecondition precondition = 2;
+}
+message PublishWorkspaceSettingsResponse {
+  WorkspaceSettings settings = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
 service MemberService {
+  rpc GetWorkspaceSettings(GetWorkspaceSettingsRequest) returns (GetWorkspaceSettingsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc PreviewWorkspaceSettings(PreviewWorkspaceSettingsRequest) returns (PreviewWorkspaceSettingsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc PublishWorkspaceSettings(PublishWorkspaceSettingsRequest) returns (PublishWorkspaceSettingsResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc GetTeam(GetTeamRequest) returns (GetTeamResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

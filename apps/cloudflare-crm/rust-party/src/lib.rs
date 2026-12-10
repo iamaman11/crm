@@ -15,6 +15,8 @@ mod access_members;
 #[cfg(feature = "native")]
 mod access_teams;
 #[cfg(feature = "native")]
+mod access_workspace;
+#[cfg(feature = "native")]
 mod account_overview;
 #[cfg(feature = "native")]
 mod accounts;
@@ -1222,6 +1224,24 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.sales.v2.QuoteService/ExpireQuote",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.access.v2.MemberService/GetWorkspaceSettings",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.access.v2.MemberService/PreviewWorkspaceSettings",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.access.v2.MemberService/PublishWorkspaceSettings",
         RpcPolicy {
             permission: RpcPermission::Write,
         },

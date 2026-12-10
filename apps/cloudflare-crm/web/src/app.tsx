@@ -1,10 +1,12 @@
-import {Component,useMemo,useSyncExternalStore} from "react";
+import {Component,useCallback,useLayoutEffect,useMemo,useState,useSyncExternalStore} from "react";
 import type {ReactNode} from "react";
 import {createRoot} from "react-dom/client";
 import {AppShell,Button,FeedbackPanel,PageHeader,ThemePicker} from "@ultimate-crm/ui";
 import {PartyScreen} from "./PartyScreen";
 import {QualityScreen} from "./QualityScreen";
-import {api} from "./api";
+import {api,setWorkspaceFormatLocale} from "./api";
+import {useQuery} from "./hooks";
+import {AdminStudioScreen} from "./AdminStudioScreen";
 import {AccountScreen,AccountPage,AccountCreatePage,accountFilterStatuses} from "./AccountScreen";
 import {ContactScreen} from "./ContactScreen";
 import {RelationshipScreen} from "./RelationshipScreen";
@@ -49,7 +51,20 @@ const screens=[
 function unreachable(screen:never):never {throw Error("Unknown CRM screen "+screen);}
 function App() {
   const hash=useSyncExternalStore(subscribeNavigation,currentRouteHash);
-  const route=useMemo(()=>parseRoute(hash,accountFilterStatuses),[hash]);
+  const urlRoute=useMemo(()=>parseRoute(hash,accountFilterStatuses),[hash]);
+  const external=["buyer-document","buyer-quote","partner-portal","service-portal","customer-project"].includes(urlRoute.kind);
+  const workspace=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(external)return undefined;
+    return (await api.members.getWorkspaceSettings({}, {signal})).settings;
+  },[external]));
+  const values=workspace.data?.values;
+  const locale=values?.formatLocale??"ru-RU";
+  const [appliedLocale,setAppliedLocale]=useState("ru-RU");
+  useLayoutEffect(()=>{
+    setWorkspaceFormatLocale(locale);
+    setAppliedLocale(locale);
+  },[locale]);
+  const route=!hash&&values?.homeSection==="workday"?parseRoute("#workday",accountFilterStatuses):urlRoute;
   if(route.kind==="buyer-document")return <BuyerDocumentScreen key={route.deliveryId+"/"+route.documentVersion} deliveryId={route.deliveryId} documentVersion={route.documentVersion}/>;
   if(route.kind==="buyer-quote")return <BuyerQuoteScreen key={route.grantId+"/"+route.grantVersion} grantId={route.grantId} grantVersion={route.grantVersion}/>;
   if(route.kind==="partner-portal")return <PartnerPortalScreen key={route.grantId+"/"+route.grantVersion} grantId={route.grantId} grantVersion={route.grantVersion}/>;
@@ -78,6 +93,7 @@ function App() {
       initialDealId={route.dealId??""} initialSearch={route.search??""}
       initialOverdue={route.overdue??false}
       initialAssigneeEmail={route.assigneeEmail??""} initialMine={route.mine??false} initialTeamId={route.teamId??""}/>:
+    route.screen==="admin-studio"?<AdminStudioScreen current={workspace.data} reload={workspace.reload}/>: 
     route.screen==="team"?<MemberScreen key={route.reportId??""} reportId={route.reportId??""} scorecard={route.scorecard}/>:
     route.screen==="quality"?<QualityScreen initialPartyId={route.partyId} dataQuality={api.dataQualityGovernance}/>:
     route.screen==="catalog"?<CatalogScreen/>:
@@ -100,9 +116,9 @@ function App() {
     route.screen==="field-service"?<FieldWorkScreen key={hash} {...(route.fieldSelection?{selection:route.fieldSelection}:{})}/>:
     route.screen==="knowledge"?<KnowledgeScreen key={route.knowledgeSelection?JSON.stringify(route.knowledgeSelection):""} initialRevision={route.knowledgeSelection}/>:
     route.screen==="customer-success"?<CustomerSuccessScreen key={route.accountId} initialAccountId={route.accountId}/>:unreachable(route.screen);
-  return <AppShell productName="CRM" accountSlot={<ThemePicker/>}
+  return <AppShell productName={values?.workspaceName??"CRM"} accountSlot={<ThemePicker/>}
     navigation={screens.map(s=>({id:s.id,label:s.label,href:"#"+s.id,current:s.id===current}))}>
-    <div data-crm-route-kind={route.kind} data-crm-account-status={route.kind==="accounts"?(route.status??""):undefined}>
+    <div data-workspace-locale={appliedLocale} data-crm-route-kind={route.kind} data-crm-account-status={route.kind==="accounts"?(route.status??""):undefined}>
       {content}
     </div>
   </AppShell>;

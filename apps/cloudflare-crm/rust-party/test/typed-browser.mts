@@ -4309,6 +4309,33 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      const emailForeign=await browser.newContext({extraHTTPHeaders:tenantBHeaders,timezoneId:"UTC"});
      watch(emailViewer);watch(emailForeign);
      try{
+       await navigate("admin-studio","Администрирование");
+       const workspaceForm=page.getByRole("form",{name:"Черновик настроек"});
+       await workspaceForm.getByLabel("Название рабочей области").fill("CRM "+runId);
+       await workspaceForm.getByLabel("Формат дат").selectOption("pl-PL");
+       const beforeWorkspace=await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA);
+       await workspaceForm.getByRole("button",{name:"Проверить влияние",exact:true}).click();
+       await expect(workspaceForm.getByRole("status")).toContainText("Проверено без записи");
+       assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA),beforeWorkspace);
+       await mutation(workspaceForm.getByRole("button",{name:"Опубликовать настройки",exact:true}),MemberService.method.publishWorkspaceSettings);
+       await reloadDocument();
+       await expect(page.getByRole("region",{name:"Настройки рабочей области"})).toContainText("CRM "+runId);
+       await expect(page.locator("[data-workspace-locale]")).toHaveAttribute("data-workspace-locale","pl-PL");
+       const workspaceViewer=await emailViewer.newPage();
+       await workspaceViewer.goto(base+"/#admin-studio");
+       await expect(workspaceViewer.getByRole("region",{name:"Настройки рабочей области"})).toContainText("CRM "+runId);
+       await expect(workspaceViewer.getByRole("form",{name:"Черновик настроек"})).toHaveCount(0);
+       await workspaceViewer.close();
+       await page.setViewportSize({width:390,height:844});
+       assert.ok(await page.getByRole("region",{name:"Настройки рабочей области"}).evaluate(el=>el.getBoundingClientRect().width<=innerWidth+1));
+       await workspaceForm.getByLabel("Название рабочей области").fill("CRM");
+       await workspaceForm.getByLabel("Формат дат").selectOption("ru-RU");
+       await workspaceForm.getByRole("button",{name:"Проверить влияние",exact:true}).click();
+       await expect(workspaceForm.getByRole("status")).toContainText("Проверено без записи");
+       await mutation(workspaceForm.getByRole("button",{name:"Опубликовать настройки",exact:true}),MemberService.method.publishWorkspaceSettings);
+       await expect(page.locator("[data-workspace-locale]")).toHaveAttribute("data-workspace-locale","ru-RU");
+       await page.setViewportSize({width:1280,height:720});
+       checkpoint("W10 workspace preview, publication, tenant viewer and mobile readback");
        await verifyBrowserEmail({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
          base,tenantA,sql,adminIdentity,runId,navigate,reloadDocument,assertMutation,checkpoint});
        await verifyBrowserExternalCalendar({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),

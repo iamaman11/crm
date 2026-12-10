@@ -114,7 +114,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
         };
         let draft = if let Some(draft) = input.draft.as_option() {
             if self.actor.role != "admin" || self.actor.scope_grant_id.is_some() {
-                return Err(ConnectError::permission_denied("AUTOMATION_DRAFT_ADMIN_REQUIRED"));
+                return Err(ConnectError::permission_denied(
+                    "AUTOMATION_DRAFT_ADMIN_REQUIRED",
+                ));
             }
             if draft.precondition.as_option().is_some() {
                 return Err(ConnectError::invalid_argument(
