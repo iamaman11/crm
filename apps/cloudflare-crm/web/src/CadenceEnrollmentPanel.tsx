@@ -34,6 +34,8 @@ function CadenceDealPicker({accountId}:{accountId:string}){
 export function CadenceEnrollmentPanel({definition,campaign,audience}:{definition:CadenceDefinitionVersion;campaign?:{id:string;version:bigint};audience?:BatchAudience}){
   const [cursor,setCursor]=useState("");
   const [draft,setDraft]=useState<string>();
+  const [statusFilter,setStatusFilter]=useState<S|undefined>();
+  const [ownerFilter,setOwnerFilter]=useState("");
   const [batchBlocked,setBatchBlocked]=useState(false);
   const [party,setParty]=useState("");
   const [account,setAccount]=useState("");
@@ -44,7 +46,7 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
   const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
   const members=useQuery(useCallback(allMembers,[]));
   const campaignId=campaign?.id??"";
-  const query=useQuery(useCallback((signal:AbortSignal)=>api.cadenceEnrollments.listCadenceEnrollments({...(campaignId?{campaignId}:{cadenceId:definition.cadenceId}),page:{pageSize:20,pageToken:cursor}},{signal}),[definition.cadenceId,campaignId,cursor]));
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.cadenceEnrollments.listCadenceEnrollments({...(campaignId?{campaignId}:{cadenceId:definition.cadenceId}),...(statusFilter===undefined?{}:{status:statusFilter}),...(ownerFilter?{assigneeIdentity:ownerFilter}:{}),page:{pageSize:20,pageToken:cursor}},{signal}),[definition.cadenceId,campaignId,cursor,statusFilter,ownerFilter]));
   const history=useQuery(useCallback((signal:AbortSignal)=>historyId?api.cadenceEnrollments.listCadenceEnrollments({enrollmentId:historyId,page:{pageSize:20,pageToken:historyCursor}},{signal}):Promise.resolve(undefined),[historyId,historyCursor]));
   const refresh=async()=>{await query.reload();await history.reload();};
   const mutation=useMutation({storageKey:"crm.cadence.enrollment.pending."+(campaignId||definition.cadenceId),lookup:async({resourceId,key},signal)=>(await api.cadenceEnrollments.getCadenceEnrollment({enrollmentId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,refresh});
@@ -59,6 +61,12 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
     <h3>Участники сценария</h3>
     <p>Участие закрепляется за опубликованной редакцией. Задачи создаются штатным планировщиком после проверки действующего согласия; автоматической отправки нет.{campaign&&" Зачисляются только участники варианта из актуального состава кампании."}</p>
     <QueryNotice query={query}/><QueryNotice query={me}/>
+    <FormGrid>
+      <SelectField name="cadenceStatusFilter" label="Статус участия" value={statusFilter===undefined?"":String(statusFilter)} disabled={blocked} onChange={event=>{setCursor("");setStatusFilter(event.target.value?Number(event.target.value) as S:undefined);}}><option value="">Все статусы</option>{Object.entries(statuses).map(([value,label])=><option key={value} value={value}>{label}</option>)}</SelectField>
+      <SelectField name="cadenceOwnerFilter" label="Ответственный в очереди" value={ownerFilter} disabled={blocked||members.busy||!!members.error} onChange={event=>{setCursor("");setOwnerFilter(event.target.value);}}><option value="">Все ответственные</option>{members.data?.filter(m=>humanMember(m.email)).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}</SelectField>
+    </FormGrid>
+    <QueryNotice query={members}/>
+    {!query.busy&&!query.error&&query.data?.enrollments.length===0&&<p>Нет участников по выбранным условиям.</p>}
     {admin&&<Button disabled={blocked||!!draft} onClick={()=>{mutation.changed();setParty("");setAccount("");setDraft(newId());}}>Добавить участника</Button>}{" "}
     <Button variant="secondary" disabled={query.busy} onClick={()=>void refresh().catch(()=>{})}>Обновить участников</Button>
     {draft&&admin&&<form key={draft} onChange={mutation.changed} onSubmit={event=>{

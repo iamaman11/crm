@@ -64,6 +64,20 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.equal(history.enrollments[0]?.version,1n);assert.ok(history.pageInfo?.nextPageToken);
   assert.equal((await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,{cadenceId,page:{pageSize:10}})).body.enrollments.length,2);
   assert.equal((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId,receiptIdempotencyKey:granted.input.precondition.idempotencyKey})).body.confirmedMutation?.originalRequestId,saved.body.receipt?.requestId);
+  // Work queues filter in the original owner before pagination; history remains independent.
+  const completed=(await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,{cadenceId,status:Status.COMPLETED,assigneeIdentity:granted.input.assigneeIdentity,page:{pageSize:1}})).body;
+  assert.deepEqual(completed.enrollments.map(v=>v.enrollmentId),[enrollmentId]);
+  const stoppedQueue=(await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,{cadenceId,status:Status.STOPPED})).body;
+  assert.deepEqual(stoppedQueue.enrollments.map(v=>v.enrollmentId),[withdrawn.input.enrollmentId]);
+  const queueFilter={cadenceId,assigneeIdentity:granted.input.assigneeIdentity,page:{pageSize:1}};
+  const queueFirst=(await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,queueFilter)).body;
+  const queueToken=queueFirst.pageInfo?.nextPageToken;assert.ok(queueToken);
+  const queueSecond=(await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,{...queueFilter,page:{pageSize:1,pageToken:queueToken}})).body;
+  assert.equal(new Set([...queueFirst.enrollments,...queueSecond.enrollments].map(v=>v.enrollmentId)).size,2);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCadenceEnrollments,viewer,{...queueFilter,status:Status.COMPLETED,page:{pageSize:1,pageToken:queueToken}})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCadenceEnrollments,viewer,{enrollmentId,status:Status.COMPLETED})).status,400);
+  assert.equal((await fixtureRpc(dispatch,rpc.listCadenceEnrollments,tenantB,{cadenceId,status:Status.COMPLETED})).body.enrollments.length,0);
+  console.log(JSON.stringify({event:"crm.native.cadence-queue",result:"PASS",source_sha:sourceSha,filter:true,pagination:true,tenant:true,viewer:true}));
   // A bounded batch uses the same individual owner writes and receipt keys.
   const allowedA=await create("Batch allowed A"),allowedB=await create("Batch allowed B"),revoked=await create("Batch revoked"),outside=await create("Batch outside");
   const segmentId="batch-segment-"+randomUUID();

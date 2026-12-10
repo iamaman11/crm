@@ -245,12 +245,27 @@ impl wire::CadenceEnrollmentService for CadenceEnrollmentV2Service {
                 if p.page_size == 0 { 25 } else { p.page_size },
             )
         });
+        use wire::CadenceEnrollmentStatus as S;
+        let status = match input.status {
+            None => None,
+            Some(s) if s == S::CADENCE_ENROLLMENT_STATUS_ACTIVE => Some("active"),
+            Some(s) if s == S::CADENCE_ENROLLMENT_STATUS_PAUSED => Some("paused"),
+            Some(s) if s == S::CADENCE_ENROLLMENT_STATUS_CLAIMED => Some("claimed"),
+            Some(s) if s == S::CADENCE_ENROLLMENT_STATUS_UNKNOWN => Some("unknown"),
+            Some(s) if s == S::CADENCE_ENROLLMENT_STATUS_COMPLETED => Some("completed"),
+            Some(s) if s == S::CADENCE_ENROLLMENT_STATUS_STOPPED => Some("stopped"),
+            _ => return Err(ConnectError::invalid_argument("SALES_CADENCE_STATUS_INVALID")),
+        };
         let (rows, next) = owner::list(
             &self.db()?,
             &self.actor.tenant,
-            input.cadence_id.as_deref(),
-            input.enrollment_id.as_deref(),
-            input.campaign_id.as_deref(),
+            owner::ListFilter {
+                cadence: input.cadence_id.as_deref(),
+                enrollment: input.enrollment_id.as_deref(),
+                campaign: input.campaign_id.as_deref(),
+                status,
+                assignee: input.assignee_identity.as_deref(),
+            },
             cursor,
             size,
         )

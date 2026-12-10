@@ -101,6 +101,8 @@ message ListCadenceEnrollmentsRequest {
   optional string enrollment_id = 2;
   crm.core.v2.PageRequest page = 3;
   optional string campaign_id = 4;
+  optional CadenceEnrollmentStatus status = 5;
+  optional string assignee_identity = 6;
 }
 
 message ListCadenceEnrollmentsResponse {

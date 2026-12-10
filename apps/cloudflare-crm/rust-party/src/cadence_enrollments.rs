@@ -195,21 +195,49 @@ pub(super) async fn get(
         .map_err(|_| storage())?
         .ok_or_else(missing)
 }
+pub(super) struct ListFilter<'a> {
+    pub cadence: Option<&'a str>,
+    pub enrollment: Option<&'a str>,
+    pub campaign: Option<&'a str>,
+    pub status: Option<&'a str>,
+    pub assignee: Option<&'a str>,
+}
 pub(super) async fn list(
     db: &D1Database,
     tenant: &str,
-    cadence: Option<&str>,
-    enrollment: Option<&str>,
-    campaign: Option<&str>,
+    filter: ListFilter<'_>,
     cursor: &str,
     size: u32,
 ) -> Result<(Vec<Row>, String)> {
+    let ListFilter {
+        cadence,
+        enrollment,
+        campaign,
+        status,
+        assignee,
+    } = filter;
+    let assignee = assignee
+        .map(access_members::email)
+        .transpose()
+        .map_err(|_| invalid())?;
+    let assignee = assignee.as_deref();
     if !(1..=100).contains(&size)
-        || cursor.len() > 180
-        || enrollment.is_some() && (cadence.is_some() || campaign.is_some())
+        || cursor.len() > 256
+        || enrollment.is_some()
+            && (cadence.is_some() || campaign.is_some() || status.is_some() || assignee.is_some())
     {
         return Err(invalid());
     }
+    let scope = digest(&(tenant, cadence, enrollment, campaign, status, assignee))?;
+    let cursor = if cursor.is_empty() {
+        ""
+    } else {
+        let (prefix, after) = cursor.split_once(':').ok_or_else(invalid)?;
+        if prefix != scope || after.is_empty() {
+            return Err(invalid());
+        }
+        after
+    };
     let (sql, values) = if let Some(enrollment) = enrollment {
         id(enrollment)?;
         let after = if cursor.is_empty() {
@@ -240,13 +268,15 @@ pub(super) async fn list(
         }
         (
             format!(
-                "SELECT {ROW} FROM crm_sales_cadence_enrollments e WHERE e.tenant=?1 AND e.id>?2 AND (?3 IS NULL OR e.cadence_id=?3) AND (?4 IS NULL OR e.campaign_id=?4) ORDER BY e.id LIMIT ?5"
+                "SELECT {ROW} FROM crm_sales_cadence_enrollments e WHERE e.tenant=?1 AND e.id>?2 AND (?3 IS NULL OR e.cadence_id=?3) AND (?4 IS NULL OR e.campaign_id=?4) AND (?5 IS NULL OR e.status=?5) AND (?6 IS NULL OR e.assignee_identity=?6) ORDER BY e.id LIMIT ?7"
             ),
             vec![
                 j(tenant),
                 j(cursor),
                 opt(cadence),
                 opt(campaign),
+                opt(status),
+                opt(assignee),
                 JsValue::from_f64(f64::from(size + 1)),
             ],
         )
@@ -262,11 +292,12 @@ pub(super) async fn list(
     rows.truncate(size as usize);
     let next = if more {
         let last = rows.last().ok_or_else(storage)?;
-        if enrollment.is_some() {
+        let after = if enrollment.is_some() {
             last.value()?.version.to_string()
         } else {
             last.id.clone()
-        }
+        };
+        format!("{scope}:{after}")
     } else {
         String::new()
     };
