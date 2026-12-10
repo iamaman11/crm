@@ -35,7 +35,11 @@ impl member_wire::MemberService for MemberV2Service {
             buffa::EnumValue::Known(Permission::COMPILED_PERMISSION_SELF_WRITE) => {
                 Some(RpcPermission::SelfWrite)
             }
-            _ => return Err(ConnectError::invalid_argument("COMPILED_PERMISSION_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "COMPILED_PERMISSION_INVALID",
+                ));
+            }
         };
         let mut services = std::collections::BTreeSet::new();
         let mut rows = Vec::new();
@@ -69,18 +73,20 @@ impl member_wire::MemberService for MemberV2Service {
         let operations = rows
             .into_iter()
             .take(size as usize)
-            .map(|(_, service, method, permission)| member_wire::CompiledOperation {
-                service: service.into(),
-                method: method.into(),
-                permission: match permission {
-                    RpcPermission::Read => Permission::COMPILED_PERMISSION_READ,
-                    RpcPermission::AdminRead => Permission::COMPILED_PERMISSION_ADMIN_READ,
-                    RpcPermission::Write => Permission::COMPILED_PERMISSION_WRITE,
-                    RpcPermission::SelfWrite => Permission::COMPILED_PERMISSION_SELF_WRITE,
-                }
-                .into(),
-                ..Default::default()
-            })
+            .map(
+                |(_, service, method, permission)| member_wire::CompiledOperation {
+                    service: service.into(),
+                    method: method.into(),
+                    permission: match permission {
+                        RpcPermission::Read => Permission::COMPILED_PERMISSION_READ,
+                        RpcPermission::AdminRead => Permission::COMPILED_PERMISSION_ADMIN_READ,
+                        RpcPermission::Write => Permission::COMPILED_PERMISSION_WRITE,
+                        RpcPermission::SelfWrite => Permission::COMPILED_PERMISSION_SELF_WRITE,
+                    }
+                    .into(),
+                    ..Default::default()
+                },
+            )
             .collect();
         RpcResponse::ok(member_wire::ListCompiledOperationsResponse {
             operations,
