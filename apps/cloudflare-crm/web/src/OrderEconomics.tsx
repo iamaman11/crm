@@ -26,6 +26,30 @@ function Amounts({values,label}:{values:OrderEconomicsAmounts[];label:string}){
   </tr>)}</tbody></table>{values.length===0&&<p>В этом периоде нет заказов.</p>}</ScrollTable>;
 }
 
+// Both inputs are owner-computed exact totals. Absence of a currency in an
+// otherwise successful cohort means zero orders, not an FX conversion.
+function Changes({current,previous}:{current:OrderEconomicsAmounts[];previous:OrderEconomicsAmounts[]}){
+  const before=new Map(previous.map(v=>[v.currencyCode,v]));
+  const after=new Map(current.map(v=>[v.currencyCode,v]));
+  const codes=[...new Set([...before.keys(),...after.keys()])].sort();
+  const delta=(a:string|undefined,b:string|undefined)=>(BigInt(a??"0")-BigInt(b??"0")).toString();
+  return <ScrollTable label="Изменения экономики по валютам"><table><thead><tr>
+    <th>Валюта</th><th>Заказы</th><th>Действующая стоимость</th><th>Скидки</th><th>Известная себестоимость</th><th>Известная маржа</th><th>Без себестоимости</th><th>Намерения возврата / средств</th><th>Учётные поступления / возвраты</th>
+  </tr></thead><tbody>{codes.map(code=>{
+    const a=after.get(code),b=before.get(code);
+    return <tr key={code}><th scope="row">{code}</th>
+      <td>{((a?.orderCount??0n)-(b?.orderCount??0n)).toString()}</td>
+      <td>{delta(a?.activeOrderValueMinorUnits,b?.activeOrderValueMinorUnits)}</td>
+      <td>{delta(a?.discountMinorUnits,b?.discountMinorUnits)}</td>
+      <td>{delta(a?.knownCostMinorUnits,b?.knownCostMinorUnits)}</td>
+      <td>{delta(a?.knownMarginMinorUnits,b?.knownMarginMinorUnits)}</td>
+      <td>{((a?.unknownCostOrderCount??0n)-(b?.unknownCostOrderCount??0n)).toString()}</td>
+      <td>{delta(a?.returnIntentMinorUnits,b?.returnIntentMinorUnits)} / {delta(a?.refundIntentMinorUnits,b?.refundIntentMinorUnits)}</td>
+      <td>{delta(a?.recordedReceiptMinorUnits,b?.recordedReceiptMinorUnits)} / {delta(a?.recordedRefundMinorUnits,b?.recordedRefundMinorUnits)}</td>
+    </tr>;
+  })}</tbody></table>{codes.length===0&&<p>В обоих периодах нет заказов.</p>}</ScrollTable>;
+}
+
 export function OrderEconomics({accountId,isAdmin}:{accountId:string;isAdmin:boolean}){
   const year=new Date().getUTCFullYear();
   const [start,setStart]=useState(year+"-01-01");
@@ -47,7 +71,7 @@ export function OrderEconomics({accountId,isAdmin}:{accountId:string;isAdmin:boo
   },[accountId,window]));
   const report=query.data?.economics;
   const current=window&&report?.startUnixNanos===window.start&&report.endExclusiveUnixNanos===window.end&&!query.error?report:undefined;
-  const previous=window?.compare&&baseline.data?.endExclusiveUnixNanos===window.start&&!baseline.error?baseline.data:undefined;
+  const previous=window?.compare&&baseline.data?.endExclusiveUnixNanos===window.start&&baseline.data.startUnixNanos===window.start-(window.end-window.start)&&!baseline.error?baseline.data:undefined;
   return <Card title="Экономика клиента и заказов">
     <p>Текущее состояние заказов, созданных в выбранном периоде UTC. Суммы в минимальных денежных единицах каждой валюты; валюты не складываются. Себестоимость и маржа — только из утверждённого снимка предложения, без налогов и отдельных сборов. Намерение и учётная запись не подтверждают движение денег.</p>
     <form onSubmit={event=>{event.preventDefault();if(!valid)return;setCursor(empty);setWindow({start:nanos(start),end:nanos(end),compare});}}>
@@ -69,7 +93,10 @@ export function OrderEconomics({accountId,isAdmin}:{accountId:string;isAdmin:boo
       })}>Скачать экономику CSV</Button>}
       {exported.error&&<FeedbackPanel tone="danger" title={exported.error}/>}
       {exported.data&&<p role="status">CSV: {exported.data.rowCount} строк · SHA-256 <code style={{overflowWrap:"anywhere"}}>{exported.data.csvSha256Hex}</code></p>}
-      {previous&&<><h4>Предшествующий период</h4><Amounts values={previous.currencies} label="Итоги предыдущего периода"/></>}
+      {previous&&<><h4>Предшествующий период</h4><Amounts values={previous.currencies} label="Итоги предыдущего периода"/>
+        <h4>Изменения относительно предшествующего периода</h4>
+        <p>Разность текущего и предыдущего периодов в минимальных единицах каждой валюты. Известная маржа не включает заказы без себестоимости; изменение подтверждённых денег и выручки не вычисляется без подтверждённых источников.</p>
+        <Changes current={current.currencies} previous={previous.currencies}/></>}
       <ScrollTable label="Источники экономики заказов"><table><thead><tr><th>Заказ</th><th>Предложение</th><th>Статус</th><th>Стоимость / валюта</th><th>Намерения и наблюдения</th></tr></thead>
         <tbody>{current.rows.map(row=><tr key={row.orderId}><th scope="row"><a href={ordersHref(row.accountId,row.orderId)}>{row.orderId}</a> · v{row.orderVersion.toString()}</th>
           <td>{row.quoteId} · v{row.quoteRevision.toString()}</td><td>{orderStatusLabel(row.status)}</td>

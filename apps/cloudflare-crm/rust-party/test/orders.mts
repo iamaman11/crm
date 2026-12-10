@@ -446,6 +446,7 @@ export async function verifyOrders(f:Fixture){
   const economicOrder=economics.rows.find(row=>row.orderId===orderId)!;
   assert.equal(economicOrder.orderVersion,intentOrder.version);
   assert.equal(economicOrder.amounts?.activeOrderValueMinorUnits,intentOrder.quoteCalculation?.netAmount?.minorUnits.toString());
+  assert.equal(economicOrder.amounts?.discountMinorUnits,intentOrder.quoteCalculation?.discountAmount?.minorUnits.toString());
   assert.equal(economicOrder.amounts?.confirmedReceiptMinorUnits,undefined);
   assert.equal(economicOrder.amounts?.confirmedRefundMinorUnits,undefined);
   assert.equal(economicOrder.amounts?.recognizedRevenueMinorUnits,undefined);
@@ -890,6 +891,32 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
     await page.getByText(/^Quote fixture · 1 · 0\.04 USD\s*· Catalog /).waitFor();
     assert.equal(await page.getByText("Итого: 14 USD",{exact:true}).count(),0);
   };
+  const assertEconomics=async(page:import("playwright").Page,admin:boolean)=>{
+    const start=page.getByLabel("Начало периода экономики UTC",{exact:true});
+    const end=page.getByLabel("Конец периода экономики (не включительно) UTC",{exact:true});
+    const year=new Date().getUTCFullYear();
+    await start.fill(year+"-01-01");
+    await end.fill((year+1)+"-01-01");
+    const compare=page.getByRole("checkbox",{name:"Сравнить с предшествующим периодом той же длительности"});
+    await compare.check();
+    await page.getByRole("button",{name:"Рассчитать экономику",exact:true}).click();
+    await page.getByRole("heading",{name:"Выбранный период",exact:true}).waitFor();
+    await page.getByRole("heading",{name:"Изменения относительно предшествующего периода",exact:true}).waitFor();
+    await page.getByRole("link",{name:orderId,exact:true}).waitFor();
+    await page.getByText("Неизвестно / Неизвестно / Неизвестно",{exact:true}).first().waitFor();
+    const exportButton=page.getByRole("button",{name:"Скачать экономику CSV",exact:true});
+    if(admin){
+      await exportButton.waitFor();
+      const pending=page.waitForResponse(r=>r.url().endsWith("/crm.orders.v2.OrderService/ExportOrderEconomics")&&r.request().method()==="POST");
+      await exportButton.click();
+      const response=await pending;
+      assert.equal(response.status(),200);
+      assert.equal(response.headers()["x-crm-source-sha"],f.sourceSha);
+      await page.getByText(/^CSV: .* SHA-256/).waitFor();
+    }else{
+      assert.equal(await exportButton.count(),0);
+    }
+  };
   try{
     const adminContext=await browser.newContext({
       extraHTTPHeaders:{"cf-access-jwt-assertion":f.admin},timezoneId:"UTC"
@@ -917,6 +944,7 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       const openButton=page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true});
       await openButton.waitFor({timeout:30000});
       await assertListMoney(page);
+      await assertEconomics(page,true);
       await openButton.click();
       await page.getByText("Принятый Quote: "+f.browserQuoteId,{exact:false}).waitFor();
       await assertDetailMoney(page);
@@ -1219,6 +1247,7 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       assert.equal((await list).status(),200);
       await page.waitForLoadState("networkidle");
       await assertListMoney(page);
+      await assertEconomics(page,false);
       assert.equal(await page.getByRole("button",{name:"Создать из принятого Quote",exact:true}).count(),0,
         "Viewer must not see the Order creation action");
       await page.getByRole("button",{name:"Открыть заказ "+orderId,exact:true}).click();
@@ -1246,6 +1275,10 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.getByText(/^v205 · Аннулировать/).waitFor();
       assert.equal(await page.getByRole("button",{name:"Сохранить сверку",exact:true}).count(),0);
       console.log(JSON.stringify({event:"crm.browser.order-settlement-history",result:"PASS",mobile:true,viewer:true,oldest_and_newest:true}));
+      await page.reload();
+      await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
+      await assertEconomics(page,false);
+      console.log(JSON.stringify({event:"crm.browser.order-economics",result:"PASS",desktop:true,mobile:true,reload:true,viewer_export_hidden:true,admin_export:true,period_comparison:true}));
     }finally{await viewerContext.close();}
   }finally{await browser.close();}
 }
