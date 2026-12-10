@@ -4186,8 +4186,8 @@ pub(super) async fn prepare_privacy_import_minimization(
     })))
 }
 
-/// Prepare only ordinary completed export rows with BOTH approved owner
-/// actions. The completion transaction verifies the exact live row again and
+/// Prepare completed export rows with both approved owner actions, and
+/// require separate artifact approval for subject-bound exports. The completion transaction verifies the exact live row again and
 /// destroys the two payload copies together; the original outcome stays intact.
 pub(super) async fn prepare_privacy_export_row_dispositions(
     db: &D1Database,
