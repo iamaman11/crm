@@ -851,7 +851,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await selectPagedPicker(page,"Участник карты",partyId);
    await page.getByLabel("Роль участника карты",{exact:true}).selectOption({label:"Куратор клиента"});
    await mutation(page.getByRole("button",{name:"Добавить участника карты",exact:true}),CustomerSuccessService.method.saveStakeholderMap);
-   const mappedParty=stakeholderSection.locator(".crm-record-row").filter({has:page.getByRole("link",{name:"Browser Party "+runId,exact:true})});
+   const mappedParty=stakeholderSection.locator(".crm-record-row").filter({has:page.getByRole("link",{name:"Browser Updated "+runId,exact:true})});
    await expect(mappedParty.first()).toBeVisible();
    await expect(stakeholderSection.getByText(/Отсутствующие роли:.*Принимает решения/)).toBeVisible();
    await page.getByLabel("Дата встречи",{exact:true}).fill("2030-06-01T10:00");
@@ -875,7 +875,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const reviewSection=page.locator("section").filter({has:page.getByRole("heading",{name:"Обзоры и план контактов",exact:true})});
    const reviewRow=reviewSection.locator(".crm-record-row").filter({hasText:reviewAgenda}).first();
    await expect(reviewRow).toBeVisible();
-   await expect(reviewRow.getByRole("link",{name:"Browser Party "+runId,exact:true})).toBeVisible();
+   await expect(reviewRow.getByRole("link",{name:"Browser Updated "+runId,exact:true})).toBeVisible();
    await expect(reviewRow.getByRole("link",{name:successEvidenceTaskName,exact:true})).toBeVisible();
    const reviewAudit=record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]).n;
    await reviewRow.getByRole("link",{name:successEvidenceTaskName,exact:true}).click();
