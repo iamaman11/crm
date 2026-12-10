@@ -95,6 +95,15 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
    const rows=()=>sql("SELECT source_version,task_id,source_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_case_id=? ORDER BY source_version","tenant-a",ruleId,caseId);
    await tick();assert.equal((await rows()).length,0);
+   const previewQueue=(sourceVersion:bigint,currentAssignment:string)=>fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:queueRule.ruleId,version:1n,caseAssignment:{recordId:caseId,accountId:caseAccountId,sourceVersion,
+       previousAssignment:q1,currentAssignment,previousAssignee:person,currentAssignee:"native-a@example.test",
+       previousTeam:teamId,currentTeam:teamId}
+   });
+   const previewNo=await previewQueue(3n,q1),previewYes=await previewQueue(4n,q2);
+   assert.equal(previewNo.status,200);assert.equal(previewNo.body.actionPlanned,false);
+   assert.equal(previewYes.status,200);assert.equal(previewYes.body.actionPlanned,true);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?","tenant-a",queueRule.ruleId))[0]?.n,0);
    const change={caseId,queueId:q1,assigneeIdentity:"native-a@example.test",precondition:key("assign",2n)};
    assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,change)).body.case?.version,3n);
    assert.equal((await fixtureRpc(dispatch,c.assignCase,admin,change)).body.receipt?.replayed,true);
@@ -129,6 +138,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,200);
    const queueRuns=await sql("SELECT source_version,condition_outcome,task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_version","tenant-a",queueRule.ruleId);
    assert.deepEqual(queueRuns.map(row=>[row.source_version,row.condition_outcome]),[[3,"false"],[4,"matched"]]);
+   assert.deepEqual(queueRuns.map(row=>row.task_id),[previewNo.body.taskId,previewYes.body.taskId]);
    for(const row of queueRuns)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,row.condition_outcome==="matched"?1:0);
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...queueRule,enabled:false,precondition:key("queue-disable",1n)
@@ -180,7 +190,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    }
    const publishedHealth=await fixtureRpc(dispatch,automation.putAutomationRule,admin,healthPut);
    assert.equal(publishedHealth.status,200,formatRpcFailure(publishedHealth));
+   const previewHealth=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:healthRule,version:1n,health:{snapshotId:"synthetic-health-"+suffix,accountId:caseAccountId,
+       previousBand:"watch",currentBand:"at_risk",previousScore:63n,currentScore:40n}
+   });
+   assert.equal(previewHealth.status,200);assert.equal(previewHealth.body.actionPlanned,true);
    const healthRows=()=>sql("SELECT source_health_id,source_health_previous_id,task_id,condition_outcome,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY seq","tenant-a",healthRule);
+   assert.deepEqual(await healthRows(),[]);
    await tick();assert.equal((await healthRows()).length,0);
    const same=await refresh("same");
    assert.equal(same.snapshot.score,first.snapshot.score);
@@ -1781,6 +1797,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const completed=await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,last);
    assert.equal(completed.status,200,formatRpcFailure(completed));assert.equal(completed.body.importJob?.status,ImportJobStatus.COMPLETED);
    const evidence=await physical();assert.equal(evidence.length,1);
+   const previewImport=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId,version:1n,importResult:{jobId:job.importJobId,sourceVersion:completed.body.importJob!.version,
+       outcome:"partial",totalRows:21n,succeededRows:20n,invalidRows:1n,checkpoint:21n}
+   });
+   assert.equal(previewImport.status,200);assert.equal(previewImport.body.actionPlanned,true);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?","tenant-a",ruleId))[0]?.n,0);
    assert.deepEqual([evidence[0]?.outcome,evidence[0]?.total_rows,evidence[0]?.succeeded_rows,evidence[0]?.invalid_rows,evidence[0]?.checkpoint],["partial",21,20,1,21]);
    assert.equal((await fixtureRpc(dispatch,jobs.startPartyImportExecution,admin,last)).status,200);
    assert.deepEqual(await physical(),evidence);
@@ -1792,6 +1814,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const read={ruleId,sourceType:AutomationTrigger.IMPORT_FINISHED,sourceId:job.importJobId,expectedRuleVersion:1n};
    const run=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read)).body.run;assert.ok(run);
    assert.equal(run.status,2);assert.equal(run.sourceVersion,completed.body.importJob?.version);
+   assert.equal(run.taskId,previewImport.body.taskId);
    assert.equal(run.sourceRecordId,job.importJobId);
    assert.equal(run.importResult?.outcome,"partial");assert.equal(run.importResult?.invalidRows,1n);assert.equal(run.importResult?.succeededRows,20n);
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);

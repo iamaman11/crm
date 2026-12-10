@@ -461,12 +461,48 @@ message AutomationSimulationDeal {
   // Absent: created. Present: changed.
   AutomationSimulationDealChange change = 4;
 }
+message AutomationSimulationAssignment {
+  string record_id = 1;
+  string account_id = 2;
+  int64 source_version = 3;
+  optional string previous_assignment = 4;
+  optional string current_assignment = 5;
+  optional string previous_assignee = 6;
+  optional string current_assignee = 7;
+  optional string previous_team = 8;
+  optional string current_team = 9;
+}
+message AutomationSimulationHealth {
+  string snapshot_id = 1;
+  string account_id = 2;
+  string previous_band = 3;
+  string current_band = 4;
+  int64 previous_score = 5;
+  int64 current_score = 6;
+}
+message AutomationSimulationImport {
+  string job_id = 1;
+  int64 source_version = 2;
+  string outcome = 3;
+  int64 total_rows = 4;
+  int64 succeeded_rows = 5;
+  int64 invalid_rows = 6;
+  int64 checkpoint = 7;
+}
 message SimulateAutomationRuleRequest {
   string rule_id = 1;
   int64 version = 2;
-  // Exactly one input: a readable immutable interaction or synthetic deal facts.
+  // Exactly one input. Readable records or explicitly hypothetical facts.
   string interaction_id = 3;
   AutomationSimulationDeal deal = 4;
+  AutomationSimulationAssignment case_assignment = 5;
+  AutomationSimulationAssignment task_assignment = 6;
+  AutomationSimulationHealth health = 7;
+  AutomationSimulationImport import_result = 8;
+  // A hypothetical occurrence of the rule's configured schedule, in Unix millis.
+  optional int64 schedule_occurrence_millis = 9;
+  // Read an existing Task; no owner event is emitted.
+  string overdue_task_id = 10;
 }
 enum AutomationSimulationEligibility {
   AUTOMATION_SIMULATION_ELIGIBILITY_UNSPECIFIED = 0;

@@ -290,10 +290,33 @@ function simulationOutcome(value:AutomationConditionOutcome) {
 function RuleSimulation({rule,interactionId}:{rule:AutomationRule;interactionId:string}) {
   const interaction=rule.trigger===AutomationTrigger.INTERACTION_CREATED;
   const changed=rule.trigger===AutomationTrigger.DEAL_CHANGED;
+  const deal=changed||rule.trigger===AutomationTrigger.DEAL_CREATED;
+  const caseAssignment=rule.trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED;
+  const taskAssignment=rule.trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED;
+  const assignment=caseAssignment||taskAssignment;
+  const health=rule.trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED;
+  const imported=rule.trigger===AutomationTrigger.IMPORT_FINISHED;
+  const schedule=rule.trigger===AutomationTrigger.SCHEDULE_DUE;
+  const overdue=rule.trigger===AutomationTrigger.TASK_OVERDUE;
+  const needsAccount=deal||assignment||health;
   const [open,setOpen]=useState(false);
   const [sourceId,setSourceId]=useState(interaction?interactionId:"");
   const [accountId,setAccountId]=useState("");
-  const [version,setVersion]=useState(changed?"2":"1");
+  const [version,setVersion]=useState(changed||assignment?"2":"1");
+  const [previousAssignee,setPreviousAssignee]=useState("");
+  const [currentAssignee,setCurrentAssignee]=useState("");
+  const [previousTeam,setPreviousTeam]=useState("");
+  const [currentTeam,setCurrentTeam]=useState("");
+  const [previousBand,setPreviousBand]=useState("watch");
+  const [currentBand,setCurrentBand]=useState("at_risk");
+  const [previousScore,setPreviousScore]=useState("63");
+  const [currentScore,setCurrentScore]=useState("40");
+  const [importOutcome,setImportOutcome]=useState("partial");
+  const [total,setTotal]=useState("10");
+  const [succeeded,setSucceeded]=useState("9");
+  const [invalid,setInvalid]=useState("1");
+  const [checkpoint,setCheckpoint]=useState("10");
+  const [occurrence,setOccurrence]=useState(rule.scheduleStartMillis.toString());
   const [action,setAction]=useState("moved");
   const [previousStage,setPreviousStage]=useState("");
   const [stage,setStage]=useState("");
@@ -302,13 +325,28 @@ function RuleSimulation({rule,interactionId}:{rule:AutomationRule;interactionId:
   const [result,setResult]=useState<SimulateAutomationRuleResponse>();
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
-  if(!interaction&&!changed&&rule.trigger!==AutomationTrigger.DEAL_CREATED)return null;
+  if(!interaction&&!deal&&!assignment&&!health&&!imported&&!schedule&&!overdue)return null;
   const simulate=async()=>{
     setBusy(true);setError("");setResult(undefined);
     try {
       const response=await api.automations.simulateAutomationRule({
         ruleId:rule.ruleId,version:rule.version,
-        ...(interaction?{interactionId:sourceId.trim()}:{deal:{
+        ...(interaction?{interactionId:sourceId.trim()}:overdue?{overdueTaskId:sourceId.trim()}:
+          schedule?{scheduleOccurrenceMillis:BigInt(occurrence)}:health?{health:{
+            snapshotId:sourceId.trim(),accountId:accountId.trim(),previousBand,currentBand,
+            previousScore:BigInt(previousScore),currentScore:BigInt(currentScore)
+          }}:imported?{importResult:{
+            jobId:sourceId.trim(),sourceVersion:BigInt(version),outcome:importOutcome,
+            totalRows:BigInt(total),succeededRows:BigInt(succeeded),invalidRows:BigInt(invalid),checkpoint:BigInt(checkpoint)
+          }}:assignment?{[caseAssignment?"caseAssignment":"taskAssignment"]:{
+            recordId:sourceId.trim(),accountId:accountId.trim(),sourceVersion:BigInt(version),
+            ...(previousStage.trim()?{previousAssignment:previousStage.trim()}:{}),
+            ...(stage.trim()?{currentAssignment:stage.trim()}:{}),
+            ...(previousAssignee.trim()?{previousAssignee:previousAssignee.trim()}:{}),
+            ...(currentAssignee.trim()?{currentAssignee:currentAssignee.trim()}:{}),
+            ...(previousTeam.trim()?{previousTeam:previousTeam.trim()}:{}),
+            ...(currentTeam.trim()?{currentTeam:currentTeam.trim()}:{}),
+          }}:{deal:{
           dealId:sourceId.trim(),accountId:accountId.trim(),sourceVersion:BigInt(version),
           ...(changed?{change:{action,stageId:stage.trim(),status:status.trim(),
             ...(previousStage.trim()?{previousStageId:previousStage.trim()}:{}),
@@ -328,14 +366,41 @@ function RuleSimulation({rule,interactionId}:{rule:AutomationRule;interactionId:
     {open&&<form aria-label="Проверка без записи" onChange={()=>{setResult(undefined);setError("");}}
       onSubmit={event=>{event.preventDefault();void simulate();}}>
       <p>Проверка версии {rule.version.toString()} без создания запуска, задачи или квитанции.
-        {interaction?" Используйте доступное взаимодействие.":" Введите синтетические факты; они не читают и не изменяют сделку."}</p>
-      <TextField label={interaction?"Взаимодействие для симуляции":"ID условной сделки"} value={sourceId}
-        required disabled={busy} onChange={event=>setSourceId(event.target.value)}/>
-      {!interaction&&<>
-        <TextField label="ID условного клиента" value={accountId} required disabled={busy}
-          onChange={event=>setAccountId(event.target.value)}/>
-        <TextField label="Версия события" value={version} required disabled={busy}
-          onChange={event=>setVersion(event.target.value)}/>
+        {interaction?" Используйте доступное взаимодействие.":overdue?" Используйте доступную задачу; повторная обработка зависит от журнала исполнений.":schedule?" Проверяется условное наступление выбранного времени, не очередь исполнения.":" Введите синтетические факты; они не меняют исходные записи."}</p>
+      {!schedule&&<TextField label={interaction?"Взаимодействие для симуляции":overdue?"ID задачи":deal?"ID условной сделки":health?"ID условного снимка":imported?"ID условного импорта":"ID условной записи"} value={sourceId}
+        required disabled={busy} onChange={event=>setSourceId(event.target.value)}/>}
+      {needsAccount&&<TextField label="ID условного клиента" value={accountId} required disabled={busy}
+          onChange={event=>setAccountId(event.target.value)}/>}
+      {(deal||assignment||imported)&&<TextField label="Версия события" value={version} required disabled={busy}
+          onChange={event=>setVersion(event.target.value)}/>}
+      {schedule&&<TextField label="Время наступления (Unix мс)" value={occurrence} required disabled={busy}
+        onChange={event=>setOccurrence(event.target.value)}/>}
+      {assignment&&<>
+        <TextField label={caseAssignment?"Предыдущая очередь":"Предыдущий владелец"} value={previousStage} disabled={busy} onChange={event=>setPreviousStage(event.target.value)}/>
+        <TextField label={caseAssignment?"Текущая очередь":"Текущий владелец"} value={stage} disabled={busy} onChange={event=>setStage(event.target.value)}/>
+        <TextField label="Предыдущий исполнитель" value={previousAssignee} disabled={busy} onChange={event=>setPreviousAssignee(event.target.value)}/>
+        <TextField label="Текущий исполнитель" value={currentAssignee} disabled={busy} onChange={event=>setCurrentAssignee(event.target.value)}/>
+        <TextField label="Предыдущая команда" value={previousTeam} disabled={busy} onChange={event=>setPreviousTeam(event.target.value)}/>
+        <TextField label="Текущая команда" value={currentTeam} disabled={busy} onChange={event=>setCurrentTeam(event.target.value)}/>
+      </>}
+      {health&&<>
+        <SelectField label="Предыдущее состояние" value={previousBand} disabled={busy} onChange={event=>setPreviousBand(event.target.value)}>
+          <option value="healthy">Здоровый</option><option value="watch">Наблюдение</option><option value="at_risk">Риск</option>
+        </SelectField>
+        <SelectField label="Текущее состояние" value={currentBand} disabled={busy} onChange={event=>setCurrentBand(event.target.value)}>
+          <option value="healthy">Здоровый</option><option value="watch">Наблюдение</option><option value="at_risk">Риск</option>
+        </SelectField>
+        <TextField label="Предыдущая оценка" value={previousScore} required disabled={busy} onChange={event=>setPreviousScore(event.target.value)}/>
+        <TextField label="Текущая оценка" value={currentScore} required disabled={busy} onChange={event=>setCurrentScore(event.target.value)}/>
+      </>}
+      {imported&&<>
+        <SelectField label="Результат импорта" value={importOutcome} disabled={busy} onChange={event=>setImportOutcome(event.target.value)}>
+          <option value="completed">Завершён</option><option value="partial">Частичный</option><option value="rejected">Отклонён</option><option value="cancelled">Отменён</option>
+        </SelectField>
+        <TextField label="Всего строк" value={total} required disabled={busy} onChange={event=>setTotal(event.target.value)}/>
+        <TextField label="Успешные строки" value={succeeded} required disabled={busy} onChange={event=>setSucceeded(event.target.value)}/>
+        <TextField label="Ошибочные строки" value={invalid} required disabled={busy} onChange={event=>setInvalid(event.target.value)}/>
+        <TextField label="Обработанные строки" value={checkpoint} required disabled={busy} onChange={event=>setCheckpoint(event.target.value)}/>
       </>}
       {changed&&<>
         <SelectField label="Вид изменения" value={action} disabled={busy} onChange={event=>setAction(event.target.value)}>
@@ -349,7 +414,7 @@ function RuleSimulation({rule,interactionId}:{rule:AutomationRule;interactionId:
           onChange={event=>setPreviousStatus(event.target.value)}/>
         <TextField label="Текущий статус" value={status} required disabled={busy} onChange={event=>setStatus(event.target.value)}/>
       </>}
-      <Button type="submit" disabled={busy||!sourceId.trim()||(!interaction&&!accountId.trim())}>Проверить без записи</Button>
+      <Button type="submit" disabled={busy||(!schedule&&!sourceId.trim())||(schedule&&!occurrence.trim())||(needsAccount&&!accountId.trim())}>Проверить без записи</Button>
       {error&&<p role="alert">{error}</p>}
       {result&&<div role="status">
         <p>{result.eligibility===AutomationSimulationEligibility.RULE_DISABLED?"Правило отключено":

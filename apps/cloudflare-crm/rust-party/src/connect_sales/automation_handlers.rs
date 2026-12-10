@@ -17,9 +17,40 @@ impl auto_wire::AutomationService for AutomationV2Service {
         req: ServiceRequest<'_, auto_wire::SimulateAutomationRuleRequest>,
     ) -> ServiceResult<auto_wire::SimulateAutomationRuleResponse> {
         let input = req.to_owned_message();
-        let source = match (input.interaction_id.is_empty(), input.deal.as_option()) {
-            (false, None) => automation::PreviewSource::Interaction(&input.interaction_id),
-            (true, Some(deal)) => match deal.change.as_option() {
+        use crm_activities::automation::{
+            AssignmentChangeFacts, AutomationSource, HealthChangeFacts, ImportResultFacts,
+        };
+        let supplied = [
+            !input.interaction_id.is_empty(),
+            input.deal.as_option().is_some(),
+            input.case_assignment.as_option().is_some(),
+            input.task_assignment.as_option().is_some(),
+            input.health.as_option().is_some(),
+            input.import_result.as_option().is_some(),
+            input.schedule_occurrence_millis.is_some(),
+            !input.overdue_task_id.is_empty(),
+        ];
+        if supplied.into_iter().filter(|present| *present).count() != 1 {
+            return Err(ConnectError::invalid_argument(
+                "AUTOMATION_SIMULATION_SOURCE_REQUIRED",
+            ));
+        }
+        fn assignment_facts(
+            value: &auto_wire::AutomationSimulationAssignment,
+        ) -> AssignmentChangeFacts<'_> {
+            AssignmentChangeFacts {
+                previous: value.previous_assignment.as_deref(),
+                current: value.current_assignment.as_deref(),
+                previous_assignee: value.previous_assignee.as_deref(),
+                current_assignee: value.current_assignee.as_deref(),
+                previous_team: value.previous_team.as_deref(),
+                current_team: value.current_team.as_deref(),
+            }
+        }
+        let source = if !input.interaction_id.is_empty() {
+            automation::PreviewSource::Interaction(&input.interaction_id)
+        } else if let Some(deal) = input.deal.as_option() {
+            match deal.change.as_option() {
                 None => automation::PreviewSource::DealCreated {
                     deal_id: &deal.deal_id,
                     account_id: &deal.account_id,
@@ -37,12 +68,49 @@ impl auto_wire::AutomationService for AutomationV2Service {
                         status: &change.status,
                     },
                 },
-            },
-            _ => {
-                return Err(ConnectError::invalid_argument(
-                    "AUTOMATION_SIMULATION_SOURCE_REQUIRED",
-                ));
             }
+        } else if let Some(value) = input.case_assignment.as_option() {
+            automation::PreviewSource::Synthetic(AutomationSource::CaseAssignmentChanged {
+                case_id: &value.record_id,
+                account_id: &value.account_id,
+                source_version: value.source_version,
+                facts: assignment_facts(value),
+            })
+        } else if let Some(value) = input.task_assignment.as_option() {
+            automation::PreviewSource::Synthetic(AutomationSource::TaskAssignmentChanged {
+                task_id: &value.record_id,
+                account_id: &value.account_id,
+                source_version: value.source_version,
+                facts: assignment_facts(value),
+            })
+        } else if let Some(value) = input.health.as_option() {
+            automation::PreviewSource::Synthetic(AutomationSource::HealthThresholdCrossed {
+                snapshot_id: &value.snapshot_id,
+                account_id: &value.account_id,
+                source_version: 1,
+                facts: HealthChangeFacts {
+                    previous_band: &value.previous_band,
+                    current_band: &value.current_band,
+                    previous_score: value.previous_score,
+                    current_score: value.current_score,
+                },
+            })
+        } else if let Some(value) = input.import_result.as_option() {
+            automation::PreviewSource::Import {
+                job_id: &value.job_id,
+                source_version: value.source_version,
+                facts: ImportResultFacts {
+                    outcome: &value.outcome,
+                    total_rows: value.total_rows,
+                    succeeded_rows: value.succeeded_rows,
+                    invalid_rows: value.invalid_rows,
+                    checkpoint: value.checkpoint,
+                },
+            }
+        } else if let Some(value) = input.schedule_occurrence_millis {
+            automation::PreviewSource::Schedule(value)
+        } else {
+            automation::PreviewSource::Overdue(&input.overdue_task_id)
         };
         let preview = automation::simulate(
             &self.d1()?,

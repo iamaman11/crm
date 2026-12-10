@@ -1183,6 +1183,14 @@ async fn verify_run_request(
 /// Simulation accepts only immutable representative reads and synthetic facts.
 pub(super) enum PreviewSource<'a> {
     Interaction(&'a str),
+    Overdue(&'a str),
+    Schedule(i64),
+    Import {
+        job_id: &'a str,
+        source_version: i64,
+        facts: ImportResultFacts<'a>,
+    },
+    Synthetic(AutomationSource<'a>),
     DealCreated {
         deal_id: &'a str,
         account_id: &'a str,
@@ -1220,7 +1228,10 @@ pub(super) async fn simulate(
         .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RULE_NOT_FOUND"))?;
     let domain = check(&wire_input(&rule), version)?;
     let now = now_nanos();
-    let synthetic = !matches!(&source, PreviewSource::Interaction(_));
+    let synthetic = !matches!(
+        &source,
+        PreviewSource::Interaction(_) | PreviewSource::Overdue(_)
+    );
     let plan = match source {
         PreviewSource::Interaction(interaction_id) => {
             crm_activities::interactions::validate_identifier(interaction_id)
@@ -1230,6 +1241,73 @@ pub(super) async fn simulate(
                 .map_err(|_| storage())?
                 .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND"))?;
             domain.plan(AutomationSource::InteractionCreated(&original), now)
+        }
+        PreviewSource::Synthetic(source) => domain.plan(source, now),
+        PreviewSource::Import {
+            job_id,
+            source_version,
+            facts,
+        } => domain.plan(
+            AutomationSource::ImportFinished {
+                job_id,
+                account_id: &rule.import_account_id,
+                source_version,
+                facts,
+            },
+            now,
+        ),
+        PreviewSource::Schedule(occurrence_millis) => {
+            let start = rule.schedule_start_millis;
+            let interval = rule.schedule_interval_seconds * 1000;
+            let valid_occurrence = rule.trigger == "schedule_due"
+                && start > 0
+                && occurrence_millis >= start
+                && occurrence_millis <= 8_000_000_000_000
+                && if rule.schedule_calendar_frequency > 0 {
+                    calendar_occurrences(&wire_input(&rule))?.contains(&occurrence_millis)
+                } else {
+                    occurrence_millis == start
+                        || (interval > 0 && (occurrence_millis - start) % interval == 0)
+                };
+            if valid_occurrence {
+                let occurrence_id = format!("schedule-{occurrence_millis}");
+                // Hypothetical evaluation, not a dispatch or a receipt claim.
+                domain.plan(
+                    AutomationSource::ScheduleDue {
+                        occurrence_id: &occurrence_id,
+                        account_id: &rule.schedule_account_id,
+                        occurrence_millis,
+                    },
+                    now.max(occurrence_millis * 1_000_000),
+                )
+            } else {
+                Ok(None)
+            }
+        }
+        PreviewSource::Overdue(task_id) => {
+            crm_activities::interactions::validate_identifier(task_id)
+                .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+            let task = activity_tasks::stored(db, tenant, task_id)
+                .await
+                .map_err(|_| storage())?
+                .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND"))?;
+            let generated_by_automation = bind(
+                db,
+                "SELECT task_id FROM crm_activity_automation_runs WHERE tenant=? AND task_id=? LIMIT 1",
+                &[JsValue::from_str(tenant), JsValue::from_str(task_id)],
+            )
+            .map_err(|_| storage())?
+            .first::<serde_json::Value>(None)
+            .await
+            .map_err(|_| storage())?
+            .is_some();
+            domain.plan(
+                AutomationSource::TaskOverdue {
+                    task: &task,
+                    generated_by_automation,
+                },
+                now,
+            )
         }
         PreviewSource::DealCreated {
             deal_id,
