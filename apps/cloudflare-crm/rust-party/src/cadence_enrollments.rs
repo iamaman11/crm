@@ -357,9 +357,11 @@ pub(super) async fn enroll(db: &D1Database, op: Mutation<'_>, input: Input) -> R
             let segment = super::marketing_segments::get(db, tenant, segment_id, Some(version))
                 .await?
                 .ok_or_else(missing)?;
-            if !segment.members.iter().any(|m| {
-                m.account_id == input.account_id && m.party_id == input.party_id
-            }) {
+            if !segment
+                .members
+                .iter()
+                .any(|m| m.account_id == input.account_id && m.party_id == input.party_id)
+            {
                 return Err(forbidden());
             }
         }
