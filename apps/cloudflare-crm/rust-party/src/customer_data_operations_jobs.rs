@@ -4219,7 +4219,8 @@ pub(super) async fn prepare_privacy_export_row_dispositions(
              JOIN crm_customer_data_export_chunks c ON c.tenant=o.tenant AND c.job_id=o.job_id
               AND c.chunk_index=json_extract(o.state,'$.artifact_chunk_index')
              WHERE s.tenant=? AND s.party_id=? AND s.job_id>? AND j.status='completed'
-              AND json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL
+              AND (json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL
+               OR json_extract(j.state,'$.specification.scope.privacy_subject.party_id')=s.party_id)
              ORDER BY s.job_id LIMIT 100",
             &[
                 JsValue::from_str(tenant),
@@ -4276,8 +4277,63 @@ pub(super) async fn prepare_privacy_export_row_dispositions(
             let size_bytes = row.execution.size_bytes.ok_or_else(invalid)?;
             // Decode and compare the actual original bytes, not just IDs.
             privacy_export_execution_inventory(tenant, &item, row.execution)?;
+            let job = read_export_job(db, tenant, &row.job_id)
+                .await?
+                .ok_or_else(invalid)?;
+            let mut entries = vec![stage, chunk];
+            let mut artifact_id = None;
+            let mut artifact_sha256 = None;
+            let mut artifact_size = None;
+            let mut header_sha256 = None;
+            let mut header_size = None;
+            if let Some(subject) = job.specification().scope().privacy_subject() {
+                if subject.party_id().as_str() != party_id || index != 1 {
+                    return Err(invalid());
+                }
+                let artifact = job.artifact().ok_or_else(invalid)?;
+                let Some(artifact_action) = find(
+                    "crm.customer-data-operations.subject-export-artifact",
+                    artifact.artifact_id().as_str(),
+                    PlannedPrivacyAction::Delete,
+                ) else {
+                    continue;
+                };
+                let items = export_selection_items(db, tenant, &row.job_id).await?;
+                let chunks = export_chunks(db, tenant, &row.job_id).await?;
+                if items.len() != 1
+                    || items[0] != item
+                    || chunks.len() != 2
+                    || chunks[0].chunk_index != 0
+                    || chunks[1].chunk_index != index
+                {
+                    return Err(invalid());
+                }
+                let header = unhex(&chunks[0].chunk_hex)?;
+                let payload = unhex(&chunks[1].chunk_hex)?;
+                if header != export_header(&job)?
+                    || hex(Sha256::digest(&header)) != chunks[0].chunk_sha256
+                    || header.len() != chunks[0].size_bytes as usize
+                    || hex(Sha256::digest(&payload)) != chunk_sha256
+                    || payload.len() != size_bytes as usize
+                {
+                    return Err(invalid());
+                }
+                let mut bytes = header;
+                bytes.extend_from_slice(&payload);
+                if bytes.len() as u64 != artifact.size_bytes()
+                    || hex(Sha256::digest(&bytes)) != artifact.content_sha256()
+                {
+                    return Err(invalid());
+                }
+                artifact_id = Some(artifact.artifact_id().as_str().to_owned());
+                artifact_sha256 = Some(artifact.content_sha256().to_owned());
+                artifact_size = Some(artifact.size_bytes());
+                header_sha256 = Some(chunks[0].chunk_sha256.clone());
+                header_size = Some(chunks[0].size_bytes);
+                entries.push(artifact_action);
+            }
             let mut effects = Vec::new();
-            for entry in [stage, chunk] {
+            for entry in entries {
                 let attempt = PrivacyOwnerActionAttempt::build(
                     retention.tenant_id().clone(),
                     retention.privacy_case_id().clone(),
@@ -4313,6 +4369,11 @@ pub(super) async fn prepare_privacy_export_row_dispositions(
                 "chunk_index": index,
                 "chunk_sha256": chunk_sha256,
                 "size_bytes": size_bytes,
+                "artifact_id": artifact_id,
+                "artifact_sha256": artifact_sha256,
+                "artifact_size": artifact_size,
+                "header_sha256": header_sha256,
+                "header_size": header_size,
                 "effects": effects
             }));
         }
@@ -4751,6 +4812,47 @@ pub(super) async fn privacy_scope_inventory(
                     return Err(invalid());
                 }
                 let chunks = export_chunks(db, tenant, &row.id).await?;
+                #[derive(Deserialize)]
+                struct DisposedArtifact {
+                    artifact_id: String,
+                    artifact_sha256: String,
+                    artifact_size: u64,
+                }
+                let disposed = bind(
+                    db,
+                    "SELECT json_extract(state,'$.artifact_id') AS artifact_id,
+                     json_extract(state,'$.artifact_sha256') AS artifact_sha256,
+                     json_extract(state,'$.artifact_size') AS artifact_size
+                     FROM crm_privacy_export_row_dispositions WHERE tenant=? AND job_id=?
+                      AND json_extract(state,'$.artifact_id') IS NOT NULL",
+                    &[JsValue::from_str(tenant), JsValue::from_str(&row.id)],
+                )?
+                .first::<DisposedArtifact>(None)
+                .await?;
+                if let Some(proof) = disposed {
+                    if proof.artifact_id != artifact.artifact_id().as_str()
+                        || proof.artifact_sha256 != artifact.content_sha256()
+                        || proof.artifact_size != artifact.size_bytes()
+                        || !chunks.is_empty()
+                    {
+                        return Err(invalid());
+                    }
+                    resources.push(
+                        ScopeResource::new(
+                            "crm.customer-data-operations.subject-export-artifact",
+                            RecordId::try_new(proof.artifact_id).map_err(|_| invalid())?,
+                            2,
+                            DataClass::Personal,
+                            EvidenceClass::ImmutableRequiredEvidence,
+                            RetentionPolicyId::try_new(artifact.retention_policy_id())
+                                .map_err(|_| invalid())?,
+                        )
+                        .map_err(|_| invalid())?,
+                    );
+                    subject_exports.insert(row.id.clone());
+                    after_job = row.id;
+                    continue;
+                }
                 let mut bytes = Vec::new();
                 for (index, chunk) in chunks.iter().enumerate() {
                     let part = unhex(&chunk.chunk_hex)?;
