@@ -57,6 +57,7 @@ import {verifyCatalogPricebook} from "./catalog.mts";
 import {verifyCustomerSuccess} from "./customer-success.mts";
 import {verifyRetentionPortfolioScale} from "./retention-portfolio.mts";
 import {verifyScheduledReportDelivery} from "./report-delivery.mts";
+import {verifyBusinessReport} from "./business-report.mts";
 import {verifyCustomerSuccessRenewals} from "./customer-success-renewals.mts";
 import {verifyCustomerSuccessRenewalUpgrade} from "./customer-success-renewal-upgrade.mts";
 import {typedBrowser} from "./typed-browser.mts";
@@ -529,6 +530,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
     "report-delivery-viewer@example.test","tenant-a","viewer",
     "report-delivery-stale@example.test","tenant-a","viewer");
+  await verifyBusinessReport({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId:quoteAccountId});
   await verifyScheduledReportDelivery({dispatch:rpcFetch,sql,admin,viewer:jwt("report-delivery-viewer@example.test"),
     stale:jwt("report-delivery-stale@example.test"),tenantB,runScheduled});
 

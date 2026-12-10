@@ -4,6 +4,7 @@ import {api,dateText} from "./api";
 import {QueryNotice,useQuery} from "./hooks";
 import {AccountPicker} from "./Pickers";
 import {RetentionCohortTable} from "./RetentionCohortTable";
+import {BusinessReportBuilder} from "./BusinessReportBuilder";
 import {orderEconomicsHref,projectHref,serviceReportHref,validEconomicsSelection,customerSuccessHref} from "./routes";
 import type {EconomicsSelection} from "./routes";
 
@@ -77,6 +78,7 @@ export function BusinessPortfolio(){
       <Button type="submit" disabled={!valid||pending}>Рассчитать клиентский портфель</Button>
     </form>
     {scope&&<>
+      <BusinessReportBuilder key={scope.accountId+":"+scope.start+":"+scope.end} accountId={scope.accountId} start={scope.start} end={scope.end}/>
       <p>Область: {account||"Все доступные клиенты"} · {scope.start} — {scope.end} UTC. Источники прочитаны независимо, не единый исторический снимок. Стоимость заказов и проектные затраты не складываются.</p>
       <section aria-label="Портфель заказов"><h3>Заказы, созданные в периоде</h3><QueryNotice query={orders}/>
         {o&&<><p>Формула v{o.formulaVersion} · прочитано {new Date(Number(o.readCompletedAtUnixNanos/1000000n)).toISOString()} · снимок {o.sourceFingerprint.slice(0,12)}. Минимальные единицы, без FX.</p><CurrencyRows report={o}/></>}
