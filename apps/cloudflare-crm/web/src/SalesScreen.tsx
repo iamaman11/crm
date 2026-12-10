@@ -1,4 +1,6 @@
 import {QuoteGrantPanel} from "./QuoteGrantPanel";
+import {useSalesBulk,SalesBulkPanel} from "./SalesBulkMove";
+import {MAX_BULK_SELECTION} from "./ownerBulk";
 import {useCallback,useEffect,useRef,useState} from "react";
 import type {ReactNode} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
@@ -342,8 +344,12 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   const refreshSales=async()=>{
     await Promise.all([query.reload(),allDealsQuery.reload(),metricsQuery.reload()]);
   };
+  const bulkBlocked=mutation.busy||mutation.pending||pipelineMutation.busy||pipelineMutation.pending||viewMutation.busy||viewMutation.pending||editorMode!==null||pipelineEditor!==null||createViewOpen;
+  const bulk=useSalesBulk(activePipeline,bulkBlocked,async()=>{
+    setDetailRevision(value=>value+1);setStageCursors(EMPTY_STAGE_CURSORS);setAllDealsCursor("");await refreshSales();
+  });
   const open=async(dealId:string,mode:"edit"|"advance"|"close"|"reopen",droppedOn="")=>{
-    if(mutation.busy||mutation.pending)return;
+    if(mutation.busy||mutation.pending||bulk.busy)return;
     const value=await editorRead.run(async signal=>{
       const response=await api.deals.getDeal({dealId},{signal});
       if(!response.deal||!response.capabilities)throw Error("Сделка или полномочия недоступны");
@@ -712,6 +718,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       {allDealsCursor&&<Button variant="secondary" disabled={allDealsQuery.busy}
         onClick={()=>setAllDealsCursor("")}>К началу списка</Button>}
     </section>}
+    <SalesBulkPanel batch={bulk} pipeline={activePipeline} blocked={bulkBlocked}/>
     {!activePipeline&&pipelines.length>0&&<p>Для работы с Kanban выберите конкретную воронку. Общий обзор показывает все сделки без выбора этапа.</p>}
     {activePipeline&&<>
       <p>Перетащите открытую сделку в следующий этап. Для клавиатуры или сенсорного экрана используйте «Изменить этап» и подтвердите переход в единой форме. Суммы по валютам рассчитаны сервером по всем подходящим сделкам этапа, независимо от страницы карточек.</p>
@@ -720,7 +727,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       {columns.map(stage=>{
         const boardPage=query.data?.find(entry=>entry.stageId===stage.stageId);
         const source=columns.find(s=>s.stageId===draggingDeal?.stageId);
-        const acceptsDrop=!!draggingDeal&&draggingDeal.pipelineId===activePipeline.pipelineId&&
+        const acceptsDrop=!bulk.busy&&!!draggingDeal&&draggingDeal.pipelineId===activePipeline.pipelineId&&
           !activePipeline.archived&&!stage.archived&&!!source&&
           (stage.ordinal>source.ordinal&&(source.rules?.forwardMode!==PipelineStageForwardMode.NEXT_ACTIVE||
             columns.find(s=>!s.archived&&s.ordinal>source.ordinal)?.stageId===stage.stageId)||
@@ -751,6 +758,10 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
             {boardPage.currencyTotals.length===0&&<p>Суммы не указаны</p>}
           </div>}
           {boardPage?.deals.map(d=><Card key={d.dealId} title={d.name}>
+            {boardPage.dealCapabilities.find(p=>p.dealId===d.dealId)?.capabilities?.advance&&d.status===DealStatus.OPEN&&!activePipeline.archived&&
+              <label><input type="checkbox" aria-label={"Выбрать сделку "+d.name} checked={bulk.selected.some(deal=>deal.dealId===d.dealId)}
+                disabled={bulk.locked||bulkBlocked||query.busy||!!query.error||(!bulk.selected.some(deal=>deal.dealId===d.dealId)&&bulk.selected.length>=MAX_BULK_SELECTION)}
+                onChange={event=>bulk.change(d,event.target.checked)}/> Выбрать для перемещения</label>}
             <Button variant="secondary" onClick={()=>setExpandedDeal(old=>old===d.dealId?"":d.dealId)}>
               {expandedDeal===d.dealId?"Свернуть":"Раскрыть карточку"}
             </Button>{" "}
