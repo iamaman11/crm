@@ -482,20 +482,43 @@ export async function verifyBrowserServiceRouting({
   await expect(exception.getByText(/Профиль маршрутизации ответственного отключён/)).toBeVisible();
   await reloadDocument();
   await expect(exception.getByText(/Профиль маршрутизации ответственного отключён/)).toBeVisible();
+  const workloadRpc="**"+fixtureRpcPath(routing.getQueueWorkload);
+  const refreshExceptions=exceptions.getByRole("button",{name:"Обновить: Обращения и SLA",exact:true});
+  await page.route(workloadRpc,route=>route.abort());
+  await refreshExceptions.click();
+  await expect(exception.getByText(/Нагрузка сотрудника не подтверждена/)).toBeVisible();
+  await expect(exceptions.getByText(/Неполные сведения:/)).toBeVisible();
+  await expect(exception.getByText(/Профиль маршрутизации ответственного отключён/)).toHaveCount(0);
+  await page.unroute(workloadRpc);
+  await refreshExceptions.click();
+  await expect(exception.getByText(/Профиль маршрутизации ответственного отключён/)).toBeVisible();
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA),before);
   await exception.getByRole("link").click();
   await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
   await profileForm.getByLabel("Сотрудник",{exact:true}).selectOption(adminIdentity);
   await profileForm.getByLabel("Активность",{exact:true}).selectOption("true");
+  await profileForm.getByLabel("Навыки сотрудника",{exact:true}).selectOption([]);
+  await mutate(profileForm.getByRole("button",{name:"Сохранить профиль",exact:true}),routing.setMemberRoutingProfile);
+  await page.goto(exceptionsUrl.toString());
+  const skillAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA);
+  await expect(exception.getByText(/У ответственного отсутствует обязательный навык/)).toBeVisible();
+  await reloadDocument();
+  await expect(exception.getByText(/У ответственного отсутствует обязательный навык/)).toBeVisible();
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA),skillAudit);
+  await exception.getByRole("link").click();
+  await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
+  await profileForm.getByLabel("Сотрудник",{exact:true}).selectOption(adminIdentity);
+  await profileForm.getByLabel("Навыки сотрудника",{exact:true}).selectOption(skillId);
   await mutate(profileForm.getByRole("button",{name:"Сохранить профиль",exact:true}),routing.setMemberRoutingProfile);
   await page.goto(exceptionsUrl.toString());
   await expect(exceptions.getByRole("button",{name:"Обновить: Обращения и SLA",exact:true})).toBeEnabled();
   await expect(exceptions.getByText(/Проверено исходных записей на странице:/)).toBeVisible();
   await expect(exception.getByText(/Профиль маршрутизации ответственного отключён/)).toHaveCount(0);
+  await expect(exception.getByText(/У ответственного отсутствует обязательный навык/)).toHaveCount(0);
   assert.deepEqual((await sql("SELECT assignee,version FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0],row);
   await page.goto(sourceUrl);
   await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
-  checkpoint("W10C supervisor reads original disabled routing profile, reload and recovery without Case mutation");
+  checkpoint("W10C supervisor routing profile, missing required skill, failed workload read, reload and recovery without Case mutation");
 }
 
 export async function verifyBrowserServiceRoutingViewer(page:Page){

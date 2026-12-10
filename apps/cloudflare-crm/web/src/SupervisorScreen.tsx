@@ -74,8 +74,26 @@ function CaseExceptions({teamId,active,teams}:{teamId:string;active:ReadonlySet<
           routingUnknown=true;reasons.push("Нагрузка сотрудника не подтверждена");
         }else{
           const candidate=workload.value.candidates.find(value=>value.memberEmail===owner);
-          if(candidate?.exclusionReason===RoutingExclusionReason.PROFILE_INACTIVE)
+          if(!candidate){
+            routingUnknown=true;
+            reasons.push("Ответственный отсутствует в сведениях маршрутизации");
+          }else if(candidate.exclusionReason===RoutingExclusionReason.PROFILE_INACTIVE){
             reasons.push("Профиль маршрутизации ответственного отключён");
+          }else if(workload.value.policyConfigured&&workload.value.policyActive&&workload.value.policyCurrent){
+            // Manual assignment without a configured policy is legitimate.
+            // When a current policy exists, report its authoritative exclusion
+            // without treating the existing assignment as a failed mutation.
+            switch(candidate.exclusionReason){
+              case RoutingExclusionReason.PROFILE_NOT_CONFIGURED:
+                reasons.push("Профиль маршрутизации ответственного не настроен");break;
+              case RoutingExclusionReason.CAPACITY_NOT_CONFIGURED:
+                reasons.push("Лимит нагрузки ответственного не настроен");break;
+              case RoutingExclusionReason.MISSING_REQUIRED_SKILL:
+                reasons.push("У ответственного отсутствует обязательный навык");break;
+              case RoutingExclusionReason.SKILL_VERSION_STALE:
+                reasons.push("Требуется обновить версию навыка ответственного");break;
+            }
+          }
           // Exactly at capacity is valid for already assigned work.
           if(candidate&&candidate.capacity>0n&&candidate.openCaseCount>candidate.capacity){
             overloaded=true;
