@@ -127,17 +127,16 @@ impl wire::PurposeContactService for PurposeContactV2Service {
         let db = self.db()?;
         let row = owner::get(&db, &self.actor.tenant, &input.intent_id).await?;
         let mut confirmed = None;
-        if let Some(key) = input.receipt_idempotency_key {
-            if let Some(saved) = owner::receipt(&db, &self.actor.tenant, &key).await? {
-                if saved.intent_id == input.intent_id {
-                    confirmed = Some(core_v2::MutationCommitEvidence {
-                        request_id: self.request_id.clone(),
-                        resource_version: saved.resource_version()?,
-                        original_request_id: saved.request_id,
-                        ..Default::default()
-                    });
-                }
-            }
+        if let Some(key) = input.receipt_idempotency_key
+            && let Some(saved) = owner::receipt(&db, &self.actor.tenant, &key).await?
+            && saved.intent_id == input.intent_id
+        {
+            confirmed = Some(core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                resource_version: saved.resource_version()?,
+                original_request_id: saved.request_id,
+                ..Default::default()
+            });
         }
         RpcResponse::ok(wire::GetPurposeContactResponse {
             intent: Some(projection(row)?).into(),
