@@ -29,6 +29,7 @@ import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/ac
 import {PartyRelationshipService} from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import {AutomationService} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {DomainErrorDetailSchema, MutationCommitOutcome} from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import {decodeFixtureDetail, decodeFixtureRpcOutput, fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -4379,10 +4380,28 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(localizedEditor.getByLabel("Zdarzenie uruchamiające",{exact:true})).toBeVisible();
        await expect(localizedEditor.getByRole("group",{name:"Grupa 1",exact:true}).getByLabel("Fakt",{exact:true})).toBeVisible();
        await expect(localizedEditor.getByRole("button",{name:"Opublikuj regułę",exact:true})).toBeVisible();
-       await expect(page.getByRole("button",{name:"Symulacja reguły",exact:true}).first()).toBeVisible();
-       await expect(page.getByRole("button",{name:"Porównaj wersje",exact:true}).first()).toBeVisible();
-       await page.getByRole("button",{name:"Porównaj wersje",exact:true}).first().click();
-       await expect(page.getByLabel("Numer wersji do porównania",{exact:true})).toBeVisible();
+       // The automation scenario runs later. Publish a disabled, isolated
+       // fixture in this scenario instead of assuming another test's rule.
+       await localizedEditor.getByRole("group",{name:"Grupa 1",exact:true}).getByRole("button",{name:"Usuń warunek",exact:true}).click();
+       const localizedRuleTitle="W10 locale rule "+runId;
+       await localizedEditor.getByLabel("Tytuł nowego zadania",{exact:true}).fill(localizedRuleTitle);
+       await localizedEditor.getByLabel("Przypisz aktywnemu pracownikowi",{exact:true}).selectOption("native-viewer@example.test");
+       await expect(localizedEditor.getByLabel("Aktywuj regułę",{exact:true})).not.toBeChecked();
+       await mutation(localizedEditor.getByRole("button",{name:"Opublikuj regułę",exact:true}),AutomationService.method.putAutomationRule);
+       const localizedRuleRows=await sql("SELECT id,version,enabled FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,localizedRuleTitle);
+       assert.equal(localizedRuleRows.length,1);
+       assert.equal(localizedRuleRows[0]?.version,1);
+       assert.equal(localizedRuleRows[0]?.enabled,0);
+       const localizedRuleId=string(localizedRuleRows[0]?.id);
+       const localizedRule=page.getByRole("region",{name:"Правило "+localizedRuleId,exact:true});
+       await localizedRule.getByRole("button",{name:"Symulacja reguły",exact:true}).click();
+       await expect(localizedRule.getByLabel("Interakcja do symulacji",{exact:true})).toBeVisible();
+       await expect(localizedRule.getByRole("button",{name:"Sprawdź bez zapisu",exact:true})).toBeVisible();
+       await localizedRule.getByRole("button",{name:"Porównaj wersje",exact:true}).click();
+       await expect(localizedRule.getByLabel("Numer wersji do porównania",{exact:true})).toBeVisible();
+       await expect(localizedRule.getByText("Ustawienia są zgodne.",{exact:true})).toBeVisible();
+       assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?",tenantA,localizedRuleId))[0]?.n,0);
+       checkpoint("W10 localized published rule controls and read-only revision comparison");
        await navigate("admin-studio","Администрирование");
        await page.setViewportSize({width:390,height:844});
        assert.ok(await page.getByRole("region",{name:"Настройки рабочей области"}).evaluate(el=>el.getBoundingClientRect().width<=innerWidth+1));

@@ -767,8 +767,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             status,
             with_history_errors: input.with_history_errors,
         };
-        let mut rows =
-            automation::list_runs(&db, &self.actor, &criteria, after, size + 1).await?;
+        let mut rows = automation::list_runs(&db, &self.actor, &criteria, after, size + 1).await?;
         let next = if rows.len() > size as usize {
             rows.truncate(size as usize);
             rows.last()
