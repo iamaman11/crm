@@ -4558,8 +4558,8 @@ pub(super) async fn prepare_privacy_export_row_dispositions(
         for row in rows {
             let item =
                 decode_export_selection_item_state(row.state.as_bytes()).map_err(sdk_error)?;
-            let outcome = decode_export_execution_outcome_state(row.outcome_state.as_bytes())
-                .map_err(sdk_error)?;
+            let outcome =
+                decode_export_execution_outcome_state(row.outcome_state.as_bytes()).map_err(sdk_error)?;
             if row.job_id <= after
                 || item.job_id().as_str() != row.job_id
                 || item.party_id().as_str() != party_id

@@ -443,7 +443,7 @@ CREATE TRIGGER crm_privacy_export_row_disposition_completion_guard
     AND ((json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL
       AND json_extract(x.value,'$.artifact_id') IS NULL)
      OR (json_extract(j.state,'$.specification.scope.privacy_subject.party_id')=s.party_id
-      AND json_extract(j.state,'$.artifact.artifact_id')=json_extract(x.value,'$.artifact_id')
+      AND json_extract(j.state,'$.artifact.file_id')=json_extract(x.value,'$.artifact_id')
       AND json_extract(j.state,'$.artifact.content_sha256')=json_extract(x.value,'$.artifact_sha256')
       AND json_extract(j.state,'$.artifact.size_bytes')=json_extract(x.value,'$.artifact_size')
       AND k.chunk_index=1
@@ -472,7 +472,7 @@ CREATE TRIGGER crm_privacy_export_row_disposition_completion_guard
     AND j.status='completed' AND json_extract(x.value,'$.chunk_index')=0
     AND json_extract(x.value,'$.stage_id') IS NULL AND json_extract(x.value,'$.chunk_id') IS NULL
     AND json_extract(j.state,'$.specification.scope.privacy_subject.party_id')=s.party_id
-    AND json_extract(j.state,'$.artifact.artifact_id')=json_extract(x.value,'$.artifact_id')
+    AND json_extract(j.state,'$.artifact.file_id')=json_extract(x.value,'$.artifact_id')
     AND json_extract(j.state,'$.artifact.content_sha256')=json_extract(x.value,'$.artifact_sha256')
     AND json_extract(j.state,'$.artifact.size_bytes')=json_extract(x.value,'$.artifact_size')
     AND json_extract(o.state,'$.outcome_kind') IN ('excluded_not_visible','excluded_version_changed','excluded_unavailable')
