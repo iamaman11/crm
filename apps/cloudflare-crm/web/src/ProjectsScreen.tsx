@@ -1,8 +1,8 @@
 import {useCallback,useState} from "react";
 import type {FormEvent} from "react";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import {MemberRole,ProjectKind,ProjectStatus,ProjectRecordKind,AutomationTrigger,AutomationRunStatus,AutomationCalendarFrequency,TaskStatus} from "@ultimate-crm/client/cloudflare";
-import type {Project,Milestone} from "@ultimate-crm/client/cloudflare";
+import {MemberRole,ProjectKind,ProjectStatus,ProjectRecordKind,AutomationTrigger,AutomationRunStatus,AutomationCalendarFrequency,TaskStatus,OperationalFieldKind} from "@ultimate-crm/client/cloudflare";
+import type {Project,Milestone,OperationalCaseField,OperationalCase} from "@ultimate-crm/client/cloudflare";
 import {api,newId,field,dateText,timestamp} from "./api";
 import {useMutation,useQuery,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {AccountPicker,AccountName} from "./Pickers";
@@ -56,6 +56,7 @@ function ProjectSummary({project,selection,choices}:{project:Project;selection:P
   const complete=project.milestones.filter(m=>m.completedAt).length;
   return <Card title={project.details?.title??"Проект"}>
     <p>{statusLabel(project.status)} · {kindLabel(project.kind)} · этапы {complete}/{project.milestones.length}</p>
+    {project.operationalCase&&<p>Рабочее дело: {project.operationalCase.title} · v{project.operationalCase.typeVersion.toString()}</p>}
     <p>Клиент: <AccountName accountId={project.accountId}/> · {ownerLabel(project.details?.owner,choices)}</p>
     <p>Срок: {dateText(project.details?.deadline)} · обновлён {dateText(project.updatedAt)}</p>
     <a href={projectHref({...selection,projectId:project.projectId})}>Открыть проект</a>
@@ -212,6 +213,62 @@ function RecurringTasks({accountId,admin}:{accountId:string;admin:boolean}) {
       </li>)}</ul></>}
   </section>;
 }
+type CaseField=Pick<OperationalCaseField,"fieldId"|"label"|"kind"|"required">;
+const fieldKinds=[OperationalFieldKind.TEXT,OperationalFieldKind.FLAG] as const;
+function CaseFieldEditor({initial,onChanged}:{initial:readonly CaseField[];onChanged:()=>void}) {
+  const [rows,setRows]=useState<CaseField[]>(()=>initial.map(f=>({...f})));
+  return <section aria-label="Поля типа рабочего дела">
+    <h4>Дополнительные поля рабочего дела</h4>
+    <p>Без дополнительных полей это обычный повторяемый шаблон. До 12 полей, текст до 240 байт или ответ «Да / Нет».</p>
+    {rows.map((row,index)=><FormGrid key={row.fieldId}>
+      <input type="hidden" name="caseFieldId" value={row.fieldId}/>
+      <TextField name={"caseLabel/"+row.fieldId} label={"Название поля "+(index+1)} required maxLength={120} defaultValue={row.label}/>
+      <SelectField name={"caseKind/"+row.fieldId} label={"Тип поля "+(index+1)} defaultValue={row.kind}>
+        <option value={OperationalFieldKind.TEXT}>Текст</option><option value={OperationalFieldKind.FLAG}>Да / Нет</option>
+      </SelectField>
+      <label><input type="checkbox" name={"caseRequired/"+row.fieldId} defaultChecked={row.required}/> Обязательное поле</label>
+      <Button type="button" variant="secondary" onClick={()=>{setRows(old=>old.filter(f=>f.fieldId!==row.fieldId));onChanged();}}>Удалить поле {index+1}</Button>
+    </FormGrid>)}
+    <Button type="button" variant="secondary" disabled={rows.length>=12} onClick={()=>{setRows(old=>[...old,{fieldId:newId(),label:"",kind:OperationalFieldKind.TEXT,required:false}]);onChanged();}}>Добавить поле рабочего дела</Button>
+  </section>;
+}
+function readCaseFields(data:FormData):CaseField[] {
+  return data.getAll("caseFieldId").map(raw=>{
+    const fieldId=String(raw);
+    return {fieldId,label:field(data,"caseLabel/"+fieldId),kind:enumValue(field(data,"caseKind/"+fieldId),fieldKinds,"Тип поля"),required:data.has("caseRequired/"+fieldId)};
+  });
+}
+function CaseIntake({fields}:{fields:readonly CaseField[]}) {
+  return <FormGrid>{fields.map(f=>f.kind===OperationalFieldKind.TEXT?
+    <TextField key={f.fieldId} label={f.label} name={"caseValue/"+f.fieldId} required={f.required} maxLength={240}/>:
+    <SelectField key={f.fieldId} label={f.label} name={"caseValue/"+f.fieldId} required={f.required}><option value="">Не указано</option><option value="yes">Да</option><option value="no">Нет</option></SelectField>)}</FormGrid>;
+}
+type CaseValue={fieldId:string;value:{case:"text";value:string}|{case:"flag";value:boolean}};
+function readCaseValues(fields:readonly CaseField[],data:FormData):CaseValue[] {
+  const result:CaseValue[]=[];
+  for(const f of fields){
+    const value=field(data,"caseValue/"+f.fieldId);
+    if(!value){if(f.required)throw Error("Заполните обязательное поле: "+f.label);continue;}
+    if(f.kind===OperationalFieldKind.TEXT){
+      if(new TextEncoder().encode(value).length>240)throw Error("Текст поля слишком длинный: "+f.label);
+      result.push({fieldId:f.fieldId,value:{case:"text",value}});
+    }else if(f.kind===OperationalFieldKind.FLAG&&(value==="yes"||value==="no")){
+      result.push({fieldId:f.fieldId,value:{case:"flag",value:value==="yes"}});
+    }else throw Error("Некорректное значение поля: "+f.label);
+  }
+  return result;
+}
+function OperationalCaseSummary({instance}:{instance:OperationalCase}){
+  return <Card title="Рабочее дело">
+    <p>Тип: {instance.title} · версия типа {instance.typeVersion.toString()}</p>
+    <p>Исходные значения зафиксированы при регистрации. Состояние, исполнители и этапы — в этом проекте.</p>
+    <dl>{instance.fields.map(f=>{
+      const value=instance.values.find(v=>v.fieldId===f.fieldId)?.value;
+      return <div key={f.fieldId}><dt>{f.label}</dt><dd>{value?.case==="text"?value.value:value?.case==="flag"?value.value?"Да":"Нет":"Не указано"}</dd></div>;
+    })}</dl>
+  </Card>;
+}
+
 function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Project;choices:Choices;admin:boolean;mutation:Mutation;refresh:()=>Promise<unknown>}) {
   const busy=mutation.busy||mutation.pending;
   const editable=admin&&p.status!==ProjectStatus.COMPLETED&&p.status!==ProjectStatus.CANCELLED;
@@ -248,7 +305,7 @@ function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Proje
     const target=template?.templateId??draftTemplate;
     const title=field(data,"title");
     return prepareMutation(api.projects.publishWorkTemplate,{
-      templateId:target,title,workstreams:p.workstreams.map(s=>({workstreamId:s.workstreamId,title:s.title})),
+      templateId:target,title,caseFields:readCaseFields(data),workstreams:p.workstreams.map(s=>({workstreamId:s.workstreamId,title:s.title})),
       milestones:p.milestones.map(m=>({milestoneId:m.milestoneId,workstreamId:m.workstreamId,title:m.title,dependencyIds:m.dependencyIds,
         checklist:m.checklist.map(c=>({itemId:c.itemId,title:c.title,completed:false}))})),
       precondition:{idempotencyKey:mutation.key,...(template?{expectedVersion:template.version}:{})}
@@ -267,6 +324,7 @@ function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Proje
           <fieldset disabled={busy}><DetailFields project={p} choices={choices}/><Button type="submit">Сохранить</Button></fieldset>
         </form></details></>}
     </Card>
+    {p.operationalCase&&<OperationalCaseSummary instance={p.operationalCase}/>}
     <Card title="Рабочие направления и этапы">
       <QueryNotice query={tasks}/><Button variant="secondary" disabled={tasks.busy||busy} onClick={()=>void tasks.reload().catch(()=>{})}>Обновить связанные задачи</Button>
       {p.workstreams.length===0&&<p>Пока нет направлений.</p>}
@@ -341,16 +399,21 @@ function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Proje
     </Card>
     <Card title="Повторяемые работы и шаблоны"><RecurringTasks accountId={p.accountId} admin={admin}/><QueryNotice query={templates}/>
       {p.applications.map(a=><p key={a.applicationId}>{templates.data?.find(t=>t.templateId===a.templateId)?.title??"Шаблон"} · версия {a.templateVersion.toString()} · период {a.periodKey}</p>)}
-      {admin&&<SelectField label="Шаблон" value={templateId} onChange={e=>{setTemplateId(e.target.value);mutation.changed();}}><option value="">Новый шаблон</option>{templates.data?.map(t=><option key={t.templateId} value={t.templateId}>{t.title} · v{t.version.toString()}</option>)}</SelectField>}
-      {admin&&<form onChange={mutation.changed} onSubmit={event=>saveTemplate(form(event))}><fieldset disabled={busy||p.milestones.length===0}>
+      {admin&&<SelectField label="Шаблон" value={templateId} onChange={e=>{setTemplateId(e.target.value);mutation.changed();}}><option value="">Новый шаблон</option>{templates.data?.map(t=><option key={t.templateId} value={t.templateId}>{t.title} · v{t.version.toString()}{t.caseFields.length?" · тип рабочего дела":""}</option>)}</SelectField>}
+      {admin&&<form key={(template?.templateId??draftTemplate)+"/"+(template?.version.toString()??"0")} onChange={mutation.changed} onSubmit={event=>saveTemplate(form(event))}><fieldset disabled={busy||templates.busy||!!templates.error||p.milestones.length===0}>
         <TextField label="Название версии шаблона" name="title" required key={templateId} defaultValue={template?.title??p.details?.title??""}/>
         <p>Сохранить направления, этапы, зависимости и незаполненные чек-листы из текущего проекта.</p>
+        <CaseFieldEditor initial={template?.caseFields??[]} onChanged={mutation.changed}/>
         <Button type="submit">Опубликовать {template?"новую версию":"шаблон"}</Button>
       </fieldset></form>}
-      {editable&&template&&<form key={draftApplication} onChange={mutation.changed} onSubmit={onForm(data=>({case:"applyTemplate",value:{
-        templateId:template.templateId,templateVersion:template.version,periodKey:field(data,"period"),applicationId:draftApplication
-      }}),()=>setDraftApplication(newId()))}><fieldset disabled={busy}><TextField label="Период выполнения" name="period" type="date" required/>
-        <Button type="submit">Применить выбранную версию</Button></fieldset></form>}
+      {editable&&template&&<form key={draftApplication+"/"+template.templateId+"/"+template.version.toString()} onChange={mutation.changed} onSubmit={onForm(data=>({case:"applyTemplate",value:{
+        templateId:template.templateId,templateVersion:template.version,periodKey:field(data,"period"),applicationId:draftApplication,caseValues:readCaseValues(template.caseFields,data)
+      }}),()=>setDraftApplication(newId()))}><fieldset disabled={busy||templates.busy||!!templates.error||template.caseFields.length>0&&(!!p.operationalCase||p.status!==ProjectStatus.PLANNED||p.workstreams.length>0||p.applications.length>0||p.records.length>0)}>
+        <TextField label={template.caseFields.length?"Дата регистрации рабочего дела":"Период выполнения"} name="period" type="date" required/>
+        <CaseIntake fields={template.caseFields}/>
+        <Button type="submit">{template.caseFields.length?"Зарегистрировать рабочее дело":"Применить выбранную версию"}</Button></fieldset>
+        {template.caseFields.length>0&&(!!p.operationalCase||p.status!==ProjectStatus.PLANNED||p.workstreams.length>0||p.applications.length>0||p.records.length>0)&&<p>Для нового рабочего дела создайте пустой проект со статусом «План».</p>}
+      </form>}
     </Card>
     {admin&&<Card title="Клиентский доступ"><QueryNotice query={grants}/>
       <p>Только явно видимые проект и этапы, без внутренних описаний, задач и затрат. Ссылка не заменяет подписанную личность.</p>

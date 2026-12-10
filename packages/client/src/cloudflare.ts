@@ -90,8 +90,8 @@ export { SubscriptionState, SubscriptionTransition, EntitlementStatus } from "..
 export { OrderStatus, OrderOperationKind, OrderOperationStatus, OrderOperationOutcome, OrderSettlementAction, OrderSettlementSource, OrderSettlementMatch, OrderSettlementDirection, OrderReturnKind, OrderFinancialDirection, OrderFinancialSourceSystem, OrderFinancialStatus, OrderFinancialAction, OrderFinancialObservationStatus, OrderFinancialEvidenceOrigin } from "../gen/crm/orders/v2/order_pb.js";
 export type { PrivacyCase } from "../gen/crm/customer_privacy/v2/case_pb.js";
 export type { ArticleContent, ArticleRevision } from "../gen/crm/knowledge/v2/article_pb.js";
-export type { Project, ProjectDetails, Workstream, Milestone, ChecklistItem, ProjectTaskLink, ProjectRecord, ProjectObservation, WorkTemplate, TemplateMilestone, ProjectGrant, CustomerProject, Appointment, AppointmentWindow, LocalTime, ResourceProfile, Reservation, WorkOrder, WorkSource, PartRequest, WorkResult, ChangeProjectRequest, ChangeAppointmentRequest, PerformWorkOrderRequest } from "../gen/crm/projects/v2/project_pb.js";
-export { ProjectKind, ProjectStatus, ProjectRecordKind, AppointmentStatus, WorkStatus, PartOutcome } from "../gen/crm/projects/v2/project_pb.js";
+export type { Project, ProjectDetails, Workstream, Milestone, ChecklistItem, ProjectTaskLink, ProjectRecord, ProjectObservation, WorkTemplate, TemplateMilestone, OperationalCaseField, OperationalCaseValue, OperationalCase, ProjectGrant, CustomerProject, Appointment, AppointmentWindow, LocalTime, ResourceProfile, Reservation, WorkOrder, WorkSource, PartRequest, WorkResult, ChangeProjectRequest, ChangeAppointmentRequest, PerformWorkOrderRequest } from "../gen/crm/projects/v2/project_pb.js";
+export { ProjectKind, ProjectStatus, ProjectRecordKind, OperationalFieldKind, AppointmentStatus, WorkStatus, PartOutcome } from "../gen/crm/projects/v2/project_pb.js";
 export type { ProviderProfileVersion, MappingVersion } from "../gen/crm/customer_enrichment/v2/config_pb.js";
 export type { ConsentAuthorization } from "../gen/crm/consents/v2/consent_pb.js";
 export type {

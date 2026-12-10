@@ -566,6 +566,7 @@ impl Project {
                         || self.status != ProjectStatus::Planned
                         || !self.workstreams.is_empty()
                         || !self.applications.is_empty()
+                        || !self.records.is_empty()
                     {
                         return Err("PROJECTS_CASE_ALREADY_STARTED");
                     }
