@@ -2099,6 +2099,23 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await foundAccounts.getByRole("link",{name:"Browser Account "+runId,exact:true}).waitFor();
    await foundDeals.getByRole("link",{name:"Browser Deal "+runId,exact:true}).waitFor();
    await foundTasks.getByRole("link",{name:"Browser Task "+runId,exact:true}).waitFor();
+   // An unavailable Party owner is an explicit error, not an empty result or
+   // a reason to suppress successful Account, Deal and Task owner reads.
+   const unavailablePartySearch="**"+fixtureRpcPath(PartyService.method.listParties);
+   await page.route(unavailablePartySearch,(route: Route)=>route.abort("failed"));
+   try {
+     await reloadDocument();
+     await foundParties.getByRole("button",{name:"Повторить чтение",exact:true}).waitFor();
+     await expect(foundParties.getByRole("link",{name:"Browser Updated "+runId,exact:true})).toHaveCount(0);
+     await expect(foundParties.getByText("Участники не найдены.",{exact:true})).toHaveCount(0);
+     await foundAccounts.getByRole("link",{name:"Browser Account "+runId,exact:true}).waitFor();
+     await foundDeals.getByRole("link",{name:"Browser Deal "+runId,exact:true}).waitFor();
+     await foundTasks.getByRole("link",{name:"Browser Task "+runId,exact:true}).waitFor();
+   } finally {
+     await page.unroute(unavailablePartySearch);
+   }
+   await foundParties.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+   await foundParties.getByRole("link",{name:"Browser Updated "+runId,exact:true}).waitFor();
    await foundTasks.getByRole("link",{name:"Browser Task "+runId,exact:true}).click();
    await page.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
    await page.getByRole("heading",{name:"Browser Task "+runId,exact:true}).waitFor();

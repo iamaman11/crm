@@ -22,19 +22,26 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
   const showAccounts=source==="all"||source==="accounts";
   const showDeals=source==="all"||source==="sales";
   const showTasks=source==="all"||source==="tasks";
-  const showOriginal=showParties||showAccounts||showDeals||showTasks;
   const showKnowledge=source==="all"||source==="knowledge";
   const showDocuments=source==="all"||source==="documents";
-  const found=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!term||!showOriginal)return undefined;
-    const [parties,accounts,deals,tasks]=await Promise.all([
-      showParties?api.partyRecords.listParties({page:{pageSize:15,pageToken:source==="parties"?cursor:""},search:term},{signal}):Promise.resolve(undefined),
-      showAccounts?api.accounts.listAccounts({page:{pageSize:15,pageToken:source==="accounts"?cursor:""},search:term},{signal}):Promise.resolve(undefined),
-      showDeals?api.deals.listDeals({page:{pageSize:15,pageToken:source==="sales"?cursor:""},search:term},{signal}):Promise.resolve(undefined),
-      showTasks?api.tasks.listTasks({page:{pageSize:15,pageToken:source==="tasks"?cursor:""},search:term},{signal}):Promise.resolve(undefined)
-    ]);
-    return {parties,accounts,deals,tasks};
-  },[term,showOriginal,showParties,showAccounts,showDeals,showTasks,source,cursor]));
+  // A failed owner must not erase results from the other authorized owners.
+  // Each request, retry and pagination cursor remains local to its source.
+  const parties=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!term||!showParties)return undefined;
+    return api.partyRecords.listParties({page:{pageSize:15,pageToken:source==="parties"?cursor:""},search:term},{signal});
+  },[term,showParties,source,cursor]));
+  const accounts=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!term||!showAccounts)return undefined;
+    return api.accounts.listAccounts({page:{pageSize:15,pageToken:source==="accounts"?cursor:""},search:term},{signal});
+  },[term,showAccounts,source,cursor]));
+  const deals=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!term||!showDeals)return undefined;
+    return api.deals.listDeals({page:{pageSize:15,pageToken:source==="sales"?cursor:""},search:term},{signal});
+  },[term,showDeals,source,cursor]));
+  const tasks=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!term||!showTasks)return undefined;
+    return api.tasks.listTasks({page:{pageSize:15,pageToken:source==="tasks"?cursor:""},search:term},{signal});
+  },[term,showTasks,source,cursor]));
   const knowledge=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!term||!showKnowledge)return undefined;
     return api.knowledge.searchArticles({query:term,page:{pageSize:15,pageToken:source==="knowledge"?cursor:""}},{signal});
@@ -55,49 +62,58 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
       Участники, клиенты, сделки и задачи учитывают регистр; знания и документы используют правила своего раздела.
       Не более 15 результатов каждого раздела за страницу.</small></p>
     {!term?<p>Введите название, имя или ID для поиска.</p>:<>
-      {showOriginal&&<QueryNotice query={found}/>}
-      {showOriginal&&!found.busy&&!found.error&&found.data&&<>
-        {showParties&&found.data.parties&&<section aria-label="Найденные участники">
+        {showParties&&<section aria-label="Найденные участники">
           <h2>Люди и организации</h2>
-          {found.data.parties.parties.length===0?<p>Участники не найдены.</p>:
-            <ul>{found.data.parties.parties.map(party=>
+          <QueryNotice query={{...parties,stale:false}}/>
+          {!parties.busy&&!parties.error&&!parties.stale&&parties.data&&<>
+          {parties.data.parties.length===0?<p>Участники не найдены.</p>:
+            <ul>{parties.data.parties.map(party=>
               <li key={party.partyId}><a href={partyHref(party.partyId)}>{party.displayName}</a></li>
             )}</ul>}
           {cursor&&source==="parties"&&<p><a href={searchHref(term,"parties")}>В начало результатов</a></p>}
-          {found.data.parties.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"parties",found.data.parties.pageInfo.nextPageToken)}>Следующая страница</a></p>}
+          {parties.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"parties",parties.data.pageInfo.nextPageToken)}>Следующая страница</a></p>}
+          </>}
         </section>}
-        {showAccounts&&found.data.accounts&&<section aria-label="Найденные клиенты">
+        {showAccounts&&<section aria-label="Найденные клиенты">
           <h2>Клиенты</h2>
-          {found.data.accounts.accounts.length===0?<p>Клиенты не найдены.</p>:
-            <ul>{found.data.accounts.accounts.map(account=>
+          <QueryNotice query={{...accounts,stale:false}}/>
+          {!accounts.busy&&!accounts.error&&!accounts.stale&&accounts.data&&<>
+          {accounts.data.accounts.length===0?<p>Клиенты не найдены.</p>:
+            <ul>{accounts.data.accounts.map(account=>
               <li key={account.accountId}><a href={accountHref(account.accountId)}>{account.name}</a></li>
             )}</ul>}
           {cursor&&source==="accounts"&&<p><a href={searchHref(term,"accounts")}>В начало результатов</a></p>}
-          {found.data.accounts.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"accounts",found.data.accounts.pageInfo.nextPageToken)}>Следующая страница</a></p>}
+          {accounts.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"accounts",accounts.data.pageInfo.nextPageToken)}>Следующая страница</a></p>}
+          </>}
         </section>}
-        {showDeals&&found.data.deals&&<section aria-label="Найденные сделки">
+        {showDeals&&<section aria-label="Найденные сделки">
           <h2>Сделки</h2>
-          {found.data.deals.deals.length===0?<p>Сделки не найдены.</p>:
-            <ul>{found.data.deals.deals.map(deal=>
+          <QueryNotice query={{...deals,stale:false}}/>
+          {!deals.busy&&!deals.error&&!deals.stale&&deals.data&&<>
+          {deals.data.deals.length===0?<p>Сделки не найдены.</p>:
+            <ul>{deals.data.deals.map(deal=>
               <li key={deal.dealId}><a href={dealHref(deal.dealId)}>{deal.name}</a></li>
             )}</ul>}
           {cursor&&source==="sales"&&<p><a href={searchHref(term,"sales")}>В начало результатов</a></p>}
-          {found.data.deals.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"sales",found.data.deals.pageInfo.nextPageToken)}>Следующая страница</a></p>}
+          {deals.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"sales",deals.data.pageInfo.nextPageToken)}>Следующая страница</a></p>}
+          </>}
         </section>}
-        {showTasks&&found.data.tasks&&<section aria-label="Найденные задачи">
+        {showTasks&&<section aria-label="Найденные задачи">
           <h2>Задачи</h2>
-          {found.data.tasks.tasks.length===0?<p>Задачи не найдены.</p>:
-            <ul>{found.data.tasks.tasks.map(task=>
+          <QueryNotice query={{...tasks,stale:false}}/>
+          {!tasks.busy&&!tasks.error&&!tasks.stale&&tasks.data&&<>
+          {tasks.data.tasks.length===0?<p>Задачи не найдены.</p>:
+            <ul>{tasks.data.tasks.map(task=>
               <li key={task.taskId}><a href={taskHref(task.taskId,task.accountId)}>{task.subject}</a></li>
             )}</ul>}
           {cursor&&source==="tasks"&&<p><a href={searchHref(term,"tasks")}>В начало результатов</a></p>}
-          {found.data.tasks.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"tasks",found.data.tasks.pageInfo.nextPageToken)}>Следующая страница</a></p>}
+          {tasks.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"tasks",tasks.data.pageInfo.nextPageToken)}>Следующая страница</a></p>}
+          </>}
         </section>}
-      </>}
       {showKnowledge&&<section aria-label="Найденные статьи">
         <h2>База знаний</h2>
-        <QueryNotice query={knowledge}/>
-        {!knowledge.busy&&!knowledge.error&&knowledge.data&&<>
+        <QueryNotice query={{...knowledge,stale:false}}/>
+        {!knowledge.busy&&!knowledge.error&&!knowledge.stale&&knowledge.data&&<>
           {knowledge.data.revisions.length===0?<p>Статьи не найдены.</p>:
             <ul>{knowledge.data.revisions.map(revision=>
               <li key={revision.revisionId}><a href={knowledgeRevisionHref(revision)}>{revision.content?.title??revision.articleId}</a>
@@ -109,8 +125,8 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
       </section>}
       {showDocuments&&<section aria-label="Найденные документы">
         <h2>Документы</h2>
-        <QueryNotice query={documents}/>
-        {!documents.busy&&!documents.error&&documents.data&&<>
+        <QueryNotice query={{...documents,stale:false}}/>
+        {!documents.busy&&!documents.error&&!documents.stale&&documents.data&&<>
           {documents.data.documents.length===0?<p>Документы не найдены.</p>:
             <ul>{documents.data.documents.map(document=>
               <li key={document.documentId}><a href={documentRevisionHref(document)}>{document.template?.title??document.documentId}{document.number?" · "+document.number:""}</a>
