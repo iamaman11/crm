@@ -272,6 +272,32 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await page.getByRole("button",{name:"Отмена",exact:true}).click();
    assert.deepEqual(await sql("SELECT conditions_json FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,String(clone[0]?.id)),pinRows);
    checkpoint("W10 automation immutable revision comparison, CAS restoration, pinned group clone and original receipt preserved");
+   // Publish a status-only revision from a real card. The pinned reusable
+   // predicate and all non-status fields remain unchanged in D1.
+   const cloneId=String(clone[0]?.id);
+   const lifecycle=cloneRegion.getByRole("region",{name:"Управление активностью правила"});
+   const cloneDefinition=()=>sql("SELECT task_subject,assignee_email,due_after_seconds,conditions_json FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,cloneId);
+   const beforeLifecycle=await cloneDefinition();
+   await lifecycle.getByRole("button",{name:"Возобновить правило",exact:true}).click();
+   await lifecycle.getByRole("button",{name:"Не изменять активность",exact:true}).click();
+   assert.equal((await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,cloneId))[0]?.version,1);
+   await lifecycle.getByRole("button",{name:"Возобновить правило",exact:true}).click();
+   await mutation(lifecycle.getByRole("button",{name:"Подтвердить возобновление",exact:true}),AutomationService.method.putAutomationRule);
+   await expect(cloneRegion).toContainText("Версия: 2");
+   await expect(lifecycle.getByRole("button",{name:"Приостановить правило",exact:true})).toBeVisible();
+   assert.deepEqual(await cloneDefinition(),beforeLifecycle);
+   await lifecycle.getByRole("button",{name:"Приостановить правило",exact:true}).click();
+   await mutation(lifecycle.getByRole("button",{name:"Подтвердить приостановку",exact:true}),AutomationService.method.putAutomationRule);
+   await expect(cloneRegion).toContainText("Версия: 3");
+   await expect(lifecycle.getByRole("button",{name:"Возобновить правило",exact:true})).toBeVisible();
+   assert.deepEqual(await cloneDefinition(),beforeLifecycle);
+   const cloneRevisions=await sql("SELECT version,json_extract(state,'$.enabled') AS enabled FROM crm_activity_automation_rule_versions WHERE tenant=? AND rule_id=? ORDER BY version",tenantA,cloneId);
+   assert.deepEqual(cloneRevisions.map(row=>[row.version,Number(row.enabled)]),[[1,0],[2,1],[3,0]]);
+   await reloadDocument();
+   await expect(cloneRegion).toContainText("Версия: 3");
+   await expect(lifecycle.getByRole("button",{name:"Возобновить правило",exact:true})).toBeVisible();
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,autoTaskId))[0]?.n,1);
+   checkpoint("W10 status-only publication suspend/resume CAS immutable versions and pinned definition");
    const dealFollowupTitle="Browser Deal-created follow-up "+runId;
    await page.getByLabel("Событие запуска",{exact:true}).selectOption("3");
    await page.getByLabel("Название новой задачи",{exact:true}).fill(dealFollowupTitle);

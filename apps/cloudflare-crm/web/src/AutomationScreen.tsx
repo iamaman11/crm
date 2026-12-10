@@ -599,6 +599,45 @@ function simulationOutcome(value:AutomationConditionOutcome) {
   }
 }
 type RuleDraftInput=Parameters<typeof api.automations.putAutomationRule>[0];
+
+// Publish a status-only revision from the exact readback, not from editor
+// state or reconstructed condition labels. The original owner validates CAS,
+// authority, references and receipts as for any other publication.
+function lifecycleInput(rule:AutomationRule,key:string):RuleDraftInput {
+  return {
+    ruleId:rule.ruleId,trigger:rule.trigger,enabled:!rule.enabled,
+    taskSubject:rule.taskSubject,assigneeEmail:rule.assigneeEmail,dueAfterSeconds:rule.dueAfterSeconds,
+    ...(rule.approvalPolicy?{approvalPolicy:rule.approvalPolicy}:{}),
+    ...(rule.conditions?{conditions:rule.conditions}:{}),
+    waitAfterSeconds:rule.waitAfterSeconds,retryAttemptLimit:rule.retryAttemptLimit,
+    retryDelaySeconds:rule.retryDelaySeconds,waitCalendarId:rule.waitCalendarId,
+    waitCalendarVersion:rule.waitCalendarVersion,scheduleAccountId:rule.scheduleAccountId,
+    scheduleStartMillis:rule.scheduleStartMillis,scheduleIntervalSeconds:rule.scheduleIntervalSeconds,
+    scheduleCalendarFrequency:rule.scheduleCalendarFrequency,scheduleCalendarInterval:rule.scheduleCalendarInterval,
+    scheduleCalendarCount:rule.scheduleCalendarCount,scheduleTimezone:rule.scheduleTimezone,
+    scheduleLocalStart:rule.scheduleLocalStart,importAccountId:rule.importAccountId,
+    precondition:{idempotencyKey:key,expectedVersion:rule.version}
+  };
+}
+
+function RuleLifecycle({rule,pending,onPublish}:{rule:AutomationRule;pending:boolean;onPublish:()=>void}) {
+  const [confirm,setConfirm]=useState(false);
+  return <section aria-label="Управление активностью правила">
+    <Button variant="secondary" disabled={pending} onClick={()=>setConfirm(!confirm)}>
+      {rule.enabled?"Приостановить правило":"Возобновить правило"}
+    </Button>
+    {confirm&&<div role="group" aria-label="Подтверждение изменения активности">
+      <p>{rule.enabled?
+        "Новые запуски по этому правилу будут запрещены. Незавершённые запуски не получают новых прав; уже записанные квитанции доступны для восстановления.":
+        "Новая версия будет активна после проверки полномочий и зависимостей. Старые события не запускаются повторно автоматически."}</p>
+      <p>Будет опубликована новая версия на основе версии {rule.version.toString()} без изменения остальных настроек. Сохранённые черновики могут потребовать переноса на новую основу.</p>
+      <Button disabled={pending} onClick={()=>{setConfirm(false);onPublish();}}>
+        {rule.enabled?"Подтвердить приостановку":"Подтвердить возобновление"}
+      </Button>{" "}
+      <Button variant="secondary" disabled={pending} onClick={()=>setConfirm(false)}>Не изменять активность</Button>
+    </div>}
+  </section>;
+}
 type SimulationRule=Pick<AutomationRule,"ruleId"|"version"|"trigger"|"scheduleStartMillis">&
   Partial<Pick<AutomationRule,"conditions">>&{conditionLabels?:string[][]};
 
@@ -1005,6 +1044,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         {isAdmin&&<>
           <Button variant="secondary" disabled={pending}
             onClick={()=>beginEdit(rule)}>Редактировать</Button>{" "}
+          <RuleLifecycle key={rule.ruleId+":"+rule.version.toString()} rule={rule} pending={pending||rules.busy}
+            onPublish={()=>void ruleMutation.runIntent(()=>prepareMutation(
+              api.automations.putAutomationRule,lifecycleInput(rule,ruleMutation.key),rule.ruleId
+            ),async()=>{await rules.reload();await drafts.reload();await runs.reload();})}/>
           {rule.trigger===AutomationTrigger.INTERACTION_CREATED&&
             <Button disabled={pending||!rule.enabled||!interactionId.trim()}
               onClick={()=>void executeRun(rule.ruleId,interactionId.trim(),rule.version)}>
