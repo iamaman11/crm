@@ -469,7 +469,59 @@ function simulationOutcome(value:AutomationConditionOutcome) {
   }
 }
 type RuleDraftInput=Parameters<typeof api.automations.putAutomationRule>[0];
-type SimulationRule=Pick<AutomationRule,"ruleId"|"version"|"trigger"|"scheduleStartMillis">;
+type SimulationRule=Pick<AutomationRule,"ruleId"|"version"|"trigger"|"scheduleStartMillis">&
+  Partial<Pick<AutomationRule,"conditions">>&{conditionLabels?:string[][]};
+
+// The trace presents returned evaluator evidence; it never evaluates predicates
+// or infers whether a real approval, wait or Task write has been performed.
+function SimulationTrace({result,rule}:{result:SimulateAutomationRuleResponse;rule:SimulationRule}){
+  const [step,setStep]=useState(0);
+  const labels=rule.conditionLabels??rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>
+    conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate)))??[];
+  const steps=[
+    {title:"Источник",content:<p>{triggerLabel(rule.trigger)} · версия правила {result.version.toString()} · {result.synthetic?"Синтетический вход":"Доступная исходная запись"}. {result.eligibility===AutomationSimulationEligibility.RULE_DISABLED?"Правило отключено":result.eligibility===AutomationSimulationEligibility.SOURCE_INELIGIBLE?"Источник не подходит":"Источник принят для оценки"}</p>},
+    ...result.conditionEvidence.map((group,index)=>({
+      title:"Группа "+(index+1),
+      content:<ol>{group.predicateOutcomes.map((outcome,predicateIndex)=><li key={predicateIndex}>
+        {labels[index]?.[predicateIndex]??("Условие "+(predicateIndex+1))}: {simulationOutcome(outcome)}
+      </li>)}</ol>
+    })),
+    {title:"План действия",content:<>
+      <p>{result.actionPlanned?"Запланировано создание задачи: "+result.taskSubject+" · "+result.assigneeEmail:"Действие не планируется."}</p>
+      <p>{result.actionPlanned?"Ожидание: "+result.waitAfterSeconds.toString()+" сек. · "+(result.approvalRequired?"нужно согласование":"без согласования"):"Эффект отсутствует."}</p>
+      <p>Проверка полномочий и зависимостей приведена выше. Ни один шаг исполнения не выполнен.</p>
+    </>}
+  ];
+  const current=steps[step]??steps[0];
+  return <section aria-label="Пошаговая трасса симуляции">
+    <h4>Пошаговая трасса симуляции</h4>
+    <p>Результаты одного ответа сервера. Переключение шагов не повторяет запрос.</p>
+    <div aria-live="polite">
+      <p>Шаг {step+1} из {steps.length}: <strong>{current?.title}</strong></p>
+      {current?.content}
+    </div>
+    <Button type="button" variant="secondary" disabled={step===0} onClick={()=>setStep(value=>Math.max(0,value-1))}>Предыдущий шаг</Button>{" "}
+    <Button type="button" variant="secondary" disabled={step>=steps.length-1} onClick={()=>setStep(value=>Math.min(steps.length-1,value+1))}>Следующий шаг</Button>
+  </section>;
+}
+
+function DefinitionDependencies({rule}:{rule:AutomationRule}){
+  const approval=rule.approvalPolicy;
+  const destination=rule.scheduleAccountId||rule.importAccountId;
+  return <section aria-label="Зависимости проверенной версии">
+    <h4>Зависимости проверенной версии</h4>
+    <dl>
+      <div><dt>Событие</dt><dd>{triggerLabel(rule.trigger)}</dd></div>
+      <div><dt>Разрешённое действие</dt><dd>Activities v2 · создание задачи штатным владельцем</dd></div>
+      <div><dt>Исполнитель</dt><dd>{rule.assigneeEmail} · {rule.enabled?"активность проверена":"проверка при активации"}</dd></div>
+      {destination&&<div><dt>Клиент назначения</dt><dd>{destination} · наличие проверено</dd></div>}
+      {rule.waitCalendarId&&<div><dt>Рабочий календарь</dt><dd>{rule.waitCalendarId} · v{rule.waitCalendarVersion.toString()}</dd></div>}
+      {approval&&<div><dt>Согласующие</dt><dd>{[approval.firstApprover,approval.secondApprover,approval.escalationApprover].filter(Boolean).join(" · ")} · {rule.enabled?"полномочия проверены":"проверка при активации"}</dd></div>}
+      {rule.conditions?.anyOf.map((group,index)=>group.source?<div key={index}><dt>Источник группы {index+1}</dt><dd>{sourceLabel(group.source)} · снимок проверен</dd></div>:null)}
+    </dl>
+    <p>Валидация не исполняет действие и не предоставляет дополнительных прав.</p>
+  </section>;
+}
 function RuleSimulation({rule,interactionId,draft}:{rule:SimulationRule;interactionId:string;draft?:RuleDraftInput}) {
   const interaction=rule.trigger===AutomationTrigger.INTERACTION_CREATED;
   const changed=rule.trigger===AutomationTrigger.DEAL_CHANGED;
@@ -612,6 +664,7 @@ function RuleSimulation({rule,interactionId,draft}:{rule:SimulationRule;interact
           {result.assigneeActive?" исполнитель активен":" исполнитель недоступен"} ·
           {result.approversActive?" согласующие доступны":" согласующий недоступен"}.</p>
         <p>Результат не является разрешением на исполнение. Реальный запуск заново проверит права и источник.</p>
+        <SimulationTrace result={result} rule={rule}/>
       </div>}
     </form>}
   </section>;
@@ -980,7 +1033,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             return;
           }
           if(intent==="simulate"){
-            setPreviewDraft({rule:{ruleId:id,version:editing?.version??0n,trigger,scheduleStartMillis:scheduled?BigInt(scheduleMillis):0n},input});
+            setPreviewDraft({rule:{ruleId:id,version:editing?.version??0n,trigger,scheduleStartMillis:scheduled?BigInt(scheduleMillis):0n,
+              conditionLabels:conditions.map(group=>group.predicates.map(predicate=>conditionDescription(predicate.field,predicate.operator,predicate.value.trim(),predicate.negate)))},input});
             return;
           }
           setPreviewDraft(undefined);
@@ -1274,6 +1328,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             <p>{validation.candidate.enabled?"Проверены зависимости активного правила.":"Правило будет отключено; права исполнителя и согласующих повторно проверяются при активации."}</p>
             <p>Действие: создать задачу · {validation.candidate.taskSubject} · {validation.candidate.assigneeEmail}</p>
             <p>Групп условий: {validation.candidate.conditions?.anyOf.length??0} · Ожидание: {validation.candidate.waitAfterSeconds.toString()} сек.</p>
+            <DefinitionDependencies rule={validation.candidate}/>
             {validation.current&&<dl>{revisionFields(validation.candidate).filter(([name,value])=>
               new Map(revisionFields(validation.current!)).get(name)!==value).map(([name,value])=>
               <div key={name}><dt>{name}</dt><dd>{new Map(revisionFields(validation.current!)).get(name)} → {value}</dd></div>)}</dl>}
