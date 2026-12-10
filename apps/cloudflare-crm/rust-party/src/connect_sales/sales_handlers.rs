@@ -3,16 +3,29 @@
 use super::*;
 use crate::diagnostics;
 
-fn delivery_wire(row: crate::sales_report_delivery::Delivery) -> std::result::Result<sale_wire::SalesReportDelivery, ConnectError> {
+fn delivery_wire(
+    row: crate::sales_report_delivery::Delivery,
+) -> std::result::Result<sale_wire::SalesReportDelivery, ConnectError> {
     let invalid = |_| ConnectError::internal("SALES_REPORT_DELIVERY_STATE_INVALID");
+    use sale_wire::SalesReportDeliveryOutcome as Outcome;
+    let outcome = match row.outcome.as_str() {
+        "pending" => Outcome::SALES_REPORT_DELIVERY_OUTCOME_PENDING,
+        "released" => Outcome::SALES_REPORT_DELIVERY_OUTCOME_RELEASED,
+        "excluded" => Outcome::SALES_REPORT_DELIVERY_OUTCOME_EXCLUDED,
+        _ => return Err(ConnectError::internal("SALES_REPORT_DELIVERY_STATE_INVALID")),
+    };
     Ok(sale_wire::SalesReportDelivery {
         delivery_id: row.id,
         report_id: row.report_id,
         recipient_email: row.recipient_email,
         recipient_member_version: row.member_version.parse().map_err(invalid)?,
         due_at_unix_nanos: row.due_at.parse().map_err(invalid)?,
-        outcome: row.outcome,
-        processed_at_unix_nanos: row.processed_at.map(|value| value.parse()).transpose().map_err(invalid)?,
+        outcome: outcome.into(),
+        processed_at_unix_nanos: row
+            .processed_at
+            .map(|value| value.parse())
+            .transpose()
+            .map_err(invalid)?,
         original_request_id: row.request_id,
         ..Default::default()
     })
@@ -2697,7 +2710,7 @@ impl sale_wire::DealService for SalesV2Service {
                 report_id: &report_id,
                 after,
                 size,
-                receipt_key: key.as_deref(),
+                receipt_key: key,
             },
         )
         .await

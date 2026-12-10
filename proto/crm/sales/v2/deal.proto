@@ -1312,13 +1312,19 @@ message RevokeSalesReportRecipientResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 // One-time internal delivery of a saved report reference. No new grant.
+enum SalesReportDeliveryOutcome {
+  SALES_REPORT_DELIVERY_OUTCOME_UNSPECIFIED = 0;
+  SALES_REPORT_DELIVERY_OUTCOME_PENDING = 1;
+  SALES_REPORT_DELIVERY_OUTCOME_RELEASED = 2;
+  SALES_REPORT_DELIVERY_OUTCOME_EXCLUDED = 3;
+}
 message SalesReportDelivery {
   string delivery_id = 1;
   string report_id = 2;
   string recipient_email = 3;
   int64 recipient_member_version = 4;
   int64 due_at_unix_nanos = 5;
-  string outcome = 6;
+  SalesReportDeliveryOutcome outcome = 6;
   optional int64 processed_at_unix_nanos = 7;
   string original_request_id = 8;
 }

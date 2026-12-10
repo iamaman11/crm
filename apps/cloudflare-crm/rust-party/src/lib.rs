@@ -4120,8 +4120,13 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
     let scheduled_at = event.schedule();
     activity_scheduled::scheduled(event, &env, ctx).await;
     #[cfg(feature = "native")]
-    if let Ok(db) = env.d1("DB")
-        && let Err(_) = sales_report_delivery::dispatch(&db, now_nanos()).await
+    if scheduled_at.is_finite()
+        && scheduled_at > 0.0
+        && let Some(nanos) = (scheduled_at as i64).checked_mul(1_000_000)
+        && let Ok(db) = env.d1("DB")
+        && sales_report_delivery::dispatch(&db, nanos.max(now_nanos()))
+            .await
+            .is_err()
     {
         console_error!("CRM_SALES_REPORT_DELIVERY_DISPATCH_UNCONFIRMED");
     }

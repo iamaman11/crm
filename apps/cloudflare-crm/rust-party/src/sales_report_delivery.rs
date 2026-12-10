@@ -15,7 +15,7 @@ type Failure = d1_write::OwnerFailure;
 // addressed grant through this delivery path.
 const ELIGIBLE: &str = "m.active=1 AND m.role IN ('admin','viewer') AND m.version=i.member_version AND m.email NOT LIKE 'service:%' AND ((COALESCE(json_extract(r.state,'$.admin_only'),0)=1 AND m.role='admin') OR (COALESCE(json_extract(r.state,'$.admin_only'),0)=0 AND ((json_extract(r.state,'$.recipient_email') IS NULL AND COALESCE(json_array_length(r.state,'$.recipients'),0)=0) OR (m.email=json_extract(r.state,'$.recipient_email') AND m.version=json_extract(r.state,'$.recipient_member_version')) OR EXISTS(SELECT 1 FROM json_each(r.state,'$.recipients') x WHERE json_extract(x.value,'$.email')=m.email AND json_extract(x.value,'$.member_version')=m.version)))) AND NOT EXISTS(SELECT 1 FROM crm_sales_performance_recipient_revocations v WHERE v.tenant=i.tenant AND v.report_id=i.report_id AND v.recipient_email=i.recipient_email)";
 
-const FIELDS: &str = "i.id,i.report_id,i.recipient_email,CAST(i.member_version AS TEXT) member_version,CAST(i.due_at AS TEXT) due_at,i.actor,i.request_id,i.idem_digest,COALESCE(o.outcome,'pending') outcome,CAST(o.processed_at AS TEXT) processed_at";
+const FIELDS: &str = "i.id,i.report_id,i.recipient_email,CAST(i.member_version AS TEXT) member_version,CAST(i.due_at AS TEXT) due_at,i.request_id,i.idem_digest,COALESCE(o.outcome,'pending') outcome,CAST(o.processed_at AS TEXT) processed_at";
 
 #[derive(Deserialize)]
 pub(super) struct Delivery {
@@ -24,7 +24,6 @@ pub(super) struct Delivery {
     pub recipient_email: String,
     pub member_version: String,
     pub due_at: String,
-    pub actor: String,
     pub request_id: String,
     pub idem_digest: String,
     pub outcome: String,
