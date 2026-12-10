@@ -423,6 +423,83 @@ pub(super) async fn list(
     Ok((reports, next))
 }
 
+async fn verify_source_count(
+    db: &D1Database,
+    tenant: &str,
+    report: &PerformanceReport,
+) -> Result<()> {
+    let count = bind(db, "SELECT CAST(COUNT(*) AS TEXT) count FROM crm_sales_performance_forecast_sources WHERE tenant=? AND report_id=?",
+        &[JsValue::from_str(tenant), JsValue::from_str(&report.report_id)])?
+        .first::<CountRow>(None).await?.ok_or_else(invalid)?.count.parse::<u64>().map_err(|_| invalid())?;
+    if Some(count) != report.forecast.source_count() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(super) struct BridgePair {
+    pub deal_id: String,
+    pub baseline: Option<ForecastSource>,
+    pub selected: Option<ForecastSource>,
+}
+
+#[derive(Deserialize)]
+struct BridgeRow {
+    deal_id: String,
+    baseline: Option<String>,
+    selected: Option<String>,
+}
+
+/// Keyset over the union of immutable source identities, including exits.
+/// Never substitutes the current deal for a missing historic source.
+pub(super) async fn bridge_page(
+    db: &D1Database,
+    tenant: &str,
+    baseline: &PerformanceReport,
+    selected: &PerformanceReport,
+    after: &str,
+    size: usize,
+) -> Result<(Vec<BridgePair>, String)> {
+    verify_source_count(db, tenant, baseline).await?;
+    verify_source_count(db, tenant, selected).await?;
+    let rows = bind(db,
+        "WITH ids AS (SELECT deal_id FROM crm_sales_performance_forecast_sources WHERE tenant=?1 AND report_id=?2 AND deal_id>?4 UNION SELECT deal_id FROM crm_sales_performance_forecast_sources WHERE tenant=?1 AND report_id=?3 AND deal_id>?4 ORDER BY deal_id LIMIT ?5) SELECT ids.deal_id,b.state baseline,s.state selected FROM ids LEFT JOIN crm_sales_performance_forecast_sources b ON b.tenant=?1 AND b.report_id=?2 AND b.deal_id=ids.deal_id LEFT JOIN crm_sales_performance_forecast_sources s ON s.tenant=?1 AND s.report_id=?3 AND s.deal_id=ids.deal_id ORDER BY ids.deal_id",
+        &[JsValue::from_str(tenant), JsValue::from_str(&baseline.report_id), JsValue::from_str(&selected.report_id), JsValue::from_str(after), JsValue::from_f64((size+1) as f64)])?
+        .all().await?.results::<BridgeRow>()?;
+    let more = rows.len() > size;
+    let pairs = rows
+        .into_iter()
+        .take(size)
+        .map(|row| {
+            let decode_source = |raw: Option<String>| -> Result<Option<ForecastSource>> {
+                raw.map(|raw| {
+                    let source: ForecastSource =
+                        serde_json::from_str(&raw).map_err(|_| invalid())?;
+                    source.validate().map_err(|_| invalid())?;
+                    if source.deal_id != row.deal_id {
+                        return Err(invalid());
+                    }
+                    Ok(source)
+                })
+                .transpose()
+            };
+            let baseline = decode_source(row.baseline)?;
+            let selected = decode_source(row.selected)?;
+            Ok(BridgePair {
+                deal_id: row.deal_id,
+                baseline,
+                selected,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let next = if more {
+        pairs.last().ok_or_else(invalid)?.deal_id.clone()
+    } else {
+        String::new()
+    };
+    Ok((pairs, next))
+}
+
 pub(super) async fn forecast_page(
     db: &D1Database,
     tenant: &str,
@@ -434,11 +511,7 @@ pub(super) async fn forecast_page(
         JsValue::from_str(tenant),
         JsValue::from_str(&report.report_id),
     ];
-    let count = bind(db, "SELECT CAST(COUNT(*) AS TEXT) count FROM crm_sales_performance_forecast_sources WHERE tenant=? AND report_id=?", &args)?
-        .first::<CountRow>(None).await?.ok_or_else(invalid)?.count.parse::<u64>().map_err(|_| invalid())?;
-    if Some(count) != report.forecast.source_count() {
-        return Err(invalid());
-    }
+    verify_source_count(db, tenant, report).await?;
     let rows = bind(db,
         "SELECT state FROM crm_sales_performance_forecast_sources WHERE tenant=? AND report_id=? AND deal_id>? ORDER BY deal_id LIMIT ?",
         &[args[0].clone(), args[1].clone(), JsValue::from_str(after), JsValue::from_f64((size+1) as f64)])?

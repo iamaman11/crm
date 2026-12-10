@@ -580,6 +580,54 @@ impl SalesV2Service {
                 .map_err(|e| ConnectError::internal(e.code))?;
             use crm_sales::ComparisonStatus as Domain;
             use sale_wire::SalesPerformanceComparisonStatus as Wire;
+            let forecast_bridge = if status == Domain::Comparable {
+                let (pairs, next_deal_id) = sales_performance::bridge_page(
+                    &db,
+                    &self.tenant,
+                    &baseline,
+                    &report,
+                    &input.forecast_after,
+                    size,
+                )
+                .await
+                .map_err(|_| ConnectError::internal("SALES_FORECAST_BRIDGE_READ_FAILED"))?;
+                let rows = pairs
+                    .into_iter()
+                    .map(|pair| {
+                        let delta = crm_sales::forecast_bridge_delta(
+                            pair.baseline.as_ref(),
+                            pair.selected.as_ref(),
+                            &report.quota.currency_code,
+                        )
+                        .map_err(|e| ConnectError::internal(e.code))?;
+                        Ok(sale_wire::SalesForecastBridgeRow {
+                            deal_id: pair.deal_id,
+                            baseline: pair
+                                .baseline
+                                .map(Self::forecast_source_wire)
+                                .transpose()?
+                                .into(),
+                            selected: pair
+                                .selected
+                                .map(Self::forecast_source_wire)
+                                .transpose()?
+                                .into(),
+                            open_delta_minor_units: delta.open,
+                            weighted_delta_minor_units_times_basis_points: delta.weighted,
+                            amount_effect_minor_units_times_basis_points: delta.amount_effect,
+                            probability_effect_minor_units_times_basis_points: delta.probability_effect,
+                            ..Default::default()
+                        })
+                    })
+                    .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+                Some(sale_wire::SalesForecastBridgePage {
+                    rows,
+                    next_deal_id,
+                    ..Default::default()
+                })
+            } else {
+                None
+            };
             Some(sale_wire::SalesPerformanceComparison {
                 status: match status {
                     Domain::Comparable => Wire::SALES_PERFORMANCE_COMPARISON_STATUS_COMPARABLE,
@@ -592,6 +640,7 @@ impl SalesV2Service {
                 }
                 .into(),
                 baseline: Some(Self::report_wire(baseline)?).into(),
+                forecast_bridge: forecast_bridge.into(),
                 delta: delta
                     .map(|d| sale_wire::SalesPerformanceDelta {
                         target_minor_units: d.target,

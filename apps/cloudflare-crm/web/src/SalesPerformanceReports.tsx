@@ -78,6 +78,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
   const [actualAfter,setActualAfter]=useState<SalesQuotaFactCursor>();
   const [forecastAfter,setForecastAfter]=useState("");
   const [compareId,setCompareId]=useState("");
+  const [bridgeAfter,setBridgeAfter]=useState("");
   const quotaId=quota?.quotaId,version=quota?.version;
   const ready=!!quota?.configuration?.published&&version!==undefined;
   const list=useQuery(useCallback((signal:AbortSignal)=>api.deals.listSalesPerformanceReports({
@@ -90,12 +91,12 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
   },[opened,actualAfter,forecastAfter]));
   const compare=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!compareId||compareId===opened)return undefined;
-    return api.deals.getSalesPerformanceReport({reportId:opened,baselineReportId:compareId,pageSize:1},{signal});
-  },[compareId,opened]));
+    return api.deals.getSalesPerformanceReport({reportId:opened,baselineReportId:compareId,pageSize:25,forecastAfter:bridgeAfter},{signal});
+  },[compareId,opened,bridgeAfter]));
   const preview=useReadAction<{key:string;response:PreviewSalesPerformanceReportResponse}>();
   const key=quotaId+":"+version?.toString();
   const live=preview.data?.key===key?preview.data.response:undefined;
-  const open=(id:string)=>{setOpened(id);setActualAfter(undefined);setForecastAfter("");setCompareId("");};
+  const open=(id:string)=>{setOpened(id);setActualAfter(undefined);setForecastAfter("");setCompareId("");setBridgeAfter("");};
   const mutation=useMutation({
     storageKey:"crm.sales.performance.pending.v1",
     lookup:async({resourceId,key},signal)=>(await api.deals.getSalesPerformanceReport({reportId:resourceId,receiptIdempotencyKey:key,pageSize:1},{signal})).confirmedMutation,
@@ -107,6 +108,10 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
   const comparison=compare.data?.comparison?.baseline?.reportId===compareId&&
     compare.data?.report?.reportId===opened?compare.data?.comparison:undefined;
   const delta=comparison?.delta;
+  const bridge=comparison?.forecastBridge;
+  const snapshotSource=(s:SalesForecastSource|undefined)=>s?<>
+    v{s.dealVersion.toString()} · {inputDate(s.expectedCloseDate)||"Нет даты"} · {s.amount?money(s.amount.minorUnits.toString(),s.amount.currencyCode,currencies):"Нет суммы"} · {percent(s.probabilityBasisPoints)}% · {forecastCategoryText(s.category)} · {disposition(s.disposition)} · {s.creditedActor??"—"} / {s.creditedTeam?.name??"—"} / {s.creditedTerritory?.name??"—"}
+  </>:<>Нет в снимке — причина неизвестна</>;
   const signed=(value:string,format:(v:string)=>string)=>value.startsWith("-")?"−"+format(value.slice(1)):value==="0"?format(value):"+"+format(value);
   const pp=(value:string|undefined)=>value===undefined?"Не применимо":signed(value,v=>ratio(v).replace("%"," п. п."));
   return <section aria-label="Коммерческие отчёты и прогнозное покрытие">
@@ -160,7 +165,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
       <SourceTable sources={saved.data.forecastSources} currencies={currencies}/>
       {forecastAfter&&<Button variant="secondary" onClick={()=>setForecastAfter("")}>Первые сделки прогноза</Button>}
       {saved.data.forecastNext&&<Button variant="secondary" onClick={()=>setForecastAfter(saved.data?.forecastNext??"")}>Следующие сделки прогноза</Button>}
-      <SelectField label="Сравнить с отчётом этой цели" value={compareId} onChange={event=>setCompareId(event.target.value)}>
+      <SelectField label="Сравнить с отчётом этой цели" value={compareId} onChange={event=>{setCompareId(event.target.value);setBridgeAfter("");}}>
         <option value="">Не сравнивать</option>
         {compareId&&!list.data?.reports.some(r=>r.reportId===compareId)&&<option value={compareId}>{comparison?.baseline?.name??compareId}</option>}
         {list.data?.reports.filter(r=>r.reportId!==report.reportId&&r.quota?.quotaId===report.quota?.quotaId).map(r=><option key={r.reportId} value={r.reportId}>{r.name}</option>)}
@@ -189,6 +194,23 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
               ] as const).map(([label,value])=><tr key={label}><th scope="row">{label}</th><td>{signed(String(value),v=>v)}</td></tr>)}
             </tbody></table>
           </ScrollTable>
+          {bridge&&<section aria-label="Объяснение изменения прогноза">
+            <h5>Вклад сделок в изменение прогноза</h5>
+            <p>Одна строка на сделку из двух снимков. Сумма вкладов на всех страницах равна изменению портфеля в валюте отчёта. Отсутствие сделки в снимке не доказывает перенос или закрытие; исторические скидки, стадия и курсы без источника не восстановлены.</p>
+            <ScrollTable label="Вклад сделок">
+              <table><thead><tr><th scope="col">Сделка</th><th scope="col">Базовый снимок</th><th scope="col">Выбранный снимок</th><th scope="col">Открытая сумма</th><th scope="col">Взвешенный вклад</th><th scope="col">Изменение суммы / вероятности</th></tr></thead>
+                <tbody>{bridge.rows.map(row=><tr key={row.dealId}><th scope="row"><a href={dealHref(row.dealId)}>{row.dealId}</a></th>
+                  <td>{snapshotSource(row.baseline)}</td><td>{snapshotSource(row.selected)}</td>
+                  <td>{signed(row.openDeltaMinorUnits,v=>money(v,code,currencies))}</td>
+                  <td>{signed(row.weightedDeltaMinorUnitsTimesBasisPoints,v=>weighted(v,code,currencies))}</td>
+                  <td>{row.amountEffectMinorUnitsTimesBasisPoints!==undefined&&row.probabilityEffectMinorUnitsTimesBasisPoints!==undefined?
+                    <>{signed(row.amountEffectMinorUnitsTimesBasisPoints,v=>weighted(v,code,currencies))} / {signed(row.probabilityEffectMinorUnitsTimesBasisPoints,v=>weighted(v,code,currencies))}</>:"Изменение участия; разложение неприменимо"}</td></tr>)}</tbody>
+              </table>
+              {bridge.rows.length===0&&<p>Нет сделок на этой странице.</p>}
+            </ScrollTable>
+            {bridgeAfter&&<Button variant="secondary" disabled={compare.busy} onClick={()=>setBridgeAfter("")}>Первые вклады сделок</Button>}
+            {bridge.nextDealId&&<Button variant="secondary" disabled={compare.busy} onClick={()=>setBridgeAfter(bridge.nextDealId)}>Следующие вклады сделок</Button>}
+          </section>}
         </>}
       </section>}
     </section>}

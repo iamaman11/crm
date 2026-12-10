@@ -1250,10 +1250,29 @@ message SalesPerformanceDelta {
   int64 unknown_history_count = 15;
   int64 unallocated_count = 16;
 }
+// Contributions use the currency of the comparable reports. Absent source
+// means absent from that frozen snapshot; it does not prove a close or move.
+message SalesForecastBridgeRow {
+  string deal_id = 1;
+  SalesForecastSource baseline = 2;
+  SalesForecastSource selected = 3;
+  string open_delta_minor_units = 4;
+  string weighted_delta_minor_units_times_basis_points = 5;
+  // Present only if both sources participate. Amount at old probability,
+  // then probability at new amount; these sum exactly to weighted delta.
+  optional string amount_effect_minor_units_times_basis_points = 6;
+  optional string probability_effect_minor_units_times_basis_points = 7;
+}
+message SalesForecastBridgePage {
+  repeated SalesForecastBridgeRow rows = 1;
+  // Use as forecast_after in the same report/baseline comparison.
+  string next_deal_id = 2;
+}
 message SalesPerformanceComparison {
   SalesPerformanceComparisonStatus status = 1;
   SalesPerformanceReport baseline = 2;
   SalesPerformanceDelta delta = 3;
+  SalesForecastBridgePage forecast_bridge = 4;
 }
 message GetSalesPerformanceReportRequest {
   string report_id = 1;

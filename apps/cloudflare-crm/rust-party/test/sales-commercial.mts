@@ -503,6 +503,31 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(required(required(compared.comparison).delta).netMinorUnits,String(-BigInt(scaleCount)*scaleAmount));
    assert.equal(required(required(compared.comparison).delta).targetMinorUnits,"0");
    assert.equal(required(required(compared.comparison).delta).weightedCoverageBasisPoints,undefined);
+   // Independent arithmetic on all one-row keyset pages, including deals
+   // absent from the older report. Reversing snapshots reverses every total.
+   let bridgeAfter="";
+   let openDelta=0n,weightedDelta=0n;
+   const bridgeIds=new Set<string>();
+   do {
+     const page=required(required((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,{...compareRequest,forecastAfter:bridgeAfter})).body.comparison).forecastBridge);
+     for(const row of page.rows){
+       assert.ok(!bridgeIds.has(row.dealId));
+       bridgeIds.add(row.dealId);
+       const contribution=(source:typeof row.selected)=>{
+         const amount=source?.disposition===1?required(source.amount).minorUnits:0n;
+         return [amount,amount*BigInt(source?.probabilityBasisPoints??0)] as const;
+       };
+       const before=contribution(row.baseline),after=contribution(row.selected);
+       assert.equal(BigInt(row.openDeltaMinorUnits),after[0]-before[0]);
+       assert.equal(BigInt(row.weightedDeltaMinorUnitsTimesBasisPoints),after[1]-before[1]);
+       openDelta+=BigInt(row.openDeltaMinorUnits);
+       weightedDelta+=BigInt(row.weightedDeltaMinorUnitsTimesBasisPoints);
+     }
+     bridgeAfter=page.nextDealId;
+   }while(bridgeAfter);
+   assert.ok(bridgeIds.size>=7);
+   assert.equal(openDelta,BigInt(required(required(compared.comparison).delta).openMinorUnits));
+   assert.equal(weightedDelta,BigInt(required(required(compared.comparison).delta).weightedMinorUnitsTimesBasisPoints));
    const reversedComparison=(await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,{reportId:scaleReportId,baselineReportId:reportId,pageSize:1})).body;
    assert.equal(required(required(reversedComparison.comparison).delta).netMinorUnits,String(BigInt(scaleCount)*scaleAmount));
    assert.equal(reversedComparison.actualHistoryAvailable,false);

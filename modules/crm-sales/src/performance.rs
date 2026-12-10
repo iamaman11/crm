@@ -247,6 +247,77 @@ pub struct ForecastCoverage {
     pub buckets: Vec<ForecastBucket>,
 }
 
+/// Exact signed contribution of a deal to a comparison of frozen reports.
+/// A missing side has no contribution to that snapshot; its business state
+/// is unknown, not necessarily closed or moved outside the period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForecastBridgeDelta {
+    pub open: String,
+    pub weighted: String,
+    pub amount_effect: Option<String>,
+    pub probability_effect: Option<String>,
+}
+
+fn included_contribution(source: &ForecastSource) -> Result<(i128, i128), SdkError> {
+    let units = exact(&source.amount.as_ref().ok_or_else(overflow)?.minor_units)?;
+    let weight = units
+        .checked_mul(i128::from(source.probability_basis_points))
+        .ok_or_else(overflow)?;
+    Ok((units, weight))
+}
+
+pub fn forecast_bridge_delta(
+    baseline: Option<&ForecastSource>,
+    selected: Option<&ForecastSource>,
+    currency: &str,
+) -> Result<ForecastBridgeDelta, SdkError> {
+    let contribution = |source: Option<&ForecastSource>| -> Result<(i128, i128), SdkError> {
+        let Some(source) = source else {
+            return Ok((0, 0));
+        };
+        source.validate()?;
+        if source.disposition != ForecastDisposition::Included {
+            return Ok((0, 0));
+        }
+        if source.amount.as_ref().map(|a| a.currency_code.as_str()) != Some(currency) {
+            return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
+        }
+        included_contribution(source)
+    };
+    if baseline.is_none() && selected.is_none()
+        || baseline
+            .zip(selected)
+            .is_some_and(|(a, b)| a.deal_id != b.deal_id)
+    {
+        return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
+    }
+    let (old_open, old_weight) = contribution(baseline)?;
+    let (new_open, new_weight) = contribution(selected)?;
+    let open = new_open.checked_sub(old_open).ok_or_else(overflow)?;
+    let weighted = new_weight.checked_sub(old_weight).ok_or_else(overflow)?;
+    let (amount_effect, probability_effect) = match (baseline, selected) {
+        (Some(a), Some(b))
+            if a.disposition == ForecastDisposition::Included
+                && b.disposition == ForecastDisposition::Included =>
+        {
+            // Fixed order: amount at old probability, then probability at
+            // new amount. The interaction is counted once, not twice.
+            let amount = open
+                .checked_mul(i128::from(a.probability_basis_points))
+                .ok_or_else(overflow)?;
+            let probability = weighted.checked_sub(amount).ok_or_else(overflow)?;
+            (Some(amount.to_string()), Some(probability.to_string()))
+        }
+        _ => (None, None),
+    };
+    Ok(ForecastBridgeDelta {
+        open: open.to_string(),
+        weighted: weighted.to_string(),
+        amount_effect,
+        probability_effect,
+    })
+}
+
 /// Constant-size running totals; pages do not own or duplicate formula logic.
 pub struct ForecastAccumulator {
     value: ForecastCoverage,
@@ -294,19 +365,7 @@ impl ForecastAccumulator {
         if source.disposition != ForecastDisposition::Included {
             return Ok(());
         }
-        let units = source
-            .amount
-            .as_ref()
-            .ok_or_else(overflow)?
-            .minor_units
-            .parse::<i128>()
-            .map_err(|_| overflow())?;
-        if units < 0 || source.probability_basis_points > 10_000 {
-            return Err(invalid("SALES_FORECAST_SOURCE_INVALID"));
-        }
-        let weight = units
-            .checked_mul(i128::from(source.probability_basis_points))
-            .ok_or_else(overflow)?;
+        let (units, weight) = included_contribution(source)?;
         self.total = self.total.checked_add(units).ok_or_else(overflow)?;
         self.weighted = self.weighted.checked_add(weight).ok_or_else(overflow)?;
         let entry = self.buckets.entry(source.category).or_default();
@@ -685,8 +744,22 @@ mod tests {
             credited_territory: None,
             disposition: ForecastDisposition::Included,
         };
+        let mut changed = source.clone();
+        changed.amount.as_mut().unwrap().minor_units = "9007199254740994".into();
+        changed.probability_basis_points = 3334;
+        let delta = forecast_bridge_delta(Some(&source), Some(&changed), "EUR").unwrap();
+        assert_eq!(delta.open, "1");
+        assert_eq!(delta.amount_effect.as_deref(), Some("3333"));
+        assert_eq!(delta.probability_effect.as_deref(), Some("9007199254740994"));
+        assert_eq!(delta.weighted, "9007199254744327");
+        let exit = forecast_bridge_delta(Some(&source), None, "EUR").unwrap();
+        assert_eq!(exit.open, "-9007199254740993");
+        assert_eq!(exit.amount_effect, None);
+        assert!(forecast_bridge_delta(Some(&source), None, "USD").is_err());
+        assert!(forecast_bridge_delta(None, None, "EUR").is_err());
         let mut excluded = source.clone();
         excluded.deal_id = "deal-b".into();
+        assert!(forecast_bridge_delta(Some(&source), Some(&excluded), "EUR").is_err());
         excluded.disposition = ForecastDisposition::Unallocated;
         let mut streaming = ForecastAccumulator::default();
         streaming.observe(&source).unwrap();
