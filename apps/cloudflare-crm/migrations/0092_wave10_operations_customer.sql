@@ -429,8 +429,10 @@ CREATE TRIGGER crm_privacy_export_row_disposition_completion_guard
    AND json_extract(other.state,'$.subject_binding.canonical_party_id')=json_extract(NEW.prior_state,'$.subject_binding.canonical_party_id')
    AND json_extract(other.state,'$.status.code') NOT IN ('completed','partially_completed','denied','cancelled','failed_terminal'))
  THEN RAISE(ABORT,'EXPORT_ROW_PRIVACY_CASE_INVALID') END;
+ -- Validate the two payload shapes separately: keep D1's expression tree
+ -- bounded even while SQLite reparses this trigger during unrelated DDL.
  SELECT CASE WHEN EXISTS(
-  SELECT 1 FROM json_each(NEW.export_rows_state) x WHERE NOT (EXISTS(
+  SELECT 1 FROM json_each(NEW.export_rows_state) x WHERE json_extract(x.value,'$.chunk_index')>0 AND NOT EXISTS(
    SELECT 1 FROM crm_customer_data_export_selection s
    JOIN crm_customer_data_export_jobs j ON j.tenant=s.tenant AND j.id=s.job_id
    JOIN crm_customer_data_export_stages e ON e.tenant=s.tenant AND e.job_id=s.job_id AND e.manifest_position=s.manifest_position
@@ -461,7 +463,10 @@ CREATE TRIGGER crm_privacy_export_row_disposition_completion_guard
     AND k.chunk_sha256=json_extract(o.state,'$.chunk_sha256')
     AND k.size_bytes=json_extract(o.state,'$.chunk_size_bytes')
     AND lower(hex(CAST(json_extract(e.state,'$.row_utf8') AS BLOB)))=k.chunk_hex
-  ) OR EXISTS(
+  )
+ ) THEN RAISE(ABORT,'EXPORT_ROW_PRIVACY_EVIDENCE_INVALID') END;
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM json_each(NEW.export_rows_state) x WHERE json_extract(x.value,'$.chunk_index')=0 AND NOT EXISTS(
    SELECT 1 FROM crm_customer_data_export_selection s
    JOIN crm_customer_data_export_jobs j ON j.tenant=s.tenant AND j.id=s.job_id
    JOIN crm_customer_data_export_outcomes o ON o.tenant=s.tenant AND o.job_id=s.job_id AND o.manifest_position=s.manifest_position
@@ -485,9 +490,16 @@ CREATE TRIGGER crm_privacy_export_row_disposition_completion_guard
     AND (SELECT COUNT(*) FROM crm_customer_data_export_selection z WHERE z.tenant=s.tenant AND z.job_id=s.job_id)=1
     AND (SELECT COUNT(*) FROM crm_customer_data_export_chunks z WHERE z.tenant=s.tenant AND z.job_id=s.job_id)=1
     AND NOT EXISTS(SELECT 1 FROM crm_customer_data_export_stages z WHERE z.tenant=s.tenant AND z.job_id=s.job_id)
-  ))
-  OR json_array_length(x.value,'$.effects') IS NOT CASE WHEN json_extract(x.value,'$.chunk_index')=0 THEN 1 WHEN json_extract(x.value,'$.artifact_id') IS NULL THEN 2 ELSE 3 END
-  OR EXISTS(SELECT 1 FROM json_each(x.value,'$.effects') effect WHERE NOT EXISTS(
+  )
+ ) THEN RAISE(ABORT,'EXPORT_ROW_PRIVACY_EVIDENCE_INVALID') END;
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM json_each(NEW.export_rows_state) x WHERE (json_type(x.value,'$.chunk_index') IS NOT 'integer' OR json_extract(x.value,'$.chunk_index')<0)
+ ) THEN RAISE(ABORT,'EXPORT_ROW_PRIVACY_EVIDENCE_INVALID') END;
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM json_each(NEW.export_rows_state) x WHERE json_array_length(x.value,'$.effects') IS NOT CASE WHEN json_extract(x.value,'$.chunk_index')=0 THEN 1 WHEN json_extract(x.value,'$.artifact_id') IS NULL THEN 2 ELSE 3 END
+ ) THEN RAISE(ABORT,'EXPORT_ROW_PRIVACY_EVIDENCE_INVALID') END;
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM json_each(NEW.export_rows_state) x JOIN json_each(x.value,'$.effects') effect WHERE NOT EXISTS(
    SELECT 1 FROM crm_privacy_action_plans a JOIN crm_privacy_plan_approvals v
     ON v.tenant=a.tenant AND v.plan_id=a.id AND v.case_id=a.case_id
    JOIN json_each(v.retention_state,'$.items') i
@@ -505,23 +517,13 @@ CREATE TRIGGER crm_privacy_export_row_disposition_completion_guard
       OR (json_extract(i.value,'$.resource_type')='crm.customer-data-operations.subject-export-artifact'
       AND json_extract(i.value,'$.resource_id')=json_extract(x.value,'$.artifact_id')
       AND json_extract(i.value,'$.final_action')='delete'))
-    AND json_extract(i.value,'$.sequence')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.item_sequence')
-    AND json_extract(i.value,'$.item_digest')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.item_digest')
-    AND json_extract(i.value,'$.resource_id')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.resource_id')
-    AND json_extract(i.value,'$.resource_type')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.resource_type')
-    AND json_extract(i.value,'$.final_action')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.action_code')
-    AND json_extract(json_extract(effect.value,'$.attempt_state'),'$.tenant_id')=NEW.tenant
-    AND json_extract(json_extract(effect.value,'$.attempt_state'),'$.privacy_case_id')=NEW.case_id
-    AND json_extract(json_extract(effect.value,'$.attempt_state'),'$.action_plan_id')=a.id
-    AND json_extract(json_extract(effect.value,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
-    AND json_extract(json_extract(effect.value,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
-    AND json_extract(json_extract(effect.value,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.attempt_id')
-    AND json_extract(json_extract(effect.value,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.attempt_digest')
-    AND json_extract(json_extract(effect.value,'$.outcome_state'),'$.status')='succeeded'
+    AND (((json_extract(i.value,'$.sequence')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.item_sequence') AND (json_extract(i.value,'$.item_digest')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.item_digest') AND json_extract(i.value,'$.resource_id')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.resource_id'))) AND (json_extract(i.value,'$.resource_type')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.resource_type') AND (json_extract(i.value,'$.final_action')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.action_code') AND json_extract(json_extract(effect.value,'$.attempt_state'),'$.tenant_id')=NEW.tenant))) AND ((json_extract(json_extract(effect.value,'$.attempt_state'),'$.privacy_case_id')=NEW.case_id AND (json_extract(json_extract(effect.value,'$.attempt_state'),'$.action_plan_id')=a.id AND json_extract(json_extract(effect.value,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest'))) AND ((json_extract(json_extract(effect.value,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest') AND json_extract(json_extract(effect.value,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.attempt_id')) AND (json_extract(json_extract(effect.value,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(effect.value,'$.attempt_state'),'$.attempt_digest') AND json_extract(json_extract(effect.value,'$.outcome_state'),'$.status')='succeeded'))))
     AND NOT EXISTS(SELECT 1 FROM json_each(NEW.report_state,'$.unresolved') u
       WHERE json_extract(u.value,'$.sequence')=json_extract(i.value,'$.sequence'))
-  ))
-  OR (SELECT COUNT(DISTINCT json_extract(json_extract(effect.value,'$.attempt_state'),'$.action_code'))
+  )
+ ) THEN RAISE(ABORT,'EXPORT_ROW_PRIVACY_EVIDENCE_INVALID') END;
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM json_each(NEW.export_rows_state) x WHERE (SELECT COUNT(DISTINCT json_extract(json_extract(effect.value,'$.attempt_state'),'$.action_code'))
       FROM json_each(x.value,'$.effects') effect)<>CASE WHEN json_extract(x.value,'$.chunk_index')=0 THEN 1 ELSE 2 END
   OR (SELECT COUNT(DISTINCT json_extract(json_extract(effect.value,'$.attempt_state'),'$.resource_type'))
       FROM json_each(x.value,'$.effects') effect)<>json_array_length(x.value,'$.effects')
@@ -654,7 +656,10 @@ CREATE TRIGGER crm_privacy_source_jobs_guard
     AND a.expected_sha256=json_extract(x.value,'$.original_sha256') AND a.expected_size_bytes=json_extract(x.value,'$.size_bytes'))
   OR json_array_length(j.value,'$.rows')<>json_array_length(x.value,'$.positions')
   OR json_array_length(j.value,'$.rows')<>(SELECT COUNT(DISTINCT json_extract(e.value,'$.position')) FROM json_each(j.value,'$.rows') e)
-  OR EXISTS(SELECT 1 FROM json_each(j.value,'$.rows') e WHERE
+
+ ) THEN RAISE(ABORT,'SOURCE_PRIVACY_JOB_EVIDENCE_INVALID') END;
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM json_each(NEW.source_rows_state) x JOIN json_each(x.value,'$.jobs') j JOIN json_each(j.value,'$.rows') e WHERE
    NOT EXISTS(SELECT 1 FROM json_each(x.value,'$.positions') p WHERE p.value=json_extract(e.value,'$.position'))
    OR EXISTS(SELECT 1 FROM crm_privacy_source_row_dispositions m WHERE m.tenant=NEW.tenant
     AND m.job_id=json_extract(j.value,'$.job_id') AND m.row_position=json_extract(e.value,'$.position'))
@@ -671,22 +676,10 @@ CREATE TRIGGER crm_privacy_source_jobs_guard
      AND json_extract(i.value,'$.resource_id')=json_extract(e.value,'$.row_id')
      AND json_extract(i.value,'$.resource_version')=1 AND json_extract(i.value,'$.final_action')='anonymize'
      AND json_extract(i.value,'$.legal_hold') IS NULL
-     AND json_extract(i.value,'$.sequence')=json_extract(json_extract(e.value,'$.attempt_state'),'$.item_sequence')
-     AND json_extract(i.value,'$.item_digest')=json_extract(json_extract(e.value,'$.attempt_state'),'$.item_digest')
-     AND json_extract(i.value,'$.resource_id')=json_extract(json_extract(e.value,'$.attempt_state'),'$.resource_id')
-     AND json_extract(i.value,'$.resource_type')=json_extract(json_extract(e.value,'$.attempt_state'),'$.resource_type')
-     AND json_extract(json_extract(e.value,'$.attempt_state'),'$.action_code')='anonymize'
-     AND json_extract(json_extract(e.value,'$.attempt_state'),'$.tenant_id')=NEW.tenant
-     AND json_extract(json_extract(e.value,'$.attempt_state'),'$.privacy_case_id')=NEW.case_id
-     AND json_extract(json_extract(e.value,'$.attempt_state'),'$.action_plan_id')=a.id
-     AND json_extract(json_extract(e.value,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
-     AND json_extract(json_extract(e.value,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
-     AND json_extract(json_extract(e.value,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(e.value,'$.attempt_state'),'$.attempt_id')
-     AND json_extract(json_extract(e.value,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(e.value,'$.attempt_state'),'$.attempt_digest')
-     AND json_extract(json_extract(e.value,'$.outcome_state'),'$.status')='succeeded'
+     AND (((json_extract(i.value,'$.sequence')=json_extract(json_extract(e.value,'$.attempt_state'),'$.item_sequence') AND (json_extract(i.value,'$.item_digest')=json_extract(json_extract(e.value,'$.attempt_state'),'$.item_digest') AND json_extract(i.value,'$.resource_id')=json_extract(json_extract(e.value,'$.attempt_state'),'$.resource_id'))) AND (json_extract(i.value,'$.resource_type')=json_extract(json_extract(e.value,'$.attempt_state'),'$.resource_type') AND (json_extract(json_extract(e.value,'$.attempt_state'),'$.action_code')='anonymize' AND json_extract(json_extract(e.value,'$.attempt_state'),'$.tenant_id')=NEW.tenant))) AND ((json_extract(json_extract(e.value,'$.attempt_state'),'$.privacy_case_id')=NEW.case_id AND (json_extract(json_extract(e.value,'$.attempt_state'),'$.action_plan_id')=a.id AND json_extract(json_extract(e.value,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest'))) AND ((json_extract(json_extract(e.value,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest') AND json_extract(json_extract(e.value,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(e.value,'$.attempt_state'),'$.attempt_id')) AND (json_extract(json_extract(e.value,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(e.value,'$.attempt_state'),'$.attempt_digest') AND json_extract(json_extract(e.value,'$.outcome_state'),'$.status')='succeeded'))))
      AND NOT EXISTS(SELECT 1 FROM json_each(NEW.report_state,'$.unresolved') u
       WHERE json_extract(u.value,'$.sequence')=json_extract(i.value,'$.sequence'))
-   ))
+   )
  ) THEN RAISE(ABORT,'SOURCE_PRIVACY_JOB_EVIDENCE_INVALID') END;
  END;
 
