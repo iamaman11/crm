@@ -775,6 +775,25 @@ export async function verifyPartyCsv({dispatch,rpcFetch,sql,partySnapshot,admin,
  assert.equal(createHash("sha256").update(filteredExport.body.csv).digest("hex"),filteredExport.body.csvSha256Hex);
  assert.equal((await fixtureRpc(dispatch, methods.previewPartyExport, tenantB, {})).body.count,0);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit"),exportBefore);
+ // F15-02: exact one-row tenant-B export bytes include formula neutralization,
+ // RFC-style quote doubling, UTF-8 without BOM, LF-only framing and the SHA-256.
+ const formulaPartyId="csv-formula-01";
+ const formulaName='=HYPERLINK("https://example.invalid","Open, item")';
+ const formulaParty=await fixtureRpc(dispatch,parties.createParty,tenantB,{
+   partyId:formulaPartyId,kind:PartyKind.PERSON,displayName:formulaName,
+   precondition:{idempotencyKey:"csv-formula-export-party"}
+ });
+ assert.equal(formulaParty.status,200,formatRpcFailure(formulaParty));
+ const formulaExport=await fixtureRpc(dispatch,methods.previewPartyExport,tenantB,{kind:PartyKind.PERSON});
+ assert.equal(formulaExport.status,200,formatRpcFailure(formulaExport));
+ assert.equal(formulaExport.body.count,1);
+ const expectedFormulaCsv=new TextEncoder().encode(
+   "party_id,kind,display_name,resource_version\n"+
+   `${formulaPartyId},person,"'=HYPERLINK(""https://example.invalid"",""Open, item"")",1\n`);
+ assert.deepEqual(formulaExport.body.csv,expectedFormulaCsv);
+ assert.equal(new TextDecoder().decode(formulaExport.body.csv),new TextDecoder().decode(expectedFormulaCsv));
+ assert.equal(createHash("sha256").update(expectedFormulaCsv).digest("hex"),formulaExport.body.csvSha256Hex);
+ assert.ok(!formulaExport.body.csv.includes(13));
  // Explicit boundary fixture in tenant B: the 101st row must prevent partial export,
  // even when a filter would reduce the returned data below the limit.
  const boundaryRows=Array.from({length:101},(_,i)=>{
