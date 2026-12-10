@@ -55,6 +55,7 @@ import {verifySubscriptionsUpgrade} from "./subscriptions-upgrade.mts";
 import {verifyBuyerLifecycleUpgrade} from "./buyer-lifecycle-upgrade.mts";
 import {verifyCatalogPricebook} from "./catalog.mts";
 import {verifyCustomerSuccess} from "./customer-success.mts";
+import {verifyRetentionPortfolioScale} from "./retention-portfolio.mts";
 import {verifyCustomerSuccessRenewals} from "./customer-success-renewals.mts";
 import {verifyCustomerSuccessRenewalUpgrade} from "./customer-success-renewal-upgrade.mts";
 import {typedBrowser} from "./typed-browser.mts";
@@ -517,5 +518,12 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   // Preserve all preceding acceptance assertions and the final compiled RPC
   // coverage check; do not erase or hide any committed schedule evidence.
   await verifyProjectsFieldWork({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,base,sourceSha,runScheduled});
+  // Independent signed tenant; preserve earlier bounded business fixtures.
+  await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)","tenant-retention-scale","Retention portfolio scale fixture");
+  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
+    "retention-scale-admin@example.test","tenant-retention-scale","admin",
+    "retention-scale-viewer@example.test","tenant-retention-scale","viewer");
+  await verifyRetentionPortfolioScale({dispatch:rpcFetch,sql,
+    admin:jwt("retention-scale-admin@example.test"),viewer:jwt("retention-scale-viewer@example.test"),tenantB});
 
 });
