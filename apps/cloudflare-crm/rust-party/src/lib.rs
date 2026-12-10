@@ -1851,6 +1851,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_success.v2.CustomerSuccessService/GetRetentionPortfolio",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.customer_success.v2.CustomerSuccessService/GetRenewalReadiness",
         RpcPolicy {
             permission: RpcPermission::Read,

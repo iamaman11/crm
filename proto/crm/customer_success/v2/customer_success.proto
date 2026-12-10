@@ -476,6 +476,34 @@ message ListHealthSnapshotsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+// Read-only bounded portfolio over the latest immutable per-account captures.
+message GetRetentionPortfolioRequest {
+  google.protobuf.Timestamp period_start = 1;
+  google.protobuf.Timestamp period_end_exclusive = 2;
+}
+message RetentionPortfolioSource {
+  string account_id = 1;
+  optional string snapshot_id = 2;
+  optional int64 snapshot_version = 3;
+  google.protobuf.Timestamp captured_at = 4;
+  bool complete = 5;
+}
+message GetRetentionPortfolioResponse {
+  string formula_version = 1;
+  google.protobuf.Timestamp read_at = 2;
+  google.protobuf.Timestamp period_start = 3;
+  google.protobuf.Timestamp period_end_exclusive = 4;
+  bool account_scope_complete = 5;
+  bool complete = 6;
+  uint64 confirmed_renewals = 7;
+  uint64 confirmed_terminations = 8;
+  uint64 ended_unconfirmed = 9;
+  uint64 not_due = 10;
+  uint64 unactivated = 11;
+  optional uint32 known_outcome_retention_percent = 12;
+  repeated RetentionPortfolioSource sources = 13;
+}
+
 message GetRenewalReadinessRequest {
   string plan_id = 1;
 }
@@ -999,6 +1027,9 @@ service CustomerSuccessService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc ListHealthSnapshots(ListHealthSnapshotsRequest) returns (ListHealthSnapshotsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetRetentionPortfolio(GetRetentionPortfolioRequest) returns (GetRetentionPortfolioResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc GetRenewalReadiness(GetRenewalReadinessRequest) returns (GetRenewalReadinessResponse) {

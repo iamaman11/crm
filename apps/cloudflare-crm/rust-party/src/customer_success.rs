@@ -647,6 +647,31 @@ pub(crate) async fn latest_health(
     .transpose()
 }
 
+// Read only the newest immutable snapshot for each authorized Account ID.
+pub(crate) async fn latest_health_portfolio(
+    db: &D1Database,
+    tenant: &str,
+    account_ids: &[String],
+    as_of: i64,
+) -> Result<Vec<HealthSnapshot>> {
+    let ids = serde_json::to_string(account_ids)
+        .map_err(|error| worker::Error::RustError(error.to_string()))?;
+    let rows = bind(
+        db,
+        "SELECT s.state FROM json_each(?) a JOIN crm_customer_success_health_snapshots s ON s.tenant=? AND s.id=(SELECT h.id FROM crm_customer_success_health_snapshots h WHERE h.tenant=? AND h.account_id=a.value AND h.created_at<=? ORDER BY h.created_at DESC,h.id DESC LIMIT 1) ORDER BY a.value",
+        &[text(&ids), text(tenant), text(tenant), number(as_of)],
+    )?
+    .all()
+    .await?
+    .results::<StateRow>()?;
+    rows.into_iter()
+        .map(|row| {
+            serde_json::from_str(&row.state)
+                .map_err(|error| worker::Error::RustError(error.to_string()))
+        })
+        .collect()
+}
+
 pub(crate) async fn list_plan_history(
     db: &D1Database,
     tenant: &str,

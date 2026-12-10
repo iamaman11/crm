@@ -3728,7 +3728,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(business.getByRole("link",{name:"Открыть источники обслуживания",exact:true})).toHaveAttribute("href",/^#service\?report=1/);
    await expect(business.getByRole("link",{name:"Открыть портфель проектов",exact:true})).toHaveAttribute("href","#projects");
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,intelligenceAudit);
-   await expect(business.getByRole("region",{name:"Портфель удержания",exact:true})).toContainText("Выберите клиента");
+   await expect(business.getByRole("region",{name:"Портфель удержания",exact:true})).toContainText("Серверный срез");
    const accountName=String((await sql("SELECT json_extract(state,'$.name') AS name FROM crm_account_records WHERE tenant=? AND id=?",tenantA,accountId))[0]?.name);
    assert.ok(accountName&&accountName!=="undefined");
    const portfolioAccountSearch=business.getByLabel("Поиск: Клиент портфеля",{exact:true});

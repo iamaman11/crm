@@ -55,11 +55,19 @@ export function BusinessPortfolio(){
     if(snapshot&&snapshot.accountId!==scope.accountId)throw Error("Несовпадение клиента в снимке Customer Success");
     return snapshot;
   },[scope]));
+  const retention=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!scope||scope.accountId)return undefined;
+    return api.customerSuccess.getRetentionPortfolio({
+      periodStart:{seconds:BigInt(millis(scope.start)/1000),nanos:0},
+      periodEndExclusive:{seconds:BigInt(millis(scope.end)/1000),nanos:0}
+    },{signal});
+  },[scope]));
+  const r=!retention.stale&&!retention.busy&&!retention.error?retention.data:undefined;
   const h=!health.stale&&!health.busy&&!health.error?health.data:undefined;
   const o=!orders.stale&&!orders.busy&&!orders.error?orders.data:undefined;
   const s=!service.stale&&!service.busy&&!service.error?service.data:undefined;
   const p=!projects.stale&&!projects.busy&&!projects.error?projects.data:undefined;
-  const pending=orders.busy||service.busy||projects.busy||health.busy;
+  const pending=orders.busy||service.busy||projects.busy||health.busy||retention.busy;
   return <section aria-label="Межмодульный портфель"><Card title="Клиентский портфель: заказы, обслуживание, проекты">
     <p>Отдельная область от фильтров воронки продаж. Выберите клиента или весь доступный портфель. Интервал UTC полуоткрытый, до 366 дней; проекты и backlog отражают текущее состояние.</p>
     <form onSubmit={event=>{event.preventDefault();if(valid)setScope({...draft});}}>
@@ -88,7 +96,14 @@ export function BusinessPortfolio(){
         <p><a href={projectHref({accountId:scope.accountId})}>Открыть портфель проектов</a>{" · "}<a href={customerSuccessHref(scope.accountId)}>Открыть успех клиентов</a></p>
       </section>
       <section aria-label="Портфель удержания"><h3>Удержание и здоровье клиента</h3><QueryNotice query={health}/>
-        {!scope.accountId?<p>Выберите клиента: общий показатель удержания требует полного серверного набора источников.</p>:
+        {!scope.accountId?<><QueryNotice query={retention}/>{r&&<>
+          <p>Серверный срез на {dateText(r.readAt)} · {r.formulaVersion}. Снимки прочитаны по текущему разрешённому списку клиентов, не единый исторический снимок.</p>
+          {!r.accountScopeComplete&&<p role="status">Более 100 клиентов: показана ограниченная выборка, итог портфеля недоступен. Выберите клиента для детализации.</p>}
+          {!r.complete&&<p role="status">Неполное покрытие: отсутствуют, устарели или противоречат друг другу исходные снимки. Общая доля не рассчитана.</p>}
+          <p>Продлено: {r.confirmedRenewals.toString()} · прекращено: {r.confirmedTerminations.toString()} · исход не подтверждён: {r.endedUnconfirmed.toString()} · не активировались: {r.unactivated.toString()}.</p>
+          <p>Доля известных исходов: {r.knownOutcomeRetentionPercent===undefined?"Не определена":r.knownOutcomeRetentionPercent+"%"}. Не доля всех клиентов и не оплата.</p>
+          <details><summary>Источники удержания ({r.sources.length})</summary><ScrollTable label="Источники удержания портфеля"><table><thead><tr><th>Клиент</th><th>Снимок</th><th>Дата</th><th>Покрытие</th></tr></thead><tbody>{r.sources.map(source=><tr key={source.accountId}><th scope="row"><a href={customerSuccessHref(source.accountId)}>{source.accountId}</a></th><td>{source.snapshotId??"Нет"} {source.snapshotVersion===undefined?"":"v"+source.snapshotVersion.toString()}</td><td>{dateText(source.capturedAt)}</td><td>{source.complete?"Полное":"Неполное"}</td></tr>)}</tbody></table></ScrollTable></details>
+        </>}</>:
           h?<><p>Последний сохранённый снимок {h.snapshotId} · v{h.version.toString()} · {dateText(h.createdAt)}. Оценка здоровья: {h.score??"Неизвестно"}. Не текущая оценка на конец выбранного периода.</p>
           {h.inputs?.adoption?.retention?<RetentionCohortTable evidence={h.inputs.adoption.retention} from={scope.start} to={day(millis(scope.end)-DAY)}/>:<p>В этом снимке нет данных об удержании.</p>}</>:
           !health.busy&&!health.error&&<p>Сохранённый снимок здоровья отсутствует.</p>}

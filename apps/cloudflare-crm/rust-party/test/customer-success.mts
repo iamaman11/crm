@@ -336,6 +336,28 @@ export async function verifyCustomerSuccess({
   })).body.snapshots.some(snapshot => snapshot.snapshotId === snapshotId), true);
   assert.equal((await fixtureRpcError(dispatch, cs.getHealthSnapshot, tenantB, { snapshotId })).status, 404);
 
+  const portfolioEnd = BigInt(Math.floor(Date.now() / 1000) - 60);
+  const portfolioInput = {
+    periodStart: { seconds: portfolioEnd - 30n * 86400n, nanos: 0 },
+    periodEndExclusive: { seconds: portfolioEnd, nanos: 0 },
+  };
+  const portfolioAudit = await count(sql, "SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+  const portfolioAdmin = (await fixtureRpc(dispatch, cs.getRetentionPortfolio, admin, portfolioInput)).body;
+  const portfolioViewer = (await fixtureRpc(dispatch, cs.getRetentionPortfolio, viewer, portfolioInput)).body;
+  assert.equal(portfolioAdmin.formulaVersion, "subscription-retention-v1");
+  assert.deepEqual(portfolioViewer.sources, portfolioAdmin.sources);
+  assert.equal(portfolioViewer.confirmedRenewals, portfolioAdmin.confirmedRenewals);
+  assert.equal(portfolioViewer.confirmedTerminations, portfolioAdmin.confirmedTerminations);
+  assert.equal(portfolioViewer.knownOutcomeRetentionPercent, portfolioAdmin.knownOutcomeRetentionPercent);
+  assert.equal(portfolioAdmin.sources.find(source => source.accountId === customerSuccessAccountId)?.snapshotId, snapshotId);
+  const foreignPortfolio = (await fixtureRpc(dispatch, cs.getRetentionPortfolio, tenantB, portfolioInput)).body;
+  assert.equal(foreignPortfolio.sources.some(source => source.accountId === customerSuccessAccountId), false);
+  assert.equal((await fixtureRpcError(dispatch, cs.getRetentionPortfolio, admin, {
+    ...portfolioInput, periodStart: portfolioInput.periodEndExclusive,
+  })).status, 400);
+  assert.equal(await count(sql, "SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"), portfolioAudit);
+  if (!portfolioAdmin.complete) assert.equal(portfolioAdmin.knownOutcomeRetentionPercent, undefined);
+
   const readiness = await fixtureRpc(dispatch, cs.getRenewalReadiness, viewer, { planId });
   assert.ok([
     RenewalReadinessStatus.READY,
