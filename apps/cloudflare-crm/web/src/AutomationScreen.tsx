@@ -503,6 +503,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [editing,setEditing]=useState<AutomationRule>();
   const [previewDraft,setPreviewDraft]=useState<{rule:SimulationRule;input:RuleDraftInput}>();
   const [draftId,setDraftId]=useState<string>(newId);
+  const [draftVersion,setDraftVersion]=useState<bigint>();
+  const [draftCursor,setDraftCursor]=useState("");
   const [subject,setSubject]=useState("");
   const [assignee,setAssignee]=useState("");
   const [delay,setDelay]=useState("0");
@@ -548,6 +550,15 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const rules=useQuery(useCallback(async(signal:AbortSignal)=>
     api.automations.listAutomationRules({page:{pageSize:25,pageToken:ruleCursor}},{signal}),
   [ruleCursor]));
+  const drafts=useQuery(useCallback(async(signal:AbortSignal)=>
+    isAdmin?api.automations.listAutomationDrafts({page:{pageSize:25,pageToken:draftCursor}},{signal}):undefined,
+  [isAdmin,draftCursor]));
+  const draftMutation=useMutation({
+    storageKey:"crm.automation.draft.pending.v1",
+    lookup:async({resourceId,key},signal)=>
+      (await api.automations.getAutomationDraft({ruleId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
+    refresh:async()=>{if(draftCursor==="")await drafts.reload();else setDraftCursor("");}
+  });
   const runs=useQuery(useCallback(async(signal:AbortSignal)=>
     api.automations.listAutomationRuns({
       ruleId:runFilter,page:{pageSize:25,pageToken:runCursor}
@@ -604,12 +615,13 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setEscalationSlot("0");setEscalationApprover("");setEscalationAfter("3600");
   };
   const reset=()=>{
-    setEditing(undefined);setDraftId(newId());setSubject("");setAssignee("");
+    setEditing(undefined);setDraftId(newId());setDraftVersion(undefined);setSubject("");setAssignee("");
     setDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
     setScheduleAccount(initialScheduleAccountId);setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");setScheduleTimezone("");setScheduleLocalStart("");
     setConditions([]);resetApproval();changedRule();
   };
   const beginEdit=(rule:AutomationRule,mode:"edit"|"clone"|"restore"="edit",current:AutomationRule=rule)=>{
+    setDraftVersion(undefined);
     setEditing(mode==="clone"?undefined:current);setDraftId(mode==="clone"?newId():current.ruleId);setSubject(rule.taskSubject);
     setAssignee(rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));
     setExecutionWait(String(rule.waitAfterSeconds));
@@ -636,8 +648,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setEscalationAfter(String(rule.approvalPolicy?.escalationAfterSeconds||3600n));
     changedRule();
   };
-  function changedRule(){setPreviewDraft(undefined);ruleMutation.changed();}
-  const pending=ruleMutation.busy||ruleMutation.pending||runMutation.busy||runMutation.pending||
+  function changedRule(){setPreviewDraft(undefined);ruleMutation.changed();draftMutation.changed();}
+  const pending=draftMutation.busy||draftMutation.pending||ruleMutation.busy||ruleMutation.pending||runMutation.busy||runMutation.pending||
     cancelMutation.busy||cancelMutation.pending||approvalMutation.busy||approvalMutation.pending;
   const decide=(run:AutomationRun,decision:AutomationApprovalDecision,delegateEmail="")=>{
     void approvalMutation.runIntent(()=>prepareMutation(api.automations.decideAutomationApproval,{
@@ -696,6 +708,34 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         onFirst={()=>setRuleCursor("")}
         onNext={()=>setRuleCursor(rules.data?.pageInfo?.nextPageToken??"")}/>
       {isAdmin&&<>
+        <section aria-label="Сохранённые черновики">
+          <h3>Сохранённые черновики</h3>
+          <QueryNotice query={drafts}/>
+          {drafts.data?.drafts.map(draft=>{
+            const candidate=draft.candidate;
+            if(!candidate)return null;
+            const stale=draft.baseVersion!==draft.currentPublishedVersion;
+            return <Card key={candidate.ruleId} title={candidate.taskSubject}>
+              <p>Черновик {draft.draftVersion.toString()} · Основа {draft.baseVersion.toString()} · {stale?"Основа изменилась":"Готов к проверке"} · {draft.savedBy}</p>
+              <Button variant="secondary" disabled={pending} onClick={()=>{
+                beginEdit(candidate,draft.baseVersion===0n?"clone":"edit",{...candidate,version:draft.baseVersion});
+                setDraftId(candidate.ruleId);setDraftVersion(draft.draftVersion);setEnabled(candidate.enabled);
+              }}>Открыть черновик</Button>{" "}
+              {stale&&<Button variant="secondary" disabled={pending} onClick={()=>{
+                beginEdit(candidate,"edit",{...candidate,version:draft.currentPublishedVersion});
+                setDraftVersion(draft.draftVersion);
+              }}>Перенести на текущую версию</Button>}{" "}
+              <Button disabled={pending||stale} onClick={()=>void ruleMutation.runIntent(()=>prepareMutation(
+                api.automations.publishAutomationDraft,{ruleId:candidate.ruleId,draftVersion:draft.draftVersion,
+                  precondition:{idempotencyKey:ruleMutation.key,...(draft.baseVersion>0n?{expectedVersion:draft.baseVersion}:{})}},
+                candidate.ruleId),async()=>{reset();await rules.reload();await drafts.reload();})}>
+                Опубликовать сохранённый черновик
+              </Button>
+            </Card>;
+          })}
+          <Paging next={drafts.data?.pageInfo?.nextPageToken??""} busy={drafts.busy}
+            onFirst={()=>setDraftCursor("")} onNext={()=>setDraftCursor(drafts.data?.pageInfo?.nextPageToken??"")}/>
+        </section>
         <form aria-label={editing?"Редактирование правила":"Новое правило"}
           onChange={changedRule} onSubmit={event=>{
           event.preventDefault();
@@ -782,7 +822,19 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               delaySeconds:BigInt(wait),expirySeconds:BigInt(expiry),joinAny:approvalMode===AutomationApprovalMode.PARALLEL&&joinAny,
               ...(escalate?{escalationSlot:BigInt(escalationSlot),escalationApprover,escalationAfterSeconds:BigInt(escalationSeconds)}:{})}}:{}),
           };
-          if((event.nativeEvent as SubmitEvent).submitter?.closest("[data-automation-intent]")?.getAttribute("data-automation-intent")==="simulate"){
+          const intent=(event.nativeEvent as SubmitEvent).submitter?.closest("[data-automation-intent]")?.getAttribute("data-automation-intent");
+          if(intent==="save-draft"){
+            void draftMutation.runIntent(()=>prepareMutation(api.automations.saveAutomationDraft,{
+              candidate:input,baseVersion:editing?.version??0n,
+              precondition:{idempotencyKey:draftMutation.key,...(draftVersion===undefined?{}:{expectedVersion:draftVersion})}
+            },id),async()=>{
+              const saved=(await api.automations.getAutomationDraft({ruleId:id})).draft;
+              setDraftVersion(saved?.draftVersion);
+              if(draftCursor==="")await drafts.reload();else setDraftCursor("");
+            });
+            return;
+          }
+          if(intent==="simulate"){
             setPreviewDraft({rule:{ruleId:id,version:editing?.version??0n,trigger,scheduleStartMillis:scheduled?BigInt(scheduleMillis):0n},input});
             return;
           }
@@ -791,7 +843,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             ...input,precondition:{idempotencyKey:ruleMutation.key,
               ...(editing?{expectedVersion:editing.version}:{})}
           },id),async()=>{
-            reset();
+            reset();await drafts.reload();
             if(ruleCursor==="")await rules.reload();
             else setRuleCursor("");
           });
@@ -1029,6 +1081,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <Button type="submit" disabled={pending||!subject.trim()||!assignee}>
             {editing?"Сохранить новую версию":"Опубликовать правило"}
           </Button>{" "}
+          <span data-automation-intent="save-draft"><Button type="submit" variant="secondary" disabled={pending||!subject.trim()||!assignee}>
+            Сохранить черновик
+          </Button></span>{" "}
           <span data-automation-intent="simulate"><Button type="submit" variant="secondary" disabled={pending||!subject.trim()||!assignee}>
             Подготовить тест черновика
           </Button></span>{" "}
@@ -1038,6 +1093,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         {previewDraft&&<RuleSimulation key={previewDraft.rule.ruleId+":"+previewDraft.rule.version.toString()}
           rule={previewDraft.rule} draft={previewDraft.input} interactionId={interactionId}/>}
       </>}
+      <MutationNotice state={draftMutation}/>
       <MutationNotice state={ruleMutation}/>
     </section>
     {isAdmin&&<section aria-label="Ручное исполнение">

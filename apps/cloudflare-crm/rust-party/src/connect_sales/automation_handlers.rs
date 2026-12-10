@@ -11,6 +11,142 @@ use crm_activities::automation::{
 
 impl auto_wire::AutomationService for AutomationV2Service {
     #[worker::send]
+    async fn save_automation_draft(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, auto_wire::SaveAutomationDraftRequest>,
+    ) -> ServiceResult<auto_wire::SaveAutomationDraftResponse> {
+        let input = req.to_owned_message();
+        let candidate = input
+            .candidate
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("AUTOMATION_DRAFT_REQUIRED"))?;
+        if candidate.precondition.as_option().is_some() {
+            return Err(ConnectError::invalid_argument("AUTOMATION_DRAFT_PRECONDITION_NOT_ALLOWED"));
+        }
+        let create = input.precondition.as_option().and_then(|p| p.expected_version).is_none();
+        let (key, expected) = wire_precondition(input.precondition.as_option(), create)?;
+        let (saved, replayed) = automation::save_draft(
+            &self.d1()?,
+            &self.actor,
+            Self::rule_input(candidate.clone())?,
+            input.base_version,
+            expected,
+            &key,
+            &self.request_id,
+        )
+        .await?;
+        RpcResponse::ok(auto_wire::SaveAutomationDraftResponse {
+            draft: Some(Self::draft_wire(&saved)?).into(),
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: saved.draft_version,
+                replayed,
+                original_request_id: Some(saved.request_id),
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn get_automation_draft(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, auto_wire::GetAutomationDraftRequest>,
+    ) -> ServiceResult<auto_wire::GetAutomationDraftResponse> {
+        let input = req.to_owned_message();
+        let db = self.d1()?;
+        let tenant = &self.actor.tenant;
+        let draft = automation::get_draft(&db, tenant, &input.rule_id, input.draft_version)
+            .await?
+            .ok_or_else(|| ConnectError::not_found("AUTOMATION_DRAFT_NOT_FOUND"))?;
+        let evidence = match receipt_key(input.receipt_idempotency_key.as_deref())? {
+            None => None,
+            Some(key) => automation::draft_receipt(&db, tenant, key)
+                .await
+                .map_err(|_| ConnectError::unavailable("AUTOMATION_DRAFT_RECEIPT_READ_FAILED"))?
+                .filter(|saved| saved.rule_id == input.rule_id)
+                .map(|saved| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    original_request_id: saved.request_id,
+                    resource_version: saved.draft_version,
+                    ..Default::default()
+                }),
+        };
+        RpcResponse::ok(auto_wire::GetAutomationDraftResponse {
+            draft: Some(Self::draft_wire(&draft)?).into(),
+            confirmed_mutation: evidence.into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_automation_drafts(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, auto_wire::ListAutomationDraftsRequest>,
+    ) -> ServiceResult<auto_wire::ListAutomationDraftsResponse> {
+        let size = if req.page.page_size == 0 { 25 } else { req.page.page_size };
+        if size > 100 {
+            return Err(ConnectError::invalid_argument("page_size exceeds 100"));
+        }
+        let after = req.page.page_token;
+        if !after.is_empty() {
+            automation::rule_id(after)?;
+        }
+        let mut rows = automation::list_drafts(&self.d1()?, &self.actor.tenant, after, size + 1).await?;
+        let next = if rows.len() > size as usize {
+            rows.truncate(size as usize);
+            rows.last().map(|row| row.rule_id.clone()).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        RpcResponse::ok(auto_wire::ListAutomationDraftsResponse {
+            drafts: rows.iter().map(Self::draft_wire).collect::<std::result::Result<Vec<_>, _>>()?,
+            page_info: Some(core_v2::PageInfo { next_page_token: next, ..Default::default() }).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn publish_automation_draft(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, auto_wire::PublishAutomationDraftRequest>,
+    ) -> ServiceResult<auto_wire::PutAutomationRuleResponse> {
+        let input = req.to_owned_message();
+        let create = input.precondition.as_option().and_then(|p| p.expected_version).is_none();
+        let (key, expected) = wire_precondition(input.precondition.as_option(), create)?;
+        let db = self.d1()?;
+        let draft = automation::get_draft(&db, &self.actor.tenant, &input.rule_id, Some(input.draft_version))
+            .await?
+            .ok_or_else(|| ConnectError::not_found("AUTOMATION_DRAFT_NOT_FOUND"))?;
+        if expected.unwrap_or(0) != draft.base_version {
+            return Err(ConnectError::aborted("ACTIVITIES_AUTOMATION_RULE_VERSION_CONFLICT"));
+        }
+        let saved = automation::put(
+            &db,
+            &self.actor,
+            automation::wire_input(&draft.candidate()?),
+            &key,
+            expected,
+            &self.request_id,
+        )
+        .await?;
+        RpcResponse::ok(auto_wire::PutAutomationRuleResponse {
+            rule: Some(Self::rule(&saved.rule)?).into(),
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: saved.rule.version,
+                replayed: saved.replayed,
+                original_request_id: saved.original_request_id,
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        })
+    }
+    #[worker::send]
     async fn simulate_automation_rule(
         &self,
         _ctx: RequestContext,
@@ -1063,6 +1199,17 @@ impl AutomationV2Service {
             ..Default::default()
         })
     }
+    fn draft_wire(row: &automation::DraftRow) -> Result<auto_wire::AutomationDraft, ConnectError> {
+        Ok(auto_wire::AutomationDraft {
+            candidate: Some(Self::rule(&row.candidate()?)?).into(),
+            draft_version: row.draft_version,
+            base_version: row.base_version,
+            current_published_version: row.current_version,
+            saved_by: row.actor.clone(),
+            ..Default::default()
+        })
+    }
+
     fn rule(
         row: &automation::RuleRow,
     ) -> std::result::Result<auto_wire::AutomationRule, ConnectError> {

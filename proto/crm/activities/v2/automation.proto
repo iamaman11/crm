@@ -229,6 +229,47 @@ message PutAutomationRuleResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+// A saved draft is not executable. Its base publication and its own revision
+// are independent; publishing always uses the original rule owner's CAS.
+message AutomationDraft {
+  AutomationRule candidate = 1;
+  int64 draft_version = 2;
+  int64 base_version = 3;
+  int64 current_published_version = 4;
+  string saved_by = 5;
+}
+message SaveAutomationDraftRequest {
+  PutAutomationRuleRequest candidate = 1;
+  int64 base_version = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message SaveAutomationDraftResponse {
+  AutomationDraft draft = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetAutomationDraftRequest {
+  string rule_id = 1;
+  optional int64 draft_version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetAutomationDraftResponse {
+  AutomationDraft draft = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListAutomationDraftsRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+message ListAutomationDraftsResponse {
+  repeated AutomationDraft drafts = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message PublishAutomationDraftRequest {
+  string rule_id = 1;
+  int64 draft_version = 2;
+  // Expected version must match the pinned publication base (absent for new).
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+
 message GetAutomationRuleRequest {
   string rule_id = 1;
   optional string receipt_idempotency_key = 2;
@@ -536,6 +577,18 @@ message SimulateAutomationRuleResponse {
   bool draft = 18;
 }
 service AutomationService {
+  rpc SaveAutomationDraft(SaveAutomationDraftRequest) returns (SaveAutomationDraftResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetAutomationDraft(GetAutomationDraftRequest) returns (GetAutomationDraftResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListAutomationDrafts(ListAutomationDraftsRequest) returns (ListAutomationDraftsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc PublishAutomationDraft(PublishAutomationDraftRequest) returns (PutAutomationRuleResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   rpc SimulateAutomationRule(SimulateAutomationRuleRequest) returns (SimulateAutomationRuleResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

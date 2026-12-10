@@ -791,6 +791,212 @@ async fn validate_dependencies(
     Ok(())
 }
 
+#[derive(Deserialize)]
+pub(super) struct DraftRow {
+    pub rule_id: String,
+    pub draft_version: i64,
+    pub base_version: i64,
+    pub current_version: i64,
+    pub actor: String,
+    pub request_id: String,
+    state: String,
+    digest: String,
+}
+
+impl DraftRow {
+    pub(super) fn candidate(&self) -> Result<RuleRow, ConnectError> {
+        let rule: RuleRow = serde_json::from_str(&self.state).map_err(|_| storage())?;
+        if rule.rule_id != self.rule_id || rule.version != self.base_version + 1 {
+            return Err(storage());
+        }
+        Ok(rule)
+    }
+}
+
+fn draft_candidate(input: RuleInput, version: i64) -> RuleRow {
+    RuleRow {
+        rule_id: input.rule_id,
+        version: version,
+        trigger: input.trigger,
+        enabled: i64::from(input.enabled),
+        task_subject: input.task_subject,
+        assignee_email: input.assignee_email,
+        due_after_seconds: input.due_after_seconds,
+        approval_mode: input.approval_mode,
+        first_approver: input.first_approver,
+        second_approver: input.second_approver,
+        approval_delay_seconds: input.approval_delay_seconds,
+        approval_expiry_seconds: input.approval_expiry_seconds,
+        approval_join_any: input.approval_join_any,
+        approval_escalation_slot: input.approval_escalation_slot,
+        approval_escalation_approver: input.approval_escalation_approver,
+        approval_escalation_after_seconds: input.approval_escalation_after_seconds,
+        conditions_json: input.conditions_json,
+        wait_after_seconds: input.wait_after_seconds,
+        retry_attempt_limit: input.retry_attempt_limit,
+        retry_delay_seconds: input.retry_delay_seconds,
+        wait_calendar_id: input.wait_calendar_id,
+        wait_calendar_version: input.wait_calendar_version,
+        schedule_account_id: input.schedule_account_id,
+        schedule_start_millis: input.schedule_start_millis,
+        schedule_interval_seconds: input.schedule_interval_seconds,
+        schedule_calendar_frequency: input.schedule_calendar_frequency,
+        schedule_calendar_interval: input.schedule_calendar_interval,
+        schedule_calendar_count: input.schedule_calendar_count,
+        schedule_timezone: input.schedule_timezone,
+        schedule_local_start: input.schedule_local_start,
+        import_account_id: input.import_account_id,
+    }
+}
+
+const DRAFT_SELECT: &str = "SELECT d.rule_id,d.draft_version,d.base_version,d.actor,d.request_id,d.state,d.digest,COALESCE(r.version,0) AS current_version FROM crm_activity_automation_draft_versions d LEFT JOIN crm_activity_automation_rules r ON r.tenant=d.tenant AND r.id=d.rule_id";
+
+pub(super) async fn get_draft(
+    db: &D1Database,
+    tenant: &str,
+    rule: &str,
+    version: Option<i64>,
+) -> Result<Option<DraftRow>, ConnectError> {
+    rule_id(rule)?;
+    if version.is_some_and(|v| !(1..=9_007_199_254_740_991).contains(&v)) {
+        return Err(invalid("AUTOMATION_DRAFT_VERSION_INVALID"));
+    }
+    bind(
+        db,
+        &format!("{DRAFT_SELECT} WHERE d.tenant=?1 AND d.rule_id=?2 AND (?3 IS NULL OR d.draft_version=?3) ORDER BY d.draft_version DESC LIMIT 1"),
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(rule),
+            version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
+        ],
+    )
+    .map_err(|_| storage())?
+    .first::<DraftRow>(None)
+    .await
+    .map_err(|_| storage())
+}
+
+pub(super) async fn draft_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> worker::Result<Option<DraftRow>> {
+    bind(
+        db,
+        &format!("{DRAFT_SELECT} WHERE d.tenant=? AND d.idem_key=?"),
+        &[JsValue::from_str(tenant), JsValue::from_str(key)],
+    )?
+    .first::<DraftRow>(None)
+    .await
+}
+
+pub(super) async fn list_drafts(
+    db: &D1Database,
+    tenant: &str,
+    after: &str,
+    size: u32,
+) -> Result<Vec<DraftRow>, ConnectError> {
+    bind(
+        db,
+        &format!("{DRAFT_SELECT} WHERE d.tenant=? AND d.rule_id>? AND d.draft_version=(SELECT MAX(x.draft_version) FROM crm_activity_automation_draft_versions x WHERE x.tenant=d.tenant AND x.rule_id=d.rule_id) ORDER BY d.rule_id LIMIT ?"),
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(after),
+            JsValue::from_f64(size as f64),
+        ],
+    )
+    .map_err(|_| storage())?
+    .all()
+    .await
+    .map_err(|_| storage())?
+    .results::<DraftRow>()
+    .map_err(|_| storage())
+}
+
+fn checked_draft_receipt(
+    row: DraftRow,
+    hash: &str,
+    rule: &str,
+) -> Result<DraftRow, ConnectError> {
+    if row.digest != hash || row.rule_id != rule {
+        return Err(ConnectError::aborted("IDEMPOTENCY_CONFLICT"));
+    }
+    row.candidate()?;
+    Ok(row)
+}
+
+pub(super) async fn save_draft(
+    db: &D1Database,
+    principal: &access::Actor,
+    mut input: RuleInput,
+    base: i64,
+    expected: Option<i64>,
+    key: &str,
+    request_id: &str,
+) -> Result<(DraftRow, bool), ConnectError> {
+    if !(0..9_007_199_254_740_991).contains(&base)
+        || expected.is_some_and(|v| !(1..9_007_199_254_740_991).contains(&v))
+    {
+        return Err(invalid("AUTOMATION_DRAFT_VERSION_INVALID"));
+    }
+    let tenant = &principal.tenant;
+    let version = expected.unwrap_or(0) + 1;
+    normalize_rule(&mut input, base + 1)?;
+    let rule = input.rule_id.clone();
+    let candidate = draft_candidate(input, base + 1);
+    let state = serde_json::to_string(&candidate).map_err(|_| storage())?;
+    let encoded = serde_json::to_vec(&json!(["save_automation_draft", principal.identity, base, expected, &state]))
+        .map_err(|_| storage())?;
+    let hash = format!("{:x}", Sha256::digest(encoded));
+    if let Some(prior) = draft_receipt(db, tenant, key).await.map_err(|_| storage())? {
+        return Ok((checked_draft_receipt(prior, &hash, &rule)?, true));
+    }
+    validate_dependencies(db, tenant, &wire_input(&candidate)).await?;
+    let write = bind(
+        db,
+        concat!(
+            "INSERT INTO crm_activity_automation_draft_versions(tenant,rule_id,draft_version,base_version,state,actor,request_id,idem_key,digest)",
+            " SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9",
+            " WHERE COALESCE((SELECT MAX(draft_version) FROM crm_activity_automation_draft_versions WHERE tenant=?1 AND rule_id=?2),0)=?3-1",
+            " AND COALESCE((SELECT version FROM crm_activity_automation_rules WHERE tenant=?1 AND id=?2),0)=?4",
+            " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?6 AND active=1 AND role='admin')",
+            " ON CONFLICT DO NOTHING"
+        ),
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(&rule),
+            JsValue::from_f64(version as f64),
+            JsValue::from_f64(base as f64),
+            JsValue::from_str(&state),
+            JsValue::from_str(&principal.identity),
+            JsValue::from_str(request_id),
+            JsValue::from_str(key),
+            JsValue::from_str(&hash),
+        ],
+    )
+    .map_err(|_| storage())?
+    .run()
+    .await;
+    match d1_write::confirm(
+        write,
+        draft_receipt(db, tenant, key),
+        "AUTOMATION_DRAFT_VERSION_CONFLICT",
+        "AUTOMATION_DRAFT_COMMIT_UNCONFIRMED",
+    )
+    .await
+    .map_err(|error| super::diagnostics::mutation_error("SaveAutomationDraft", request_id, error))?
+    {
+        Confirmation::Applied => {
+            let saved = draft_receipt(db, tenant, key)
+                .await
+                .map_err(|_| storage())?
+                .ok_or_else(|| ConnectError::unavailable("AUTOMATION_DRAFT_RECEIPT_MISSING"))?;
+            Ok((checked_draft_receipt(saved, &hash, &rule)?, false))
+        }
+        Confirmation::Replayed(saved) => Ok((checked_draft_receipt(saved, &hash, &rule)?, true)),
+    }
+}
+
 pub(super) async fn put(
     db: &D1Database,
     principal: &access::Actor,

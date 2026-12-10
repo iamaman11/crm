@@ -30,6 +30,38 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
  const interaction=InteractionService.method;
  const tasks=TaskService.method;
  const member=MemberService.method;
+ // W10 durable drafts: no published rule until an explicit, exact-revision publication.
+ {
+   const suffix=randomUUID(),ruleId="w10-durable-draft-"+suffix;
+   const candidate={ruleId,trigger:AutomationTrigger.INTERACTION_CREATED,enabled:false,
+     taskSubject:"Unpublished "+suffix,assigneeEmail:"native-a@example.test",dueAfterSeconds:0n};
+   const save={candidate,baseVersion:0n,precondition:{idempotencyKey:"draft-save-"+suffix}};
+   const published=()=>sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?","tenant-a",ruleId);
+   assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,viewer,save)).status,403);
+   const v1=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,save);
+   assert.equal(v1.status,200,formatRpcFailure(v1));assert.equal(v1.body.draft?.draftVersion,1n);
+   assert.equal((await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,save)).body.receipt?.replayed,true);
+   assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,admin,{...save,candidate:{...candidate,taskSubject:"Changed"}})).status,409);
+   assert.deepEqual(await published(),[]);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationDraft,viewer,{ruleId})).status,403);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationDraft,tenantB,{ruleId})).status>=400,true);
+   const v2=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{
+     ...save,candidate:{...candidate,taskSubject:"Second "+suffix},precondition:{idempotencyKey:"draft-v2-"+suffix,expectedVersion:1n}
+   });
+   assert.equal(v2.status,200,formatRpcFailure(v2));assert.equal(v2.body.draft?.draftVersion,2n);
+   const historical=await fixtureRpc(dispatch,automation.getAutomationDraft,admin,{ruleId,draftVersion:1n});
+   assert.equal(historical.body.draft?.candidate?.taskSubject,candidate.taskSubject);
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationDraft,admin,{ruleId,receiptIdempotencyKey:save.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
+   assert.deepEqual(await published(),[]);
+   const publish={ruleId,draftVersion:2n,precondition:{idempotencyKey:"draft-publish-"+suffix}};
+   assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,viewer,publish)).status,403);
+   const p=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,publish);
+   assert.equal(p.status,200,formatRpcFailure(p));assert.equal(p.body.rule?.taskSubject,"Second "+suffix);
+   assert.equal((await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,publish)).body.receipt?.replayed,true);
+   assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,admin,{...publish,draftVersion:1n,precondition:{idempotencyKey:"draft-stale-"+suffix}})).status,409);
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationDraft,admin,{ruleId})).body.draft?.currentPublishedVersion,1n);
+   assert.equal((await published()).length,1);
+ }
  // P185 bounded: exact assignment events for account-linked Support Cases.
  {
    const suffix=randomUUID(),person="w8-case-"+suffix+"@example.test";

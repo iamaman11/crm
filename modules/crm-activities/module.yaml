@@ -104,6 +104,26 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.activities.v2.AutomationService.GetAutomationRule
+    - id: activities.automation.draft.save
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.activities.v2.AutomationService.SaveAutomationDraft
+    - id: activities.automation.draft.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.activities.v2.AutomationService.GetAutomationDraft
+    - id: activities.automation.draft.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.activities.v2.AutomationService.ListAutomationDrafts
+    - id: activities.automation.draft.publish
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.activities.v2.AutomationService.PublishAutomationDraft
     - id: activities.automation.rule.simulate
       version: 1.0.0
       binding:

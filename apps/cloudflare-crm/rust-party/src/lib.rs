@@ -1313,6 +1313,30 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.activities.v2.AutomationService/SaveAutomationDraft",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.activities.v2.AutomationService/GetAutomationDraft",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.activities.v2.AutomationService/ListAutomationDrafts",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
+        "/crm.activities.v2.AutomationService/PublishAutomationDraft",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.activities.v2.AutomationService/SimulateAutomationRule",
         RpcPolicy {
             permission: RpcPermission::Read,
