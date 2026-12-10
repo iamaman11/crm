@@ -227,6 +227,24 @@ console.log(JSON.stringify({event:"crm.native-g3-relationship-v2",
    precondition:{expectedVersion:2n,idempotencyKey:"w8-hierarchy-reactivate-"+randomUUID()}})).body.code,"failed_precondition");
  assert.equal((await fixtureRpc(dispatch,rel.getPartyRelationship,viewer,{relationshipId:first.relationshipId})).body.relationship?.status,2);
  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_party_relationship_records WHERE tenant=? AND id=?","tenant-a",cycle.relationshipId))[0]?.n,0);
+ const hierarchyAudit=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id","tenant-a");
+ assert.deepEqual((await collectRelationships({partyId:parent,status:1})).map(row=>row.relationshipId),[]);
+ assert.deepEqual((await collectRelationships({partyId:newParent,status:1})).map(row=>row.relationshipId),[replacement.relationshipId]);
+ assert.deepEqual((await collectRelationships({partyId:grandchild,status:1})).map(row=>row.relationshipId),[second.relationshipId]);
+ assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id","tenant-a"),hierarchyAudit);
+ const custom={...edge(parent,grandchild),type:{code:"service_delegate",directionality:1,fromRole:"delegator",toRole:"delegate"}};
+ const createdCustom=(await fixtureRpc(dispatch,rel.createPartyRelationship,admin,custom)).body.relationship;
+ assert.ok(createdCustom);
+ const customAudit=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id","tenant-a");
+ for(const partyId of [parent,grandchild]){
+   const found=(await collectRelationships({partyId,status:1})).find(row=>row.relationshipId===custom.relationshipId);
+   assert.equal(found?.fromPartyId,parent);assert.equal(found?.toPartyId,grandchild);
+   assert.deepEqual(found?.type,createdCustom.type);
+   assert.equal(found?.type?.fromRole,"delegator");assert.equal(found?.type?.toRole,"delegate");assert.equal(found?.type?.directionality,1);
+ }
+ assert.equal((await fixtureRpc(dispatch,rel.listPartyRelationships,tenantB,{partyId:parent})).body.relationships.length,0);
+ assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id","tenant-a"),customAudit);
+ console.log(JSON.stringify({event:"crm.native-w10c-relationship-endpoints",result:"PASS",custom_roles:true,original_direction:true,old_new_parent:true,grandchild_retained:true,tenant:true,read_only:true}));
  console.log(JSON.stringify({event:"crm.native-w8-parent-subsidiary",result:"PASS",cycle_denied:true,multiple_parent_denied:true,
    deactivation_replacement:true,original_history_retained:true,tenant_isolation:true}));
  return {rMid,rLast,midRelation,midCreated};

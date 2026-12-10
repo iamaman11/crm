@@ -493,6 +493,16 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("heading",{name:"browser_relation_"+runId,exact:true}).waitFor();
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
      relationFilterAuditBefore,"Relationship list filtering never writes audit");
+   const relationshipListPath="**"+fixtureRpcPath(PartyRelationshipService.method.listPartyRelationships);
+   await page.route(relationshipListPath,route=>route.abort("failed"));
+   await page.getByRole("button",{name:"Обновить связи",exact:true}).click();
+   await expect(relationHeading).toHaveCount(0);
+   await expect(page.getByText("Связей пока нет.",{exact:true})).toHaveCount(0);
+   await expect(page.getByRole("button",{name:"Создать связь",exact:true})).toBeDisabled();
+   await page.unroute(relationshipListPath);
+   await page.getByRole("button",{name:"Обновить связи",exact:true}).click();
+   await expect(relationHeading).toBeVisible();
+   assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]).n,relationFilterAuditBefore);
    checkpoint("M1-05 real status-filtered Relationship list preserves Party and D1 audit");
    // S-M1-A: the relationship must show authorized names, and its Party
    // permalink must load GetParty directly, not search the text index by ID.
@@ -4739,6 +4749,19 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      await deniedPage.keyboard.press("Escape");
      checkpoint("W10C C277 signed Viewer does not load another member's browser bookmarks even with shared origin storage");
    }
+   const relationshipViewerAudit=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
+   await deniedPage.goto(base+"/#relationships?partyId="+encodeURIComponent(partyId)+"&relationshipId="+encodeURIComponent(linkedRelationshipId));
+   await expect(deniedPage.getByRole("heading",{name:"browser_relation_"+runId,exact:true})).toBeVisible();
+   await expect(deniedPage.getByText("Режим просмотра: доступны связи и их история.",{exact:true})).toBeVisible();
+   await expect(deniedPage.getByRole("button",{name:"Редактировать связь",exact:true})).toHaveCount(0);
+   await deniedPage.getByRole("link",{name:"К связям участника",exact:true}).click();
+   await expect(deniedPage.getByRole("heading",{name:"Связи",exact:true})).toBeVisible();
+   await expect(deniedPage.getByRole("button",{name:"Создать связь",exact:true})).toHaveCount(0);
+   await deniedPage.reload();
+   await expect(deniedPage.getByText("Режим просмотра: доступны связи и их история.",{exact:true})).toBeVisible();
+   await expect(deniedPage.getByRole("button",{name:"Редактировать связь",exact:true})).toHaveCount(0);
+   assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),relationshipViewerAudit);
+   checkpoint("W10C C36 signed Viewer scoped Relationship record/list/reload without write controls or D1 audit");
    // Privacy read-only user must never be offered admin-only owner commands.
    // The register is a governed read; opening or reloading a case creates no audit.
    const privacyViewerBefore=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
