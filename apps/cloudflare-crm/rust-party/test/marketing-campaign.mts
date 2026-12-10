@@ -113,6 +113,8 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.deepEqual(new Set(facts.map(f=>f.kind)),new Set([L.REGISTERED,L.ATTENDED,L.ENROLLED,L.TASK_PREPARED]));
   assert.equal(facts.find(f=>f.kind===L.TASK_PREPARED)?.taskId,completed.lastTaskId);
   assert.equal(facts.find(f=>f.kind===L.TASK_PREPARED)?.originalRequestId,completed.lastTaskRequestId);
+  const enrollmentFact=facts.find(f=>f.kind===L.ENROLLED),taskFact=facts.find(f=>f.kind===L.TASK_PREPARED);
+  assert.ok(enrollmentFact&&taskFact&&taskFact.occurredAtUnixNanos>=enrollmentFact.occurredAtUnixNanos);
   assert.equal((await fixtureRpc(dispatch,rpc.listCampaignLineage,tenantB,{campaignId:childId,page:{pageSize:20}})).body.facts.length,0);
   const firstFact=(await fixtureRpc(dispatch,rpc.listCampaignLineage,viewer,{campaignId:childId,page:{pageSize:1}})).body;
   assert.ok(firstFact.pageInfo?.nextPageToken);

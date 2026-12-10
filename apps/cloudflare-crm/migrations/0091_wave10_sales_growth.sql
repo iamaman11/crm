@@ -628,7 +628,7 @@ CREATE VIEW crm_sales_campaign_lineage AS
  FROM crm_sales_cadence_enrollments e JOIN crm_sales_cadence_enrollment_events h
  ON h.tenant=e.tenant AND h.enrollment_id=e.id AND h.version=1 WHERE e.campaign_id IS NOT NULL
  UNION ALL
- SELECT e.tenant,e.campaign_id,e.campaign_version,e.party_id,e.account_id,'task_prepared',f.started_at*1000000000,
+ SELECT e.tenant,e.campaign_id,e.campaign_version,e.party_id,e.account_id,'task_prepared',json_extract(r.state,'$.created_at_unix_nanos'),
   'task:'||f.task_id,'crm.activities.task',f.task_id,f.task_request_id,e.id,f.task_id,e.deal_id
  FROM crm_sales_cadence_enrollments e JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.cadence_enrollment_id=e.id
  JOIN crm_purpose_contact_effects f ON f.tenant=i.tenant AND f.intent_id=i.id
