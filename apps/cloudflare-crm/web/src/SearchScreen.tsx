@@ -6,7 +6,7 @@ import {api} from "./api";
 import {useQuery,QueryNotice} from "./hooks";
 import {SearchField} from "./SearchField";
 import {navigateTo} from "./navigation";
-import {accountHref,dealHref,partyHref,searchHref,taskHref,taskSearchHref,knowledgeRevisionHref,documentRevisionHref,isSearchSource,searchSources} from "./routes";
+import {accountHref,dealHref,partyHref,searchHref,taskHref,knowledgeRevisionHref,documentRevisionHref,isSearchSource,searchSources} from "./routes";
 import type {SearchSource} from "./routes";
 
 const sourceLabels:Record<SearchSource,string>={all:"Все разделы",parties:"Люди и организации",accounts:"Клиенты",sales:"Сделки",tasks:"Задачи",knowledge:"База знаний",documents:"Документы"};
@@ -28,13 +28,13 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
   const found=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!term||!showOriginal)return undefined;
     const [parties,accounts,deals,tasks]=await Promise.all([
-      showParties?api.partyRecords.listParties({page:{pageSize:15},search:term},{signal}):Promise.resolve(undefined),
-      showAccounts?api.accounts.listAccounts({page:{pageSize:15},search:term},{signal}):Promise.resolve(undefined),
-      showDeals?api.deals.listDeals({page:{pageSize:15},search:term},{signal}):Promise.resolve(undefined),
-      showTasks?api.tasks.listTasks({page:{pageSize:15},search:term},{signal}):Promise.resolve(undefined)
+      showParties?api.partyRecords.listParties({page:{pageSize:15,pageToken:source==="parties"?cursor:""},search:term},{signal}):Promise.resolve(undefined),
+      showAccounts?api.accounts.listAccounts({page:{pageSize:15,pageToken:source==="accounts"?cursor:""},search:term},{signal}):Promise.resolve(undefined),
+      showDeals?api.deals.listDeals({page:{pageSize:15,pageToken:source==="sales"?cursor:""},search:term},{signal}):Promise.resolve(undefined),
+      showTasks?api.tasks.listTasks({page:{pageSize:15,pageToken:source==="tasks"?cursor:""},search:term},{signal}):Promise.resolve(undefined)
     ]);
     return {parties,accounts,deals,tasks};
-  },[term,showOriginal,showParties,showAccounts,showDeals,showTasks]));
+  },[term,showOriginal,showParties,showAccounts,showDeals,showTasks,source,cursor]));
   const knowledge=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!term||!showKnowledge)return undefined;
     return api.knowledge.searchArticles({query:term,page:{pageSize:15,pageToken:source==="knowledge"?cursor:""}},{signal});
@@ -63,7 +63,8 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
             <ul>{found.data.parties.parties.map(party=>
               <li key={party.partyId}><a href={partyHref(party.partyId)}>{party.displayName}</a></li>
             )}</ul>}
-          {found.data.parties.pageInfo?.nextPageToken&&<p>Есть другие результаты. <a href="#parties">Открыть раздел участников</a>.</p>}
+          {cursor&&source==="parties"&&<p><a href={searchHref(term,"parties")}>В начало результатов</a></p>}
+          {found.data.parties.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"parties",found.data.parties.pageInfo.nextPageToken)}>Следующая страница</a></p>}
         </section>}
         {showAccounts&&found.data.accounts&&<section aria-label="Найденные клиенты">
           <h2>Клиенты</h2>
@@ -71,7 +72,8 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
             <ul>{found.data.accounts.accounts.map(account=>
               <li key={account.accountId}><a href={accountHref(account.accountId)}>{account.name}</a></li>
             )}</ul>}
-          {found.data.accounts.pageInfo?.nextPageToken&&<p>Есть другие результаты. <a href="#accounts">Открыть раздел клиентов</a>.</p>}
+          {cursor&&source==="accounts"&&<p><a href={searchHref(term,"accounts")}>В начало результатов</a></p>}
+          {found.data.accounts.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"accounts",found.data.accounts.pageInfo.nextPageToken)}>Следующая страница</a></p>}
         </section>}
         {showDeals&&found.data.deals&&<section aria-label="Найденные сделки">
           <h2>Сделки</h2>
@@ -79,7 +81,8 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
             <ul>{found.data.deals.deals.map(deal=>
               <li key={deal.dealId}><a href={dealHref(deal.dealId)}>{deal.name}</a></li>
             )}</ul>}
-          {found.data.deals.pageInfo?.nextPageToken&&<p>Есть другие результаты. <a href="#sales">Открыть раздел сделок</a>.</p>}
+          {cursor&&source==="sales"&&<p><a href={searchHref(term,"sales")}>В начало результатов</a></p>}
+          {found.data.deals.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"sales",found.data.deals.pageInfo.nextPageToken)}>Следующая страница</a></p>}
         </section>}
         {showTasks&&found.data.tasks&&<section aria-label="Найденные задачи">
           <h2>Задачи</h2>
@@ -87,7 +90,8 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
             <ul>{found.data.tasks.tasks.map(task=>
               <li key={task.taskId}><a href={taskHref(task.taskId,task.accountId)}>{task.subject}</a></li>
             )}</ul>}
-          {found.data.tasks.pageInfo?.nextPageToken&&<p>Есть другие результаты. <a href={taskSearchHref("",term)}>Открыть все найденные задачи</a>.</p>}
+          {cursor&&source==="tasks"&&<p><a href={searchHref(term,"tasks")}>В начало результатов</a></p>}
+          {found.data.tasks.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"tasks",found.data.tasks.pageInfo.nextPageToken)}>Следующая страница</a></p>}
         </section>}
       </>}
       {showKnowledge&&<section aria-label="Найденные статьи">

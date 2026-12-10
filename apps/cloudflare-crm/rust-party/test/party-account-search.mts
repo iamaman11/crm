@@ -198,6 +198,41 @@ export async function verifyPartyAccountSearch({
      await enterSearch(label,"zz-search-padding-000",method);
      await page.getByRole("heading",{name:"Search padding 000",exact:true}).waitFor();
    }
+   // Unified discovery must carry the original owner cursor and query in the
+   // URL. The same canonical 101-row fixture proves reload, Back and isolation
+   // of the four-source overview from a source-specific continuation.
+   for(const [source,regionName,method] of [
+     ["parties","Найденные участники",parties.listParties],
+     ["accounts","Найденные клиенты",accounts.listAccounts],
+   ] as const){
+     await page.goto(base+"/#search?query=Search+padding");
+     const region=page.getByRole("region",{name:regionName,exact:true});
+     await region.getByRole("link",{name:"Search padding 000",exact:true}).waitFor();
+     const first=await region.getByRole("list").getByRole("link").allTextContents();
+     assert.equal(first.length,15);
+     const pending=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(method)&&response.request().method()==="POST");
+     await region.getByRole("link",{name:"Следующая страница",exact:true}).click();
+     const response=await pending;
+     assert.equal(response.status(),200);
+     assert.equal((await response.allHeaders())["x-crm-source-sha"],sourceSha);
+     await region.getByRole("link",{name:"Search padding 015",exact:true}).waitFor();
+     const hash=page.url().split("#")[1]??"";
+     const params=new URLSearchParams(hash.split("?")[1]);
+     assert.equal(params.get("query"),"Search padding");
+     assert.equal(params.get("source"),source);
+     assert.ok(params.get("cursor"));
+     const second=await region.getByRole("list").getByRole("link").allTextContents();
+     assert.equal(second.length,15);
+     assert.equal(new Set([...first,...second]).size,30);
+     await page.reload();
+     await region.getByRole("link",{name:"Search padding 015",exact:true}).waitFor();
+     assert.deepEqual(await region.getByRole("list").getByRole("link").allTextContents(),second);
+     await page.goBack();
+     await region.getByRole("link",{name:"Search padding 000",exact:true}).waitFor();
+     assert.deepEqual(await region.getByRole("list").getByRole("link").allTextContents(),first);
+   }
+   await page.goto(base+"/#search?query=Search+padding&cursor=zz-search-padding-014");
+   await page.getByRole("heading",{name:"Страница не найдена",exact:true}).waitFor();
    // Searchable pickers are inside the shared create panel, not the list.
    // Use the real UI, preserving the same native-Rust List RPC assertions.
    for(const [hash,createAction,label,searchLabel,method] of [

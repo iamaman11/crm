@@ -185,7 +185,7 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     params.forEach((_,key)=>{if(!["query","source","cursor"].includes(key))unknownParameter=true;});
     if(queries.length>1||sources.length>1||cursors.length>1||unknownParameter||!isDiscoveryQuery(query)||
        !isSearchSource(selected)||(cursors.length>0&&(!query.trim()||!cursor||
-       (selected!=="knowledge"&&selected!=="documents")||
+       selected==="all"||
        !/^[A-Za-z0-9_.:-]{1,180}$/.test(cursor))))
       return {kind:"not-found",path:source};
     return {kind:"search",query,...(selected!=="all"?{source:selected}:{}),...(cursor?{cursor}:{})};
