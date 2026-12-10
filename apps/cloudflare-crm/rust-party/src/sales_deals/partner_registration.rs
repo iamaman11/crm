@@ -170,6 +170,45 @@ pub(crate) async fn list(
     Ok((items, next))
 }
 
+/// Immutable registration and decision facts relevant to the selected window.
+/// Select the original registration and at most one terminal decision strictly
+/// before the cutoff. The report owner must reject results beyond the limit.
+pub(crate) async fn performance_sources(
+    db: &D1Database,
+    tenant: &str,
+    partner: &str,
+    start: i64,
+    end: i64,
+    limit: usize,
+) -> Result<Vec<PartnerRegistration>> {
+    let rows = bind(
+        db,
+        "SELECT COALESCE(d.state,e.state) state
+         FROM crm_sales_partner_registration_events e
+         LEFT JOIN crm_sales_partner_registration_events d
+           ON d.tenant=e.tenant AND d.registration_id=e.registration_id
+           AND d.version=2 AND d.action IN ('accept','reject')
+           AND json_extract(d.state,'$.decision.at_unix_nanos')<CAST(?4 AS INTEGER)
+         WHERE e.tenant=?1 AND e.partner_account_id=?2
+           AND e.version=1 AND e.action='register'
+           AND json_extract(e.state,'$.registered_at')<CAST(?4 AS INTEGER)
+           AND (json_extract(e.state,'$.registered_at')>=CAST(?3 AS INTEGER)
+             OR json_extract(d.state,'$.decision.at_unix_nanos')>=CAST(?3 AS INTEGER))
+         ORDER BY e.registration_id LIMIT ?5",
+        &[
+            text(tenant),
+            text(partner),
+            number(start),
+            number(end),
+            number(limit as i64),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<Row>()?;
+    rows.into_iter().map(decode).collect()
+}
+
 pub(crate) async fn evidence_for_grant(
     db: &D1Database,
     tenant: &str,

@@ -149,3 +149,6 @@ CREATE TRIGGER crm_sales_business_report_definition_no_update BEFORE UPDATE ON c
  BEGIN SELECT RAISE(ABORT,'BUSINESS_REPORT_DEFINITION_IMMUTABLE'); END;
 CREATE TRIGGER crm_sales_business_report_definition_no_delete BEFORE DELETE ON crm_sales_business_report_definitions
  BEGIN SELECT RAISE(ABORT,'BUSINESS_REPORT_DEFINITION_IMMUTABLE'); END;
+
+-- Sales read-side partner attribution scope; original events remain authoritative.
+CREATE INDEX idx_crm_partner_performance_scope ON crm_sales_partner_registration_events(tenant,partner_account_id,version,registration_id);

@@ -204,6 +204,7 @@ impl GroupRow {
 
 mod partner_grants;
 mod partner_programs;
+mod partner_performance;
 mod partner_registration;
 
 mod business_report;
@@ -1929,6 +1930,15 @@ impl sale_wire::DealService for SalesV2Service {
         req: ServiceRequest<'_, sale_wire::GetPartnerPortalRequest>,
     ) -> ServiceResult<sale_wire::GetPartnerPortalResponse> {
         self.get_partner_portal(req.to_owned_message()).await
+    }
+
+    #[worker::send]
+    async fn get_partner_performance(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetPartnerPerformanceRequest>,
+    ) -> ServiceResult<sale_wire::GetPartnerPerformanceResponse> {
+        RpcResponse::ok(self.partner_performance(req.to_owned_message()).await?)
     }
 
     #[worker::send]

@@ -3136,6 +3136,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.DealService/GetPartnerPerformance",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.DealService/ListDealPartners",
         RpcPolicy {
             permission: RpcPermission::Read,

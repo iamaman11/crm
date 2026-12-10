@@ -1827,6 +1827,31 @@ message GetDealPartnerResponse {
   PartnerRegistration registration = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
+// Counts registrations and decisions independently within a half-open UTC window.
+message PartnerPerformanceCounts {
+  uint64 registered = 1;
+  uint64 accepted = 2;
+  uint64 rejected = 3;
+  uint64 registered_pending_at_end = 4;
+}
+message GetPartnerPerformanceRequest {
+  string partner_account_id = 1;
+  int64 start_unix_nanos = 2;
+  int64 end_exclusive_unix_nanos = 3;
+  crm.core.v2.PageRequest page = 4;
+}
+message GetPartnerPerformanceResponse {
+  string partner_account_id = 1;
+  int64 start_unix_nanos = 2;
+  int64 end_exclusive_unix_nanos = 3;
+  uint32 formula_version = 4;
+  PartnerPerformanceCounts sourced = 5;
+  PartnerPerformanceCounts influenced = 6;
+  repeated PartnerRegistration registrations = 7;
+  crm.core.v2.PageInfo page_info = 8;
+  uint64 source_count = 9;
+  uint32 source_limit = 10;
+}
 message ListDealPartnersRequest {
   string deal_id = 1;
   crm.core.v2.PageRequest page = 2;
@@ -1998,6 +2023,9 @@ service DealService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc GetPartnerPortal(GetPartnerPortalRequest) returns (GetPartnerPortalResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetPartnerPerformance(GetPartnerPerformanceRequest) returns (GetPartnerPerformanceResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc ListDealPartners(ListDealPartnersRequest) returns (ListDealPartnersResponse) {

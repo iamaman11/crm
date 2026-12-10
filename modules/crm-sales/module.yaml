@@ -471,6 +471,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.DealService.GetDealPartner
+    - id: sales.partner_performance.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.GetPartnerPerformance
     - id: sales.partner_registration.list
       version: 2.0.0
       binding:
