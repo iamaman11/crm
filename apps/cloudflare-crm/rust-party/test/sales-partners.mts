@@ -114,6 +114,40 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
   // Both operations use the same D1 commit boundary. A registration that
   // loses to revocation cannot append an event or its audit.
   const winner=loser===a?b:a;
+  // Original registration and decision events, not inferred commercial revenue.
+  const from=first.body.registration?.registeredAt;
+  const accepted=result.find(x=>x.registrationId===influence.registrationId)?.decidedAt;
+  assert.ok(from&&accepted);
+  const eventNanos=(value:{seconds:bigint;nanos:number})=>value.seconds*1000000000n+BigInt(value.nanos);
+  const start=eventNanos(from),end=eventNanos(accepted)+1n;
+  const scope={partnerAccountId:loser.partnerAccountId,startUnixNanos:start,endExclusiveUnixNanos:end};
+  const auditBefore=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  const source=(await fixtureRpc(dispatch,rpc.getPartnerPerformance,admin,{...scope,page:{pageSize:1}})).body;
+  assert.equal(source.sourceCount,2n);
+  assert.equal(source.sourced?.registered,1n);
+  assert.equal(source.sourced?.rejected,1n);
+  assert.equal(source.sourced?.accepted,0n);
+  assert.equal(source.influenced?.registered,1n);
+  assert.equal(source.influenced?.accepted,1n);
+  assert.ok(source.pageInfo?.nextPageToken);
+  const next=(await fixtureRpc(dispatch,rpc.getPartnerPerformance,viewer,{...scope,page:{pageSize:1,pageToken:source.pageInfo.nextPageToken}})).body;
+  assert.deepEqual(next.sourced,source.sourced);
+  assert.deepEqual(next.influenced,source.influenced);
+  assert.deepEqual([...source.registrations,...next.registrations].map(x=>x.registrationId).sort(),[loser.registrationId,influence.registrationId].sort());
+  assert.equal(next.pageInfo?.nextPageToken??"","");
+  const winnerResult=(await fixtureRpc(dispatch,rpc.getPartnerPerformance,viewer,{...scope,partnerAccountId:winner.partnerAccountId})).body;
+  assert.equal(winnerResult.sourced?.accepted,1n);
+  assert.equal(winnerResult.influenced?.accepted,0n);
+  const cutoff=(await fixtureRpc(dispatch,rpc.getPartnerPerformance,viewer,{...scope,endExclusiveUnixNanos:eventNanos(accepted)})).body;
+  assert.equal(cutoff.influenced?.accepted,0n);
+  assert.equal(cutoff.influenced?.registeredPendingAtEnd,1n);
+  const decisionOnly=(await fixtureRpc(dispatch,rpc.getPartnerPerformance,viewer,{...scope,startUnixNanos:eventNanos(accepted)})).body;
+  assert.equal(decisionOnly.influenced?.accepted,1n);
+  assert.equal(decisionOnly.influenced?.registered,0n);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerPerformance,tenantB,scope)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getPartnerPerformance,viewer,{...scope,startUnixNanos:end})).status,400);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),auditBefore);
+  console.log(JSON.stringify({event:"crm.wave10.partner-performance",result:"PASS",source_influence_separate:true,period_boundary:true,decision_cohort:true,keyset:true,tenant:true,read_only:true}));
   const raceGrantId="partner-grant-"+randomUUID();
   await fixtureRpc(dispatch,rpc.issueDealPartnerGrant,admin,{...issue,grantId:raceGrantId,partnerAccountId:winner.partnerAccountId,precondition:key()});
   const raceRegistration={...register(winner.partnerAccountId,PartnerContribution.INFLUENCE),grant:{grantId:raceGrantId,version:1n}};

@@ -13,6 +13,7 @@ import {allOwners,ownerWire} from "./ownerCatalog";
 import {SalesHistory} from "./SalesHistory";
 import {BusinessPortfolio} from "./BusinessPortfolio";
 import {ReportDeliveryInbox} from "./ReportDeliveryInbox";
+import {PartnerPerformance} from "./PartnerPerformance";
 
 // All portfolio facts are the generated Connect response. No browser aggregation.
 type PortfolioResponse=Awaited<ReturnType<typeof api.deals.getSalesPortfolio>>;
@@ -93,6 +94,7 @@ export function IntelligenceScreen({start,end,pipelineId,includeArchived,compare
       <a href={workdayHref()}>Рабочий день и действия</a></p>
     <ReportDeliveryInbox/>
     <BusinessPortfolio/>
+    <PartnerPerformance/>
     <SalesHistory start={start} end={end} pipelineId={pipelineId} compare={compare} historyZone={historyZone} includeArchived={includeArchived} owner={owner}/>
     <QueryNotice query={owners}/>
     <SelectField label="Ответственный за портфель" value={owner} onChange={e=>navigateTo(intelligenceHref({historyZone,start,end,pipelineId,includeArchived,compare,owner:e.target.value}))}>
