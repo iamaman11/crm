@@ -62,7 +62,7 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,{projectId,change:{case:"saveMilestone",value:{...milestone,milestoneId:"inactive-owner",owner:inactiveOwner}},precondition:pre(v)})).status,409);
  await change({case:"transition",value:ProjectStatus.ACTIVE});
  assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,{projectId,change:{case:"completeMilestoneId",value:"second"},precondition:pre(v)})).status,409);
- const taskId=randomUUID(),taskCreate={taskId,accountId,subject:"W9C linked original",priority:2,precondition:pre()};
+ const taskId=randomUUID(),taskCreate={taskId,accountId,subject:"W9C linked original",priority:2,owner,dueAt:at("2030-01-10T12:00:00Z"),precondition:pre()};
  const task=(await fixtureRpc(dispatch,TaskService.method.createTask,admin,taskCreate)).body;
  const teamId=randomUUID(),queueId=randomUUID(),caseId=randomUUID();
  await fixtureRpc(dispatch,m.createTeam,admin,{teamId,name:"W9C upgrade team",description:"Migration fixture",roster:{memberEmails:[identity]},precondition:pre()});
@@ -319,7 +319,7 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await expect(ap.getByRole("link",{name:"Открыть назначение",exact:true})).toBeVisible();
    await ap.getByRole("link",{name:"Открыть назначение",exact:true}).click();
    await ap.getByRole("button",{name:"Отменить назначение",exact:true}).click();
-   await expect(ap.getByText(/Отменено · /)).toBeVisible();
+   await expect(ap.getByText(/^Отменено · /)).toBeVisible();
    await ap.goBack();
    await expect(ap.getByRole("button",{name:"Зарезервировать",exact:true})).toBeVisible();
    assert.equal((await fixtureRpc(dispatch,f.listAppointments,admin,{workOrderId:uiOrderId,status:AppointmentStatus.RESERVED})).body.appointments.length,0);
