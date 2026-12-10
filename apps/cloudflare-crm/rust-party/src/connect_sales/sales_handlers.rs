@@ -2453,7 +2453,7 @@ impl sale_wire::DealService for SalesV2Service {
     ) -> ServiceResult<sale_wire::RevokeSalesReportRecipientResponse> {
         if !self.admin || self.actor.starts_with("service:") {
             return Err(ConnectError::new(
-                ErrorCode::PermissionDenied,
+                connectrpc::ErrorCode::PermissionDenied,
                 "SALES_REPORT_RECIPIENT_REVOKE_DENIED",
             ));
         }
