@@ -1,5 +1,5 @@
 import {useCallback,useState} from "react";
-import {Button,Card,FormGrid,SelectField,TextField} from "@ultimate-crm/ui";
+import {Button,Card,FormGrid,SelectField,TextField,ScrollTable} from "@ultimate-crm/ui";
 import {CasePriority,CaseStatus,FeedbackEvidenceOutcome,FeedbackEvidenceSource,FeedbackMeasurement,ReportClockState,ReportObservationState} from "@ultimate-crm/client/cloudflare";
 import type {Case,CaseFeedbackEvidence,FeedbackMeasurementSummary,FeedbackSurvey,Member,ReportClock,ReportClockSummary,ReportMilestone,ReportMilestoneSummary,SupportQueue} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,field} from "./api";
@@ -62,29 +62,56 @@ function ClockSummary({title,value}:{title:string;value:ReportClockSummary|undef
   return <p>{title}: идёт {value.running}, пауза {value.paused}, завершено {value.completed}, неизвестно {value.unknown}; нарушено {value.breached}, не нарушено {value.notBreached}.</p>;
 }
 type Filter={from:string;to:string;queue:string;status:string;priority:string;assignee:string};
+type Report=Awaited<ReturnType<typeof api.support.getServiceReport>>;
+function sameScope(a:Report,b:Report){
+  return a.completeScope&&b.completeScope&&a.cases.length===b.cases.length&&
+    a.cases.every((row,i)=>row.caseId===b.cases[i]?.caseId&&row.caseVersion===b.cases[i]?.caseVersion);
+}
+function ServicePeriodComparison({current,previous}:{current:Report;previous:Report}){
+  const a=current.summary,b=previous.summary;
+  if(!a||!b||!sameScope(current,previous))return <p role="status">Сравнение недоступно: нужна полная неизменившаяся выборка обращений. Уточните очередь, статус или клиента и повторите отчёт.</p>;
+  const metrics=[
+    {label:"Первый внутренний ответ",current:a.firstResponse,previous:b.firstResponse},
+    {label:"Первый опубликованный ответ",current:a.firstPublicResponse,previous:b.firstPublicResponse},
+    {label:"Первое решение",current:a.firstResolution,previous:b.firstResolution},
+  ];
+  return <section aria-label="Сравнение периодов обращений">
+    <h3>Сравнение периодов обращений</h3>
+    <p>Предыдущий период: {utc(previous.fromUnixSeconds)} — {utc(previous.toUnixSeconds)}. Текущий: {utc(current.fromUnixSeconds)} — {utc(current.toUnixSeconds)}. Выборка: {a.cases} обращений с одинаковыми текущими версиями. Снимки прочитаны {utc(previous.capturedAtUnixSeconds)} и {utc(current.capturedAtUnixSeconds)}.</p>
+    <p>Сравниваются только события в указанных интервалах. Текущий backlog, возраст и часы SLA не являются историческими показателями.</p>
+    <ScrollTable label="Сравнение событий и SLA"><table><thead><tr><th>Событие</th><th>Наблюдения ранее / сейчас</th><th>Изменение числа</th><th>Нарушения / наблюдения SLA ранее</th><th>Нарушения / наблюдения SLA сейчас</th><th>Среднее рабочее время ранее / сейчас</th><th>Неизвестно ранее / сейчас</th></tr></thead><tbody>
+      {metrics.map(m=><tr key={m.label}><th scope="row">{m.label}</th><td>{m.previous?.samples??"—"} / {m.current?.samples??"—"}</td><td>{m.previous&&m.current?m.current.samples-m.previous.samples:"—"}</td><td>{m.previous?.slaBreached??"—"} / {m.previous?.slaSamples??"—"}</td><td>{m.current?.slaBreached??"—"} / {m.current?.slaSamples??"—"}</td><td>{meanSeconds(m.previous?.businessMeanMillis)} / {meanSeconds(m.current?.businessMeanMillis)}</td><td>{m.previous?.unknown??"—"} / {m.current?.unknown??"—"}</td></tr>)}
+      <tr><th scope="row">Повторно открытые обращения</th><td>{b.reopenedCases} / {a.reopenedCases}</td><td>{a.reopenedCases-b.reopenedCases}</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+    </tbody></table></ScrollTable>
+  </section>;
+}
 export function ServiceAnalytics({queues,members,partyId,accountId}:{queues:SupportQueue[];members:Member[];partyId:string;accountId:string}){
   const [filter,setFilter]=useState<Filter>(()=>({from:inputDate(Date.now()-30*86400000),to:inputDate(Date.now()),queue:"",status:"",priority:"",assignee:""}));
-  const [requested,setRequested]=useState<Filter>();
+  const [requested,setRequested]=useState<(Filter&{compare:boolean})>();
+  const [compare,setCompare]=useState(false);
   const [cursor,setCursor]=useState("");
-  const query=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!requested)return undefined;
+  const request=useCallback(async(signal:AbortSignal,previous:boolean)=>{
+    if(!requested||previous&&!requested.compare)return undefined;
+    const from=parseUtc(requested.from),to=parseUtc(requested.to);
     return api.support.getServiceReport({
-      fromUnixSeconds:parseUtc(requested.from),toUnixSeconds:parseUtc(requested.to),
-      page:{pageSize:25,pageToken:cursor},
+      fromUnixSeconds:previous?from-(to-from):from,toUnixSeconds:previous?from:to,
+      page:{pageSize:requested.compare?100:25,pageToken:previous?"":cursor},
       ...(requested.queue?{queueId:requested.queue}:{}),
       ...(requested.status?{status:enumValue(requested.status,statuses,"Статус")}:{}),
       ...(requested.priority?{priority:enumValue(requested.priority,priorities,"Приоритет")}:{}),
       ...(requested.assignee?{assigneeIdentity:requested.assignee}:{}),
       ...(partyId?{partyId}:{}),...(accountId?{accountId}:{}),
     },{signal});
-  },[requested,cursor,partyId,accountId]));
+  },[requested,cursor,partyId,accountId]);
+  const query=useQuery(useCallback((signal:AbortSignal)=>request(signal,false),[request]));
+  const baseline=useQuery(useCallback((signal:AbortSignal)=>request(signal,true),[request]));
   const set=(key:keyof Filter,value:string)=>setFilter(old=>({...old,[key]:value}));
   const queueName=(id:string)=>queues.find(q=>q.queueId===id)?.name??id;
   const report=query.data;
   const summary=report?.summary;
   return <section aria-label="Аналитика обращений" style={{overflowWrap:"anywhere"}}><Card title="Аналитика обращений">
     <p>Текущая очередь, статус и ответственный; возраст незакрытых обращений на момент отчёта. История первых ответа и решения за период [начало, конец), UTC; повторное открытие не заменяет первые события. Внутренний этап SLA и первый опубликованный ответ сотрудника учитываются отдельно; публикация не подтверждает внешнюю доставку. При отсутствии доказательства время неизвестно, а не равно нулю.</p>
-    <form onSubmit={event=>{event.preventDefault();setCursor("");setRequested({...filter});}}>
+    <form onSubmit={event=>{event.preventDefault();setCursor("");setRequested({...filter,compare});}}>
       <FormGrid>
         <TextField label="Отчёт: начало UTC" type="datetime-local" value={filter.from} onChange={e=>set("from",e.target.value)} required/>
         <TextField label="Отчёт: конец UTC" type="datetime-local" value={filter.to} onChange={e=>set("to",e.target.value)} required/>
@@ -93,9 +120,10 @@ export function ServiceAnalytics({queues,members,partyId,accountId}:{queues:Supp
         <SelectField label="Отчёт: приоритет" value={filter.priority} onChange={e=>set("priority",e.target.value)}><option value="">Все приоритеты</option>{priorities.map(p=><option key={p} value={p}>{casePriorityLabels[p]}</option>)}</SelectField>
         <SelectField label="Отчёт: ответственный" value={filter.assignee} onChange={e=>set("assignee",e.target.value)}><option value="">Все ответственные</option>{members.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}</SelectField>
       </FormGrid>
-      <Button type="submit" disabled={query.busy}>Сформировать отчёт</Button>
+      <p><label><input type="checkbox" checked={compare} onChange={event=>setCompare(event.target.checked)}/> Сравнить события с предшествующим периодом той же длительности</label></p>
+      <Button type="submit" disabled={query.busy||baseline.busy}>Сформировать отчёт</Button>
     </form>
-    <QueryNotice query={query}/>
+    <QueryNotice query={query}/>{requested?.compare&&<QueryNotice query={baseline}/>}
     {report&&!query.stale&&summary&&<>
       <p>Снимок: {utc(report.capturedAtUnixSeconds)}. Период: {utc(report.fromUnixSeconds)} — {utc(report.toUnixSeconds)}.</p>
       <p>{report.completeScope?"Полный результат выбранной области":"Частичный результат: показатели только для текущей страницы, не итог всей области"}.</p>
@@ -103,6 +131,10 @@ export function ServiceAnalytics({queues,members,partyId,accountId}:{queues:Supp
       <p>Средний возраст backlog: {meanSeconds(summary.ageMeanMillis)} ({summary.ageSamples} наблюдений, {summary.ageUnknown} неизвестно).</p>
       <MilestoneSummary title="Внутренний этап ответа" value={summary.firstResponse}/><MilestoneSummary title="Первый опубликованный ответ" value={summary.firstPublicResponse}/><MilestoneSummary title="Первое решение" value={summary.firstResolution}/>
       <ClockSummary title="Внутренний SLA ответа" value={summary.responseClock}/><ClockSummary title="Текущий SLA решения" value={summary.resolutionClock}/>
+      {requested?.compare&&baseline.data&&!baseline.stale&&!baseline.error&&
+        baseline.data.toUnixSeconds===report.fromUnixSeconds&&
+        baseline.data.fromUnixSeconds===report.fromUnixSeconds-(report.toUnixSeconds-report.fromUnixSeconds)&&
+        <ServicePeriodComparison current={report} previous={baseline.data}/>}
       <h3>Backlog по текущему назначению</h3>
       {summary.groups.map(g=><p key={JSON.stringify([g.queueId,g.assigneeIdentity,g.status,g.priority])}>{queueName(g.queueId)} · {g.assigneeIdentity??"Не назначен"} · {caseStatusLabels[g.status]} · {casePriorityLabels[g.priority]}: {g.count}</p>)}
       <h3>Источники показателей</h3>

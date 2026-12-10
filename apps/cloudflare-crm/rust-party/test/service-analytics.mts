@@ -67,6 +67,19 @@ export async function verifyServiceAnalytics({dispatch,sql,admin,viewer,tenantB}
   assert.equal(report.summary?.resolutionClock?.unknown,1);
   assert.equal(report.summary?.groups.reduce((n,g)=>n+g.count,0),3);
   assert.equal(report.summary?.firstResponse?.slaBreached,0);
+  // Same current cohort, preceding half-open event interval: the known
+  // response/resolution events must not appear in both periods.
+  const baselineReq={...req,fromUnixSeconds:from-(req.toUnixSeconds-from),toUnixSeconds:from};
+  const baseline=(await fixtureRpc(dispatch,c.getServiceReport,viewer,baselineReq)).body;
+  assert.equal(baseline.completeScope,true);
+  assert.deepEqual(baseline.cases.map(r=>[r.caseId,r.caseVersion]),report.cases.map(r=>[r.caseId,r.caseVersion]));
+  assert.equal(baseline.summary?.firstResponse?.samples,0);
+  assert.equal(baseline.summary?.firstResolution?.samples,0);
+  assert.equal(baseline.summary?.firstPublicResponse?.samples,0);
+  assert.equal(baseline.summary?.reopenedCases,0);
+  // Backlog is deliberately current in both reports, not a reconstructed historical count.
+  assert.equal(baseline.summary?.backlog,report.summary?.backlog);
+  assert.equal((await fixtureRpc(dispatch,c.getServiceReport,tenantB,baselineReq)).body.summary?.cases,0);
   assert.equal(report.summary?.ageSamples,3);
   const ages=physical.filter(r=>r.status!=="resolved").map(r=>Number(report.capturedAtUnixSeconds)-Number(r.created_at));
   assert.equal(report.summary?.ageMeanMillis,BigInt(ages.reduce((a,b)=>a+b,0))*1000n/BigInt(ages.length));
@@ -166,9 +179,11 @@ export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,che
   await expect(page).toHaveURL(/#service$/);
   const report=page.getByRole("region",{name:"Аналитика обращений"});
   await report.getByLabel("Отчёт: очередь",{exact:true}).selectOption(String(row.queue_id));
+  await report.getByRole("checkbox",{name:"Сравнить события с предшествующим периодом той же длительности"}).check();
   const reportResponse=page.waitForResponse(r=>new URL(r.url()).pathname===fixtureRpcPath(c.getServiceReport)&&r.request().method()==="POST");
   await report.getByRole("button",{name:"Сформировать отчёт",exact:true}).click();
   assert.equal((await reportResponse).status(),200);
+  await expect(report.getByRole("region",{name:"Сравнение периодов обращений",exact:true})).toBeVisible();
   const link=report.getByRole("link",{name:"Источник: "+String(row.subject),exact:true});
   await expect(link).toBeVisible();await expect(link).toHaveAttribute("href","#service?caseId="+encodeURIComponent(caseId));
   await link.click();
