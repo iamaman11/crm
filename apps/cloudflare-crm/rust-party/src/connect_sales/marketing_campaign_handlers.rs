@@ -121,6 +121,7 @@ fn definition(v: wire::CampaignDefinition) -> Outcome<CampaignDefinition> {
         parent_id: v.parent_id,
         segment,
         journey,
+        control_journey: v.control_journey.as_option().map(edition),
         status,
         budget,
         control_bps: v.control_basis_points,
@@ -139,6 +140,7 @@ fn projection(v: CampaignVersion) -> wire::MarketingCampaignVersion {
         parent_id: d.parent_id,
         segment: Some(edition_wire(d.segment)).into(),
         journey: d.journey.map(edition_wire).into(),
+        control_journey: d.control_journey.map(edition_wire).into(),
         status: match d.status {
             CampaignStatus::Draft => S::CAMPAIGN_STATUS_DRAFT,
             CampaignStatus::Active => S::CAMPAIGN_STATUS_ACTIVE,

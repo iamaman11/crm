@@ -60,6 +60,9 @@ message CampaignDefinition {
   string treatment_name = 10;
   repeated string suppressed_party_ids = 11;
   CampaignAdPlan ad_plan = 12;
+  // Optional baseline journey for an A/B cadence experiment. Without it,
+  // control remains a holdout with no activation. Both arms are pinned.
+  CampaignEditionRef control_journey = 13;
 }
 
 message CampaignMember {

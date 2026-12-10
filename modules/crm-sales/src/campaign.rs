@@ -62,6 +62,8 @@ pub struct CampaignDefinition {
     pub parent_id: Option<String>,
     pub segment: EditionRef,
     pub journey: Option<EditionRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_journey: Option<EditionRef>,
     pub status: CampaignStatus,
     pub budget: Budget,
     pub control_bps: u32,
@@ -164,6 +166,14 @@ impl CampaignDefinition {
         if let Some(journey) = &self.journey {
             journey.validate()?;
         }
+        if let Some(control) = &self.control_journey {
+            control.validate()?;
+            if self.journey.as_ref().is_none_or(|j| j.id == control.id)
+                || !(1..10000).contains(&self.control_bps)
+            {
+                return Err(invalid("SALES_CAMPAIGN_EXPERIMENT_INVALID"));
+            }
+        }
         self.budget.validate()?;
         if let Some(ad) = &self.ad_plan {
             ad.validate(&self.budget)?;
@@ -175,6 +185,13 @@ impl CampaignDefinition {
             return Err(invalid("SALES_CAMPAIGN_SUPPRESSION_INVALID"));
         }
         Ok(())
+    }
+    pub fn journey_for(&self, cohort: CampaignCohort) -> Option<&EditionRef> {
+        match cohort {
+            CampaignCohort::Control => self.control_journey.as_ref(),
+            CampaignCohort::Treatment => self.journey.as_ref(),
+            CampaignCohort::Suppressed => None,
+        }
     }
     pub fn canonical(mut self) -> Result<Self, SdkError> {
         self.suppressed_party_ids.sort();
@@ -285,6 +302,8 @@ impl CampaignVersion {
                 || before.parent_id != d.parent_id
                 || before.control_bps != d.control_bps
                 || before.variant_name != d.variant_name
+                || before.control_journey != d.control_journey
+                || (before.control_journey.is_some() && before.journey != d.journey)
                 || before.status == CampaignStatus::Completed
                 || (before.status != CampaignStatus::Draft && d.status == CampaignStatus::Draft)
             {
@@ -368,6 +387,7 @@ mod tests {
                 version: 1,
             },
             journey: None,
+            control_journey: None,
             status: CampaignStatus::Active,
             budget: Budget {
                 currency: "EUR".into(),
@@ -414,6 +434,31 @@ mod tests {
         let ad_second =
             CampaignVersion::publish(advertised, Some(&ad_first), Some(1), &segment).unwrap();
         assert_eq!(ad_second.members[1].creative.as_ref().unwrap().version, 2);
+        let mut experiment = draft.clone();
+        experiment.journey = Some(EditionRef {
+            id: "variant-b".into(),
+            version: 1,
+        });
+        experiment.control_journey = Some(EditionRef {
+            id: "variant-a".into(),
+            version: 2,
+        });
+        let assigned = CampaignVersion::publish(experiment.clone(), None, None, &segment).unwrap();
+        assert_eq!(
+            assigned.definition.journey_for(CampaignCohort::Control),
+            experiment.control_journey.as_ref()
+        );
+        assert_eq!(
+            assigned.definition.journey_for(CampaignCohort::Treatment),
+            experiment.journey.as_ref()
+        );
+        assert!(assigned.definition.journey_for(CampaignCohort::Suppressed).is_none());
+        experiment.status = CampaignStatus::Paused;
+        let paused = CampaignVersion::publish(experiment.clone(), Some(&assigned), Some(1), &segment)
+            .unwrap();
+        assert_eq!(assigned.members, paused.members);
+        experiment.journey.as_mut().unwrap().version = 2;
+        assert!(CampaignVersion::publish(experiment, Some(&paused), Some(2), &segment).is_err());
         let mut wrong = draft;
         wrong.control_bps = 0;
         assert!(CampaignVersion::publish(wrong, Some(&first), Some(1), &segment).is_err());

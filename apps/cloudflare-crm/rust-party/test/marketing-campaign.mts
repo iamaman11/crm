@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import {DealService,DealStatus,PartnerContribution,PartnerDecision} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {MarketingCampaignService,CampaignStatus as S,CampaignCohort as H,CampaignEventKind as E,CampaignLineageKind as L,CampaignAdDesiredStatus as Ad,CampaignAdEffectiveStatus as Effective} from "../../../../packages/client/gen/crm/sales/v2/marketing_campaign_pb.js";
@@ -305,6 +305,68 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.equal((await fixtureRpc(dispatch,deals.awardReferralCredit,admin,award)).body.receipt?.replayed,true);
   assert.deepEqual((await fixtureRpc(dispatch,deals.getReferralCredit,viewer,{dealId})).body.credit,referral.credit);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_sales_referral_credits WHERE tenant=? AND deal_id=?","tenant-a",dealId),[{n:1}]);
+  // A/B uses the same canonical allocation and original scheduled Task
+  // owner for both arms. Select a deterministic threshold separating the
+  // two fixture parties (IDs themselves are unique to this run).
+  const bucket=(id:string,party:string)=>{
+    const hash=createHash("sha256");
+    for(const part of [id,party]){
+      const bytes=Buffer.from(part),length=Buffer.alloc(8);
+      length.writeBigUInt64BE(BigInt(bytes.length));hash.update(length);hash.update(bytes);
+    }
+    return hash.digest().readUInt32BE(0)%10000;
+  };
+  let experimentId=prefix+"-ab";
+  while(bucket(experimentId,a.partyId)===bucket(experimentId,b.partyId))experimentId=prefix+"-ab-"+randomUUID();
+  const controlBasisPoints=Math.min(bucket(experimentId,a.partyId),bucket(experimentId,b.partyId))+1;
+  const baseline=bucket(experimentId,a.partyId)<controlBasisPoints?a:b;
+  const treatment=baseline===a?b:a;
+  const baselineId=prefix+"-cadence-a",treatmentId=prefix+"-cadence-b";
+  for(const [id,subject] of [[baselineId,"Baseline A"],[treatmentId,"Treatment B"]] as const){
+    await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{cadenceId:id,name:subject,purpose,steps:[{action:A.TASK,subject,condition:C.ALWAYS}],precondition:key()});
+  }
+  const experiment={definition:{...first.definition,campaignId:experimentId,name:"Cadence A/B",ownBudget:{currencyCode:"EUR",minorUnits:0n},journey:{id:treatmentId,version:1n},controlJourney:{id:baselineId,version:1n},controlBasisPoints,suppressedPartyIds:[]},precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,rpc.publishMarketingCampaign,viewer,experiment)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.publishMarketingCampaign,admin,{definition:{...experiment.definition,controlJourney:{id:treatmentId,version:1n}},precondition:key()})).status,400);
+  assert.equal((await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,experiment)).body.receipt?.resourceVersion,1n);
+  assert.equal((await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,experiment)).body.receipt?.replayed,true);
+  const assigned=(await fixtureRpc(dispatch,rpc.getMarketingCampaign,viewer,{campaignId:experimentId})).body.campaign;
+  assert.equal(assigned?.definition?.controlJourney?.id,baselineId);
+  assert.equal(assigned?.members.find(m=>m.partyId===baseline.partyId)?.cohort,H.CONTROL);
+  assert.equal(assigned?.members.find(m=>m.partyId===treatment.partyId)?.cohort,H.TREATMENT);
+  const controlInput={...input(baseline,experimentId,1n),cadenceId:baselineId,segmentId,segmentVersion:1n};
+  const treatmentInput={...input(treatment,experimentId,1n),cadenceId:treatmentId,segmentId,segmentVersion:1n};
+  assert.equal((await fixtureRpcError(dispatch,enrollment.enrollCadence,admin,{...controlInput,cadenceId:treatmentId,precondition:key()})).status,403);
+  assert.equal((await fixtureRpcError(dispatch,enrollment.enrollCadence,admin,{...treatmentInput,cadenceId:baselineId,precondition:key()})).status,403);
+  for(const participant of [controlInput,treatmentInput]){
+    assert.equal((await fixtureRpc(dispatch,enrollment.enrollCadence,admin,participant)).body.receipt?.resourceVersion,1n);
+    assert.equal((await fixtureRpc(dispatch,enrollment.enrollCadence,admin,participant)).body.receipt?.replayed,true);
+  }
+  assert.equal((await fixtureRpcError(dispatch,rpc.publishMarketingCampaign,admin,{definition:{...experiment.definition,controlJourney:undefined},precondition:{...key(),expectedVersion:1n}})).status,400);
+  const pausedExperiment={definition:{...experiment.definition,status:S.PAUSED},precondition:{...key(),expectedVersion:1n}};
+  await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,pausedExperiment);
+  await runScheduled();
+  for(const participant of [controlInput,treatmentInput]){
+    const pending=(await fixtureRpc(dispatch,enrollment.getCadenceEnrollment,viewer,{enrollmentId:participant.enrollmentId})).body.enrollment;
+    assert.equal(pending?.lastTaskId,undefined);
+    assert.equal(pending?.status,CadenceEnrollmentStatus.ACTIVE);
+  }
+  await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,{definition:experiment.definition,precondition:{...key(),expectedVersion:2n}});
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getMarketingCampaign,viewer,{campaignId:experimentId})).body.campaign?.members,assigned?.members);
+  for(let i=1;i<=5;i++)await runScheduled(i*300001);
+  for(const [participant,subject] of [[controlInput,"Baseline A"],[treatmentInput,"Treatment B"]] as const){
+    const done=(await fixtureRpc(dispatch,enrollment.getCadenceEnrollment,viewer,{enrollmentId:participant.enrollmentId})).body.enrollment;
+    assert.equal(done?.status,CadenceEnrollmentStatus.COMPLETED);
+    assert.equal(done.cadenceId,participant.cadenceId);
+    assert.equal(done.campaignVersion,1n);
+    assert.ok(done.lastTaskId);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_effects e ON e.tenant=i.tenant AND e.intent_id=i.id JOIN crm_activity_task_records t ON t.tenant=i.tenant AND t.id=? WHERE i.tenant=? AND i.cadence_enrollment_id=? AND json_extract(t.state,'$.subject')=?",done.lastTaskId,"tenant-a",participant.enrollmentId,subject),[{n:1}]);
+    assert.equal((await fixtureRpc(dispatch,enrollment.listCadenceEnrollments,viewer,{campaignId:experimentId,cadenceId:participant.cadenceId,page:{pageSize:10}})).body.enrollments.length,1);
+  }
+  const comparison=await summary(experimentId,1n);
+  assert.deepEqual(comparison.map(c=>[c.cohort,c.accounts,c.enrolledAccounts,c.taskPreparedAccounts]),[[H.CONTROL,1,1,1],[H.TREATMENT,1,1,1],[H.SUPPRESSED,0,0,0]]);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getCampaignCohortSummary,tenantB,{campaignId:experimentId,campaignVersion:1n})).status,404);
+  console.log(JSON.stringify({event:"crm.native.cadence-ab-experiment",result:"PASS",source_sha:sourceSha,immutable_arms:true,wrong_arm_denied:true,stable_assignment:true,original_tasks:true,cohort_summary:true,pause_resume:true,replay:true,role_tenant:true}));
   console.log(JSON.stringify({event:"crm.native.referral-repeat-goal",result:"PASS",source_sha:sourceSha,first_won_retained:true,second_won_no_duplicate:true}));
   console.log(JSON.stringify({event:"crm.native.marketing-campaign",result:"PASS",source_sha:sourceSha,immutable:true,cohort:true,suppression:true,exact_money:true,hierarchy:true,unknown_cost:true,source_replay:true,separate_currency:true,campaign_execution:true,registration_attendance:true,source_lineage:true,linked_deal_task:true,won_deal_fact:true,role_tenant:true}));
 }

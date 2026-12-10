@@ -134,19 +134,23 @@ pub(super) async fn publish(
     )
     .await?
     .ok_or_else(missing)?;
-    if let Some(journey) = &definition.journey
-        && sales_cadences::get(db, tenant, &journey.id, Some(journey.version))
+    for journey in [&definition.journey, &definition.control_journey]
+        .into_iter()
+        .flatten()
+    {
+        if sales_cadences::get(db, tenant, &journey.id, Some(journey.version))
             .await?
             .is_none()
-    {
-        return Err(missing());
+        {
+            return Err(missing());
+        }
     }
     let value = CampaignVersion::publish(definition, old.as_ref(), expected, &segment)
         .map_err(|e| ConnectError::invalid_argument(e.code))?;
     let state = serde_json::to_string(&value).map_err(|_| storage())?;
     let v = &value.definition;
-    let write=bind(db,"INSERT INTO crm_sales_marketing_campaigns(tenant,campaign_id,version,parent_id,segment_id,segment_version,journey_id,journey_version,state,budget_currency,budget_minor,actor_identity,request_id,idem_key,command_digest) SELECT ?,?,CAST(? AS INTEGER),?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,?,CAST(? AS INTEGER),?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_marketing_campaigns WHERE tenant=? AND campaign_id=?),0)=CAST(? AS INTEGER)",
-        &[j(tenant),j(&v.campaign_id),n(value.version),opt(v.parent_id.as_deref()),j(&v.segment.id),n(v.segment.version),opt(v.journey.as_ref().map(|r|r.id.as_str())),v.journey.as_ref().map_or(JsValue::NULL,|r|n(r.version)),j(&state),j(&v.budget.currency),n(v.budget.minor_units),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d),j(tenant),j(&v.campaign_id),n(expected.unwrap_or(0))]).map_err(|_|storage())?.run().await;
+    let write=bind(db,"INSERT INTO crm_sales_marketing_campaigns(tenant,campaign_id,version,parent_id,segment_id,segment_version,journey_id,journey_version,control_journey_id,control_journey_version,state,budget_currency,budget_minor,actor_identity,request_id,idem_key,command_digest) SELECT ?,?,CAST(? AS INTEGER),?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,?,CAST(? AS INTEGER),?,?,?,? WHERE COALESCE((SELECT MAX(version) FROM crm_sales_marketing_campaigns WHERE tenant=? AND campaign_id=?),0)=CAST(? AS INTEGER)",
+        &[j(tenant),j(&v.campaign_id),n(value.version),opt(v.parent_id.as_deref()),j(&v.segment.id),n(v.segment.version),opt(v.journey.as_ref().map(|r|r.id.as_str())),v.journey.as_ref().map_or(JsValue::NULL,|r|n(r.version)),opt(v.control_journey.as_ref().map(|r|r.id.as_str())),v.control_journey.as_ref().map_or(JsValue::NULL,|r|n(r.version)),j(&state),j(&v.budget.currency),n(v.budget.minor_units),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d),j(tenant),j(&v.campaign_id),n(expected.unwrap_or(0))]).map_err(|_|storage())?.run().await;
     if let Some(saved) = receipt(db, tenant, op.key).await? {
         return saved.check(&d);
     }

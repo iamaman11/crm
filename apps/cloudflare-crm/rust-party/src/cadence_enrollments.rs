@@ -463,7 +463,7 @@ pub(super) async fn enroll(db: &D1Database, op: Mutation<'_>, input: Input) -> R
     match (&input.campaign_id, input.campaign_version) {
         (None, None) => {}
         (Some(campaign_id), Some(version)) if version > 0 => {
-            use crm_sales::campaign::{CampaignCohort, CampaignStatus};
+            use crm_sales::campaign::CampaignStatus;
             let campaign = super::marketing_campaigns::get(db, tenant, campaign_id, None)
                 .await?
                 .ok_or_else(missing)?;
@@ -477,15 +477,12 @@ pub(super) async fn enroll(db: &D1Database, op: Mutation<'_>, input: Input) -> R
                 return Err(forbidden());
             }
             if campaign.definition.status != CampaignStatus::Active
-                || campaign
-                    .definition
-                    .journey
-                    .as_ref()
-                    .is_none_or(|j| j.id != input.cadence_id || j.version != input.cadence_version)
                 || !campaign.members.iter().any(|m| {
                     m.source.account_id == input.account_id
                         && m.source.party_id == input.party_id
-                        && m.cohort == CampaignCohort::Treatment
+                        && campaign.definition.journey_for(m.cohort).is_some_and(|j| {
+                            j.id == input.cadence_id && j.version == input.cadence_version
+                        })
                 })
             {
                 return Err(forbidden());

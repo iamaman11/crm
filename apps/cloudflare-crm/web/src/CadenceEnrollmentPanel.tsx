@@ -66,7 +66,7 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
   const members=useQuery(useCallback(allMembers,[]));
   const teams=useQuery(useCallback(activeTeams,[]));
   const campaignId=campaign?.id??"";
-  const query=useQuery(useCallback((signal:AbortSignal)=>api.cadenceEnrollments.listCadenceEnrollments({...(campaignId?{campaignId}:{cadenceId:definition.cadenceId}),...(statusFilter===undefined?{}:{status:statusFilter}),...(ownerFilter?{assigneeIdentity:ownerFilter}:{}),...(teamFilter?{teamId:teamFilter}:{}),orderByDue:true,page:{pageSize:20,pageToken:cursor}},{signal}),[definition.cadenceId,campaignId,cursor,statusFilter,ownerFilter,teamFilter]));
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.cadenceEnrollments.listCadenceEnrollments({cadenceId:definition.cadenceId,...(campaignId?{campaignId}:{}),...(statusFilter===undefined?{}:{status:statusFilter}),...(ownerFilter?{assigneeIdentity:ownerFilter}:{}),...(teamFilter?{teamId:teamFilter}:{}),orderByDue:true,page:{pageSize:20,pageToken:cursor}},{signal}),[definition.cadenceId,campaignId,cursor,statusFilter,ownerFilter,teamFilter]));
   const history=useQuery(useCallback((signal:AbortSignal)=>historyId?api.cadenceEnrollments.listCadenceEnrollments({enrollmentId:historyId,page:{pageSize:20,pageToken:historyCursor}},{signal}):Promise.resolve(undefined),[historyId,historyCursor]));
   const refresh=async()=>{await query.reload();await history.reload();};
   const mutation=useMutation({storageKey:"crm.cadence.enrollment.pending."+(campaignId||definition.cadenceId),lookup:async({resourceId,key},signal)=>(await api.cadenceEnrollments.getCadenceEnrollment({enrollmentId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,refresh});
@@ -80,7 +80,7 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
   return <section aria-label="Участники сценария">
     <h3>Участники сценария</h3>
     <p>Порядок очереди: ближайший запланированный срок, затем завершённые и остановленные участники.</p>
-    <p>Участие закрепляется за опубликованной редакцией. Задачи создаются штатным планировщиком после проверки действующего согласия; автоматической отправки нет.{campaign&&" Зачисляются только участники варианта из актуального состава кампании."}</p>
+    <p>Участие закрепляется за опубликованной редакцией. Задачи создаются штатным планировщиком после проверки действующего согласия; автоматической отправки нет.{campaign&&" Зачисляются только участники назначенной группы из актуального состава кампании."}</p>
     <QueryNotice query={query}/><QueryNotice query={me}/>
     <FormGrid>
       <SelectField name="cadenceStatusFilter" label="Статус участия" value={statusFilter===undefined?"":String(statusFilter)} disabled={blocked} onChange={event=>{setCursor("");setStatusFilter(event.target.value?Number(event.target.value) as S:undefined);}}><option value="">Все статусы</option>{Object.entries(statuses).map(([value,label])=><option key={value} value={value}>{label}</option>)}</SelectField>

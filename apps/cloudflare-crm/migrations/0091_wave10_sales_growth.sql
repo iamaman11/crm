@@ -459,10 +459,12 @@ CREATE TRIGGER crm_sales_cadence_enroll_guard BEFORE INSERT ON crm_sales_cadence
  OR (NEW.segment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_sales_marketing_segments s WHERE s.tenant=NEW.tenant AND s.segment_id=NEW.segment_id AND s.version=NEW.segment_version
   AND EXISTS(SELECT 1 FROM json_each(s.state,'$.members') m WHERE json_extract(m.value,'$.account_id')=NEW.account_id AND json_extract(m.value,'$.party_id')=NEW.party_id)))
  OR (NEW.campaign_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_sales_marketing_campaign_current c WHERE c.tenant=NEW.tenant AND c.campaign_id=NEW.campaign_id AND c.version=NEW.campaign_version
-  AND c.journey_id=NEW.cadence_id AND c.journey_version=NEW.cadence_version AND json_extract(c.state,'$.definition.status')='active'
+  AND json_extract(c.state,'$.definition.status')='active'
   AND (NEW.segment_id IS NULL OR (c.segment_id=NEW.segment_id AND c.segment_version=NEW.segment_version))
   AND EXISTS(SELECT 1 FROM json_each(c.state,'$.members') m WHERE json_extract(m.value,'$.source.account_id')=NEW.account_id
-   AND json_extract(m.value,'$.source.party_id')=NEW.party_id AND json_extract(m.value,'$.cohort')='treatment')))
+   AND json_extract(m.value,'$.source.party_id')=NEW.party_id AND (
+    (json_extract(m.value,'$.cohort')='treatment' AND c.journey_id=NEW.cadence_id AND c.journey_version=NEW.cadence_version)
+    OR (json_extract(m.value,'$.cohort')='control' AND c.control_journey_id=NEW.cadence_id AND c.control_journey_version=NEW.cadence_version)))))
  OR json_extract(NEW.state,'$.enrollment_id') IS NOT NEW.id
  OR json_extract(NEW.state,'$.version') IS NOT NEW.version
  OR json_extract(NEW.state,'$.party_id') IS NOT NEW.party_id
@@ -559,6 +561,8 @@ CREATE TABLE crm_sales_marketing_campaigns (
  segment_version INTEGER NOT NULL,
  journey_id TEXT,
  journey_version INTEGER,
+ control_journey_id TEXT,
+ control_journey_version INTEGER,
  state TEXT NOT NULL CHECK(json_valid(state)),
  budget_currency TEXT NOT NULL,
  budget_minor INTEGER NOT NULL CHECK(budget_minor>=0),
@@ -570,7 +574,11 @@ CREATE TABLE crm_sales_marketing_campaigns (
  UNIQUE(tenant,idem_key),
  FOREIGN KEY(tenant,segment_id,segment_version) REFERENCES crm_sales_marketing_segments(tenant,segment_id,version),
  FOREIGN KEY(tenant,journey_id,journey_version) REFERENCES crm_sales_cadence_versions(tenant,cadence_id,version),
- CHECK((journey_id IS NULL)=(journey_version IS NULL))
+ FOREIGN KEY(tenant,control_journey_id,control_journey_version) REFERENCES crm_sales_cadence_versions(tenant,cadence_id,version),
+ CHECK((journey_id IS NULL)=(journey_version IS NULL)),
+ CHECK((control_journey_id IS NULL)=(control_journey_version IS NULL)),
+ CHECK(control_journey_id IS NULL OR (journey_id IS NOT NULL AND journey_id<>control_journey_id
+  AND json_extract(state,'$.definition.control_bps') BETWEEN 1 AND 9999))
 );
 CREATE INDEX crm_sales_campaign_parent ON crm_sales_marketing_campaigns(tenant,parent_id,campaign_id,version);
 CREATE VIEW crm_sales_marketing_campaign_current AS
@@ -585,6 +593,8 @@ CREATE TRIGGER crm_sales_campaign_publish_guard BEFORE INSERT ON crm_sales_marke
  OR json_extract(NEW.state,'$.definition.segment.version') IS NOT NEW.segment_version
  OR json_extract(NEW.state,'$.definition.journey.id') IS NOT NEW.journey_id
  OR json_extract(NEW.state,'$.definition.journey.version') IS NOT NEW.journey_version
+ OR json_extract(NEW.state,'$.definition.control_journey.id') IS NOT NEW.control_journey_id
+ OR json_extract(NEW.state,'$.definition.control_journey.version') IS NOT NEW.control_journey_version
  OR json_extract(NEW.state,'$.definition.budget.currency') IS NOT NEW.budget_currency
  OR json_extract(NEW.state,'$.definition.budget.minor_units') IS NOT NEW.budget_minor
  OR (NEW.parent_id IS NOT NULL AND (NEW.parent_id=NEW.campaign_id OR NOT EXISTS(
@@ -593,6 +603,8 @@ CREATE TRIGGER crm_sales_campaign_publish_guard BEFORE INSERT ON crm_sales_marke
   AND (p.parent_id IS NOT NEW.parent_id
    OR json_extract(p.state,'$.definition.control_bps') IS NOT json_extract(NEW.state,'$.definition.control_bps')
    OR json_extract(p.state,'$.definition.variant_name') IS NOT json_extract(NEW.state,'$.definition.variant_name')
+   OR p.control_journey_id IS NOT NEW.control_journey_id OR p.control_journey_version IS NOT NEW.control_journey_version
+   OR (p.control_journey_id IS NOT NULL AND (p.journey_id IS NOT NEW.journey_id OR p.journey_version IS NOT NEW.journey_version))
    OR json_extract(p.state,'$.definition.status')='completed'
    OR (json_extract(p.state,'$.definition.status')<>'draft' AND json_extract(NEW.state,'$.definition.status')='draft')))
  OR (json_type(NEW.state,'$.definition.ad_plan')='object' AND (
@@ -682,7 +694,7 @@ CREATE TRIGGER crm_sales_campaign_cost_audit AFTER INSERT ON crm_sales_campaign_
 END;
 
 -- A campaign participates through the existing Cadence/Communications
--- execution seam. A holdout, removal, or completed campaign cannot create
+-- execution seam. A holdout without a baseline journey, removal, or completed campaign cannot create
 -- another internal Task; pause defers without declaring an effect.
 CREATE VIEW crm_sales_cadence_campaign_gate AS
  SELECT e.tenant,e.id,CASE
@@ -692,7 +704,10 @@ CREATE VIEW crm_sales_cadence_campaign_gate AS
    SELECT 1 FROM json_each(c.state,'$.members') m
    WHERE json_extract(m.value,'$.source.account_id')=e.account_id
     AND json_extract(m.value,'$.source.party_id')=e.party_id
-    AND json_extract(m.value,'$.cohort')='treatment') THEN 'blocked'
+    AND ((json_extract(m.value,'$.cohort')='treatment' AND (c.control_journey_id IS NULL OR
+          (c.journey_id=e.cadence_id AND c.journey_version=e.cadence_version)))
+      OR (json_extract(m.value,'$.cohort')='control' AND c.control_journey_id=e.cadence_id
+          AND c.control_journey_version=e.cadence_version))) THEN 'blocked'
   WHEN json_extract(c.state,'$.definition.status')='active' THEN 'active'
   WHEN json_extract(c.state,'$.definition.status')='paused' THEN 'paused'
   ELSE 'blocked'
