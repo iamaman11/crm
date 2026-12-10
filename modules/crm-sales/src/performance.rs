@@ -531,7 +531,10 @@ impl ReportRecipient {
             && self.email.contains('@')
             && !self.email.starts_with("service:")
             && self.email.to_lowercase() == self.email
-            && !self.email.chars().any(|c| c.is_whitespace() || c.is_control())
+            && !self
+                .email
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
     }
 }
 
