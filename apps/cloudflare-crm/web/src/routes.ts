@@ -53,7 +53,7 @@ export type FieldSelection = {workOrderId:string;appointmentId:string;tab:"order
 export type Route =
   | {kind:"customer-project";grantId:string}
   | {kind:"insights";start:string;end:string;pipelineId:string;includeArchived:boolean;compare:boolean;owner?:string;historyZone?:string}
-  | {kind:"workday";day:string;mine:boolean;teamId?:string}
+  | {kind:"workday";day:string;mine:boolean;teamId?:string;exceptions?:boolean}
   | ({kind:"accounts"} & AccountFilters)
   | {kind:"account";accountId:string}
   | {kind:"account-create";partyId:string}
@@ -132,11 +132,13 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const dates=params.getAll("date");
     const day=dates[0]??"";
     let invalid=false;
-    params.forEach((_,key)=>{if(key!=="date"&&key!=="scope"&&key!=="teamId")invalid=true;});
+    params.forEach((_,key)=>{if(key!=="date"&&key!=="scope"&&key!=="teamId"&&key!=="view")invalid=true;});
     const teams=params.getAll("teamId");
     const teamId=teams[0]??"";
     const scopes=params.getAll("scope");
-    if(dates.length>1||scopes.length>1||scopes.some(x=>x!=="mine")||invalid||teams.length>1||
+    const views=params.getAll("view");
+    if(views.length>1||views.some(value=>value!=="exceptions")||(views.length>0&&scopes.length>0)||
+      dates.length>1||scopes.length>1||scopes.some(x=>x!=="mine")||invalid||teams.length>1||
       (teams.length>0&&(!validTeamId(teamId)||scopes.length>0)))
       return {kind:"not-found",path:source};
     if(day){
@@ -148,7 +150,7 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       if(valid.getUTCFullYear()!==year||valid.getUTCMonth()!==month-1||
         valid.getUTCDate()!==date)return {kind:"not-found",path:source};
     }
-    return {kind:"workday",day,mine:scopes[0]==="mine",...(teamId?{teamId}:{})};
+    return {kind:"workday",day,mine:scopes[0]==="mine",...(teamId?{teamId}:{}),...(views.length?{exceptions:true}:{})};
   }
   if(path==="insights"){
     const allowed=new Set(["start","end","pipelineId","includeArchived","compare","owner","historyZone"]);
@@ -474,11 +476,12 @@ export function automationHref(interactionId:string):string {
 export function scheduledTasksHref(accountId:string):string {
   return "#automation?"+new URLSearchParams({accountId}).toString();
 }
-export function workdayHref(day="",mine=false,teamId=""):string {
+export function workdayHref(day="",mine=false,teamId="",exceptions=false):string {
   const p=new URLSearchParams();
   if(day)p.set("date",day);
   if(mine)p.set("scope","mine");
   if(teamId)p.set("teamId",teamId);
+  if(exceptions)p.set("view","exceptions");
   return "#workday"+(p.size?"?"+p.toString():"");
 }
 export function accountsHref(filters:AccountFilters={search:"",status:null,cursor:""}):string {

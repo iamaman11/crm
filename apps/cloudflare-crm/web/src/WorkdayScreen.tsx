@@ -118,7 +118,8 @@ export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boole
       description="Действующие задачи по сроку, связанные клиенты и сделки, последние взаимодействия."/>
     <p><a href={workdayHref(day,false)}>Общая очередь</a>{" · "}
       <a href={workdayHref(day,true)}>Моя очередь по подписанной сессии</a>{" · "}
-      <a href="#team">Команда и нагрузка</a></p>
+      <a href="#team">Команда и нагрузка</a>{" · "}
+      <a href={workdayHref("",false,teamId,true)}>Очередь исключений руководителя</a></p>
     <QueryNotice query={teams}/>
     <SelectField label="Командная очередь" value={teamId} onChange={e=>navigateTo(workdayHref(day,false,e.target.value))}>
       <option value="">Все команды</option>{teams.data?.map(t=><option key={t.teamId} value={t.teamId}>{t.name}{t.active?"":" (архив)"}</option>)}

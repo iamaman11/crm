@@ -878,6 +878,8 @@ message ListRenewalCoordinationsRequest {
   optional string contract_id = 13;
   google.protobuf.Timestamp commercial_period_start = 14;
   google.protobuf.Timestamp commercial_period_end = 15;
+  // Explicit tenant-wide read for the supervisor; mutually exclusive with account_id.
+  bool across_accounts = 16;
 }
 message ListRenewalCoordinationsResponse {
   repeated RenewalQueueItem items = 1;

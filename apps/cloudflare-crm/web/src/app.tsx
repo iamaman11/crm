@@ -12,6 +12,7 @@ import {TaskScreen} from "./TaskScreen";
 import {AutomationScreen} from "./AutomationScreen";
 import {MemberScreen} from "./MemberScreen";
 import {WorkdayScreen} from "./WorkdayScreen";
+import {SupervisorScreen} from "./SupervisorScreen";
 import {IntelligenceScreen} from "./IntelligenceScreen";
 import {LeadScreen} from "./LeadScreen";
 import {SalesScreen} from "./SalesScreen";
@@ -60,7 +61,7 @@ function App() {
       key={[route.start,route.end,route.pipelineId,route.includeArchived,route.compare,route.owner??"",route.historyZone??"UTC"].join("/")}
       start={route.start} end={route.end} pipelineId={route.pipelineId}
       includeArchived={route.includeArchived} compare={route.compare} owner={route.owner??""}/>:
-    route.kind==="workday"?<WorkdayScreen key={route.day+"/"+route.mine+"/"+(route.teamId??"")} day={route.day} mine={route.mine} teamId={route.teamId??""}/>:
+    route.kind==="workday"?(route.exceptions?<SupervisorScreen key={route.teamId??""} teamId={route.teamId??""}/>:<WorkdayScreen key={route.day+"/"+route.mine+"/"+(route.teamId??"")} day={route.day} mine={route.mine} teamId={route.teamId??""}/>):
     route.kind==="accounts"?<AccountScreen registerBlocker={registerNavigationBlocker} filters={{search:route.search,status:route.status,cursor:route.cursor}}/>:
     route.kind==="account"?<AccountPage registerBlocker={registerNavigationBlocker} accountId={route.accountId}/>:
     route.kind==="account-create"?<AccountCreatePage key={route.partyId} registerBlocker={registerNavigationBlocker} partyId={route.partyId}/>:

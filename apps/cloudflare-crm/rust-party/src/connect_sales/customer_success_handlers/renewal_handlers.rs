@@ -1259,9 +1259,18 @@ impl CustomerSuccessV2Service {
     ) -> ServiceResult<wire::ListRenewalCoordinationsResponse> {
         let (offset, size) = Self::page(input.page.as_option())?;
         let db = self.d1()?;
-        let account = AccountV2Service::valid_id(&input.account_id)?;
-        self.get_account(&account).await?;
-        let account_id = Some(account);
+        let account_id = if input.across_accounts {
+            if !input.account_id.is_empty() || !input.plan_id.is_empty() {
+                return Err(ConnectError::invalid_argument(
+                    "CUSTOMER_SUCCESS_RENEWAL_FILTER_SCOPE_MISMATCH",
+                ));
+            }
+            None
+        } else {
+            let account = AccountV2Service::valid_id(&input.account_id)?;
+            self.get_account(&account).await?;
+            Some(account)
+        };
         let plan_id = if input.plan_id.trim().is_empty() {
             None
         } else {
