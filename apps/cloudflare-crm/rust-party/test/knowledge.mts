@@ -173,6 +173,19 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
     await view.reload();await view.getByLabel("Поиск статей",{exact:true}).fill(title);
     await view.getByRole("heading",{name:title,exact:true}).waitFor();
     assert.equal(await view.getByRole("button",{name:"Новая статья",exact:true}).count(),0);
+    // A failed refresh of the same filter must not expose stale publications
+    // or masquerade as an empty result. Retry reads the original owner again.
+    const catalogRpc="**"+fixtureRpcPath(m.searchArticles);
+    const catalogAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'");
+    await view.route(catalogRpc,route=>route.abort());
+    await view.getByRole("button",{name:"Обновить статьи",exact:true}).click();
+    const catalogRetry=view.getByRole("button",{name:"Повторить чтение",exact:true});
+    await catalogRetry.waitFor();
+    assert.equal(await view.getByRole("heading",{name:title,exact:true}).count(),0);
+    assert.equal(await view.getByText("Статьи не найдены.",{exact:true}).count(),0);
+    await view.unroute(catalogRpc);await catalogRetry.click();
+    await view.getByRole("heading",{name:title,exact:true}).waitFor();
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'"),catalogAudit);
     // A cached publication list must not open a now superseded revision,
     // including under an administrator using the publication-only catalog.
     const staleViewer=await v.newPage(),staleAdmin=await a.newPage();

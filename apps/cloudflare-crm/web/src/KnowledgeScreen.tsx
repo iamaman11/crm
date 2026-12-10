@@ -14,7 +14,7 @@ const identity=(r:ArticleRevision)=>({articleId:r.articleId,locale:r.locale,revi
 const marker=(r:{articleId:string;locale:string;revisionId:string})=>[r.articleId,r.locale,r.revisionId].join("/");
 export function KnowledgeScreen({initialRevision}:{initialRevision?:KnowledgeSelection|undefined}={}) {
   const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
-  const admin=me.data?.active===true&&me.data.role===MemberRole.ADMIN;
+  const admin=!me.busy&&!me.error&&!me.stale&&me.data?.active===true&&me.data.role===MemberRole.ADMIN;
   const [locale,setLocale]=useState("");
   const [category,setCategory]=useState("");
   const [tag,setTag]=useState("");
@@ -58,6 +58,7 @@ export function KnowledgeScreen({initialRevision}:{initialRevision?:KnowledgeSel
       await api.knowledge.listArticleRevisions({articleId:article,locale,category,tag,includeHistory:mode==="history",page},{signal});
     return {revisions:result.revisions,pageInfo:result.pageInfo};
   },[admin,mode,article,locale,category,tag,search,cursor]));
+  const confirmedList=!list.busy&&!list.error&&!list.stale?list.data:undefined;
   const mutation=useMutation({
     storageKey:"crm.knowledge.pending.v1",
     lookup:async({resourceId,key},signal)=>{
@@ -95,13 +96,16 @@ export function KnowledgeScreen({initialRevision}:{initialRevision?:KnowledgeSel
     {admin&&<><Button variant="secondary" disabled={busy} onClick={()=>changeMode("search")}>Публикации</Button>{" "}
       <Button variant="secondary" disabled={busy} onClick={()=>changeMode("list")}>Рабочие версии</Button>{" "}
       <Button variant="secondary" disabled={busy} onClick={()=>changeMode("history")}>История версий</Button></>}
+    <QueryNotice query={me}/>
+    <Button variant="secondary" disabled={busy||list.busy} onClick={()=>{setSelected(undefined);setEditing(undefined);setReason("");void list.reload().catch(()=>{});}}>Обновить статьи</Button>
     <QueryNotice query={list}/>
-    {list.data?.revisions.map(r=><Card key={r.revisionId} title={r.content?.title??r.revisionId}>
+    {confirmedList?.revisions.length===0&&<p role="status">Статьи не найдены.</p>}
+    {confirmedList?.revisions.map(r=><Card key={r.revisionId} title={r.content?.title??r.revisionId}>
       <p>{r.locale} · редакция {r.revisionNumber.toString()} · {statuses[r.status]}</p>
       <p>{r.content?.summary}</p>
       <Button variant="secondary" disabled={busy||list.busy||!!list.error} onClick={()=>void open(r)}>Открыть статью</Button>
     </Card>)}
-    <Paging next={list.data?.pageInfo?.nextPageToken??""} busy={list.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}/>
+    {confirmedList&&<Paging next={confirmedList.pageInfo?.nextPageToken??""} busy={busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(confirmedList.pageInfo?.nextPageToken??"")}/>}
     <RecordPanel open={!!selected&&!editing} title={selected?.content?.title??"Статья"} onClose={()=>{if(!busy)setSelected(undefined);}}>
       {selected&&<>
         <p>{selected.locale} · редакция {selected.revisionNumber.toString()} · {statuses[selected.status]}</p>
