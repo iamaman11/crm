@@ -1362,12 +1362,24 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   assert.equal(incompleteAliasPreview.owners.find(owner=>owner.ownerModuleId==="crm.customer-data-operations")?.partial,true,
     "A declared digest without its complete bytes is not attribution proof");
   await fixtureRpc(dispatch,sourceMethods.appendPartyImportSourceChunk,admin,pendingChunk);
+  const split=(await fixtureRpc(dispatch,sourceMethods.createPartyImportSourceArtifact,admin,{
+    expectedSizeBytes:BigInt(bytes.length),expectedSha256:sha256(bytes),
+    precondition:{idempotencyKey:"privacy-min-split-create"}})).body.sourceArtifact;
+  assert.ok(split);
+  const splitAt=40;
+  for(const [index,chunk] of [bytes.slice(0,splitAt),bytes.slice(splitAt)].entries()){
+    await fixtureRpc(dispatch,sourceMethods.appendPartyImportSourceChunk,admin,{
+      artifactId:split.artifactId,chunkIndex:index+1,chunkSha256:sha256(chunk),chunkBytes:chunk,
+      precondition:{idempotencyKey:"privacy-min-split-"+index}});
+  }
+  await fixtureRpc(dispatch,sourceMethods.finalizePartyImportSourceArtifact,admin,{
+    artifactId:split.artifactId,precondition:{idempotencyKey:"privacy-min-split-finalize"}});
   const knownAliasPreview=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:accessCase})).body;
   assert.equal(knownAliasPreview.owners.find(owner=>owner.ownerModuleId==="crm.customer-data-operations")?.partial,false,
     "Complete verified aliases of the known bound source do not hide rows");
   const sharedSourceRef=(id:string)=>"data-evidence-"+createHash("sha256").update(JSON.stringify([
     "customer-data-subject-shared-reference/v1",tenant,own.party_id,"source-artifact-reference",id])).digest("hex");
-  for(const id of [artifactId,duplicate,pending.artifactId]){
+  for(const id of [artifactId,duplicate,pending.artifactId,split.artifactId]){
     assert.ok(knownAliasPreview.resources.some(resource=>
       resource.resourceType==="crm.customer-data-operations.source-artifact-reference"&&resource.resourceId===sharedSourceRef(id)));
     assert.ok(!knownAliasPreview.resources.some(resource=>resource.resourceId===id),"Raw source artifact ID is not a subject reference");
@@ -1410,7 +1422,10 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     precondition:{expectedVersion:6n,idempotencyKey:caseId+"-approve"}});
   const finish={caseId,planDigest:plan.planDigest,acceptPartial:true,
     precondition:{expectedVersion:7n,idempotencyKey:caseId+"-finish"}};
-  const sourceBefore=await sql("SELECT * FROM crm_customer_data_source_chunks WHERE tenant=? AND artifact_id=? ORDER BY chunk_index",tenant,artifactId);
+  const sourceRows=()=>sql("SELECT * FROM crm_customer_data_source_chunks WHERE tenant=? ORDER BY artifact_id,chunk_index",tenant);
+  const sourceBefore=await sourceRows();
+  const originalSourceRef="import-source-row-"+createHash("sha256").update(JSON.stringify([
+    "customer-data-import-source-row/v1",tenant,job.importJobId,1])).digest("hex");
   const receiptsBefore=await sql("SELECT * FROM crm_customer_data_operation_receipts WHERE tenant=? ORDER BY key",tenant);
   await sql("CREATE TRIGGER fixture_fail_import_minimize BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.import.row.privacy.minimize' BEGIN SELECT RAISE(ABORT,'fixture atomic failure'); END");
   try{
@@ -1423,10 +1438,22 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? ORDER BY chunk_index",tenant,boundExportId),boundChunks);
     assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_stages WHERE tenant=? AND job_id=?",tenant,boundExportId),boundStages);
   }finally{await sql("DROP TRIGGER fixture_fail_import_minimize");}
+  assert.deepEqual(await sourceRows(),sourceBefore);
+  assert.deepEqual(await sql("SELECT * FROM crm_privacy_source_dispositions WHERE tenant=?",tenant),[]);
+  // Fault at the new original source owner audit must roll back *all* effects.
+  await sql("CREATE TRIGGER fixture_fail_source_minimize BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.import.source_row.privacy.minimize' BEGIN SELECT RAISE(ABORT,'fixture atomic failure'); END");
+  try{
+    assert.ok((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,finish)).status>=400);
+    assert.deepEqual(await sourceRows(),sourceBefore);
+    assert.deepEqual(await rows(),before);
+    assert.deepEqual(await sql("SELECT * FROM crm_privacy_source_dispositions WHERE tenant=?",tenant),[]);
+    assert.deepEqual(await sql("SELECT * FROM crm_privacy_source_row_dispositions WHERE tenant=?",tenant),[]);
+    assert.deepEqual(await sql("SELECT * FROM crm_privacy_export_row_dispositions WHERE tenant=?",tenant),[]);
+  }finally{await sql("DROP TRIGGER fixture_fail_source_minimize");}
   const completed=(await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,finish)).body;
   assert.equal(completed.privacyCase?.status,PrivacyCaseStatus.PARTIALLY_COMPLETED);
   assert.ok(!completed.completion?.unresolved.some(item=>item.resourceId===own.row_id));
-  assert.ok(completed.completion?.unresolved.some(item=>item.resourceType==="crm.customer-data-operations.import-source-row"));
+  assert.ok(!completed.completion?.unresolved.some(item=>item.resourceId===originalSourceRef));
   const after=await rows();
   assert.deepEqual(after[1],other);
   assert.equal(after[0]?.version,Number(own.version)+1);
@@ -1434,7 +1461,41 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   assert.equal(after[0]?.party_id,own.party_id);
   assert.ok(!String(after[0]?.state).includes("Personal import name"));
   assert.ok(String(after[0]?.state).includes("privacy_minimized"));
-  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_source_chunks WHERE tenant=? AND artifact_id=? ORDER BY chunk_index",tenant,artifactId),sourceBefore);
+  const sourceAfter=await sourceRows();
+  const allAliases=[artifactId,duplicate,pending.artifactId,split.artifactId];
+  const header="party_id,kind,display_name\r\n";
+  const otherLine="keep-subject,person,Other customer name\r\n";
+  const aliasBytes=(id:string)=>Buffer.concat(sourceAfter.filter(row=>row.artifact_id===id)
+    .map(row=>Buffer.from(String(row.chunk_hex),"hex")));
+  const minimized=aliasBytes(artifactId);
+  assert.equal(minimized.length,bytes.length);
+  assert.ok(minimized.toString("utf8").startsWith(header));
+  assert.ok(minimized.toString("utf8").endsWith(otherLine));
+  assert.ok(!minimized.toString("utf8").includes("erase-subject"));
+  assert.ok(!minimized.toString("utf8").includes("Personal import name"));
+  for(const id of allAliases)assert.deepEqual(aliasBytes(id),minimized);
+  for(const chunk of sourceAfter){
+    assert.equal(hex(sha256(Buffer.from(String(chunk.chunk_hex),"hex"))),chunk.chunk_sha256);
+    assert.equal(chunk.size_bytes,Buffer.from(String(chunk.chunk_hex),"hex").length);
+  }
+  const [disposition]=await sql("SELECT state,revision FROM crm_privacy_source_dispositions WHERE tenant=?",tenant);
+  assert.ok(disposition);
+  assert.equal(disposition.revision,1);
+  const evidence=JSON.parse(String(disposition.state));
+  assert.equal(evidence.original_sha256,hex(sha256(bytes)));
+  assert.equal(evidence.result_sha256,hex(sha256(minimized)));
+  assert.equal(evidence.aliases.length,allAliases.length);
+  assert.ok(!String(disposition.state).includes("Personal import name"));
+  assert.ok(!String(disposition.state).includes("Other customer name"));
+  assert.deepEqual(await sql("SELECT row_id,row_position,party_id,case_id FROM crm_privacy_source_row_dispositions WHERE tenant=?",tenant),
+    [{row_id:originalSourceRef,row_position:1,party_id:own.party_id,case_id:caseId}]);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND action='customer_data.import.source_row.privacy.minimize' AND subject_id=?",tenant,originalSourceRef))[0]?.n,1);
+  const originalChunk=sourceBefore.find(row=>row.artifact_id===artifactId);
+  assert.ok(originalChunk);
+  await assert.rejects(sql("UPDATE crm_customer_data_source_chunks SET chunk_hex=?,chunk_sha256=? WHERE tenant=? AND artifact_id=? AND chunk_index=?",
+    String(originalChunk.chunk_hex),String(originalChunk.chunk_sha256),tenant,artifactId,Number(originalChunk.chunk_index)),
+    /CUSTOMER_DATA_SOURCE_CHUNK_IMMUTABLE/);
+  await assert.rejects(sql("DELETE FROM crm_privacy_source_dispositions WHERE tenant=?",tenant),/SOURCE_PRIVACY_EVIDENCE_IMMUTABLE/);
   assert.deepEqual(await sql("SELECT * FROM crm_customer_data_operation_receipts WHERE tenant=? ORDER BY key",tenant),receiptsBefore);
   assert.equal((await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,finish)).body.receipt?.replayed,true);
   await assert.rejects(sql("UPDATE crm_customer_data_import_rows SET state=json_set(state,'$.prepared_party.display_name','Personal import name','$.version',version+1),version=version+1 WHERE tenant=? AND job_id=? AND row_id=?",tenant,job.importJobId,own.row_id));
@@ -1520,8 +1581,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   const newCsv=await readCsv(freshId,current.chunkCount);
   assert.ok(!newCsv.includes("Personal import name")&&newCsv.includes("Other customer name"));
   // A later original-owner discovery validates the minimized evidence at v2,
-  // not a fabricated live payload. The remaining proof was retained because
-  // raw mixed CSV is still an unresolved action.
+  // not a fabricated live payload. Other retained evidence is not erased.
   const nextCase=caseId+"-followup";
   await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
     caseId:nextCase,kind:PrivacyCaseKind.ERASURE,precondition:{idempotencyKey:nextCase+"-create"}});
@@ -1532,6 +1592,8 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
     caseId:nextCase,captureId:nextCase+"-observation",expectedCaseVersion:3n,precondition:{idempotencyKey:nextCase+"-capture"}});
   const followup=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId:nextCase})).body;
+  assert.ok(followup.resources.some(row=>row.resourceType==="crm.customer-data-operations.import-source-row"&&
+    row.resourceId===originalSourceRef&&row.resourceVersion===2n&&row.evidenceClass==="immutable_required_evidence"));
   assert.ok(followup.resources.some(row=>row.resourceType==="crm.customer-data-operations.subject-export-artifact"&&
     row.resourceId===boundExport.artifactId&&row.resourceVersion===2n&&row.evidenceClass==="immutable_required_evidence"));
   assert.ok(followup.resources.some(row=>row.resourceType==="crm.customer-data-operations.export-row-chunk"&&
@@ -1540,7 +1602,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
 
   assert.equal((await fixtureRpc(dispatch,exportMethods.getPartyExportJob,admin,{exportJobId:exportId})).body.exportJob?.privacyStale,true);
   console.log(JSON.stringify({event:"crm.native-w10c-privacy-shared-artifacts",result:"PASS",old_export_access_withdrawn:true,
-    same_digest_source_denied:true,new_upload_denied:true,pending_upload_fenced:true,actual_other_subject_preserved:true,old_bytes_not_claimed_erased:true,
+    same_digest_source_denied:true,new_upload_denied:true,pending_upload_fenced:true,actual_other_subject_preserved:true,source_payload_minimized:true,all_verified_aliases_minimized:true,
     fresh_export_safe:true,original_receipt_replay:true,atomic_rollback:true}));
-  console.log(JSON.stringify({event:"crm.native-w8-privacy-import-minimization",result:"PASS",original_result_preserved:true,atomic_rollback:true,other_subject_unchanged:true,shared_source_unresolved:true,no_resurrection:true}));
+  console.log(JSON.stringify({event:"crm.native-w8-privacy-import-minimization",result:"PASS",original_result_preserved:true,atomic_rollback:true,other_subject_unchanged:true,shared_source_exact_row_minimized:true,no_resurrection:true}));
 }

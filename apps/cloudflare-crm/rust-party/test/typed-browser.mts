@@ -3703,7 +3703,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        else {await assertMutation(reply,"CompleteTask");await route.fulfill({response:reply});}
      });
      await group.getByRole("button",{name:"Выполнить выбранные задачи (3)",exact:true}).click();
-     const outcome=(id:string)=>group.getByRole("listitem").filter({has:page.getByRole("link",{name:id,exact:true})});
+     const outcome=(id:string)=>group.getByRole("list",{name:"Результаты по задачам"}).getByRole("listitem").filter({has:page.getByRole("link",{name:id,exact:true})});
      await outcome(lost.taskId).getByText("Результат не подтверждён",{exact:true}).waitFor();
      await outcome(stale.taskId).getByText("Отклонена",{exact:true}).waitFor();
      await outcome(confirmed.taskId).getByText("Выполнена, подтверждено",{exact:true}).waitFor();
@@ -4553,7 +4553,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        else {await assertMutation(reply,"AdvanceStage");await route.fulfill({response:reply});}
      });
      await submit.click();
-     const outcome=(id:string)=>group.getByRole("listitem").filter({has:page.getByRole("link",{name:id,exact:true})});
+     const outcome=(id:string)=>group.getByRole("list",{name:"Результаты перемещения сделок"}).getByRole("listitem").filter({has:page.getByRole("link",{name:id,exact:true})});
      await outcome(lost.dealId).getByText("Результат не подтверждён",{exact:true}).waitFor();
      await outcome(stale.dealId).getByText("Отклонена",{exact:true}).waitFor();
      await outcome(confirmed.dealId).getByText("Этап изменён, подтверждено",{exact:true}).waitFor();
