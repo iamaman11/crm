@@ -1,10 +1,16 @@
 //! Sales participation state and original purpose-contact reconciliation.
-use super::{access::Actor, access_members, activity_tasks, bind, now_nanos, purpose_contact, sales_cadences, sales_deals};
+use super::{
+    access::Actor, access_members, activity_tasks, bind, now_nanos, purpose_contact,
+    sales_cadences, sales_deals,
+};
 use connectrpc::ConnectError;
-use crm_sales::{DealStatus, SalesOwnerScope, cadence::{
-    CadenceAction, CadenceDecision, CadenceEligibility, CadenceEnrollment, CadenceEnrollmentInput,
-    CadenceFacts, CadenceState,
-}};
+use crm_sales::{
+    DealStatus, SalesOwnerScope,
+    cadence::{
+        CadenceAction, CadenceDecision, CadenceEligibility, CadenceEnrollment,
+        CadenceEnrollmentInput, CadenceFacts, CadenceState,
+    },
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
@@ -14,293 +20,692 @@ type Result<T> = std::result::Result<T, ConnectError>;
 const SYSTEM: &str = super::activity_automation::AUTOMATION_ACTOR;
 const INTERVAL: i64 = 300_000_000_000;
 
-fn storage() -> ConnectError { ConnectError::unavailable("SALES_CADENCE_ENROLLMENT_STORAGE_UNAVAILABLE") }
-fn conflict() -> ConnectError { ConnectError::aborted("SALES_CADENCE_ENROLLMENT_CONFLICT") }
-fn invalid() -> ConnectError { ConnectError::invalid_argument("SALES_CADENCE_ENROLLMENT_INVALID") }
-fn forbidden() -> ConnectError { ConnectError::permission_denied("SALES_CADENCE_ENROLLMENT_NOT_AUTHORIZED") }
-fn missing() -> ConnectError { ConnectError::not_found("SALES_CADENCE_ENROLLMENT_NOT_FOUND") }
-fn j(v:&str)->JsValue { JsValue::from_str(v) }
-fn n(v:i64)->JsValue { j(&v.to_string()) }
-fn opt(v:Option<&str>)->JsValue { v.map_or(JsValue::NULL,j) }
-fn digest<T:Serialize>(v:&T)->Result<String>{ Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(v).map_err(|_|invalid())?))) }
-fn id(v:&str)->Result<()> {
-    crm_module_sdk::RecordId::try_new(v).map_err(|_|invalid())?;
-    if v.contains(['/', '\\', '%'])||v!=v.trim(){return Err(invalid());}
+fn storage() -> ConnectError {
+    ConnectError::unavailable("SALES_CADENCE_ENROLLMENT_STORAGE_UNAVAILABLE")
+}
+fn conflict() -> ConnectError {
+    ConnectError::aborted("SALES_CADENCE_ENROLLMENT_CONFLICT")
+}
+fn invalid() -> ConnectError {
+    ConnectError::invalid_argument("SALES_CADENCE_ENROLLMENT_INVALID")
+}
+fn forbidden() -> ConnectError {
+    ConnectError::permission_denied("SALES_CADENCE_ENROLLMENT_NOT_AUTHORIZED")
+}
+fn missing() -> ConnectError {
+    ConnectError::not_found("SALES_CADENCE_ENROLLMENT_NOT_FOUND")
+}
+fn j(v: &str) -> JsValue {
+    JsValue::from_str(v)
+}
+fn n(v: i64) -> JsValue {
+    j(&v.to_string())
+}
+fn opt(v: Option<&str>) -> JsValue {
+    v.map_or(JsValue::NULL, j)
+}
+fn digest<T: Serialize>(v: &T) -> Result<String> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(v).map_err(|_| invalid())?)
+    ))
+}
+fn id(v: &str) -> Result<()> {
+    crm_module_sdk::RecordId::try_new(v).map_err(|_| invalid())?;
+    if v.contains(['/', '\\', '%']) || v != v.trim() {
+        return Err(invalid());
+    }
     Ok(())
 }
-fn status(state:&CadenceState)->&'static str {
+fn status(state: &CadenceState) -> &'static str {
     match state {
-        CadenceState::Active=>"active",CadenceState::Paused=>"paused",CadenceState::Claimed{..}=>"claimed",
-        CadenceState::Unknown{..}=>"unknown",CadenceState::Completed=>"completed",CadenceState::Stopped{..}=>"stopped",
+        CadenceState::Active => "active",
+        CadenceState::Paused => "paused",
+        CadenceState::Claimed { .. } => "claimed",
+        CadenceState::Unknown { .. } => "unknown",
+        CadenceState::Completed => "completed",
+        CadenceState::Stopped { .. } => "stopped",
     }
 }
-fn operation(state:&CadenceState)->Option<&str>{
-    match state {CadenceState::Claimed{operation_key}|CadenceState::Unknown{operation_key}=>Some(operation_key),_=>None}
+fn operation(state: &CadenceState) -> Option<&str> {
+    match state {
+        CadenceState::Claimed { operation_key } | CadenceState::Unknown { operation_key } => {
+            Some(operation_key)
+        }
+        _ => None,
+    }
 }
-fn check_time(v:&CadenceEnrollment,now:i64)->Result<i64>{
-    if matches!(v.state,CadenceState::Active|CadenceState::Paused) {
-        Ok(v.due_at().map_err(|_|invalid())?.min(now.saturating_add(INTERVAL)))
-    }else{Ok(now)}
+fn check_time(v: &CadenceEnrollment, now: i64) -> Result<i64> {
+    if matches!(v.state, CadenceState::Active | CadenceState::Paused) {
+        Ok(v.due_at()
+            .map_err(|_| invalid())?
+            .min(now.saturating_add(INTERVAL)))
+    } else {
+        Ok(now)
+    }
 }
 #[derive(Deserialize)]
 pub(super) struct Saved {
-    pub enrollment_id:String,
-    pub version:String,
-    pub request_id:String,
-    command_digest:String,
+    pub enrollment_id: String,
+    pub version: String,
+    pub request_id: String,
+    command_digest: String,
 }
 impl Saved {
-    pub fn resource_version(&self)->Result<i64>{self.version.parse().map_err(|_|storage())}
-    fn check(self,d:&str)->Result<Self>{if self.command_digest==d{Ok(self)}else{Err(conflict())}}
+    pub fn resource_version(&self) -> Result<i64> {
+        self.version.parse().map_err(|_| storage())
+    }
+    fn check(self, d: &str) -> Result<Self> {
+        if self.command_digest == d {
+            Ok(self)
+        } else {
+            Err(conflict())
+        }
+    }
 }
-pub(super) async fn receipt(db:&D1Database,tenant:&str,key:&str)->Result<Option<Saved>>{
+pub(super) async fn receipt(db: &D1Database, tenant: &str, key: &str) -> Result<Option<Saved>> {
     bind(db,"SELECT enrollment_id,CAST(version AS TEXT) version,request_id,command_digest FROM crm_sales_cadence_enrollment_events WHERE tenant=? AND idem_key=?",&[j(tenant),j(key)])
         .map_err(|_|storage())?.first::<Saved>(None).await.map_err(|_|storage())
 }
-async fn confirm(db:&D1Database,tenant:&str,key:&str,d:&str,known:bool)->Result<Saved>{
-    if let Some(saved)=receipt(db,tenant,key).await?{return saved.check(d);}
-    if known{Err(conflict())}else{Err(ConnectError::unavailable("SALES_CADENCE_ENROLLMENT_WRITE_UNCONFIRMED"))}
+async fn confirm(db: &D1Database, tenant: &str, key: &str, d: &str, known: bool) -> Result<Saved> {
+    if let Some(saved) = receipt(db, tenant, key).await? {
+        return saved.check(d);
+    }
+    if known {
+        Err(conflict())
+    } else {
+        Err(ConnectError::unavailable(
+            "SALES_CADENCE_ENROLLMENT_WRITE_UNCONFIRMED",
+        ))
+    }
 }
 #[derive(Deserialize)]
 pub(super) struct Row {
-    pub tenant:String,
-    pub id:String,
-    pub account_id:String,
-    pub deal_id:Option<String>,
-    pub timezone:String,
-    pub started_at:String,
-    pub state:String,
-    pub assignee_identity:String,
-    assignee_version:String,
-    publisher_identity:String,
-    publisher_version:String,
-    pub last_task_id:Option<String>,
-    pub last_task_request_id:Option<String>,
-    pub outcome_code:String,
+    pub tenant: String,
+    pub id: String,
+    pub account_id: String,
+    pub deal_id: Option<String>,
+    pub timezone: String,
+    pub started_at: String,
+    pub state: String,
+    pub assignee_identity: String,
+    assignee_version: String,
+    publisher_identity: String,
+    publisher_version: String,
+    pub last_task_id: Option<String>,
+    pub last_task_request_id: Option<String>,
+    pub outcome_code: String,
 }
-impl Row{
-    pub fn value(&self)->Result<CadenceEnrollment>{
-        let value:CadenceEnrollment=serde_json::from_str(&self.state).map_err(|_|storage())?;
-        if value.enrollment_id!=self.id || value.owner!=SalesOwnerScope::Actor(self.assignee_identity.clone()){return Err(storage());}
-        value.definition.validate().map_err(|_|storage())?;
+impl Row {
+    pub fn value(&self) -> Result<CadenceEnrollment> {
+        let value: CadenceEnrollment = serde_json::from_str(&self.state).map_err(|_| storage())?;
+        if value.enrollment_id != self.id
+            || value.owner != SalesOwnerScope::Actor(self.assignee_identity.clone())
+        {
+            return Err(storage());
+        }
+        value.definition.validate().map_err(|_| storage())?;
         Ok(value)
     }
-    pub fn started(&self)->Result<i64>{self.started_at.parse().map_err(|_|storage())}
-    fn assignee_version(&self)->Result<i64>{self.assignee_version.parse().map_err(|_|storage())}
-    fn publisher_version(&self)->Result<i64>{self.publisher_version.parse().map_err(|_|storage())}
+    pub fn started(&self) -> Result<i64> {
+        self.started_at.parse().map_err(|_| storage())
+    }
+    fn assignee_version(&self) -> Result<i64> {
+        self.assignee_version.parse().map_err(|_| storage())
+    }
+    fn publisher_version(&self) -> Result<i64> {
+        self.publisher_version.parse().map_err(|_| storage())
+    }
 }
-const ROW:&str="e.tenant,e.id,e.account_id,e.deal_id,e.timezone,CAST(e.started_at AS TEXT) started_at,e.state,e.assignee_identity,CAST(e.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,e.last_task_id,e.last_task_request_id,e.outcome_code";
-const HISTORY:&str="e.tenant,e.id,e.account_id,e.deal_id,e.timezone,CAST(e.started_at AS TEXT) started_at,h.state,h.assignee_identity,CAST(h.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,h.last_task_id,h.last_task_request_id,h.outcome_code";
-pub(super) async fn get(db:&D1Database,tenant:&str,enrollment_id:&str,version:Option<i64>)->Result<Row>{
+const ROW: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.timezone,CAST(e.started_at AS TEXT) started_at,e.state,e.assignee_identity,CAST(e.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,e.last_task_id,e.last_task_request_id,e.outcome_code";
+const HISTORY: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.timezone,CAST(e.started_at AS TEXT) started_at,h.state,h.assignee_identity,CAST(h.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,h.last_task_id,h.last_task_request_id,h.outcome_code";
+pub(super) async fn get(
+    db: &D1Database,
+    tenant: &str,
+    enrollment_id: &str,
+    version: Option<i64>,
+) -> Result<Row> {
     id(enrollment_id)?;
-    let (sql,values)=if let Some(v)=version{
-        if v<=0{return Err(invalid());}
-        (format!("SELECT {HISTORY} FROM crm_sales_cadence_enrollment_events h JOIN crm_sales_cadence_enrollments e ON e.tenant=h.tenant AND e.id=h.enrollment_id WHERE e.tenant=? AND e.id=? AND h.version=CAST(? AS INTEGER)"),vec![j(tenant),j(enrollment_id),n(v)])
-    }else{(format!("SELECT {ROW} FROM crm_sales_cadence_enrollments e WHERE e.tenant=? AND e.id=?"),vec![j(tenant),j(enrollment_id)])};
-    bind(db,&sql,&values).map_err(|_|storage())?.first::<Row>(None).await.map_err(|_|storage())?.ok_or_else(missing)
-}
-pub(super) async fn list(db:&D1Database,tenant:&str,cadence:Option<&str>,enrollment:Option<&str>,cursor:&str,size:u32)->Result<(Vec<Row>,String)>{
-    if !(1..=100).contains(&size)||cursor.len()>180||cadence.is_some()&&enrollment.is_some(){return Err(invalid());}
-    let (sql,values)=if let Some(enrollment)=enrollment{
-        id(enrollment)?;
-        let after=if cursor.is_empty(){0}else{cursor.parse::<i64>().map_err(|_|invalid())?};
-        if after<0{return Err(invalid());}
-        (format!("SELECT {HISTORY} FROM crm_sales_cadence_enrollment_events h JOIN crm_sales_cadence_enrollments e ON e.tenant=h.tenant AND e.id=h.enrollment_id WHERE e.tenant=? AND e.id=? AND h.version>CAST(? AS INTEGER) ORDER BY h.version LIMIT ?"),vec![j(tenant),j(enrollment),n(after),JsValue::from_f64(f64::from(size+1))])
-    }else{
-        if let Some(cadence)=cadence{id(cadence)?;}
-        (format!("SELECT {ROW} FROM crm_sales_cadence_enrollments e WHERE e.tenant=?1 AND e.id>?2 AND (?3 IS NULL OR e.cadence_id=?3) ORDER BY e.id LIMIT ?4"),vec![j(tenant),j(cursor),opt(cadence),JsValue::from_f64(f64::from(size+1))])
+    let (sql, values) = if let Some(v) = version {
+        if v <= 0 {
+            return Err(invalid());
+        }
+        (
+            format!(
+                "SELECT {HISTORY} FROM crm_sales_cadence_enrollment_events h JOIN crm_sales_cadence_enrollments e ON e.tenant=h.tenant AND e.id=h.enrollment_id WHERE e.tenant=? AND e.id=? AND h.version=CAST(? AS INTEGER)"
+            ),
+            vec![j(tenant), j(enrollment_id), n(v)],
+        )
+    } else {
+        (
+            format!(
+                "SELECT {ROW} FROM crm_sales_cadence_enrollments e WHERE e.tenant=? AND e.id=?"
+            ),
+            vec![j(tenant), j(enrollment_id)],
+        )
     };
-    let mut rows=bind(db,&sql,&values).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Row>().map_err(|_|storage())?;
-    let more=rows.len()>size as usize;rows.truncate(size as usize);
-    let next=if more{
-        let last=rows.last().ok_or_else(storage)?;
-        if enrollment.is_some(){last.value()?.version.to_string()}else{last.id.clone()}
-    }else{String::new()};
-    Ok((rows,next))
+    bind(db, &sql, &values)
+        .map_err(|_| storage())?
+        .first::<Row>(None)
+        .await
+        .map_err(|_| storage())?
+        .ok_or_else(missing)
 }
-async fn member(db:&D1Database,tenant:&str,identity:&str)->Result<access_members::Member>{
-    let identity=access_members::email(identity).map_err(|_|invalid())?;
-    access_members::get(db,tenant,&identity).await.map_err(|_|storage())?.filter(|m|m.active==1).ok_or_else(forbidden)
+pub(super) async fn list(
+    db: &D1Database,
+    tenant: &str,
+    cadence: Option<&str>,
+    enrollment: Option<&str>,
+    cursor: &str,
+    size: u32,
+) -> Result<(Vec<Row>, String)> {
+    if !(1..=100).contains(&size) || cursor.len() > 180 || cadence.is_some() && enrollment.is_some()
+    {
+        return Err(invalid());
+    }
+    let (sql, values) = if let Some(enrollment) = enrollment {
+        id(enrollment)?;
+        let after = if cursor.is_empty() {
+            0
+        } else {
+            cursor.parse::<i64>().map_err(|_| invalid())?
+        };
+        if after < 0 {
+            return Err(invalid());
+        }
+        (
+            format!(
+                "SELECT {HISTORY} FROM crm_sales_cadence_enrollment_events h JOIN crm_sales_cadence_enrollments e ON e.tenant=h.tenant AND e.id=h.enrollment_id WHERE e.tenant=? AND e.id=? AND h.version>CAST(? AS INTEGER) ORDER BY h.version LIMIT ?"
+            ),
+            vec![
+                j(tenant),
+                j(enrollment),
+                n(after),
+                JsValue::from_f64(f64::from(size + 1)),
+            ],
+        )
+    } else {
+        if let Some(cadence) = cadence {
+            id(cadence)?;
+        }
+        (
+            format!(
+                "SELECT {ROW} FROM crm_sales_cadence_enrollments e WHERE e.tenant=?1 AND e.id>?2 AND (?3 IS NULL OR e.cadence_id=?3) ORDER BY e.id LIMIT ?4"
+            ),
+            vec![
+                j(tenant),
+                j(cursor),
+                opt(cadence),
+                JsValue::from_f64(f64::from(size + 1)),
+            ],
+        )
+    };
+    let mut rows = bind(db, &sql, &values)
+        .map_err(|_| storage())?
+        .all()
+        .await
+        .map_err(|_| storage())?
+        .results::<Row>()
+        .map_err(|_| storage())?;
+    let more = rows.len() > size as usize;
+    rows.truncate(size as usize);
+    let next = if more {
+        let last = rows.last().ok_or_else(storage)?;
+        if enrollment.is_some() {
+            last.value()?.version.to_string()
+        } else {
+            last.id.clone()
+        }
+    } else {
+        String::new()
+    };
+    Ok((rows, next))
 }
-async fn admin(db:&D1Database,actor:&Actor)->Result<i64>{
-    let m=member(db,&actor.tenant,&actor.identity).await?;
-    if actor.role!="admin"||m.role!="admin"{return Err(forbidden());}
+async fn member(db: &D1Database, tenant: &str, identity: &str) -> Result<access_members::Member> {
+    let identity = access_members::email(identity).map_err(|_| invalid())?;
+    access_members::get(db, tenant, &identity)
+        .await
+        .map_err(|_| storage())?
+        .filter(|m| m.active == 1)
+        .ok_or_else(forbidden)
+}
+async fn admin(db: &D1Database, actor: &Actor) -> Result<i64> {
+    let m = member(db, &actor.tenant, &actor.identity).await?;
+    if actor.role != "admin" || m.role != "admin" {
+        return Err(forbidden());
+    }
     Ok(m.version)
 }
 #[derive(Serialize)]
 pub(super) struct Input {
-    pub enrollment_id:String,
-    pub cadence_id:String,
-    pub cadence_version:i64,
-    pub party_id:String,
-    pub contact_point_id:String,
-    pub account_id:String,
-    pub deal_id:Option<String>,
-    pub assignee_identity:String,
-    pub timezone:String,
+    pub enrollment_id: String,
+    pub cadence_id: String,
+    pub cadence_version: i64,
+    pub party_id: String,
+    pub contact_point_id: String,
+    pub account_id: String,
+    pub deal_id: Option<String>,
+    pub assignee_identity: String,
+    pub timezone: String,
 }
-pub(super) struct Mutation<'a>{pub actor:&'a Actor,pub key:&'a str,pub request_id:&'a str}
-fn contact(row:&Row,value:&CadenceEnrollment,subject:String,due:i64)->purpose_contact::Input{
-    purpose_contact::Input{id:value.operation_key(),party_id:value.party_id.clone(),contact_point_id:value.contact_point_id.clone(),account_id:row.account_id.clone(),purpose:value.definition.purpose.clone(),subject,assignee_identity:row.assignee_identity.clone(),due_at:due}
+pub(super) struct Mutation<'a> {
+    pub actor: &'a Actor,
+    pub key: &'a str,
+    pub request_id: &'a str,
 }
-pub(super) async fn enroll(db:&D1Database,op:Mutation<'_>,input:Input)->Result<Saved>{
-    let publisher_version=admin(db,op.actor).await?;
-    let tenant=&op.actor.tenant;
-    for v in [&input.enrollment_id,&input.cadence_id,&input.party_id,&input.contact_point_id,&input.account_id]{id(v)?;}
-    if input.cadence_version<=0||input.timezone.parse::<chrono_tz::Tz>().is_err(){return Err(invalid());}
-    let d=digest(&("enroll",&op.actor.identity,&input))?;
-    if let Some(saved)=receipt(db,tenant,op.key).await?{return saved.check(&d);}
-    let assignee=member(db,tenant,&input.assignee_identity).await?;
-    let definition=sales_cadences::get(db,tenant,&input.cadence_id,Some(input.cadence_version)).await?.ok_or_else(missing)?;
-    if let Some(deal_id)=&input.deal_id{
-        id(deal_id)?;
-        let deal=sales_deals::load(db,tenant,deal_id).await.map_err(|_|storage())?.ok_or_else(missing)?;
-        if deal.status()!=DealStatus::Open||deal.account().is_none_or(|a|a.resource_id!=input.account_id){return Err(invalid());}
+fn contact(
+    row: &Row,
+    value: &CadenceEnrollment,
+    subject: String,
+    due: i64,
+) -> purpose_contact::Input {
+    purpose_contact::Input {
+        id: value.operation_key(),
+        party_id: value.party_id.clone(),
+        contact_point_id: value.contact_point_id.clone(),
+        account_id: row.account_id.clone(),
+        purpose: value.definition.purpose.clone(),
+        subject,
+        assignee_identity: row.assignee_identity.clone(),
+        due_at: due,
     }
-    let now=now_nanos();
-    let value=CadenceEnrollment::enroll(definition,CadenceEnrollmentInput{
-        enrollment_id:input.enrollment_id.clone(),party_id:input.party_id.clone(),contact_point_id:input.contact_point_id.clone(),owner:SalesOwnerScope::Actor(assignee.email.clone()),
-    },now).map_err(|e|ConnectError::invalid_argument(e.code))?;
-    if !purpose_contact::grant(db,tenant,&purpose_contact::Input{
-        id:value.operation_key(),party_id:input.party_id.clone(),contact_point_id:input.contact_point_id.clone(),account_id:input.account_id.clone(),purpose:value.definition.purpose.clone(),
-        subject:value.definition.name.clone(),assignee_identity:assignee.email.clone(),due_at:now
-    }).await?{return Err(forbidden());}
-    let state=serde_json::to_string(&value).map_err(|_|storage())?;
+}
+pub(super) async fn enroll(db: &D1Database, op: Mutation<'_>, input: Input) -> Result<Saved> {
+    let publisher_version = admin(db, op.actor).await?;
+    let tenant = &op.actor.tenant;
+    for v in [
+        &input.enrollment_id,
+        &input.cadence_id,
+        &input.party_id,
+        &input.contact_point_id,
+        &input.account_id,
+    ] {
+        id(v)?;
+    }
+    if input.cadence_version <= 0
+        || crm_communications::QuietHours::try_new(&input.timezone, 0, 1).is_err()
+    {
+        return Err(invalid());
+    }
+    let d = digest(&("enroll", &op.actor.identity, &input))?;
+    if let Some(saved) = receipt(db, tenant, op.key).await? {
+        return saved.check(&d);
+    }
+    let assignee = member(db, tenant, &input.assignee_identity).await?;
+    let definition =
+        sales_cadences::get(db, tenant, &input.cadence_id, Some(input.cadence_version))
+            .await?
+            .ok_or_else(missing)?;
+    if let Some(deal_id) = &input.deal_id {
+        id(deal_id)?;
+        let deal = sales_deals::load(db, tenant, deal_id)
+            .await
+            .map_err(|_| storage())?
+            .ok_or_else(missing)?;
+        if deal.status() != DealStatus::Open
+            || deal
+                .account()
+                .is_none_or(|a| a.resource_id != input.account_id)
+        {
+            return Err(invalid());
+        }
+    }
+    let now = now_nanos();
+    let value = CadenceEnrollment::enroll(
+        definition,
+        CadenceEnrollmentInput {
+            enrollment_id: input.enrollment_id.clone(),
+            party_id: input.party_id.clone(),
+            contact_point_id: input.contact_point_id.clone(),
+            owner: SalesOwnerScope::Actor(assignee.email.clone()),
+        },
+        now,
+    )
+    .map_err(|e| ConnectError::invalid_argument(e.code))?;
+    if !purpose_contact::grant(
+        db,
+        tenant,
+        &purpose_contact::Input {
+            id: value.operation_key(),
+            party_id: input.party_id.clone(),
+            contact_point_id: input.contact_point_id.clone(),
+            account_id: input.account_id.clone(),
+            purpose: value.definition.purpose.clone(),
+            subject: value.definition.name.clone(),
+            assignee_identity: assignee.email.clone(),
+            due_at: now,
+        },
+    )
+    .await?
+    {
+        return Err(forbidden());
+    }
+    let state = serde_json::to_string(&value).map_err(|_| storage())?;
     let write=bind(db,"INSERT INTO crm_sales_cadence_enrollments(tenant,id,cadence_id,cadence_version,account_id,party_id,contact_point_id,deal_id,publisher_identity,publisher_version,assignee_identity,assignee_version,timezone,started_at,version,state,status,next_check_at,outcome_code,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,?,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),1,?,'active',CAST(? AS INTEGER),'',?,?,?,?) ON CONFLICT DO NOTHING",
         &[j(tenant),j(&input.enrollment_id),j(&input.cadence_id),n(input.cadence_version),j(&input.account_id),j(&input.party_id),j(&input.contact_point_id),opt(input.deal_id.as_deref()),j(&op.actor.identity),n(publisher_version),j(&assignee.email),n(assignee.version),j(&input.timezone),n(now),j(&state),n(check_time(&value,now)?),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d)]).map_err(|_|storage())?.run().await;
-    confirm(db,tenant,op.key,&d,write.is_ok()).await
+    confirm(db, tenant, op.key, &d, write.is_ok()).await
 }
 #[derive(Serialize)]
-pub(super) enum Command{Pause,Resume,Cancel,Reassign(String)}
-struct Change<'a>{
-    value:CadenceEnrollment,
-    assignee:&'a str,
-    assignee_version:i64,
-    last_task_id:Option<&'a str>,
-    last_task_request_id:Option<&'a str>,
-    code:&'a str,
-    next_check_at:i64,
-    actor:&'a str,
-    trace:&'a str,
-    key:&'a str,
-    digest:&'a str,
+pub(super) enum Command {
+    Pause,
+    Resume,
+    Cancel,
+    Reassign(String),
 }
-async fn save(db:&D1Database,row:&Row,change:Change<'_>)->Result<Saved>{
-    let old=row.value()?;
-    let state=serde_json::to_string(&change.value).map_err(|_|storage())?;
+struct Change<'a> {
+    value: CadenceEnrollment,
+    assignee: &'a str,
+    assignee_version: i64,
+    last_task_id: Option<&'a str>,
+    last_task_request_id: Option<&'a str>,
+    code: &'a str,
+    next_check_at: i64,
+    actor: &'a str,
+    trace: &'a str,
+    key: &'a str,
+    digest: &'a str,
+}
+async fn save(db: &D1Database, row: &Row, change: Change<'_>) -> Result<Saved> {
+    let old = row.value()?;
+    let state = serde_json::to_string(&change.value).map_err(|_| storage())?;
     let write=bind(db,"UPDATE crm_sales_cadence_enrollments SET version=version+1,state=?,status=?,operation_key=?,assignee_identity=?,assignee_version=CAST(? AS INTEGER),last_task_id=?,last_task_request_id=?,outcome_code=?,next_check_at=CAST(? AS INTEGER),actor_identity=?,request_id=?,idem_key=?,command_digest=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)",
         &[j(&state),j(status(&change.value.state)),opt(operation(&change.value.state)),j(change.assignee),n(change.assignee_version),opt(change.last_task_id),opt(change.last_task_request_id),j(change.code),n(change.next_check_at),j(change.actor),j(change.trace),j(change.key),j(change.digest),j(&row.tenant),j(&row.id),n(old.version)]).map_err(|_|storage())?.run().await;
-    confirm(db,&row.tenant,change.key,change.digest,write.is_ok()).await
+    confirm(db, &row.tenant, change.key, change.digest, write.is_ok()).await
 }
-pub(super) async fn change(db:&D1Database,op:Mutation<'_>,enrollment_id:&str,expected:i64,command:Command)->Result<Saved>{
-    admin(db,op.actor).await?;
-    let tenant=&op.actor.tenant;
-    let d=digest(&("change",&op.actor.identity,enrollment_id,expected,&command))?;
-    if let Some(saved)=receipt(db,tenant,op.key).await?{return saved.check(&d);}
-    let row=get(db,tenant,enrollment_id,None).await?;
-    let current=row.value()?;
-    let (next,assignee,assignee_version)=match command{
-        Command::Pause=>(current.pause(expected),row.assignee_identity.clone(),row.assignee_version()?),
-        Command::Resume=>(current.resume(expected),row.assignee_identity.clone(),row.assignee_version()?),
-        Command::Cancel=>(current.cancel(expected),row.assignee_identity.clone(),row.assignee_version()?),
-        Command::Reassign(identity)=>{
-            let m=member(db,tenant,&identity).await?;
-            (current.reassign(expected,SalesOwnerScope::Actor(m.email.clone())),m.email,m.version)
+pub(super) async fn change(
+    db: &D1Database,
+    op: Mutation<'_>,
+    enrollment_id: &str,
+    expected: i64,
+    command: Command,
+) -> Result<Saved> {
+    admin(db, op.actor).await?;
+    let tenant = &op.actor.tenant;
+    let d = digest(&(
+        "change",
+        &op.actor.identity,
+        enrollment_id,
+        expected,
+        &command,
+    ))?;
+    if let Some(saved) = receipt(db, tenant, op.key).await? {
+        return saved.check(&d);
+    }
+    let row = get(db, tenant, enrollment_id, None).await?;
+    let current = row.value()?;
+    let (next, assignee, assignee_version) = match command {
+        Command::Pause => (
+            current.pause(expected),
+            row.assignee_identity.clone(),
+            row.assignee_version()?,
+        ),
+        Command::Resume => (
+            current.resume(expected),
+            row.assignee_identity.clone(),
+            row.assignee_version()?,
+        ),
+        Command::Cancel => (
+            current.cancel(expected),
+            row.assignee_identity.clone(),
+            row.assignee_version()?,
+        ),
+        Command::Reassign(identity) => {
+            let m = member(db, tenant, &identity).await?;
+            (
+                current.reassign(expected, SalesOwnerScope::Actor(m.email.clone())),
+                m.email,
+                m.version,
+            )
         }
     };
-    let value=next.map_err(|_|conflict())?;
-    let next_check_at=check_time(&value,now_nanos())?;
-    save(db,&row,Change{value,assignee:&assignee,assignee_version,last_task_id:row.last_task_id.as_deref(),last_task_request_id:row.last_task_request_id.as_deref(),code:"",next_check_at,actor:&op.actor.identity,trace:op.request_id,key:op.key,digest:&d}).await
+    let value = next.map_err(|_| conflict())?;
+    let next_check_at = check_time(&value, now_nanos())?;
+    save(
+        db,
+        &row,
+        Change {
+            value,
+            assignee: &assignee,
+            assignee_version,
+            last_task_id: row.last_task_id.as_deref(),
+            last_task_request_id: row.last_task_request_id.as_deref(),
+            code: "",
+            next_check_at,
+            actor: &op.actor.identity,
+            trace: op.request_id,
+            key: op.key,
+            digest: &d,
+        },
+    )
+    .await
 }
 #[derive(Deserialize)]
-struct Safety{
-    replied:i64,converted:i64,disqualified:i64,critical_service:i64,stage_id:Option<String>,allowed:i64,
+struct Safety {
+    replied: i64,
+    converted: i64,
+    disqualified: i64,
+    critical_service: i64,
+    stage_id: Option<String>,
+    allowed: i64,
 }
-async fn safety(db:&D1Database,row:&Row)->Result<Safety>{
+async fn safety(db: &D1Database, row: &Row) -> Result<Safety> {
     bind(db,"SELECT replied,converted,disqualified,critical_service,stage_id,allowed FROM crm_sales_cadence_safety WHERE tenant=? AND id=?",&[j(&row.tenant),j(&row.id)]).map_err(|_|storage())?.first::<Safety>(None).await.map_err(|_|storage())?.ok_or_else(storage)
 }
-async fn system_save(db:&D1Database,row:&Row,value:CadenceEnrollment,code:&str,task:Option<(&str,&str)>,now:i64)->Result<()>{
-    let next_check_at=check_time(&value,now)?;
-    let key=format!("cadence-event-{}",digest(&(&row.tenant,&row.id,value.version))?);
-    let trace=super::native_request_id().map_err(|_|storage())?;
-    let d=digest(&(&key,&value,code,task))?;
-    let (task_id,task_request_id)=task.map_or((row.last_task_id.as_deref(),row.last_task_request_id.as_deref()),|(id,request)|(Some(id),Some(request)));
-    save(db,row,Change{value,assignee:&row.assignee_identity,assignee_version:row.assignee_version()?,last_task_id:task_id,last_task_request_id:task_request_id,code,next_check_at,actor:SYSTEM,trace:&trace,key:&key,digest:&d}).await?;
+async fn system_save(
+    db: &D1Database,
+    row: &Row,
+    value: CadenceEnrollment,
+    code: &str,
+    task: Option<(&str, &str)>,
+    now: i64,
+) -> Result<()> {
+    let next_check_at = check_time(&value, now)?;
+    let key = format!(
+        "cadence-event-{}",
+        digest(&(&row.tenant, &row.id, value.version))?
+    );
+    let trace = super::native_request_id().map_err(|_| storage())?;
+    let d = digest(&(&key, &value, code, task))?;
+    let (task_id, task_request_id) = task.map_or(
+        (
+            row.last_task_id.as_deref(),
+            row.last_task_request_id.as_deref(),
+        ),
+        |(id, request)| (Some(id), Some(request)),
+    );
+    save(
+        db,
+        row,
+        Change {
+            value,
+            assignee: &row.assignee_identity,
+            assignee_version: row.assignee_version()?,
+            last_task_id: task_id,
+            last_task_request_id: task_request_id,
+            code,
+            next_check_at,
+            actor: SYSTEM,
+            trace: &trace,
+            key: &key,
+            digest: &d,
+        },
+    )
+    .await?;
     Ok(())
 }
-fn subject(action:&CadenceAction)->Result<String>{
-    Ok(match action{
-        CadenceAction::Task{subject}=>subject.clone(),
-        CadenceAction::Call{subject}=>format!("Call: {subject}").chars().take(240).collect(),
-        CadenceAction::Meeting{subject}=>format!("Meeting: {subject}").chars().take(240).collect(),
-        CadenceAction::Manual{subject}=>format!("Manual: {subject}").chars().take(240).collect(),
-        CadenceAction::EmailIntent{template_id,template_version}=>format!("Prepare email: {template_id} v{template_version}").chars().take(240).collect(),
-        CadenceAction::Wait=>return Err(storage()),
+fn subject(action: &CadenceAction) -> Result<String> {
+    Ok(match action {
+        CadenceAction::Task { subject } => subject.clone(),
+        CadenceAction::Call { subject } => format!("Call: {subject}").chars().take(240).collect(),
+        CadenceAction::Meeting { subject } => {
+            format!("Meeting: {subject}").chars().take(240).collect()
+        }
+        CadenceAction::Manual { subject } => {
+            format!("Manual: {subject}").chars().take(240).collect()
+        }
+        CadenceAction::EmailIntent {
+            template_id,
+            template_version,
+        } => format!("Prepare email: {template_id} v{template_version}")
+            .chars()
+            .take(240)
+            .collect(),
+        CadenceAction::Wait => return Err(storage()),
     })
 }
-async fn reconcile(db:&D1Database,row:&Row,value:&CadenceEnrollment,key:&str,now:i64)->Result<()>{
-    if let Some(intent)=purpose_contact::find_cadence(db,&row.tenant,&row.id,key).await?{
-        match intent.state.as_str(){
-            "completed"=>{
-                let request=intent.task_request_id.as_deref().ok_or_else(storage)?;
-                let next=value.confirm_effect(value.version,key,now).map_err(|_|conflict())?;
-                return system_save(db,row,next,"TASK_PREPARED",Some((&intent.task_id,request)),now).await;
+async fn reconcile(
+    db: &D1Database,
+    row: &Row,
+    value: &CadenceEnrollment,
+    key: &str,
+    now: i64,
+) -> Result<()> {
+    if let Some(intent) = purpose_contact::find_cadence(db, &row.tenant, &row.id, key).await? {
+        match intent.state.as_str() {
+            "completed" => {
+                let request = intent.task_request_id.as_deref().ok_or_else(storage)?;
+                let next = value
+                    .confirm_effect(value.version, key, now)
+                    .map_err(|_| conflict())?;
+                return system_save(
+                    db,
+                    row,
+                    next,
+                    "TASK_PREPARED",
+                    Some((&intent.task_id, request)),
+                    now,
+                )
+                .await;
             }
-            "denied"|"cancelled"=>{
-                let next=value.deny_effect(value.version,key).map_err(|_|conflict())?;
-                return system_save(db,row,next,&intent.outcome_code,None,now).await;
+            "denied" | "cancelled" => {
+                let next = value
+                    .deny_effect(value.version, key)
+                    .map_err(|_| conflict())?;
+                return system_save(db, row, next, &intent.outcome_code, None, now).await;
             }
-            "queued"|"claimed"=>return Ok(()),
-            _=>return Err(storage()),
+            "queued" | "claimed" => return defer(db, row, value, now).await,
+            _ => return Err(storage()),
         }
     }
-    let current=value.definition.steps.get(value.step as usize).ok_or_else(storage)?;
-    let input=contact(row,value,subject(&current.action)?,value.due_at().map_err(|_|invalid())?);
-    let s=safety(db,row).await?;
-    if s.allowed!=1 || !purpose_contact::grant(db,&row.tenant,&input).await?{
-        let next=value.deny_effect(value.version,key).map_err(|_|conflict())?;
-        return system_save(db,row,next,"POLICY_DENIED",None,now).await;
+    let current = value
+        .definition
+        .steps
+        .get(value.step as usize)
+        .ok_or_else(storage)?;
+    let input = contact(
+        row,
+        value,
+        subject(&current.action)?,
+        value.due_at().map_err(|_| invalid())?,
+    );
+    let s = safety(db, row).await?;
+    if s.allowed != 1 || !purpose_contact::grant(db, &row.tenant, &input).await? {
+        let next = value
+            .deny_effect(value.version, key)
+            .map_err(|_| conflict())?;
+        return system_save(db, row, next, "POLICY_DENIED", None, now).await;
     }
     // A deterministic intent key; even an uncertain response is reconciled
     // through its original owner before another effect is considered.
-    purpose_contact::queue_cadence(db,purpose_contact::CadenceAuthority{
-        tenant:&row.tenant,enrollment_id:&row.id,publisher:&row.publisher_identity,publisher_version:row.publisher_version()?,assignee_version:row.assignee_version()?,
-    },input).await?;
+    purpose_contact::queue_cadence(
+        db,
+        purpose_contact::CadenceAuthority {
+            tenant: &row.tenant,
+            enrollment_id: &row.id,
+            publisher: &row.publisher_identity,
+            publisher_version: row.publisher_version()?,
+            assignee_version: row.assignee_version()?,
+        },
+        input,
+    )
+    .await?;
     Ok(())
 }
-async fn dispatch_one(db:&D1Database,row:Row,now:i64)->Result<()>{
-    let value=row.value()?;
-    if let Some(key)=operation(&value.state){return reconcile(db,&row,&value,key,now).await;}
-    let s=safety(db,&row).await?;
-    let input=contact(&row,&value,value.definition.name.clone(),now);
-    let granted=purpose_contact::grant(db,&row.tenant,&input).await?;
-    let completed=if let Some(id)=&row.last_task_id{
-        activity_tasks::stored(db,&row.tenant,id).await.map_err(|_|storage())?.map(|t|t.status()==crm_activities::TaskStatus::Completed)
-    }else{None};
-    let facts=CadenceFacts{
-        eligibility:if !granted{CadenceEligibility::Denied}else if s.allowed==1||s.replied==1||s.converted==1||s.disqualified==1||s.critical_service==1{CadenceEligibility::Granted}else{CadenceEligibility::Denied},
-        replied:s.replied==1,converted:s.converted==1,disqualified:s.disqualified==1,critical_service:s.critical_service==1,activity_completed:completed,stage_id:s.stage_id,score:None,
+async fn defer(db: &D1Database, row: &Row, value: &CadenceEnrollment, now: i64) -> Result<()> {
+    bind(db, "UPDATE crm_sales_cadence_enrollments SET next_check_at=CAST(? AS INTEGER) WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND next_check_at<=CAST(? AS INTEGER)",
+        &[n(now.saturating_add(INTERVAL)), j(&row.tenant), j(&row.id), n(value.version), n(now)])
+        .map_err(|_| storage())?.run().await.map_err(|_| storage())?;
+    Ok(())
+}
+async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
+    let value = row.value()?;
+    if let Some(key) = operation(&value.state) {
+        return reconcile(db, &row, &value, key, now).await;
+    }
+    let s = safety(db, &row).await?;
+    let input = contact(&row, &value, value.definition.name.clone(), now);
+    let granted = purpose_contact::grant(db, &row.tenant, &input).await?;
+    let completed = if let Some(id) = &row.last_task_id {
+        activity_tasks::stored(db, &row.tenant, id)
+            .await
+            .map_err(|_| storage())?
+            .map(|t| t.status() == crm_activities::TaskStatus::Completed)
+    } else {
+        None
     };
-    match value.decide(now,&facts).map_err(|_|storage())?{
-        CadenceDecision::Claim{operation_key,..}=>{
-            let next=value.apply_due(value.version,now,&facts).map_err(|_|conflict())?;
-            system_save(db,&row,next,"CLAIMED",None,now).await?;
-            let current=get(db,&row.tenant,&row.id,None).await?;
-            let v=current.value()?;
-            reconcile(db,&current,&v,&operation_key,now).await
+    let facts = CadenceFacts {
+        eligibility: if !granted {
+            CadenceEligibility::Denied
+        } else if s.allowed == 1
+            || s.replied == 1
+            || s.converted == 1
+            || s.disqualified == 1
+            || s.critical_service == 1
+        {
+            CadenceEligibility::Granted
+        } else {
+            CadenceEligibility::Denied
+        },
+        replied: s.replied == 1,
+        converted: s.converted == 1,
+        disqualified: s.disqualified == 1,
+        critical_service: s.critical_service == 1,
+        activity_completed: completed,
+        stage_id: s.stage_id,
+        score: None,
+    };
+    match value.decide(now, &facts).map_err(|_| storage())? {
+        CadenceDecision::Claim { operation_key, .. } => {
+            let next = value
+                .apply_due(value.version, now, &facts)
+                .map_err(|_| conflict())?;
+            system_save(db, &row, next, "CLAIMED", None, now).await?;
+            let current = get(db, &row.tenant, &row.id, None).await?;
+            let v = current.value()?;
+            reconcile(db, &current, &v, &operation_key, now).await
         }
-        CadenceDecision::Stop(_)|CadenceDecision::Advance(_)=>{
-            let next=value.apply_due(value.version,now,&facts).map_err(|_|conflict())?;
-            system_save(db,&row,next,"",None,now).await
+        CadenceDecision::Stop(reason) => {
+            use crm_sales::cadence::CadenceStopReason as R;
+            let code = match reason {
+                R::ConsentDenied => "CONSENT_OR_AUTHORITY_DENIED",
+                R::Replied => "REPLIED",
+                R::Converted => "CONVERTED",
+                R::Disqualified => "DISQUALIFIED",
+                R::CriticalService => "CRITICAL_SERVICE",
+                R::Cancelled => "CANCELLED",
+            };
+            let next = value.apply_due(value.version, now, &facts).map_err(|_| conflict())?;
+            system_save(db, &row, next, code, None, now).await
         }
-        _=>Ok(()),
+        CadenceDecision::Advance(_) => {
+            let next = value
+                .apply_due(value.version, now, &facts)
+                .map_err(|_| conflict())?;
+            system_save(db, &row, next, "", None, now).await
+        }
+        _ => defer(db, &row, &value, now).await,
     }
 }
-pub(super) async fn dispatch(db:&D1Database,now:i64)->Result<(u32,u32)>{
+pub(super) async fn dispatch(db: &D1Database, now: i64) -> Result<(u32, u32)> {
     let rows=bind(db,&format!("SELECT {ROW} FROM crm_sales_cadence_enrollments e WHERE e.status IN ('active','paused','claimed','unknown') AND e.next_check_at<=CAST(? AS INTEGER) ORDER BY e.next_check_at,e.tenant,e.id LIMIT 30"),&[n(now)]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Row>().map_err(|_|storage())?;
-    let mut processed=0;let mut failed=0;
-    for row in rows{
-        if dispatch_one(db,row,now).await.is_ok(){processed+=1;}else{failed+=1;}
+    let mut processed = 0;
+    let mut failed = 0;
+    for row in rows {
+        if dispatch_one(db, row, now).await.is_ok() {
+            processed += 1;
+        } else {
+            failed += 1;
+        }
     }
-    Ok((processed,failed))
+    Ok((processed, failed))
 }

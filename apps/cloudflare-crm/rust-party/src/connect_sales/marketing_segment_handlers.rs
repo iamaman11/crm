@@ -42,13 +42,13 @@ fn projection(v: SegmentSnapshot) -> wire::MarketingSegmentVersion {
     use wire::segment_selection::Selection as S;
     let selection = match v.selection {
         SegmentSelection::Static { account_ids } => {
-            S::StaticAccounts(wire::StaticSegmentSelection {
+            S::StaticAccounts(Box::new(wire::StaticSegmentSelection {
                 account_ids,
                 ..Default::default()
-            })
+            }))
         }
         SegmentSelection::Dynamic { search, status, .. } => {
-            S::DynamicAccounts(wire::DynamicSegmentSelection {
+            S::DynamicAccounts(Box::new(wire::DynamicSegmentSelection {
                 search,
                 status: match status {
                     Some(SegmentAccountStatus::Active) => W::SEGMENT_ACCOUNT_STATUS_ACTIVE,
@@ -57,7 +57,7 @@ fn projection(v: SegmentSnapshot) -> wire::MarketingSegmentVersion {
                 }
                 .into(),
                 ..Default::default()
-            })
+            }))
         }
     };
     wire::MarketingSegmentVersion {

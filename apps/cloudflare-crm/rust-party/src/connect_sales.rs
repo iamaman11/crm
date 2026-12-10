@@ -2193,11 +2193,13 @@ pub(super) fn router(
             request_id: request_id.to_owned(),
         },
     ))
-    .add_service(Arc::new(cadence_enrollment_handlers::CadenceEnrollmentV2Service {
-        env: Arc::clone(&env),
-        actor: verified.clone(),
-        request_id: request_id.to_owned(),
-    }))
+    .add_service(Arc::new(
+        cadence_enrollment_handlers::CadenceEnrollmentV2Service {
+            env: Arc::clone(&env),
+            actor: verified.clone(),
+            request_id: request_id.to_owned(),
+        },
+    ))
     .add_service(Arc::new(cadence_handlers::CadenceV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),

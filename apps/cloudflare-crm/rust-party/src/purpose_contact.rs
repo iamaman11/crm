@@ -217,7 +217,7 @@ pub(super) async fn queue_cadence(
     let trace = super::native_request_id().map_err(|_| storage())?;
     let result=stmt(db,"INSERT INTO crm_purpose_contact_intents(tenant,id,party_id,contact_point_id,account_id,purpose,subject,assignee_identity,assignee_version,publisher_identity,publisher_version,task_id,cadence_enrollment_id,due_at,next_check_at,state,version,outcome_code,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,?,?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,?,CAST(? AS INTEGER),CAST(? AS INTEGER),'queued',1,'','service:crm-automation',?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
         &[j(authority.tenant),j(&input.id),j(&input.party_id),j(&input.contact_point_id),j(&input.account_id),j(&input.purpose),j(&input.subject),j(&input.assignee_identity),number(authority.assignee_version),j(authority.publisher),number(authority.publisher_version),j(&task_id),j(authority.enrollment_id),number(input.due_at),number(input.due_at),j(&trace),j(&input.id),j(&digest)])?.run().await;
-    confirm(db,authority.tenant,&input.id,&digest,result.is_ok()).await
+    confirm(db, authority.tenant, &input.id, &digest, result.is_ok()).await
 }
 pub(super) async fn find_cadence(
     db: &D1Database,

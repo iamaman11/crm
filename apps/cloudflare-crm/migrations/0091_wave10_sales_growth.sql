@@ -351,7 +351,14 @@ CREATE VIEW crm_sales_cadence_safety AS
   SELECT 1 FROM crm_message_templates t WHERE t.tenant=e.tenant AND t.channel='email' AND t.enabled=1
    AND t.template_id=json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].action.email_intent.template_id')
    AND t.version=json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].action.email_intent.template_version')
- ))) AS allowed
+ ))
+ AND (e.status NOT IN ('claimed','unknown') OR
+  json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition')='always'
+  OR (json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition')='activity_completed'
+   AND EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=e.tenant AND t.id=e.last_task_id AND json_extract(t.state,'$.status')='completed'))
+  OR (json_type(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.stage_equals')='object'
+   AND f.stage_id=json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.stage_equals.stage_id'))
+ )) AS allowed
  FROM crm_sales_cadence_stop_facts f JOIN crm_sales_cadence_enrollments e ON e.tenant=f.tenant AND e.id=f.id;
 
 CREATE TRIGGER crm_sales_cadence_enroll_guard BEFORE INSERT ON crm_sales_cadence_enrollments BEGIN
@@ -369,7 +376,7 @@ CREATE TRIGGER crm_sales_cadence_enroll_guard BEFORE INSERT ON crm_sales_cadence
  OR NOT EXISTS(SELECT 1 FROM crm_contact_point_records cp WHERE cp.tenant=NEW.tenant AND cp.id=NEW.contact_point_id AND cp.party_id=NEW.party_id)
  THEN RAISE(ABORT,'SALES_CADENCE_ENROLL_FENCE') END;
 END;
-CREATE TRIGGER crm_sales_cadence_enrollment_guard BEFORE UPDATE ON crm_sales_cadence_enrollments BEGIN
+CREATE TRIGGER crm_sales_cadence_enrollment_guard BEFORE UPDATE ON crm_sales_cadence_enrollments WHEN NEW.version<>OLD.version BEGIN
  SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.id<>OLD.id OR NEW.cadence_id<>OLD.cadence_id OR NEW.cadence_version<>OLD.cadence_version
  OR NEW.account_id<>OLD.account_id OR NEW.party_id<>OLD.party_id OR NEW.contact_point_id<>OLD.contact_point_id
  OR NEW.deal_id IS NOT OLD.deal_id OR NEW.publisher_identity<>OLD.publisher_identity OR NEW.publisher_version<>OLD.publisher_version
@@ -388,6 +395,7 @@ CREATE TRIGGER crm_sales_cadence_enrollment_guard BEFORE UPDATE ON crm_sales_cad
  OR (NEW.actor_identity='service:crm-automation' AND (NEW.assignee_identity<>OLD.assignee_identity OR NEW.assignee_version<>OLD.assignee_version
    OR (OLD.status='paused' AND NEW.status<>'stopped')
    OR (NEW.status='claimed' AND (OLD.status<>'active' OR NOT EXISTS(SELECT 1 FROM crm_sales_cadence_safety s WHERE s.tenant=NEW.tenant AND s.id=NEW.id AND s.allowed=1)))))
+ OR (NEW.last_task_request_id IS NOT OLD.last_task_request_id AND NEW.last_task_id IS OLD.last_task_id)
  OR (NEW.last_task_id IS NOT OLD.last_task_id AND (OLD.status NOT IN ('claimed','unknown') OR NOT EXISTS(
   SELECT 1 FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_effects e ON e.tenant=i.tenant AND e.intent_id=i.id
    JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id
@@ -396,6 +404,20 @@ CREATE TRIGGER crm_sales_cadence_enrollment_guard BEFORE UPDATE ON crm_sales_cad
  OR (OLD.status IN ('claimed','unknown') AND NEW.status IN ('active','completed')
   AND NEW.last_task_id IS OLD.last_task_id)
  THEN RAISE(ABORT,'SALES_CADENCE_ENROLLMENT_TRANSITION_FENCE') END;
+END;
+-- Scheduler wake-up metadata is not a business revision and cannot alter
+-- any governed participation, event, receipt, task or authority field.
+CREATE TRIGGER crm_sales_cadence_poll_guard BEFORE UPDATE ON crm_sales_cadence_enrollments WHEN NEW.version=OLD.version BEGIN
+ SELECT CASE WHEN NEW.tenant IS NOT OLD.tenant OR NEW.id IS NOT OLD.id OR NEW.cadence_id IS NOT OLD.cadence_id
+ OR NEW.cadence_version IS NOT OLD.cadence_version OR NEW.account_id IS NOT OLD.account_id OR NEW.party_id IS NOT OLD.party_id
+ OR NEW.contact_point_id IS NOT OLD.contact_point_id OR NEW.deal_id IS NOT OLD.deal_id OR NEW.publisher_identity IS NOT OLD.publisher_identity
+ OR NEW.publisher_version IS NOT OLD.publisher_version OR NEW.assignee_identity IS NOT OLD.assignee_identity OR NEW.assignee_version IS NOT OLD.assignee_version
+ OR NEW.timezone IS NOT OLD.timezone OR NEW.started_at IS NOT OLD.started_at OR NEW.state IS NOT OLD.state OR NEW.status IS NOT OLD.status
+ OR NEW.operation_key IS NOT OLD.operation_key OR NEW.last_task_id IS NOT OLD.last_task_id OR NEW.last_task_request_id IS NOT OLD.last_task_request_id
+ OR NEW.outcome_code IS NOT OLD.outcome_code OR NEW.actor_identity IS NOT OLD.actor_identity OR NEW.request_id IS NOT OLD.request_id
+ OR NEW.idem_key IS NOT OLD.idem_key OR NEW.command_digest IS NOT OLD.command_digest
+ OR NEW.next_check_at<OLD.next_check_at OR OLD.status IN ('completed','stopped')
+ THEN RAISE(ABORT,'SALES_CADENCE_POLL_FENCE') END;
 END;
 CREATE TRIGGER crm_sales_cadence_enrollment_no_delete BEFORE DELETE ON crm_sales_cadence_enrollments
 BEGIN SELECT RAISE(ABORT,'SALES_CADENCE_ENROLLMENT_RETAINED'); END;
@@ -408,7 +430,7 @@ CREATE TRIGGER crm_sales_cadence_enrollment_insert_event AFTER INSERT ON crm_sal
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.cadence.enroll',NEW.id,datetime('now'),NEW.request_id,NEW.actor_identity);
 END;
-CREATE TRIGGER crm_sales_cadence_enrollment_update_event AFTER UPDATE ON crm_sales_cadence_enrollments BEGIN
+CREATE TRIGGER crm_sales_cadence_enrollment_update_event AFTER UPDATE ON crm_sales_cadence_enrollments WHEN NEW.version>OLD.version BEGIN
  INSERT INTO crm_sales_cadence_enrollment_events VALUES(NEW.tenant,NEW.id,NEW.version,NEW.state,NEW.status,NEW.assignee_identity,NEW.assignee_version,NEW.last_task_id,NEW.last_task_request_id,NEW.outcome_code,NEW.actor_identity,NEW.request_id,NEW.idem_key,NEW.command_digest);
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.cadence.'||NEW.status,NEW.id,datetime('now'),NEW.request_id,NEW.actor_identity);

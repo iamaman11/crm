@@ -18,6 +18,7 @@ const conditions:Record<number,string>={[C.ALWAYS]:"Всегда",[C.ACTIVITY_CO
 export function CadencePanel(){
   const [cursor,setCursor]=useState("");
   const [historyId,setHistoryId]=useState("");
+  const [participantsId,setParticipantsId]=useState("");
   const [historyCursor,setHistoryCursor]=useState("");
   const [draft,setDraft]=useState<{id:string;version?:bigint;name:string;purpose:string;steps:Step[]}>();
   const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
@@ -73,7 +74,8 @@ export function CadencePanel(){
       <p>Версия {String(v.version)} · {v.purpose}</p><ol>{v.steps.map((s,i)=><li key={i}>{description(s)}</li>)}</ol>
       {admin&&<Button variant="secondary" disabled={blocked} onClick={()=>edit(v)}>Новая редакция</Button>}{" "}
       <Button variant="secondary" onClick={()=>{setHistoryId(v.cadenceId);setHistoryCursor("");}}>История версий</Button>
-      <CadenceEnrollmentPanel definition={v}/>
+      {" "}<Button variant="secondary" onClick={()=>setParticipantsId(old=>old===v.cadenceId?"":v.cadenceId)}>{participantsId===v.cadenceId?"Скрыть участников":"Участники"}</Button>
+      {participantsId===v.cadenceId&&<CadenceEnrollmentPanel key={v.cadenceId} definition={v}/>}
     </Card>)}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
     {historyId&&<Card title="История сценария"><QueryNotice query={history}/>

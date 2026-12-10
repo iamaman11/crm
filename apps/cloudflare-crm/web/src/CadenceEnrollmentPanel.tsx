@@ -58,8 +58,8 @@ export function CadenceEnrollmentPanel({definition}:{definition:CadenceDefinitio
       <Button type="submit" disabled={blocked}>Зачислить</Button>{" "}
       <Button type="button" variant="secondary" disabled={blocked} onClick={()=>setDraft(undefined)}>Отмена</Button>
     </form>}
-    {query.data?.enrollments.map(v=><Card title={<PartyName partyId={v.partyId}/>} key={v.enrollmentId}>
-      <p><AccountName accountId={v.accountId}/> · редакция {String(v.cadenceVersion)}</p>
+    {query.data?.enrollments.map(v=><Card title="Участник" key={v.enrollmentId}>
+      <p><PartyName partyId={v.partyId}/> · <AccountName accountId={v.accountId}/> · редакция {String(v.cadenceVersion)}</p>
       {progress(v)}
       {admin&&(v.status===S.ACTIVE||v.status===S.PAUSED)&&<>
         <Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();change(v,v.status===S.ACTIVE?C.PAUSE:C.RESUME);}}>{v.status===S.ACTIVE?"Приостановить":"Продолжить"}</Button>{" "}
