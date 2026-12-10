@@ -13,6 +13,92 @@ import {AccountPicker} from "./Pickers";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Симуляция черновика":["Draft simulation","Symulacja wersji roboczej"],
+  "Симуляция правила":["Rule simulation","Symulacja reguły"],
+  "Скрыть симуляцию":["Hide simulation","Ukryj symulację"],
+  "Проверка черновика без записи":["Read-only draft test","Test wersji roboczej bez zapisu"],
+  "Проверка без записи":["Read-only test","Test bez zapisu"],
+  "Проверить без записи":["Test without writing","Sprawdź bez zapisu"],
+  "Проверка неопубликованного черновика (предполагаемая версия {n})":["Test unpublished draft (proposed revision {n})","Test nieopublikowanej wersji roboczej (planowana wersja {n})"],
+  "Проверка версии {n}":["Test revision {n}","Test wersji {n}"],
+  "без создания запуска, задачи или квитанции.":["without creating a run, task or receipt.","bez tworzenia uruchomienia, zadania ani potwierdzenia."],
+  "Используйте доступное взаимодействие.":["Use an accessible interaction.","Użyj dostępnej interakcji."],
+  "Используйте доступную задачу; повторная обработка зависит от журнала исполнений.":["Use an accessible task; reprocessing depends on execution history.","Użyj dostępnego zadania; ponowne przetwarzanie zależy od historii wykonania."],
+  "Проверяется условное наступление выбранного времени, не очередь исполнения.":["This checks the hypothetical occurrence of the chosen time, not the execution queue.","Sprawdzane jest hipotetyczne wystąpienie wybranego czasu, a nie kolejka wykonania."],
+  "Введите синтетические факты; они не меняют исходные записи.":["Enter synthetic facts; they do not change source records.","Wprowadź dane syntetyczne; nie zmieniają rekordów źródłowych."],
+  "Взаимодействие для симуляции":["Interaction for simulation","Interakcja do symulacji"],
+  "ID задачи":["Task ID","ID zadania"],
+  "ID условной сделки":["Hypothetical deal ID","ID hipotetycznej szansy sprzedaży"],
+  "ID условного снимка":["Hypothetical snapshot ID","ID hipotetycznej migawki"],
+  "ID условного импорта":["Hypothetical import ID","ID hipotetycznego importu"],
+  "ID условной записи":["Hypothetical record ID","ID hipotetycznego rekordu"],
+  "ID условного клиента":["Hypothetical account ID","ID hipotetycznego klienta"],
+  "Версия события":["Event revision","Wersja zdarzenia"],
+  "Время наступления (Unix мс)":["Occurrence time (Unix ms)","Czas wystąpienia (Unix ms)"],
+  "Предыдущий владелец":["Previous owner","Poprzedni właściciel"],
+  "Текущая очередь":["Current queue","Bieżąca kolejka"],
+  "Текущий владелец":["Current owner","Bieżący właściciel"],
+  "Предыдущий исполнитель":["Previous assignee","Poprzedni wykonawca"],
+  "Текущий исполнитель":["Current assignee","Bieżący wykonawca"],
+  "Текущая команда":["Current team","Bieżący zespół"],
+  "Предыдущее состояние":["Previous state","Poprzedni stan"],
+  "Текущее состояние":["Current state","Bieżący stan"],
+  "Здоровый":["Healthy","Zdrowy"],
+  "Наблюдение":["Watch","Obserwacja"],
+  "Риск":["At risk","Zagrożony"],
+  "Предыдущая оценка":["Previous score","Poprzednia ocena"],
+  "Текущая оценка":["Current score","Bieżąca ocena"],
+  "Результат импорта":["Import outcome","Wynik importu"],
+  "Завершён":["Completed","Ukończony"],
+  "Частичный":["Partial","Częściowy"],
+  "Отклонён":["Rejected","Odrzucony"],
+  "Отменён":["Cancelled","Anulowany"],
+  "Ошибочные строки":["Invalid rows","Błędne wiersze"],
+  "Обработанные строки":["Processed rows","Przetworzone wiersze"],
+  "Изменение":["Update","Zmiana"],
+  "Переход":["Move","Przejście"],
+  "Закрытие":["Close","Zamknięcie"],
+  "Повторное открытие":["Reopen","Ponowne otwarcie"],
+  "Предыдущий этап (если известен)":["Previous stage (if known)","Poprzedni etap (jeśli znany)"],
+  "Текущий этап":["Current stage","Bieżący etap"],
+  "Предыдущий статус (если известен)":["Previous status (if known)","Poprzedni status (jeśli znany)"],
+  "Текущий статус":["Current status","Bieżący status"],
+  "Не удалось выполнить симуляцию":["Simulation failed","Nie udało się wykonać symulacji"],
+  "Планируется создание задачи (не выполнено)":["Task creation planned (not executed)","Zaplanowano utworzenie zadania (nie wykonano)"],
+  "Действие не планируется":["No action planned","Nie zaplanowano działania"],
+  "срок":["deadline","termin"],
+  "ожидание":["wait","oczekiwanie"],
+  "Проверка зависимостей:":["Dependency check:","Weryfikacja zależności:"],
+  "неопубликованный черновик":["unpublished draft","nieopublikowana wersja robocza"],
+  "текущая версия":["current revision","bieżąca wersja"],
+  "историческая версия":["historical revision","historyczna wersja"],
+  "права будущего автора проверены":["prospective author's authority checked","sprawdzono uprawnienia przyszłego autora"],
+  "полномочия автора действуют":["author's authority is active","uprawnienia autora są aktywne"],
+  "полномочия автора не подтверждены":["author's authority is unconfirmed","uprawnienia autora nie są potwierdzone"],
+  "исполнитель активен":["assignee active","wykonawca aktywny"],
+  "исполнитель недоступен":["assignee unavailable","wykonawca niedostępny"],
+  "согласующие доступны":["approvers available","zatwierdzający dostępni"],
+  "согласующий недоступен":["approver unavailable","zatwierdzający niedostępny"],
+  "Результат не является разрешением на исполнение. Реальный запуск заново проверит права и источник.":["The result is not authorization to execute. A real run rechecks authority and source.","Wynik nie stanowi zezwolenia na wykonanie. Rzeczywiste uruchomienie ponownie sprawdzi uprawnienia i źródło."],
+  "Версии правила":["Rule revisions","Wersje reguły"],
+  "Скрыть сравнение":["Hide comparison","Ukryj porównanie"],
+  "Сравнить версии":["Compare revisions","Porównaj wersje"],
+  "Номер версии для сравнения":["Revision number to compare","Numer wersji do porównania"],
+  "Укажите опубликованную версию от 1 до {n}.":["Enter a published revision from 1 to {n}.","Podaj opublikowaną wersję od 1 do {n}."],
+  "Версия {old} → текущая {next}":["Revision {old} → current {next}","Wersja {old} → bieżąca {next}"],
+  "Настройки совпадают.":["Settings match.","Ustawienia są zgodne."],
+  "Клонировать версию":["Clone revision","Klonuj wersję"],
+  "Восстановить в редакторе":["Restore in editor","Przywróć w edytorze"],
+  "Клон отключён до явной активации. Восстановление создаёт новую версию после проверки и публикации.":["The clone remains disabled until activated. Restoration creates a new revision after validation and publication.","Klon pozostaje wyłączony do aktywacji. Przywrócenie tworzy nową wersję po weryfikacji i publikacji."],
+  "История черновика":["Draft history","Historia wersji roboczej"],
+  "Скрыть историю черновика":["Hide draft history","Ukryj historię wersji roboczej"],
+  "Номер сохранённого черновика":["Saved draft number","Numer zapisanej wersji roboczej"],
+  "Укажите версию черновика от 1 до {n}.":["Enter a draft revision from 1 to {n}.","Podaj wersję roboczą od 1 do {n}."],
+  "Черновик {old} → последний {next}":["Draft {old} → latest {next}","Wersja robocza {old} → ostatnia {next}"],
+  "Основа выбранного черновика: {old} · действующая публикация: {next}":["Selected draft base: {old} · active publication: {next}","Podstawa wybranej wersji roboczej: {old} · aktywna publikacja: {next}"],
+  "Настройки черновиков совпадают.":["Draft settings match.","Ustawienia wersji roboczych są zgodne."],
+  "Восстановить черновик в редакторе":["Restore draft in editor","Przywróć wersję roboczą w edytorze"],
+  "Просмотр не меняет историю. Восстановление подготавливает значения на текущей основе; сохранение создаёт новую ревизию с проверкой последней версии черновика.":["Viewing does not change history. Restoration prepares values on the current base; saving creates a new revision with a latest-draft check.","Podgląd nie zmienia historii. Przywrócenie przygotowuje wartości na bieżącej podstawie; zapis tworzy nową wersję z weryfikacją ostatniej wersji roboczej."],
   "Событие запуска":["Trigger event","Zdarzenie uruchamiające"],
   "Название новой задачи":["New task title","Tytuł nowego zadania"],
   "Назначить активному сотруднику":["Assign to active staff member","Przypisz aktywnemu pracownikowi"],
@@ -596,18 +682,20 @@ function revisionFields(rule:AutomationRule):[string,string][] {
       approval.escalationSlot.toString(),approval.escalationApprover,approval.escalationAfterSeconds.toString()].join(" · "):"Без согласования"]
   ];
 }
-function RuleRevisionComparison({current,canWrite,pending,onRestore,onClone}:{current:AutomationRule;
+function RuleRevisionComparison({current,canWrite,pending,onRestore,onClone,locale}:{current:AutomationRule;locale:string;
   canWrite:boolean;pending:boolean;onRestore:(revision:AutomationRule)=>void;onClone:(revision:AutomationRule)=>void}) {
+  const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const [open,setOpen]=useState(false);
-  return <section aria-label="Версии правила">
+  return <section aria-label={tr("Версии правила")}>
     <button type="button" className="crm-button crm-button-secondary" aria-expanded={open}
-      onClick={()=>setOpen(value=>!value)}>{open?"Скрыть сравнение":"Сравнить версии"}</button>
-    {open&&<RuleRevisionPicker current={current} canWrite={canWrite} pending={pending}
+      onClick={()=>setOpen(value=>!value)}>{tr(open?"Скрыть сравнение":"Сравнить версии")}</button>
+    {open&&<RuleRevisionPicker locale={locale} current={current} canWrite={canWrite} pending={pending}
       onRestore={onRestore} onClone={onClone}/>}
   </section>;
 }
-function RuleRevisionPicker({current,canWrite,pending,onRestore,onClone}:{current:AutomationRule;
+function RuleRevisionPicker({current,canWrite,pending,onRestore,onClone,locale}:{current:AutomationRule;locale:string;
   canWrite:boolean;pending:boolean;onRestore:(revision:AutomationRule)=>void;onClone:(revision:AutomationRule)=>void}) {
+  const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const [version,setVersion]=useState(current.version>1n?(current.version-1n).toString():current.version.toString());
   const valid=/^[1-9][0-9]{0,18}$/.test(version)&&BigInt(version)<=current.version;
   const query=useQuery(useCallback(async(signal:AbortSignal)=>{
@@ -620,34 +708,36 @@ function RuleRevisionPicker({current,canWrite,pending,onRestore,onClone}:{curren
   const previous=new Map(fields);
   const changes=revisionFields(current).filter(([name,value])=>previous.get(name)!==value);
   return <>
-    <TextField label="Номер версии для сравнения" type="number" value={version}
+    <TextField label={tr("Номер версии для сравнения")} type="number" value={version}
       onChange={event=>setVersion(event.target.value)}/>
-    {!valid&&<p role="alert">Укажите опубликованную версию от 1 до {current.version.toString()}.</p>}
+    {!valid&&<p role="alert">{tr("Укажите опубликованную версию от 1 до {n}.",{n:current.version.toString()})}</p>}
     <QueryNotice query={query}/>
     {comparable&&<>
-      <p>Версия {comparable.version.toString()} → текущая {current.version.toString()}</p>
-      {changes.length===0?<p>Настройки совпадают.</p>:<dl>{changes.map(([name,value])=>
+      <p>{tr("Версия {old} → текущая {next}",{old:comparable.version.toString(),next:current.version.toString()})}</p>
+      {changes.length===0?<p>{tr("Настройки совпадают.")}</p>:<dl>{changes.map(([name,value])=>
         <div key={name}><dt>{name}</dt><dd>{previous.get(name)} → {value}</dd></div>)}</dl>}
       {canWrite&&<>
         <Button variant="secondary" disabled={pending||query.busy}
-          onClick={()=>onClone(comparable)}>Клонировать версию</Button>{" "}
+          onClick={()=>onClone(comparable)}>{tr("Клонировать версию")}</Button>{" "}
         {comparable.version!==current.version&&<Button variant="secondary" disabled={pending||query.busy}
-          onClick={()=>onRestore(comparable)}>Восстановить в редакторе</Button>}
-        <p>Клон отключён до явной активации. Восстановление создаёт новую версию после проверки и публикации.</p>
+          onClick={()=>onRestore(comparable)}>{tr("Восстановить в редакторе")}</Button>}
+        <p>{tr("Клон отключён до явной активации. Восстановление создаёт новую версию после проверки и публикации.")}</p>
       </>}
     </>}
   </>;
 }
 
 type SavedDraft=NonNullable<Awaited<ReturnType<typeof api.automations.getAutomationDraft>>["draft"]>;
-function DraftHistory({latest,pending,onRestore}:{latest:SavedDraft;pending:boolean;onRestore:(rule:AutomationRule)=>void}){
+function DraftHistory({latest,pending,onRestore,locale}:{latest:SavedDraft;locale:string;pending:boolean;onRestore:(rule:AutomationRule)=>void}){
+  const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const [open,setOpen]=useState(false);
-  return <section aria-label="История черновика">
-    <Button variant="secondary" onClick={()=>setOpen(!open)}>{open?"Скрыть историю черновика":"История черновика"}</Button>
-    {open&&<DraftHistoryPicker latest={latest} pending={pending} onRestore={onRestore}/>}
+  return <section aria-label={tr("История черновика")}>
+    <Button variant="secondary" onClick={()=>setOpen(!open)}>{tr(open?"Скрыть историю черновика":"История черновика")}</Button>
+    {open&&<DraftHistoryPicker locale={locale} latest={latest} pending={pending} onRestore={onRestore}/>}
   </section>;
 }
-function DraftHistoryPicker({latest,pending,onRestore}:{latest:SavedDraft;pending:boolean;onRestore:(rule:AutomationRule)=>void}){
+function DraftHistoryPicker({latest,pending,onRestore,locale}:{latest:SavedDraft;locale:string;pending:boolean;onRestore:(rule:AutomationRule)=>void}){
+  const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const [version,setVersion]=useState((latest.draftVersion>1n?latest.draftVersion-1n:latest.draftVersion).toString());
   const ruleId=latest.candidate?.ruleId??"";
   const valid=/^[1-9][0-9]{0,15}$/.test(version)&&BigInt(version)<=latest.draftVersion;
@@ -660,17 +750,17 @@ function DraftHistoryPicker({latest,pending,onRestore}:{latest:SavedDraft;pendin
   const previous=new Map(candidate?revisionFields(candidate):[]);
   const changes=latest.candidate?revisionFields(latest.candidate).filter(([name,value])=>previous.get(name)!==value):[];
   return <>
-    <TextField label="Номер сохранённого черновика" type="number" value={version} onChange={event=>setVersion(event.target.value)}/>
-    {!valid&&<p role="alert">Укажите версию черновика от 1 до {latest.draftVersion.toString()}.</p>}
+    <TextField label={tr("Номер сохранённого черновика")} type="number" value={version} onChange={event=>setVersion(event.target.value)}/>
+    {!valid&&<p role="alert">{tr("Укажите версию черновика от 1 до {n}.",{n:latest.draftVersion.toString()})}</p>}
     <QueryNotice query={query}/>
     {historical&&candidate&&<>
-      <p>Черновик {historical.draftVersion.toString()} → последний {latest.draftVersion.toString()} · {historical.savedBy}</p>
-      <p>Основа выбранного черновика: {historical.baseVersion.toString()} · действующая публикация: {latest.currentPublishedVersion.toString()}</p>
-      {changes.length===0?<p>Настройки черновиков совпадают.</p>:<dl>{changes.map(([name,value])=>
+      <p>{tr("Черновик {old} → последний {next}",{old:historical.draftVersion.toString(),next:latest.draftVersion.toString()})} · {historical.savedBy}</p>
+      <p>{tr("Основа выбранного черновика: {old} · действующая публикация: {next}",{old:historical.baseVersion.toString(),next:latest.currentPublishedVersion.toString()})}</p>
+      {changes.length===0?<p>{tr("Настройки черновиков совпадают.")}</p>:<dl>{changes.map(([name,value])=>
         <div key={name}><dt>{name}</dt><dd>{previous.get(name)} → {value}</dd></div>)}</dl>}
       {historical.draftVersion!==latest.draftVersion&&<Button variant="secondary" disabled={pending||query.busy}
-        onClick={()=>onRestore(candidate)}>Восстановить черновик в редакторе</Button>}
-      <p>Просмотр не меняет историю. Восстановление подготавливает значения на текущей основе; сохранение создаёт новую ревизию с проверкой последней версии черновика.</p>
+        onClick={()=>onRestore(candidate)}>{tr("Восстановить черновик в редакторе")}</Button>}
+      <p>{tr("Просмотр не меняет историю. Восстановление подготавливает значения на текущей основе; сохранение создаёт новую ревизию с проверкой последней версии черновика.")}</p>
     </>}
   </>;
 }
@@ -875,6 +965,7 @@ function DefinitionDependencies({rule}:{rule:AutomationRule}){
   </section>;
 }
 function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;interactionId:string;draft?:RuleDraftInput;locale:string}) {
+  const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const interaction=rule.trigger===AutomationTrigger.INTERACTION_CREATED;
   const changed=rule.trigger===AutomationTrigger.DEAL_CHANGED;
   const deal=changed||rule.trigger===AutomationTrigger.DEAL_CREATED;
@@ -944,78 +1035,78 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
       });
       setResult(response);
     } catch (failure) {
-      setError(failure instanceof Error?failure.message:"Не удалось выполнить симуляцию");
+      setError(failure instanceof Error?tr(automationErrorLabel(failure.message)):tr("Не удалось выполнить симуляцию"));
     } finally {setBusy(false);}
   };
-  return <section aria-label={draft?"Симуляция черновика":"Симуляция правила"}>
+  return <section aria-label={tr(draft?"Симуляция черновика":"Симуляция правила")}>
     <Button variant="secondary" onClick={()=>setOpen(value=>!value)}>
-      {open?"Скрыть симуляцию":"Симуляция правила"}
+      {tr(open?"Скрыть симуляцию":"Симуляция правила")}
     </Button>
-    {open&&<form aria-label={draft?"Проверка черновика без записи":"Проверка без записи"} onChange={()=>{setResult(undefined);setError("");}}
+    {open&&<form aria-label={tr(draft?"Проверка черновика без записи":"Проверка без записи")} onChange={()=>{setResult(undefined);setError("");}}
       onSubmit={event=>{event.preventDefault();void simulate();}}>
-      <p>{draft?"Проверка неопубликованного черновика (предполагаемая версия "+(rule.version+1n).toString()+")":"Проверка версии "+rule.version.toString()} без создания запуска, задачи или квитанции.
-        {interaction?" Используйте доступное взаимодействие.":overdue?" Используйте доступную задачу; повторная обработка зависит от журнала исполнений.":schedule?" Проверяется условное наступление выбранного времени, не очередь исполнения.":" Введите синтетические факты; они не меняют исходные записи."}</p>
-      {!schedule&&<TextField label={interaction?"Взаимодействие для симуляции":overdue?"ID задачи":deal?"ID условной сделки":health?"ID условного снимка":imported?"ID условного импорта":"ID условной записи"} value={sourceId}
+      <p>{tr(draft?"Проверка неопубликованного черновика (предполагаемая версия {n})":"Проверка версии {n}",{n:(draft?rule.version+1n:rule.version).toString()})} {tr("без создания запуска, задачи или квитанции.")}{" "}
+        {tr(interaction?"Используйте доступное взаимодействие.":overdue?"Используйте доступную задачу; повторная обработка зависит от журнала исполнений.":schedule?"Проверяется условное наступление выбранного времени, не очередь исполнения.":"Введите синтетические факты; они не меняют исходные записи.")}</p>
+      {!schedule&&<TextField label={tr(interaction?"Взаимодействие для симуляции":overdue?"ID задачи":deal?"ID условной сделки":health?"ID условного снимка":imported?"ID условного импорта":"ID условной записи")} value={sourceId}
         required disabled={busy} onChange={event=>setSourceId(event.target.value)}/>}
-      {needsAccount&&<TextField label="ID условного клиента" value={accountId} required disabled={busy}
+      {needsAccount&&<TextField label={tr("ID условного клиента")} value={accountId} required disabled={busy}
           onChange={event=>setAccountId(event.target.value)}/>}
-      {(deal||assignment||imported)&&<TextField label="Версия события" value={version} required disabled={busy}
+      {(deal||assignment||imported)&&<TextField label={tr("Версия события")} value={version} required disabled={busy}
           onChange={event=>setVersion(event.target.value)}/>}
-      {schedule&&<TextField label="Время наступления (Unix мс)" value={occurrence} required disabled={busy}
+      {schedule&&<TextField label={tr("Время наступления (Unix мс)")} value={occurrence} required disabled={busy}
         onChange={event=>setOccurrence(event.target.value)}/>}
       {assignment&&<>
-        <TextField label={caseAssignment?"Предыдущая очередь":"Предыдущий владелец"} value={previousStage} disabled={busy} onChange={event=>setPreviousStage(event.target.value)}/>
-        <TextField label={caseAssignment?"Текущая очередь":"Текущий владелец"} value={stage} disabled={busy} onChange={event=>setStage(event.target.value)}/>
-        <TextField label="Предыдущий исполнитель" value={previousAssignee} disabled={busy} onChange={event=>setPreviousAssignee(event.target.value)}/>
-        <TextField label="Текущий исполнитель" value={currentAssignee} disabled={busy} onChange={event=>setCurrentAssignee(event.target.value)}/>
-        <TextField label="Предыдущая команда" value={previousTeam} disabled={busy} onChange={event=>setPreviousTeam(event.target.value)}/>
-        <TextField label="Текущая команда" value={currentTeam} disabled={busy} onChange={event=>setCurrentTeam(event.target.value)}/>
+        <TextField label={tr(caseAssignment?"Предыдущая очередь":"Предыдущий владелец")} value={previousStage} disabled={busy} onChange={event=>setPreviousStage(event.target.value)}/>
+        <TextField label={tr(caseAssignment?"Текущая очередь":"Текущий владелец")} value={stage} disabled={busy} onChange={event=>setStage(event.target.value)}/>
+        <TextField label={tr("Предыдущий исполнитель")} value={previousAssignee} disabled={busy} onChange={event=>setPreviousAssignee(event.target.value)}/>
+        <TextField label={tr("Текущий исполнитель")} value={currentAssignee} disabled={busy} onChange={event=>setCurrentAssignee(event.target.value)}/>
+        <TextField label={tr("Предыдущая команда")} value={previousTeam} disabled={busy} onChange={event=>setPreviousTeam(event.target.value)}/>
+        <TextField label={tr("Текущая команда")} value={currentTeam} disabled={busy} onChange={event=>setCurrentTeam(event.target.value)}/>
       </>}
       {health&&<>
-        <SelectField label="Предыдущее состояние" value={previousBand} disabled={busy} onChange={event=>setPreviousBand(event.target.value)}>
-          <option value="healthy">Здоровый</option><option value="watch">Наблюдение</option><option value="at_risk">Риск</option>
+        <SelectField label={tr("Предыдущее состояние")} value={previousBand} disabled={busy} onChange={event=>setPreviousBand(event.target.value)}>
+          <option value="healthy">{tr("Здоровый")}</option><option value="watch">{tr("Наблюдение")}</option><option value="at_risk">{tr("Риск")}</option>
         </SelectField>
-        <SelectField label="Текущее состояние" value={currentBand} disabled={busy} onChange={event=>setCurrentBand(event.target.value)}>
-          <option value="healthy">Здоровый</option><option value="watch">Наблюдение</option><option value="at_risk">Риск</option>
+        <SelectField label={tr("Текущее состояние")} value={currentBand} disabled={busy} onChange={event=>setCurrentBand(event.target.value)}>
+          <option value="healthy">{tr("Здоровый")}</option><option value="watch">{tr("Наблюдение")}</option><option value="at_risk">{tr("Риск")}</option>
         </SelectField>
-        <TextField label="Предыдущая оценка" value={previousScore} required disabled={busy} onChange={event=>setPreviousScore(event.target.value)}/>
-        <TextField label="Текущая оценка" value={currentScore} required disabled={busy} onChange={event=>setCurrentScore(event.target.value)}/>
+        <TextField label={tr("Предыдущая оценка")} value={previousScore} required disabled={busy} onChange={event=>setPreviousScore(event.target.value)}/>
+        <TextField label={tr("Текущая оценка")} value={currentScore} required disabled={busy} onChange={event=>setCurrentScore(event.target.value)}/>
       </>}
       {imported&&<>
-        <SelectField label="Результат импорта" value={importOutcome} disabled={busy} onChange={event=>setImportOutcome(event.target.value)}>
-          <option value="completed">Завершён</option><option value="partial">Частичный</option><option value="rejected">Отклонён</option><option value="cancelled">Отменён</option>
+        <SelectField label={tr("Результат импорта")} value={importOutcome} disabled={busy} onChange={event=>setImportOutcome(event.target.value)}>
+          <option value="completed">{tr("Завершён")}</option><option value="partial">{tr("Частичный")}</option><option value="rejected">{tr("Отклонён")}</option><option value="cancelled">{tr("Отменён")}</option>
         </SelectField>
-        <TextField label="Всего строк" value={total} required disabled={busy} onChange={event=>setTotal(event.target.value)}/>
-        <TextField label="Успешные строки" value={succeeded} required disabled={busy} onChange={event=>setSucceeded(event.target.value)}/>
-        <TextField label="Ошибочные строки" value={invalid} required disabled={busy} onChange={event=>setInvalid(event.target.value)}/>
-        <TextField label="Обработанные строки" value={checkpoint} required disabled={busy} onChange={event=>setCheckpoint(event.target.value)}/>
+        <TextField label={tr("Всего строк")} value={total} required disabled={busy} onChange={event=>setTotal(event.target.value)}/>
+        <TextField label={tr("Успешные строки")} value={succeeded} required disabled={busy} onChange={event=>setSucceeded(event.target.value)}/>
+        <TextField label={tr("Ошибочные строки")} value={invalid} required disabled={busy} onChange={event=>setInvalid(event.target.value)}/>
+        <TextField label={tr("Обработанные строки")} value={checkpoint} required disabled={busy} onChange={event=>setCheckpoint(event.target.value)}/>
       </>}
       {changed&&<>
-        <SelectField label="Вид изменения" value={action} disabled={busy} onChange={event=>setAction(event.target.value)}>
-          <option value="updated">Изменение</option><option value="moved">Переход</option>
-          <option value="closed">Закрытие</option><option value="reopened">Повторное открытие</option>
+        <SelectField label={tr("Вид изменения")} value={action} disabled={busy} onChange={event=>setAction(event.target.value)}>
+          <option value="updated">{tr("Изменение")}</option><option value="moved">{tr("Переход")}</option>
+          <option value="closed">{tr("Закрытие")}</option><option value="reopened">{tr("Повторное открытие")}</option>
         </SelectField>
-        <TextField label="Предыдущий этап (если известен)" value={previousStage} disabled={busy}
+        <TextField label={tr("Предыдущий этап (если известен)")} value={previousStage} disabled={busy}
           onChange={event=>setPreviousStage(event.target.value)}/>
-        <TextField label="Текущий этап" value={stage} required disabled={busy} onChange={event=>setStage(event.target.value)}/>
-        <TextField label="Предыдущий статус (если известен)" value={previousStatus} disabled={busy}
+        <TextField label={tr("Текущий этап")} value={stage} required disabled={busy} onChange={event=>setStage(event.target.value)}/>
+        <TextField label={tr("Предыдущий статус (если известен)")} value={previousStatus} disabled={busy}
           onChange={event=>setPreviousStatus(event.target.value)}/>
-        <TextField label="Текущий статус" value={status} required disabled={busy} onChange={event=>setStatus(event.target.value)}/>
+        <TextField label={tr("Текущий статус")} value={status} required disabled={busy} onChange={event=>setStatus(event.target.value)}/>
       </>}
-      <Button type="submit" disabled={busy||(!schedule&&!sourceId.trim())||(schedule&&!occurrence.trim())||(needsAccount&&!accountId.trim())}>Проверить без записи</Button>
+      <Button type="submit" disabled={busy||(!schedule&&!sourceId.trim())||(schedule&&!occurrence.trim())||(needsAccount&&!accountId.trim())}>{tr("Проверить без записи")}</Button>
       {error&&<p role="alert">{error}</p>}
       {result&&<div role="status">
-        <p>{result.eligibility===AutomationSimulationEligibility.RULE_DISABLED?"Правило отключено":
-          result.eligibility===AutomationSimulationEligibility.SOURCE_INELIGIBLE?"Источник не подходит":simulationOutcome(result.conditionOutcome)}</p>
-        <p>{result.actionPlanned?"Планируется создание задачи (не выполнено)":"Действие не планируется"}</p>
-        {result.actionPlanned&&<p>{result.taskSubject} · {result.assigneeEmail} · срок {result.dueAfterSeconds.toString()} сек.
-          · ожидание {result.waitAfterSeconds.toString()} сек. · {result.approvalRequired?"нужно согласование":"без согласования"}</p>}
-        {result.conditionEvidence.map((group,index)=><p key={index}>Группа {index+1}: {group.predicateOutcomes.map(simulationOutcome).join(" / ")}</p>)}
-        <p>Проверка зависимостей: {result.draft?"неопубликованный черновик":result.currentRevision?"текущая версия":"историческая версия"} ·
-          {result.draft?" права будущего автора проверены":result.publisherAuthorized?" полномочия автора действуют":" полномочия автора не подтверждены"} ·
-          {result.assigneeActive?" исполнитель активен":" исполнитель недоступен"} ·
-          {result.approversActive?" согласующие доступны":" согласующий недоступен"}.</p>
-        <p>Результат не является разрешением на исполнение. Реальный запуск заново проверит права и источник.</p>
+        <p>{tr(result.eligibility===AutomationSimulationEligibility.RULE_DISABLED?"Правило отключено":
+          result.eligibility===AutomationSimulationEligibility.SOURCE_INELIGIBLE?"Источник не подходит":simulationOutcome(result.conditionOutcome))}</p>
+        <p>{tr(result.actionPlanned?"Планируется создание задачи (не выполнено)":"Действие не планируется")}</p>
+        {result.actionPlanned&&<p>{result.taskSubject} · {result.assigneeEmail} · {tr("срок")} {result.dueAfterSeconds.toString()} {tr("сек.")}
+          · {tr("ожидание")} {result.waitAfterSeconds.toString()} {tr("сек.")} · {tr(result.approvalRequired?"нужно согласование":"без согласования")}</p>}
+        {result.conditionEvidence.map((group,index)=><p key={index}>{tr("Группа")} {index+1}: {group.predicateOutcomes.map(outcome=>tr(simulationOutcome(outcome))).join(" / ")}</p>)}
+        <p>{tr("Проверка зависимостей:")} {tr(result.draft?"неопубликованный черновик":result.currentRevision?"текущая версия":"историческая версия")} ·
+          {tr(result.draft?"права будущего автора проверены":result.publisherAuthorized?"полномочия автора действуют":"полномочия автора не подтверждены")} ·
+          {tr(result.assigneeActive?"исполнитель активен":"исполнитель недоступен")} ·
+          {tr(result.approversActive?"согласующие доступны":"согласующий недоступен")}.</p>
+        <p>{tr("Результат не является разрешением на исполнение. Реальный запуск заново проверит права и источник.")}</p>
         <SimulationTrace result={result} rule={rule} locale={locale}/>
       </div>}
     </form>}
@@ -1237,7 +1328,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               Выполнить для взаимодействия
             </Button>}
         </>}
-        <RuleRevisionComparison key={"revision:"+rule.ruleId+":"+rule.version.toString()} current={rule} canWrite={isAdmin} pending={pending}
+        <RuleRevisionComparison locale={locale} key={"revision:"+rule.ruleId+":"+rule.version.toString()} current={rule} canWrite={isAdmin} pending={pending}
           onRestore={revision=>beginEdit(revision,"restore",rule)} onClone={revision=>beginEdit(revision,"clone")}/>
         <RuleSimulation key={"simulation:"+rule.ruleId+":"+rule.version.toString()} rule={rule} interactionId={interactionId} locale={locale}/>
         <p><Button variant="secondary" disabled={runs.busy} onClick={()=>{
@@ -1258,7 +1349,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             return <section key={candidate.ruleId} aria-label={"Черновик правила "+candidate.ruleId}>
             <Card title={"Черновик: "+candidate.taskSubject}>
               <p>Черновик {draft.draftVersion.toString()} · Основа {draft.baseVersion.toString()} · {stale?"Основа изменилась":"Готов к проверке"} · {draft.savedBy}</p>
-              <DraftHistory key={draft.draftVersion.toString()} latest={draft} pending={pending} onRestore={historical=>{
+              <DraftHistory locale={locale} key={draft.draftVersion.toString()} latest={draft} pending={pending} onRestore={historical=>{
                 beginEdit(historical,draft.currentPublishedVersion===0n?"clone":"edit",{...candidate,version:draft.currentPublishedVersion});
                 setDraftId(candidate.ruleId);setDraftVersion(draft.draftVersion);setEnabled(historical.enabled);
               }}/>

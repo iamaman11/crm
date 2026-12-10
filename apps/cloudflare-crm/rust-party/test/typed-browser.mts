@@ -4379,6 +4379,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(localizedEditor.getByLabel("Zdarzenie uruchamiające",{exact:true})).toBeVisible();
        await expect(localizedEditor.getByRole("group",{name:"Grupa 1",exact:true}).getByLabel("Fakt",{exact:true})).toBeVisible();
        await expect(localizedEditor.getByRole("button",{name:"Opublikuj regułę",exact:true})).toBeVisible();
+       await expect(page.getByRole("button",{name:"Symulacja reguły",exact:true}).first()).toBeVisible();
+       await expect(page.getByRole("button",{name:"Porównaj wersje",exact:true}).first()).toBeVisible();
+       await page.getByRole("button",{name:"Porównaj wersje",exact:true}).first().click();
+       await expect(page.getByLabel("Numer wersji do porównania",{exact:true})).toBeVisible();
        await navigate("admin-studio","Администрирование");
        await page.setViewportSize({width:390,height:844});
        assert.ok(await page.getByRole("region",{name:"Настройки рабочей области"}).evaluate(el=>el.getBoundingClientRect().width<=innerWidth+1));
