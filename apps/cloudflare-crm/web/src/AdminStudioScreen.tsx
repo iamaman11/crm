@@ -88,8 +88,10 @@ const auditLabels:Record<string,string>={
 function AdministrativeAudit({version}:{version:bigint}){
   const [scope,setScope]=useState(AdministrativeAuditScope.UNSPECIFIED);
   const [cursor,setCursor]=useState("");
+  const [search,setSearch]=useState("");
+  const [operationId,setOperationId]=useState("");
   const audit=useQuery(useCallback(async(signal:AbortSignal)=>
-    api.members.listAdministrativeAudit({scope,page:{pageSize:25,pageToken:cursor}},{signal}),[scope,cursor,version]));
+    api.members.listAdministrativeAudit({scope,operationId,page:{pageSize:25,pageToken:cursor}},{signal}),[scope,cursor,version,operationId]));
   return <section aria-label="Журнал администрирования" style={{minWidth:0,overflowWrap:"anywhere"}}>
     <Card title="Журнал администрирования">
       <p>Подтверждённые операции из исходного журнала CRM. Показаны настройки, доступ и публикации процессов; содержимое записей и секреты не выдаются.</p>
@@ -100,6 +102,11 @@ function AdministrativeAudit({version}:{version:bigint}){
         <option value={AdministrativeAuditScope.ACCESS}>Доступ и рабочая область</option>
         <option value={AdministrativeAuditScope.AUTOMATION}>Автоматизация</option>
       </SelectField>
+      <form aria-label="Поиск операции" onSubmit={event=>{event.preventDefault();setCursor("");setOperationId(search.trim());}}>
+        <TextField label="ID операции или запроса" value={search} onChange={event=>setSearch(event.target.value)}/>
+        <Button type="submit" variant="secondary" disabled={audit.busy||search.trim().length>200}>Найти операцию</Button>{" "}
+        <Button type="button" variant="secondary" onClick={()=>{setSearch("");setOperationId("");setCursor("");}}>Сбросить поиск</Button>
+      </form>
       <Button variant="secondary" disabled={audit.busy} onClick={()=>void audit.reload().catch(()=>{})}>Обновить журнал</Button>
       <QueryNotice query={audit}/>
       {audit.data&&<>
@@ -107,7 +114,7 @@ function AdministrativeAudit({version}:{version:bigint}){
         <ol aria-label="Подтверждённые операции">{audit.data.events.map(event=><li key={event.auditId}>
           <strong>{auditLabels[event.action]??event.action}</strong>
           <p>{event.createdAt} UTC · {event.actor||"Автор не указан"} · {event.subjectId}</p>
-          <p>ID запроса: {event.requestId||"Не указан"}</p>
+          <p>ID операции: {event.auditId} · ID запроса: {event.requestId||"Не указан"}</p>
         </li>)}</ol>
         <Paging next={audit.data.pageInfo?.nextPageToken??""} busy={audit.busy}
           onFirst={()=>setCursor("")} onNext={()=>setCursor(audit.data?.pageInfo?.nextPageToken??"")}/>

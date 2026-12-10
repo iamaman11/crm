@@ -4334,6 +4334,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        const adminAudit=page.getByRole("region",{name:"Журнал администрирования"});
        await adminAudit.getByLabel("Область журнала").selectOption("1");
        await expect(adminAudit.getByRole("list",{name:"Подтверждённые операции"})).toContainText("Публикация настроек");
+       const exactAudit=await sql("SELECT id FROM crm_audit WHERE tenant_id=? AND action='access.workspace.publish' ORDER BY created_at DESC,id DESC LIMIT 1",tenantA);
+       assert.ok(exactAudit[0]?.id);
+       await adminAudit.getByLabel("ID операции или запроса").fill(String(exactAudit[0]?.id));
+       await adminAudit.getByRole("button",{name:"Найти операцию",exact:true}).click();
+       await expect(adminAudit.getByRole("list",{name:"Подтверждённые операции"}).getByRole("listitem")).toHaveCount(1);
+       await expect(adminAudit.getByRole("list",{name:"Подтверждённые операции"})).toContainText(String(exactAudit[0]?.id));
+       await adminAudit.getByRole("button",{name:"Сбросить поиск",exact:true}).click();
        const publishedList=page.getByRole("list",{name:"Опубликованные версии"});
        await expect(publishedList).toContainText("CRM "+runId);
        const publishedBeforeRead=await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA);

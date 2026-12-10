@@ -207,6 +207,8 @@ message AdministrativeAuditEvent {
 message ListAdministrativeAuditRequest {
   crm.core.v2.PageRequest page = 1;
   AdministrativeAuditScope scope = 2;
+  // Exact audit ID or original request ID, within the selected scope and tenant.
+  string operation_id = 3;
 }
 message ListAdministrativeAuditResponse {
   repeated AdministrativeAuditEvent events = 1;

@@ -130,6 +130,7 @@ impl member_wire::MemberService for MemberV2Service {
             &self.d1()?,
             &self.actor.tenant,
             scope,
+            &input.operation_id,
             &input.page.page_token,
             size as usize,
         )

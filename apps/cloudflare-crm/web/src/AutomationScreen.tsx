@@ -318,8 +318,10 @@ function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
 type FlowStep="source"|"conditions"|"wait"|"approval"|"task"|"retry";
 type FlowDraft={trigger:AutomationTrigger;groups:number[];wait:string;approval:AutomationApprovalMode;
   joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;attempts:string;enabled:boolean};
-function RuleFlow({draft,onFocus,onAdd}:{draft:FlowDraft;onFocus:(step:FlowStep)=>void;
-  onAdd:(step:"conditions"|"wait"|"approval")=>void}) {
+function RuleFlow({draft,onFocus,onAdd,onMove,pending}:{draft:FlowDraft;onFocus:(step:FlowStep)=>void;
+  onAdd:(step:"conditions"|"wait"|"approval")=>void;onMove:(from:number,to:number)=>void;pending:boolean}) {
+  const dragged=useRef<number|undefined>(undefined);
+  const move=(from:number,to:number)=>{if(!pending&&from!==to&&from>=0&&to>=0&&from<draft.groups.length&&to<draft.groups.length)onMove(from,to);};
   const tile={border:"1px solid currentColor",borderRadius:8,padding:12,minWidth:0,overflowWrap:"anywhere" as const};
   const arrow=<div aria-hidden="true" style={{textAlign:"center",fontSize:"1.25rem"}}>↓</div>;
   const lanes={display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%, 12rem),1fr))",gap:8};
@@ -341,8 +343,21 @@ function RuleFlow({draft,onFocus,onAdd}:{draft:FlowDraft;onFocus:(step:FlowStep)
     <div style={tile}>
       <Button type="button" variant="secondary" onClick={()=>onFocus("conditions")}>Узел решения</Button>
       {draft.groups.length===0?<p>Без дополнительных условий</p>:<div style={lanes}>
-        {draft.groups.map((count,i)=><div key={i} style={tile}>Ветвь ИЛИ {i+1}: {count} условий И</div>)}
+        {draft.groups.map((count,i)=><div key={i} style={tile}
+          role="group" aria-label={"Ветвь ИЛИ "+(i+1)}
+          draggable={!pending&&draft.groups.length>1}
+          onDragStart={event=>{if(pending)return;dragged.current=i;event.dataTransfer.effectAllowed="move";event.dataTransfer.setData("text/plain",String(i));}}
+          onDragEnd={()=>{dragged.current=undefined;}}
+          onDragOver={event=>{if(!pending&&dragged.current!==undefined){event.preventDefault();event.dataTransfer.dropEffect="move";}}}
+          onDrop={event=>{const from=dragged.current;dragged.current=undefined;if(from===undefined||pending)return;event.preventDefault();move(from,i);}}>
+          <p>Ветвь ИЛИ {i+1}: {count} условий И</p>
+          <Button type="button" variant="secondary" disabled={pending||i===0}
+            onClick={()=>move(i,i-1)}>Переместить ветвь {i+1} раньше</Button>{" "}
+          <Button type="button" variant="secondary" disabled={pending||i===draft.groups.length-1}
+            onClick={()=>move(i,i+1)}>Переместить ветвь {i+1} позже</Button>
+        </div>)}
       </div>}
+      {draft.groups.length>1&&<p>Перетащите ветвь или используйте кнопки перемещения. Порядок проверок сохраняется; логика И/ИЛИ не меняется.</p>}
       <div style={lanes}>
         <p>Совпадение → продолжить</p>
         <p>Ложь или неизвестно → без действия</p>
@@ -914,7 +929,19 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             Отключение правила запрещает новые исполнения; история сохраняется.</p>
           <RuleFlow draft={{trigger,groups:conditions.map(group=>group.length),wait:executionWait,
             approval:approvalMode,joinAny,firstApprover,secondApprover,subject,attempts:attemptLimit,enabled}}
+            pending={pending}
             onFocus={step=>document.getElementById("automation-edit-"+step)?.focus()}
+            onMove={(from,to)=>{
+              setConditions(old=>{
+                if(from<0||to<0||from>=old.length||to>=old.length||from===to)return old;
+                const next=[...old];
+                const group=next[from];
+                if(!group)return old;
+                next.splice(from,1);next.splice(to,0,group);
+                return next;
+              });
+              changedRule();
+            }}
             onAdd={step=>{
               if(step==="conditions")setConditions(old=>[...old,[newPredicate()]]);
               if(step==="wait"&&Number(executionWait)<=0)setExecutionWait("60");

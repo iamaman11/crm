@@ -122,6 +122,24 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.equal((await fixtureRpcError(dispatch,service.listCompiledOperations,admin,{service:"unknown"})).status,400);
   assert.equal((await fixtureRpcError(dispatch,service.listCompiledOperations,admin,{service:"crm.access.v2.MemberService",page:{pageToken:firstOp.body.pageInfo?.nextPageToken}})).status,400);
   assert.deepEqual(await audit(),beforeAuditRead);
+  const publicationId=final.body.settings?.publicationRequestId;
+  assert.ok(publicationId);
+  const byRequest=await fixtureRpc(dispatch,service.listAdministrativeAudit,admin,{
+    scope:AdministrativeAuditScope.ACCESS,operationId:publicationId
+  });
+  assert.equal(byRequest.status,200,formatRpcFailure(byRequest));
+  assert.equal(byRequest.body.events.length,1);
+  assert.equal(byRequest.body.events[0]?.requestId,publicationId);
+  const auditId=byRequest.body.events[0]?.auditId;
+  assert.ok(auditId);
+  assert.deepEqual((await fixtureRpc(dispatch,service.listAdministrativeAudit,admin,{operationId:auditId})).body.events,byRequest.body.events);
+  assert.deepEqual((await fixtureRpc(dispatch,service.listAdministrativeAudit,admin,{
+    scope:AdministrativeAuditScope.AUTOMATION,operationId:publicationId
+  })).body.events,[]);
+  const foreignSearch=await fixtureRpc(dispatch,service.listAdministrativeAudit,tenantB,{operationId:auditId});
+  assert.ok(foreignSearch.status===200||foreignSearch.status===403);
+  if(foreignSearch.status===200)assert.deepEqual(foreignSearch.body.events,[]);
+  assert.equal((await fixtureRpcError(dispatch,service.listAdministrativeAudit,admin,{operationId:"x".repeat(201)})).status,400);
   const firstAudit=await fixtureRpc(dispatch,service.listAdministrativeAudit,admin,{
     scope:AdministrativeAuditScope.ACCESS,page:{pageSize:1}
   });
