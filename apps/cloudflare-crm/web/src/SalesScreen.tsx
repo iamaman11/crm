@@ -211,19 +211,31 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     }
   });
   const savedViewsQuery=useQuery(useCallback(allSalesViews,[]));
+  const viewMember=useQuery(useCallback(async(signal:AbortSignal)=>
+    focusedDealId?undefined:(await api.members.getMyMembership({},{signal})).member,[focusedDealId]));
+  const canEditViews=!viewMember.busy&&!viewMember.error&&!viewMember.stale&&
+    viewMember.data?.active===true&&viewMember.data.role===MemberRole.ADMIN;
+  const viewsReady=!savedViewsQuery.busy&&!savedViewsQuery.error&&!savedViewsQuery.stale;
   const savedViews=savedViewsQuery.data??[];
   // The URL is the sole route snapshot. The original owner controls which
   // tenant-scoped views are available; reapply only a returned active view.
   useEffect(()=>{
-    if(focusedDealId||!savedViewsQuery.data)return;
+    if(focusedDealId||!viewsReady||!savedViewsQuery.data)return;
     const view=savedViewsQuery.data.find(entry=>entry.viewId===initialViewId);
-    if(!view){setSelectedViewId("");setViewName("");return;}
+    if(!view){
+      setSelectedViewId("");setViewName("");
+      if(initialViewId){
+        setStatus("");setPipelineId("");setAccountId(initialAccountId);setOwner(initialOwner);
+        setStageCursors(EMPTY_STAGE_CURSORS);setAllDealsCursor("");
+      }
+      return;
+    }
     setSelectedViewId(view.viewId);setViewName(view.name);
     setPipelineId(view.pipelineId??"");
     setStatus(view.status===undefined?"":String(view.status));
     setAccountId(view.accountId??"");setOwner(ownerValue(view.ownerFilter));
     setStageCursors(EMPTY_STAGE_CURSORS);setAllDealsCursor("");
-  },[focusedDealId,initialViewId,savedViewsQuery.data]);
+  },[focusedDealId,initialViewId,savedViewsQuery.data,viewsReady,initialAccountId,initialOwner]);
   const selectedView=savedViews.find(view=>view.viewId===selectedViewId);
   const viewStatus=()=>status?enumValue(status,
     [DealStatus.OPEN,DealStatus.WON,DealStatus.LOST],"Статус сделки"):undefined;
@@ -237,6 +249,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     };
   };
   const applySavedView=(id:string)=>{
+    if(!viewsReady)return;
     const route=id?salesViewHref(initialAccountId,id,dealSearch):
       salesPipelineHref(initialAccountId,pipelineId,dealSearch,owner);
     if(!navigateTo(route))return;
@@ -259,6 +272,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     setPipelineId(id);setStageCursors(EMPTY_STAGE_CURSORS);viewMutation.changed();
   };
   const saveView=(archive=false,asNew=false)=>{
+    if(!canEditViews||!viewsReady)return;
     const old=selectedView;
     void viewMutation.runIntent(()=>{
       if(asNew)return prepareMutation(
@@ -467,35 +481,38 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       <p>Именованные фильтры доступны в этом рабочем пространстве. Применение
         использует существующие запросы сделок и аналитики, без копирования данных.</p>
       <QueryNotice query={savedViewsQuery}/>
-      <SelectField label="Сохранённое представление" value={selectedViewId}
+      <QueryNotice query={viewMember}/>
+      {!viewMember.busy&&!viewMember.error&&viewMember.data?.role===MemberRole.VIEWER&&
+        <p>Общие представления доступны для чтения. Сохранение и архивирование — только администратору.</p>}
+      <SelectField label="Сохранённое представление" value={selectedViewId} disabled={!viewsReady||viewMutation.busy||viewMutation.pending}
         onChange={e=>applySavedView(e.target.value)}>
         <option value="">Ручные фильтры</option>
         {savedViews.map(view=><option value={view.viewId} key={view.viewId}>{view.name}</option>)}
       </SelectField>
-      {initialViewId&&savedViewsQuery.data&&!savedViews.some(view=>view.viewId===initialViewId)&&
+      {initialViewId&&viewsReady&&savedViewsQuery.data&&!savedViews.some(view=>view.viewId===initialViewId)&&
         <p role="status">Сохранённое представление недоступно. Выберите другое или ручные фильтры.</p>}
       {" "}
-      <Button variant="secondary" disabled={bulk.busy||viewMutation.busy||viewMutation.pending} onClick={()=>{
+      {canEditViews&&<><Button variant="secondary" disabled={!viewsReady||bulk.busy||viewMutation.busy||viewMutation.pending} onClick={()=>{
         if(!selectedView)setViewName("");
         viewMutation.changed();setCreateViewOpen(true);
       }}>Сохранить как новое</Button>
       {selectedView&&<>
         {" "}
-        <Button variant="secondary" disabled={bulk.busy||viewMutation.busy||viewMutation.pending}
+        <Button variant="secondary" disabled={!viewsReady||bulk.busy||viewMutation.busy||viewMutation.pending}
           onClick={()=>saveView()}>Обновить представление</Button>
         {" "}
-        <Button variant="secondary" disabled={bulk.busy||viewMutation.busy||viewMutation.pending}
+        <Button variant="secondary" disabled={!viewsReady||bulk.busy||viewMutation.busy||viewMutation.pending}
           onClick={()=>saveView(true)}>Архивировать представление</Button>
       </>}
       {(selectedView||createViewOpen)&&<TextField label="Название представления"
         value={viewName} onChange={e=>{setViewName(e.target.value);viewMutation.changed();}}
         required/>}
       {createViewOpen&&<p>
-        <Button disabled={viewMutation.busy||viewMutation.pending||!viewName.trim()}
+        <Button disabled={!viewsReady||viewMutation.busy||viewMutation.pending||!viewName.trim()}
           onClick={()=>saveView(false,true)}>Сохранить новое представление</Button>{" "}
         <Button variant="secondary" onClick={()=>setCreateViewOpen(false)}>Отмена</Button>
       </p>}
-      <MutationNotice state={viewMutation}/>
+      <MutationNotice state={viewMutation}/></>}
     </section>
     {!pipelinesQuery.busy&&pipelines.length===0&&
       <p>Сначала создайте воронку с этапами. Сделки нельзя создавать с произвольными кодами этапов.</p>}

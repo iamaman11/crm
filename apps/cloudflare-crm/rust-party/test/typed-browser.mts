@@ -4701,6 +4701,27 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),privacyViewerBefore);
    await deniedPage.setViewportSize({width:1280,height:720});
    checkpoint("W10C C43 Privacy signed Viewer mobile register/open/reload without admin actions or write audit");
+   // Select an active shared view through the original Sales owner as Viewer.
+   // The earlier named fixture was archived, so use the current authorized list.
+   const viewViewerAuditBefore=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
+   await deniedPage.goto(base+"/#sales");
+   const sharedViews=deniedPage.getByRole("region",{name:"Сохранённые представления",exact:true});
+   await expect(sharedViews.getByText(/^Общие представления доступны для чтения/)).toBeVisible();
+   const sharedPicker=sharedViews.getByLabel("Сохранённое представление",{exact:true});
+   await expect(sharedPicker).toBeEnabled();
+   const availableViews=await sharedPicker.locator("option").evaluateAll(options=>options.flatMap(option=>
+     option instanceof HTMLOptionElement&&option.value?[option.value]:[]));
+   if(availableViews[0]){
+     await sharedPicker.selectOption(availableViews[0]);
+     await expect(sharedPicker).toHaveValue(availableViews[0]);
+     await deniedPage.reload();
+     await expect(sharedPicker).toHaveValue(availableViews[0]);
+   }
+   for(const name of ["Сохранить как новое","Обновить представление","Архивировать представление","Сохранить новое представление"]){
+     await expect(sharedViews.getByRole("button",{name,exact:true})).toHaveCount(0);
+   }
+   assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),viewViewerAuditBefore);
+   checkpoint("W10C C279/P318 signed Viewer shared saved views, native reload, no write controls or D1 audit");
    // Viewer can read the same persisted plan/health but gets no mutation controls.
    const customerSuccessViewerAuditBefore=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=?",tenantA);
    const customerSuccessViewerAuditIds=new Set(customerSuccessViewerAuditBefore.map(row=>String(row.id)));
