@@ -445,13 +445,13 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       <QuotePanel key={focusedDealId+":"+focusedQuoteId} dealId={focusedDealId} initialQuoteId={focusedQuoteId} choices={ownerChoices}/>
     </section>:<>
     <PageHeader title="Сделки" description="Сначала все сделки из всех воронок. Выберите воронку для Kanban: количество по этапам вычисляется на сервере, колонки имеют независимую пагинацию." actions={<>
-      <Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
+      <Button variant="secondary" disabled={bulk.busy||pipelineMutation.busy||pipelineMutation.pending}
         onClick={()=>void editPipeline()}>Создать воронку</Button>{" "}
-      {activePipeline&&<Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
+      {activePipeline&&<Button variant="secondary" disabled={bulk.busy||pipelineMutation.busy||pipelineMutation.pending}
         onClick={()=>void editPipeline(activePipeline)}>Настроить воронку</Button>}{" "}
-       {activePipeline&&<Button variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending}
+       {activePipeline&&<Button variant="secondary" disabled={bulk.busy||pipelineMutation.busy||pipelineMutation.pending}
          onClick={()=>void editPipeline(activePipeline,true)}>Копировать воронку</Button>}{" "}
-      <Button disabled={mutation.busy||mutation.pending||editorRead.busy||!activePipeline||!readyStage} onClick={()=>{
+      <Button disabled={bulk.busy||mutation.busy||mutation.pending||editorRead.busy||!activePipeline||!readyStage} onClick={()=>{
         setSelected(undefined);setAdvance(undefined);setFormAccountId(accountId);
         setProbabilityChoice(String(ProbabilitySource.STAGE_DEFAULT));
         setAutoRouting(false);setPreviewVisible(false);
@@ -475,16 +475,16 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       {initialViewId&&savedViewsQuery.data&&!savedViews.some(view=>view.viewId===initialViewId)&&
         <p role="status">Сохранённое представление недоступно. Выберите другое или ручные фильтры.</p>}
       {" "}
-      <Button variant="secondary" disabled={viewMutation.busy||viewMutation.pending} onClick={()=>{
+      <Button variant="secondary" disabled={bulk.busy||viewMutation.busy||viewMutation.pending} onClick={()=>{
         if(!selectedView)setViewName("");
         viewMutation.changed();setCreateViewOpen(true);
       }}>Сохранить как новое</Button>
       {selectedView&&<>
         {" "}
-        <Button variant="secondary" disabled={viewMutation.busy||viewMutation.pending}
+        <Button variant="secondary" disabled={bulk.busy||viewMutation.busy||viewMutation.pending}
           onClick={()=>saveView()}>Обновить представление</Button>
         {" "}
-        <Button variant="secondary" disabled={viewMutation.busy||viewMutation.pending}
+        <Button variant="secondary" disabled={bulk.busy||viewMutation.busy||viewMutation.pending}
           onClick={()=>saveView(true)}>Архивировать представление</Button>
       </>}
       {(selectedView||createViewOpen)&&<TextField label="Название представления"
@@ -924,8 +924,8 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         }}>Добавить этап</Button>{" "}
         </>}
         {pipelineEditor&&pipelineEditor!=="new"&&pipelineEditor.clonedFrom&&<p>Копия исходной воронки, версия {pipelineEditor.clonedFrom.version.toString()}.</p>}
-        <Button type="submit" disabled={pipelineMutation.busy||pipelineMutation.pending}>Сохранить воронку</Button>{" "}
-        <Button type="button" variant="secondary" disabled={pipelineMutation.busy||pipelineMutation.pending} onClick={()=>{
+        <Button type="submit" disabled={bulk.busy||pipelineMutation.busy||pipelineMutation.pending}>Сохранить воронку</Button>{" "}
+        <Button type="button" variant="secondary" disabled={bulk.busy||pipelineMutation.busy||pipelineMutation.pending} onClick={()=>{
           if(!pipelineDirty||window.confirm("Несохранённые изменения воронки будут потеряны. Закрыть?"))
             setPipelineEditor(null);
         }}>Отмена</Button>

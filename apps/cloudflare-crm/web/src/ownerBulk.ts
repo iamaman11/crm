@@ -72,8 +72,18 @@ export function useOwnerBulk<T extends {version:bigint},K extends string,A exten
     if(row.action!==action.kind)throw Error("Тип исходной операции не совпадает.");
     // Durable unknown marker BEFORE sending; a failure to persist prevents a write.
     patch(row,"unknown");
-    try{
-      const response=await execute(row,action,AbortSignal.timeout(15000));
+    let response:Outcome;
+    try{response=await execute(row,action,AbortSignal.timeout(15000));}
+    catch(error){
+      const failure=api.decodeError(error);
+      detail(row,failure.text);
+      // A later rejection never proves the first outcome.
+      if(!retry&&failure.outcome!=="unconfirmed")patch(row,"rejected");
+      return;
+    }
+    // Storage failure after a successful RPC must leave the durable unknown
+    // marker in place, not be classified as a rejected server command.
+    {
       if(response.kind==="unchanged"){
         if(!retry){patch(row,"unchanged");detail(row,"Изменений не было.");}
         else detail(row,"Повтор не изменил запись; требуется квитанция исходной операции.");
@@ -82,11 +92,6 @@ export function useOwnerBulk<T extends {version:bigint},K extends string,A exten
         patch(row,"committed",response.receipt.originalRequestId||response.receipt.requestId);
         detail(row,response.receipt.replayed?"Сохранено ранее; повторной записи нет.":"Запись подтверждена.");
       }else detail(row,"Ответ не подтверждает точную версию записи.");
-    }catch(error){
-      const failure=api.decodeError(error);
-      detail(row,failure.text);
-      // A rejection on a later retry is not proof of the first outcome.
-      if(!retry&&failure.outcome!=="unconfirmed")patch(row,"rejected");
     }
   };
   const perform=async(action:()=>Promise<void>)=>{

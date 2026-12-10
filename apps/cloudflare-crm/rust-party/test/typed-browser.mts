@@ -4501,6 +4501,89 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("heading",{name:"Карточка сделки",exact:true}).waitFor();
    checkpoint("S0-03 Lead create, qualify, convert and history after reload");
 
+   if(features.includes("native-ci")){
+     // P322: independent original Sales pipeline, explicit row-by-row
+     // checklist, one stale version, and one lost committed response.
+     const pipelineId=crypto.randomUUID(),sourceId=crypto.randomUUID(),targetId=crypto.randomUUID(),itemId=crypto.randomUUID();
+     const rpcHeaders={"content-type":"application/proto","connect-protocol-version":"1"};
+     const createPipeline=DealService.method.createPipeline;
+     const pipelineReply=await page.request.post(base+fixtureRpcPath(createPipeline),{headers:rpcHeaders,
+       data:Buffer.from(encodeFixtureRpcInput(createPipeline,{pipelineId,name:"W10C bulk pipeline "+runId,
+         stages:[{stageId:sourceId,name:"Bulk source",probabilityBasisPoints:1000,rules:{exitChecklist:[{itemId,label:"Проверено клиентом"}]}},
+           {stageId:targetId,name:"Bulk target",probabilityBasisPoints:4000}],
+         precondition:{idempotencyKey:crypto.randomUUID()}}))});
+     await assertMutation(pipelineReply,createPipeline.name);
+     const pipeline=decodeFixtureRpcOutput(createPipeline,new Uint8Array(await pipelineReply.body())).pipeline;
+     assert.ok(pipeline);
+     const source=pipeline.stages.find(stage=>stage.stageId===sourceId);
+     assert.ok(source);
+     const deals=["Lost","Stale","Confirmed"].map(label=>({dealId:crypto.randomUUID(),name:"W10C bulk deal "+label+" "+runId}));
+     const [lost,stale,confirmed]=deals;
+     assert.ok(lost&&stale&&confirmed);
+     const create=DealService.method.createDeal;
+     for(const deal of deals){
+       const reply=await page.request.post(base+fixtureRpcPath(create),{headers:rpcHeaders,
+         data:Buffer.from(encodeFixtureRpcInput(create,{...deal,accountId,stage:{pipelineId,stageId:sourceId,ordinal:source.ordinal},
+           precondition:{idempotencyKey:crypto.randomUUID()}}))});
+       await assertMutation(reply,create.name);
+     }
+     await page.setViewportSize({width:390,height:844});
+     await navigate("sales?pipelineId="+encodeURIComponent(pipelineId),"Сделки");
+     const group=page.getByRole("region",{name:"Массовое перемещение сделок"});
+     for(const deal of deals)await page.getByRole("checkbox",{name:"Выбрать сделку "+deal.name,exact:true}).check();
+     await group.getByLabel("Общий целевой этап",{exact:true}).selectOption(targetId);
+     const preview=group.getByRole("region",{name:"Предварительный просмотр перемещения"});
+     await expect(preview.getByRole("listitem")).toHaveCount(3);
+     const submit=group.getByRole("button",{name:"Переместить выбранные сделки (3)",exact:true});
+     await expect(submit).toBeDisabled();
+     for(const deal of deals)await preview.getByRole("checkbox",{name:"Проверено клиентом — "+deal.name,exact:true}).check();
+     await expect(submit).toBeEnabled();
+     const update=DealService.method.updateDeal;
+     const staleReply=await page.request.post(base+fixtureRpcPath(update),{headers:rpcHeaders,
+       data:Buffer.from(encodeFixtureRpcInput(update,{dealId:stale.dealId,probabilityBasisPoints:1900,
+         precondition:{expectedVersion:1n,idempotencyKey:crypto.randomUUID()}}))});
+     await assertMutation(staleReply,update.name);
+     const path="**"+fixtureRpcPath(DealService.method.advanceStage);
+     let attempts=0;
+     await page.route(path,async route=>{
+       const reply=await route.fetch();
+       attempts++;
+       if(attempts===1){recordResponse(reply);await assertMutation(reply,"AdvanceStage");await route.abort("failed");}
+       else if(attempts===2){assert.equal(reply.status(),409);await route.fulfill({response:reply});}
+       else {await assertMutation(reply,"AdvanceStage");await route.fulfill({response:reply});}
+     });
+     await submit.click();
+     const outcome=(id:string)=>group.getByRole("listitem").filter({has:group.getByRole("link",{name:id,exact:true})});
+     await outcome(lost.dealId).getByText("Результат не подтверждён",{exact:true}).waitFor();
+     await outcome(stale.dealId).getByText("Отклонена",{exact:true}).waitFor();
+     await outcome(confirmed.dealId).getByText("Этап изменён, подтверждено",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Проверить квитанции перемещения",exact:true})).toBeEnabled();
+     assert.equal(attempts,3);
+     await page.unroute(path);
+     const audit=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
+     await reloadDocument();
+     await outcome(lost.dealId).getByText("Результат не подтверждён",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Повторить неподтверждённые переходы",exact:true})).toHaveCount(0);
+     await group.getByRole("button",{name:"Проверить квитанции перемещения",exact:true}).click();
+     await outcome(lost.dealId).getByText("Этап изменён, подтверждено",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Закрыть результаты перемещения",exact:true})).toBeEnabled();
+     assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),audit);
+     for(const deal of deals){
+       const get=DealService.method.getDeal;
+       const reply=await page.request.post(base+fixtureRpcPath(get),{headers:rpcHeaders,
+         data:Buffer.from(encodeFixtureRpcInput(get,{dealId:deal.dealId}))});
+       assert.equal(reply.status(),200);
+       const result=decodeFixtureRpcOutput(get,new Uint8Array(await reply.body())).deal;
+       assert.equal(result?.stage?.stageId,deal.dealId===stale.dealId?sourceId:targetId);
+       assert.equal(result?.version,2n);
+     }
+     await group.getByRole("button",{name:"Закрыть результаты перемещения",exact:true}).click();
+     const board=page.getByRole("region",{name:"Kanban — этапы и сделки"});
+     await board.getByRole("region",{name:"Этап Bulk target",exact:true}).getByRole("heading",{name:confirmed.name,exact:true}).waitFor();
+     await page.setViewportSize({width:1280,height:720});
+     checkpoint("W10C P322 mobile Sales bulk: per-deal checklist, mixed CAS, lost committed response, exact recovery, immutable audit and board readback");
+   }
+
    restoreViewer=await beforeViewer();
    const denied=await browser.newContext({extraHTTPHeaders:viewerHeaders});
    watch(denied);
