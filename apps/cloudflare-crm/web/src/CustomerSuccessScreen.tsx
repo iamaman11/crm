@@ -272,7 +272,7 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
         <SelectField label="Роль участника карты" value={String(role)} onChange={event=>{setRole(enumValue(event.target.value,reviewRoles.map(([value])=>value),"Роль участника"));mutation.changed();}}>
           {reviewRoles.map(([value,label])=><option key={value} value={value}>{label}</option>)}
         </SelectField>
-      </FormGrid><Button disabled={blocked||!partyId||currentMap?.stakeholders.some(item=>item.partyId===partyId&&item.role===role)} onClick={()=>saveMap()}>Добавить участника карты</Button></>:null}
+      </FormGrid><Button disabled={blocked||!partyId||currentMap?.stakeholders.some(item=>item.partyId===partyId&&item.role===role)===true} onClick={()=>saveMap()}>Добавить участника карты</Button></>:null}
       <details><summary>История карты участников</summary>{maps.map(item=><div key={item.version.toString()} className="crm-record-row">
         <strong>v{item.version.toString()}</strong> · Account v{item.accountVersion.toString()}
         {item.stakeholders.map(entry=><p key={entry.partyId+":"+entry.role}>{roleName(entry.role)} · {entry.partyId} · {entry.contactPointId??"—"}</p>)}
