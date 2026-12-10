@@ -103,24 +103,7 @@ message ListCadenceEnrollmentsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
-// One bounded selection, individual immutable receipts; no aggregate commit.
-message ApplyCadenceBatchRequest {
-  repeated EnrollCadenceRequest enrollments = 1;
-  repeated ChangeCadenceEnrollmentRequest cancellations = 2;
-}
-message CadenceBatchItemResult {
-  string enrollment_id = 1;
-  crm.core.v2.MutationReceipt receipt = 2;
-  string error_code = 3;
-  bool unconfirmed = 4;
-}
-message ApplyCadenceBatchResponse {
-  repeated CadenceBatchItemResult items = 1;
-}
 service CadenceEnrollmentService {
-  rpc ApplyCadenceBatch(ApplyCadenceBatchRequest) returns (ApplyCadenceBatchResponse) {
-    option idempotency_level = IDEMPOTENT;
-  }
   rpc EnrollCadence(EnrollCadenceRequest) returns (EnrollCadenceResponse) {
     option idempotency_level = IDEMPOTENT;
   }

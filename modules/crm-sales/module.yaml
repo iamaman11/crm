@@ -71,11 +71,6 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.MarketingCampaignService.ListMarketingCampaigns
-    - id: sales.cadence.enrollment.batch
-      version: 1.0.0
-      binding:
-        kind: protobuf_rpc
-        rpc: crm.sales.v2.CadenceEnrollmentService.ApplyCadenceBatch
     - id: sales.cadence.enrollment.enroll
       version: 1.0.0
       binding:

@@ -71,24 +71,39 @@ export function CadenceBatchPanel({definition,campaign,audience,enrollments,disa
     if(next.length)sessionStorage.setItem(storageKey,JSON.stringify(next));else sessionStorage.removeItem(storageKey);
     setPending(next);
   };
-  const publish=async(input:Batch)=>{
+  const publish=async(input:Batch,retrying=false)=>{
     if(inFlight.current)return;
     const expected=markers(input);
-    if(!expected.length||expected.length>LIMIT)return;
+    if(!expected.length||expected.length>LIMIT||new Set(expected.map(v=>v.id)).size!==expected.length||new Set(expected.map(v=>v.key)).size!==expected.length)return;
     // Keep only receipt identifiers, never contact data or a replay payload.
     try{persist(expected);}catch{setNotice("Не удалось сохранить отметки восстановления. Запись не отправлена.");return;}
     inFlight.current=true;setBusy(true);setLive(input);setNotice("");
     try {
-      const response=await api.cadenceEnrollments.applyCadenceBatch(input);
-      const unknown:Marker[]=[];
-      const outcome=expected.map(m=>{
-        const row=response.items.find(v=>v.enrollmentId===m.id);
-        if(row?.receipt?.originalRequestId&&row.receipt.resourceVersion===BigInt(m.version))return {id:m.id,text:"Подтверждено · "+row.receipt.originalRequestId};
-        if(row&&!row.receipt&&!row.unconfirmed&&row.errorCode)return {id:m.id,text:"Отклонено · "+row.errorCode};
-        unknown.push(m);return {id:m.id,text:"Результат не подтверждён"};
-      });
-      setResults(old=>[...old.filter(v=>!outcome.some(x=>x.id===v.id)),...outcome]);
-      persist(unknown);setLive(unknown.length?remaining(input,unknown):undefined);
+      // Every write uses the existing generated mutation/receipt contract.
+      // No fictitious aggregate receipt; one request at a time, persisted
+      // receipt markers for all not-yet-confirmed individual operations.
+      let unknown=[...expected];
+      for(const m of expected){
+        const enrollment=input.enrollments.find(v=>v.enrollmentId===m.id);
+        const cancellation=input.cancellations.find(v=>v.enrollmentId===m.id);
+        let text="Результат не подтверждён",settled=false;
+        try {
+          const result=enrollment?await api.cadenceEnrollments.enrollCadence(enrollment):
+            cancellation?await api.cadenceEnrollments.changeCadenceEnrollment(cancellation):undefined;
+          const receipt=result?.receipt;
+          if(receipt?.originalRequestId&&receipt.resourceVersion===BigInt(m.version)){
+            settled=true;text="Подтверждено · "+receipt.originalRequestId;
+          }
+        }catch(error){
+          const failure=api.decodeError(error);
+          // A retry rejection cannot prove that the earlier request did not commit.
+          settled=!retrying&&failure.outcome!=="unconfirmed";
+          text=(settled?"Отклонено · ":"Результат не подтверждён · ")+failure.text;
+        }
+        setResults(old=>[...old.filter(v=>v.id!==m.id),{id:m.id,text}]);
+        if(settled){unknown=unknown.filter(v=>v.id!==m.id);persist(unknown);}
+        setLive(unknown.length?remaining(input,unknown):undefined);
+      }
       setContacts({});setPickerEpoch(v=>v+1);setCancelIds([]);
       setNotice(unknown.length?"Есть неподтверждённые операции. Проверьте исходные подтверждения.":"Все результаты получены. Отклонённые участники не считаются зачисленными.");
     }catch(error){setNotice("Результат группы не подтверждён. "+api.describeError(error));}
@@ -122,7 +137,7 @@ export function CadenceBatchPanel({definition,campaign,audience,enrollments,disa
       {pending===null&&<p role="alert">Отметки восстановления недоступны. Новые записи заблокированы.</p>}
       {pending!==null&&pending.length>0&&<p role="alert">Не подтверждено: {pending.length}. Сначала сверить исходные записи.</p>}
       {pending!==null&&pending.length>0&&<Button type="button" disabled={busy} onClick={()=>void recover()}>Проверить подтверждения</Button>}
-      {pending!==null&&pending.length>0&&live&&<Button type="button" disabled={busy||disabled} onClick={()=>void publish(live)}>Повторить неподтверждённые с исходными ключами</Button>}
+      {pending!==null&&pending.length>0&&live&&<Button type="button" disabled={busy||disabled} onClick={()=>void publish(live,true)}>Повторить неподтверждённые с исходными ключами</Button>}
       {(pending===null||pending.length>0)&&<Button type="button" variant="secondary" disabled={busy} onClick={()=>{
         if(!window.confirm("Исходные записи остаются неподтверждёнными. Вы сверили участников и хотите прекратить восстановление?"))return;
         try{persist([]);setLive(undefined);setNotice("Восстановление прекращено. Результат исходных операций неизвестен.");}catch{setNotice("Не удалось очистить отметки восстановления.");}

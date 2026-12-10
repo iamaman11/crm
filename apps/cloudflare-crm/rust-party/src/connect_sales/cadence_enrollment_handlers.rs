@@ -98,31 +98,6 @@ impl CadenceEnrollmentV2Service {
     }
 }
 
-fn batch_item(
-    enrollment_id: String,
-    result: Outcome<core_v2::MutationReceipt>,
-) -> wire::CadenceBatchItemResult {
-    match result {
-        Ok(receipt) => wire::CadenceBatchItemResult {
-            enrollment_id,
-            receipt: Some(receipt).into(),
-            ..Default::default()
-        },
-        Err(error) => {
-            let code = error.code.as_str();
-            wire::CadenceBatchItemResult {
-                enrollment_id,
-                error_code: code.to_owned(),
-                unconfirmed: !matches!(
-                    code,
-                    "invalid_argument" | "permission_denied" | "not_found" | "aborted"
-                ),
-                ..Default::default()
-            }
-        }
-    }
-}
-
 fn projection(row: owner::Row) -> Outcome<wire::CadenceParticipation> {
     use wire::CadenceEnrollmentStatus as S;
     let value = row.value()?;
@@ -192,67 +167,6 @@ fn projection(row: owner::Row) -> Outcome<wire::CadenceParticipation> {
     })
 }
 impl wire::CadenceEnrollmentService for CadenceEnrollmentV2Service {
-    #[worker::send]
-    async fn apply_cadence_batch(
-        &self,
-        _ctx: RequestContext,
-        req: ServiceRequest<'_, wire::ApplyCadenceBatchRequest>,
-    ) -> ServiceResult<wire::ApplyCadenceBatchResponse> {
-        use std::collections::BTreeSet;
-        let input = req.to_owned_message();
-        let invalid = || ConnectError::invalid_argument("SALES_CADENCE_BATCH_INVALID");
-        let count = input.enrollments.len() + input.cancellations.len();
-        if !(1..=10).contains(&count)
-            || (!input.enrollments.is_empty() && !input.cancellations.is_empty())
-        {
-            return Err(invalid());
-        }
-        let mut ids = BTreeSet::new();
-        let mut keys = BTreeSet::new();
-        if let Some(first) = input.enrollments.first() {
-            if first.segment_id.is_none() || first.segment_version.is_none() {
-                return Err(invalid());
-            }
-            for item in &input.enrollments {
-                let (key, _) = wire_precondition(item.precondition.as_option(), true)?;
-                if item.cadence_id != first.cadence_id
-                    || item.cadence_version != first.cadence_version
-                    || item.segment_id != first.segment_id
-                    || item.segment_version != first.segment_version
-                    || item.campaign_id != first.campaign_id
-                    || item.campaign_version != first.campaign_version
-                    || !ids.insert(item.enrollment_id.clone())
-                    || !keys.insert(key)
-                {
-                    return Err(invalid());
-                }
-            }
-        }
-        for item in &input.cancellations {
-            let (key, _) = wire_precondition(item.precondition.as_option(), false)?;
-            if item.command != wire::CadenceEnrollmentCommand::CADENCE_ENROLLMENT_COMMAND_CANCEL
-                || item.assignee_identity.is_some()
-                || !ids.insert(item.enrollment_id.clone())
-                || !keys.insert(key)
-            {
-                return Err(invalid());
-            }
-        }
-        let db = self.db()?;
-        let mut items = Vec::with_capacity(count);
-        for item in input.enrollments {
-            let id = item.enrollment_id.clone();
-            items.push(batch_item(id, self.enroll_one(&db, item).await));
-        }
-        for item in input.cancellations {
-            let id = item.enrollment_id.clone();
-            items.push(batch_item(id, self.change_one(&db, item).await));
-        }
-        RpcResponse::ok(wire::ApplyCadenceBatchResponse {
-            items,
-            ..Default::default()
-        })
-    }
     #[worker::send]
     async fn enroll_cadence(
         &self,

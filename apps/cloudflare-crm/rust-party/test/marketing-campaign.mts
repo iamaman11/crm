@@ -64,11 +64,10 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   const dealId=await createDeal(b),foreignDealId=await createDeal(a);
   const member={...input(b,childId,1n),dealId};
   assert.equal((await fixtureRpcError(dispatch,enrollment.enrollCadence,admin,{...member,dealId:foreignDealId,precondition:key()})).status,400);
-  const batch={enrollments:[{...member,segmentId,segmentVersion:1n},{...input(a,childId,1n),segmentId,segmentVersion:1n}]};
-  const batchResult=(await fixtureRpc(dispatch,enrollment.applyCadenceBatch,admin,batch)).body.items;
-  assert.equal(batchResult[0]?.receipt?.resourceVersion,1n);assert.equal(batchResult[1]?.errorCode,"permission_denied");
-  const holdout=(await fixtureRpc(dispatch,enrollment.applyCadenceBatch,admin,{enrollments:[{...input(b,campaignId,1n),segmentId,segmentVersion:1n}]})).body.items;
-  assert.equal(holdout[0]?.errorCode,"permission_denied");
+  const batch=[{...member,segmentId,segmentVersion:1n},{...input(a,childId,1n),segmentId,segmentVersion:1n}];
+  assert.equal((await fixtureRpc(dispatch,enrollment.enrollCadence,admin,batch[0]!)).body.receipt?.resourceVersion,1n);
+  assert.equal((await fixtureRpcError(dispatch,enrollment.enrollCadence,admin,batch[1]!)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,enrollment.enrollCadence,admin,{...input(b,campaignId,1n),segmentId,segmentVersion:1n})).status,403);
   const pausedChild={definition:{...child.definition,status:S.PAUSED},precondition:{...key(),expectedVersion:1n}};
   await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,pausedChild);
   await runScheduled();
