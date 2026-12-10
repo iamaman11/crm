@@ -28,10 +28,10 @@ import {verifyBrowserServiceAnalytics,verifyBrowserServiceAnalyticsViewer} from 
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyRelationshipService} from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
 import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
-import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import {TaskPriority,TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {DomainErrorDetailSchema, MutationCommitOutcome} from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
-import {decodeFixtureDetail, decodeFixtureRpcOutput, fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {decodeFixtureDetail, decodeFixtureRpcOutput, encodeFixtureRpcInput, fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {Customer360Service} from "../../../../packages/client/gen/crm/customer_360/v2/customer_360_pb.js";
@@ -3666,6 +3666,77 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      workdayReadAudit,"SK-06 workday Task/Interaction reads and Back/reload must not write audit");
    await page.screenshot({path:resolve(directory,"crm-workday.png"),fullPage:true});
    checkpoint("SK-06 typed workday: due-before-LIMIT, linked Task/Account/Deal, recent across tenant, Back/reload, read-only");
+
+   if(features.includes("native-ci")){
+     // Three real original-owner tasks on a dedicated date. One response is
+     // lost AFTER commit, one version changes concurrently, one succeeds.
+     const bulkTasks=["Lost","Stale","Confirmed"].map(label=>({
+       taskId:crypto.randomUUID(),subject:"W10C bulk "+label+" "+runId}));
+     const [lost,stale,confirmed]=bulkTasks;
+     assert.ok(lost&&stale&&confirmed);
+     const dueAt={seconds:BigInt(Date.parse("2030-01-02T03:00:00Z")/1000),nanos:0};
+     const taskHeaders={"content-type":"application/proto","connect-protocol-version":"1"};
+     const create=TaskService.method.createTask;
+     for(const task of bulkTasks){
+       const reply=await page.request.post(base+fixtureRpcPath(create),{headers:taskHeaders,
+         data:Buffer.from(encodeFixtureRpcInput(create,{...task,accountId,priority:TaskPriority.NORMAL,
+           dueAt,precondition:{idempotencyKey:crypto.randomUUID()}}))});
+       await assertMutation(reply,create.name);
+     }
+     await page.setViewportSize({width:390,height:844});
+     await navigate("workday?date=2030-01-02","Рабочий день");
+     const group=page.getByRole("region",{name:"Массовое выполнение задач"});
+     for(const task of bulkTasks)
+       await page.getByRole("checkbox",{name:"Выбрать задачу "+task.subject,exact:true}).check();
+     const update=TaskService.method.updateTask;
+     const concurrent=await page.request.post(base+fixtureRpcPath(update),{headers:taskHeaders,
+       data:Buffer.from(encodeFixtureRpcInput(update,{taskId:stale.taskId,priority:TaskPriority.HIGH,
+         precondition:{expectedVersion:1n,idempotencyKey:crypto.randomUUID()}}))});
+     await assertMutation(concurrent,update.name);
+     const completePath="**"+fixtureRpcPath(TaskService.method.completeTask);
+     let attempts=0;
+     await page.route(completePath,async route=>{
+       const reply=await route.fetch();
+       attempts++;
+       if(attempts===1){await assertMutation(reply,"CompleteTask");await route.abort("failed");}
+       else if(attempts===2){assert.equal(reply.status(),409);await route.fulfill({response:reply});}
+       else {await assertMutation(reply,"CompleteTask");await route.fulfill({response:reply});}
+     });
+     await group.getByRole("button",{name:"Выполнить выбранные задачи (3)",exact:true}).click();
+     const outcome=(id:string)=>group.getByRole("listitem").filter({has:group.getByRole("link",{name:id,exact:true})});
+     await outcome(lost.taskId).getByText("Результат не подтверждён",{exact:true}).waitFor();
+     await outcome(stale.taskId).getByText("Отклонена",{exact:true}).waitFor();
+     await outcome(confirmed.taskId).getByText("Выполнена, подтверждено",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Проверить квитанции",exact:true})).toBeEnabled();
+     assert.equal(attempts,3);
+     await page.unroute(completePath);
+     const beforeRecovery=await sql("SELECT subject_id,COUNT(*) n FROM crm_audit WHERE tenant_id=? AND action='activity_tasks.complete' AND subject_id IN (?,?,?) GROUP BY subject_id ORDER BY subject_id",
+       tenantA,lost.taskId,stale.taskId,confirmed.taskId);
+     assert.equal(beforeRecovery.length,2);
+     assert.ok(beforeRecovery.every(row=>row.n===1));
+     await reloadDocument();
+     await outcome(lost.taskId).getByText("Результат не подтверждён",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Повторить неподтверждённые операции",exact:true})).toHaveCount(0);
+     await group.getByRole("button",{name:"Проверить квитанции",exact:true}).click();
+     await outcome(lost.taskId).getByText("Выполнена, подтверждено",{exact:true}).waitFor();
+     await outcome(stale.taskId).getByText("Отклонена",{exact:true}).waitFor();
+     assert.deepEqual(await sql("SELECT subject_id,COUNT(*) n FROM crm_audit WHERE tenant_id=? AND action='activity_tasks.complete' AND subject_id IN (?,?,?) GROUP BY subject_id ORDER BY subject_id",
+       tenantA,lost.taskId,stale.taskId,confirmed.taskId),beforeRecovery);
+     await group.getByRole("button",{name:"Закрыть результаты",exact:true}).click();
+     await expect(group.getByRole("list",{name:"Результаты по задачам"})).toHaveCount(0);
+     await page.getByRole("link",{name:stale.subject,exact:true}).waitFor();
+     const viewerContext=await browser.newContext({extraHTTPHeaders:viewerHeaders,timezoneId:"UTC",viewport:{width:390,height:844}});
+     try{
+       const viewerPage=await viewerContext.newPage();
+       await viewerPage.goto(base+"/#workday?date=2030-01-02");
+       await viewerPage.getByRole("link",{name:stale.subject,exact:true}).waitFor();
+       await viewerPage.getByRole("region",{name:"Массовое выполнение задач"}).waitFor();
+       await expect(viewerPage.getByRole("checkbox",{name:"Выбрать задачу "+stale.subject,exact:true})).toHaveCount(0);
+     }finally{await viewerContext.close();}
+     await page.setViewportSize({width:1280,height:720});
+     checkpoint("W10C mobile Workday bulk: mixed CAS outcomes, lost committed reply, exact read-only recovery after reload, one audit per committed Task, Viewer denied foreign owner");
+   }
+
 
    // SK-07: complete portfolio analysis from existing Sales owner metrics,
    // not the visible first Deal pages. Audited read-only, URL-owned period.
