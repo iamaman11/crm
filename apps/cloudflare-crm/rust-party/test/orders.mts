@@ -12,7 +12,7 @@ type Fixture={
   sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
   admin:string;viewer:string;tenantB:string;accountId:string;
   acceptedQuoteId:string;draftQuoteId:string;approvedUnacceptedQuoteId:string;cancellationQuoteId:string;browserQuoteId:string;buyerGrantId:string;
-  base:string;sourceSha:string;
+  base:string;sourceSha:string;economicsEurQuoteId:string;
 };
 const key=()=>({idempotencyKey:"orders-"+randomUUID()});
 const pre=(version:bigint)=>({...key(),expectedVersion:version});
@@ -437,6 +437,12 @@ export async function verifyOrders(f:Fixture){
 
   // Economics is current owner evidence, not a financial ledger. Independently
   // reconcile the per-currency cohort and pin the next-page source fingerprint.
+  const eurOrderId="economics-eur-order-"+randomUUID();
+  const eurOrder=(await fixtureRpc(dispatch,rpc.createOrder,admin,{
+    orderId:eurOrderId,quoteId:f.economicsEurQuoteId,acceptedRevision:1n,precondition:key()
+  })).body.order;
+  assert.equal(eurOrder?.accountId,intentOrder.accountId);
+  assert.equal(eurOrder?.quoteCalculation?.currencyCode,"EUR");
   const economicsFilter={startUnixNanos:0n,endExclusiveUnixNanos:9223372036854775807n};
   const economicsRequest={accountId:intentOrder.accountId,page:{pageSize:100},economics:economicsFilter};
   const economicsAudit=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
@@ -452,6 +458,23 @@ export async function verifyOrders(f:Fixture){
   assert.equal(economicOrder.amounts?.recognizedRevenueMinorUnits,undefined);
   assert.ok(economicOrder.financialSources.some(row=>row.resourceId===financialId));
   assert.ok(economicOrder.returnSources.some(row=>row.resourceId===financialRefundIntentId));
+  const eur=economics.currencies.find(row=>row.currencyCode==="EUR");
+  assert.ok(eur);
+  assert.ok(economics.currencies.some(row=>row.currencyCode==="USD"));
+  assert.equal(eur.orderCount,1n);
+  assert.equal(eur.activeOrderValueMinorUnits,"1800");
+  assert.equal(eur.discountMinorUnits,"200");
+  assert.equal(eur.knownCostMinorUnits,"800");
+  assert.equal(eur.knownMarginMinorUnits,"1000");
+  assert.equal(eur.unknownCostOrderCount,0n);
+  assert.equal(eur.confirmedReceiptMinorUnits,undefined);
+  assert.equal(eur.recognizedRevenueMinorUnits,undefined);
+  const eurSource=economics.rows.find(row=>row.orderId===eurOrderId);
+  assert.equal(eurSource?.quoteId,f.economicsEurQuoteId);
+  assert.equal(eurSource?.quoteRevision,1n);
+  assert.equal(eurSource?.orderVersion,1n);
+  assert.equal(eurSource?.amounts?.recordedReceiptMinorUnits,"0");
+  assert.equal(eurSource?.amounts?.confirmedReceiptMinorUnits,undefined);
   for(const currency of economics.currencies){
     const same=economics.rows.filter(row=>row.amounts?.currencyCode===currency.currencyCode);
     assert.equal(BigInt(currency.activeOrderValueMinorUnits),same.reduce((sum,row)=>sum+BigInt(row.amounts!.activeOrderValueMinorUnits),0n));
@@ -470,6 +493,7 @@ export async function verifyOrders(f:Fixture){
   assert.equal(economicsExport.csvSha256Hex,(await import("node:crypto")).createHash("sha256").update(economicsExport.csv).digest("hex"));
   const economicsCsv=Buffer.from(economicsExport.csv).toString("utf8");
   assert.ok(economicsCsv.includes("order,"+orderId+",confirmed_receipt_minor_units,unknown"));
+  assert.ok(economicsCsv.includes("order,"+eurOrderId+",confirmed_receipt_minor_units,unknown"));
   assert.ok(economicsCsv.includes("financial_source,"+financialId+",order_id,"+orderId));
   assert.deepEqual((await fixtureRpc(dispatch,rpc.exportOrderEconomics,admin,economicsExportRequest)).body,economicsExport);
   assert.equal((await fixtureRpcError(dispatch,rpc.exportOrderEconomics,viewer,economicsExportRequest)).status,403);
@@ -477,7 +501,7 @@ export async function verifyOrders(f:Fixture){
   assert.equal((await fixtureRpcError(dispatch,rpc.exportOrderEconomics,admin,{...economicsExportRequest,economics:economicsFilter})).status,400);
   assert.equal((await fixtureRpc(dispatch,rpc.listOrders,tenantB,economicsRequest)).body.economics?.rows.length,0);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,economicsAudit);
-  console.log(JSON.stringify({event:"crm.orders.economics",result:"PASS",exact_currency:true,unknown_payment:true,viewer:true,tenant_ab:true,read_only:true}));
+  console.log(JSON.stringify({event:"crm.orders.economics",result:"PASS",exact_currency:true,independent_eur_usd:true,unknown_payment:true,viewer:true,tenant_ab:true,read_only:true}));
 
   const longFinancialId="financial-history-"+randomUUID();
   const longRequest={...financialRequest,reconciliationId:longFinancialId,
