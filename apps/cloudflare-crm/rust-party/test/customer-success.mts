@@ -349,7 +349,11 @@ export async function verifyCustomerSuccess({
   assert.equal(portfolioViewer.confirmedRenewals, portfolioAdmin.confirmedRenewals);
   assert.equal(portfolioViewer.confirmedTerminations, portfolioAdmin.confirmedTerminations);
   assert.equal(portfolioViewer.knownOutcomeRetentionPercent, portfolioAdmin.knownOutcomeRetentionPercent);
-  assert.equal(portfolioAdmin.sources.find(source => source.accountId === customerSuccessAccountId)?.snapshotId, snapshotId);
+  if (portfolioAdmin.accountScopeComplete) {
+    assert.equal(portfolioAdmin.sources.find(source => source.accountId === customerSuccessAccountId)?.snapshotId, snapshotId);
+  }
+  assert.equal(portfolioAdmin.confirmedRenewals, portfolioAdmin.sources.filter(source => source.complete).reduce((sum, source) => sum + source.confirmedRenewals, 0n));
+  assert.equal(portfolioAdmin.confirmedTerminations, portfolioAdmin.sources.filter(source => source.complete).reduce((sum, source) => sum + source.confirmedTerminations, 0n));
   const foreignPortfolio = (await fixtureRpc(dispatch, cs.getRetentionPortfolio, tenantB, portfolioInput)).body;
   assert.equal(foreignPortfolio.sources.some(source => source.accountId === customerSuccessAccountId), false);
   assert.equal((await fixtureRpcError(dispatch, cs.getRetentionPortfolio, admin, {

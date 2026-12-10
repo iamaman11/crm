@@ -1903,11 +1903,11 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
                                 continue;
                             }
                             match period.outcome.as_str() {
-                                "renewed" => report.confirmed_renewals += 1,
-                                "terminated" => report.confirmed_terminations += 1,
-                                "ended_unconfirmed" => report.ended_unconfirmed += 1,
-                                "not_due" => report.not_due += 1,
-                                "unactivated" => report.unactivated += 1,
+                                "renewed" => source.confirmed_renewals += 1,
+                                "terminated" => source.confirmed_terminations += 1,
+                                "ended_unconfirmed" => source.ended_unconfirmed += 1,
+                                "not_due" => source.not_due += 1,
+                                "unactivated" => source.unactivated += 1,
                                 _ => source.complete = false,
                             }
                         }
@@ -1915,6 +1915,13 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
                 }
             }
             report.complete &= source.complete;
+            if source.complete {
+                report.confirmed_renewals += source.confirmed_renewals;
+                report.confirmed_terminations += source.confirmed_terminations;
+                report.ended_unconfirmed += source.ended_unconfirmed;
+                report.not_due += source.not_due;
+                report.unactivated += source.unactivated;
+            }
             report.sources.push(source);
         }
         let denominator = report.confirmed_renewals + report.confirmed_terminations;

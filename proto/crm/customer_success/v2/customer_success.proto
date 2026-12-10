@@ -487,6 +487,11 @@ message RetentionPortfolioSource {
   optional int64 snapshot_version = 3;
   google.protobuf.Timestamp captured_at = 4;
   bool complete = 5;
+  uint64 confirmed_renewals = 6;
+  uint64 confirmed_terminations = 7;
+  uint64 ended_unconfirmed = 8;
+  uint64 not_due = 9;
+  uint64 unactivated = 10;
 }
 message GetRetentionPortfolioResponse {
   string formula_version = 1;

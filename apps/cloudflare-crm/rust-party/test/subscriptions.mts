@@ -208,6 +208,23 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.equal(finalRetention?.confirmedRenewals,1);
   assert.equal(finalRetention?.confirmedTerminations,1);
   assert.equal(finalRetention?.knownOutcomeRetentionPercent,50);
+  // Real first-period renewal exactly on the lower bound. The second period
+  // ends outside this interval even though its termination is already known.
+  const portfolioInput={periodStart:ts(firstEnd),periodEndExclusive:ts(firstEnd+1)};
+  const portfolio=(await fixtureRpc(dispatch,cs.getRetentionPortfolio,viewer,portfolioInput)).body;
+  const source=portfolio.sources.find(s=>s.accountId===accountId);
+  assert.ok(portfolio.accountScopeComplete || !portfolio.complete);
+  if(portfolio.accountScopeComplete){
+    assert.ok(source?.complete);
+    assert.equal(source.confirmedRenewals,1n);
+    assert.equal(source.confirmedTerminations,0n);
+    const outside=(await fixtureRpc(dispatch,cs.getRetentionPortfolio,viewer,{
+      periodStart:ts(firstEnd-1),periodEndExclusive:ts(firstEnd)
+    })).body.sources.find(s=>s.accountId===accountId);
+    assert.ok(outside?.complete);
+    assert.equal(outside.confirmedRenewals,0n);
+  }
+  assert.equal(portfolio.confirmedRenewals,portfolio.sources.filter(s=>s.complete).reduce((sum,s)=>sum+s.confirmedRenewals,0n));
   console.log(JSON.stringify({event:"crm.subscriptions.native",result:"PASS",source_sha:f.sourceSha,
     all_rpc:true,period_rollover:true,concurrent_usage:true,receipt_recovery:true,source_termination:true,rollback:true,role_and_tenant:true,browser_reload_recovery:true}));
 }
