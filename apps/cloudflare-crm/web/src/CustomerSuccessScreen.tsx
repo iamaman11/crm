@@ -142,6 +142,7 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
   const [contactId,setContactId]=useState("");
   const [role,setRole]=useState(StakeholderRole.CHAMPION);
   const [reviewId,setReviewId]=useState("");
+  const [reviewBaseVersion,setReviewBaseVersion]=useState<bigint|undefined>(undefined);
   const [reviewKind,setReviewKind]=useState(CustomerReviewKind.BUSINESS_REVIEW);
   const [reviewAt,setReviewAt]=useState("");
   const [participants,setParticipants]=useState<string[]>([]);
@@ -214,23 +215,24 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
     void mutation.runIntent(()=>prepareMutation(api.customerSuccess.saveStakeholderMap,request,accountId),async()=>{setPartyId("");setContactId("");await refresh();});
   };
   const selectReview=(item:CustomerReview|undefined)=>{
-    setReviewId(item?.reviewId??"");
+    setReviewId(item?.reviewId??"");setReviewBaseVersion(item?.version);mutation.changed();
     setReviewKind(item?.kind??CustomerReviewKind.BUSINESS_REVIEW);
     setReviewAt(timestampInput(item?.scheduledAt));
-    setParticipants([...item?.participantPartyIds??[]]);setParticipantChoice("");
+    setParticipants([...(item?.participantPartyIds??[])]);setParticipantChoice("");
     setAgenda(item?.agenda??"");setOutcomes(item?.outcomes??"");setDecisions(item?.decisions??"");
-    setRisks(item?.risks??"");setNextAction(item?.nextAction??"");setFollowUps([...item?.followUpTaskIds??[]]);setTaskChoice("");
+    setRisks(item?.risks??"");setNextAction(item?.nextAction??"");setFollowUps([...(item?.followUpTaskIds??[])]);setTaskChoice("");
   };
   const saveReview=()=>{
     if(!reviewWritable||accountVersion===undefined||!participants.length||followUps.some(id=>!tasks.some(task=>task.taskId===id)))return;
+    if(reviewId&&(!editingReview||reviewBaseVersion!==editingReview.version))return;
     const id=editingReview?.reviewId??newId();
-    const previous=editingReview?.version??0n;
+    const previous=reviewBaseVersion??0n;
     void mutation.runIntent(()=>prepareMutation(api.customerSuccess.saveCustomerReview,{
       review:{reviewId:id,accountId,accountVersion,version:previous+1n,kind:reviewKind,
         scheduledAt:timestamp(reviewAt),participantPartyIds:participants,agenda,outcomes,decisions,risks,nextAction,
         followUpTaskIds:followUps},
       precondition:precondition(previous),
-    },id),async()=>{setReviewId(id);await refresh();});
+    },id),async()=>{setReviewId(id);setReviewBaseVersion(previous+1n);await refresh();});
   };
   const selectPlaybook=(item:RiskPlaybook|undefined)=>{
     setPlaybookId(item?.playbookId??"");setPlaybookTitle(item?.title??"");
@@ -282,11 +284,12 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
         <p>Результаты: {item.outcomes} · Решения: {item.decisions} · Риски: {item.risks}</p>
         <p>Следующее действие: {item.nextAction}</p><p>Задачи: {item.followUpTaskIds.map(id=><span key={id}><a href={taskHref(id,accountId)}>{tasks.find(task=>task.taskId===id)?.subject??"Открыть задачу"}</a>{" · "}</span>)}</p>
       </div>)}
+      {reviewId&&reviewBaseVersion!==editingReview?.version&&<p role="alert">Версия обзора изменилась. Выберите его заново перед сохранением.</p>}
       {reviewWritable?<><FormGrid>
         <SelectField label="Редактируемый обзор" value={reviewId} onChange={event=>selectReview(activeReviews.find(item=>item.reviewId===event.target.value))}>
           <option value="">Новая запись</option>{activeReviews.map(item=><option key={item.reviewId} value={item.reviewId}>{item.agenda}</option>)}
         </SelectField>
-        <SelectField label="Тип встречи" value={String(reviewKind)} disabled={!!editingReview} onChange={event=>setReviewKind(Number(event.target.value) as CustomerReviewKind)}>
+        <SelectField label="Тип встречи" value={String(reviewKind)} disabled={!!editingReview} onChange={event=>{setReviewKind(enumValue(event.target.value,[CustomerReviewKind.BUSINESS_REVIEW,CustomerReviewKind.TOUCH_PLAN],"Тип встречи"));mutation.changed();}}>
           <option value={CustomerReviewKind.BUSINESS_REVIEW}>Деловой обзор</option><option value={CustomerReviewKind.TOUCH_PLAN}>План контактов</option>
         </SelectField>
         <TextField label="Дата встречи" type="datetime-local" value={reviewAt} onChange={event=>{setReviewAt(event.target.value);mutation.changed();}}/>
@@ -297,11 +300,11 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
             <Button type="button" variant="secondary" disabled={blocked} onClick={()=>{setParticipants(old=>old.filter(item=>item!==id));mutation.changed();}}>Исключить участника</Button>
           </li>)}</ul>
         </div>
-        <TextField label="Повестка" value={agenda} onChange={event=>setAgenda(event.target.value)}/>
-        <TextField label="Результаты встречи" value={outcomes} onChange={event=>setOutcomes(event.target.value)}/>
-        <TextField label="Решения встречи" value={decisions} onChange={event=>setDecisions(event.target.value)}/>
-        <TextField label="Риски встречи" value={risks} onChange={event=>setRisks(event.target.value)}/>
-        <TextField label="Следующее действие встречи" value={nextAction} onChange={event=>setNextAction(event.target.value)}/>
+        <TextField label="Повестка" value={agenda} onChange={event=>{setAgenda(event.target.value);mutation.changed();}}/>
+        <TextField label="Результаты встречи" value={outcomes} onChange={event=>{setOutcomes(event.target.value);mutation.changed();}}/>
+        <TextField label="Решения встречи" value={decisions} onChange={event=>{setDecisions(event.target.value);mutation.changed();}}/>
+        <TextField label="Риски встречи" value={risks} onChange={event=>{setRisks(event.target.value);mutation.changed();}}/>
+        <TextField label="Следующее действие встречи" value={nextAction} onChange={event=>{setNextAction(event.target.value);mutation.changed();}}/>
         <div>
           <SelectField label="Задача после встречи" value={taskChoice} onChange={event=>setTaskChoice(event.target.value)}>
             <option value="">Выберите задачу клиента</option>
@@ -312,7 +315,7 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
             <Button type="button" variant="secondary" disabled={blocked} onClick={()=>{setFollowUps(old=>old.filter(item=>item!==id));mutation.changed();}}>Исключить задачу</Button>
           </li>)}</ul>
         </div>
-      </FormGrid><Button disabled={blocked||!agenda.trim()||!reviewAt||!participants.length||!nextAction.trim()||followUps.some(id=>!tasks.some(task=>task.taskId===id))} onClick={saveReview}>Сохранить обзор</Button></>:null}
+      </FormGrid><Button disabled={blocked||!!reviewId&&(!editingReview||reviewBaseVersion!==editingReview.version)||!agenda.trim()||!reviewAt||!participants.length||!nextAction.trim()||followUps.some(id=>!tasks.some(task=>task.taskId===id))} onClick={saveReview}>Сохранить обзор</Button></>:null}
       <QueryNotice query={reviewTasks}/>
       <Button variant="secondary" type="button" disabled={reviewTasks.busy||blocked} onClick={()=>void reviewTasks.reload()}>Обновить задачи клиента</Button>
       <details><summary>История обзоров</summary>{reviews.map(item=><div key={item.reviewId+":"+item.version} className="crm-record-row">
