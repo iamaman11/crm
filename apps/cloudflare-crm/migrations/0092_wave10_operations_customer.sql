@@ -355,3 +355,24 @@ CREATE TRIGGER crm_customer_data_import_privacy_stale_update_guard
    SELECT 1 FROM crm_customer_data_privacy_stale_source_artifacts v
    WHERE v.tenant=NEW.tenant AND v.artifact_id=NEW.artifact_id)
  BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SOURCE_PRIVACY_STALE'); END;
+
+-- Prevent newly storing known stale bytes, not just creating a new import job.
+-- Existing pre-approval receipts remain replayable; no new content is accepted.
+CREATE TRIGGER crm_customer_data_source_privacy_stale_declaration_guard
+ BEFORE INSERT ON crm_customer_data_source_artifacts WHEN EXISTS(
+   SELECT 1 FROM crm_customer_data_privacy_stale_source_artifacts v
+   JOIN crm_customer_data_source_artifacts a ON a.tenant=v.tenant AND a.id=v.artifact_id
+   WHERE a.tenant=NEW.tenant AND a.expected_sha256=NEW.expected_sha256
+     AND a.expected_size_bytes=NEW.expected_size_bytes)
+ BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SOURCE_PRIVACY_STALE'); END;
+CREATE TRIGGER crm_customer_data_source_privacy_stale_append_guard
+ BEFORE INSERT ON crm_customer_data_source_chunks WHEN EXISTS(
+   SELECT 1 FROM crm_customer_data_privacy_stale_source_artifacts v
+   WHERE v.tenant=NEW.tenant AND v.artifact_id=NEW.artifact_id)
+ BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SOURCE_PRIVACY_STALE'); END;
+CREATE TRIGGER crm_customer_data_source_privacy_stale_finalize_guard
+ BEFORE UPDATE OF finalized ON crm_customer_data_source_artifacts
+ WHEN NEW.finalized=1 AND OLD.finalized=0 AND EXISTS(
+   SELECT 1 FROM crm_customer_data_privacy_stale_source_artifacts v
+   WHERE v.tenant=NEW.tenant AND v.artifact_id=NEW.id)
+ BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SOURCE_PRIVACY_STALE'); END;

@@ -305,6 +305,9 @@ pub(super) async fn create_source_artifact(
         };
         return Ok(Ok((artifact, true, old.original_request_id)));
     }
+    if source_content_privacy_stale(db, &actor.tenant, expected_size, expected_sha256).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+    }
     let id = format!(
         "cdo-source-{}",
         digest(&format!(
@@ -357,6 +360,9 @@ pub(super) async fn create_source_artifact(
                     )
                 })?;
             return Ok(Ok((artifact, true, old.original_request_id)));
+        }
+        if source_content_privacy_stale(db, &actor.tenant, expected_size, expected_sha256).await? {
+            return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
         }
         return Err(worker::Error::RustError(
             "CUSTOMER_DATA_SOURCE_ARTIFACT_CREATE_UNCONFIRMED".into(),
@@ -412,6 +418,9 @@ pub(super) async fn append_source_chunk(
     let Some(artifact) = source_artifact(db, &actor.tenant, artifact_id).await? else {
         return Ok(Err(missing("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND")));
     };
+    if source_privacy_stale(db, &actor.tenant, artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+    }
     if artifact.finalized {
         return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_ARTIFACT_FINALIZED")));
     }
@@ -497,6 +506,9 @@ pub(super) async fn append_source_chunk(
                 })?;
             return Ok(Ok((artifact, true, old.original_request_id)));
         }
+        if source_privacy_stale(db, &actor.tenant, artifact_id).await? {
+            return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+        }
         return Err(worker::Error::RustError(
             "CUSTOMER_DATA_SOURCE_CHUNK_APPEND_UNCONFIRMED".into(),
         ));
@@ -567,6 +579,9 @@ pub(super) async fn finalize_source_artifact(
     let Some(artifact) = source_artifact(db, &actor.tenant, artifact_id).await? else {
         return Ok(Err(missing("CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FOUND")));
     };
+    if source_privacy_stale(db, &actor.tenant, artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+    }
     if artifact.received_size_bytes != artifact.expected_size_bytes
         || artifact.next_chunk_index <= 1
     {
@@ -620,6 +635,9 @@ pub(super) async fn finalize_source_artifact(
                 })?;
             return Ok(Ok((artifact, true, old.original_request_id)));
         }
+        if source_privacy_stale(db, &actor.tenant, artifact_id).await? {
+            return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+        }
         return Err(worker::Error::RustError(
             "CUSTOMER_DATA_SOURCE_FINALIZE_UNCONFIRMED".into(),
         ));
@@ -631,6 +649,28 @@ pub(super) async fn finalize_source_artifact(
         })?;
     Ok(Ok((refreshed, false, request_id.to_owned())))
 }
+async fn source_content_privacy_stale(
+    db: &D1Database,
+    tenant: &str,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT 1 AS present FROM crm_customer_data_privacy_stale_source_artifacts v
+         JOIN crm_customer_data_source_artifacts a ON a.tenant=v.tenant AND a.id=v.artifact_id
+         WHERE a.tenant=? AND a.expected_sha256=? AND a.expected_size_bytes=? LIMIT 1",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(expected_sha256),
+            JsValue::from_f64(expected_size as f64),
+        ],
+    )?
+    .first::<ExistingRow>(None)
+    .await?
+    .is_some())
+}
+
 async fn source_privacy_stale(db: &D1Database, tenant: &str, artifact_id: &str) -> Result<bool> {
     Ok(bind(
         db,
