@@ -7,8 +7,8 @@ import {useQuery,QueryNotice} from "./hooks";
 import {accountHref,dealHref,taskHref,workdayHref,fieldWorkHref} from "./routes";
 import {navigateTo} from "./navigation";
 import {allTeams} from "./teamCatalog";
-import {ownerWire,ownerValue} from "./ownerCatalog";
-import {humanMember} from "./memberCatalog";
+import {ownerWire,ownerValue,ownerChoices} from "./ownerCatalog";
+import {humanMember,allMembers} from "./memberCatalog";
 import {MAX_WORKDAY_SELECTION,useWorkdayBulk,WorkdayBulkPanel} from "./WorkdayBulkCompletion";
 
 function localToday():string {
@@ -111,8 +111,11 @@ export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boole
   const teams=useQuery(useCallback(allTeams,[]));
   const chosen=day||localToday();
   const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const canAdmin=!me.busy&&!me.error&&me.data?.active===true&&me.data.role===MemberRole.ADMIN&&humanMember(me.data.email);
+  const members=useQuery(useCallback((signal:AbortSignal)=>canAdmin?allMembers(signal):Promise.resolve([]),[canAdmin]));
+  const choices=members.busy||members.error||teams.busy||teams.error?[]:ownerChoices(members.data??[],teams.data??[]);
   const [revision,setRevision]=useState(0);
-  const batch=useWorkdayBulk(()=>setRevision(value=>value+1));
+  const batch=useWorkdayBulk(()=>setRevision(value=>value+1),canAdmin,choices);
   const canComplete=(task:Task)=>!me.busy&&!me.error&&me.data?.active===true&&humanMember(me.data.email)&&
     (me.data.role===MemberRole.ADMIN||(me.data.role===MemberRole.VIEWER&&ownerValue(task.owner)==="actor:"+me.data.email));
   // Browser-local calendar bounds; explicit local date, not a 24h UTC guess.
@@ -145,8 +148,8 @@ export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boole
       текущего tenant. Список сортируется и ограничивается исходным владельцем до выдачи,
       а не по неполной странице в браузере. Режим «Моя очередь» сверяет настоящую
       идентичность Cloudflare Access, не строку email из браузера.</p>
-    <QueryNotice query={me}/>
-    {!me.busy&&!me.error&&me.data?.active&&humanMember(me.data.email)&&<WorkdayBulkPanel batch={batch}/>}
+    <QueryNotice query={me}/>{canAdmin&&<QueryNotice query={members}/>}
+    {!me.busy&&!me.error&&me.data?.active&&humanMember(me.data.email)&&<WorkdayBulkPanel batch={batch} canAdmin={canAdmin} choices={choices}/>}
     <TaskBucket key={chosen+"/before/"+revision} title="До выбранной даты" kind="before"
       start={bounds.start} before={bounds.before} mine={mine} teamId={teamId} batch={batch} canComplete={canComplete}/>
     <TaskBucket key={chosen+"/today/"+revision} title="На выбранную дату" kind="today"
