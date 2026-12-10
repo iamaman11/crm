@@ -684,7 +684,9 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
                 R::CriticalService => "CRITICAL_SERVICE",
                 R::Cancelled => "CANCELLED",
             };
-            let next = value.apply_due(value.version, now, &facts).map_err(|_| conflict())?;
+            let next = value
+                .apply_due(value.version, now, &facts)
+                .map_err(|_| conflict())?;
             system_save(db, &row, next, code, None, now).await
         }
         CadenceDecision::Advance(_) => {
