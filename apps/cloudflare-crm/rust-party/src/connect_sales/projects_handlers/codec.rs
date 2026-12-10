@@ -1,7 +1,7 @@
 //! Explicit mapping between canonical Protobuf and the Projects Rust owner.
 use super::*;
-use crm_projects::{Owner, field_work as f, grant as g, project as p, scheduling as s};
 use crm_projects::operational_case as oc;
+use crm_projects::{Owner, field_work as f, grant as g, project as p, scheduling as s};
 use proto::crm::support::v2 as support;
 
 pub(super) fn required<T>(value: Option<&T>) -> Checked<&T> {
