@@ -98,7 +98,7 @@ export function BusinessPortfolio(){
       <section aria-label="Портфель удержания"><h3>Удержание и здоровье клиента</h3><QueryNotice query={health}/>
         {!scope.accountId?<><QueryNotice query={retention}/>{r&&<>
           <p>Серверный срез на {dateText(r.readAt)} · {r.formulaVersion}. Снимки прочитаны по текущему разрешённому списку клиентов, не единый исторический снимок.</p>
-          {!r.accountScopeComplete&&<p role="status">Более 100 клиентов: показана ограниченная выборка, итог портфеля недоступен. Выберите клиента для детализации.</p>}
+          {!r.accountScopeComplete&&<p role="status">Более {r.accountLimit.toString()} клиентов: показана ограниченная выборка, итог портфеля недоступен. Выберите клиента для детализации.</p>}
           {!r.complete&&<p role="status">Неполное покрытие: отсутствуют, устарели или противоречат друг другу исходные снимки. Общая доля не рассчитана.</p>}
           <p>Продлено: {r.confirmedRenewals.toString()} · прекращено: {r.confirmedTerminations.toString()} · исход не подтверждён: {r.endedUnconfirmed.toString()} · не активировались: {r.unactivated.toString()}.</p>
           <p>Доля известных исходов: {r.knownOutcomeRetentionPercent===undefined?"Не определена":r.knownOutcomeRetentionPercent+"%"}. Не доля всех клиентов и не оплата.</p>

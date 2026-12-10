@@ -345,6 +345,19 @@ export async function verifyCustomerSuccess({
   const portfolioAdmin = (await fixtureRpc(dispatch, cs.getRetentionPortfolio, admin, portfolioInput)).body;
   const portfolioViewer = (await fixtureRpc(dispatch, cs.getRetentionPortfolio, viewer, portfolioInput)).body;
   assert.equal(portfolioAdmin.formulaVersion, "subscription-retention-v1");
+  assert.equal(portfolioAdmin.accountLimit, 1000);
+  assert.ok(portfolioAdmin.sources.length <= portfolioAdmin.accountLimit);
+  const accountIds: string[] = [];
+  let accountCursor = "";
+  do {
+    const page = (await fixtureRpc(dispatch, AccountService.method.listAccounts, viewer, {
+      page: { pageSize: 100, pageToken: accountCursor },
+    })).body;
+    accountIds.push(...page.accounts.map(account => account.accountId));
+    accountCursor = page.pageInfo?.nextPageToken ?? "";
+  } while (accountCursor && accountIds.length < portfolioAdmin.accountLimit);
+  assert.deepEqual(portfolioAdmin.sources.map(source => source.accountId), accountIds);
+  assert.equal(portfolioAdmin.accountScopeComplete, !accountCursor);
   assert.deepEqual(portfolioViewer.sources, portfolioAdmin.sources);
   assert.equal(portfolioViewer.confirmedRenewals, portfolioAdmin.confirmedRenewals);
   assert.equal(portfolioViewer.confirmedTerminations, portfolioAdmin.confirmedTerminations);

@@ -507,6 +507,7 @@ message GetRetentionPortfolioResponse {
   uint64 unactivated = 11;
   optional uint32 known_outcome_retention_percent = 12;
   repeated RetentionPortfolioSource sources = 13;
+  uint32 account_limit = 14;
 }
 
 message GetRenewalReadinessRequest {
