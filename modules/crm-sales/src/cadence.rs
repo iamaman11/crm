@@ -679,7 +679,10 @@ mod tests {
         f.score = Some(100);
         assert_eq!(first.decide(due, &f).unwrap(), CadenceDecision::Wait);
         f.deal_probability_basis_points = Some(7_499);
-        assert_eq!(first.decide(due, &f).unwrap(), CadenceDecision::Advance(None));
+        assert_eq!(
+            first.decide(due, &f).unwrap(),
+            CadenceDecision::Advance(None)
+        );
         f.deal_probability_basis_points = Some(7_500);
         assert!(matches!(
             first.decide(due, &f).unwrap(),
