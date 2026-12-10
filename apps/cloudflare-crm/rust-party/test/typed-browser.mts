@@ -4370,6 +4370,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(localizedGraph.getByRole("button",{name:"Dodaj gałąź warunków",exact:true})).toBeVisible();
        await localizedGraph.getByRole("button",{name:"Dodaj gałąź warunków",exact:true}).click();
        await expect(localizedGraph.getByRole("list",{name:"Warunki gałęzi 1",exact:true})).toContainText("Klient · Równe");
+       const localizedHistory=page.getByRole("region",{name:"Historia automatyzacji",exact:true});
+       await expect(localizedHistory.getByRole("heading",{name:"Uruchomienia",exact:true})).toBeVisible();
+       await expect(localizedHistory.getByLabel("Stan uruchomienia",{exact:true})).toBeVisible();
+       await expect(localizedHistory.getByRole("button",{name:"Odśwież historię",exact:true})).toBeVisible();
        await navigate("admin-studio","Администрирование");
        await page.setViewportSize({width:390,height:844});
        assert.ok(await page.getByRole("region",{name:"Настройки рабочей области"}).evaluate(el=>el.getBoundingClientRect().width<=innerWidth+1));

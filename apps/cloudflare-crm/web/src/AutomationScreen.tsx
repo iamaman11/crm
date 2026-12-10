@@ -128,6 +128,77 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Эффект отсутствует.":["No effect.","Brak skutku."],
   "Проверка полномочий и зависимостей приведена выше. Ни один шаг исполнения не выполнен.":["Authority and dependencies are shown above. No execution step has been performed.","Uprawnienia i zależności pokazano powyżej. Nie wykonano żadnego kroku procesu."],
   "группа":["group","grupa"],
+  "Задача подтверждена":["Task confirmed","Zadanie potwierdzone"],
+  "Готово к повтору":["Ready to retry","Gotowe do ponowienia"],
+  "Повторяется только сохранённое намерение.":["Only the stored intent is retried.","Ponawiane jest wyłącznie zapisane żądanie."],
+  "Условие не выполнено":["Condition not met","Warunek niespełniony"],
+  "Решение сохранено; задача не создаётся.":["Decision stored; no task is created.","Decyzja zapisana; zadanie nie powstanie."],
+  "Неизвестный факт не разрешает выполнение. Решение сохранено.":["An unknown fact does not authorize execution. Decision stored.","Nieznany fakt nie zezwala na wykonanie. Decyzja zapisana."],
+  "Полномочие отозвано":["Authority revoked","Uprawnienie cofnięte"],
+  "Полномочие автора закреплённой версии или инициатора отложенного запуска больше недействительно. Отмените запуск; для новых источников опубликуйте правило от действующего администратора.":["The pinned revision author or deferred run initiator no longer has authority. Cancel the run; publish a rule as an active administrator for new sources.","Autor przypiętej wersji lub inicjator odroczonego uruchomienia utracił uprawnienie. Anuluj uruchomienie; dla nowych źródeł opublikuj regułę jako aktywny administrator."],
+  "Ожидает ответственного":["Waiting for assignee","Oczekuje na osobę odpowiedzialną"],
+  "Ответственный неактивен. Восстановите доступ и обновите историю.":["The assignee is inactive. Restore access and refresh history.","Osoba odpowiedzialna jest nieaktywna. Przywróć dostęp i odśwież historię."],
+  "Исполнение прекращено":["Execution stopped","Wykonanie zatrzymane"],
+  "Правило было отключено после запуска. Новая задача по этому запуску запрещена.":["The rule was disabled after the run started. A new task is prohibited for this run.","Regułę wyłączono po uruchomieniu. Nie można utworzyć nowego zadania dla tego uruchomienia."],
+  "Требуется сверка подтверждения":["Receipt reconciliation required","Wymagane uzgodnienie potwierdzenia"],
+  "Найдено возможное подтверждение Task. Rust сверит исходное намерение без новой задачи.":["A possible Task receipt was found. The server will reconcile the original intent without creating a new task.","Znaleziono możliwe potwierdzenie zadania. Serwer uzgodni pierwotne żądanie bez tworzenia nowego zadania."],
+  "Выполняется":["Executing","W trakcie wykonywania"],
+  "Другой запрос владеет временным правом исполнения.":["Another request holds the execution lease.","Inne żądanie ma tymczasowe prawo wykonania."],
+  "Ожидает срока":["Waiting until due","Oczekuje na termin"],
+  "Сохранённое намерение продолжится по Cron после указанного срока.":["Cron will resume the stored intent after the specified time.","Cron wznowi zapisane żądanie po wskazanym terminie."],
+  "Действие отклонено":["Action rejected","Działanie odrzucone"],
+  "Исходный владелец отклонил намерение. Автоматический повтор запрещён; проверьте причину.":["The original owner rejected the intent. Automatic retry is prohibited; check the reason.","Właściciel odrzucił żądanie. Automatyczne ponowienie jest zabronione; sprawdź przyczynę."],
+  "Пауза перед повтором":["Retry backoff","Przerwa przed ponowieniem"],
+  "Обновите историю после наступления срока следующей попытки.":["Refresh history after the next attempt becomes due.","Odśwież historię po nadejściu terminu kolejnej próby."],
+  "Лимит попыток исчерпан":["Attempt limit reached","Wyczerpano limit prób"],
+  "Новые попытки запрещены; подтверждение уже выполненной задачи может быть восстановлено.":["New attempts are prohibited; an existing task receipt can still be recovered.","Nowe próby są zabronione; nadal można odzyskać potwierdzenie wykonanego zadania."],
+  "Запуск отменён":["Run cancelled","Uruchomienie anulowane"],
+  "Новая задача по этому запуску запрещена.":["A new task is prohibited for this run.","Nie można utworzyć nowego zadania dla tego uruchomienia."],
+  "Согласование и ожидание":["Approval and waiting","Zatwierdzanie i oczekiwanie"],
+  "Задача ещё не создана. Решение и срок проверяет сервер.":["No task has been created. The server checks the decision and timing.","Zadanie nie zostało utworzone. Serwer sprawdza decyzję i termin."],
+  "Источник изменился":["Source changed","Źródło uległo zmianie"],
+  "Исходная задача была завершена или перенесена до создания результата. Повтор запрещён.":["The source task was completed or rescheduled before the result was created. Retry is prohibited.","Zadanie źródłowe ukończono lub przełożono przed utworzeniem wyniku. Ponowienie jest zabronione."],
+  "Состояние неизвестно":["Unknown state","Nieznany stan"],
+  "Обновите историю перед продолжением.":["Refresh history before continuing.","Odśwież historię przed kontynuowaniem."],
+  "Управление активностью правила":["Rule activation controls","Zarządzanie aktywnością reguły"],
+  "Приостановить правило":["Suspend rule","Wstrzymaj regułę"],
+  "Возобновить правило":["Resume rule","Wznów regułę"],
+  "Подтверждение изменения активности":["Confirm activation change","Potwierdzenie zmiany aktywności"],
+  "Новые запуски по этому правилу будут запрещены. Незавершённые запуски не получают новых прав; уже записанные квитанции доступны для восстановления.":["New runs will be blocked. Unfinished runs gain no new authority; existing receipts remain recoverable.","Nowe uruchomienia zostaną zablokowane. Niedokończone uruchomienia nie zyskają nowych uprawnień; istniejące potwierdzenia można odzyskać."],
+  "Новая версия будет активна после проверки полномочий и зависимостей.":["The new revision will be active after authority and dependency checks.","Nowa wersja będzie aktywna po sprawdzeniu uprawnień i zależności."],
+  "Будет опубликована новая версия на основе версии {n} без изменения остальных настроек. Сохранённые черновики могут потребовать переноса на новую основу.":["A new revision based on version {n} will be published without changing other settings. Saved drafts may need rebasing.","Zostanie opublikowana nowa wersja na podstawie wersji {n}, bez zmiany pozostałych ustawień. Zapisane wersje robocze mogą wymagać przeniesienia na nową podstawę."],
+  "Подтвердить приостановку":["Confirm suspension","Potwierdź wstrzymanie"],
+  "Подтвердить возобновление":["Confirm resumption","Potwierdź wznowienie"],
+  "Не изменять активность":["Keep current activation","Nie zmieniaj aktywności"],
+  "История автоматизации":["Automation history","Historia automatyzacji"],
+  "Запуски":["Runs","Uruchomienia"],
+  "Фильтр по правилу:":["Rule filter:","Filtr reguły:"],
+  "Сбросить":["Reset","Resetuj"],
+  "Статус запуска":["Run status","Stan uruchomienia"],
+  "Все запуски":["All runs","Wszystkie uruchomienia"],
+  "Незавершённые":["Pending","Niezakończone"],
+  "Подтверждённые":["Committed","Potwierdzone"],
+  "Отменённые":["Cancelled","Anulowane"],
+  "Без действия":["No action","Bez działania"],
+  "Закреплённая версия правила":["Pinned rule revision","Przypięta wersja reguły"],
+  "Укажите положительный целый номер версии.":["Enter a positive integer revision number.","Podaj dodatni całkowity numer wersji."],
+  "Сводка запусков":["Run summary","Podsumowanie uruchomień"],
+  "Сводка по выбранному правилу и фильтрам":["Summary for selected rule and filters","Podsumowanie wybranej reguły i filtrów"],
+  "Всего запусков":["Total runs","Wszystkie uruchomienia"],
+  "Подтверждено":["Committed","Potwierdzono"],
+  "Отменено":["Cancelled","Anulowano"],
+  "Попыток исполнения":["Execution attempts","Próby wykonania"],
+  "С текущим кодом ошибки":["With current error code","Z bieżącym kodem błędu"],
+  "Ошибок исполнения в истории":["Historical execution errors","Historyczne błędy wykonania"],
+  "Запусков с ошибками в истории":["Runs with historical errors","Uruchomienia z błędami w historii"],
+  "Подтверждено после ошибки":["Committed after error","Potwierdzono po błędzie"],
+  "Среднее время до подтверждения (мс)":["Mean time to commit (ms)","Średni czas do potwierdzenia (ms)"],
+  "Обновить историю":["Refresh history","Odśwież historię"],
+  "Запусков пока нет.":["No runs yet.","Brak uruchomień."],
+  "Причина последней попытки:":["Last attempt reason:","Przyczyna ostatniej próby:"],
+  "Восстановить исходный запуск":["Recover original run","Odzyskaj pierwotne uruchomienie"],
+  "Отменить исходный запуск":["Cancel original run","Anuluj pierwotne uruchomienie"],
+  "Открыть созданную задачу":["Open created task","Otwórz utworzone zadanie"],
 };
 function processText(locale:string,source:string,parameters:Record<string,string>={}):string{
   const variants=processTranslations[source];
@@ -620,21 +691,22 @@ function lifecycleInput(rule:AutomationRule,key:string):RuleDraftInput {
   };
 }
 
-function RuleLifecycle({rule,pending,onPublish}:{rule:AutomationRule;pending:boolean;onPublish:()=>void}) {
+function RuleLifecycle({rule,pending,onPublish,locale}:{rule:AutomationRule;pending:boolean;onPublish:()=>void;locale:string}) {
   const [confirm,setConfirm]=useState(false);
-  return <section aria-label="Управление активностью правила">
+  const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
+  return <section lang={locale} aria-label={tr("Управление активностью правила")}>
     <Button variant="secondary" disabled={pending} onClick={()=>setConfirm(!confirm)}>
-      {rule.enabled?"Приостановить правило":"Возобновить правило"}
+      {tr(rule.enabled?"Приостановить правило":"Возобновить правило")}
     </Button>
-    {confirm&&<div role="group" aria-label="Подтверждение изменения активности">
-      <p>{rule.enabled?
+    {confirm&&<div role="group" aria-label={tr("Подтверждение изменения активности")}>
+      <p>{tr(rule.enabled?
         "Новые запуски по этому правилу будут запрещены. Незавершённые запуски не получают новых прав; уже записанные квитанции доступны для восстановления.":
-        "Новая версия будет активна после проверки полномочий и зависимостей. Старые события не запускаются повторно автоматически."}</p>
-      <p>Будет опубликована новая версия на основе версии {rule.version.toString()} без изменения остальных настроек. Сохранённые черновики могут потребовать переноса на новую основу.</p>
+        "Новая версия будет активна после проверки полномочий и зависимостей.")}</p>
+      <p>{tr("Будет опубликована новая версия на основе версии {n} без изменения остальных настроек. Сохранённые черновики могут потребовать переноса на новую основу.",{n:rule.version.toString()})}</p>
       <Button disabled={pending} onClick={()=>{setConfirm(false);onPublish();}}>
-        {rule.enabled?"Подтвердить приостановку":"Подтвердить возобновление"}
+        {tr(rule.enabled?"Подтвердить приостановку":"Подтвердить возобновление")}
       </Button>{" "}
-      <Button variant="secondary" disabled={pending} onClick={()=>setConfirm(false)}>Не изменять активность</Button>
+      <Button variant="secondary" disabled={pending} onClick={()=>setConfirm(false)}>{tr("Не изменять активность")}</Button>
     </div>}
   </section>;
 }
@@ -841,6 +913,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
 }
 
 export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",locale="ru-RU"}:{initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string}) {
+  const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const [ruleCursor,setRuleCursor]=useState("");
   const [runCursor,setRunCursor]=useState("");
   const [editing,setEditing]=useState<AutomationRule>();
@@ -1044,7 +1117,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         {isAdmin&&<>
           <Button variant="secondary" disabled={pending}
             onClick={()=>beginEdit(rule)}>Редактировать</Button>{" "}
-          <RuleLifecycle key={rule.ruleId+":"+rule.version.toString()} rule={rule} pending={pending||rules.busy}
+          <RuleLifecycle key={rule.ruleId+":"+rule.version.toString()} rule={rule} locale={locale} pending={pending||rules.busy}
             onPublish={()=>void ruleMutation.runIntent(()=>prepareMutation(
               api.automations.putAutomationRule,lifecycleInput(rule,ruleMutation.key),rule.ruleId
             ),async()=>{await rules.reload();await drafts.reload();await runs.reload();})}/>
@@ -1523,44 +1596,43 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         сервер использует идентичный Task receipt и зафиксированный источник события.</p>
       <MutationNotice state={runMutation}/>
     </section>}
-    <section aria-label="История автоматизации">
-      <h2>Запуски</h2>
-      {runFilter&&<p>Фильтр по правилу: {runFilter}{" "}
-        <Button variant="secondary" onClick={()=>{setRunFilter("");setRunVersion("");setRunCursor("");}}>
-          Сбросить</Button></p>}
-      <SelectField label="Статус запуска" value={String(runStatus)} onChange={event=>{
+    <section aria-label={tr("История автоматизации")}>
+      <h2>{tr("Запуски")}</h2>
+      {runFilter&&<p>{tr("Фильтр по правилу:")} {runFilter}{" "}
+        <Button variant="secondary" onClick={()=>{setRunFilter("");setRunVersion("");setRunCursor("");}}>{tr("Сбросить")}</Button></p>}
+      <SelectField label={tr("Статус запуска")} value={String(runStatus)} onChange={event=>{
         setRunStatus(Number(event.target.value) as AutomationRunStatus);setRunCursor("");
       }}>
-        <option value={AutomationRunStatus.UNSPECIFIED}>Все запуски</option>
-        <option value={AutomationRunStatus.PENDING}>Незавершённые</option>
-        <option value={AutomationRunStatus.COMMITTED}>Подтверждённые</option>
-        <option value={AutomationRunStatus.CANCELLED}>Отменённые</option>
-        <option value={AutomationRunStatus.NO_ACTION}>Без действия</option>
+        <option value={AutomationRunStatus.UNSPECIFIED}>{tr("Все запуски")}</option>
+        <option value={AutomationRunStatus.PENDING}>{tr("Незавершённые")}</option>
+        <option value={AutomationRunStatus.COMMITTED}>{tr("Подтверждённые")}</option>
+        <option value={AutomationRunStatus.CANCELLED}>{tr("Отменённые")}</option>
+        <option value={AutomationRunStatus.NO_ACTION}>{tr("Без действия")}</option>
       </SelectField>
-      {runFilter&&<TextField label="Закреплённая версия правила" type="number" value={runVersion}
+      {runFilter&&<TextField label={tr("Закреплённая версия правила")} type="number" value={runVersion}
         onChange={event=>{setRunVersion(event.target.value);setRunCursor("");}}/>}
-      {!validRunVersion&&<p role="alert">Укажите положительный целый номер версии.</p>}
+      {!validRunVersion&&<p role="alert">{tr("Укажите положительный целый номер версии.")}</p>}
       <QueryNotice query={runs}/>
-      {runFilter&&runs.data?.summary&&<section aria-label="Сводка запусков">
-        <h3>Сводка по выбранному правилу и фильтрам</h3>
+      {runFilter&&runs.data?.summary&&<section aria-label={tr("Сводка запусков")}>
+        <h3>{tr("Сводка по выбранному правилу и фильтрам")}</h3>
         <dl>
-          <div><dt>Всего запусков</dt><dd>{runs.data.summary.total.toString()}</dd></div>
-          <div><dt>Подтверждено</dt><dd>{runs.data.summary.committed.toString()}</dd></div>
-          <div><dt>Незавершённые</dt><dd>{runs.data.summary.pending.toString()}</dd></div>
-          <div><dt>Отменено</dt><dd>{runs.data.summary.cancelled.toString()}</dd></div>
-          <div><dt>Без действия</dt><dd>{runs.data.summary.noAction.toString()}</dd></div>
-          <div><dt>Попыток исполнения</dt><dd>{runs.data.summary.attempts.toString()}</dd></div>
-          <div><dt>С текущим кодом ошибки</dt><dd>{runs.data.summary.withCurrentError.toString()}</dd></div>
-          <div><dt>Ошибок исполнения в истории</dt><dd>{runs.data.summary.historyErrorEvents.toString()}</dd></div>
-          <div><dt>Запусков с ошибками в истории</dt><dd>{runs.data.summary.runsWithHistoryErrors.toString()}</dd></div>
-          <div><dt>Подтверждено после ошибки</dt><dd>{runs.data.summary.committedAfterHistoryError.toString()}</dd></div>
-          <div><dt>Среднее время до подтверждения (мс)</dt><dd>{runs.data.summary.completionSamples>0n?
+          <div><dt>{tr("Всего запусков")}</dt><dd>{runs.data.summary.total.toString()}</dd></div>
+          <div><dt>{tr("Подтверждено")}</dt><dd>{runs.data.summary.committed.toString()}</dd></div>
+          <div><dt>{tr("Незавершённые")}</dt><dd>{runs.data.summary.pending.toString()}</dd></div>
+          <div><dt>{tr("Отменено")}</dt><dd>{runs.data.summary.cancelled.toString()}</dd></div>
+          <div><dt>{tr("Без действия")}</dt><dd>{runs.data.summary.noAction.toString()}</dd></div>
+          <div><dt>{tr("Попыток исполнения")}</dt><dd>{runs.data.summary.attempts.toString()}</dd></div>
+          <div><dt>{tr("С текущим кодом ошибки")}</dt><dd>{runs.data.summary.withCurrentError.toString()}</dd></div>
+          <div><dt>{tr("Ошибок исполнения в истории")}</dt><dd>{runs.data.summary.historyErrorEvents.toString()}</dd></div>
+          <div><dt>{tr("Запусков с ошибками в истории")}</dt><dd>{runs.data.summary.runsWithHistoryErrors.toString()}</dd></div>
+          <div><dt>{tr("Подтверждено после ошибки")}</dt><dd>{runs.data.summary.committedAfterHistoryError.toString()}</dd></div>
+          <div><dt>{tr("Среднее время до подтверждения (мс)")}</dt><dd>{runs.data.summary.completionSamples>0n?
             runs.data.summary.meanCompletionMillis.toString():"—"}</dd></div>
         </dl>
         <p>Подтверждённых запусков с измеренным временем: {runs.data.summary.completionSamples.toString()}. Включено ожидание согласований и сроков. Сводка — текущий снимок, не только текущая страница. История ошибок учитывает зафиксированные отклонённые, повторяемые и неопределённые результаты исполнения, даже после восстановления. Не включает ошибки до создания запуска. Денежные затраты не измеряются.</p>
       </section>}
       <Button variant="secondary" disabled={runs.busy}
-        onClick={()=>void runs.reload().catch(()=>{})}>Обновить историю</Button>
+        onClick={()=>void runs.reload().catch(()=>{})}>{tr("Обновить историю")}</Button>
       {runs.data?.runs.map(run=>{
         const state=runDisposition(run.disposition);
         const gate=run.approvalGate;
@@ -1569,7 +1641,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           (email===(gate.firstDelegate||gate.firstApprover)&&gate.firstDecision===AutomationApprovalDecision.UNSPECIFIED)||
           (email===(gate.secondDelegate||gate.secondApprover)&&gate.secondDecision===AutomationApprovalDecision.UNSPECIFIED&&
            (gate.mode===AutomationApprovalMode.PARALLEL||gate.firstDecision===AutomationApprovalDecision.APPROVE)));
-        return <Card key={run.ruleId+"/"+run.sourceEventId} title={state.title}>
+        return <Card key={run.ruleId+"/"+run.sourceEventId} title={tr(state.title)}>
         <p>Правило: {run.ruleId} · Версия: {run.ruleVersion.toString()}</p>
         <PinnedRuleInspector ruleId={run.ruleId} version={run.ruleVersion}/>
         {run.conditionEvidenceAvailable?<details><summary>Результаты проверки условий</summary>
@@ -1643,20 +1715,18 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             {step.errorCode&&" · "+automationErrorLabel(step.errorCode)}
           </li>)}</ol>
         </details>}
-        {run.lastErrorCode&&<p>Причина последней попытки: {automationErrorLabel(run.lastErrorCode)}</p>}
+        {run.lastErrorCode&&<p>{tr("Причина последней попытки:")} {automationErrorLabel(run.lastErrorCode)}</p>}
         {run.disposition===AutomationRunDisposition.BACKOFF&&
           <p>Следующая попытка: {dateMillisText(Number(run.nextAttemptAtUnixMillis))}</p>}
         {run.status===AutomationRunStatus.CANCELLED&&
           <p>Отмена: {run.cancelledBy} · Запрос: {run.cancelRequestId}</p>}
         {run.status===AutomationRunStatus.COMMITTED?
-          <p><a href={taskHref(run.taskId,"")}>Открыть созданную задачу</a> ·
+          <p><a href={taskHref(run.taskId,"")}>{tr("Открыть созданную задачу")}</a> ·
             Task receipt: {run.taskRequestId}</p>:
-          <><p>{state.detail}</p>
+          <><p>{tr(state.detail)}</p>
             {isAdmin&&state.retry&&run.sourceType===AutomationTrigger.INTERACTION_CREATED&&
               <Button disabled={pending}
-                onClick={()=>void executeRun(run.ruleId,run.sourceId,run.ruleVersion)}>
-                Восстановить исходный запуск
-              </Button>}
+                onClick={()=>void executeRun(run.ruleId,run.sourceId,run.ruleVersion)}>{tr("Восстановить исходный запуск")}</Button>}
             {state.retry&&run.sourceType!==AutomationTrigger.INTERACTION_CREATED&&
               <p>Следующий такт Cron автоматически сверит исходный Task receipt и продолжит тот же запуск.</p>}
             {isAdmin&&run.canCancel&&<Button variant="secondary" disabled={pending}
@@ -1666,13 +1736,11 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                   expectedRuleVersion:run.ruleVersion,
                   precondition:{idempotencyKey:cancelMutation.key}
                 },runResource(run.ruleId,run.sourceType,run.sourceId,run.ruleVersion)
-              ),async()=>{await runs.reload();})}>
-              Отменить исходный запуск
-            </Button>}</>}
+              ),async()=>{await runs.reload();})}>{tr("Отменить исходный запуск")}</Button>}</>}
       </Card>})}
       <MutationNotice state={cancelMutation}/>
       <MutationNotice state={approvalMutation}/>
-      {!runs.busy&&runs.data?.runs.length===0&&<p>Запусков пока нет.</p>}
+      {!runs.busy&&runs.data?.runs.length===0&&<p>{tr("Запусков пока нет.")}</p>}
       <Paging next={runs.data?.pageInfo?.nextPageToken??""} busy={runs.busy}
         onFirst={()=>setRunCursor("")}
         onNext={()=>setRunCursor(runs.data?.pageInfo?.nextPageToken??"")}/>
