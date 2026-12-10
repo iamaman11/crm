@@ -282,6 +282,7 @@ impl wire::CadenceEnrollmentService for CadenceEnrollmentV2Service {
                 campaign: input.campaign_id.as_deref(),
                 status,
                 assignee: input.assignee_identity.as_deref(),
+                team: input.team_id.as_deref(),
                 order_by_due: input.order_by_due,
             },
             cursor,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID,createHash} from "node:crypto";
 import {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {WebChatService,WebChatMessageOrigin} from "../../../../packages/client/gen/crm/communications/v2/web_chat_pb.js";
 import {SalesCadenceService,CadenceActionKind as A,CadenceConditionKind as C} from "../../../../packages/client/gen/crm/sales/v2/cadence_pb.js";
 import {CadenceEnrollmentService,CadenceEnrollmentCommand as Command,CadenceEnrollmentStatus as Status} from "../../../../packages/client/gen/crm/sales/v2/cadence_enrollment_pb.js";
@@ -90,7 +91,23 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.equal((await fixtureRpcError(dispatch,rpc.listCadenceEnrollments,viewer,{...queueFilter,status:Status.COMPLETED,page:{pageSize:1,pageToken:queueToken}})).status,400);
   assert.equal((await fixtureRpcError(dispatch,rpc.listCadenceEnrollments,viewer,{enrollmentId,status:Status.COMPLETED})).status,400);
   assert.equal((await fixtureRpc(dispatch,rpc.listCadenceEnrollments,tenantB,{cadenceId,status:Status.COMPLETED})).body.enrollments.length,0);
-  console.log(JSON.stringify({event:"crm.native.cadence-queue",result:"PASS",source_sha:sourceSha,filter:true,pagination:true,tenant:true,viewer:true}));
+  // A team queue is the live original Access roster, not a second owner.
+  const teamId="cadence-team-"+randomUUID(),outsideTeam="cadence-team-"+randomUUID();
+  await fixtureRpc(dispatch,MemberService.method.createTeam,admin,{teamId,name:teamId,roster:{memberEmails:[granted.input.assigneeIdentity]},precondition:key()});
+  await fixtureRpc(dispatch,MemberService.method.createTeam,admin,{teamId:outsideTeam,name:outsideTeam,roster:{memberEmails:["native-viewer@example.test"]},precondition:key()});
+  const teamFilter={cadenceId,teamId,orderByDue:true,page:{pageSize:1}};
+  const teamFirst=(await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,teamFilter)).body;
+  assert.ok(teamFirst.pageInfo?.nextPageToken);
+  const teamSecond=(await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,{...teamFilter,page:{pageSize:1,pageToken:teamFirst.pageInfo.nextPageToken}})).body;
+  assert.equal(new Set([...teamFirst.enrollments,...teamSecond.enrollments].map(v=>v.enrollmentId)).size,2);
+  assert.equal((await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,{cadenceId,teamId})).body.enrollments.length,2);
+  assert.equal((await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,{cadenceId,teamId:outsideTeam})).body.enrollments.length,0);
+  assert.equal((await fixtureRpc(dispatch,rpc.listCadenceEnrollments,tenantB,{cadenceId,teamId})).body.enrollments.length,0);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCadenceEnrollments,viewer,{...teamFilter,teamId:outsideTeam,page:{pageSize:1,pageToken:teamFirst.pageInfo.nextPageToken}})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listCadenceEnrollments,viewer,{enrollmentId,teamId})).status,400);
+  await fixtureRpc(dispatch,MemberService.method.updateTeam,admin,{teamId,active:false,precondition:{...key(),expectedVersion:1n}});
+  assert.equal((await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,{cadenceId,teamId})).body.enrollments.length,0);
+  console.log(JSON.stringify({event:"crm.native.cadence-queue",result:"PASS",source_sha:sourceSha,filter:true,pagination:true,tenant:true,viewer:true,live_access_team:true}));
   // A bounded batch uses the same individual owner writes and receipt keys.
   const allowedA=await create("Batch allowed A"),allowedB=await create("Batch allowed B"),revoked=await create("Batch revoked"),outside=await create("Batch outside");
   const segmentId="batch-segment-"+randomUUID();

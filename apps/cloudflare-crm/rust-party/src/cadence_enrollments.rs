@@ -201,6 +201,7 @@ pub(super) struct ListFilter<'a> {
     pub campaign: Option<&'a str>,
     pub status: Option<&'a str>,
     pub assignee: Option<&'a str>,
+    pub team: Option<&'a str>,
     pub order_by_due: bool,
 }
 pub(super) async fn list(
@@ -216,6 +217,7 @@ pub(super) async fn list(
         campaign,
         status,
         assignee,
+        team,
         order_by_due,
     } = filter;
     let assignee = assignee
@@ -223,6 +225,9 @@ pub(super) async fn list(
         .transpose()
         .map_err(|_| invalid())?;
     let assignee = assignee.as_deref();
+    if let Some(team) = team {
+        id(team)?;
+    }
     if !(1..=100).contains(&size)
         || cursor.len() > 256
         || enrollment.is_some()
@@ -230,6 +235,7 @@ pub(super) async fn list(
                 || campaign.is_some()
                 || status.is_some()
                 || assignee.is_some()
+                || team.is_some()
                 || order_by_due)
     {
         return Err(invalid());
@@ -241,6 +247,7 @@ pub(super) async fn list(
         campaign,
         status,
         assignee,
+        team,
         order_by_due,
     ))?;
     let cursor = if cursor.is_empty() {
@@ -293,7 +300,7 @@ pub(super) async fn list(
             }
             (
                 format!(
-                    "WITH ranked AS (SELECT e.*,CASE WHEN e.status IN ('completed','stopped') THEN 9223372036854775807 ELSE json_extract(e.state,'$.entered_at')+1000000000*json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].delay_seconds') END queue_due FROM crm_sales_cadence_enrollments e WHERE e.tenant=?1 AND (?2 IS NULL OR e.cadence_id=?2) AND (?3 IS NULL OR e.campaign_id=?3) AND (?4 IS NULL OR e.status=?4) AND (?5 IS NULL OR e.assignee_identity=?5)) SELECT {ROW} FROM ranked e WHERE (e.queue_due>CAST(?6 AS INTEGER) OR (e.queue_due=CAST(?6 AS INTEGER) AND e.id>?7)) ORDER BY e.queue_due,e.id LIMIT ?8"
+                    "WITH ranked AS (SELECT e.*,CASE WHEN e.status IN ('completed','stopped') THEN 9223372036854775807 ELSE json_extract(e.state,'$.entered_at')+1000000000*json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].delay_seconds') END queue_due FROM crm_sales_cadence_enrollments e WHERE e.tenant=?1 AND (?2 IS NULL OR e.cadence_id=?2) AND (?3 IS NULL OR e.campaign_id=?3) AND (?4 IS NULL OR e.status=?4) AND (?5 IS NULL OR e.assignee_identity=?5) AND (?6 IS NULL OR EXISTS(SELECT 1 FROM crm_access_teams tm JOIN json_each(tm.state,'$.member_emails') m JOIN crm_users u ON u.tenant_id=tm.tenant AND u.email=m.value AND u.active=1 WHERE tm.tenant=e.tenant AND tm.id=?6 AND json_extract(tm.state,'$.active')=1 AND u.email=e.assignee_identity AND u.email NOT LIKE 'service:%'))) SELECT {ROW} FROM ranked e WHERE (e.queue_due>CAST(?7 AS INTEGER) OR (e.queue_due=CAST(?7 AS INTEGER) AND e.id>?8)) ORDER BY e.queue_due,e.id LIMIT ?9"
                 ),
                 vec![
                     j(tenant),
@@ -301,6 +308,7 @@ pub(super) async fn list(
                     opt(campaign),
                     opt(status),
                     opt(assignee),
+                    opt(team),
                     n(after_due),
                     j(after_id),
                     JsValue::from_f64(f64::from(size + 1)),
@@ -309,7 +317,7 @@ pub(super) async fn list(
         } else {
             (
                 format!(
-                    "SELECT {ROW} FROM crm_sales_cadence_enrollments e WHERE e.tenant=?1 AND e.id>?2 AND (?3 IS NULL OR e.cadence_id=?3) AND (?4 IS NULL OR e.campaign_id=?4) AND (?5 IS NULL OR e.status=?5) AND (?6 IS NULL OR e.assignee_identity=?6) ORDER BY e.id LIMIT ?7"
+                    "SELECT {ROW} FROM crm_sales_cadence_enrollments e WHERE e.tenant=?1 AND e.id>?2 AND (?3 IS NULL OR e.cadence_id=?3) AND (?4 IS NULL OR e.campaign_id=?4) AND (?5 IS NULL OR e.status=?5) AND (?6 IS NULL OR e.assignee_identity=?6) AND (?7 IS NULL OR EXISTS(SELECT 1 FROM crm_access_teams tm JOIN json_each(tm.state,'$.member_emails') m JOIN crm_users u ON u.tenant_id=tm.tenant AND u.email=m.value AND u.active=1 WHERE tm.tenant=e.tenant AND tm.id=?7 AND json_extract(tm.state,'$.active')=1 AND u.email=e.assignee_identity AND u.email NOT LIKE 'service:%')) ORDER BY e.id LIMIT ?8"
                 ),
                 vec![
                     j(tenant),
@@ -318,6 +326,7 @@ pub(super) async fn list(
                     opt(campaign),
                     opt(status),
                     opt(assignee),
+                    opt(team),
                     JsValue::from_f64(f64::from(size + 1)),
                 ],
             )
