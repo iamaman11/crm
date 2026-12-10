@@ -203,6 +203,72 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
     </>}
   </section>;
 }
+// Compare immutable revisions via the owner, and use the normal validated
+// publication form for cloning and restoring. Restoration never rewrites history.
+function revisionFields(rule:AutomationRule):[string,string][] {
+  const conditions=rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>
+    (predicate.negate?"НЕ ":"")+Field[predicate.field]+" "+Op[predicate.operator]+" "+
+    (predicate.textOperand??predicate.integerOperand?.toString()??"")).join(" И ")).join(" ИЛИ ")??"Без условий";
+  const approval=rule.approvalPolicy;
+  return [
+    ["Событие",triggerLabel(rule.trigger)],
+    ["Название задачи",rule.taskSubject],
+    ["Ответственный",rule.assigneeEmail],
+    ["Активность",rule.enabled?"Активно":"Отключено"],
+    ["Срок задачи",rule.dueAfterSeconds.toString()],
+    ["Ожидание",rule.waitAfterSeconds.toString()],
+    ["Календарь ожидания",rule.waitCalendarId?rule.waitCalendarId+" v"+rule.waitCalendarVersion.toString():"UTC"],
+    ["Повторы",rule.retryAttemptLimit.toString()+" / "+rule.retryDelaySeconds.toString()],
+    ["Расписание",rule.trigger===AutomationTrigger.SCHEDULE_DUE?scheduleDescription(rule):"—"],
+    ["Клиент импорта",rule.importAccountId||"—"],
+    ["Условия",conditions],
+    ["Согласование",approval?[approvalModeLabel(approval.mode),approval.firstApprover,approval.secondApprover,
+      approval.joinAny?"Любой":"Все",approval.delaySeconds.toString(),approval.expirySeconds.toString(),
+      approval.escalationSlot.toString(),approval.escalationApprover,approval.escalationAfterSeconds.toString()].join(" · "):"Без согласования"]
+  ];
+}
+function RuleRevisionComparison({current,canWrite,pending,onRestore,onClone}:{current:AutomationRule;
+  canWrite:boolean;pending:boolean;onRestore:(revision:AutomationRule)=>void;onClone:(revision:AutomationRule)=>void}) {
+  const [open,setOpen]=useState(false);
+  return <section aria-label="Версии правила">
+    <Button variant="secondary" onClick={()=>setOpen(!open)}>{open?"Скрыть сравнение":"Сравнить версии"}</Button>
+    {open&&<RuleRevisionPicker current={current} canWrite={canWrite} pending={pending}
+      onRestore={onRestore} onClone={onClone}/>}
+  </section>;
+}
+function RuleRevisionPicker({current,canWrite,pending,onRestore,onClone}:{current:AutomationRule;
+  canWrite:boolean;pending:boolean;onRestore:(revision:AutomationRule)=>void;onClone:(revision:AutomationRule)=>void}) {
+  const [version,setVersion]=useState(current.version>1n?(current.version-1n).toString():current.version.toString());
+  const valid=/^[1-9][0-9]{0,18}$/.test(version)&&BigInt(version)<=current.version;
+  const query=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!valid)return undefined;
+    return (await api.automations.getAutomationRule({ruleId:current.ruleId,version:BigInt(version)},{signal})).rule;
+  },[current.ruleId,version,valid]));
+  const historical=query.data;
+  const comparable=valid&&historical?.version===BigInt(version)&&historical.ruleId===current.ruleId?historical:undefined;
+  const fields=comparable?revisionFields(comparable):[];
+  const previous=new Map(fields);
+  const changes=revisionFields(current).filter(([name,value])=>previous.get(name)!==value);
+  return <>
+    <TextField label="Номер версии для сравнения" type="number" value={version}
+      onChange={event=>setVersion(event.target.value)}/>
+    {!valid&&<p role="alert">Укажите опубликованную версию от 1 до {current.version.toString()}.</p>}
+    <QueryNotice query={query}/>
+    {comparable&&<>
+      <p>Версия {comparable.version.toString()} → текущая {current.version.toString()}</p>
+      {changes.length===0?<p>Настройки совпадают.</p>:<dl>{changes.map(([name,value])=>
+        <div key={name}><dt>{name}</dt><dd>{previous.get(name)} → {value}</dd></div>)}</dl>}
+      {canWrite&&<>
+        <Button variant="secondary" disabled={pending||query.busy}
+          onClick={()=>onClone(comparable)}>Клонировать версию</Button>{" "}
+        {comparable.version!==current.version&&<Button variant="secondary" disabled={pending||query.busy}
+          onClick={()=>onRestore(comparable)}>Восстановить в редакторе</Button>}
+        <p>Клон отключён до явной активации. Восстановление создаёт новую версию после проверки и публикации.</p>
+      </>}
+    </>}
+  </>;
+}
+
 function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
   const [open,setOpen]=useState(false);
   return <>
@@ -413,13 +479,13 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setScheduleAccount(initialScheduleAccountId);setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");setScheduleTimezone("");setScheduleLocalStart("");
     setConditions([]);resetApproval();ruleMutation.changed();
   };
-  const beginEdit=(rule:AutomationRule)=>{
-    setEditing(rule);setDraftId(rule.ruleId);setSubject(rule.taskSubject);
+  const beginEdit=(rule:AutomationRule,mode:"edit"|"clone"|"restore"="edit",current:AutomationRule=rule)=>{
+    setEditing(mode==="clone"?undefined:current);setDraftId(mode==="clone"?newId():current.ruleId);setSubject(rule.taskSubject);
     setAssignee(rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));
     setExecutionWait(String(rule.waitAfterSeconds));
     setWaitCalendar(rule.waitCalendarId?{id:rule.waitCalendarId,version:rule.waitCalendarVersion}:undefined);
     setAttemptLimit(String(rule.retryAttemptLimit));setRetryDelay(String(rule.retryDelaySeconds));
-    setEnabled(rule.enabled);setTrigger(rule.trigger);
+    setEnabled(mode==="clone"?false:rule.enabled);setTrigger(rule.trigger);
     setScheduleAccount(rule.trigger===AutomationTrigger.IMPORT_FINISHED?rule.importAccountId:rule.scheduleAccountId);setScheduleStart(rule.scheduleStartMillis>0n?new Date(Number(rule.scheduleStartMillis)).toISOString():"");
     setScheduleInterval(String(rule.scheduleIntervalSeconds));
     setCalendarFrequency(rule.scheduleCalendarFrequency);
@@ -488,6 +554,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               Выполнить для взаимодействия
             </Button>}
         </>}
+        <RuleRevisionComparison key={rule.ruleId+":"+rule.version.toString()} current={rule} canWrite={isAdmin} pending={pending}
+          onRestore={revision=>beginEdit(revision,"restore",rule)} onClone={revision=>beginEdit(revision,"clone")}/>
         <RuleSimulation key={rule.ruleId+":"+rule.version.toString()} rule={rule} interactionId={interactionId}/>
         <p><Button variant="secondary" disabled={runs.busy} onClick={()=>{
           setRunFilter(rule.ruleId);setRunCursor("");
