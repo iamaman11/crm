@@ -41,10 +41,13 @@ export function KnowledgeScreen({initialRevision}:{initialRevision?:KnowledgeSel
   const head=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(editing!=="new"||!admin||!draftLocale)return 0n;
     let pageToken="",latest=0n;
+    const seen=new Set<string>();
     do {
       const page=await api.knowledge.listArticleRevisions({articleId:newArticle,locale:draftLocale,includeHistory:true,page:{pageSize:100,pageToken}},{signal});
       for(const r of page.revisions)if(r.revisionNumber>latest)latest=r.revisionNumber;
       pageToken=page.pageInfo?.nextPageToken??"";
+      if(pageToken&&seen.has(pageToken))throw Error("Повторный курсор редакций статьи");
+      if(pageToken)seen.add(pageToken);
     }while(pageToken);
     return latest;
   },[editing,admin,newArticle,draftLocale]));
@@ -69,7 +72,11 @@ export function KnowledgeScreen({initialRevision}:{initialRevision?:KnowledgeSel
     setMode(value);setArticle(id);setCursor("");setSelected(undefined);setEditing(undefined);mutation.changed();
   };
   const open=async(r:ArticleRevision)=>{
-    try {setSelected((await api.knowledge.getArticleRevision(identity(r))).revision);mutation.changed();setReason("");}
+    try {
+      const revision=(await api.knowledge.getArticleRevision(mode==="search"||!admin?{articleId:r.articleId,locale:r.locale}:identity(r))).revision;
+      if(!revision||revision.revisionId!==r.revisionId){setSelected(undefined);await list.reload();throw Error("Публикация изменилась. Выберите актуальную редакцию.");}
+      setSelected(revision);mutation.changed();setReason("");
+    }
     catch(error){await mutation.reportError(error);}
   };
   const startNew=(id:string=newId())=>{
@@ -92,7 +99,7 @@ export function KnowledgeScreen({initialRevision}:{initialRevision?:KnowledgeSel
     {list.data?.revisions.map(r=><Card key={r.revisionId} title={r.content?.title??r.revisionId}>
       <p>{r.locale} · редакция {r.revisionNumber.toString()} · {statuses[r.status]}</p>
       <p>{r.content?.summary}</p>
-      <Button variant="secondary" disabled={busy} onClick={()=>void open(r)}>Открыть статью</Button>
+      <Button variant="secondary" disabled={busy||list.busy||!!list.error} onClick={()=>void open(r)}>Открыть статью</Button>
     </Card>)}
     <Paging next={list.data?.pageInfo?.nextPageToken??""} busy={list.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}/>
     <RecordPanel open={!!selected&&!editing} title={selected?.content?.title??"Статья"} onClose={()=>{if(!busy)setSelected(undefined);}}>

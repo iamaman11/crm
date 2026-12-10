@@ -1,6 +1,8 @@
 //! Project aggregate, independent of Support Case lifecycle.
 //! Completion depends on original Task readback, not a copied Task status.
-use crate::operational_case::{Field, FieldValue, OperationalCase, validate_fields, validate_values};
+use crate::operational_case::{
+    Field, FieldValue, OperationalCase, validate_fields, validate_values,
+};
 use crate::{DomainResult, Owner, instant, label, next_version, valid_id};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
