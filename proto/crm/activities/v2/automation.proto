@@ -494,6 +494,10 @@ message AutomationRunSummary {
   // Mean wall-clock time from creation to committed Task receipt, including waits.
   // Meaningful only when completion_samples is positive.
   int64 mean_completion_millis = 9;
+  // Persisted rejected, retryable and unknown execution events, including recovered runs.
+  int64 history_error_events = 10;
+  int64 runs_with_history_errors = 11;
+  int64 committed_after_history_error = 12;
 }
 message ListAutomationRunsResponse {
   repeated AutomationRun runs = 1;

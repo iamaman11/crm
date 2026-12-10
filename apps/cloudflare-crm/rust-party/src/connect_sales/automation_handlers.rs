@@ -800,6 +800,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 pending: counts.pending,
                 attempts: counts.attempts,
                 with_current_error: counts.with_current_error,
+                history_error_events: counts.history_error_events,
+                runs_with_history_errors: counts.runs_with_history_errors,
+                committed_after_history_error: counts.committed_after_history_error,
                 completion_samples: counts.completion_samples,
                 mean_completion_millis: counts.mean_completion_millis,
                 ..Default::default()

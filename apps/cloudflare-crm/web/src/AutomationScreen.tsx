@@ -1508,10 +1508,13 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <div><dt>Без действия</dt><dd>{runs.data.summary.noAction.toString()}</dd></div>
           <div><dt>Попыток исполнения</dt><dd>{runs.data.summary.attempts.toString()}</dd></div>
           <div><dt>С текущим кодом ошибки</dt><dd>{runs.data.summary.withCurrentError.toString()}</dd></div>
+          <div><dt>Ошибок исполнения в истории</dt><dd>{runs.data.summary.historyErrorEvents.toString()}</dd></div>
+          <div><dt>Запусков с ошибками в истории</dt><dd>{runs.data.summary.runsWithHistoryErrors.toString()}</dd></div>
+          <div><dt>Подтверждено после ошибки</dt><dd>{runs.data.summary.committedAfterHistoryError.toString()}</dd></div>
           <div><dt>Среднее время до подтверждения (мс)</dt><dd>{runs.data.summary.completionSamples>0n?
             runs.data.summary.meanCompletionMillis.toString():"—"}</dd></div>
         </dl>
-        <p>Подтверждённых запусков с измеренным временем: {runs.data.summary.completionSamples.toString()}. Включено ожидание согласований и сроков. Сводка — текущий снимок, не только текущая страница. Денежные затраты не измеряются.</p>
+        <p>Подтверждённых запусков с измеренным временем: {runs.data.summary.completionSamples.toString()}. Включено ожидание согласований и сроков. Сводка — текущий снимок, не только текущая страница. История ошибок учитывает зафиксированные отклонённые, повторяемые и неопределённые результаты исполнения, даже после восстановления. Не включает ошибки до создания запуска. Денежные затраты не измеряются.</p>
       </section>}
       <Button variant="secondary" disabled={runs.busy}
         onClick={()=>void runs.reload().catch(()=>{})}>Обновить историю</Button>

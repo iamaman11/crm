@@ -1435,6 +1435,9 @@ pub(super) struct RunSummary {
     pub pending: i64,
     pub attempts: i64,
     pub with_current_error: i64,
+    pub history_error_events: i64,
+    pub runs_with_history_errors: i64,
+    pub committed_after_history_error: i64,
     pub completion_samples: i64,
     pub mean_completion_millis: i64,
 }
@@ -1452,11 +1455,16 @@ pub(super) async fn summarize_runs(
         &format!(
             "WITH visible AS (SELECT a.*, CASE WHEN a.status='pending' AND a.condition_outcome<>'matched' THEN 'no_action' \
              WHEN a.status='pending' AND a.cancel_request_id IS NOT NULL THEN 'cancelled' ELSE a.status END AS visible_status \
+             ,(SELECT COUNT(*) FROM crm_activity_automation_step_history h WHERE h.tenant=a.tenant AND h.run_seq=a.seq \
+             AND h.kind IN ('rejected','retryable','unknown')) AS history_errors \
              FROM crm_activity_automation_runs a WHERE {filter}) \
              SELECT COUNT(*) AS total,COALESCE(SUM(visible_status='committed'),0) AS committed, \
              COALESCE(SUM(visible_status='cancelled'),0) AS cancelled,COALESCE(SUM(visible_status='no_action'),0) AS no_action, \
              COALESCE(SUM(visible_status='pending'),0) AS pending,COALESCE(SUM(attempt_count),0) AS attempts, \
              COALESCE(SUM(COALESCE(last_error_code,'')<>''),0) AS with_current_error, \
+             COALESCE(SUM(history_errors),0) AS history_error_events, \
+             COALESCE(SUM(history_errors>0),0) AS runs_with_history_errors, \
+             COALESCE(SUM(visible_status='committed' AND history_errors>0),0) AS committed_after_history_error, \
              COUNT(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis THEN 1 END) AS completion_samples, \
              COALESCE(CAST(AVG(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis \
                  THEN completed_at_unix_millis-created_at_unix_millis END) AS INTEGER),0) AS mean_completion_millis FROM visible"

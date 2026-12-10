@@ -663,6 +663,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const exhausted="automation-exhausted-"+suffix;
    assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(exhausted,"exhausted"))).status,200);
    const exhaustedInput=runInput(exhausted,"exhausted-run");
+   const recoverable="automation-recoverable-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(recoverable,"recoverable"))).status,200);
+   const recoverableInput=runInput(recoverable,"recoverable-run");
    await sql("CREATE TRIGGER fixture_fail_automation_task BEFORE INSERT ON crm_audit "+
      "WHEN NEW.action='activity_tasks.create' BEGIN SELECT RAISE(ABORT,'fixture task rollback'); END;");
    let failed: Awaited<ReturnType<typeof getRun>> | undefined;
@@ -681,7 +684,27 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
        // Seed elapsed backoff in the same native D1; no wall-clock sleeps.
        if(i<5)await sql("UPDATE crm_activity_automation_runs SET next_attempt_at_unix_millis=0 WHERE tenant=? AND task_id=?","tenant-a",failed.taskId);
      }
+     assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,recoverableInput)).status,503);
    }finally{await sql("DROP TRIGGER fixture_fail_automation_task");}
+   const recoverableRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:recoverable})).body.run;
+   assert.ok(recoverableRun);
+   assert.equal(recoverableRun.attemptCount,1n);
+   await sql("UPDATE crm_activity_automation_runs SET next_attempt_at_unix_millis=0 WHERE tenant=? AND task_id=?","tenant-a",recoverableRun.taskId);
+   const recoveredError=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,recoverableInput);
+   assert.equal(recoveredError.status,200,formatRpcFailure(recoveredError));
+   assert.equal(recoveredError.body.run?.status,2);
+   assert.equal(recoveredError.body.run?.attemptCount,2n);
+   assert.ok(!recoveredError.body.run?.lastErrorCode);
+   const errorSummaryQuery={ruleId,ruleVersion:1n,includeSummary:true,status:AutomationRunStatus.COMMITTED,page:{pageSize:1}};
+   const recoveredSummary=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,errorSummaryQuery);
+   assert.equal(recoveredSummary.status,200,formatRpcFailure(recoveredSummary));
+   assert.equal(recoveredSummary.body.summary?.historyErrorEvents,1n);
+   assert.equal(recoveredSummary.body.summary?.runsWithHistoryErrors,1n);
+   assert.equal(recoveredSummary.body.summary?.committedAfterHistoryError,1n);
+   assert.equal(recoveredSummary.body.summary?.withCurrentError,0n);
+   const hiddenErrors=await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,errorSummaryQuery);
+   assert.equal(hiddenErrors.body.summary?.historyErrorEvents,0n);
+   assert.equal(hiddenErrors.body.summary?.committedAfterHistoryError,0n);
    assert.ok(failed);
    assert.equal(failed.stepHistory.filter(step=>step.kind===4).length,5);
    assert.equal(failed.stepHistory.filter(step=>step.kind===8).length,5);
@@ -697,6 +720,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(cancelled.body.run?.status,3);
    assert.equal(cancelled.body.run?.disposition,9);
    assert.equal(cancelled.body.run?.canCancel,false);
+   const cancelledErrors=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{...errorSummaryQuery,status:AutomationRunStatus.CANCELLED});
+   assert.equal(cancelledErrors.status,200,formatRpcFailure(cancelledErrors));
+   assert.equal(cancelledErrors.body.summary?.historyErrorEvents,5n);
+   assert.equal(cancelledErrors.body.summary?.runsWithHistoryErrors,1n);
+   assert.equal(cancelledErrors.body.summary?.committedAfterHistoryError,0n);
    assert.equal((await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,cancelInput)).body.receipt?.replayed,true);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
      ruleId,interactionId:exhausted,receiptIdempotencyKey:cancelInput.precondition.idempotencyKey
@@ -1381,6 +1409,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const noActionSummary=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:no,includeSummary:true,status:AutomationRunStatus.NO_ACTION});
    assert.equal(noActionSummary.body.summary?.noAction,1n);
    assert.equal(noActionSummary.body.summary?.attempts,0n);
+   assert.equal(noActionSummary.body.summary?.historyErrorEvents,0n);
    assert.equal(noActionSummary.body.summary?.completionSamples,0n);
    const hiddenSummary=await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,summaryQuery);
    assert.equal(hiddenSummary.body.summary?.total,0n);
