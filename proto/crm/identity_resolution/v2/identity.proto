@@ -130,19 +130,31 @@ message MergePartyResponse {
   MergeOperation operation = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
-// Explicit acknowledgement of a new or changed original Support Case link.
-// The original Party and Account ownership is retained, not reassigned.
-message UnmergeCaseReference {
-  string case_id = 1;
-  string party_id = 2;
-  string account_id = 3;
-  int64 case_version = 4;
+// Exact original owner reference. Account-derived associations do not
+// assert that a commercial record belongs to a particular Party.
+enum UnmergeLinkKind {
+  UNMERGE_LINK_KIND_UNSPECIFIED = 0;
+  UNMERGE_LINK_KIND_ACCOUNT_CASE = 1;
+  UNMERGE_LINK_KIND_ACCOUNT_CONTRACT = 2;
+  UNMERGE_LINK_KIND_ACCOUNT_DEAL = 3;
+  UNMERGE_LINK_KIND_ACCOUNT_DOCUMENT = 4;
+  UNMERGE_LINK_KIND_ACCOUNT_ORDER = 5;
+  UNMERGE_LINK_KIND_SUPPORT_CASE = 6;
 }
-message UnmergeCaseReview {
-  repeated UnmergeCaseReference cases = 1;
+message UnmergeLinkReference {
+  UnmergeLinkKind kind = 1;
+  string resource_id = 2;
+  string party_id = 3;
+  string account_id = 4;
+  int64 resource_version = 5;
+  int64 account_version = 6;
+}
+message UnmergeLinkReview {
+  repeated UnmergeLinkReference links = 1;
   bool complete = 2;
   bool committed = 3;
   bool original_snapshot_available = 4;
+  crm.core.v2.PageInfo page_info = 5;
 }
 
 message UnmergePartyRequest {
@@ -151,7 +163,7 @@ message UnmergePartyRequest {
   int64 survivor_party_version = 3;
   string reason = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
-  repeated UnmergeCaseReference reviewed_cases = 6;
+  repeated UnmergeLinkReference reviewed_links = 6;
 }
 message UnmergePartyResponse {
   MergeOperation operation = 1;
@@ -160,6 +172,7 @@ message UnmergePartyResponse {
 message GetMergeOperationRequest {
   string operation_id = 1;
   optional string receipt_idempotency_key = 2;
+  crm.core.v2.PageRequest review_page = 3;
 }
 // Immutable, versioned inventory of the known direct owner reference kinds.
 // No resource payload or private compound source key is returned by this read.
@@ -172,7 +185,7 @@ message GetMergeOperationResponse {
   MergeOperation operation = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
   MergeReferenceSnapshot original_reference_snapshot = 3;
-  UnmergeCaseReview case_review = 4;
+  UnmergeLinkReview link_review = 4;
 }
 message ListMergeOperationsByPartyRequest {
   string party_id = 1;

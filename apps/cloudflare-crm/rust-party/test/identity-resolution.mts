@@ -72,6 +72,11 @@ export async function verifyIdentityResolution(
  const expectedReferences:{partyId:string;resourceKind:string;referenceCount:bigint}[]=[];
  const ownerQueries=[
    ["account","SELECT COUNT(*) AS n FROM crm_account_records WHERE tenant=? AND (primary_party=? OR EXISTS (SELECT 1 FROM json_each(state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=?))",true],
+   ["account_case","SELECT COUNT(*) AS n FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_case'",false],
+   ["account_contract","SELECT COUNT(*) AS n FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_contract'",false],
+   ["account_deal","SELECT COUNT(*) AS n FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_deal'",false],
+   ["account_document","SELECT COUNT(*) AS n FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_document'",false],
+   ["account_order","SELECT COUNT(*) AS n FROM crm_identity_account_link_scope WHERE tenant=? AND party_id=? AND resource_kind='account_order'",false],
    ["contact_point","SELECT COUNT(*) AS n FROM crm_contact_point_records WHERE tenant=? AND party_id=?",false],
    ["relationship","SELECT COUNT(*) AS n FROM crm_party_relationship_records WHERE tenant=? AND (from_party=? OR to_party=?)",true],
    ["consent","SELECT COUNT(*) AS n FROM crm_consent_records WHERE tenant=? AND party_id=?",false],

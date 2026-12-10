@@ -415,3 +415,5 @@ export { PreferenceChannel, PreferenceMode } from "../gen/crm/communications/v2/
 export type { ContactPreferenceSettings, QuietHoursRule } from "../gen/crm/communications/v2/communication_preferences_pb.js";
 
 export { SharedContactKind } from "../gen/crm/identity_resolution/v2/identity_pb.js";
+
+export { UnmergeLinkKind } from "../gen/crm/identity_resolution/v2/identity_pb.js";

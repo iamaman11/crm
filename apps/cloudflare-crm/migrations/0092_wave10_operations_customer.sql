@@ -92,45 +92,203 @@ BEGIN
 END;
 
 
--- W10C: review original Support links added or changed since the merge.
--- No Support/Account writes; the mapping remains in the original merge row.
-ALTER TABLE crm_identity_merge_records ADD COLUMN unmerge_case_review TEXT NOT NULL DEFAULT '[]'
- CHECK(json_valid(unmerge_case_review) AND json_type(unmerge_case_review)='array');
+-- Read-only scope of original Account memberships and owner records.
+-- Multiple memberships are evidence of an association, not a Party reassignment.
+CREATE VIEW crm_identity_account_membership AS
+ SELECT tenant,id AS account_id,version AS account_version,primary_party AS party_id
+ FROM crm_account_records
+ UNION
+ SELECT a.tenant,a.id,a.version,json_extract(j.value,'$.party_id')
+ FROM crm_account_records a JOIN json_each(a.state,'$.party_associations') j
+ WHERE json_extract(j.value,'$.party_id') IS NOT NULL;
 
-CREATE VIEW crm_identity_unmerge_case_review AS
- SELECT m.tenant,m.id AS operation_id,c.id AS case_id,c.party_id,
-        COALESCE(c.account_id,'') AS account_id,c.version AS case_version
+CREATE VIEW crm_identity_account_link_resources AS
+ SELECT tenant,id AS resource_id,account_id,version AS resource_version,'account_case' AS resource_kind
+ FROM crm_support_cases WHERE party_id IS NULL AND account_id IS NOT NULL
+ UNION ALL
+ SELECT tenant,id,account_id,version,'account_deal' FROM crm_sales_deal_records
+ UNION ALL
+ SELECT tenant,document_id,account_id,version,'account_document' FROM crm_document_heads
+ UNION ALL
+ SELECT tenant,order_id,account_id,version,'account_order' FROM crm_order_records
+ UNION ALL
+ SELECT e.tenant,e.contract_id,e.account_id,e.version,'account_contract'
+ FROM crm_contract_events e
+ WHERE NOT EXISTS(SELECT 1 FROM crm_contract_events n WHERE n.tenant=e.tenant
+   AND n.contract_id=e.contract_id AND n.version>e.version);
+
+CREATE VIEW crm_identity_account_link_scope AS
+ SELECT a.tenant,a.party_id,a.account_id,a.account_version,r.resource_kind,r.resource_id,r.resource_version
+ FROM crm_identity_account_membership a JOIN crm_identity_account_link_resources r
+ ON r.tenant=a.tenant AND r.account_id=a.account_id;
+
+DROP TRIGGER crm_identity_reference_capture;
+CREATE TRIGGER crm_identity_reference_capture AFTER INSERT ON crm_identity_merge_records
+WHEN NEW.status='active' BEGIN
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'account',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_account_records a ON a.tenant=NEW.tenant AND (a.primary_party=p.party_id OR EXISTS (SELECT 1 FROM json_each(a.state,'$.party_associations') j WHERE json_extract(j.value,'$.party_id')=p.party_id));
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'contact_point',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_contact_point_records a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'relationship',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_party_relationship_records a ON a.tenant=NEW.tenant AND (a.from_party=p.party_id OR a.to_party=p.party_id);
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'consent',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_consent_records a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'source_identity',json_array(a.source_id,a.external_id_sha256),a.party_version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_party_source_identities a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'source_field_observation',json_array(a.operation_key,a.field_path),1
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_party_source_field_observations a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'lead',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_sales_lead_records a ON a.tenant=NEW.tenant AND a.original_party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'lead_history',json_array(a.id,a.version),a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_sales_lead_events a ON a.tenant=NEW.tenant AND a.original_party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'support_case',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_support_cases a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'quality_evaluation',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_data_quality_evaluation_jobs a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'quality_finding',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_data_quality_findings a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'export_selection',json_array(a.job_id,a.manifest_position),1
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_customer_data_export_selection a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'import_row',json_array(a.job_id,a.row_position),a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_customer_data_import_rows a ON a.tenant=NEW.tenant AND json_extract(a.state,'$.prepared_party.party_id')=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'privacy_case',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_privacy_case_records a ON a.tenant=NEW.tenant AND (json_extract(a.state,'$.subject_binding.submitted_party_id')=p.party_id OR json_extract(a.state,'$.subject_binding.canonical_party_id')=p.party_id);
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'telegram_conversation',a.conversation_id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_telegram_conversations a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'candidate_case',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_identity_candidate_cases a ON a.tenant=NEW.tenant AND (a.left_party=p.party_id OR a.right_party=p.party_id);
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'legal_hold',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_privacy_legal_holds a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'communication_restriction',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_privacy_communication_restrictions a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'sync_outbound_ack',
+   a.source_id||':'||a.external_id_sha256||':'||a.party_version,a.party_version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_customer_data_sync_outbound a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,p.party_id,'enrichment_request',a.id,a.version
+ FROM (SELECT NEW.source_party AS party_id UNION ALL SELECT NEW.survivor_party) p
+ JOIN crm_enrichment_requests a ON a.tenant=NEW.tenant AND a.party_id=p.party_id;
+ INSERT INTO crm_identity_merge_original_references
+   (tenant,operation_id,party_id,resource_kind,record_key,observed_version)
+ SELECT NEW.tenant,NEW.id,l.party_id,l.resource_kind,
+   json_array(l.resource_id,l.account_id,l.account_version),l.resource_version
+ FROM crm_identity_account_link_scope l
+ WHERE l.tenant=NEW.tenant AND l.party_id IN (NEW.source_party,NEW.survivor_party);
+ INSERT INTO crm_identity_merge_reference_snapshots(tenant,operation_id,scope_version)
+ VALUES(NEW.tenant,NEW.id,1);
+END;
+
+-- Keep the committed review in the original merge row. NULL means legacy,
+-- not fabricated empty evidence. The 512 KiB byte bound protects D1's row
+-- size; there is no 100-record business limit. Reads use keyset pages.
+ALTER TABLE crm_identity_merge_records ADD COLUMN unmerge_link_review TEXT
+ CHECK(unmerge_link_review IS NULL OR (json_valid(unmerge_link_review) AND json_type(unmerge_link_review)='array'
+   AND length(CAST(unmerge_link_review AS BLOB))<=524288));
+
+CREATE VIEW crm_identity_unmerge_link_review AS
+ SELECT m.tenant,m.id AS operation_id,'support_case' AS resource_kind,c.id AS resource_id,c.party_id,
+        COALESCE(c.account_id,'') AS account_id,c.version AS resource_version,
+        COALESCE(a.version,0) AS account_version
  FROM crm_identity_merge_records m
- JOIN crm_support_cases c ON c.tenant=m.tenant
-   AND c.party_id IN (m.source_party,m.survivor_party)
+ JOIN crm_support_cases c ON c.tenant=m.tenant AND c.party_id IN (m.source_party,m.survivor_party)
+ LEFT JOIN crm_account_records a ON a.tenant=c.tenant AND a.id=c.account_id
  WHERE m.status='active' AND NOT EXISTS (
    SELECT 1 FROM crm_identity_merge_original_references r
    WHERE r.tenant=m.tenant AND r.operation_id=m.id
      AND r.resource_kind='support_case' AND r.party_id=c.party_id
      AND r.record_key=c.id AND r.observed_version=c.version
+ )
+ UNION ALL
+ SELECT m.tenant,m.id,l.resource_kind,l.resource_id,l.party_id,l.account_id,l.resource_version,l.account_version
+ FROM crm_identity_merge_records m JOIN crm_identity_account_link_scope l
+ ON l.tenant=m.tenant AND l.party_id IN (m.source_party,m.survivor_party)
+ WHERE m.status='active' AND NOT EXISTS (
+   SELECT 1 FROM crm_identity_merge_original_references r
+   WHERE r.tenant=m.tenant AND r.operation_id=m.id AND r.resource_kind=l.resource_kind
+     AND r.party_id=l.party_id AND r.record_key=json_array(l.resource_id,l.account_id,l.account_version)
+     AND r.observed_version=l.resource_version
  );
 
--- Compare the exact reviewed set in the same SQLite update transaction.
--- A newly created/changed Case between read and commit fails closed.
-CREATE TRIGGER crm_identity_unmerge_case_review_guard
+-- The original canonical-edge UPDATE is the sole business mutation.
+-- The exact set is checked atomically against current original owner versions.
+CREATE TRIGGER crm_identity_unmerge_link_review_guard
  BEFORE UPDATE ON crm_identity_merge_records WHEN NEW.status='unmerged'
  BEGIN
- SELECT CASE WHEN json_array_length(NEW.unmerge_case_review)>100
-  OR json_array_length(NEW.unmerge_case_review) != (
-     SELECT COUNT(*) FROM crm_identity_unmerge_case_review v
+ SELECT CASE WHEN NEW.unmerge_link_review IS NULL
+  OR json_array_length(NEW.unmerge_link_review) != (
+     SELECT COUNT(*) FROM crm_identity_unmerge_link_review v
      WHERE v.tenant=OLD.tenant AND v.operation_id=OLD.id)
   OR EXISTS (
-     SELECT 1 FROM crm_identity_unmerge_case_review v
+     SELECT 1 FROM crm_identity_unmerge_link_review v
      WHERE v.tenant=OLD.tenant AND v.operation_id=OLD.id AND NOT EXISTS (
-       SELECT 1 FROM json_each(NEW.unmerge_case_review) j
-       WHERE json_extract(j.value,'$.case_id')=v.case_id
+       SELECT 1 FROM json_each(NEW.unmerge_link_review) j
+       WHERE json_extract(j.value,'$.resource_kind')=v.resource_kind
+         AND json_extract(j.value,'$.resource_id')=v.resource_id
          AND json_extract(j.value,'$.party_id')=v.party_id
          AND json_extract(j.value,'$.account_id')=v.account_id
-         AND json_extract(j.value,'$.case_version')=v.case_version
+         AND json_extract(j.value,'$.resource_version')=v.resource_version
+         AND json_extract(j.value,'$.account_version')=v.account_version
      ))
- THEN RAISE(ABORT,'IDENTITY_UNMERGE_CASE_REVIEW_CHANGED') END;
+ THEN RAISE(ABORT,'IDENTITY_UNMERGE_LINK_REVIEW_CHANGED') END;
  END;
-CREATE TRIGGER crm_identity_unmerge_case_review_create_guard
- BEFORE INSERT ON crm_identity_merge_records
- WHEN json_array_length(NEW.unmerge_case_review)!=0
- BEGIN SELECT RAISE(ABORT,'IDENTITY_UNMERGE_CASE_REVIEW_INVALID'); END;
+CREATE TRIGGER crm_identity_unmerge_link_review_create_guard
+ BEFORE INSERT ON crm_identity_merge_records WHEN NEW.unmerge_link_review IS NOT NULL
+ BEGIN SELECT RAISE(ABORT,'IDENTITY_UNMERGE_LINK_REVIEW_INVALID'); END;

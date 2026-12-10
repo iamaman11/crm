@@ -557,16 +557,45 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 source_version: input.source_party_version,
                 survivor_version: input.survivor_party_version,
                 reason: input.reason,
-                reviewed_cases: input
-                    .reviewed_cases
+                reviewed_links: input
+                    .reviewed_links
                     .into_iter()
-                    .map(|case| identity_resolution::UnmergeCaseReference {
-                        case_id: case.case_id,
-                        party_id: case.party_id,
-                        account_id: case.account_id,
-                        case_version: case.case_version,
+                    .map(|link| {
+                        let resource_kind = match link.kind {
+                            buffa::EnumValue::Known(
+                                identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_CASE,
+                            ) => identity_resolution::UnmergeLinkKind::AccountCase,
+                            buffa::EnumValue::Known(
+                                identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_CONTRACT,
+                            ) => identity_resolution::UnmergeLinkKind::AccountContract,
+                            buffa::EnumValue::Known(
+                                identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_DEAL,
+                            ) => identity_resolution::UnmergeLinkKind::AccountDeal,
+                            buffa::EnumValue::Known(
+                                identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_DOCUMENT,
+                            ) => identity_resolution::UnmergeLinkKind::AccountDocument,
+                            buffa::EnumValue::Known(
+                                identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_ORDER,
+                            ) => identity_resolution::UnmergeLinkKind::AccountOrder,
+                            buffa::EnumValue::Known(
+                                identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_SUPPORT_CASE,
+                            ) => identity_resolution::UnmergeLinkKind::SupportCase,
+                            _ => {
+                                return Err(ConnectError::invalid_argument(
+                                    "IDENTITY_UNMERGE_LINK_KIND_INVALID",
+                                ));
+                            }
+                        };
+                        Ok(identity_resolution::UnmergeLinkReference {
+                            resource_kind,
+                            resource_id: link.resource_id,
+                            party_id: link.party_id,
+                            account_id: link.account_id,
+                            resource_version: link.resource_version,
+                            account_version: link.account_version,
+                        })
                     })
-                    .collect(),
+                    .collect::<std::result::Result<Vec<_>, ConnectError>>()?,
             },
             &pre.idempotency_key,
             &self.request_id,
@@ -639,31 +668,89 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                     ..Default::default()
                 },
             );
-        let review = identity_resolution::unmerge_case_review(&db, &self.actor.tenant, &operation)
-            .await
-            .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
-        let case_review = identity_wire::UnmergeCaseReview {
-            cases: review
-                .cases
+        let size = if req.review_page.page_size == 0 {
+            100
+        } else {
+            req.review_page.page_size
+        };
+        if size > 100 {
+            return Err(ConnectError::invalid_argument("review page_size exceeds 100"));
+        }
+        let token = &req.review_page.page_token;
+        let after: (String, String, String) = if token.is_empty() {
+            (String::new(), String::new(), String::new())
+        } else {
+            let value: (String, String, String) = serde_json::from_str(token)
+                .map_err(|_| ConnectError::invalid_argument("invalid review page_token"))?;
+            if !matches!(
+                value.0.as_str(),
+                "account_case" | "account_contract" | "account_deal"
+                    | "account_document" | "account_order" | "support_case"
+            ) {
+                return Err(ConnectError::invalid_argument("invalid review page_token"));
+            }
+            PartyV3Service::valid_id(&value.1)?;
+            PartyV3Service::valid_id(&value.2)?;
+            value
+        };
+        let review = identity_resolution::unmerge_link_review(
+            &db,
+            &self.actor.tenant,
+            &operation,
+            (&after.0, &after.1, &after.2),
+            size as usize,
+        )
+        .await
+        .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
+        let link_review = identity_wire::UnmergeLinkReview {
+            links: review
+                .links
                 .into_iter()
-                .map(|case| identity_wire::UnmergeCaseReference {
-                    case_id: case.case_id,
-                    party_id: case.party_id,
-                    account_id: case.account_id,
-                    case_version: case.case_version,
+                .map(|link| identity_wire::UnmergeLinkReference {
+                    kind: match link.resource_kind {
+                        identity_resolution::UnmergeLinkKind::AccountCase => {
+                            identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_CASE
+                        }
+                        identity_resolution::UnmergeLinkKind::AccountContract => {
+                            identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_CONTRACT
+                        }
+                        identity_resolution::UnmergeLinkKind::AccountDeal => {
+                            identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_DEAL
+                        }
+                        identity_resolution::UnmergeLinkKind::AccountDocument => {
+                            identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_DOCUMENT
+                        }
+                        identity_resolution::UnmergeLinkKind::AccountOrder => {
+                            identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_ACCOUNT_ORDER
+                        }
+                        identity_resolution::UnmergeLinkKind::SupportCase => {
+                            identity_wire::UnmergeLinkKind::UNMERGE_LINK_KIND_SUPPORT_CASE
+                        }
+                    }
+                    .into(),
+                    resource_id: link.resource_id,
+                    party_id: link.party_id,
+                    account_id: link.account_id,
+                    resource_version: link.resource_version,
+                    account_version: link.account_version,
                     ..Default::default()
                 })
                 .collect(),
             complete: review.complete,
             committed: review.committed,
             original_snapshot_available: snapshot.is_some(),
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: review.next,
+                ..Default::default()
+            })
+            .into(),
             ..Default::default()
         };
         RpcResponse::ok(identity_wire::GetMergeOperationResponse {
             operation: Some(Self::merge_wire(&operation)).into(),
             confirmed_mutation: confirmed_mutation.into(),
             original_reference_snapshot: snapshot.into(),
-            case_review: Some(case_review).into(),
+            link_review: Some(link_review).into(),
             ..Default::default()
         })
     }
