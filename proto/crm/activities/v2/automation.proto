@@ -446,7 +446,59 @@ message DecideAutomationApprovalResponse {
   crm.core.v2.MutationReceipt receipt = 2;
   AutomationApprovalDecisionEvidence evidence = 3;
 }
+// Synthetic facts are inputs to the pure planner, not owner events or writes.
+message AutomationSimulationDealChange {
+  string action = 1;
+  optional string previous_stage_id = 2;
+  string stage_id = 3;
+  optional string previous_status = 4;
+  string status = 5;
+}
+message AutomationSimulationDeal {
+  string deal_id = 1;
+  string account_id = 2;
+  int64 source_version = 3;
+  // Absent: created. Present: changed.
+  AutomationSimulationDealChange change = 4;
+}
+message SimulateAutomationRuleRequest {
+  string rule_id = 1;
+  int64 version = 2;
+  // Exactly one input: a readable immutable interaction or synthetic deal facts.
+  string interaction_id = 3;
+  AutomationSimulationDeal deal = 4;
+}
+enum AutomationSimulationEligibility {
+  AUTOMATION_SIMULATION_ELIGIBILITY_UNSPECIFIED = 0;
+  AUTOMATION_SIMULATION_ELIGIBILITY_ELIGIBLE = 1;
+  AUTOMATION_SIMULATION_ELIGIBILITY_RULE_DISABLED = 2;
+  AUTOMATION_SIMULATION_ELIGIBILITY_SOURCE_INELIGIBLE = 3;
+}
+message SimulateAutomationRuleResponse {
+  string rule_id = 1;
+  int64 version = 2;
+  bool synthetic = 3;
+  AutomationSimulationEligibility eligibility = 4;
+  AutomationConditionOutcome condition_outcome = 5;
+  repeated AutomationConditionGroupEvidence condition_evidence = 6;
+  // Candidate identity only, not a created Task or an execution receipt.
+  string task_id = 7;
+  bool action_planned = 8;
+  string task_subject = 9;
+  string assignee_email = 10;
+  int64 due_after_seconds = 11;
+  int64 wait_after_seconds = 12;
+  bool approval_required = 13;
+  // Advisory dependency checks at read time. Execution rechecks authority.
+  bool current_revision = 14;
+  bool publisher_authorized = 15;
+  bool assignee_active = 16;
+  bool approvers_active = 17;
+}
 service AutomationService {
+  rpc SimulateAutomationRule(SimulateAutomationRuleRequest) returns (SimulateAutomationRuleResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc DecideAutomationApproval(DecideAutomationApprovalRequest) returns (DecideAutomationApprovalResponse) {
     option idempotency_level = IDEMPOTENT;
   }

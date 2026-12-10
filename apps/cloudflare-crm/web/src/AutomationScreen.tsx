@@ -1,8 +1,8 @@
 import {useCallback,useState} from "react";
 import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
-  AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome} from "@ultimate-crm/client/cloudflare";
-import type {AutomationRule,AutomationRun} from "@ultimate-crm/client/cloudflare";
+  AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility} from "@ultimate-crm/client/cloudflare";
+import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse} from "@ultimate-crm/client/cloudflare";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
@@ -213,6 +213,95 @@ function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
 
 // The screen is ONLY a generated Connect/Rust projection. No browser rule
 // interpreter, callback that mutates Tasks, tenant field, or stored second state.
+function simulationOutcome(value:AutomationConditionOutcome) {
+  switch(value) {
+    case AutomationConditionOutcome.MATCHED:return "Условия выполнены";
+    case AutomationConditionOutcome.FALSE:return "Условия не выполнены";
+    case AutomationConditionOutcome.UNKNOWN:return "Недостаточно данных";
+    default:return "Условия не оценивались";
+  }
+}
+function RuleSimulation({rule,interactionId}:{rule:AutomationRule;interactionId:string}) {
+  const interaction=rule.trigger===AutomationTrigger.INTERACTION_CREATED;
+  const changed=rule.trigger===AutomationTrigger.DEAL_CHANGED;
+  const [open,setOpen]=useState(false);
+  const [sourceId,setSourceId]=useState(interaction?interactionId:"");
+  const [accountId,setAccountId]=useState("");
+  const [version,setVersion]=useState(changed?"2":"1");
+  const [action,setAction]=useState("moved");
+  const [previousStage,setPreviousStage]=useState("");
+  const [stage,setStage]=useState("");
+  const [previousStatus,setPreviousStatus]=useState("");
+  const [status,setStatus]=useState("");
+  const [result,setResult]=useState<SimulateAutomationRuleResponse>();
+  const [error,setError]=useState("");
+  const [busy,setBusy]=useState(false);
+  if(!interaction&&!changed&&rule.trigger!==AutomationTrigger.DEAL_CREATED)return null;
+  const simulate=async()=>{
+    setBusy(true);setError("");setResult(undefined);
+    try {
+      const response=await api.automations.simulateAutomationRule({
+        ruleId:rule.ruleId,version:rule.version,
+        ...(interaction?{interactionId:sourceId.trim()}:{deal:{
+          dealId:sourceId.trim(),accountId:accountId.trim(),sourceVersion:BigInt(version),
+          ...(changed?{change:{action,stageId:stage.trim(),status:status.trim(),
+            ...(previousStage.trim()?{previousStageId:previousStage.trim()}:{}),
+            ...(previousStatus.trim()?{previousStatus:previousStatus.trim()}:{}),
+          }}:{})
+        }})
+      });
+      setResult(response);
+    } catch (failure) {
+      setError(failure instanceof Error?failure.message:"Не удалось выполнить симуляцию");
+    } finally {setBusy(false);}
+  };
+  return <section aria-label="Симуляция правила">
+    <Button variant="secondary" onClick={()=>setOpen(value=>!value)}>
+      {open?"Скрыть симуляцию":"Симуляция правила"}
+    </Button>
+    {open&&<form aria-label="Проверка без записи" onChange={()=>{setResult(undefined);setError("");}}
+      onSubmit={event=>{event.preventDefault();void simulate();}}>
+      <p>Проверка версии {rule.version.toString()} без создания запуска, задачи или квитанции.
+        {interaction?" Используйте доступное взаимодействие.":" Введите синтетические факты; они не читают и не изменяют сделку."}</p>
+      <TextField label={interaction?"Взаимодействие для симуляции":"ID условной сделки"} value={sourceId}
+        required disabled={busy} onChange={event=>setSourceId(event.target.value)}/>
+      {!interaction&&<>
+        <TextField label="ID условного клиента" value={accountId} required disabled={busy}
+          onChange={event=>setAccountId(event.target.value)}/>
+        <TextField label="Версия события" value={version} required disabled={busy}
+          onChange={event=>setVersion(event.target.value)}/>
+      </>}
+      {changed&&<>
+        <SelectField label="Вид изменения" value={action} disabled={busy} onChange={event=>setAction(event.target.value)}>
+          <option value="updated">Изменение</option><option value="moved">Переход</option>
+          <option value="closed">Закрытие</option><option value="reopened">Повторное открытие</option>
+        </SelectField>
+        <TextField label="Предыдущий этап (если известен)" value={previousStage} disabled={busy}
+          onChange={event=>setPreviousStage(event.target.value)}/>
+        <TextField label="Текущий этап" value={stage} required disabled={busy} onChange={event=>setStage(event.target.value)}/>
+        <TextField label="Предыдущий статус (если известен)" value={previousStatus} disabled={busy}
+          onChange={event=>setPreviousStatus(event.target.value)}/>
+        <TextField label="Текущий статус" value={status} required disabled={busy} onChange={event=>setStatus(event.target.value)}/>
+      </>}
+      <Button type="submit" disabled={busy||!sourceId.trim()||(!interaction&&!accountId.trim())}>Проверить без записи</Button>
+      {error&&<p role="alert">{error}</p>}
+      {result&&<div role="status">
+        <p>{result.eligibility===AutomationSimulationEligibility.RULE_DISABLED?"Правило отключено":
+          result.eligibility===AutomationSimulationEligibility.SOURCE_INELIGIBLE?"Источник не подходит":simulationOutcome(result.conditionOutcome)}</p>
+        <p>{result.actionPlanned?"Планируется создание задачи (не выполнено)":"Действие не планируется"}</p>
+        {result.actionPlanned&&<p>{result.taskSubject} · {result.assigneeEmail} · срок {result.dueAfterSeconds.toString()} сек.
+          · ожидание {result.waitAfterSeconds.toString()} сек. · {result.approvalRequired?"нужно согласование":"без согласования"}</p>}
+        {result.conditionEvidence.map((group,index)=><p key={index}>Группа {index+1}: {group.predicateOutcomes.map(simulationOutcome).join(" / ")}</p>)}
+        <p>Проверка зависимостей: {result.currentRevision?"текущая версия":"историческая версия"} ·
+          {result.publisherAuthorized?" полномочия автора действуют":" полномочия автора не подтверждены"} ·
+          {result.assigneeActive?" исполнитель активен":" исполнитель недоступен"} ·
+          {result.approversActive?" согласующие доступны":" согласующий недоступен"}.</p>
+        <p>Результат не является разрешением на исполнение. Реальный запуск заново проверит права и источник.</p>
+      </div>}
+    </form>}
+  </section>;
+}
+
 export function AutomationScreen({initialInteractionId="",initialScheduleAccountId=""}:{initialInteractionId?:string;initialScheduleAccountId?:string}) {
   const [ruleCursor,setRuleCursor]=useState("");
   const [runCursor,setRunCursor]=useState("");
@@ -399,6 +488,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               Выполнить для взаимодействия
             </Button>}
         </>}
+        <RuleSimulation key={rule.ruleId+":"+rule.version.toString()} rule={rule} interactionId={interactionId}/>
         <p><Button variant="secondary" disabled={runs.busy} onClick={()=>{
           setRunFilter(rule.ruleId);setRunCursor("");
         }}>История этого правила</Button></p>

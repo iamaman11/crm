@@ -1180,6 +1180,133 @@ async fn verify_run_request(
     }
 }
 
+/// Simulation accepts only immutable representative reads and synthetic facts.
+pub(super) enum PreviewSource<'a> {
+    Interaction(&'a str),
+    DealCreated {
+        deal_id: &'a str,
+        account_id: &'a str,
+        source_version: i64,
+    },
+    DealChanged {
+        deal_id: &'a str,
+        account_id: &'a str,
+        source_version: i64,
+        facts: DealChangeFacts<'a>,
+    },
+}
+
+pub(super) struct RulePreview {
+    pub rule: RuleRow,
+    pub plan: Option<crm_activities::automation::PlannedAutomationTask>,
+    pub synthetic: bool,
+    pub current_revision: bool,
+    pub publisher_authorized: bool,
+    pub assignee_active: bool,
+    pub approvers_active: bool,
+}
+
+pub(super) async fn simulate(
+    db: &D1Database,
+    principal: &access::Actor,
+    rule_name: &str,
+    version: i64,
+    source: PreviewSource<'_>,
+) -> Result<RulePreview, ConnectError> {
+    let tenant = &principal.tenant;
+    let id = rule_id(rule_name)?;
+    let rule = get_version(db, tenant, id.as_str(), version)
+        .await?
+        .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RULE_NOT_FOUND"))?;
+    let domain = check(&wire_input(&rule), version)?;
+    let now = now_nanos();
+    let synthetic = !matches!(&source, PreviewSource::Interaction(_));
+    let plan = match source {
+        PreviewSource::Interaction(interaction_id) => {
+            crm_activities::interactions::validate_identifier(interaction_id)
+                .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_ID_INVALID"))?;
+            let original = activity_interactions::get_visible(db, principal, interaction_id)
+                .await
+                .map_err(|_| storage())?
+                .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND"))?;
+            domain.plan(AutomationSource::InteractionCreated(&original), now)
+        }
+        PreviewSource::DealCreated {
+            deal_id,
+            account_id,
+            source_version,
+        } => domain.plan(
+            AutomationSource::DealCreated {
+                deal_id,
+                account_id,
+                source_version,
+            },
+            now,
+        ),
+        PreviewSource::DealChanged {
+            deal_id,
+            account_id,
+            source_version,
+            facts,
+        } => domain.plan(
+            AutomationSource::DealChanged {
+                deal_id,
+                account_id,
+                source_version,
+                facts,
+            },
+            now,
+        ),
+    }
+    .map_err(|error| invalid_code(error.code))?;
+    let current_revision = get(db, tenant, id.as_str())
+        .await?
+        .is_some_and(|current| current.version == version);
+    let publisher_authorized = bind(
+        db,
+        "SELECT version FROM crm_activity_automation_rule_authority WHERE tenant=? AND rule_id=? AND version=?",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(id.as_str()),
+            JsValue::from_f64(version as f64),
+        ],
+    )
+    .map_err(|_| storage())?
+    .first::<serde_json::Value>(None)
+    .await
+    .map_err(|_| storage())?
+    .is_some();
+    let assignee_active = super::access_members::valid_assignee(db, tenant, &rule.assignee_email)
+        .await
+        .map_err(|_| storage())?;
+    let mut approvers_active = true;
+    if rule.approval_mode != "none" {
+        for email in [
+            &rule.first_approver,
+            &rule.second_approver,
+            &rule.approval_escalation_approver,
+        ] {
+            if !email.is_empty()
+                && !super::access_members::get(db, tenant, email)
+                    .await
+                    .map_err(|_| storage())?
+                    .is_some_and(|member| member.active == 1 && member.role == "admin")
+            {
+                approvers_active = false;
+            }
+        }
+    }
+    Ok(RulePreview {
+        rule,
+        plan,
+        synthetic,
+        current_revision,
+        publisher_authorized,
+        assignee_active,
+        approvers_active,
+    })
+}
+
 pub(super) async fn execute_interaction(
     db: &D1Database,
     principal: &access::Actor,

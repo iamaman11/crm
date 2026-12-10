@@ -11,6 +11,103 @@ use crm_activities::automation::{
 
 impl auto_wire::AutomationService for AutomationV2Service {
     #[worker::send]
+    async fn simulate_automation_rule(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, auto_wire::SimulateAutomationRuleRequest>,
+    ) -> ServiceResult<auto_wire::SimulateAutomationRuleResponse> {
+        let input = req.to_owned_message();
+        let source = match (input.interaction_id.is_empty(), input.deal.as_option()) {
+            (false, None) => automation::PreviewSource::Interaction(&input.interaction_id),
+            (true, Some(deal)) => match deal.change.as_option() {
+                None => automation::PreviewSource::DealCreated {
+                    deal_id: &deal.deal_id,
+                    account_id: &deal.account_id,
+                    source_version: deal.source_version,
+                },
+                Some(change) => automation::PreviewSource::DealChanged {
+                    deal_id: &deal.deal_id,
+                    account_id: &deal.account_id,
+                    source_version: deal.source_version,
+                    facts: crm_activities::automation::DealChangeFacts {
+                        action: &change.action,
+                        previous_stage_id: change.previous_stage_id.as_deref(),
+                        stage_id: &change.stage_id,
+                        previous_status: change.previous_status.as_deref(),
+                        status: &change.status,
+                    },
+                },
+            },
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "AUTOMATION_SIMULATION_SOURCE_REQUIRED",
+                ));
+            }
+        };
+        let preview = automation::simulate(
+            &self.d1()?,
+            &self.actor,
+            &input.rule_id,
+            input.version,
+            source,
+        )
+        .await?;
+        use auto_wire::AutomationSimulationEligibility as Eligibility;
+        let eligibility = if preview.rule.enabled != 1 {
+            Eligibility::AUTOMATION_SIMULATION_ELIGIBILITY_RULE_DISABLED
+        } else if preview.plan.is_some() {
+            Eligibility::AUTOMATION_SIMULATION_ELIGIBILITY_ELIGIBLE
+        } else {
+            Eligibility::AUTOMATION_SIMULATION_ELIGIBILITY_SOURCE_INELIGIBLE
+        };
+        use auto_wire::AutomationConditionOutcome as Outcome;
+        let outcome = |value: ConditionOutcome| match value {
+            ConditionOutcome::Matched => Outcome::AUTOMATION_CONDITION_OUTCOME_MATCHED,
+            ConditionOutcome::False => Outcome::AUTOMATION_CONDITION_OUTCOME_FALSE,
+            ConditionOutcome::Unknown => Outcome::AUTOMATION_CONDITION_OUTCOME_UNKNOWN,
+        };
+        let action_planned = preview
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.condition_outcome == ConditionOutcome::Matched);
+        let mut response = auto_wire::SimulateAutomationRuleResponse {
+            rule_id: preview.rule.rule_id,
+            version: preview.rule.version,
+            synthetic: preview.synthetic,
+            eligibility: eligibility.into(),
+            action_planned,
+            current_revision: preview.current_revision,
+            publisher_authorized: preview.publisher_authorized,
+            assignee_active: preview.assignee_active,
+            approvers_active: preview.approvers_active,
+            ..Default::default()
+        };
+        if let Some(plan) = preview.plan {
+            response.condition_outcome = outcome(plan.condition_outcome).into();
+            response.condition_evidence = plan
+                .condition_evidence
+                .into_iter()
+                .map(|group| auto_wire::AutomationConditionGroupEvidence {
+                    predicate_outcomes: group
+                        .into_iter()
+                        .map(|value| outcome(value).into())
+                        .collect(),
+                    ..Default::default()
+                })
+                .collect();
+            response.task_id = plan.task_id.as_str().to_owned();
+            if action_planned {
+                response.task_subject = plan.subject;
+                response.assignee_email = preview.rule.assignee_email;
+                response.due_after_seconds = preview.rule.due_after_seconds;
+                response.wait_after_seconds = preview.rule.wait_after_seconds;
+                response.approval_required = preview.rule.approval_mode != "none";
+            }
+        }
+        RpcResponse::ok(response)
+    }
+
+    #[worker::send]
     async fn put_automation_rule(
         &self,
         _ctx: RequestContext,

@@ -50,9 +50,9 @@ export type { PartyRelationship } from "../gen/crm/party_relationships/v2/relati
 export type { Task } from "../gen/crm/activities/v2/task_pb.js";
 export type { Member, Team } from "../gen/crm/access/v2/member_pb.js";
 export type { Interaction } from "../gen/crm/activities/v2/interaction_pb.js";
-export type { AutomationRule, AutomationRun, AutomationApprovalGate } from "../gen/crm/activities/v2/automation_pb.js";
+export type { AutomationRule, AutomationRun, AutomationApprovalGate, SimulateAutomationRuleResponse } from "../gen/crm/activities/v2/automation_pb.js";
 export { AutomationTrigger, AutomationCalendarFrequency, AutomationRunStatus, AutomationRunDisposition, AutomationApprovalMode,
-  AutomationApprovalDecision, AutomationApprovalGateStatus, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome } from "../gen/crm/activities/v2/automation_pb.js";
+  AutomationApprovalDecision, AutomationApprovalGateStatus, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome, AutomationSimulationEligibility } from "../gen/crm/activities/v2/automation_pb.js";
 export type { Lead } from "../gen/crm/sales/v2/lead_pb.js";
 export { LeadStatus } from "../gen/crm/sales/v2/lead_pb.js";
 export type { Deal, DealCapabilities, OpportunityParticipant } from "../gen/crm/sales/v2/deal_pb.js";

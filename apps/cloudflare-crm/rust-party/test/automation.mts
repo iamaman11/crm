@@ -1130,6 +1130,31 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
      ...dealCreationInput(dealId,accountId,contactId),name:"W8 condition source",precondition:key("deal")
    })).status,200);
+   const simulationCounts=()=>sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_runs WHERE tenant='tenant-a') runs,(SELECT COUNT(*) FROM crm_activity_automation_run_requests WHERE tenant='tenant-a') requests,(SELECT COUNT(*) FROM crm_activity_task_records WHERE tenant='tenant-a') tasks,(SELECT COUNT(*) FROM crm_activity_task_receipts WHERE tenant='tenant-a') receipts,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id='tenant-a') audit");
+   const beforeSimulation=await simulationCounts();
+   const simulatedYes=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:yes,version:1n,deal:{dealId,accountId,sourceVersion:1n}
+   });
+   const simulatedNo=await fixtureRpc(dispatch,automation.simulateAutomationRule,admin,{
+     ruleId:no,version:1n,deal:{dealId,accountId,sourceVersion:1n}
+   });
+   assert.equal(simulatedYes.status,200,formatRpcFailure(simulatedYes));
+   assert.equal(simulatedNo.status,200,formatRpcFailure(simulatedNo));
+   assert.equal(simulatedYes.body.synthetic,true);
+   assert.equal(simulatedYes.body.actionPlanned,true);
+   assert.equal(simulatedNo.body.actionPlanned,false);
+   assert.equal(simulatedYes.body.conditionOutcome,1);
+   assert.equal(simulatedNo.body.conditionOutcome,2);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.simulateAutomationRule,admin,{
+     ruleId:yes,version:1n,deal:{dealId,accountId,sourceVersion:1n}
+   })).body,simulatedYes.body);
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,tenantB,{
+     ruleId:yes,version:1n,deal:{dealId,accountId,sourceVersion:1n}
+   })).status,404);
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,admin,{
+     ruleId:yes,version:1n
+   })).status,400);
+   assert.deepEqual(await simulationCounts(),beforeSimulation);
    const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
    await tick();await tick();
    const get=(ruleId:string)=>fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
@@ -1137,6 +1162,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    });
    const matched=(await get(yes)).body.run,skipped=(await get(no)).body.run;
    assert.ok(matched&&skipped);
+   assert.equal(simulatedYes.body.taskId,matched.taskId);
+   assert.equal(simulatedNo.body.taskId,skipped.taskId);
+   assert.deepEqual(simulatedYes.body.conditionEvidence,matched.conditionEvidence);
+   assert.deepEqual(simulatedNo.body.conditionEvidence,skipped.conditionEvidence);
    assert.equal(matched.status,2);
    assert.equal(matched.conditionEvidenceAvailable,true);
    assert.deepEqual(matched.conditionEvidence.map(group=>group.predicateOutcomes),[[1],[2,1]]);
@@ -1157,8 +1186,19 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,{
      interactionId:sourceId,accountId,kind:1,text:"W8 unknown fact",occurredAt:{seconds:1700000000n,nanos:0},precondition:key("source")
    })).status,200);
+   const unknownBefore=await simulationCounts();
+   const simulatedUnknown=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:unknownRule,version:1n,interactionId:sourceId
+   });
+   assert.equal(simulatedUnknown.status,200,formatRpcFailure(simulatedUnknown));
+   assert.equal(simulatedUnknown.body.synthetic,false);
+   assert.equal(simulatedUnknown.body.conditionOutcome,3);
+   assert.equal(simulatedUnknown.body.actionPlanned,false);
+   assert.deepEqual(await simulationCounts(),unknownBefore);
    const request={ruleId:unknownRule,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("run")};
    const unknown=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
+   assert.equal(simulatedUnknown.body.taskId,unknown.body.run?.taskId);
+   assert.deepEqual(simulatedUnknown.body.conditionEvidence,unknown.body.run?.conditionEvidence);
    assert.equal(unknown.status,200,formatRpcFailure(unknown));
    assert.equal(unknown.body.run?.status,4);assert.equal(unknown.body.run?.disposition,14);
    assert.equal(unknown.body.run?.conditionEvidenceAvailable,true);

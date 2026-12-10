@@ -63,6 +63,12 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const executeButton=page.getByRole("region",{name:"Правила автоматизации"})
      .getByRole("button",{name:"Выполнить для взаимодействия",exact:true});
    await expect(executeButton).toHaveCount(1);
+   const preview=page.getByRole("region",{name:"Симуляция правила"});
+   await preview.getByRole("button",{name:"Симуляция правила",exact:true}).click();
+   await expect(preview.getByLabel("Взаимодействие для симуляции")).toHaveValue(sourceId);
+   await preview.getByRole("button",{name:"Проверить без записи",exact:true}).click();
+   await expect(preview.getByRole("status")).toContainText("Планируется создание задачи (не выполнено)");
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?",tenantA,autoRuleId))[0]?.n,0);
    await mutation(executeButton,AutomationService.method.runInteractionAutomation);
    const autoRun=(await sql("SELECT task_id,status,task_request_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND interaction_id=?",tenantA,autoRuleId,sourceId))[0];
    assert.ok(autoRun);
