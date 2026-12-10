@@ -4321,6 +4321,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await reloadDocument();
        await expect(page.getByRole("region",{name:"Настройки рабочей области"})).toContainText("CRM "+runId);
        await expect(page.locator("[data-workspace-locale]")).toHaveAttribute("data-workspace-locale","pl-PL");
+       const adminAudit=page.getByRole("region",{name:"Журнал администрирования"});
+       await adminAudit.getByLabel("Область журнала").selectOption("1");
+       await expect(adminAudit.getByRole("list",{name:"Подтверждённые операции"})).toContainText("Публикация настроек");
        const publishedList=page.getByRole("list",{name:"Опубликованные версии"});
        await expect(publishedList).toContainText("CRM "+runId);
        const publishedBeforeRead=await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA);
@@ -4331,6 +4334,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceViewer.goto(base+"/#admin-studio");
        await expect(workspaceViewer.getByRole("region",{name:"Настройки рабочей области"})).toContainText("CRM "+runId);
        await expect(workspaceViewer.getByRole("form",{name:"Черновик настроек"})).toHaveCount(0);
+       await expect(workspaceViewer.getByRole("region",{name:"Журнал администрирования"})).toHaveCount(0);
        await expect(workspaceViewer.getByRole("list",{name:"Опубликованные версии"})).toContainText("CRM "+runId);
        await workspaceViewer.getByRole("list",{name:"Опубликованные версии"}).getByRole("button").first().click();
        await expect(workspaceViewer.getByRole("button",{name:"Восстановить в черновике"})).toHaveCount(0);

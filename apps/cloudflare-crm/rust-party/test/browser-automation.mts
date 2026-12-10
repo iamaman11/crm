@@ -104,14 +104,17 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle+" v2");
    const graph=page.getByRole("region",{name:"Схема процесса"});
    await expect(graph).toContainText(autoTitle+" v2");
+   checkpoint("W10 automation rule editor opened and visual candidate visible");
    await graph.getByRole("button",{name:"Добавить ожидание",exact:true}).click();
    await expect(page.getByLabel("Ожидание до выполнения (секунды, 0 — сразу)",{exact:true})).toHaveValue("60");
    await page.getByLabel("Ожидание до выполнения (секунды, 0 — сразу)",{exact:true}).fill("0");
+   checkpoint("W10 automation palette adds and removes wait");
    await page.getByRole("button",{name:"Подготовить тест черновика",exact:true}).click();
    const draftPreview=page.getByRole("region",{name:"Симуляция черновика"});
    await draftPreview.getByLabel("Взаимодействие для симуляции").fill(sourceId);
    await draftPreview.getByRole("button",{name:"Проверить без записи",exact:true}).click();
    await expect(draftPreview.getByRole("status")).toContainText(autoTitle+" v2");
+   checkpoint("W10 automation draft simulation matches candidate");
    assert.equal((await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId))[0]?.version,1);
    await mutation(page.getByRole("button",{name:"Сохранить черновик",exact:true}),AutomationService.method.saveAutomationDraft);
    const draftRegion=page.getByRole("region",{name:"Сохранённые черновики"});

@@ -186,7 +186,34 @@ message PublishWorkspaceSettingsResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
+// Administrative provenance only, using the existing canonical audit table.
+// No payloads, secrets, arbitrary SQL or caller-selected tenant.
+enum AdministrativeAuditScope {
+  ADMINISTRATIVE_AUDIT_SCOPE_UNSPECIFIED = 0;
+  ADMINISTRATIVE_AUDIT_SCOPE_ACCESS = 1;
+  ADMINISTRATIVE_AUDIT_SCOPE_AUTOMATION = 2;
+}
+message AdministrativeAuditEvent {
+  string audit_id = 1;
+  string action = 2;
+  string subject_id = 3;
+  string created_at = 4;
+  string request_id = 5;
+  string actor = 6;
+}
+message ListAdministrativeAuditRequest {
+  crm.core.v2.PageRequest page = 1;
+  AdministrativeAuditScope scope = 2;
+}
+message ListAdministrativeAuditResponse {
+  repeated AdministrativeAuditEvent events = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 service MemberService {
+  rpc ListAdministrativeAudit(ListAdministrativeAuditRequest) returns (ListAdministrativeAuditResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc GetWorkspaceSettings(GetWorkspaceSettingsRequest) returns (GetWorkspaceSettingsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

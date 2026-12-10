@@ -950,7 +950,10 @@ pub(super) async fn save_draft(
     ]))
     .map_err(|_| storage())?;
     let hash = format!("{:x}", Sha256::digest(encoded));
-    if let Some(prior) = draft_receipt(db, tenant, key).await.map_err(|_| storage())? {
+    if let Some(prior) = draft_receipt(db, tenant, key)
+        .await
+        .map_err(|_| storage())?
+    {
         return Ok((checked_draft_receipt(prior, &hash, &rule)?, true));
     }
     validate_dependencies(db, tenant, &wire_input(&candidate)).await?;

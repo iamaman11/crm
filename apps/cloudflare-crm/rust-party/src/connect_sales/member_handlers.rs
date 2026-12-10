@@ -5,6 +5,67 @@ use crate::{access_workspace, diagnostics};
 
 impl member_wire::MemberService for MemberV2Service {
     #[worker::send]
+    async fn list_administrative_audit(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, member_wire::ListAdministrativeAuditRequest>,
+    ) -> ServiceResult<member_wire::ListAdministrativeAuditResponse> {
+        use member_wire::AdministrativeAuditScope as Scope;
+        let scope = match req.scope {
+            buffa::EnumValue::Known(Scope::ADMINISTRATIVE_AUDIT_SCOPE_UNSPECIFIED) => {
+                access_workspace::AuditScope::All
+            }
+            buffa::EnumValue::Known(Scope::ADMINISTRATIVE_AUDIT_SCOPE_ACCESS) => {
+                access_workspace::AuditScope::Access
+            }
+            buffa::EnumValue::Known(Scope::ADMINISTRATIVE_AUDIT_SCOPE_AUTOMATION) => {
+                access_workspace::AuditScope::Automation
+            }
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "ADMINISTRATIVE_AUDIT_SCOPE_INVALID",
+                ));
+            }
+        };
+        let size = if req.page.page_size == 0 {
+            25
+        } else {
+            req.page.page_size
+        };
+        if size > 100 {
+            return Err(ConnectError::invalid_argument("page_size exceeds 100"));
+        }
+        let (events, next) = access_workspace::audit_page(
+            &self.d1()?,
+            &self.actor.tenant,
+            scope,
+            req.page.page_token,
+            size as usize,
+        )
+        .await?;
+        RpcResponse::ok(member_wire::ListAdministrativeAuditResponse {
+            events: events
+                .into_iter()
+                .map(|event| member_wire::AdministrativeAuditEvent {
+                    audit_id: event.id,
+                    action: event.action,
+                    subject_id: event.subject_id,
+                    created_at: event.created_at,
+                    request_id: event.request_id,
+                    actor: event.actor,
+                    ..Default::default()
+                })
+                .collect(),
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next.unwrap_or_default(),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn get_workspace_settings(
         &self,
         _ctx: RequestContext,

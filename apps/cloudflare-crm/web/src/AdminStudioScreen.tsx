@@ -1,9 +1,9 @@
 import {useCallback,useEffect,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
-import {MemberRole} from "@ultimate-crm/client/cloudflare";
+import {AdministrativeAuditScope,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {api} from "./api";
-import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice} from "./hooks";
+import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 
 type Values={workspaceName:string;formatLocale:string;homeSection:string};
 const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts"};
@@ -12,7 +12,7 @@ const validVersion=(value:string)=>/^(0|[1-9][0-9]{0,15})$/.test(value)&&BigInt(
 
 export function AdminStudioScreen({current,reload}:{current:WorkspaceSettings|undefined;reload:()=>Promise<unknown>}) {
   const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({}, {signal})).member,[]));
-  const isAdmin=me.data?.role===MemberRole.ADMIN;
+  const isAdmin=me.data?.active===true&&me.data.role===MemberRole.ADMIN;
   return <>
     <PageHeader title="Администрирование" description="Управление рабочей областью, настройками и действующими полномочиями."/>
     <QueryNotice query={me}/>
@@ -20,6 +20,7 @@ export function AdminStudioScreen({current,reload}:{current:WorkspaceSettings|un
       {!current?<><p>Настройки пока не получены.</p><Button variant="secondary" onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button></>:
         <WorkspaceEditor current={current} reload={reload} isAdmin={isAdmin}/>}
     </Card>
+    {isAdmin&&<AdministrativeAudit version={current?.version??0n}/>}
     <Card title="Встроенные модули">
       <p>Переход к исходным владельцам настроек. Настройки оформления не предоставляют дополнительных прав.</p>
       <ul>
@@ -32,6 +33,48 @@ export function AdminStudioScreen({current,reload}:{current:WorkspaceSettings|un
       <p>Admin публикует поддерживаемые настройки. Viewer читает бизнес-данные и использует только явно разрешённые ограниченные операции. Произвольные права, скрипты и SQL отсутствуют.</p>
     </Card>
   </>;
+}
+
+const auditLabels:Record<string,string>={
+  "access.member.provision":"Подключение сотрудника",
+  "access.member.update":"Изменение сотрудника",
+  "access.team.create":"Создание команды",
+  "access.team.update":"Изменение команды",
+  "access.workspace.publish":"Публикация настроек",
+  "automation.draft.save":"Сохранение черновика процесса",
+  "activities.automation.rule.create":"Публикация правила",
+  "activities.automation.rule.update":"Изменение правила",
+};
+
+function AdministrativeAudit({version}:{version:bigint}){
+  const [scope,setScope]=useState(AdministrativeAuditScope.UNSPECIFIED);
+  const [cursor,setCursor]=useState("");
+  const audit=useQuery(useCallback(async(signal:AbortSignal)=>
+    api.members.listAdministrativeAudit({scope,page:{pageSize:25,pageToken:cursor}},{signal}),[scope,cursor,version]));
+  return <section aria-label="Журнал администрирования" style={{minWidth:0,overflowWrap:"anywhere"}}>
+    <Card title="Журнал администрирования">
+      <p>Подтверждённые операции из исходного журнала CRM. Показаны настройки, доступ и публикации процессов; содержимое записей и секреты не выдаются.</p>
+      <SelectField label="Область журнала" value={String(scope)} onChange={event=>{
+        setScope(Number(event.target.value) as AdministrativeAuditScope);setCursor("");
+      }}>
+        <option value={AdministrativeAuditScope.UNSPECIFIED}>Все административные операции</option>
+        <option value={AdministrativeAuditScope.ACCESS}>Доступ и рабочая область</option>
+        <option value={AdministrativeAuditScope.AUTOMATION}>Автоматизация</option>
+      </SelectField>
+      <Button variant="secondary" disabled={audit.busy} onClick={()=>void audit.reload().catch(()=>{})}>Обновить журнал</Button>
+      <QueryNotice query={audit}/>
+      {audit.data&&<>
+        {audit.data.events.length===0&&<p>Нет операций в выбранной области.</p>}
+        <ol aria-label="Подтверждённые операции">{audit.data.events.map(event=><li key={event.auditId}>
+          <strong>{auditLabels[event.action]??event.action}</strong>
+          <p>{event.createdAt} UTC · {event.actor||"Автор не указан"} · {event.subjectId}</p>
+          <p>ID запроса: {event.requestId||"Не указан"}</p>
+        </li>)}</ol>
+        <Paging next={audit.data.pageInfo?.nextPageToken??""} busy={audit.busy}
+          onFirst={()=>setCursor("")} onNext={()=>setCursor(audit.data?.pageInfo?.nextPageToken??"")}/>
+      </>}
+    </Card>
+  </section>;
 }
 
 function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;reload:()=>Promise<unknown>;isAdmin:boolean}) {

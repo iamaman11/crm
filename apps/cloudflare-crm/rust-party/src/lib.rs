@@ -1229,6 +1229,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.access.v2.MemberService/ListAdministrativeAudit",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
         "/crm.access.v2.MemberService/GetWorkspaceSettings",
         RpcPolicy {
             permission: RpcPermission::Read,

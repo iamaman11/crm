@@ -107,6 +107,87 @@ pub(super) async fn list(
     Ok((rows.into_iter().take(size).collect(), next))
 }
 
+#[derive(Deserialize)]
+pub(super) struct AuditEvent {
+    pub id: String,
+    pub action: String,
+    pub subject_id: String,
+    pub created_at: String,
+    pub request_id: String,
+    pub actor: String,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum AuditScope {
+    All,
+    Access,
+    Automation,
+}
+
+impl AuditScope {
+    fn predicate(self) -> &'static str {
+        match self {
+            Self::All => "action IN ('access.member.provision','access.member.update','access.team.create','access.team.update','access.workspace.publish','automation.draft.save','activities.automation.rule.create','activities.automation.rule.update')",
+            Self::Access => "action IN ('access.member.provision','access.member.update','access.team.create','access.team.update','access.workspace.publish')",
+            Self::Automation => "action IN ('automation.draft.save','activities.automation.rule.create','activities.automation.rule.update')",
+        }
+    }
+}
+
+pub(super) async fn audit_page(
+    db: &D1Database,
+    tenant: &str,
+    scope: AuditScope,
+    cursor: &str,
+    size: usize,
+) -> std::result::Result<(Vec<AuditEvent>, Option<String>), connectrpc::ConnectError> {
+    use connectrpc::ConnectError;
+    let predicate = scope.predicate();
+    let unavailable = |_| ConnectError::unavailable("ADMINISTRATIVE_AUDIT_READ_FAILED");
+    let before = if cursor.is_empty() {
+        None
+    } else {
+        if cursor.len() != 32 || !cursor.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ConnectError::invalid_argument(
+                "ADMINISTRATIVE_AUDIT_CURSOR_INVALID",
+            ));
+        }
+        let row = bind(
+            db,
+            &format!("SELECT id,action,subject_id,created_at,COALESCE(request_id,'') AS request_id,COALESCE(actor,'') AS actor FROM crm_audit WHERE tenant_id=? AND id=? AND {predicate}"),
+            &[JsValue::from_str(tenant), JsValue::from_str(cursor)],
+        )
+        .map_err(unavailable)?
+        .first::<AuditEvent>(None)
+        .await
+        .map_err(unavailable)?
+        .ok_or_else(|| ConnectError::invalid_argument("ADMINISTRATIVE_AUDIT_CURSOR_INVALID"))?;
+        Some(row.created_at)
+    };
+    let rows = bind(
+        db,
+        &format!("SELECT id,action,subject_id,created_at,COALESCE(request_id,'') AS request_id,COALESCE(actor,'') AS actor FROM crm_audit WHERE tenant_id=?1 AND {predicate} AND (?2 IS NULL OR (created_at,id)<(?2,?3)) ORDER BY created_at DESC,id DESC LIMIT ?4"),
+        &[
+            JsValue::from_str(tenant),
+            before.as_deref().map_or(JsValue::NULL, JsValue::from_str),
+            JsValue::from_str(cursor),
+            JsValue::from_f64((size + 1) as f64),
+        ],
+    )
+    .map_err(unavailable)?
+    .all()
+    .await
+    .map_err(unavailable)?
+    .results::<AuditEvent>()
+    .map_err(unavailable)?;
+    let next = if rows.len() > size {
+        rows.get(size - 1).map(|row| row.id.clone())
+    } else {
+        None
+    };
+    Ok((rows.into_iter().take(size).collect(), next))
+}
+
 pub(super) async fn receipt(
     db: &D1Database,
     tenant: &str,

@@ -59,3 +59,6 @@ BEGIN
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'automation.draft.save',NEW.rule_id,datetime('now'),NEW.request_id,NEW.actor);
 END;
+
+-- Stable keyset read of the original audit, no copied log or new writer.
+CREATE INDEX idx_crm_audit_admin_history ON crm_audit(tenant_id,created_at DESC,id DESC);

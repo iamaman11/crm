@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import {AdministrativeAuditScope,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {formatRpcFailure} from "../../scripts/rpc-error-response.mts";
@@ -91,5 +91,26 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
     values:defaultValues,precondition:{idempotencyKey:"workspace-v4-"+suffix,expectedVersion:3n}
   });
   assert.equal(final.status,200,formatRpcFailure(final));
+  const beforeAuditRead=await audit();
+  const firstAudit=await fixtureRpc(dispatch,service.listAdministrativeAudit,admin,{
+    scope:AdministrativeAuditScope.ACCESS,page:{pageSize:1}
+  });
+  assert.equal(firstAudit.status,200,formatRpcFailure(firstAudit));
+  assert.equal(firstAudit.body.events.length,1);
+  const cursor=firstAudit.body.pageInfo?.nextPageToken;
+  assert.ok(cursor);
+  const secondAudit=await fixtureRpc(dispatch,service.listAdministrativeAudit,admin,{
+    scope:AdministrativeAuditScope.ACCESS,page:{pageSize:1,pageToken:cursor}
+  });
+  assert.equal(secondAudit.status,200,formatRpcFailure(secondAudit));
+  assert.notEqual(secondAudit.body.events[0]?.auditId,firstAudit.body.events[0]?.auditId);
+  assert.ok(secondAudit.body.events.every(row=>row.action.startsWith("access.")));
+  assert.equal((await fixtureRpcError(dispatch,service.listAdministrativeAudit,viewer,{})).status,403);
+  const foreign=await fixtureRpcError(dispatch,service.listAdministrativeAudit,tenantB,{
+    scope:AdministrativeAuditScope.ACCESS,page:{pageSize:1,pageToken:cursor}
+  });
+  assert.ok(foreign.status===400||foreign.status===403);
+  assert.equal((await fixtureRpcError(dispatch,service.listAdministrativeAudit,admin,{page:{pageSize:101}})).status,400);
+  assert.deepEqual(await audit(),beforeAuditRead);
   console.log(JSON.stringify({event:"crm.native-w10-workspace",result:"PASS",preview_no_effects:true,tenant_isolation:true,immutable_restore:true,receipt_replay:true,viewer_denial:true,stable_history_pagination:true}));
 }

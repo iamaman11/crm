@@ -19,6 +19,11 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
+    - id: access.administrative_audit.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.access.v2.MemberService.ListAdministrativeAudit
     - id: access.workspace.get
       version: 1.0.0
       binding:
