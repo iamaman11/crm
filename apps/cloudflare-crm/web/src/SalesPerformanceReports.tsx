@@ -110,7 +110,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
   const code=report?.quota?.configuration?.target?.currencyCode;
   const visibleReports=!list.stale&&!list.error?list.data?.reports.filter(r=>isAdmin||!r.adminOnly):undefined;
   const comparison=!compare.stale&&!compare.error&&compare.data?.comparison?.baseline?.reportId===compareId&&
-    compare.data?.report?.reportId===opened?compare.data?.comparison:undefined;
+    compare.data?.report?.reportId===opened&&(isAdmin||!compare.data.comparison?.baseline?.adminOnly)?compare.data?.comparison:undefined;
   const delta=comparison?.delta;
   const bridge=comparison?.forecastBridge;
   const snapshotSource=(s:SalesForecastSource|undefined)=>s?<>
@@ -172,7 +172,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
       {saved.data.forecastNext&&<Button variant="secondary" onClick={()=>setForecastAfter(saved.data?.forecastNext??"")}>Следующие сделки прогноза</Button>}
       <SelectField label="Сравнить с отчётом этой цели" value={compareId} onChange={event=>{setCompareId(event.target.value);setBridgeAfter("");}}>
         <option value="">Не сравнивать</option>
-        {compareId&&!visibleReports?.some(r=>r.reportId===compareId)&&<option value={compareId}>{comparison?.baseline?.name??compareId}</option>}
+        {compareId&&!visibleReports?.some(r=>r.reportId===compareId)&&<option value={compareId}>{comparison?.baseline?.name??"Выбранный отчёт"}</option>}
         {visibleReports?.filter(r=>r.reportId!==report.reportId&&r.quota?.quotaId===report.quota?.quotaId).map(r=><option key={r.reportId} value={r.reportId}>{r.name}</option>)}
       </SelectField>
       <QueryNotice query={compare}/>

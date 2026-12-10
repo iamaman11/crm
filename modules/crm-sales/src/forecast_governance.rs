@@ -496,9 +496,8 @@ mod tests {
     fn restricted_capture_cannot_enter_shared_forecast() {
         let mut source = report();
         source.admin_only = true;
-        assert!(
-            ForecastRevision::submit(None, None, input(source), "author", 2).is_err()
-        );
+        let result = ForecastRevision::submit(None, None, input(source), "author", 2);
+        assert!(result.is_err());
     }
 
     #[test]
