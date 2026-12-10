@@ -7,6 +7,7 @@ import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} 
 import {humanMember} from "./memberCatalog";
 import {enumValue} from "./enumFields";
 import {PartyName,AccountName} from "./Pickers";
+import {CampaignCostPanel} from "./CampaignCostPanel";
 const states=[S.DRAFT,S.ACTIVE,S.PAUSED,S.COMPLETED] as const;
 const stateNames:Record<number,string>={[S.DRAFT]:"Черновик",[S.ACTIVE]:"Активная",[S.PAUSED]:"Пауза",[S.COMPLETED]:"Завершена"};
 const cohortNames:Record<number,string>={[H.CONTROL]:"Контроль",[H.TREATMENT]:"Вариант",[H.SUPPRESSED]:"Исключён"};
@@ -88,11 +89,11 @@ export function MarketingCampaignPanel(){
       return <Card key={d.campaignId} title={d.name}>
         <p>{stateNames[d.status]} · редакция {String(v.version)} · цель: {d.goal}</p>
         <p>ID: {d.campaignId} · сегмент {d.segment?.id} v{String(d.segment?.version)}{d.parentId?" · родитель "+d.parentId:""}</p>
-        <p>Собственный бюджет: {String(d.ownBudget?.minorUnits)} {d.ownBudget?.currencyCode} (мин. единицы) · Фактические затраты: нет данных.</p>
+        <p>Собственный бюджет: {String(d.ownBudget?.minorUnits)} {d.ownBudget?.currencyCode} (мин. единицы).</p>
         {admin&&d.status!==S.COMPLETED&&<Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();setAudiencePage(0);setDraft(fromVersion(v));}}>Новая редакция</Button>}{" "}
         <Button variant="secondary" onClick={()=>{setHistoryId(d.campaignId);setHistoryCursor("");}}>История</Button>{" "}
-        <Button variant="secondary" onClick={()=>setDetails(old=>old===d.campaignId?"":d.campaignId)}>{details===d.campaignId?"Скрыть":"Состав"}</Button>
-        {details===d.campaignId&&<Cohorts key={String(v.version)} v={v}/>}
+        <Button variant="secondary" onClick={()=>setDetails(old=>old===d.campaignId?"":d.campaignId)}>{details===d.campaignId?"Скрыть":"Состав и затраты"}</Button>
+        {details===d.campaignId&&<><Cohorts key={String(v.version)} v={v}/><CampaignCostPanel campaignId={d.campaignId} admin={admin}/></>}
       </Card>;
     })}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>

@@ -501,3 +501,38 @@ CREATE TRIGGER crm_sales_campaign_audit AFTER INSERT ON crm_sales_marketing_camp
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.marketing.campaign.publish',NEW.campaign_id,datetime('now'),NEW.request_id,NEW.actor_identity);
 END;
+
+-- Append-only cost evidence. A source record cannot be counted twice, even
+-- under a new request key or under a different campaign in the same tenant.
+CREATE TABLE crm_sales_campaign_costs (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ campaign_id TEXT NOT NULL,
+ campaign_version INTEGER NOT NULL,
+ source_system TEXT NOT NULL,
+ source_record_id TEXT NOT NULL,
+ currency TEXT NOT NULL,
+ minor_units INTEGER NOT NULL CHECK(minor_units>=0),
+ observed_at INTEGER NOT NULL CHECK(observed_at>0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,source_system,source_record_id),
+ UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,campaign_id,campaign_version) REFERENCES crm_sales_marketing_campaigns(tenant,campaign_id,version)
+);
+CREATE INDEX crm_sales_campaign_cost_list ON crm_sales_campaign_costs(tenant,campaign_id,source_system,source_record_id);
+CREATE TRIGGER crm_sales_campaign_cost_guard BEFORE INSERT ON crm_sales_campaign_costs BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_sales_marketing_campaign_current c WHERE c.tenant=NEW.tenant AND c.campaign_id=NEW.campaign_id AND c.version=NEW.campaign_version)
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+ AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ THEN RAISE(ABORT,'SALES_CAMPAIGN_COST_FENCE') END;
+END;
+CREATE TRIGGER crm_sales_campaign_cost_no_update BEFORE UPDATE ON crm_sales_campaign_costs
+BEGIN SELECT RAISE(ABORT,'SALES_CAMPAIGN_COST_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_campaign_cost_no_delete BEFORE DELETE ON crm_sales_campaign_costs
+BEGIN SELECT RAISE(ABORT,'SALES_CAMPAIGN_COST_RETAINED'); END;
+CREATE TRIGGER crm_sales_campaign_cost_audit AFTER INSERT ON crm_sales_campaign_costs BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.marketing.campaign.cost',NEW.campaign_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;

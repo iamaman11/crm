@@ -3007,6 +3007,30 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.MarketingCampaignService/RecordCampaignCost",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/GetCampaignCost",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/ListCampaignCosts",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/GetCampaignHierarchyTotals",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.MarketingCampaignService/PublishMarketingCampaign",
         RpcPolicy {
             permission: RpcPermission::Write,

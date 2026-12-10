@@ -78,7 +78,75 @@ message ListMarketingCampaignsResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+// Human-recorded cost evidence with an original source record ID. No
+// provider credential, payment, remote launch or fabricated delivery fact.
+message CampaignCostFact {
+  string campaign_id = 1;
+  int64 campaign_version = 2;
+  string source_system = 3;
+  string source_record_id = 4;
+  crm.core.v2.ExactMoney amount = 5;
+  int64 observed_at_unix_nanos = 6;
+  string recorded_by = 7;
+  string request_id = 8;
+}
+message RecordCampaignCostRequest {
+  string campaign_id = 1;
+  string source_system = 2;
+  string source_record_id = 3;
+  crm.core.v2.ExactMoney amount = 4;
+  int64 observed_at_unix_nanos = 5;
+  crm.core.v2.MutationPrecondition precondition = 6;
+}
+message RecordCampaignCostResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message GetCampaignCostRequest {
+  string source_system = 1;
+  string source_record_id = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetCampaignCostResponse {
+  CampaignCostFact fact = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListCampaignCostsRequest {
+  string campaign_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListCampaignCostsResponse {
+  repeated CampaignCostFact facts = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+message CampaignCurrencyTotal {
+  string currency_code = 1;
+  int64 planned_minor_units = 2;
+  // Absent if no observation. A partial sum is not total real-world spend.
+  optional int64 observed_minor_units = 3;
+  uint32 campaigns_with_budget = 4;
+  uint32 campaigns_with_observation = 5;
+}
+message GetCampaignHierarchyTotalsRequest {
+  string campaign_id = 1;
+}
+message GetCampaignHierarchyTotalsResponse {
+  repeated CampaignCurrencyTotal totals = 1;
+  uint32 campaign_count = 2;
+}
+
 service MarketingCampaignService {
+  rpc RecordCampaignCost(RecordCampaignCostRequest) returns (RecordCampaignCostResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetCampaignCost(GetCampaignCostRequest) returns (GetCampaignCostResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListCampaignCosts(ListCampaignCostsRequest) returns (ListCampaignCostsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetCampaignHierarchyTotals(GetCampaignHierarchyTotalsRequest) returns (GetCampaignHierarchyTotalsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc PublishMarketingCampaign(PublishMarketingCampaignRequest) returns (PublishMarketingCampaignResponse) {
     option idempotency_level = IDEMPOTENT;
   }

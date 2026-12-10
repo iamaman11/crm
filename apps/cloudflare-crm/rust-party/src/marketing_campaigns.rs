@@ -1,7 +1,7 @@
 //! Original Sales campaign editions, pinned to retained source versions.
-use super::{access::Actor,bind,marketing_segments,sales_cadences};
+use super::{access::Actor,bind,marketing_segments,now_nanos,sales_cadences};
 use connectrpc::ConnectError;
-use crm_sales::campaign::{CampaignDefinition,CampaignVersion};
+use crm_sales::campaign::{Budget,CampaignDefinition,CampaignVersion};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
 use wasm_bindgen::JsValue;
@@ -72,4 +72,93 @@ pub(super) async fn list(db:&D1Database,tenant:&str,campaign:Option<&str>,cursor
     let more=values.len()>size as usize;values.truncate(size as usize);
     let next=if more{values.last().map(|v|if campaign.is_some(){v.version.to_string()}else{v.definition.campaign_id.clone()}).unwrap_or_default()}else{String::new()};
     Ok((values,next))
+}
+
+#[derive(Serialize)]
+pub(super) struct CostInput {
+    pub campaign_id: String,
+    pub source_system: String,
+    pub source_record_id: String,
+    pub amount: Budget,
+    pub observed_at: i64,
+}
+#[derive(Deserialize)]
+pub(super) struct Cost {
+    pub campaign_id: String,
+    pub campaign_version: String,
+    pub source_system: String,
+    pub source_record_id: String,
+    pub currency: String,
+    pub minor_units: String,
+    pub observed_at: String,
+    pub actor_identity: String,
+    pub request_id: String,
+    idem_key: String,
+    command_digest: String,
+}
+const COST: &str = "campaign_id,CAST(campaign_version AS TEXT) campaign_version,source_system,source_record_id,currency,CAST(minor_units AS TEXT) minor_units,CAST(observed_at AS TEXT) observed_at,actor_identity,request_id,idem_key,command_digest";
+impl Cost {
+    pub fn amount(&self) -> Result<i64> {
+        self.minor_units.parse().map_err(|_| storage())
+    }
+    pub fn observed_at(&self) -> Result<i64> {
+        self.observed_at.parse().map_err(|_| storage())
+    }
+    pub fn campaign_version(&self) -> Result<i64> {
+        self.campaign_version.parse().map_err(|_| storage())
+    }
+    pub fn confirms(&self, key: &str) -> bool {
+        self.idem_key == key
+    }
+    fn check(self, d: &str) -> Result<Self> {
+        if self.command_digest == d { Ok(self) } else { Err(conflict()) }
+    }
+}
+pub(super) async fn get_cost(db:&D1Database,tenant:&str,source:&str,record:&str)->Result<Cost>{
+    id(source)?;id(record)?;
+    bind(db,&format!("SELECT {COST} FROM crm_sales_campaign_costs WHERE tenant=? AND source_system=? AND source_record_id=?"),&[j(tenant),j(source),j(record)]).map_err(|_|storage())?.first::<Cost>(None).await.map_err(|_|storage())?.ok_or_else(missing)
+}
+async fn cost_receipt(db:&D1Database,tenant:&str,key:&str)->Result<Option<Cost>>{
+    bind(db,&format!("SELECT {COST} FROM crm_sales_campaign_costs WHERE tenant=? AND idem_key=?"),&[j(tenant),j(key)]).map_err(|_|storage())?.first::<Cost>(None).await.map_err(|_|storage())
+}
+pub(super) async fn record_cost(db:&D1Database,op:Mutation<'_>,input:CostInput)->Result<Cost>{
+    admin(op.actor)?;
+    for v in [&input.campaign_id,&input.source_system,&input.source_record_id]{id(v)?;}
+    if input.observed_at<=0||input.observed_at>now_nanos(){return Err(invalid());}
+    input.amount.validate().map_err(|e|ConnectError::invalid_argument(e.code))?;
+    let tenant=&op.actor.tenant;
+    let d=hash(&(&op.actor.identity,&input))?;
+    if let Some(saved)=cost_receipt(db,tenant,op.key).await?{return saved.check(&d);}
+    let campaign=get(db,tenant,&input.campaign_id,None).await?.ok_or_else(missing)?;
+    let write=bind(db,"INSERT INTO crm_sales_campaign_costs(tenant,campaign_id,campaign_version,source_system,source_record_id,currency,minor_units,observed_at,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,CAST(? AS INTEGER),?,?,?,CAST(? AS INTEGER),CAST(? AS INTEGER),?,?,?,?) ON CONFLICT DO NOTHING",
+        &[j(tenant),j(&input.campaign_id),n(campaign.version),j(&input.source_system),j(&input.source_record_id),j(&input.amount.currency),n(input.amount.minor_units),n(input.observed_at),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d)]).map_err(|_|storage())?.run().await;
+    if let Some(saved)=cost_receipt(db,tenant,op.key).await?{return saved.check(&d);}
+    if write.is_ok(){Err(conflict())}else{Err(ConnectError::unavailable("SALES_CAMPAIGN_COST_UNCONFIRMED"))}
+}
+pub(super) async fn list_costs(db:&D1Database,tenant:&str,campaign:&str,cursor:&str,size:u32)->Result<(Vec<Cost>,String)>{
+    id(campaign)?;
+    if !(1..=100).contains(&size)||cursor.len()>370{return Err(invalid());}
+    let (source,record)=if cursor.is_empty(){("","")}else{cursor.split_once(':').ok_or_else(invalid)?};
+    if !cursor.is_empty(){id(source)?;id(record)?;}
+    let mut values=bind(db,&format!("SELECT {COST} FROM crm_sales_campaign_costs WHERE tenant=?1 AND campaign_id=?2 AND (source_system>?3 OR (source_system=?3 AND source_record_id>?4)) ORDER BY source_system,source_record_id LIMIT ?5"),&[j(tenant),j(campaign),j(source),j(record),JsValue::from_f64(f64::from(size+1))]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Cost>().map_err(|_|storage())?;
+    let more=values.len()>size as usize;values.truncate(size as usize);
+    let next=if more{values.last().map(|v|format!("{}:{}",v.source_system,v.source_record_id)).unwrap_or_default()}else{String::new()};
+    Ok((values,next))
+}
+#[derive(Deserialize)]
+pub(super) struct Total {
+    pub currency_code:String,
+    pub planned_minor_units:String,
+    pub observed_minor_units:Option<String>,
+    pub campaigns_with_budget:u32,
+    pub campaigns_with_observation:u32,
+    pub campaign_count:u32,
+}
+pub(super) async fn totals(db:&D1Database,tenant:&str,campaign:&str)->Result<Vec<Total>>{
+    id(campaign)?;
+    // Aggregate distinct descendant IDs and current budgets before joining
+    // cost facts: never multiply a budget by its number of recorded costs.
+    let values=bind(db,"WITH RECURSIVE tree(id) AS (SELECT campaign_id FROM crm_sales_marketing_campaign_current WHERE tenant=?1 AND campaign_id=?2 UNION SELECT c.campaign_id FROM crm_sales_marketing_campaign_current c JOIN tree t ON c.parent_id=t.id WHERE c.tenant=?1), plans AS (SELECT c.budget_currency currency,SUM(c.budget_minor) amount,COUNT(*) n FROM crm_sales_marketing_campaign_current c JOIN tree t ON t.id=c.campaign_id WHERE c.tenant=?1 GROUP BY c.budget_currency), actuals AS (SELECT c.currency,SUM(c.minor_units) amount,COUNT(DISTINCT c.campaign_id) n FROM crm_sales_campaign_costs c JOIN tree t ON t.id=c.campaign_id WHERE c.tenant=?1 GROUP BY c.currency), currencies AS (SELECT currency FROM plans UNION SELECT currency FROM actuals) SELECT k.currency currency_code,CAST(COALESCE(p.amount,0) AS TEXT) planned_minor_units,CAST(a.amount AS TEXT) observed_minor_units,COALESCE(p.n,0) campaigns_with_budget,COALESCE(a.n,0) campaigns_with_observation,(SELECT COUNT(*) FROM tree) campaign_count FROM currencies k LEFT JOIN plans p ON p.currency=k.currency LEFT JOIN actuals a ON a.currency=k.currency ORDER BY k.currency",&[j(tenant),j(campaign)]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Total>().map_err(|_|storage())?;
+    if values.is_empty(){return Err(missing());}
+    Ok(values)
 }

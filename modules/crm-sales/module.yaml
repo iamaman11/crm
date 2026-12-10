@@ -21,6 +21,26 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
+    - id: sales.marketing.campaign.cost.record
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.RecordCampaignCost
+    - id: sales.marketing.campaign.cost.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.GetCampaignCost
+    - id: sales.marketing.campaign.cost.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.ListCampaignCosts
+    - id: sales.marketing.campaign.totals
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.GetCampaignHierarchyTotals
     - id: sales.marketing.campaign.publish
       version: 1.0.0
       binding:
@@ -575,6 +595,7 @@ provides:
     - sales.cadence_enrollment_event
     - sales.marketing_segment
     - sales.marketing_campaign
+    - sales.marketing_campaign_cost
   ui_extensions:
     - id: sales.pipeline.navigation
       type: navigation.item
@@ -624,6 +645,7 @@ storage:
     - sales.cadence_enrollment_event
     - sales.marketing_segment
     - sales.marketing_campaign
+    - sales.marketing_campaign_cost
   private_state_namespaces:
     - crm.sales
 security:
@@ -659,3 +681,4 @@ lifecycle:
     - sales.cadence_enrollment_event
     - sales.marketing_segment
     - sales.marketing_campaign
+    - sales.marketing_campaign_cost
