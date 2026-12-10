@@ -103,7 +103,7 @@ function ProjectDates({rows,selection,timeline}:{rows:Project[];selection:Projec
 }
 function Portfolio({accountId}:{accountId:string}) {
   const q=useQuery(useCallback((signal:AbortSignal)=>api.projects.getProjectPortfolio(accountId?{accountId}:{},{signal}),[accountId]));
-  const v=q.data;
+  const v=!q.busy&&!q.error&&!q.stale?q.data:undefined;
   return <Card title="Портфель проектов"><QueryNotice query={q}/>{v&&<>
     <p>Всего: {v.projectCount.toString()} · активных {v.activeCount.toString()} · завершённых {v.completedCount.toString()} · просрочено {v.overdueCount.toString()}</p>
     <p>Этапы: {v.completedMilestoneCount.toString()}/{v.milestoneCount.toString()} · учтённое время: {v.observedSeconds===undefined?"неизвестно":v.observedSeconds.toString()+" с"}</p>
@@ -140,7 +140,8 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
   },refresh});
   const busy=mutation.busy||mutation.pending;
   const setFilter=(patch:Partial<ProjectSelection>)=>{if(navigateTo(projectHref({...selection,...patch})))setCursor("");};
-  const rows=list.data?.projects??[];
+  const confirmedList=!list.busy&&!list.error&&!list.stale?list.data:undefined;
+  const rows=confirmedList?.projects??[];
   return <>
     <PageHeader title={detail.data?.details?.title??"Проекты"} description="Проекты, этапы, ответственность, задачи, сроки и результат."/>
     <QueryNotice query={me}/><QueryNotice query={owners}/><MutationNotice state={mutation}/>
@@ -165,13 +166,14 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
         <SelectField label="Вид проекта" name="kind">{kinds.map(k=><option key={k} value={k}>{kindLabel(k)}</option>)}</SelectField>
         <DetailFields choices={choices}/><Button type="submit">Создать проект</Button>
       </fieldset></form></Card>}
+      <Button variant="secondary" disabled={busy||list.busy} onClick={()=>{setPortfolioRevision(v=>v+1);void list.reload().catch(()=>{});}}>Обновить проекты</Button>
       <QueryNotice query={list}/>
-      {!list.busy&&!list.error&&rows.length===0&&<p>Проектов не найдено.</p>}
-      {selection.view==="kanban"?<FormGrid>{statuses.map(status=><section key={status}><h2>{statusLabel(status)}</h2>
+      {confirmedList&&rows.length===0&&<p>Проектов не найдено.</p>}
+      {confirmedList&&(selection.view==="kanban"?<FormGrid>{statuses.map(status=><section key={status}><h2>{statusLabel(status)}</h2>
         {rows.filter(p=>p.status===status).map(p=><ProjectSummary key={p.projectId} project={p} selection={selection} choices={choices}/>)}</section>)}</FormGrid>:
       selection.view==="calendar"||selection.view==="timeline"?<ProjectDates rows={rows} selection={selection} timeline={selection.view==="timeline"}/>:
-      rows.map(p=><ProjectSummary key={p.projectId} project={p} selection={selection} choices={choices}/>)}
-      <Paging busy={list.busy} next={list.data?.pageInfo?.nextPageToken??""} onFirst={()=>setCursor("")} onNext={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}/>
+      rows.map(p=><ProjectSummary key={p.projectId} project={p} selection={selection} choices={choices}/>))}
+      {confirmedList&&<Paging busy={busy} next={confirmedList.pageInfo?.nextPageToken??""} onFirst={()=>setCursor("")} onNext={()=>setCursor(confirmedList.pageInfo?.nextPageToken??"")}/> }
     </>}
   </>;
 }
@@ -446,8 +448,11 @@ function MilestoneEditor({project,selected,draftId,choices,disabled,onSubmit,onC
 }
 export function CustomerProjectScreen({grantId}:{grantId:string}) {
   const q=useQuery(useCallback((signal:AbortSignal)=>api.projects.getCustomerProject({grantId},{signal}),[grantId]));
-  return <main><PageHeader title={q.data?.project?.title??"Проект клиента"} description="Доступное состояние и этапы проекта."/><QueryNotice query={q}/>
-    {q.data?.project&&<Card title={statusLabel(q.data.project.status)}><p>Срок: {dateText(q.data.project.deadline)}</p>
-      <ul>{q.data.project.milestones.map((m,i)=><li key={i}>{m.title} · {dateText(m.deadline)} · {m.completed?"Завершён":"Открыт"}</li>)}</ul></Card>}
+  const project=!q.busy&&!q.error&&!q.stale?q.data?.project:undefined;
+  return <main><PageHeader title={project?.title??"Проект клиента"} description="Доступное состояние и этапы проекта."/>
+    <Button variant="secondary" disabled={q.busy} onClick={()=>void q.reload().catch(()=>{})}>Обновить проект клиента</Button>
+    <QueryNotice query={q}/>
+    {project&&<Card title={statusLabel(project.status)}><p>Срок: {dateText(project.deadline)}</p>
+      <ul>{project.milestones.map((m,i)=><li key={i}>{m.title} · {dateText(m.deadline)} · {m.completed?"Завершён":"Открыт"}</li>)}</ul></Card>}
   </main>;
 }

@@ -14,7 +14,7 @@ import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/tas
 import {AutomationService,AutomationTrigger,AutomationRunStatus} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {MemberService,MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CatalogService,CatalogItemKind,CatalogLifecycle} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
-import {fixtureRpc,fixtureRpcError,fixtureRpcRace,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {fixtureRpc,fixtureRpcError,fixtureRpcRace,fixtureRpcPath,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture={dispatch:RpcDispatch;sql:(statement:string,...bindings:(string|number)[])=>Promise<ReadonlyArray<Record<string,unknown>>>;admin:string;viewer:string;tenantB:string;knownService:string;base:string;sourceSha:string;runScheduled:(input:{cron:string;scheduledTime:Date})=>Promise<{outcome:string;noRetry:boolean}>};
 const pre=(expectedVersion?:bigint,key=randomUUID())=>({idempotencyKey:key,...(expectedVersion===undefined?{}:{expectedVersion})});
@@ -292,6 +292,18 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await expect(page.getByRole("link",{name:title+" revised",exact:true})).toBeVisible();
    for(const [key,value] of filters)assert.equal(new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get(key),value);
    await page.goBack();await expect(page.getByRole("heading",{name:"Календарь сроков",exact:true})).toBeVisible();
+   const projectRoute=page.url(),projectRpc="**"+fixtureRpcPath(p.listProjects);
+   const projectAudit=await sql("SELECT count(*) AS n FROM crm_audit");
+   await page.route(projectRpc,route=>route.abort());
+   await page.getByRole("button",{name:"Обновить проекты",exact:true}).click();
+   await expect(page.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+   await expect(page.getByRole("link",{name:title+" revised",exact:true})).toHaveCount(0);
+   await expect(page.getByText("Проектов не найдено.",{exact:true})).toHaveCount(0);
+   await expect(page.getByText("Нет событий на выбранную дату.",{exact:true})).toHaveCount(0);
+   await page.unroute(projectRpc);await page.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+   await expect(page.getByRole("link",{name:title+" revised",exact:true})).toBeVisible();
+   assert.equal(page.url(),projectRoute);
+   assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),projectAudit);
    const adminContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":admin}});
    const ap=await adminContext.newPage();await ap.goto(base+"/#projects?projectId="+projectId);
    await ap.getByRole("link",{name:"Настроить повторяющуюся задачу",exact:true}).click();
@@ -369,6 +381,17 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await expect(linkedWork.getByText("Результат: Equipment inspected",{exact:true})).toBeVisible();
    await page.reload();
    await expect(linkedWork.getByRole("link",{name:workTitle,exact:true})).toBeVisible();
+   const workRpc="**"+fixtureRpcPath(f.listWorkOrders);
+   const workAudit=await sql("SELECT count(*) AS n FROM crm_audit");
+   await page.route(workRpc,route=>route.abort());
+   await linkedWork.getByRole("button",{name:"Обновить связанные наряды",exact:true}).click();
+   await expect(linkedWork.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+   await expect(linkedWork.getByRole("link",{name:workTitle,exact:true})).toHaveCount(0);
+   await expect(linkedWork.getByText("Результат: Equipment inspected",{exact:true})).toHaveCount(0);
+   await expect(linkedWork.getByText("Связанных нарядов нет.",{exact:true})).toHaveCount(0);
+   await page.unroute(workRpc);await linkedWork.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+   await expect(linkedWork.getByText("Результат: Equipment inspected",{exact:true})).toBeVisible();
+   assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),workAudit);
    await linkedWork.getByRole("link",{name:workTitle,exact:true}).click();
    await expect(page.getByText("Equipment inspected",{exact:true})).toBeVisible();
    console.log(JSON.stringify({event:"crm.projects.service-result-link",result:"PASS",source_sha:sourceSha,viewer:true,mobile_reload:true,bidirectional:true}));
@@ -377,6 +400,10 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await expect(cp.getByRole("listitem").filter({hasText:"Public milestone"})).toBeVisible();
    await expect(cp.getByText("Private W9C fixture",{exact:true})).toHaveCount(0);
    await fixtureRpc(dispatch,p.changeProjectGrant,admin,{grantId,change:{case:"revoke",value:true},precondition:pre(1n)});
+   await cp.getByRole("button",{name:"Обновить проект клиента",exact:true}).click();
+   await expect(cp.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+   await expect(cp.getByRole("listitem").filter({hasText:"Public milestone"})).toHaveCount(0);
+   await expect(cp.getByRole("heading",{name:title+" revised",exact:true})).toHaveCount(0);
    await cp.reload();await expect(cp.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
    await expect(cp.getByRole("listitem").filter({hasText:"Public milestone"})).toHaveCount(0);
    assert.equal((await fixtureRpcError(dispatch,p.getCustomerProject,tenantB,{grantId})).status,404);

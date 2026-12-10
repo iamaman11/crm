@@ -112,6 +112,8 @@ export function FieldWorkScreen({selection=defaultSelection}:{selection?:FieldSe
     return undefined;
   },refresh});
   const busy=mutation.busy||mutation.pending;
+  const confirmedOrders=!orderList.busy&&!orderList.error&&!orderList.stale?orderList.data:undefined;
+  const confirmedSchedule=!schedule.busy&&!schedule.error&&!schedule.stale?schedule.data:undefined;
   const change=(patch:Partial<FieldSelection>)=>{if(navigateTo(fieldWorkHref({...selection,...patch})))setCursor("");};
   const done=async()=>{setCreating(false);await refresh();};
   const staffIdentity=staff.data?.active&&humanMember(staff.data.email)?staff.data.email:"";
@@ -132,20 +134,22 @@ export function FieldWorkScreen({selection=defaultSelection}:{selection?:FieldSe
         {selection.tab==="orders"?<>
           {admin&&<Button disabled={busy} onClick={()=>{setCreating(!creating);mutation.changed();}}>Создать наряд</Button>}
           {admin&&creating&&<CreateWorkOrder initialAccount={selection.accountId} skills={skills.data??[]} mutation={mutation} refresh={done}/>}
+          <Button variant="secondary" disabled={busy||orderList.busy} onClick={()=>void orderList.reload().catch(()=>{})}>Обновить наряды</Button>
           <QueryNotice query={orderList}/>
-          {!orderList.busy&&!orderList.error&&!orderList.data?.workOrders.length&&<p>Нет нарядов.</p>}
-          {orderList.data?.workOrders.map(w=><Card key={w.workOrderId} title={w.title}><p>{workStatus(w.status)} · {w.territory} · {w.checklist.filter(c=>c.completed).length}/{w.checklist.length} шагов</p>
+          {confirmedOrders?.workOrders.length===0&&<p>Нет нарядов.</p>}
+          {confirmedOrders?.workOrders.map(w=><Card key={w.workOrderId} title={w.title}><p>{workStatus(w.status)} · {w.territory} · {w.checklist.filter(c=>c.completed).length}/{w.checklist.length} шагов</p>
             {w.source&&<p>Клиент: <AccountName accountId={w.source.accountId}/></p>}
             <a href={fieldWorkHref({...selection,workOrderId:w.workOrderId})}>Открыть наряд</a></Card>)}
-          <Paging busy={orderList.busy} next={orderList.data?.pageInfo?.nextPageToken??""} onFirst={()=>setCursor("")} onNext={()=>setCursor(orderList.data?.pageInfo?.nextPageToken??"")}/>
+          {confirmedOrders&&<Paging busy={busy} next={confirmedOrders.pageInfo?.nextPageToken??""} onFirst={()=>setCursor("")} onNext={()=>setCursor(confirmedOrders.pageInfo?.nextPageToken??"")}/> }
         </>:<>
           <TextField label="Дата календаря" type="date" value={selection.day} onChange={e=>change({day:e.target.value})}/>
           {admin&&<Button disabled={busy} onClick={()=>{setCreating(!creating);mutation.changed();}}>Новая встреча</Button>}
           {admin&&creating&&<AppointmentEditor profiles={profiles.data??[]} skills={skills.data??[]} initialAccount={selection.accountId} mutation={mutation} refresh={done}/>}
+          <Button variant="secondary" disabled={busy||schedule.busy} onClick={()=>void schedule.reload().catch(()=>{})}>Обновить календарь</Button>
           <QueryNotice query={schedule}/>
-          {!schedule.busy&&!schedule.error&&!schedule.data?.appointments.length&&<p>Нет встреч и выездов на выбранную дату.</p>}
-          {[...(schedule.data?.appointments??[])].sort((a,b)=>Number((currentWindow(a)?.start?.seconds??0n)-(currentWindow(b)?.start?.seconds??0n))).map(a=><AppointmentCard key={a.appointmentId} appointment={a}/>)}
-          <Paging busy={schedule.busy} next={schedule.data?.pageInfo?.nextPageToken??""} onFirst={()=>setCursor("")} onNext={()=>setCursor(schedule.data?.pageInfo?.nextPageToken??"")}/>
+          {confirmedSchedule?.appointments.length===0&&<p>Нет встреч и выездов на выбранную дату.</p>}
+          {[...(confirmedSchedule?.appointments??[])].sort((a,b)=>Number((currentWindow(a)?.start?.seconds??0n)-(currentWindow(b)?.start?.seconds??0n))).map(a=><AppointmentCard key={a.appointmentId} appointment={a}/>)}
+          {confirmedSchedule&&<Paging busy={busy} next={confirmedSchedule.pageInfo?.nextPageToken??""} onFirst={()=>setCursor("")} onNext={()=>setCursor(confirmedSchedule.pageInfo?.nextPageToken??"")}/> }
         </>}
       </>}
   </>;
@@ -156,15 +160,16 @@ export function CaseWorkOrders({caseId}:{caseId:string}) {
   const query=useQuery(useCallback((signal:AbortSignal)=>api.fieldWork.listWorkOrders({
     caseId,page:{pageSize:25,pageToken:cursor}
   },{signal}),[caseId,cursor]));
+  const confirmed=!query.busy&&!query.error&&!query.stale?query.data:undefined;
   return <section aria-label="Связанные выездные наряды">
     <h3>Связанные выездные наряды</h3>
     <QueryNotice query={query}/>
-    {query.data?.workOrders.map(work=><div key={work.workOrderId}>
+    {confirmed?.workOrders.map(work=><div key={work.workOrderId}>
       <p><a href={fieldWorkHref({tab:"orders",workOrderId:work.workOrderId})}>{work.title}</a> · {workStatus(work.status)} · v{work.version.toString()}</p>
       {work.result&&<><p>Результат: {work.result.summary}</p><p>Источник: {work.result.evidenceReference} · {dateText(work.result.completedAt)}</p></>}
     </div>)}
-    {!query.busy&&!query.error&&query.data?.workOrders.length===0&&<p>Связанных нарядов нет.</p>}
-    <Paging busy={query.busy} next={query.data?.pageInfo?.nextPageToken??""} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+    {confirmed?.workOrders.length===0&&<p>Связанных нарядов нет.</p>}
+    {confirmed&&<Paging busy={false} next={confirmed.pageInfo?.nextPageToken??""} onFirst={()=>setCursor("")} onNext={()=>setCursor(confirmed.pageInfo?.nextPageToken??"")}/> }
     <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload().catch(()=>{})}>Обновить связанные наряды</Button>
   </section>;
 }
