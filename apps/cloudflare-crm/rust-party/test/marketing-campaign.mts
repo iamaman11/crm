@@ -151,6 +151,37 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.ok(firstFact.pageInfo?.nextPageToken);
   assert.notEqual((await fixtureRpc(dispatch,rpc.listCampaignLineage,viewer,{campaignId:childId,page:{pageSize:1,pageToken:firstFact.pageInfo.nextPageToken}})).body.facts[0]?.factId,firstFact.facts[0]?.factId);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_sales_campaign_events WHERE tenant=? AND campaign_id=?","tenant-a",childId),[{n:2}]);
+  // Edition summaries never mix facts from other versions or count multiple
+  // tasks/events for the same account as multiple converted accounts.
+  const summary=async(id:string,version:bigint)=> (await fixtureRpc(dispatch,rpc.getCampaignCohortSummary,viewer,{campaignId:id,campaignVersion:version})).body.cohorts;
+  const historical=await summary(childId,1n);
+  assert.deepEqual(historical.map(c=>[c.cohort,c.accounts,c.registeredAccounts,c.attendedAccounts,c.enrolledAccounts,c.taskPreparedAccounts,c.linkedWonAccounts]),[[H.CONTROL,0,0,0,0,0,0],[H.TREATMENT,1,0,0,1,1,1],[H.SUPPRESSED,1,0,0,0,0,0]]);
+  const recent=await summary(childId,3n);
+  assert.deepEqual(recent.map(c=>[c.cohort,c.accounts,c.registeredAccounts,c.attendedAccounts,c.enrolledAccounts,c.taskPreparedAccounts,c.linkedWonAccounts]),[[H.CONTROL,0,0,0,0,0,0],[H.TREATMENT,1,1,1,0,0,0],[H.SUPPRESSED,1,0,0,0,0,0]]);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getCampaignCohortSummary,tenantB,{campaignId:childId,campaignVersion:1n})).status,404);
+  assert.ok(conversion);
+  const attributionRequest={campaignId:childId,wonFactId:conversion.factId};
+  const attribution=(await fixtureRpc(dispatch,rpc.getCampaignDealAttribution,viewer,attributionRequest)).body;
+  assert.equal(attribution.won?.originalRequestId,won.body.receipt?.requestId);
+  assert.equal(attribution.observedTouchCount,2);
+  assert.equal(attribution.firstObservedTouch?.sourceRecordId,registration.sourceRecordId);
+  assert.equal(attribution.lastObservedTouch?.sourceRecordId,attendance.sourceRecordId);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getCampaignDealAttribution,tenantB,attributionRequest)).status,404);
+  // A later source event can be recorded with its real earlier occurrence.
+  // Cross-campaign credit is observed, not inferred from prepared tasks.
+  const prior={...registration,campaignId,eventId:prefix+"-root-event",sourceRecordId:prefix+"-root-registration",occurredAtUnixNanos:registration.occurredAtUnixNanos-1n,precondition:key()};
+  await fixtureRpc(dispatch,rpc.recordCampaignEvent,admin,prior);
+  const independent={...prior,partyId:a.partyId,accountId:a.accountId,sourceRecordId:prefix+"-other-registration",precondition:key()};
+  await fixtureRpc(dispatch,rpc.recordCampaignEvent,admin,independent);
+  const updated=(await fixtureRpc(dispatch,rpc.getCampaignDealAttribution,viewer,attributionRequest)).body;
+  assert.equal(updated.observedTouchCount,3);
+  assert.equal(updated.firstObservedTouch?.campaignId,campaignId);
+  assert.equal(updated.firstObservedTouch?.sourceRecordId,prior.sourceRecordId);
+  assert.equal(updated.lastObservedTouch?.sourceRecordId,attendance.sourceRecordId);
+  const control=await summary(campaignId,2n);
+  assert.equal(control.find(c=>c.cohort===H.CONTROL)?.registeredAccounts,1);
+  assert.equal(control.find(c=>c.cohort===H.SUPPRESSED)?.registeredAccounts,1);
+  console.log(JSON.stringify({event:"crm.native.campaign-cohort-attribution",result:"PASS",source_sha:sourceSha,edition:true,distinct_accounts:true,control:true,first_last:true,independent_party:true,role_tenant:true}));
   const list=(await fixtureRpc(dispatch,rpc.listMarketingCampaigns,viewer,{campaignId,page:{pageSize:1}})).body;
   assert.equal(list.campaigns[0]?.version,1n);assert.ok(list.pageInfo?.nextPageToken);
   assert.equal((await fixtureRpc(dispatch,rpc.listMarketingCampaigns,viewer,{campaignId,page:{pageSize:1,pageToken:list.pageInfo.nextPageToken}})).body.campaigns[0]?.version,2n);

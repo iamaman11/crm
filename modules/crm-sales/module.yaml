@@ -31,6 +31,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.MarketingCampaignService.GetCampaignEvent
+    - id: sales.marketing.campaign.cohort.summary
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.GetCampaignCohortSummary
+    - id: sales.marketing.campaign.deal-attribution.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.GetCampaignDealAttribution
     - id: sales.marketing.campaign.lineage.list
       version: 1.0.0
       binding:

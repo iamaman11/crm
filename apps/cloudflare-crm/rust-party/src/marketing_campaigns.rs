@@ -516,7 +516,7 @@ pub(super) async fn record_event(
         ))
     }
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Lineage {
     pub fact_id: String,
     pub campaign_id: String,
@@ -578,4 +578,89 @@ pub(super) async fn lineage(
         String::new()
     };
     Ok((values, next))
+}
+
+// Read exact-edition cohort membership, then count distinct original account
+// facts. Repeated tasks, events and deal close/reopen do not inflate accounts.
+#[derive(Deserialize)]
+pub(super) struct CohortSummary {
+    pub cohort: String,
+    pub accounts: u32,
+    pub registered_accounts: u32,
+    pub attended_accounts: u32,
+    pub enrolled_accounts: u32,
+    pub task_prepared_accounts: u32,
+    pub linked_won_accounts: u32,
+}
+pub(super) async fn cohort_summary(
+    db: &D1Database,
+    tenant: &str,
+    campaign: &str,
+    version: i64,
+) -> Result<Vec<CohortSummary>> {
+    get(db, tenant, campaign, Some(version))
+        .await?
+        .ok_or_else(missing)?;
+    bind(db, "WITH groups(cohort) AS (VALUES('control'),('treatment'),('suppressed')),
+      members AS (SELECT json_extract(m.value,'$.cohort') cohort,json_extract(m.value,'$.source.account_id') account_id,json_extract(m.value,'$.source.party_id') party_id
+       FROM crm_sales_marketing_campaigns c,json_each(c.state,'$.members') m WHERE c.tenant=?1 AND c.campaign_id=?2 AND c.version=CAST(?3 AS INTEGER)),
+      facts AS (SELECT account_id,party_id,kind FROM crm_sales_campaign_lineage WHERE tenant=?1 AND campaign_id=?2 AND campaign_version=CAST(?3 AS INTEGER))
+      SELECT g.cohort,COUNT(DISTINCT m.account_id) accounts,
+       COUNT(DISTINCT CASE WHEN f.kind='registered' THEN m.account_id END) registered_accounts,
+       COUNT(DISTINCT CASE WHEN f.kind='attended' THEN m.account_id END) attended_accounts,
+       COUNT(DISTINCT CASE WHEN f.kind='enrolled' THEN m.account_id END) enrolled_accounts,
+       COUNT(DISTINCT CASE WHEN f.kind='task_prepared' THEN m.account_id END) task_prepared_accounts,
+       COUNT(DISTINCT CASE WHEN f.kind='deal_won' THEN m.account_id END) linked_won_accounts
+      FROM groups g LEFT JOIN members m ON m.cohort=g.cohort LEFT JOIN facts f ON f.account_id=m.account_id AND f.party_id=m.party_id
+      GROUP BY g.cohort ORDER BY CASE g.cohort WHEN 'control' THEN 0 WHEN 'treatment' THEN 1 ELSE 2 END",
+      &[j(tenant),j(campaign),n(version)]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<CohortSummary>().map_err(|_|storage())
+}
+
+pub(super) struct Attribution {
+    pub won: Lineage,
+    pub first: Option<Lineage>,
+    pub last: Option<Lineage>,
+    pub count: u32,
+}
+const LINEAGE_FIELDS: &str = "fact_id,campaign_id,CAST(campaign_version AS TEXT) campaign_version,party_id,account_id,kind,CAST(occurred_at AS TEXT) occurred_at,source_system,source_record_id,request_id,enrollment_id,task_id,deal_id";
+pub(super) async fn deal_attribution(
+    db: &D1Database,
+    tenant: &str,
+    campaign: &str,
+    won_fact: &str,
+) -> Result<Attribution> {
+    id(campaign)?;
+    if !won_fact.starts_with("deal:") || won_fact.len() > 512 || won_fact.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let won=bind(db,&format!("SELECT {LINEAGE_FIELDS} FROM crm_sales_campaign_lineage WHERE tenant=? AND campaign_id=? AND fact_id=? AND kind='deal_won'"),
+        &[j(tenant),j(campaign),j(won_fact)]).map_err(|_|storage())?.first::<Lineage>(None).await.map_err(|_|storage())?.ok_or_else(missing)?;
+    let at = won.occurred_at()?;
+    // One SQL read snapshot chooses both ends and count. Historical source
+    // facts can arrive late; result reflects currently recorded observations.
+    let values = [j(tenant),j(&won.party_id),j(&won.account_id),n(at)];
+    let query = format!("WITH touches AS (SELECT *,ROW_NUMBER() OVER(ORDER BY occurred_at,fact_id,campaign_id) first_position,ROW_NUMBER() OVER(ORDER BY occurred_at DESC,fact_id DESC,campaign_id DESC) last_position,COUNT(*) OVER() touch_count FROM crm_sales_campaign_lineage WHERE tenant=? AND party_id=? AND account_id=? AND occurred_at<=CAST(? AS INTEGER) AND kind IN ('registered','attended')) SELECT {LINEAGE_FIELDS},first_position,last_position,touch_count FROM touches WHERE first_position=1 OR last_position=1 ORDER BY first_position");
+    #[derive(Deserialize)]
+    struct Boundary {
+        #[serde(flatten)]
+        fact: Lineage,
+        first_position: u32,
+        last_position: u32,
+        touch_count: u32,
+    }
+    let rows=bind(db,&query,&values).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Boundary>().map_err(|_|storage())?;
+    let count = rows.first().map_or(0, |row| row.touch_count);
+    let mut first = None;
+    let mut last = None;
+    for row in rows {
+        if row.first_position == 1 && row.last_position == 1 {
+            first = Some(row.fact.clone());
+            last = Some(row.fact);
+        } else if row.first_position == 1 {
+            first = Some(row.fact);
+        } else {
+            last = Some(row.fact);
+        }
+    }
+    Ok(Attribution { won, first, last, count })
 }

@@ -29,6 +29,16 @@ function Cohorts({v}:{v:MarketingCampaignVersion}){
     <Button variant="secondary" disabled={(page+1)*20>=v.members.length} onClick={()=>setPage(v=>v+1)}>Следующие</Button>
   </section>;
 }
+function CohortSummary({id,version}:{id:string;version:bigint}){
+  const q=useQuery(useCallback((signal:AbortSignal)=>api.marketingCampaigns.getCampaignCohortSummary({campaignId:id,campaignVersion:version},{signal}),[id,version]));
+  return <section><h3>Результаты редакции {String(version)}</h3>
+    <p>Уникальные аккаунты по сохранённым фактам именно этой редакции. Выигранные связанные сделки не доказывают влияние рекламы; контрольная группа не получает сценарий.</p>
+    <QueryNotice query={q}/><Button variant="secondary" onClick={()=>void q.reload().catch(()=>{})}>Обновить показатели</Button>
+    {q.data?.cohorts.map(c=><Card key={c.cohort} title={cohortNames[c.cohort]??"Неизвестная группа"}>
+      <p>Аккаунты: {c.accounts} · зарегистрированы: {c.registeredAccounts} · посетили: {c.attendedAccounts} · зачислены: {c.enrolledAccounts} · задачи подготовлены: {c.taskPreparedAccounts} · связанные выигранные сделки: {c.linkedWonAccounts}</p>
+    </Card>)}
+  </section>;
+}
 function CampaignJourney({v}:{v:MarketingCampaignVersion}){
   const d=v.definition,journeyId=d?.journey?.id??"",journeyVersion=d?.journey?.version;
   const query=useQuery(useCallback((signal:AbortSignal)=>journeyId&&journeyVersion!==undefined?api.cadences.getCadenceVersion({cadenceId:journeyId,version:journeyVersion},{signal}):Promise.resolve(undefined),[journeyId,journeyVersion]));
@@ -101,12 +111,12 @@ export function MarketingCampaignPanel(){
         {admin&&d.status!==S.COMPLETED&&<Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();setAudiencePage(0);setDraft(fromVersion(v));}}>Новая редакция</Button>}{" "}
         <Button variant="secondary" onClick={()=>{setHistoryId(d.campaignId);setHistoryCursor("");}}>История</Button>{" "}
         <Button variant="secondary" onClick={()=>setDetails(old=>old===d.campaignId?"":d.campaignId)}>{details===d.campaignId?"Скрыть":"Состав и затраты"}</Button>
-        {details===d.campaignId&&<><Cohorts key={String(v.version)} v={v}/><CampaignCostPanel campaignId={d.campaignId} admin={admin}/><CampaignLineagePanel campaignId={d.campaignId} admin={admin}/><CampaignJourney key={d.campaignId} v={v}/></>}
+        {details===d.campaignId&&<><Cohorts key={String(v.version)} v={v}/><CohortSummary id={d.campaignId} version={v.version}/><CampaignCostPanel campaignId={d.campaignId} admin={admin}/><CampaignLineagePanel campaignId={d.campaignId} admin={admin}/><CampaignJourney key={d.campaignId} v={v}/></>}
       </Card>;
     })}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
     {historyId&&<Card title="История кампании"><QueryNotice query={history}/>
-      {history.data?.campaigns.map(v=><section key={String(v.version)}><h3>{v.definition?.name} · v{String(v.version)}</h3><p>{stateNames[v.definition?.status??S.UNSPECIFIED]} · {String(v.definition?.ownBudget?.minorUnits)} {v.definition?.ownBudget?.currencyCode}</p><p>Контроль: {v.members.filter(m=>m.cohort===H.CONTROL).length}, вариант: {v.members.filter(m=>m.cohort===H.TREATMENT).length}, исключено: {v.members.filter(m=>m.cohort===H.SUPPRESSED).length}</p></section>)}
+      {history.data?.campaigns.map(v=><section key={String(v.version)}><h3>{v.definition?.name} · v{String(v.version)}</h3><p>{stateNames[v.definition?.status??S.UNSPECIFIED]} · {String(v.definition?.ownBudget?.minorUnits)} {v.definition?.ownBudget?.currencyCode}</p><p>Контроль: {v.members.filter(m=>m.cohort===H.CONTROL).length}, вариант: {v.members.filter(m=>m.cohort===H.TREATMENT).length}, исключено: {v.members.filter(m=>m.cohort===H.SUPPRESSED).length}</p>{v.definition&&<CohortSummary id={v.definition.campaignId} version={v.version}/>}</section>)}
       <Paging next={history.data?.pageInfo?.nextPageToken??""} busy={history.busy} onFirst={()=>setHistoryCursor("")} onNext={()=>setHistoryCursor(history.data?.pageInfo?.nextPageToken??"")}/>
       <Button variant="secondary" onClick={()=>setHistoryId("")}>Закрыть историю</Button>
     </Card>}

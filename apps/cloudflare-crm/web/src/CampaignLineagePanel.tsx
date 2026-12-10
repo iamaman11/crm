@@ -5,9 +5,17 @@ import {api,field} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {enumValue} from "./enumFields";
 import {AccountName,PartyName,PartyPicker,AccountPicker} from "./Pickers";
-import {taskHref} from "./routes";
+import {dealHref,taskHref} from "./routes";
 const labels:Record<number,string>={[L.REGISTERED]:"Регистрация",[L.ATTENDED]:"Посещение",[L.ENROLLED]:"Зачисление в сценарий",[L.TASK_PREPARED]:"Задача подготовлена",[L.DEAL_WON]:"Связанная сделка выиграна"};
 const kinds=[E.REGISTERED,E.ATTENDED] as const;
+function Attribution({campaignId,factId}:{campaignId:string;factId:string}){
+  const [open,setOpen]=useState(false);
+  const q=useQuery(useCallback((signal:AbortSignal)=>open?api.marketingCampaigns.getCampaignDealAttribution({campaignId,wonFactId:factId},{signal}):Promise.resolve(undefined),[open,campaignId,factId]));
+  const first=q.data?.firstObservedTouch,last=q.data?.lastObservedTouch;
+  return <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>Первое / последнее наблюдаемое касание</summary>
+    {open&&<><QueryNotice query={q}/>{q.data&&<p>Фактов регистрации и посещения до выигрыша: {q.data.observedTouchCount}. {first?"Первое: "+first.campaignId+" v"+String(first.campaignVersion)+" · "+labels[first.kind]+" · "+first.sourceSystem+"/"+first.sourceRecordId+". ":"Первое неизвестно. "}{last?"Последнее: "+last.campaignId+" v"+String(last.campaignVersion)+" · "+labels[last.kind]+" · "+last.sourceSystem+"/"+last.sourceRecordId+".":"Последнее неизвестно."} Это наблюдаемая хронология, не доказанная причинная атрибуция.</p>}</>}
+  </details>;
+}
 export function CampaignLineagePanel({campaignId,admin}:{campaignId:string;admin:boolean}){
   const [cursor,setCursor]=useState("");
   const [party,setParty]=useState("");
@@ -45,7 +53,7 @@ export function CampaignLineagePanel({campaignId,admin}:{campaignId:string;admin
       <Button type="submit" disabled={mutation.busy||mutation.pending}>Зафиксировать событие</Button>{" "}
       <Button type="button" variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>setDraft(false)}>Отмена</Button>
     </form>}
-    <ul>{query.data?.facts.map(f=><li key={f.factId}>{new Date(Number(f.occurredAtUnixNanos/1000000n)).toLocaleString("ru-RU")} · {labels[f.kind]} · <PartyName partyId={f.partyId}/> · <AccountName accountId={f.accountId}/> · v{String(f.campaignVersion)} · {f.sourceSystem}/{f.sourceRecordId}{f.taskId&&<> · <a href={taskHref(f.taskId,f.accountId)}>Задача</a></>}{f.dealId&&" · сделка "+f.dealId}</li>)}</ul>
+    <ul>{query.data?.facts.map(f=><li key={f.factId}>{new Date(Number(f.occurredAtUnixNanos/1000000n)).toLocaleString("ru-RU")} · {labels[f.kind]} · <PartyName partyId={f.partyId}/> · <AccountName accountId={f.accountId}/> · v{String(f.campaignVersion)} · {f.sourceSystem}/{f.sourceRecordId}{f.taskId&&<> · <a href={taskHref(f.taskId,f.accountId)}>Задача</a></>}{f.dealId&&<> · <a href={dealHref(f.dealId)}>Сделка</a></>}{f.kind===L.DEAL_WON&&<Attribution campaignId={campaignId} factId={f.factId}/>}</li>)}</ul>
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
     <MutationNotice state={mutation}/>
   </section>;

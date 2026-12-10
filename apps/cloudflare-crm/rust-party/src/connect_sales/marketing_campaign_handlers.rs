@@ -200,6 +200,70 @@ fn lineage_projection(v: owner::Lineage) -> Outcome<wire::CampaignLineageFact> {
 }
 impl wire::MarketingCampaignService for MarketingCampaignV2Service {
     #[worker::send]
+    async fn get_campaign_cohort_summary(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetCampaignCohortSummaryRequest>,
+    ) -> ServiceResult<wire::GetCampaignCohortSummaryResponse> {
+        use wire::CampaignCohort as C;
+        let input = req.to_owned_message();
+        let rows = owner::cohort_summary(
+            &self.db()?,
+            &self.actor.tenant,
+            &input.campaign_id,
+            input.campaign_version,
+        )
+        .await?;
+        let cohorts = rows
+            .into_iter()
+            .map(|r| {
+                let cohort = match r.cohort.as_str() {
+                    "control" => C::CAMPAIGN_COHORT_CONTROL,
+                    "treatment" => C::CAMPAIGN_COHORT_TREATMENT,
+                    "suppressed" => C::CAMPAIGN_COHORT_SUPPRESSED,
+                    _ => return Err(invalid()),
+                };
+                Ok(wire::CampaignCohortSummary {
+                    cohort: cohort.into(),
+                    accounts: r.accounts,
+                    registered_accounts: r.registered_accounts,
+                    attended_accounts: r.attended_accounts,
+                    enrolled_accounts: r.enrolled_accounts,
+                    task_prepared_accounts: r.task_prepared_accounts,
+                    linked_won_accounts: r.linked_won_accounts,
+                    ..Default::default()
+                })
+            })
+            .collect::<Outcome<Vec<_>>>()?;
+        RpcResponse::ok(wire::GetCampaignCohortSummaryResponse {
+            cohorts,
+            campaign_version: input.campaign_version,
+            ..Default::default()
+        })
+    }
+    #[worker::send]
+    async fn get_campaign_deal_attribution(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetCampaignDealAttributionRequest>,
+    ) -> ServiceResult<wire::GetCampaignDealAttributionResponse> {
+        let input = req.to_owned_message();
+        let value = owner::deal_attribution(
+            &self.db()?,
+            &self.actor.tenant,
+            &input.campaign_id,
+            &input.won_fact_id,
+        )
+        .await?;
+        RpcResponse::ok(wire::GetCampaignDealAttributionResponse {
+            won: Some(lineage_projection(value.won)?).into(),
+            first_observed_touch: value.first.map(lineage_projection).transpose()?.into(),
+            last_observed_touch: value.last.map(lineage_projection).transpose()?.into(),
+            observed_touch_count: value.count,
+            ..Default::default()
+        })
+    }
+    #[worker::send]
     async fn record_campaign_event(
         &self,
         _ctx: RequestContext,

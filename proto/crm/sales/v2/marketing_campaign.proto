@@ -212,7 +212,44 @@ message ListCampaignLineageResponse {
   crm.core.v2.PageInfo page_info = 2;
 }
 
+// Counts distinct accounts in one immutable edition. These are recorded
+// facts, not delivery, reach, external clicks, or causal lift estimates.
+message CampaignCohortSummary {
+  CampaignCohort cohort = 1;
+  uint32 accounts = 2;
+  uint32 registered_accounts = 3;
+  uint32 attended_accounts = 4;
+  uint32 enrolled_accounts = 5;
+  uint32 task_prepared_accounts = 6;
+  uint32 linked_won_accounts = 7;
+}
+message GetCampaignCohortSummaryRequest {
+  string campaign_id = 1;
+  int64 campaign_version = 2;
+}
+message GetCampaignCohortSummaryResponse {
+  repeated CampaignCohortSummary cohorts = 1;
+  int64 campaign_version = 2;
+}
+// First/last recorded registration or attendance before the exact linked
+// won fact. Prepared tasks are not actual touches. No causal credit.
+message GetCampaignDealAttributionRequest {
+  string campaign_id = 1;
+  string won_fact_id = 2;
+}
+message GetCampaignDealAttributionResponse {
+  CampaignLineageFact won = 1;
+  CampaignLineageFact first_observed_touch = 2;
+  CampaignLineageFact last_observed_touch = 3;
+  uint32 observed_touch_count = 4;
+}
 service MarketingCampaignService {
+  rpc GetCampaignCohortSummary(GetCampaignCohortSummaryRequest) returns (GetCampaignCohortSummaryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetCampaignDealAttribution(GetCampaignDealAttributionRequest) returns (GetCampaignDealAttributionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc RecordCampaignEvent(RecordCampaignEventRequest) returns (RecordCampaignEventResponse) {
     option idempotency_level = IDEMPOTENT;
   }

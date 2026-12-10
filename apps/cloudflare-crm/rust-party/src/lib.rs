@@ -3049,6 +3049,18 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.MarketingCampaignService/GetCampaignCohortSummary",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/GetCampaignDealAttribution",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.MarketingCampaignService/ListCampaignLineage",
         RpcPolicy {
             permission: RpcPermission::Read,
