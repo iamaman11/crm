@@ -194,6 +194,7 @@ mod partner_grants;
 mod partner_programs;
 mod partner_registration;
 
+mod business_report;
 mod sales_export;
 mod sales_history;
 
@@ -2836,6 +2837,15 @@ impl sale_wire::DealService for SalesV2Service {
             confirmed_mutation: confirmed.into(),
             ..Default::default()
         })
+    }
+
+    #[worker::send]
+    async fn get_business_report(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetBusinessReportRequest>,
+    ) -> ServiceResult<sale_wire::GetBusinessReportResponse> {
+        RpcResponse::ok(self.business_report(req.to_owned_message()).await?)
     }
 
     #[worker::send]

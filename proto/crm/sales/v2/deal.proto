@@ -1228,6 +1228,73 @@ message SalesReportMetric {
   optional string currency_code = 4;
 }
 
+// Cross-owner presentation only; values always come from authorized owner reads.
+enum BusinessReportField {
+  BUSINESS_REPORT_FIELD_UNSPECIFIED = 0;
+  BUSINESS_REPORT_FIELD_ORDER_COUNT = 1;
+  BUSINESS_REPORT_FIELD_ORDER_VALUE = 2;
+  BUSINESS_REPORT_FIELD_ORDER_MARGIN = 3;
+  BUSINESS_REPORT_FIELD_ORDER_REFUND_INTENT = 4;
+  BUSINESS_REPORT_FIELD_ORDER_RECOGNIZED_REVENUE = 5;
+  BUSINESS_REPORT_FIELD_SERVICE_BACKLOG = 6;
+  BUSINESS_REPORT_FIELD_SERVICE_REOPENED = 7;
+  BUSINESS_REPORT_FIELD_SERVICE_SLA_BREACHED = 8;
+  BUSINESS_REPORT_FIELD_PROJECT_ACTIVE = 9;
+  BUSINESS_REPORT_FIELD_PROJECT_OVERDUE = 10;
+  BUSINESS_REPORT_FIELD_PROJECT_OBSERVED_SECONDS = 11;
+  BUSINESS_REPORT_FIELD_RETENTION_RENEWED = 12;
+  BUSINESS_REPORT_FIELD_RETENTION_TERMINATED = 13;
+  BUSINESS_REPORT_FIELD_RETENTION_UNKNOWN = 14;
+  BUSINESS_REPORT_FIELD_RETENTION_KNOWN_PERCENT = 15;
+}
+enum BusinessReportUnit {
+  BUSINESS_REPORT_UNIT_UNSPECIFIED = 0;
+  BUSINESS_REPORT_UNIT_COUNT = 1;
+  BUSINESS_REPORT_UNIT_MINOR_UNITS = 2;
+  BUSINESS_REPORT_UNIT_SECONDS = 3;
+  BUSINESS_REPORT_UNIT_PERCENT = 4;
+}
+enum BusinessReportOwner {
+  BUSINESS_REPORT_OWNER_UNSPECIFIED = 0;
+  BUSINESS_REPORT_OWNER_ORDERS = 1;
+  BUSINESS_REPORT_OWNER_SUPPORT = 2;
+  BUSINESS_REPORT_OWNER_PROJECTS = 3;
+  BUSINESS_REPORT_OWNER_RETENTION = 4;
+}
+enum BusinessReportCoverage {
+  BUSINESS_REPORT_COVERAGE_UNSPECIFIED = 0;
+  BUSINESS_REPORT_COVERAGE_COMPLETE = 1;
+  BUSINESS_REPORT_COVERAGE_INCOMPLETE = 2;
+  BUSINESS_REPORT_COVERAGE_UNSUPPORTED_SCOPE = 3;
+}
+message BusinessReportSource {
+  BusinessReportOwner owner = 1;
+  BusinessReportCoverage coverage = 2;
+  google.protobuf.Timestamp observed_at = 3;
+  optional string formula_version = 4;
+  optional string source_fingerprint = 5;
+  // Current-state owners do not supply a historical as-of read.
+  bool current_state = 6;
+}
+message BusinessReportMetric {
+  BusinessReportField field = 1;
+  BusinessReportOwner owner = 2;
+  BusinessReportUnit unit = 3;
+  optional string exact_value = 4;
+  optional string currency_code = 5;
+}
+message GetBusinessReportRequest {
+  optional string account_id = 1;
+  int64 start_unix_seconds = 2;
+  int64 end_exclusive_unix_seconds = 3;
+  repeated BusinessReportField fields = 4;
+}
+message GetBusinessReportResponse {
+  GetBusinessReportRequest selection = 1;
+  repeated BusinessReportSource sources = 2;
+  repeated BusinessReportMetric metrics = 3;
+}
+
 message SalesPerformanceReport {
   string report_id = 1;
   string name = 2;
@@ -1943,6 +2010,9 @@ service DealService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc ListSalesReportDeliveries(ListSalesReportDeliveriesRequest) returns (ListSalesReportDeliveriesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc GetBusinessReport(GetBusinessReportRequest) returns (GetBusinessReportResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc GetSalesPerformanceReport(GetSalesPerformanceReportRequest) returns (GetSalesPerformanceReportResponse) {
