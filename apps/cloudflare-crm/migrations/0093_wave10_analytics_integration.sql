@@ -125,3 +125,6 @@ CREATE TRIGGER crm_sales_report_delivery_outcome_no_update BEFORE UPDATE ON crm_
  BEGIN SELECT RAISE(ABORT,'SALES_REPORT_DELIVERY_IMMUTABLE'); END;
 CREATE TRIGGER crm_sales_report_delivery_outcome_no_delete BEFORE DELETE ON crm_sales_report_delivery_outcomes
  BEGIN SELECT RAISE(ABORT,'SALES_REPORT_DELIVERY_IMMUTABLE'); END;
+
+-- Personal inbox keyset read: current actor is always part of the scope.
+CREATE INDEX idx_crm_sales_report_delivery_inbox ON crm_sales_report_delivery_intents(tenant,recipient_email,id);

@@ -1340,6 +1340,8 @@ message ScheduleSalesReportDeliveryResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 message ListSalesReportDeliveriesRequest {
+  // Empty selects only the current human's released, still-authorized inbox.
+  // A report ID selects its administration or recipient history.
   string report_id = 1;
   crm.core.v2.PageRequest page = 2;
   optional string receipt_idempotency_key = 3;

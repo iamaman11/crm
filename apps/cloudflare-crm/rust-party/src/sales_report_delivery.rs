@@ -162,7 +162,7 @@ pub(super) struct ListScope<'a> {
     pub tenant: &'a str,
     pub actor: &'a str,
     pub admin: bool,
-    pub report_id: &'a str,
+    pub report_id: Option<&'a str>,
     pub after: &'a str,
     pub size: usize,
     pub receipt_key: Option<&'a str>,
@@ -170,14 +170,14 @@ pub(super) struct ListScope<'a> {
 
 pub(super) async fn list(db: &D1Database, scope: &ListScope<'_>) -> Result<Vec<Delivery>> {
     let sql = format!(
-        "SELECT {FIELDS} FROM crm_sales_report_delivery_intents i JOIN crm_sales_performance_reports r ON r.tenant=i.tenant AND r.id=i.report_id LEFT JOIN crm_users m ON m.tenant_id=i.tenant AND m.email=i.recipient_email LEFT JOIN crm_sales_report_delivery_outcomes o ON o.tenant=i.tenant AND o.delivery_id=i.id WHERE i.tenant=?1 AND i.report_id=?2 AND i.id>?3 AND (?4=1 OR (i.recipient_email=?5 AND o.outcome='released' AND {ELIGIBLE})) AND (?6 IS NULL OR i.idem_key=?6) ORDER BY i.id LIMIT ?7"
+        "SELECT {FIELDS} FROM crm_sales_report_delivery_intents i JOIN crm_sales_performance_reports r ON r.tenant=i.tenant AND r.id=i.report_id LEFT JOIN crm_users m ON m.tenant_id=i.tenant AND m.email=i.recipient_email LEFT JOIN crm_sales_report_delivery_outcomes o ON o.tenant=i.tenant AND o.delivery_id=i.id WHERE i.tenant=?1 AND (?2 IS NULL OR i.report_id=?2) AND i.id>?3 AND ((?2 IS NOT NULL AND ?4=1) OR (i.recipient_email=?5 AND o.outcome='released' AND {ELIGIBLE})) AND (?6 IS NULL OR i.idem_key=?6) ORDER BY i.id LIMIT ?7"
     );
     bind(
         db,
         &sql,
         &[
             JsValue::from_str(scope.tenant),
-            JsValue::from_str(scope.report_id),
+            scope.report_id.map_or(JsValue::NULL, JsValue::from_str),
             JsValue::from_str(scope.after),
             JsValue::from_f64(if scope.admin { 1.0 } else { 0.0 }),
             JsValue::from_str(scope.actor),

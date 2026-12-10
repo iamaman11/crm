@@ -49,6 +49,13 @@ export async function verifyScheduledReportDelivery({dispatch,sql,admin,viewer,s
   const received=(await fixtureRpc(dispatch,sales.listSalesReportDeliveries,viewer,{reportId})).body.deliveries;
   assert.deepEqual(received.map(row=>row.deliveryId),[positive.deliveryId]);
   assert.equal(received[0]?.outcome,Outcome.RELEASED);
+  const inbox=(await fixtureRpc(dispatch,sales.listSalesReportDeliveries,viewer,{page:{pageSize:1}})).body;
+  assert.deepEqual(inbox.deliveries.map(row=>row.deliveryId),[positive.deliveryId]);
+  assert.equal(inbox.pageInfo?.nextPageToken??"","");
+  assert.equal((await fixtureRpc(dispatch,sales.listSalesReportDeliveries,admin,{})).body.deliveries.some(row=>row.deliveryId===positive.deliveryId),false);
+  assert.equal((await fixtureRpc(dispatch,sales.listSalesReportDeliveries,stale,{})).body.deliveries.some(row=>row.deliveryId===staleIntent.deliveryId),false);
+  assert.equal((await fixtureRpc(dispatch,sales.listSalesReportDeliveries,tenantB,{})).body.deliveries.length,0);
+  assert.equal((await fixtureRpcError(dispatch,sales.listSalesReportDeliveries,admin,{receiptIdempotencyKey:positive.precondition.idempotencyKey})).status,400);
   assert.equal((await fixtureRpc(dispatch,sales.scheduleSalesReportDelivery,admin,positive)).body.receipt?.replayed,true);
   for(const id of [positive.deliveryId,staleIntent.deliveryId,revoked.id]){
     assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action IN ('sales.report_delivery.released','sales.report_delivery.excluded')","tenant-a",id))[0]?.n,1);

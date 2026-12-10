@@ -2692,19 +2692,25 @@ impl sale_wire::DealService for SalesV2Service {
         req: ServiceRequest<'_, sale_wire::ListSalesReportDeliveriesRequest>,
     ) -> ServiceResult<sale_wire::ListSalesReportDeliveriesResponse> {
         let input = req.to_owned_message();
-        let report_id = Self::id(&input.report_id)?;
+        let report_id = if input.report_id.is_empty() {
+            None
+        } else {
+            Some(Self::id(&input.report_id)?)
+        };
         let size = Self::performance_page_size(input.page.page_size)?;
         let after = &input.page.page_token;
         if !after.is_empty() {
             Self::id(after)?;
         }
         let db = self.d1()?;
-        sales_performance::get_visible(&db, &self.tenant, &report_id, self.admin, &self.actor)
-            .await
-            .map_err(|_| ConnectError::internal("SALES_REPORT_DELIVERY_READ_FAILED"))?
-            .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
+        if let Some(report_id) = &report_id {
+            sales_performance::get_visible(&db, &self.tenant, report_id, self.admin, &self.actor)
+                .await
+                .map_err(|_| ConnectError::internal("SALES_REPORT_DELIVERY_READ_FAILED"))?
+                .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
+        }
         let key = receipt_key(input.receipt_idempotency_key.as_deref())?;
-        if key.is_some() && (!self.admin || !after.is_empty()) {
+        if key.is_some() && (!self.admin || !after.is_empty() || report_id.is_none()) {
             return Err(ConnectError::invalid_argument(
                 "SALES_REPORT_DELIVERY_RECEIPT_INVALID",
             ));
@@ -2715,7 +2721,7 @@ impl sale_wire::DealService for SalesV2Service {
                 tenant: &self.tenant,
                 actor: &self.actor,
                 admin: self.admin,
-                report_id: &report_id,
+                report_id: report_id.as_deref(),
                 after,
                 size,
                 receipt_key: key,
