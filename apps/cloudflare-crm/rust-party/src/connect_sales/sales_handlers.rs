@@ -568,12 +568,14 @@ impl SalesV2Service {
         let report = sales_performance::get(&db, &self.tenant, &id)
             .await
             .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_READ_FAILED"))?
+            .filter(|report| self.admin || !report.admin_only)
             .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
         let comparison = if let Some(baseline_id) = input.baseline_report_id.as_deref() {
             let baseline_id = Self::id(baseline_id)?;
             let baseline = sales_performance::get(&db, &self.tenant, &baseline_id)
                 .await
                 .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_READ_FAILED"))?
+                .filter(|report| self.admin || !report.admin_only)
                 .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
             let (status, delta) = report
                 .compare(&baseline)
@@ -1000,6 +1002,7 @@ impl SalesV2Service {
                 actuals,
                 forecast,
                 actual_candidate_count: count,
+                admin_only: false,
             },
             snapshot.sources,
             snapshot.bridge_context,
@@ -1024,6 +1027,7 @@ impl SalesV2Service {
             captured_by: value.captured_by,
             formula_version: value.formula_version,
             actual_candidate_count: value.actual_candidate_count,
+            admin_only: value.admin_only,
             actuals: Some(sale_wire::SalesPerformanceActuals {
                 gross_minor_units: a.gross,
                 reversal_minor_units: a.reversals,
@@ -2307,7 +2311,13 @@ impl sale_wire::DealService for SalesV2Service {
         let id = Self::id(&input.report_id)?;
         let quota_id = Self::id(&input.quota_id)?;
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
-        let digest = sales_performance::digest(&id, &input.name, &quota_id, input.quota_version);
+        let digest = sales_performance::digest(
+            &id,
+            &input.name,
+            &quota_id,
+            input.quota_version,
+            input.admin_only,
+        );
         let db = self.d1()?;
         let ctx = sales_performance::SaveContext {
             db: &db,
@@ -2329,9 +2339,10 @@ impl sale_wire::DealService for SalesV2Service {
         let saved = if let Some(saved) = prior {
             saved
         } else {
-            let (report, sources, bridge_context) = self
+            let (mut report, sources, bridge_context) = self
                 .capture_performance(&quota_id, input.quota_version, id, input.name, None)
                 .await?;
+            report.admin_only = input.admin_only;
             sales_performance::save(&ctx, report, &sources, &bridge_context)
                 .await
                 .map_err(|_| preparation())?
@@ -2381,6 +2392,7 @@ impl sale_wire::DealService for SalesV2Service {
             input.quota_id.as_deref(),
             &input.page.page_token,
             size,
+            self.admin,
         )
         .await
         .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_LIST_FAILED"))?;

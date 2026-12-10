@@ -1208,6 +1208,8 @@ message SalesPerformanceReport {
   SalesPerformanceActuals actuals = 8;
   SalesForecastCoverage forecast = 9;
   uint64 actual_candidate_count = 10;
+  // Immutable visibility for this capture. Legacy default is tenant-shared.
+  bool admin_only = 11;
 }
 message PreviewSalesPerformanceReportRequest {
   string quota_id = 1;
@@ -1225,6 +1227,7 @@ message SaveSalesPerformanceReportRequest {
   string quota_id = 3;
   int64 quota_version = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  bool admin_only = 6;
 }
 message SaveSalesPerformanceReportResponse {
   SalesPerformanceReport report = 1;

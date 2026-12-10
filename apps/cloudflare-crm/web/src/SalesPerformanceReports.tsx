@@ -76,6 +76,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
   const [quotaOnly,setQuotaOnly]=useState(false);
   const [draftId,setDraftId]=useState(newId);
   const [name,setName]=useState("");
+  const [adminOnly,setAdminOnly]=useState(false);
   const [opened,setOpened]=useState(reportId);
   const [actualAfter,setActualAfter]=useState<SalesQuotaFactCursor>();
   const [forecastAfter,setForecastAfter]=useState("");
@@ -130,10 +131,11 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
       {isAdmin&&<form aria-label="Сохранение коммерческого отчёта" onSubmit={event=>{
         event.preventDefault();const id=draftId;
         void mutation.runIntent(()=>prepareMutation(api.deals.saveSalesPerformanceReport,{
-          reportId:id,name:name.trim(),quotaId,quotaVersion:version,precondition:{idempotencyKey:mutation.key}
+          reportId:id,name:name.trim(),quotaId,quotaVersion:version,adminOnly,precondition:{idempotencyKey:mutation.key}
         },id),async()=>{setName("");setDraftId(newId());open(id);await list.reload();});
       }}>
         <TextField label="Название отчёта" value={name} disabled={pending} required onChange={event=>{setName(event.target.value);mutation.changed();}}/>
+        <p><label><input type="checkbox" checked={adminOnly} disabled={pending} onChange={event=>{setAdminOnly(event.target.checked);mutation.changed();}}/> Только администраторы</label> · ограниченный снимок нельзя подать в общий прогноз.</p>
         <Button type="submit" disabled={pending||!name.trim()}>Сохранить коммерческий отчёт</Button>
       </form>}
     </>}
@@ -142,7 +144,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
     <QueryNotice query={list}/>
     <ScrollTable label="Сохранённые коммерческие отчёты">
       <table><thead><tr><th scope="col">Отчёт</th><th scope="col">Цель</th><th scope="col">Снимок UTC</th><th scope="col">Выполнение</th><th scope="col">Взвешенное покрытие</th></tr></thead>
-        <tbody>{list.data?.reports.map(r=><tr key={r.reportId}><th scope="row"><a href={salesPerformanceReportHref(r.reportId)} onClick={event=>{if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();navigateTo(salesPerformanceReportHref(r.reportId));}}}>{r.name}</a></th>
+        <tbody>{list.data?.reports.map(r=><tr key={r.reportId}><th scope="row"><a href={salesPerformanceReportHref(r.reportId)} onClick={event=>{if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();navigateTo(salesPerformanceReportHref(r.reportId));}}}>{r.name}</a>{r.adminOnly?" · Только администраторы":""}</th>
           <td>{r.quota?.configuration?.name} · v{r.quota?.version.toString()}</td><td>{time(r.capturedAtUnixNanos)}</td><td>{ratio(r.actuals?.attainmentBasisPoints)}</td><td>{ratio(r.forecast?.weightedCoverageBasisPoints)}</td></tr>)}</tbody>
       </table>
       {list.data?.reports.length===0&&<p>Сохранённых отчётов нет.</p>}
@@ -158,7 +160,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
         <SalesExportButton key={report.reportId+":actual"} disabled={!saved.data.actualHistoryAvailable} label="Скачать факты CSV" request={{kind:SalesAnalyticsExportKind.REPORT_ACTUALS,scope:{case:"report",value:{reportId:report.reportId}}}}/>
         <SalesExportButton key={report.reportId+":forecast"} label="Скачать прогноз CSV" request={{kind:SalesAnalyticsExportKind.REPORT_FORECAST,scope:{case:"report",value:{reportId:report.reportId}}}}/>
       </div>}
-      <SalesForecastGovernance key={report.reportId} report={report} isAdmin={isAdmin}/>
+      {report.adminOnly?<p>Только администраторы. Публикация этого снимка в общем прогнозе недоступна.</p>:<SalesForecastGovernance key={report.reportId} report={report} isAdmin={isAdmin}/>}
       <h5>Исторические коммерческие факты</h5>
       {!saved.data.actualHistoryAvailable?<p role="alert">Исходная история больше не подтверждается. Сохранённые итоги не пересчитаны; детализация недоступна.</p>:
         <><ul>{saved.data.actualFacts.map(f=><li key={f.dealId+":"+f.dealVersion.toString()}><a href={dealHref(f.dealId)}>Сделка {f.dealId}</a> · v{f.dealVersion.toString()} · {f.reversal?"Сторно":"Закрытие"} · {f.signedMinorUnits===undefined?"Сумма неизвестна":money(f.signedMinorUnits,code,currencies)}</li>)}</ul>

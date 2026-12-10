@@ -239,7 +239,8 @@ impl ForecastRevision {
     ) -> Result<Self, SdkError> {
         let version = crate::territories::next_version(prior.map(|p| p.version), expected)?;
         let source = input.source;
-        if !source.quota.published
+        if source.admin_only
+            || !source.quota.published
             || source.quota.archived
             || source.quota.currency_code != input.currency_code
         {
@@ -359,7 +360,8 @@ impl ForecastRevision {
                 .map(|s| s.adjustment.clone())
                 .collect(),
         )?;
-        if !self.source.quota.published
+        if self.source.admin_only
+            || !self.source.quota.published
             || self.source.quota.archived
             || scenarios != self.scenarios
             || self.version < self.submission_version
@@ -467,6 +469,7 @@ mod tests {
             forecast: ForecastCoverage::new(&actuals, &[]).unwrap(),
             actuals,
             actual_candidate_count: 0,
+            admin_only: false,
         }
     }
 

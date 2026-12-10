@@ -304,14 +304,21 @@ pub(super) struct Saved {
     pub replayed: bool,
 }
 
-pub(super) fn digest(report_id: &str, name: &str, quota_id: &str, quota_version: i64) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&(report_id, name, quota_id, quota_version))
-                .expect("typed report intent")
-        )
-    )
+pub(super) fn digest(
+    report_id: &str,
+    name: &str,
+    quota_id: &str,
+    quota_version: i64,
+    admin_only: bool,
+) -> String {
+    // Preserve the exact digest for legacy tenant-shared replay.
+    let bytes = if admin_only {
+        serde_json::to_vec(&(report_id, name, quota_id, quota_version, true))
+    } else {
+        serde_json::to_vec(&(report_id, name, quota_id, quota_version))
+    }
+    .expect("typed report intent");
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 pub(super) async fn replay(
@@ -425,10 +432,11 @@ pub(super) async fn list(
     quota_id: Option<&str>,
     after: &str,
     size: usize,
+    admin: bool,
 ) -> Result<(Vec<PerformanceReport>, String)> {
     let rows = bind(db,
-        "SELECT state FROM crm_sales_performance_reports WHERE tenant=?1 AND id>?2 AND (?3 IS NULL OR quota_id=?3) ORDER BY id LIMIT ?4",
-        &[JsValue::from_str(tenant), JsValue::from_str(after), quota_id.map_or(JsValue::NULL, JsValue::from_str), JsValue::from_f64((size+1) as f64)])?
+        "SELECT state FROM crm_sales_performance_reports WHERE tenant=?1 AND id>?2 AND (?3 IS NULL OR quota_id=?3) AND (?5=1 OR COALESCE(json_extract(state,'$.admin_only'),0)=0) ORDER BY id LIMIT ?4",
+        &[JsValue::from_str(tenant), JsValue::from_str(after), quota_id.map_or(JsValue::NULL, JsValue::from_str), JsValue::from_f64((size+1) as f64), JsValue::from_f64(if admin {1.0} else {0.0})])?
         .all().await?.results::<StateRow>()?;
     let more = rows.len() > size;
     let reports = rows

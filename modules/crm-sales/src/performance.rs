@@ -505,6 +505,14 @@ pub struct PerformanceReport {
     pub actuals: PerformanceActuals,
     pub forecast: ForecastCoverage,
     pub actual_candidate_count: u64,
+    // Legacy reports remain tenant-shared. Restricted reports cannot be
+    // published through the shared Forecast governance projection.
+    #[serde(default, skip_serializing_if = "shared_report")]
+    pub admin_only: bool,
+}
+
+fn shared_report(value: &bool) -> bool {
+    !*value
 }
 
 impl PerformanceReport {
@@ -697,6 +705,7 @@ mod tests {
             forecast: ForecastCoverage::new(&actuals, &[]).unwrap(),
             actuals,
             actual_candidate_count: 0,
+            admin_only: false,
         };
         let mut selected = baseline.clone();
         selected.report_id = "report-b".into();

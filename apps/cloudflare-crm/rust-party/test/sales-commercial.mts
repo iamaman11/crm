@@ -797,6 +797,31 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,getReport)).body,readReport);
    assert.deepEqual(((await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,reportIntent)).body).report,savedReport.report);
    assert.deepEqual((await fixtureRpc(dispatch,sales.exportSalesAnalytics,admin,reportExportRequest)).body,reportExport);
+   const restrictedId="restricted-report-"+suffix;
+   const restrictedIntent={...reportIntent,reportId:restrictedId,adminOnly:true,precondition:pre("restricted-report")};
+   const restricted=(await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,restrictedIntent)).body;
+   assert.equal(restricted.report?.adminOnly,true);
+   assert.equal((await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,restrictedIntent)).body.receipt?.replayed,true);
+   assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...restrictedIntent,adminOnly:false})).status,409);
+   const restrictedRead={reportId:restrictedId,pageSize:1};
+   assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,restrictedRead)).body.report?.adminOnly,true);
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,restrictedRead)).status,404);
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,tenantB,restrictedRead)).status,404);
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{...getReport,baselineReportId:restrictedId})).status,404);
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{...restrictedRead,receiptIdempotencyKey:restrictedIntent.precondition.idempotencyKey})).status,404);
+   const readAudit=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
+   for(const [token,expected] of [[admin,true],[viewer,false]] as const){
+     let cursor="",found=false;
+     do{
+       const page=(await fixtureRpc(dispatch,sales.listSalesPerformanceReports,token,{quotaId,page:{pageSize:1,pageToken:cursor}})).body;
+       found ||= page.reports.some(r=>r.reportId===restrictedId);
+       cursor=page.pageInfo?.nextPageToken??"";
+     }while(cursor);
+     assert.equal(found,expected);
+   }
+   assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,viewer,{kind:1,scope:{case:"report",value:{reportId:restrictedId}}})).status,403);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,readAudit);
+   console.log(JSON.stringify({event:"crm.w10d.restricted-report",result:"PASS",viewer_denial:true,comparison_denial:true,receipt_denial:true,immutable_visibility:true,keyset:true}));
    console.log(JSON.stringify({event:"crm.native-d3-performance-report",result:"PASS",exact_forecast:true,immutable_report:true,source_paging:true,tenant_ab:true,receipt_replay:true,atomic_audit_rollback:true,no_read_audit:true,retention_visible:true}));
    (await fixtureRpc(dispatch,sales.updateTerritory,admin,{territoryId,configuration:{name:"Routing territory "+suffix,defaultOwner:actor(emailB),archived:true},precondition:pre("archive-territory",1n)})).body;
    assert.equal((await fixtureRpc(dispatch,member.updateTeam,admin,{teamId:team,active:false,precondition:pre("archive-team",1n)})).status,200);
