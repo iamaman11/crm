@@ -78,7 +78,7 @@ function CampaignJourney({v}:{v:MarketingCampaignVersion}){
   if(!d||!journeyId)return null;
   return <section><h3>Сценарий кампании</h3>
     {d.controlJourney&&<SelectField label="Группа A/B" value={control?"A":"B"} onChange={e=>setBaseline(e.target.value==="A")}><option value="A">A — базовый сценарий</option><option value="B">B — {d.treatmentName}</option></SelectField>}
-    <QueryNotice query={query}/>{query.data?.definition?.cadenceId===journeyId&&query.data.definition.version===journeyVersion&&<CadenceEnrollmentPanel key={journeyId+":"+String(journeyVersion)} definition={query.data.definition} campaign={{id:d.campaignId,version:v.version}} {...(d.segment?{audience:{id:d.segment.id,version:d.segment.version,accountIds:v.members.filter(m=>m.cohort===(control?H.CONTROL:H.TREATMENT)).map(m=>m.accountId)}}:{})}/>}</section>;
+    <QueryNotice query={query}/>{query.data?.definition&&query.data.definition.cadenceId===journeyId&&query.data.definition.version===journeyVersion&&<CadenceEnrollmentPanel key={journeyId+":"+String(journeyVersion)} definition={query.data.definition} campaign={{id:d.campaignId,version:v.version}} {...(d.segment?{audience:{id:d.segment.id,version:d.segment.version,accountIds:v.members.filter(m=>m.cohort===(control?H.CONTROL:H.TREATMENT)).map(m=>m.accountId)}}:{})}/>}</section>;
 }
 export function MarketingCampaignPanel(){
   const [cursor,setCursor]=useState("");

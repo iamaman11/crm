@@ -452,7 +452,12 @@ mod tests {
             assigned.definition.journey_for(CampaignCohort::Treatment),
             experiment.journey.as_ref()
         );
-        assert!(assigned.definition.journey_for(CampaignCohort::Suppressed).is_none());
+        assert!(
+            assigned
+                .definition
+                .journey_for(CampaignCohort::Suppressed)
+                .is_none()
+        );
         experiment.status = CampaignStatus::Paused;
         let paused = CampaignVersion::publish(experiment.clone(), Some(&assigned), Some(1), &segment)
             .unwrap();

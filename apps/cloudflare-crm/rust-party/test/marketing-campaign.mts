@@ -342,7 +342,8 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
     assert.equal((await fixtureRpc(dispatch,enrollment.enrollCadence,admin,participant)).body.receipt?.resourceVersion,1n);
     assert.equal((await fixtureRpc(dispatch,enrollment.enrollCadence,admin,participant)).body.receipt?.replayed,true);
   }
-  assert.equal((await fixtureRpcError(dispatch,rpc.publishMarketingCampaign,admin,{definition:{...experiment.definition,controlJourney:undefined},precondition:{...key(),expectedVersion:1n}})).status,400);
+  const {controlJourney:_baselineRemoved,...withoutBaseline}=experiment.definition;
+  assert.equal((await fixtureRpcError(dispatch,rpc.publishMarketingCampaign,admin,{definition:withoutBaseline,precondition:{...key(),expectedVersion:1n}})).status,400);
   const pausedExperiment={definition:{...experiment.definition,status:S.PAUSED},precondition:{...key(),expectedVersion:1n}};
   await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,pausedExperiment);
   await runScheduled();
