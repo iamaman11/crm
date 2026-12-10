@@ -829,7 +829,7 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    const downgraded=required((await fixtureRpc(dispatch,member.updateMember,admin,{
      email:reviewer.email,role:MemberRole.VIEWER,precondition:pre("restricted-revoke-role",reviewer.version)
    })).body.member);
-   const addressedId="addressed-report-"+suffix;
+   const addressedId="addressed-report-"+suffix,versionPinnedId="version-pinned-report-"+suffix;
    const addressedIntent={...reportIntent,reportId:addressedId,recipientEmail:reviewer.email,recipientMemberVersion:downgraded.version,precondition:pre("addressed-report")};
    try{
      assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,restrictedRead)).status,404);
@@ -845,6 +845,9 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
      assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,tenantB,{reportId:addressedId})).status,404);
      assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{...getReport,baselineReportId:addressedId})).status,404);
      assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,forecastReviewer,{kind:1,scope:{case:"report",value:{reportId:addressedId}}})).status,403);
+     const versionPinnedIntent={...addressedIntent,reportId:versionPinnedId,precondition:pre("version-pinned-report")};
+     await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,versionPinnedIntent);
+     assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:versionPinnedId})).body.report?.reportId,versionPinnedId);
      const revokeIntent={reportId:addressedId,reason:"End temporary access",precondition:pre("report-revoke",1n)};
      assert.equal((await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,forecastReviewer,revokeIntent)).status,403);
      assert.equal((await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,tenantB,revokeIntent)).status,404);
@@ -873,6 +876,7 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    const downgradedAgain=required((await fixtureRpc(dispatch,member.updateMember,admin,{email:reviewer.email,role:MemberRole.VIEWER,precondition:pre("addressed-revoke",restored.version)})).body.member);
    try{
      assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:addressedId})).status,404);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:versionPinnedId})).status,404);
      assert.equal((await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,addressedIntent)).body.receipt?.replayed,true);
    }finally{
      await fixtureRpc(dispatch,member.updateMember,admin,{email:reviewer.email,role:MemberRole.ADMIN,precondition:pre("addressed-restore",downgradedAgain.version)});

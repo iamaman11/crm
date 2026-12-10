@@ -699,15 +699,18 @@ impl SalesV2Service {
                         ..Default::default()
                     })
                 } else {
-                let row = crud_receipt(&db, &self.tenant, key, CrudReceiptOwner::PerformanceReport)
-                    .await
+                    let row =
+                        crud_receipt(&db, &self.tenant, key, CrudReceiptOwner::PerformanceReport)
+                            .await
+                            .map_err(|_| {
+                                ConnectError::unavailable("SALES_PERFORMANCE_RECEIPT_READ_FAILED")
+                            })?;
+                    crud_commit_evidence(row, &id, &self.request_id, |state| {
+                        Ok((sales_performance::decode(state)?.report_id, 1))
+                    })
                     .map_err(|_| {
-                        ConnectError::unavailable("SALES_PERFORMANCE_RECEIPT_READ_FAILED")
-                    })?;
-                crud_commit_evidence(row, &id, &self.request_id, |state| {
-                    Ok((sales_performance::decode(state)?.report_id, 1))
-                })
-                .map_err(|_| ConnectError::unavailable("SALES_PERFORMANCE_RECEIPT_DECODE_FAILED"))?
+                        ConnectError::unavailable("SALES_PERFORMANCE_RECEIPT_DECODE_FAILED")
+                    })?
                 }
             }
         };
@@ -788,7 +791,9 @@ impl SalesV2Service {
         })
     }
 
-    fn recipient_revocation_wire(value: sales_performance::RecipientRevocation) -> sale_wire::SalesReportRecipientRevocation {
+    fn recipient_revocation_wire(
+        value: sales_performance::RecipientRevocation,
+    ) -> sale_wire::SalesReportRecipientRevocation {
         sale_wire::SalesReportRecipientRevocation {
             report_id: value.report_id,
             reason: value.reason,
@@ -2440,7 +2445,10 @@ impl sale_wire::DealService for SalesV2Service {
         req: ServiceRequest<'_, sale_wire::RevokeSalesReportRecipientRequest>,
     ) -> ServiceResult<sale_wire::RevokeSalesReportRecipientResponse> {
         if !self.admin || self.actor.starts_with("service:") {
-            return Err(ConnectError::new(ErrorCode::PermissionDenied, "SALES_REPORT_RECIPIENT_REVOKE_DENIED"));
+            return Err(ConnectError::new(
+                ErrorCode::PermissionDenied,
+                "SALES_REPORT_RECIPIENT_REVOKE_DENIED",
+            ));
         }
         let input = req.to_owned_message();
         let id = Self::id(&input.report_id)?;
@@ -2467,7 +2475,12 @@ impl sale_wire::DealService for SalesV2Service {
         };
         let (saved, replayed) = sales_performance::revoke_recipient(&ctx, &id, &input.reason)
             .await
-            .map_err(|_| diagnostics::mutation_preparation_failure("RevokeSalesReportRecipient", &self.request_id))?
+            .map_err(|_| {
+                diagnostics::mutation_preparation_failure(
+                    "RevokeSalesReportRecipient",
+                    &self.request_id,
+                )
+            })?
             .map_err(|failure| failure.connect("RevokeSalesReportRecipient", &self.request_id))?;
         let receipt = diagnostics::receipt(
             "RevokeSalesReportRecipient",
