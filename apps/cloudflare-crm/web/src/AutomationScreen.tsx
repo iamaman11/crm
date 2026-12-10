@@ -13,6 +13,116 @@ import {AccountPicker} from "./Pickers";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Событие запуска":["Trigger event","Zdarzenie uruchamiające"],
+  "Название новой задачи":["New task title","Tytuł nowego zadania"],
+  "Назначить активному сотруднику":["Assign to active staff member","Przypisz aktywnemu pracownikowi"],
+  "Срок после начала создания задачи (секунды; 0 — без срока)":["Task deadline after creation starts (seconds; 0 — none)","Termin od rozpoczęcia tworzenia zadania (sekundy; 0 — brak)"],
+  "Клиент для задачи по импорту":["Account for import task","Klient dla zadania importu"],
+  "Клиент для расписания":["Account for schedule","Klient dla harmonogramu"],
+  "Первый срок UTC (ISO, с Z)":["First UTC occurrence (ISO, with Z)","Pierwszy termin UTC (ISO, z Z)"],
+  "Тип повторения":["Recurrence type","Typ powtarzania"],
+  "Интервал повторения (секунды, 0 — однократно)":["Repeat interval (seconds, 0 — once)","Interwał powtarzania (sekundy, 0 — jednorazowo)"],
+  "Часовой пояс расписания IANA (пусто — UTC)":["IANA schedule time zone (blank — UTC)","Strefa czasowa IANA harmonogramu (puste — UTC)"],
+  "Первый местный срок (YYYY-MM-DDTHH:mm:ss)":["First local occurrence (YYYY-MM-DDTHH:mm:ss)","Pierwszy termin lokalny (YYYY-MM-DDTHH:mm:ss)"],
+  "Календарный интервал":["Calendar interval","Interwał kalendarzowy"],
+  "Количество дат":["Number of dates","Liczba dat"],
+  "Ожидание до выполнения (секунды, 0 — сразу)":["Wait before execution (seconds, 0 — immediate)","Oczekiwanie przed wykonaniem (sekundy, 0 — natychmiast)"],
+  "Рабочий календарь ожидания":["Business calendar for waiting","Kalendarz roboczy oczekiwania"],
+  "Число попыток (0 — стандартные 5)":["Attempt limit (0 — default 5)","Limit prób (0 — domyślnie 5)"],
+  "Начальная задержка повтора (секунды, 0 — стандартные 5)":["Initial retry delay (seconds, 0 — default 5)","Początkowe opóźnienie ponowienia (sekundy, 0 — domyślnie 5)"],
+  "Факт":["Fact","Fakt"],
+  "Сравнение":["Comparison","Porównanie"],
+  "Клиент условия":["Condition account","Klient warunku"],
+  "Значение условия":["Condition value","Wartość warunku"],
+  "Режим согласования":["Approval mode","Tryb zatwierdzania"],
+  "Первый согласующий":["First approver","Pierwszy zatwierdzający"],
+  "Второй согласующий":["Second approver","Drugi zatwierdzający"],
+  "Минимальное ожидание от запуска (секунды)":["Minimum wait after start (seconds)","Minimalne oczekiwanie od uruchomienia (sekundy)"],
+  "Истечение от запуска (секунды)":["Expiry after start (seconds)","Wygaśnięcie od uruchomienia (sekundy)"],
+  "Эскалация ожидающего согласования":["Pending approval escalation","Eskalacja oczekującego zatwierdzenia"],
+  "Резервный согласующий":["Backup approver","Zastępczy zatwierdzający"],
+  "Эскалация от запуска (секунды)":["Escalation after start (seconds)","Eskalacja od uruchomienia (sekundy)"],
+  "Результат проверки структуры":["Structure validation result","Wynik weryfikacji struktury"],
+  "Редактирование правила":["Edit rule","Edycja reguły"],
+  "Новое правило":["New rule","Nowa reguła"],
+  "Изменить правило":["Edit rule","Edytuj regułę"],
+  "Создать правило":["Create rule","Utwórz regułę"],
+  "Взаимодействие создано (ручной запуск)":["Interaction created (manual run)","Utworzono interakcję (ręczne uruchomienie)"],
+  "Сделка создана (автоматически)":["Deal created (automatic)","Utworzono szansę sprzedaży (automatycznie)"],
+  "Сделка изменена (событие истории Sales)":["Deal changed (Sales history event)","Zmieniono szansę sprzedaży (zdarzenie historii Sales)"],
+  "Ответственный, команда или очередь обращения изменены (связанное обращение)":["Case assignee, team or queue changed (linked case)","Zmieniono osobę, zespół lub kolejkę zgłoszenia (powiązane zgłoszenie)"],
+  "Изменилась категория здоровья клиента (балл пересёк границу категории)":["Customer health band changed (score crossed band boundary)","Zmieniono kategorię kondycji klienta (wynik przekroczył próg)"],
+  "Владелец задачи изменён (сотрудник или команда)":["Task owner changed (staff or team)","Zmieniono właściciela zadania (pracownik lub zespół)"],
+  "Задача просрочена (автоматически)":["Task overdue (automatic)","Zadanie przeterminowane (automatycznie)"],
+  "Выберите сотрудника":["Select staff member","Wybierz pracownika"],
+  "Однократно или интервал секунд":["Once or seconds interval","Jednorazowo lub interwał sekund"],
+  "Календарные дни":["Calendar days","Dni kalendarzowe"],
+  "Календарные недели":["Calendar weeks","Tygodnie kalendarzowe"],
+  "Календарные месяцы":["Calendar months","Miesiące kalendarzowe"],
+  "Обычные секунды (UTC)":["Elapsed seconds (UTC)","Upływające sekundy (UTC)"],
+  "Условия выполнения":["Execution conditions","Warunki wykonania"],
+  "Отвязать и редактировать":["Unlink and edit","Odłącz i edytuj"],
+  "Вид изменения (updated / moved / closed / reopened)":["Change type (updated / moved / closed / reopened)","Typ zmiany (updated / moved / closed / reopened)"],
+  "Предыдущий статус (open / won / lost)":["Previous status (open / won / lost)","Poprzedni status (open / won / lost)"],
+  "Новый статус (open / won / lost)":["New status (open / won / lost)","Nowy status (open / won / lost)"],
+  "Предыдущий сотрудник (ID)":["Previous staff member (ID)","Poprzedni pracownik (ID)"],
+  "Новый сотрудник (ID)":["New staff member (ID)","Nowy pracownik (ID)"],
+  "Предыдущая команда (ID)":["Previous team (ID)","Poprzedni zespół (ID)"],
+  "Новая команда (ID)":["New team (ID)","Nowy zespół (ID)"],
+  "Предыдущая очередь обращения":["Previous case queue","Poprzednia kolejka zgłoszenia"],
+  "Новая очередь обращения":["New case queue","Nowa kolejka zgłoszenia"],
+  "Предыдущий тип владельца (actor / team)":["Previous owner kind (actor / team)","Poprzedni typ właściciela (actor / team)"],
+  "Новый тип владельца (actor / team)":["New owner kind (actor / team)","Nowy typ właściciela (actor / team)"],
+  "Итог (completed / partial / rejected / cancelled)":["Outcome (completed / partial / rejected / cancelled)","Wynik (completed / partial / rejected / cancelled)"],
+  "Предыдущая категория (healthy / watch / at_risk)":["Previous band (healthy / watch / at_risk)","Poprzednia kategoria (healthy / watch / at_risk)"],
+  "Новая категория (healthy / watch / at_risk)":["New band (healthy / watch / at_risk)","Nowa kategoria (healthy / watch / at_risk)"],
+  "Предыдущий балл (0–100)":["Previous score (0–100)","Poprzednia ocena (0–100)"],
+  "Новый балл (0–100)":["New score (0–100)","Nowa ocena (0–100)"],
+  "Удалить условие":["Remove condition","Usuń warunek"],
+  "Добавить И":["Add AND","Dodaj I"],
+  "Добавить группу ИЛИ":["Add OR group","Dodaj grupę LUB"],
+  "Согласование запуска":["Run approval","Zatwierdzanie uruchomienia"],
+  "Последовательно, два согласующих":["Sequential, two approvers","Sekwencyjnie, dwóch zatwierdzających"],
+  "Параллельно, два согласующих":["Parallel, two approvers","Równolegle, dwóch zatwierdzających"],
+  "Выберите администратора":["Select administrator","Wybierz administratora"],
+  "Достаточно одного одобрения (ANY)":["One approval is sufficient (ANY)","Wystarczy jedno zatwierdzenie (ANY)"],
+  "Нет":["None","Brak"],
+  "Активировать правило":["Activate rule","Aktywuj regułę"],
+  "Сохранить новую версию":["Save new revision","Zapisz nową wersję"],
+  "Опубликовать правило":["Publish rule","Opublikuj regułę"],
+  "Сохранить черновик":["Save draft","Zapisz wersję roboczą"],
+  "Проверить структуру и зависимости":["Validate structure and dependencies","Sprawdź strukturę i zależności"],
+  "Подготовить тест черновика":["Prepare draft test","Przygotuj test wersji roboczej"],
+  "Отмена":["Cancel","Anuluj"],
+  "Срок должен быть от 0 до 31536000 секунд":["Deadline must be 0 to 31536000 seconds","Termin musi wynosić od 0 do 31536000 sekund"],
+  "Ожидание должно быть от 0 до 31536000 секунд":["Wait must be 0 to 31536000 seconds","Oczekiwanie musi wynosić od 0 do 31536000 sekund"],
+  "Число попыток: 0–5, начальная задержка: 0–3600 секунд; 0 — по умолчанию":["Attempts: 0–5, initial delay: 0–3600 seconds; 0 — default","Próby: 0–5, początkowe opóźnienie: 0–3600 sekund; 0 — domyślnie"],
+  "Выберите разных согласующих и допустимые сроки ожидания и истечения.":["Select different approvers and valid wait and expiry times.","Wybierz różnych zatwierdzających oraz prawidłowe czasy oczekiwania i wygaśnięcia."],
+  "Эскалация: отдельный администратор и срок до истечения согласования.":["Escalation: separate administrator and a deadline before approval expiry.","Eskalacja: osobny administrator i termin przed wygaśnięciem zatwierdzenia."],
+  "Заполните условия совместимыми идентификаторами, положительными версиями или баллами от 0 до 100.":["Enter compatible identifiers, positive versions or scores from 0 to 100.","Wprowadź zgodne identyfikatory, dodatnie wersje lub oceny od 0 do 100."],
+  "Выберите клиента для задачи по результату импорта.":["Select an account for the import outcome task.","Wybierz klienta dla zadania wyniku importu."],
+  "Выберите клиента, укажите дату UTC с Z или местное время с секундами и допустимый интервал повторения.":["Select an account, enter a UTC date with Z or local time with seconds and a valid repeat interval.","Wybierz klienta, podaj datę UTC z Z lub czas lokalny z sekundami oraz prawidłowy interwał."],
+  "Календарный интервал: 1–120, количество дат: 1–256.":["Calendar interval: 1–120, number of dates: 1–256.","Interwał kalendarzowy: 1–120, liczba dat: 1–256."],
+  "Группы объединяются через ИЛИ, условия внутри группы — через И. Неизвестный факт не разрешает действие.":["Groups use OR, conditions within a group use AND. An unknown fact does not authorize an action.","Grupy łączy LUB, warunki w grupie łączy I. Nieznany fakt nie zezwala na działanie."],
+  "Одна задача на каждый эпизод просрочки. Перенос срока создаёт новый эпизод; редактирование правила само по себе не повторяет запуск. Завершённые задачи не запускают правило.":["One task per overdue episode. Rescheduling creates a new episode; editing the rule alone does not repeat the run. Completed tasks do not trigger the rule.","Jedno zadanie na epizod opóźnienia. Zmiana terminu tworzy nowy epizod; sama edycja reguły nie powtarza uruchomienia. Ukończone zadania nie uruchamiają reguły."],
+  "Если местное время пропущено или повторяется при переходе часов, сервер отклоняет всю серию. Выберите однозначное время.":["If local time is skipped or repeated during a clock change, the server rejects the entire series. Choose an unambiguous time.","Jeśli czas lokalny jest pominięty lub powtórzony przy zmianie czasu, serwer odrzuca całą serię. Wybierz jednoznaczny czas."],
+  "Условия по числовому баллу проверяются только при изменении категории здоровья; изменение балла внутри одной категории не является событием.":["Numeric score conditions are evaluated only on health band changes; a score change within a band is not an event.","Warunki oceny liczbowej są sprawdzane tylko przy zmianie kategorii kondycji; zmiana oceny w jednej kategorii nie jest zdarzeniem."],
+  "Если выбранный сотрудник не принял решение, оно будет передано резервному согласующему после указанного срока. Срок истечения не продлевается; одобрение по-прежнему необходимо.":["If the selected staff member has not decided, the decision is transferred to the backup approver after the specified time. Expiry is unchanged; approval remains required.","Jeśli wybrany pracownik nie podjął decyzji, po wskazanym czasie zostanie ona przekazana zastępcy. Termin wygaśnięcia nie zmienia się; zatwierdzenie nadal jest wymagane."],
+  "Проверены зависимости активного правила.":["Active rule dependencies have been checked.","Sprawdzono zależności aktywnej reguły."],
+  "Правило будет отключено; права исполнителя и согласующих повторно проверяются при активации.":["The rule will be disabled; assignee and approver authority is checked again on activation.","Reguła będzie wyłączona; uprawnienia wykonawcy i zatwierdzających zostaną ponownie sprawdzone przy aktywacji."],
+  "Публикация повторно проверит исходную версию и зависимости. Тест события выполняется отдельно.":["Publication rechecks the base revision and dependencies. Event testing is separate.","Publikacja ponownie sprawdza wersję bazową i zależności. Test zdarzenia jest osobny."],
+  "Исходная группа недоступна, несовместима или отличается от закреплённой версии.":["The source group is unavailable, incompatible or differs from the pinned revision.","Grupa źródłowa jest niedostępna, niezgodna lub różni się od przypiętej wersji."],
+  "Слишком много условий: не более 16 ветвей, 16 условий в ветви и 64 условий всего.":["Too many conditions: at most 16 branches, 16 per branch and 64 total.","Za dużo warunków: maksymalnie 16 gałęzi, 16 na gałąź i 64 łącznie."],
+  "Закреплённый рабочий календарь недоступен или срок вне его расчётного горизонта. Проверьте версию календаря; этот запуск не будет выполнен.":["The pinned business calendar is unavailable or the deadline is outside its horizon. Check the calendar revision; this run will not execute.","Przypięty kalendarz roboczy jest niedostępny lub termin wykracza poza zakres obliczeń. Sprawdź wersję kalendarza; uruchomienie nie zostanie wykonane."],
+  "Исходные снимки здоровья клиента не подтверждены. Проверьте историю Customer Success.":["Source health snapshots are unconfirmed. Check Customer Success history.","Migawki kondycji klienta nie są potwierdzone. Sprawdź historię Customer Success."],
+  "Исходное изменение владельца задачи не подтверждено. Проверьте историю задачи.":["The source task owner change is unconfirmed. Check task history.","Zmiana właściciela zadania nie jest potwierdzona. Sprawdź historię zadania."],
+  "Исходное событие назначения обращения не подтверждено. Проверьте историю обращения.":["The source case assignment is unconfirmed. Check case history.","Zdarzenie przypisania zgłoszenia nie jest potwierdzone. Sprawdź historię zgłoszenia."],
+  "Местное время или часовой пояс недопустимы. Укажите однозначное время для всех дат серии.":["Invalid local time or time zone. Specify an unambiguous time for all dates.","Nieprawidłowy czas lokalny lub strefa czasowa. Podaj jednoznaczny czas dla wszystkich dat serii."],
+  "Недопустимый календарный интервал, количество или сочетание параметров расписания.":["Invalid calendar interval, count or schedule parameter combination.","Nieprawidłowy interwał, liczba lub kombinacja ustawień harmonogramu."],
+  "Такт расписания не соответствует закреплённой версии правила или клиенту.":["The scheduled occurrence does not match the pinned rule revision or account.","Termin harmonogramu nie odpowiada przypiętej wersji reguły lub klientowi."],
+  "Исходная задача завершена или перенесена до создания результата.":["The source task was completed or rescheduled before result creation.","Zadanie źródłowe ukończono lub przełożono przed utworzeniem wyniku."],
+  "Сервис создания задач временно недоступен. Запуск будет повторён.":["Task creation is temporarily unavailable. The run will be retried.","Tworzenie zadań jest tymczasowo niedostępne. Uruchomienie zostanie ponowione."],
+  "Исполнитель больше не активен или не имеет доступа.":["The assignee is no longer active or lacks access.","Osoba odpowiedzialna nie jest już aktywna lub nie ma dostępu."],
   "Схема процесса":["Process diagram","Schemat procesu"],
   "Будет активным после публикации":["Active after publication","Aktywny po publikacji"],
   "Будет отключён после публикации":["Disabled after publication","Wyłączony po publikacji"],
@@ -1171,23 +1281,23 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <Paging next={drafts.data?.pageInfo?.nextPageToken??""} busy={drafts.busy}
             onFirst={()=>setDraftCursor("")} onNext={()=>setDraftCursor(drafts.data?.pageInfo?.nextPageToken??"")}/>
         </section>
-        <form aria-label={editing?"Редактирование правила":"Новое правило"}
+        <form aria-label={tr(editing?"Редактирование правила":"Новое правило")}
           onChange={changedRule} onSubmit={event=>{
           event.preventDefault();
           const seconds=Number(delay);
           if(!Number.isSafeInteger(seconds)||seconds<0||seconds>31_536_000){
-            void ruleMutation.reportError(new Error("Срок должен быть от 0 до 31536000 секунд"));
+            void ruleMutation.reportError(new Error(tr("Срок должен быть от 0 до 31536000 секунд")));
             return;
           }
           const executionSeconds=Number(executionWait);
           if(!Number.isSafeInteger(executionSeconds)||executionSeconds<0||executionSeconds>31_536_000){
-            void ruleMutation.reportError(new Error("Ожидание должно быть от 0 до 31536000 секунд"));
+            void ruleMutation.reportError(new Error(tr("Ожидание должно быть от 0 до 31536000 секунд")));
             return;
           }
           const attempts=Number(attemptLimit),backoff=Number(retryDelay);
           if(!Number.isSafeInteger(attempts)||attempts<0||attempts>5||
             !Number.isSafeInteger(backoff)||backoff<0||backoff>3600){
-            void ruleMutation.reportError(new Error("Число попыток: 0–5, начальная задержка: 0–3600 секунд; 0 — по умолчанию"));
+            void ruleMutation.reportError(new Error(tr("Число попыток: 0–5, начальная задержка: 0–3600 секунд; 0 — по умолчанию")));
             return;
           }
           const gated=approvalMode!==AutomationApprovalMode.UNSPECIFIED;
@@ -1195,7 +1305,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           if(gated&&(!Number.isSafeInteger(wait)||!Number.isSafeInteger(expiry)||wait<0||
             expiry<=wait||expiry>2_592_000||!firstApprover||
             (approvalMode!==AutomationApprovalMode.SINGLE&&(!secondApprover||firstApprover===secondApprover)))){
-            void ruleMutation.reportError(new Error("Выберите разных согласующих и допустимые сроки ожидания и истечения."));
+            void ruleMutation.reportError(new Error(tr("Выберите разных согласующих и допустимые сроки ожидания и истечения.")));
             return;
           }
           const escalate=gated&&escalationSlot!=="0";
@@ -1203,7 +1313,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           if(escalate&&(!escalationApprover||[firstApprover,secondApprover].includes(escalationApprover)||
             !Number.isSafeInteger(escalationSeconds)||escalationSeconds<1||escalationSeconds>=expiry||
             (escalationSlot==="2"&&approvalMode===AutomationApprovalMode.SINGLE))){
-            void ruleMutation.reportError(new Error("Эскалация: отдельный администратор и срок до истечения согласования."));
+            void ruleMutation.reportError(new Error(tr("Эскалация: отдельный администратор и срок до истечения согласования.")));
             return;
           }
           if(conditions.some(group=>group.predicates.length===0||group.predicates.some(predicate=>
@@ -1212,13 +1322,13 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 BigInt(predicate.value)>9_223_372_036_854_775_807n))||
               (healthScoreField(predicate.field)&&(!/^(0|[1-9][0-9]?)$|^100$/.test(predicate.value)))||
               (importCountField(predicate.field)&&(!/^(0|[1-9][0-9]{0,4}|100000)$/.test(predicate.value))))))){
-            void ruleMutation.reportError(new Error("Заполните условия совместимыми идентификаторами, положительными версиями или баллами от 0 до 100."));
+            void ruleMutation.reportError(new Error(tr("Заполните условия совместимыми идентификаторами, положительными версиями или баллами от 0 до 100.")));
             return;
           }
           const scheduled=trigger===AutomationTrigger.SCHEDULE_DUE;
           const importFinished=trigger===AutomationTrigger.IMPORT_FINISHED;
           if(importFinished&&!scheduleAccount.trim()){
-            void ruleMutation.reportError(new Error("Выберите клиента для задачи по результату импорта."));return;
+            void ruleMutation.reportError(new Error(tr("Выберите клиента для задачи по результату импорта.")));return;
           }
           const calendarSeries=calendarFrequency!==AutomationCalendarFrequency.UNSPECIFIED;
           const localSeries=calendarSeries&&scheduleTimezone.trim()!=="";
@@ -1228,12 +1338,12 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             (localSeries?!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(scheduleLocalStart):
               (!scheduleStart.endsWith("Z")||!Number.isSafeInteger(scheduleMillis)||scheduleMillis<=0||scheduleMillis>8_000_000_000_000))||
             !Number.isSafeInteger(interval)||interval<0||interval>31_536_000)){
-            void ruleMutation.reportError(new Error("Выберите клиента, укажите дату UTC с Z или местное время с секундами и допустимый интервал повторения."));
+            void ruleMutation.reportError(new Error(tr("Выберите клиента, укажите дату UTC с Z или местное время с секундами и допустимый интервал повторения.")));
             return;
           }
           if(scheduled&&calendarSeries&&(!Number.isSafeInteger(civilInterval)||civilInterval<1||civilInterval>120||
             !Number.isSafeInteger(civilCount)||civilCount<1||civilCount>256)){
-            void ruleMutation.reportError(new Error("Календарный интервал: 1–120, количество дат: 1–256."));
+            void ruleMutation.reportError(new Error(tr("Календарный интервал: 1–120, количество дат: 1–256.")));
             return;
           }
           const id=editing?.ruleId??draftId;
@@ -1294,7 +1404,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             else setRuleCursor("");
           });
         }}>
-          <h3>{editing?"Изменить правило":"Создать правило"}</h3>
+          <h3>{tr(editing?"Изменить правило":"Создать правило")}</h3>
           <p>Выберите событие, название задачи и ответственного. При необходимости добавьте условия, ожидание и согласование.
             Отключение правила запрещает новые исполнения; история сохраняется.</p>
           <RuleFlow locale={locale} draft={{trigger,groups:conditions,wait:executionWait,
@@ -1331,80 +1441,80 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               document.getElementById("automation-edit-"+step)?.focus();
             }}/>
           <div id="automation-edit-source" tabIndex={-1}>
-          <SelectField label="Событие запуска" value={String(trigger)}
+          <SelectField label={tr("Событие запуска")} value={String(trigger)}
             onChange={e=>{const next=Number(e.target.value) as AutomationTrigger;setTrigger(next);
               changedRule();}}>
-            <option value={AutomationTrigger.INTERACTION_CREATED}>Взаимодействие создано (ручной запуск)</option>
-            <option value={AutomationTrigger.SCHEDULE_DUE}>Расписание</option>
-            <option value={AutomationTrigger.IMPORT_FINISHED}>Итог импорта данных</option>
-            <option value={AutomationTrigger.DEAL_CREATED}>Сделка создана (автоматически)</option>
-            <option value={AutomationTrigger.DEAL_CHANGED}>Сделка изменена (событие истории Sales)</option>
-            <option value={AutomationTrigger.CASE_ASSIGNMENT_CHANGED}>Ответственный, команда или очередь обращения изменены (связанное обращение)</option>
-            <option value={AutomationTrigger.HEALTH_THRESHOLD_CROSSED}>Изменилась категория здоровья клиента (балл пересёк границу категории)</option>
-            <option value={AutomationTrigger.TASK_ASSIGNMENT_CHANGED}>Владелец задачи изменён (сотрудник или команда)</option>
-            <option value={AutomationTrigger.TASK_OVERDUE}>Задача просрочена (автоматически)</option>
+            <option value={AutomationTrigger.INTERACTION_CREATED}>{tr("Взаимодействие создано (ручной запуск)")}</option>
+            <option value={AutomationTrigger.SCHEDULE_DUE}>{tr("Расписание")}</option>
+            <option value={AutomationTrigger.IMPORT_FINISHED}>{tr("Итог импорта данных")}</option>
+            <option value={AutomationTrigger.DEAL_CREATED}>{tr("Сделка создана (автоматически)")}</option>
+            <option value={AutomationTrigger.DEAL_CHANGED}>{tr("Сделка изменена (событие истории Sales)")}</option>
+            <option value={AutomationTrigger.CASE_ASSIGNMENT_CHANGED}>{tr("Ответственный, команда или очередь обращения изменены (связанное обращение)")}</option>
+            <option value={AutomationTrigger.HEALTH_THRESHOLD_CROSSED}>{tr("Изменилась категория здоровья клиента (балл пересёк границу категории)")}</option>
+            <option value={AutomationTrigger.TASK_ASSIGNMENT_CHANGED}>{tr("Владелец задачи изменён (сотрудник или команда)")}</option>
+            <option value={AutomationTrigger.TASK_OVERDUE}>{tr("Задача просрочена (автоматически)")}</option>
           </SelectField>
           </div>
           <div id="automation-edit-task" tabIndex={-1}>
-          <TextField label="Название новой задачи" value={subject} required
+          <TextField label={tr("Название новой задачи")} value={subject} required
             onChange={e=>{setSubject(e.target.value);changedRule();}}/>
-          <SelectField label="Назначить активному сотруднику" value={assignee}
+          <SelectField label={tr("Назначить активному сотруднику")} value={assignee}
             onChange={e=>{setAssignee(e.target.value);changedRule();}}>
-            <option value="">Выберите сотрудника</option>
+            <option value="">{tr("Выберите сотрудника")}</option>
             {eligible.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
           </SelectField>
           <QueryNotice query={members}/>
-          <TextField label="Срок после начала создания задачи (секунды; 0 — без срока)"
+          <TextField label={tr("Срок после начала создания задачи (секунды; 0 — без срока)")}
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);changedRule();}}/>
           </div>
-          {trigger===AutomationTrigger.TASK_OVERDUE&&<p>Одна задача на каждый эпизод просрочки. Перенос срока создаёт новый эпизод; редактирование правила само по себе не повторяет запуск. Завершённые задачи не запускают правило.</p>}
+          {trigger===AutomationTrigger.TASK_OVERDUE&&<p>{tr("Одна задача на каждый эпизод просрочки. Перенос срока создаёт новый эпизод; редактирование правила само по себе не повторяет запуск. Завершённые задачи не запускают правило.")}</p>}
           {trigger===AutomationTrigger.IMPORT_FINISHED&&<>
-            <AccountPicker label="Клиент для задачи по импорту" value={scheduleAccount} onSelect={id=>{setScheduleAccount(id);changedRule();}}/>
+            <AccountPicker label={tr("Клиент для задачи по импорту")} value={scheduleAccount} onSelect={id=>{setScheduleAccount(id);changedRule();}}/>
             <p>Один итог на импорт: завершён полностью, частично, все строки отклонены или отменён. Клиент — явно выбранное место назначения задачи, не каждый импортированный Party.</p>
           </>}
           {trigger===AutomationTrigger.SCHEDULE_DUE&&<>
             <p>Такты до первой публикации версии не запускаются; пропущенные в период действия версии догоняются по очереди даже после редактирования. Календарная серия сохраняет время суток выбранного часового пояса и исходный день месяца.</p>
-            <AccountPicker label="Клиент для расписания" value={scheduleAccount}
+            <AccountPicker label={tr("Клиент для расписания")} value={scheduleAccount}
               onSelect={id=>{setScheduleAccount(id);changedRule();}}/>
             {(calendarFrequency===AutomationCalendarFrequency.UNSPECIFIED||!scheduleTimezone.trim())&&
-              <TextField label="Первый срок UTC (ISO, с Z)" value={scheduleStart} required
+              <TextField label={tr("Первый срок UTC (ISO, с Z)")} value={scheduleStart} required
                 onChange={event=>{setScheduleStart(event.target.value);changedRule();}}/>}
-            <SelectField label="Тип повторения" value={String(calendarFrequency)}
+            <SelectField label={tr("Тип повторения")} value={String(calendarFrequency)}
               onChange={event=>{setCalendarFrequency(Number(event.target.value) as AutomationCalendarFrequency);changedRule();}}>
-              <option value="0">Однократно или интервал секунд</option>
-              <option value="1">Календарные дни</option>
-              <option value="2">Календарные недели</option>
-              <option value="3">Календарные месяцы</option>
+              <option value="0">{tr("Однократно или интервал секунд")}</option>
+              <option value="1">{tr("Календарные дни")}</option>
+              <option value="2">{tr("Календарные недели")}</option>
+              <option value="3">{tr("Календарные месяцы")}</option>
             </SelectField>
             {calendarFrequency===AutomationCalendarFrequency.UNSPECIFIED?
-              <TextField label="Интервал повторения (секунды, 0 — однократно)" type="number" value={scheduleInterval} required
+              <TextField label={tr("Интервал повторения (секунды, 0 — однократно)")} type="number" value={scheduleInterval} required
                 onChange={event=>{setScheduleInterval(event.target.value);changedRule();}}/>:<>
-              <TextField label="Часовой пояс расписания IANA (пусто — UTC)" value={scheduleTimezone}
+              <TextField label={tr("Часовой пояс расписания IANA (пусто — UTC)")} value={scheduleTimezone}
                 onChange={event=>{setScheduleTimezone(event.target.value);changedRule();}}/>
               {scheduleTimezone.trim()&&<>
-                <TextField label="Первый местный срок (YYYY-MM-DDTHH:mm:ss)" value={scheduleLocalStart} required
+                <TextField label={tr("Первый местный срок (YYYY-MM-DDTHH:mm:ss)")} value={scheduleLocalStart} required
                   onChange={event=>{setScheduleLocalStart(event.target.value);changedRule();}}/>
-                <p>Если местное время пропущено или повторяется при переходе часов, сервер отклоняет всю серию. Выберите однозначное время.</p>
+                <p>{tr("Если местное время пропущено или повторяется при переходе часов, сервер отклоняет всю серию. Выберите однозначное время.")}</p>
               </>}
-              <TextField label="Календарный интервал" type="number" value={calendarInterval} required
+              <TextField label={tr("Календарный интервал")} type="number" value={calendarInterval} required
                 onChange={event=>{setCalendarInterval(event.target.value);changedRule();}}/>
-              <TextField label="Количество дат" type="number" value={calendarCount} required
+              <TextField label={tr("Количество дат")} type="number" value={calendarCount} required
                 onChange={event=>{setCalendarCount(event.target.value);changedRule();}}/>
             </>}
           </>}
           <div id="automation-edit-wait" tabIndex={-1}>
-          <TextField label="Ожидание до выполнения (секунды, 0 — сразу)"
+          <TextField label={tr("Ожидание до выполнения (секунды, 0 — сразу)")}
             type="number" value={executionWait} required
             onChange={e=>{setExecutionWait(e.target.value);changedRule();}}/>
           {Number(executionWait)>0&&<>
-            <SelectField label="Рабочий календарь ожидания" value={selectedCalendar}
+            <SelectField label={tr("Рабочий календарь ожидания")} value={selectedCalendar}
               onChange={event=>{
                 const selected=calendarOptions.find(calendar=>calendarKey(calendar.calendarId,calendar.version)===event.target.value);
                 setWaitCalendar(selected?{id:selected.calendarId,version:selected.version}:undefined);
                 changedRule();
               }}>
-              <option value="">Обычные секунды (UTC)</option>
+              <option value="">{tr("Обычные секунды (UTC)")}</option>
               {waitCalendar&&!calendarOptions.some(calendar=>calendarKey(calendar.calendarId,calendar.version)===selectedCalendar)&&
                 <option value={selectedCalendar}>Закреплённая версия: {waitCalendar.id} · {waitCalendar.version.toString()}</option>}
               {calendarOptions.map(calendar=><option key={calendarKey(calendar.calendarId,calendar.version)}
@@ -1417,169 +1527,163 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           </>}
           </div>
           <div id="automation-edit-retry" tabIndex={-1}>
-          <TextField label="Число попыток (0 — стандартные 5)" type="number" value={attemptLimit} required
+          <TextField label={tr("Число попыток (0 — стандартные 5)")} type="number" value={attemptLimit} required
             onChange={e=>{setAttemptLimit(e.target.value);changedRule();}}/>
-          <TextField label="Начальная задержка повтора (секунды, 0 — стандартные 5)" type="number" value={retryDelay} required
+          <TextField label={tr("Начальная задержка повтора (секунды, 0 — стандартные 5)")} type="number" value={retryDelay} required
             onChange={e=>{setRetryDelay(e.target.value);changedRule();}}/>
           </div>
           <fieldset id="automation-edit-conditions" tabIndex={-1} style={{minInlineSize:0}}>
-            <legend>Условия выполнения</legend>
-            <p>Группы объединяются через ИЛИ, условия внутри группы — через И. Неизвестный факт не разрешает действие.</p>
+            <legend>{tr("Условия выполнения")}</legend>
+            <p>{tr("Группы объединяются через ИЛИ, условия внутри группы — через И. Неизвестный факт не разрешает действие.")}</p>
             <p>Лимит новой версии: 16 групп, 16 условий в группе и 64 всего. Сейчас: {conditions.length} групп, {conditions.reduce((sum,group)=>sum+group.predicates.length,0)} условий.</p>
-            {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>Условия по числовому баллу проверяются только при изменении категории здоровья; изменение балла внутри одной категории не является событием.</p>}
+            {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>{tr("Условия по числовому баллу проверяются только при изменении категории здоровья; изменение балла внутри одной категории не является событием.")}</p>}
             <ImportConditionGroup key={(editing?.ruleId??draftId)+":"+trigger} ruleId={editing?.ruleId??draftId} trigger={trigger} pending={pending}
               onImport={group=>{setConditions(old=>[...old,group]);changedRule();}}/>
             {conditions.map((group,groupIndex)=><fieldset key={groupIndex} style={{minInlineSize:0}}>
-              <legend>Группа {groupIndex+1}</legend>
+              <legend>{tr("Группа")} {groupIndex+1}</legend>
               {group.source?<><p>Закреплённый источник: {sourceLabel(group.source)}</p>
-                <ul>{group.predicates.map((predicate,index)=><li key={index}>{conditionDescription(predicate.field,predicate.operator,predicate.value,predicate.negate)}</li>)}</ul>
+                <ul>{group.predicates.map((predicate,index)=><li key={index}>{conditionDescription(predicate.field,predicate.operator,predicate.value,predicate.negate,locale)}</li>)}</ul>
                 <Button type="button" variant="secondary" disabled={pending} onClick={()=>{
                   setConditions(old=>old.map((g,i)=>i===groupIndex?{predicates:g.predicates}:g));changedRule();
-                }}>Отвязать и редактировать</Button>
+                }}>{tr("Отвязать и редактировать")}</Button>
               </>:<>{group.predicates.map((predicate,predicateIndex)=>{
                 const update=(patch:Partial<ConditionDraft>)=>{
                   setConditions(old=>old.map((g,i)=>i===groupIndex?{...g,predicates:g.predicates.map((p,j)=>j===predicateIndex?{...p,...patch}:p)}:g));
                   changedRule();
                 };
                 return <div key={predicateIndex}>
-                  <SelectField label="Факт" value={String(predicate.field)} onChange={event=>
+                  <SelectField label={tr("Факт")} value={String(predicate.field)} onChange={event=>
                     update({field:Number(event.target.value) as Field,operator:Op.EQUAL,value:""})}>
-                    <option value={Field.ACCOUNT_ID}>Клиент</option>
-                    <option value={Field.DEAL_ID}>ID сделки</option>
-                    <option value={Field.SOURCE_VERSION}>Версия источника</option>
+                    <option value={Field.ACCOUNT_ID}>{tr("Клиент")}</option>
+                    <option value={Field.DEAL_ID}>{tr("ID сделки")}</option>
+                    <option value={Field.SOURCE_VERSION}>{tr("Версия источника")}</option>
                     {trigger===AutomationTrigger.DEAL_CHANGED&&<>
-                      <option value={Field.DEAL_EVENT_ACTION}>Вид изменения (updated / moved / closed / reopened)</option>
-                      <option value={Field.PREVIOUS_STAGE_ID}>Предыдущий этап</option>
-                      <option value={Field.CURRENT_STAGE_ID}>Новый этап</option>
-                      <option value={Field.PREVIOUS_STATUS}>Предыдущий статус (open / won / lost)</option>
-                      <option value={Field.CURRENT_STATUS}>Новый статус (open / won / lost)</option>
+                      <option value={Field.DEAL_EVENT_ACTION}>{tr("Вид изменения (updated / moved / closed / reopened)")}</option>
+                      <option value={Field.PREVIOUS_STAGE_ID}>{tr("Предыдущий этап")}</option>
+                      <option value={Field.CURRENT_STAGE_ID}>{tr("Новый этап")}</option>
+                      <option value={Field.PREVIOUS_STATUS}>{tr("Предыдущий статус (open / won / lost)")}</option>
+                      <option value={Field.CURRENT_STATUS}>{tr("Новый статус (open / won / lost)")}</option>
                     </>}
                     {(trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED||trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED)&&<>
-                      <option value={Field.PREVIOUS_ASSIGNEE_ID}>Предыдущий сотрудник (ID)</option>
-                      <option value={Field.CURRENT_ASSIGNEE_ID}>Новый сотрудник (ID)</option>
-                      <option value={Field.PREVIOUS_TEAM_ID}>Предыдущая команда (ID)</option>
-                      <option value={Field.CURRENT_TEAM_ID}>Новая команда (ID)</option>
+                      <option value={Field.PREVIOUS_ASSIGNEE_ID}>{tr("Предыдущий сотрудник (ID)")}</option>
+                      <option value={Field.CURRENT_ASSIGNEE_ID}>{tr("Новый сотрудник (ID)")}</option>
+                      <option value={Field.PREVIOUS_TEAM_ID}>{tr("Предыдущая команда (ID)")}</option>
+                      <option value={Field.CURRENT_TEAM_ID}>{tr("Новая команда (ID)")}</option>
                     </>}
                     {trigger===AutomationTrigger.CASE_ASSIGNMENT_CHANGED&&<>
-                      <option value={Field.PREVIOUS_QUEUE_ID}>Предыдущая очередь обращения</option>
-                      <option value={Field.CURRENT_QUEUE_ID}>Новая очередь обращения</option>
+                      <option value={Field.PREVIOUS_QUEUE_ID}>{tr("Предыдущая очередь обращения")}</option>
+                      <option value={Field.CURRENT_QUEUE_ID}>{tr("Новая очередь обращения")}</option>
                     </>}
                     {trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED&&<>
-                      <option value={Field.PREVIOUS_OWNER_KIND}>Предыдущий тип владельца (actor / team)</option>
-                      <option value={Field.CURRENT_OWNER_KIND}>Новый тип владельца (actor / team)</option>
+                      <option value={Field.PREVIOUS_OWNER_KIND}>{tr("Предыдущий тип владельца (actor / team)")}</option>
+                      <option value={Field.CURRENT_OWNER_KIND}>{tr("Новый тип владельца (actor / team)")}</option>
                     </>}
                     {trigger===AutomationTrigger.IMPORT_FINISHED&&<>
-                      <option value={Field.IMPORT_OUTCOME}>Итог (completed / partial / rejected / cancelled)</option>
-                      <option value={Field.IMPORT_SUCCEEDED_ROWS}>Успешные строки</option>
-                      <option value={Field.IMPORT_INVALID_ROWS}>Отклонённые строки</option>
-                      <option value={Field.IMPORT_TOTAL_ROWS}>Всего строк</option>
-                      <option value={Field.IMPORT_CHECKPOINT}>Обработано строк</option>
+                      <option value={Field.IMPORT_OUTCOME}>{tr("Итог (completed / partial / rejected / cancelled)")}</option>
+                      <option value={Field.IMPORT_SUCCEEDED_ROWS}>{tr("Успешные строки")}</option>
+                      <option value={Field.IMPORT_INVALID_ROWS}>{tr("Отклонённые строки")}</option>
+                      <option value={Field.IMPORT_TOTAL_ROWS}>{tr("Всего строк")}</option>
+                      <option value={Field.IMPORT_CHECKPOINT}>{tr("Обработано строк")}</option>
                     </>}
                     {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<>
-                      <option value={Field.PREVIOUS_HEALTH_BAND}>Предыдущая категория (healthy / watch / at_risk)</option>
-                      <option value={Field.CURRENT_HEALTH_BAND}>Новая категория (healthy / watch / at_risk)</option>
-                      <option value={Field.PREVIOUS_HEALTH_SCORE}>Предыдущий балл (0–100)</option>
-                      <option value={Field.CURRENT_HEALTH_SCORE}>Новый балл (0–100)</option>
+                      <option value={Field.PREVIOUS_HEALTH_BAND}>{tr("Предыдущая категория (healthy / watch / at_risk)")}</option>
+                      <option value={Field.CURRENT_HEALTH_BAND}>{tr("Новая категория (healthy / watch / at_risk)")}</option>
+                      <option value={Field.PREVIOUS_HEALTH_SCORE}>{tr("Предыдущий балл (0–100)")}</option>
+                      <option value={Field.CURRENT_HEALTH_SCORE}>{tr("Новый балл (0–100)")}</option>
                     </>}
                   </SelectField>
-                  <SelectField label="Сравнение" value={String(predicate.operator)} onChange={event=>
+                  <SelectField label={tr("Сравнение")} value={String(predicate.operator)} onChange={event=>
                     update({operator:Number(event.target.value) as Op,value:""})}>
-                    {conditionOperators(predicate.field).map(option=><option key={option.value} value={option.value}>{option.label}</option>)}
+                    {conditionOperators(predicate.field).map(option=><option key={option.value} value={option.value}>{tr(option.label)}</option>)}
                   </SelectField>
                   {!presence(predicate.operator)&&(predicate.field===Field.ACCOUNT_ID?
-                    <AccountPicker label="Клиент условия" required={false} value={predicate.value} onSelect={id=>update({value:id})}/>:
-                    <TextField label="Значение условия" value={predicate.value}
+                    <AccountPicker label={tr("Клиент условия")} required={false} value={predicate.value} onSelect={id=>update({value:id})}/>:
+                    <TextField label={tr("Значение условия")} value={predicate.value}
                       onChange={event=>update({value:event.target.value})}/> )}
-                  <label><input type="checkbox" checked={predicate.negate} onChange={event=>update({negate:event.target.checked})}/> НЕ</label>
+                  <label><input type="checkbox" checked={predicate.negate} onChange={event=>update({negate:event.target.checked})}/>{tr("НЕ")}</label>
                   <Button type="button" variant="secondary" onClick={()=>{
                     setConditions(old=>old.map((g,i)=>i===groupIndex?{...g,predicates:g.predicates.filter((_,j)=>j!==predicateIndex)}:g).filter(g=>g.predicates.length>0));
                     changedRule();
-                  }}>Удалить условие</Button>
+                  }}>{tr("Удалить условие")}</Button>
                 </div>;
               })}
               <Button type="button" variant="secondary" onClick={()=>{
                 setConditions(old=>old.map((g,i)=>i===groupIndex?{...g,predicates:[...g.predicates,newPredicate()]}:g));changedRule();
-              }}>Добавить И</Button></>}
+              }}>{tr("Добавить И")}</Button></>}
             </fieldset>)}
             <Button type="button" variant="secondary" onClick={()=>{
               setConditions(old=>[...old,{predicates:[newPredicate()]}]);changedRule();
-            }}>Добавить группу ИЛИ</Button>
+            }}>{tr("Добавить группу ИЛИ")}</Button>
           </fieldset>
           <fieldset id="automation-edit-approval" tabIndex={-1} style={{minInlineSize:0}}>
-            <legend>Согласование запуска</legend>
+            <legend>{tr("Согласование запуска")}</legend>
             <p>Срок задачи отсчитывается от первой попытки создания после ожидания и согласования. Повтор не переносит уже зафиксированный срок. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока согласования.</p>
-            <SelectField label="Режим согласования" value={String(approvalMode)}
+            <SelectField label={tr("Режим согласования")} value={String(approvalMode)}
               onChange={e=>{const next=Number(e.target.value) as AutomationApprovalMode;setApprovalMode(next);
                 if(next===AutomationApprovalMode.SINGLE){setSecondApprover("");if(escalationSlot==="2")setEscalationSlot("0");}if(next!==AutomationApprovalMode.PARALLEL)setJoinAny(false);changedRule();}}>
-              <option value={AutomationApprovalMode.UNSPECIFIED}>Без согласования</option>
-              <option value={AutomationApprovalMode.SINGLE}>Один согласующий</option>
-              <option value={AutomationApprovalMode.SERIAL}>Последовательно, два согласующих</option>
-              <option value={AutomationApprovalMode.PARALLEL}>Параллельно, два согласующих</option>
+              <option value={AutomationApprovalMode.UNSPECIFIED}>{tr("Без согласования")}</option>
+              <option value={AutomationApprovalMode.SINGLE}>{tr("Один согласующий")}</option>
+              <option value={AutomationApprovalMode.SERIAL}>{tr("Последовательно, два согласующих")}</option>
+              <option value={AutomationApprovalMode.PARALLEL}>{tr("Параллельно, два согласующих")}</option>
             </SelectField>
             {approvalMode!==AutomationApprovalMode.UNSPECIFIED&&<>
-              <SelectField label="Первый согласующий" value={firstApprover}
+              <SelectField label={tr("Первый согласующий")} value={firstApprover}
                 onChange={e=>{setFirstApprover(e.target.value);changedRule();}}>
-                <option value="">Выберите администратора</option>
+                <option value="">{tr("Выберите администратора")}</option>
                 {approvers.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
               </SelectField>
               {approvalMode!==AutomationApprovalMode.SINGLE&&
-                <SelectField label="Второй согласующий" value={secondApprover}
+                <SelectField label={tr("Второй согласующий")} value={secondApprover}
                   onChange={e=>{setSecondApprover(e.target.value);changedRule();}}>
-                  <option value="">Выберите администратора</option>
+                  <option value="">{tr("Выберите администратора")}</option>
                   {approvers.filter(m=>m.email!==firstApprover).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
                 </SelectField>}
               {approvalMode===AutomationApprovalMode.PARALLEL&&<label><input type="checkbox" checked={joinAny}
-                onChange={event=>{setJoinAny(event.target.checked);changedRule();}}/> Достаточно одного одобрения (ANY)</label>}
-              <TextField label="Минимальное ожидание от запуска (секунды)" type="number" value={approvalDelay}
+                onChange={event=>{setJoinAny(event.target.checked);changedRule();}}/>{tr("Достаточно одного одобрения (ANY)")}</label>}
+              <TextField label={tr("Минимальное ожидание от запуска (секунды)")} type="number" value={approvalDelay}
                 onChange={e=>{setApprovalDelay(e.target.value);changedRule();}}/>
-              <TextField label="Истечение от запуска (секунды)" type="number" value={approvalExpiry}
+              <TextField label={tr("Истечение от запуска (секунды)")} type="number" value={approvalExpiry}
                 onChange={e=>{setApprovalExpiry(e.target.value);changedRule();}}/>
-              <SelectField label="Эскалация ожидающего согласования" value={escalationSlot}
+              <SelectField label={tr("Эскалация ожидающего согласования")} value={escalationSlot}
                 onChange={e=>{setEscalationSlot(e.target.value);changedRule();}}>
-                <option value="0">Нет</option><option value="1">Первый согласующий</option>
-                {approvalMode!==AutomationApprovalMode.SINGLE&&<option value="2">Второй согласующий</option>}
+                <option value="0">{tr("Нет")}</option><option value="1">{tr("Первый согласующий")}</option>
+                {approvalMode!==AutomationApprovalMode.SINGLE&&<option value="2">{tr("Второй согласующий")}</option>}
               </SelectField>
               {escalationSlot!=="0"&&<>
-                <p>Если выбранный сотрудник не принял решение, оно будет передано резервному согласующему после указанного срока. Срок истечения не продлевается; одобрение по-прежнему необходимо.</p>
-                <SelectField label="Резервный согласующий" value={escalationApprover}
+                <p>{tr("Если выбранный сотрудник не принял решение, оно будет передано резервному согласующему после указанного срока. Срок истечения не продлевается; одобрение по-прежнему необходимо.")}</p>
+                <SelectField label={tr("Резервный согласующий")} value={escalationApprover}
                   onChange={e=>{setEscalationApprover(e.target.value);changedRule();}}>
-                  <option value="">Выберите администратора</option>
+                  <option value="">{tr("Выберите администратора")}</option>
                   {approvers.filter(m=>![firstApprover,secondApprover].includes(m.email))
                     .map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
                 </SelectField>
-                <TextField label="Эскалация от запуска (секунды)" type="number" value={escalationAfter}
+                <TextField label={tr("Эскалация от запуска (секунды)")} type="number" value={escalationAfter}
                   onChange={e=>{setEscalationAfter(e.target.value);changedRule();}}/>
               </>}
             </>}
           </fieldset>
           <p><label><input type="checkbox" checked={enabled} onChange={e=>{
             setEnabled(e.target.checked);changedRule();
-          }}/> Активировать правило</label></p>
+          }}/>{tr("Активировать правило")}</label></p>
           <Button type="submit" disabled={pending||!subject.trim()||!assignee}>
-            {editing?"Сохранить новую версию":"Опубликовать правило"}
+            {tr(editing?"Сохранить новую версию":"Опубликовать правило")}
           </Button>{" "}
-          <span data-automation-intent="save-draft"><Button type="submit" variant="secondary" disabled={pending||!subject.trim()||!assignee}>
-            Сохранить черновик
-          </Button></span>{" "}
-          <span data-automation-intent="validate"><Button type="submit" variant="secondary" disabled={pending||validationBusy||!subject.trim()||!assignee}>
-            Проверить структуру и зависимости
-          </Button></span>{" "}
-          <span data-automation-intent="simulate"><Button type="submit" variant="secondary" disabled={pending||!subject.trim()||!assignee}>
-            Подготовить тест черновика
-          </Button></span>{" "}
+          <span data-automation-intent="save-draft"><Button type="submit" variant="secondary" disabled={pending||!subject.trim()||!assignee}>{tr("Сохранить черновик")}</Button></span>{" "}
+          <span data-automation-intent="validate"><Button type="submit" variant="secondary" disabled={pending||validationBusy||!subject.trim()||!assignee}>{tr("Проверить структуру и зависимости")}</Button></span>{" "}
+          <span data-automation-intent="simulate"><Button type="submit" variant="secondary" disabled={pending||!subject.trim()||!assignee}>{tr("Подготовить тест черновика")}</Button></span>{" "}
           {editing&&<Button type="button" variant="secondary" disabled={pending}
-            onClick={reset}>Отмена</Button>}
+            onClick={reset}>{tr("Отмена")}</Button>}
           {validationError&&<p role="alert">{validationError}</p>}
-          {validation?.candidate&&<section aria-label="Результат проверки структуры" role="status">
+          {validation?.candidate&&<section aria-label={tr("Результат проверки структуры")} role="status">
             <p>Проверено без записи: версия {validation.candidate.version.toString()}.</p>
-            <p>{validation.candidate.enabled?"Проверены зависимости активного правила.":"Правило будет отключено; права исполнителя и согласующих повторно проверяются при активации."}</p>
+            <p>{tr(validation.candidate.enabled?"Проверены зависимости активного правила.":"Правило будет отключено; права исполнителя и согласующих повторно проверяются при активации.")}</p>
             <p>Действие: создать задачу · {validation.candidate.taskSubject} · {validation.candidate.assigneeEmail}</p>
             <p>Групп условий: {validation.candidate.conditions?.anyOf.length??0} · Ожидание: {validation.candidate.waitAfterSeconds.toString()} сек.</p>
             <DefinitionDependencies rule={validation.candidate}/>
             {validation.current&&<dl>{revisionFields(validation.candidate).filter(([name,value])=>
               new Map(revisionFields(validation.current!)).get(name)!==value).map(([name,value])=>
               <div key={name}><dt>{name}</dt><dd>{new Map(revisionFields(validation.current!)).get(name)} → {value}</dd></div>)}</dl>}
-            <p>Публикация повторно проверит исходную версию и зависимости. Тест события выполняется отдельно.</p>
+            <p>{tr("Публикация повторно проверит исходную версию и зависимости. Тест события выполняется отдельно.")}</p>
           </section>}
         </form>
         {previewDraft&&<RuleSimulation key={previewDraft.rule.ruleId+":"+previewDraft.rule.version.toString()}
@@ -1712,10 +1816,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               "Действие отклонено","Повторяемая ошибка","Подтверждение неизвестно","Действие подтверждено","Отмена",
               "Источник изменён","Условие ложно","Факт неизвестен","Согласование передано","Согласовано","Отклонено","Эскалация согласования","Срок согласования истёк"][step.kind]??"Неизвестный шаг"} ·
             {" "}{step.attempt.toString()} · {new Date(Number(step.atUnixMillis)).toISOString()} · {step.requestId}
-            {step.errorCode&&" · "+automationErrorLabel(step.errorCode)}
+            {step.errorCode&&" · "+tr(automationErrorLabel(step.errorCode))}
           </li>)}</ol>
         </details>}
-        {run.lastErrorCode&&<p>{tr("Причина последней попытки:")} {automationErrorLabel(run.lastErrorCode)}</p>}
+        {run.lastErrorCode&&<p>{tr("Причина последней попытки:")} {tr(automationErrorLabel(run.lastErrorCode))}</p>}
         {run.disposition===AutomationRunDisposition.BACKOFF&&
           <p>Следующая попытка: {dateMillisText(Number(run.nextAttemptAtUnixMillis))}</p>}
         {run.status===AutomationRunStatus.CANCELLED&&

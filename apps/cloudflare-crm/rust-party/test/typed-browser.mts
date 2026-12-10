@@ -4374,6 +4374,11 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(localizedHistory.getByRole("heading",{name:"Uruchomienia",exact:true})).toBeVisible();
        await expect(localizedHistory.getByLabel("Stan uruchomienia",{exact:true})).toBeVisible();
        await expect(localizedHistory.getByRole("button",{name:"Odśwież historię",exact:true})).toBeVisible();
+       const localizedEditor=page.getByRole("form",{name:"Nowa reguła",exact:true});
+       await expect(localizedEditor.getByLabel("Tytuł nowego zadania",{exact:true})).toBeVisible();
+       await expect(localizedEditor.getByLabel("Zdarzenie uruchamiające",{exact:true})).toBeVisible();
+       await expect(localizedEditor.getByRole("group",{name:"Grupa 1",exact:true}).getByLabel("Fakt",{exact:true})).toBeVisible();
+       await expect(localizedEditor.getByRole("button",{name:"Opublikuj regułę",exact:true})).toBeVisible();
        await navigate("admin-studio","Администрирование");
        await page.setViewportSize({width:390,height:844});
        assert.ok(await page.getByRole("region",{name:"Настройки рабочей области"}).evaluate(el=>el.getBoundingClientRect().width<=innerWidth+1));
