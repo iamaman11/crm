@@ -2126,6 +2126,59 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("heading",{name:"Страница не найдена",exact:true}).waitFor();
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
      unifiedAuditBefore,"L-08 search, reload, links and malformed URLs must not write audit");
+   // The compact navigation uses the same governed original owners and the
+   // same History owner. Browser preferences persist references, not payloads.
+   let adminNavigationPreferences:Record<string,string>={};
+   if(!adminIdentity.startsWith("service:")){
+     await page.goto(base+"/#search?query="+encodeURIComponent(runId));
+     await page.getByRole("heading",{name:"Поиск по CRM",exact:true}).waitFor();
+     await page.keyboard.press("Control+k");
+     const palette=page.getByRole("dialog",{name:"Быстрый переход",exact:true});
+     const input=palette.getByLabel("Запрос быстрого поиска",{exact:true});
+     await input.fill("Browser Task "+runId);
+     await input.press("Enter");
+     const found=palette.getByRole("region",{name:"Результаты быстрого поиска",exact:true});
+     const taskName="Browser Task "+runId;
+     await found.getByRole("button",{name:"В избранное: "+taskName,exact:true}).click();
+     await expect(found.getByRole("button",{name:"Убрать из избранного: "+taskName,exact:true})).toBeVisible();
+     const taskLink=found.getByRole("link",{name:taskName,exact:true});
+     await taskLink.focus();await page.keyboard.press("Enter");
+     await page.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
+     await page.getByRole("heading",{name:taskName,exact:true}).waitFor();
+     await page.goBack();
+     await page.getByRole("heading",{name:"Поиск по CRM",exact:true}).waitFor();
+     await expect(page.getByLabel("Поиск по CRM",{exact:true})).toHaveValue(runId);
+     await reloadDocument();
+     await page.getByRole("button",{name:"Быстрый переход",exact:true}).click();
+     const favorite=palette.getByRole("region",{name:"Избранное",exact:true});
+     await expect(favorite.getByRole("link",{name:taskName,exact:true})).toBeVisible();
+     await expect(palette.getByRole("region",{name:"Недавние записи",exact:true}).getByRole("link",{name:taskName,exact:true})).toHaveCount(0);
+     await page.keyboard.press("Escape");
+     await expect(palette).toHaveCount(0);
+     adminNavigationPreferences=await page.evaluate(()=>Object.fromEntries(Object.entries(localStorage).filter(([key])=>key.startsWith("crm.navigation.v1."))));
+     assert.ok(Object.keys(adminNavigationPreferences).length>0);
+     assert.ok(!JSON.stringify(adminNavigationPreferences).includes(taskName),"No business label may be persisted in bookmarks");
+     assert.ok(!JSON.stringify(adminNavigationPreferences).includes("Browser Account "+runId));
+     // An injected inaccessible coordinate cannot supply a title or a link.
+     // Use an actual foreign account if supplied by the signed tenant fixture.
+     await page.evaluate(({id,title})=>{
+       const key=Object.keys(localStorage).find(key=>key.startsWith("crm.navigation.v1."));
+       if(!key)throw Error("Missing navigation preferences");
+       const state=JSON.parse(localStorage.getItem(key)??"{}");
+       state.recent=[{kind:"accounts",id,title},...(Array.isArray(state.recent)?state.recent:[])];
+       localStorage.setItem(key,JSON.stringify(state));
+     },{id:foreignAccount?.id??"navigation-unavailable-"+runId,title:"Untrusted cached account label"});
+     await reloadDocument();
+     await page.getByRole("button",{name:"Быстрый переход",exact:true}).click();
+     await expect(palette.getByText(/^Некоторые сохранённые ссылки не подтверждены/)).toBeVisible();
+     await expect(palette.getByText("Untrusted cached account label",{exact:true})).toHaveCount(0);
+     if(foreignAccount)await expect(palette.getByRole("link",{name:foreignAccount.name,exact:true})).toHaveCount(0);
+     await expect(favorite.getByRole("link",{name:taskName,exact:true})).toBeVisible();
+     await page.keyboard.press("Escape");
+     assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
+       unifiedAuditBefore,"Navigation, original readback and browser bookmarks must not mutate D1");
+     checkpoint("W10C C276/C277/C278/C295/P501 keyboard navigation, Back/reload, browser favorites, no cached labels, unavailable owner coordinates hidden");
+   }
    await page.goto(base+"/#sales");
    await page.getByRole("heading",{name:"Сделки",exact:true}).waitFor();
    checkpoint("L-08 bounded four-owner Party/Account/Deal/Task discovery, native URL/Back/reload, empty/malformed, zero read audit");
@@ -4618,6 +4671,18 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    if(features.includes("native-ci"))await verifyBrowserServiceDepthViewer(deniedPage,base,browserServiceCase.caseId);
    if(features.includes("native-ci"))await verifyBrowserServiceAnalyticsViewer(deniedPage,base,browserServiceCase.caseId);
    checkpoint("Service Cases signed Viewer reads persisted case history without write controls");
+   if(Object.keys(adminNavigationPreferences).length>0){
+     await deniedPage.goto(base+"/#search");
+     await deniedPage.evaluate(values=>{for(const [key,value] of Object.entries(values))localStorage.setItem(key,value);},adminNavigationPreferences);
+     await deniedPage.reload();
+     await deniedPage.getByRole("button",{name:"Быстрый переход",exact:true}).click();
+     const viewerPalette=deniedPage.getByRole("dialog",{name:"Быстрый переход",exact:true});
+     const viewerFavorites=viewerPalette.getByRole("region",{name:"Избранное",exact:true});
+     await expect(viewerFavorites.getByText("Нет доступных записей.",{exact:true})).toBeVisible();
+     await expect(viewerFavorites.getByRole("link",{name:"Browser Task "+runId,exact:true})).toHaveCount(0);
+     await deniedPage.keyboard.press("Escape");
+     checkpoint("W10C C277 signed Viewer does not load another member's browser bookmarks even with shared origin storage");
+   }
    // Privacy read-only user must never be offered admin-only owner commands.
    // The register is a governed read; opening or reloading a case creates no audit.
    const privacyViewerBefore=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);

@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useMemo,useState} from "react";
+import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import {Button,RecordPanel,TextField} from "@ultimate-crm/ui";
 import {api} from "./api";
 import {useQuery,QueryNotice} from "./hooks";
@@ -31,11 +31,15 @@ export function WorkspaceNavigation({route}:{route:Route}){
   const [submitted,setSubmitted]=useState("");
   const [stored,setStored]=useState<ScopedPreferences>();
   const [storageError,setStorageError]=useState("");
+  const lastVisit=useRef("");
   const membership=useQuery(useCallback((signal:AbortSignal)=>enabled?membershipScope(signal):Promise.resolve(""),[enabled]));
   const scope=!membership.busy&&!membership.error&&!membership.stale?membership.data??"":"";
   useEffect(()=>{if(current)setEnabled(true);},[current]);
   useEffect(()=>{
     if(!scope)return;
+    const visit=JSON.stringify([scope,current??null]);
+    if(stored?.scope===scope&&lastVisit.current===visit)return;
+    lastVisit.current=visit;
     let data:NavigationPreferences;
     if(stored?.scope===scope)data=stored.data;
     else{
@@ -52,8 +56,9 @@ export function WorkspaceNavigation({route}:{route:Route}){
     catch{setStorageError("Настройки не сохранены на этом устройстве.");}
   },[scope,stored]);
   const preferences=stored?.scope===scope?stored.data:undefined;
-  const saved=useQuery(useCallback((signal:AbortSignal)=>open&&scope&&preferences?
-    resolveReferences([...preferences.recent,...preferences.favorites],signal):Promise.resolve(emptyResults()),[open,scope,preferences]));
+  const showingSearch=!!submitted&&submitted===term.trim();
+  const saved=useQuery(useCallback((signal:AbortSignal)=>open&&scope&&preferences&&!showingSearch?
+    resolveReferences([...preferences.recent,...preferences.favorites],signal):Promise.resolve(emptyResults()),[open,scope,preferences,showingSearch]));
   const query=useQuery(useCallback((signal:AbortSignal)=>open&&scope&&submitted&&submitted===term.trim()?
     searchNavigation(submitted,signal):Promise.resolve(emptyResults()),[open,scope,submitted,term]));
   const show=useCallback(()=>{
@@ -114,7 +119,7 @@ export function WorkspaceNavigation({route}:{route:Route}){
         </form>
         {!valid&&<p role="alert">Запрос должен содержать не более 200 символов без управляющих символов.</p>}
         {storageError&&<p role="alert">{storageError}</p>}
-        {submitted&&submitted===term.trim()?<section aria-label="Результаты быстрого поиска">
+        {showingSearch?<section aria-label="Результаты быстрого поиска">
           <h3>Результаты</h3><QueryNotice query={query}/>
           {!query.busy&&!query.error&&!query.stale&&query.data&&<>
             {query.data.unconfirmed>0&&<p role="status">Некоторые разделы не ответили; показаны только подтверждённые результаты.</p>}
