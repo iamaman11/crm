@@ -309,7 +309,7 @@ CREATE TABLE crm_privacy_export_row_dispositions (
  tenant TEXT NOT NULL,
  job_id TEXT NOT NULL,
  manifest_position INTEGER NOT NULL,
- chunk_index INTEGER NOT NULL CHECK(chunk_index>0),
+ chunk_index INTEGER NOT NULL CHECK(chunk_index>=0),
  case_id TEXT NOT NULL,
  state TEXT NOT NULL CHECK(json_valid(state)),
  PRIMARY KEY(tenant,job_id,manifest_position),
@@ -430,7 +430,7 @@ CREATE TRIGGER crm_privacy_export_row_disposition_completion_guard
    AND json_extract(other.state,'$.status.code') NOT IN ('completed','partially_completed','denied','cancelled','failed_terminal'))
  THEN RAISE(ABORT,'EXPORT_ROW_PRIVACY_CASE_INVALID') END;
  SELECT CASE WHEN EXISTS(
-  SELECT 1 FROM json_each(NEW.export_rows_state) x WHERE NOT EXISTS(
+  SELECT 1 FROM json_each(NEW.export_rows_state) x WHERE NOT (EXISTS(
    SELECT 1 FROM crm_customer_data_export_selection s
    JOIN crm_customer_data_export_jobs j ON j.tenant=s.tenant AND j.id=s.job_id
    JOIN crm_customer_data_export_stages e ON e.tenant=s.tenant AND e.job_id=s.job_id AND e.manifest_position=s.manifest_position
@@ -461,8 +461,32 @@ CREATE TRIGGER crm_privacy_export_row_disposition_completion_guard
     AND k.chunk_sha256=json_extract(o.state,'$.chunk_sha256')
     AND k.size_bytes=json_extract(o.state,'$.chunk_size_bytes')
     AND lower(hex(CAST(json_extract(e.state,'$.row_utf8') AS BLOB)))=k.chunk_hex
-  )
-  OR json_array_length(x.value,'$.effects') IS NOT CASE WHEN json_extract(x.value,'$.artifact_id') IS NULL THEN 2 ELSE 3 END
+  ) OR EXISTS(
+   SELECT 1 FROM crm_customer_data_export_selection s
+   JOIN crm_customer_data_export_jobs j ON j.tenant=s.tenant AND j.id=s.job_id
+   JOIN crm_customer_data_export_outcomes o ON o.tenant=s.tenant AND o.job_id=s.job_id AND o.manifest_position=s.manifest_position
+   JOIN crm_customer_data_export_chunks k ON k.tenant=s.tenant AND k.job_id=s.job_id AND k.chunk_index=0
+   WHERE s.tenant=NEW.tenant AND s.job_id=json_extract(x.value,'$.job_id')
+    AND s.manifest_position=json_extract(x.value,'$.manifest_position')
+    AND s.party_id=json_extract(NEW.prior_state,'$.subject_binding.canonical_party_id')
+    AND j.status='completed' AND json_extract(x.value,'$.chunk_index')=0
+    AND json_extract(x.value,'$.stage_id') IS NULL AND json_extract(x.value,'$.chunk_id') IS NULL
+    AND json_extract(j.state,'$.specification.scope.privacy_subject.party_id')=s.party_id
+    AND json_extract(j.state,'$.artifact.artifact_id')=json_extract(x.value,'$.artifact_id')
+    AND json_extract(j.state,'$.artifact.content_sha256')=json_extract(x.value,'$.artifact_sha256')
+    AND json_extract(j.state,'$.artifact.size_bytes')=json_extract(x.value,'$.artifact_size')
+    AND json_extract(o.state,'$.outcome_kind') IN ('excluded_not_visible','excluded_version_changed','excluded_unavailable')
+    AND json_extract(o.state,'$.outcome_id')=json_extract(x.value,'$.outcome_id')
+    AND json_extract(o.state,'$.artifact_chunk_index') IS NULL
+    AND k.chunk_sha256=json_extract(x.value,'$.header_sha256')
+    AND k.chunk_sha256=json_extract(x.value,'$.artifact_sha256')
+    AND k.size_bytes=json_extract(x.value,'$.header_size')
+    AND k.size_bytes=json_extract(x.value,'$.artifact_size')
+    AND (SELECT COUNT(*) FROM crm_customer_data_export_selection z WHERE z.tenant=s.tenant AND z.job_id=s.job_id)=1
+    AND (SELECT COUNT(*) FROM crm_customer_data_export_chunks z WHERE z.tenant=s.tenant AND z.job_id=s.job_id)=1
+    AND NOT EXISTS(SELECT 1 FROM crm_customer_data_export_stages z WHERE z.tenant=s.tenant AND z.job_id=s.job_id)
+  ))
+  OR json_array_length(x.value,'$.effects') IS NOT CASE WHEN json_extract(x.value,'$.chunk_index')=0 THEN 1 WHEN json_extract(x.value,'$.artifact_id') IS NULL THEN 2 ELSE 3 END
   OR EXISTS(SELECT 1 FROM json_each(x.value,'$.effects') effect WHERE NOT EXISTS(
    SELECT 1 FROM crm_privacy_action_plans a JOIN crm_privacy_plan_approvals v
     ON v.tenant=a.tenant AND v.plan_id=a.id AND v.case_id=a.case_id
@@ -498,7 +522,7 @@ CREATE TRIGGER crm_privacy_export_row_disposition_completion_guard
       WHERE json_extract(u.value,'$.sequence')=json_extract(i.value,'$.sequence'))
   ))
   OR (SELECT COUNT(DISTINCT json_extract(json_extract(effect.value,'$.attempt_state'),'$.action_code'))
-      FROM json_each(x.value,'$.effects') effect)<>2
+      FROM json_each(x.value,'$.effects') effect)<>CASE WHEN json_extract(x.value,'$.chunk_index')=0 THEN 1 ELSE 2 END
   OR (SELECT COUNT(DISTINCT json_extract(json_extract(effect.value,'$.attempt_state'),'$.resource_type'))
       FROM json_each(x.value,'$.effects') effect)<>json_array_length(x.value,'$.effects')
  ) THEN RAISE(ABORT,'EXPORT_ROW_PRIVACY_EVIDENCE_INVALID') END;
@@ -552,13 +576,15 @@ CREATE TRIGGER crm_privacy_export_row_disposition_apply
  THEN RAISE(ABORT,'EXPORT_ROW_PRIVACY_EVIDENCE_UNCONFIRMED') END;
  DELETE FROM crm_customer_data_export_stages WHERE tenant=NEW.tenant AND EXISTS(
   SELECT 1 FROM crm_privacy_export_row_dispositions d WHERE d.tenant=NEW.tenant AND d.case_id=NEW.case_id
-   AND d.job_id=crm_customer_data_export_stages.job_id AND d.manifest_position=crm_customer_data_export_stages.manifest_position);
- SELECT CASE WHEN changes()<>json_array_length(NEW.export_rows_state)
+   AND d.job_id=crm_customer_data_export_stages.job_id AND d.manifest_position=crm_customer_data_export_stages.manifest_position
+   AND d.chunk_index>0);
+ SELECT CASE WHEN changes()<>(SELECT COUNT(*) FROM json_each(NEW.export_rows_state) x WHERE json_extract(x.value,'$.chunk_index')>0)
  THEN RAISE(ABORT,'EXPORT_ROW_PRIVACY_STAGE_UNCONFIRMED') END;
  DELETE FROM crm_customer_data_export_chunks WHERE tenant=NEW.tenant AND EXISTS(
   SELECT 1 FROM crm_privacy_export_row_dispositions d WHERE d.tenant=NEW.tenant AND d.case_id=NEW.case_id
-   AND d.job_id=crm_customer_data_export_chunks.job_id AND d.chunk_index=crm_customer_data_export_chunks.chunk_index);
- SELECT CASE WHEN changes()<>json_array_length(NEW.export_rows_state)
+   AND d.job_id=crm_customer_data_export_chunks.job_id AND d.chunk_index=crm_customer_data_export_chunks.chunk_index
+   AND d.chunk_index>0);
+ SELECT CASE WHEN changes()<>(SELECT COUNT(*) FROM json_each(NEW.export_rows_state) x WHERE json_extract(x.value,'$.chunk_index')>0)
  THEN RAISE(ABORT,'EXPORT_ROW_PRIVACY_CHUNK_UNCONFIRMED') END;
  DELETE FROM crm_customer_data_export_chunks WHERE tenant=NEW.tenant AND chunk_index=0 AND EXISTS(
   SELECT 1 FROM crm_privacy_export_row_dispositions d WHERE d.tenant=NEW.tenant AND d.case_id=NEW.case_id
@@ -567,8 +593,10 @@ CREATE TRIGGER crm_privacy_export_row_disposition_apply
   WHERE json_extract(x.value,'$.artifact_id') IS NOT NULL)
  THEN RAISE(ABORT,'EXPORT_ROW_PRIVACY_ARTIFACT_UNCONFIRMED') END;
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- SELECT lower(hex(randomblob(16))),NEW.tenant,'customer_data.export.row.privacy.dispose',
-  json_extract(x.value,'$.chunk_id'),datetime('now'),NEW.request_id,NEW.actor FROM json_each(NEW.export_rows_state) x;
+ SELECT lower(hex(randomblob(16))),NEW.tenant,
+  CASE WHEN json_extract(x.value,'$.chunk_index')=0 THEN 'customer_data.export.header.privacy.dispose' ELSE 'customer_data.export.row.privacy.dispose' END,
+  CASE WHEN json_extract(x.value,'$.chunk_index')=0 THEN json_extract(x.value,'$.artifact_id') ELSE json_extract(x.value,'$.chunk_id') END,
+  datetime('now'),NEW.request_id,NEW.actor FROM json_each(NEW.export_rows_state) x;
  END;
 
 

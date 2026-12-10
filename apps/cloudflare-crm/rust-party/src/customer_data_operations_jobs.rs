@@ -3495,6 +3495,19 @@ struct ExportRowDisposition {
     size_bytes: u64,
 }
 
+#[derive(Deserialize)]
+struct HeaderOnlyExportDisposition {
+    job_id: String,
+    manifest_position: u32,
+    chunk_index: u32,
+    outcome_id: String,
+    artifact_id: String,
+    artifact_sha256: String,
+    artifact_size: u64,
+    header_sha256: String,
+    header_size: u64,
+}
+
 fn export_row_chunk_id(tenant: &str, item: &PartyExportSelectionItem, index: u32) -> String {
     format!(
         "export-row-chunk-{}",
@@ -3653,9 +3666,26 @@ fn privacy_export_execution_inventory(
             if row.stage_state.is_some()
                 || row.stage_sha256.is_some()
                 || row.chunk_index.is_some()
-                || row.disposed_state.is_some()
+                || row.chunk_sha256.is_some()
+                || row.chunk_hex.is_some()
+                || row.size_bytes.is_some()
             {
                 return Err(invalid());
+            }
+            if let Some(disposed) = row.disposed_state.as_deref() {
+                let proof: HeaderOnlyExportDisposition =
+                    serde_json::from_str(disposed).map_err(|_| invalid())?;
+                if proof.job_id != item.job_id().as_str()
+                    || proof.manifest_position != item.manifest_position()
+                    || proof.chunk_index != 0
+                    || proof.outcome_id != outcome.outcome_id().as_str()
+                    || proof.artifact_id.is_empty()
+                    || proof.artifact_sha256 != proof.header_sha256
+                    || proof.artifact_size != proof.header_size
+                    || proof.header_size == 0
+                {
+                    return Err(invalid());
+                }
             }
         }
     }
@@ -4483,6 +4513,133 @@ pub(super) async fn prepare_privacy_export_row_dispositions(
                 "header_sha256": header_sha256,
                 "header_size": header_size,
                 "effects": effects
+            }));
+        }
+        if terminal {
+            break;
+        }
+    }
+    // A subject-bound export may finish with an excluded selection and
+    // only the CSV header. It has no row payload or execution stage to erase.
+    // The artifact itself still needs its own approved disposal and proof.
+    let mut after = String::new();
+    loop {
+        #[derive(Deserialize)]
+        struct HeaderRow {
+            job_id: String,
+            manifest_position: u32,
+            state: String,
+            outcome_state: String,
+        }
+        let rows = bind(
+            db,
+            "SELECT s.job_id,s.manifest_position,s.state,o.state AS outcome_state
+             FROM crm_customer_data_export_selection s
+             JOIN crm_customer_data_export_jobs j ON j.tenant=s.tenant AND j.id=s.job_id
+             JOIN crm_customer_data_export_outcomes o ON o.tenant=s.tenant AND o.job_id=s.job_id
+              AND o.manifest_position=s.manifest_position
+             WHERE s.tenant=? AND s.party_id=? AND s.job_id>? AND j.status='completed'
+              AND json_extract(j.state,'$.specification.scope.privacy_subject.party_id')=s.party_id
+              AND json_extract(o.state,'$.outcome_kind') IN
+               ('excluded_not_visible','excluded_version_changed','excluded_unavailable')
+              AND NOT EXISTS(SELECT 1 FROM crm_privacy_export_row_dispositions d
+               WHERE d.tenant=s.tenant AND d.job_id=s.job_id)
+             ORDER BY s.job_id LIMIT 100",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(party_id),
+                JsValue::from_str(&after),
+            ],
+        )?
+        .all()
+        .await?
+        .results::<HeaderRow>()?;
+        let terminal = rows.len() < 100;
+        for row in rows {
+            let item =
+                decode_export_selection_item_state(row.state.as_bytes()).map_err(sdk_error)?;
+            let outcome = decode_export_execution_outcome_state(row.outcome_state.as_bytes())
+                .map_err(sdk_error)?;
+            if row.job_id <= after
+                || item.job_id().as_str() != row.job_id
+                || item.party_id().as_str() != party_id
+                || item.manifest_position() != row.manifest_position
+                || outcome.job_id() != item.job_id()
+                || outcome.manifest_position() != item.manifest_position()
+                || !matches!(outcome.kind(), PartyExportExecutionOutcomeKind::Excluded(_))
+            {
+                return Err(invalid());
+            }
+            after = row.job_id.clone();
+            let job = read_export_job(db, tenant, &row.job_id)
+                .await?
+                .ok_or_else(invalid)?;
+            let artifact = job.artifact().ok_or_else(invalid)?;
+            let Some(entry) = retention.items().iter().find(|entry| {
+                entry.owner_module_id().as_str() == MODULE_ID
+                    && entry.resource_type()
+                        == "crm.customer-data-operations.subject-export-artifact"
+                    && entry.resource_id().as_str() == artifact.artifact_id().as_str()
+                    && entry.resource_version() == 1
+                    && entry.final_action() == PlannedPrivacyAction::Delete
+                    && entry.legal_hold().is_none()
+            }) else {
+                continue;
+            };
+            let items = export_selection_items(db, tenant, &row.job_id).await?;
+            let chunks = export_chunks(db, tenant, &row.job_id).await?;
+            if items.len() != 1
+                || items[0] != item
+                || chunks.len() != 1
+                || chunks[0].chunk_index != 0
+            {
+                return Err(invalid());
+            }
+            let header = unhex(&chunks[0].chunk_hex)?;
+            if header != export_header(&job)?
+                || hex(Sha256::digest(&header)) != chunks[0].chunk_sha256
+                || header.len() != chunks[0].size_bytes as usize
+                || header.len() as u64 != artifact.size_bytes()
+                || chunks[0].chunk_sha256 != artifact.content_sha256()
+            {
+                return Err(invalid());
+            }
+            let attempt = PrivacyOwnerActionAttempt::build(
+                retention.tenant_id().clone(),
+                retention.privacy_case_id().clone(),
+                retention.action_plan_id().clone(),
+                *retention.action_plan_digest(),
+                retention.decision_id().clone(),
+                *retention.digest(),
+                entry,
+                1,
+                retention.evaluated_at_unix_nanos(),
+            )
+            .map_err(sdk_error)?;
+            let effect = PrivacyOwnerActionOutcome::record(
+                &attempt,
+                PrivacyOwnerOutcomeStatus::Succeeded,
+                None,
+                at,
+            )
+            .map_err(sdk_error)?;
+            if !settled.insert(entry.sequence()) {
+                return Err(invalid());
+            }
+            states.push(json!({
+                "job_id": row.job_id,
+                "manifest_position": row.manifest_position,
+                "chunk_index": 0,
+                "outcome_id": outcome.outcome_id().as_str(),
+                "artifact_id": artifact.artifact_id().as_str(),
+                "artifact_sha256": artifact.content_sha256(),
+                "artifact_size": artifact.size_bytes(),
+                "header_sha256": chunks[0].chunk_sha256,
+                "header_size": chunks[0].size_bytes,
+                "effects": [{
+                    "attempt_state": String::from_utf8(encode_owner_action_attempt_state(&attempt).map_err(sdk_error)?).map_err(|_| invalid())?,
+                    "outcome_state": String::from_utf8(encode_owner_action_outcome_state(&effect).map_err(sdk_error)?).map_err(|_| invalid())?
+                }]
             }));
         }
         if terminal {
