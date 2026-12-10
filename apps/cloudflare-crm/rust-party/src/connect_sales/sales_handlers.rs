@@ -102,7 +102,9 @@ fn delivery_wire(
     };
     use sale_wire::SalesReportDeliveryExclusionReason as Reason;
     let exclusion_reason = match (row.outcome.as_str(), row.exclusion_reason.as_str()) {
-        ("pending" | "released", "none") => Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_UNSPECIFIED,
+        ("pending" | "released", "none") => {
+            Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_UNSPECIFIED
+        },
         ("excluded", "revoked") => Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_REVOKED,
         ("excluded", "membership_inactive") => {
             Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_MEMBERSHIP_INACTIVE
