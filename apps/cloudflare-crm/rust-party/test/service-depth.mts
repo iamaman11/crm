@@ -183,7 +183,7 @@ export async function verifyBrowserServiceDepth({page,sql,tenantA,caseId,adminId
   await panel.getByLabel("Причина участия или эскалации",{exact:true}).fill("Browser depth escalation");
   await panel.getByLabel("Следующее действие",{exact:true}).fill("Complete linked task");
   await mutate(panel.getByRole("button",{name:"Сохранить участие",exact:true}),d.changeCaseSwarm);
-  await expect(panel.getByRole("link",{name:/Browser Task/}).first()).toBeVisible();
+  await expect(panel.getByRole("link",{name:/Browser Task/}).first()).toHaveAttribute("href",new RegExp("taskId="+linkedTaskId+"$"));
   assert.equal((await sql("SELECT task_id FROM crm_support_swarm_events WHERE tenant=? AND case_id=? AND kind='escalate'",tenantA,caseId))[0]?.task_id,linkedTaskId);
   await panel.getByLabel("Поиск по контексту обращения",{exact:true}).fill("Depth KB");
   await panel.getByLabel("Язык статьи",{exact:true}).fill("en");

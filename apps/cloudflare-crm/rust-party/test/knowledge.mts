@@ -173,6 +173,26 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
     await view.reload();await view.getByLabel("Поиск статей",{exact:true}).fill(title);
     await view.getByRole("heading",{name:title,exact:true}).waitFor();
     assert.equal(await view.getByRole("button",{name:"Новая статья",exact:true}).count(),0);
+    // A cached publication list must not open a now superseded revision,
+    // including under an administrator using the publication-only catalog.
+    const staleViewer=await v.newPage(),staleAdmin=await a.newPage();
+    const previous=await fixtureRpc(dispatch,m.getArticleRevision,admin,en3);
+    assert.ok(previous.body.revision);
+    for(const stale of [staleViewer,staleAdmin]){
+      await stale.goto(base+"/#knowledge");
+      await stale.getByLabel("Поиск статей",{exact:true}).fill(content.title);
+      await stale.locator("section").filter({has:stale.getByRole("heading",{name:content.title,exact:true})}).getByRole("button",{name:"Открыть статью",exact:true}).waitFor();
+    }
+    const en4=ids("en",4);
+    await publishNext(en4,3n,"en4");
+    for(const stale of [staleViewer,staleAdmin]){
+      await stale.locator("section").filter({has:stale.getByRole("heading",{name:content.title,exact:true})}).getByRole("button",{name:"Открыть статью",exact:true}).click();
+      await stale.getByRole("heading",{name:content.title+" en4",exact:true}).waitFor();
+      assert.equal(await stale.getByText(content.body,{exact:true}).count(),0);
+      await stale.locator("section").filter({has:stale.getByRole("heading",{name:content.title+" en4",exact:true})}).getByRole("button",{name:"Открыть статью",exact:true}).click();
+      await stale.getByText(content.body,{exact:true}).waitFor();
+      await stale.close();
+    }
     const mobile=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:390,height:844},isMobile:true});
     try{
       const discovery=await mobile.newPage();
@@ -225,9 +245,10 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
     }finally{await mobile.close();}
   }finally{await browser.close();}
   await fixtureRpc(dispatch,MemberService.method.updateMember,admin,{email:reviewerEmail,active:false,precondition:pre("deactivate",1n)});
-  const denied=await fixtureRpcError(dispatch,m.retireArticleRevision,reviewer,{...en3,precondition:pre("inactive",3n)});
+  const en4=ids("en",4);
+  const denied=await fixtureRpcError(dispatch,m.retireArticleRevision,reviewer,{...en4,precondition:pre("inactive",3n)});
   assert.ok([401,403,404].includes(denied.status));
-  assert.equal((await fixtureRpc(dispatch,m.getArticleRevision,admin,en3)).body.revision?.status,Status.PUBLISHED);
+  assert.equal((await fixtureRpc(dispatch,m.getArticleRevision,admin,en4)).body.revision?.status,Status.PUBLISHED);
   console.log(JSON.stringify({event:"crm.search-discovery.knowledge",result:"PASS",source_sha:sourceSha,
     published_only:true,tenant_ab:true,viewer_admin_parity:true,unicode_bounds:true,literal_normalization:true,
     page_sizes:[15,1],no_read_audit_receipt:true,query_failure_retry_empty:true,
