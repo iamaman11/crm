@@ -104,7 +104,7 @@ const roleName=(role:StakeholderRole)=>reviewRoles.find(([value])=>value===role)
 /** Traverse the original typed owner cursor, never infer a complete
  * history from the first page. Reject a repeated cursor or permission drift.
  * A failed load is not an empty editable catalog. */
-async function successPages<T,P extends {pageInfo?:{nextPageToken?:string};canWrite?:boolean}>(
+async function successPages<T,P extends {pageInfo?:{nextPageToken?:string|undefined}|undefined;canWrite?:boolean|undefined}>(
   load:(pageToken:string)=>Promise<P>, rows:(page:P)=>readonly T[]
 ) {
   const records:T[]=[];const seen=new Set<string>();
@@ -155,6 +155,7 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
   const [followUps,setFollowUps]=useState<string[]>([]);
   const [taskChoice,setTaskChoice]=useState("");
   const [playbookId,setPlaybookId]=useState("");
+  const [playbookBaseVersion,setPlaybookBaseVersion]=useState<bigint|undefined>(undefined);
   const [playbookTitle,setPlaybookTitle]=useState("");
   const [threshold,setThreshold]=useState("40");
   const [actionSubject,setActionSubject]=useState("");
@@ -235,18 +236,19 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
     },id),async()=>{setReviewId(id);setReviewBaseVersion(previous+1n);await refresh();});
   };
   const selectPlaybook=(item:RiskPlaybook|undefined)=>{
-    setPlaybookId(item?.playbookId??"");setPlaybookTitle(item?.title??"");
+    setPlaybookId(item?.playbookId??"");setPlaybookBaseVersion(item?.version);mutation.changed();setPlaybookTitle(item?.title??"");
     setThreshold(String(item?.scoreAtOrBelow??40));setActionSubject(item?.actionSubject??"");
     setActionDescription(item?.actionDescription??"");
   };
   const savePlaybook=()=>{
     if(!playbookWritable||accountVersion===undefined)return;
+    if(playbookId&&(!editingPlaybook||playbookBaseVersion!==editingPlaybook.version))return;
     const id=editingPlaybook?.playbookId??newId();
-    const previous=editingPlaybook?.version??0n;
+    const previous=playbookBaseVersion??0n;
     void mutation.runIntent(()=>prepareMutation(api.customerSuccess.saveRiskPlaybook,{
       playbook:{playbookId:id,accountId,accountVersion,version:previous+1n,title:playbookTitle,
         scoreAtOrBelow:Number(threshold),actionSubject,actionDescription},precondition:precondition(previous),
-    },id),async()=>{setPlaybookId(id);await refresh();});
+    },id),async()=>{setPlaybookId(id);setPlaybookBaseVersion(previous+1n);await refresh();});
   };
   const evaluate=()=>{
     if(!playbookWritable||snapshotsQuery.busy||snapshotsQuery.error||!selectedPlaybook||!snapshots.some(item=>item.snapshotId===snapshotId))return;
@@ -330,20 +332,21 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
         <strong>{item.title}</strong> · v{item.version.toString()} · Score ≤ {item.scoreAtOrBelow}
         <p>{item.actionSubject} · {item.actionDescription} · Approved: {item.approvedBy}</p>
       </div>)}
+      {playbookId&&playbookBaseVersion!==editingPlaybook?.version&&<p role="alert">Версия сценария риска изменилась. Выберите его заново перед сохранением.</p>}
       {playbookWritable?<><FormGrid>
         <SelectField label="Редактируемый Risk Playbook" value={playbookId} onChange={event=>selectPlaybook(activePlaybooks.find(item=>item.playbookId===event.target.value))}>
           <option value="">Новый playbook</option>{activePlaybooks.map(item=><option key={item.playbookId} value={item.playbookId}>{item.title}</option>)}
         </SelectField>
-        <TextField label="Название Risk Playbook" value={playbookTitle} onChange={event=>setPlaybookTitle(event.target.value)}/>
-        <TextField label="Порог Health Score" value={threshold} onChange={event=>setThreshold(event.target.value)}/>
-        <TextField label="Название задачи риска" value={actionSubject} onChange={event=>setActionSubject(event.target.value)}/>
-        <TextField label="Описание задачи риска" value={actionDescription} onChange={event=>setActionDescription(event.target.value)}/>
-      </FormGrid><Button disabled={blocked||!playbookTitle.trim()||!actionSubject.trim()||!actionDescription.trim()||!/^\d+$/.test(threshold)||Number(threshold)>100} onClick={savePlaybook}>Утвердить Risk Playbook</Button>
+        <TextField label="Название Risk Playbook" value={playbookTitle} onChange={event=>{setPlaybookTitle(event.target.value);mutation.changed();}}/>
+        <TextField label="Порог Health Score" value={threshold} onChange={event=>{setThreshold(event.target.value);mutation.changed();}}/>
+        <TextField label="Название задачи риска" value={actionSubject} onChange={event=>{setActionSubject(event.target.value);mutation.changed();}}/>
+        <TextField label="Описание задачи риска" value={actionDescription} onChange={event=>{setActionDescription(event.target.value);mutation.changed();}}/>
+      </FormGrid><Button disabled={blocked||!!playbookId&&(!editingPlaybook||playbookBaseVersion!==editingPlaybook.version)||!playbookTitle.trim()||!actionSubject.trim()||!actionDescription.trim()||!/^\d+$/.test(threshold)||Number(threshold)>100} onClick={savePlaybook}>Утвердить Risk Playbook</Button>
       <FormGrid>
-        <SelectField label="Версия Risk Playbook" value={evaluationPlaybook} onChange={event=>setEvaluationPlaybook(event.target.value)}>
+        <SelectField label="Версия Risk Playbook" value={evaluationPlaybook} onChange={event=>{setEvaluationPlaybook(event.target.value);mutation.changed();}}>
           <option value="">Выберите версию</option>{playbooks.map(item=><option key={item.playbookId+"@"+item.version} value={item.playbookId+"@"+item.version}>{item.title} · v{item.version.toString()}</option>)}
         </SelectField>
-        <SelectField label="Health snapshot для оценки" value={snapshotId} onChange={event=>setSnapshotId(event.target.value)}>
+        <SelectField label="Health snapshot для оценки" value={snapshotId} onChange={event=>{setSnapshotId(event.target.value);mutation.changed();}}>
           <option value="">Выберите снимок</option>{snapshots.map(item=><option key={item.snapshotId} value={item.snapshotId}>{item.snapshotId} · {item.score??"—"}</option>)}
         </SelectField>
       </FormGrid><Button disabled={blocked||snapshotsQuery.busy||!!snapshotsQuery.error||!selectedPlaybook||!snapshots.some(item=>item.snapshotId===snapshotId)} onClick={evaluate}>Выполнить Risk Playbook</Button></>:null}
