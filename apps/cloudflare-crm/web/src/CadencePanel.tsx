@@ -62,11 +62,11 @@ export function CadencePanel(){
             <option value="">Завершить</option>{draft.steps.map((_,target)=>target>i?<option key={target} value={target}>Шаг {target+1}</option>:null)}
           </SelectField>
         </FormGrid>
-        {i===draft.steps.length-1&&i>0&&<Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();setDraft({...draft,steps:draft.steps.slice(0,-1).map(s=>s.otherwiseStep===i?{...s,otherwiseStep:undefined}:s)});}}>Удалить последний шаг</Button>}
+        {i===draft.steps.length-1&&i>0&&<Button type="button" variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();setDraft({...draft,steps:draft.steps.slice(0,-1).map(s=>s.otherwiseStep===i?{...s,otherwiseStep:undefined}:s)});}}>Удалить последний шаг</Button>}
       </Card>)}
-      <Button variant="secondary" disabled={blocked||draft.steps.length>=100} onClick={()=>{mutation.changed();setDraft({...draft,steps:[...draft.steps,fresh()]});}}>Добавить шаг</Button>{" "}
+      <Button type="button" variant="secondary" disabled={blocked||draft.steps.length>=100} onClick={()=>{mutation.changed();setDraft({...draft,steps:[...draft.steps,fresh()]});}}>Добавить шаг</Button>{" "}
       <Button type="submit" disabled={blocked}>Опубликовать версию</Button>{" "}
-      <Button variant="secondary" disabled={blocked} onClick={()=>setDraft(undefined)}>Закрыть редактор</Button>
+      <Button type="button" variant="secondary" disabled={blocked} onClick={()=>setDraft(undefined)}>Закрыть редактор</Button>
     </form>}
     {query.data?.definitions.map(v=><Card title={v.name} key={v.cadenceId}>
       <p>Версия {String(v.version)} · {v.purpose}</p><ol>{v.steps.map((s,i)=><li key={i}>{description(s)}</li>)}</ol>

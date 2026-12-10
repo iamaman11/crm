@@ -12,6 +12,20 @@ import {accountHref} from "./routes";
 type Draft={id:string;version?:bigint;name:string;mode:"static"|"dynamic";ids:string[];search:string;status:S};
 const initial=():Draft=>({id:newId(),name:"",mode:"dynamic",ids:[],search:"",status:S.ACTIVE});
 const allowed=[S.UNSPECIFIED,S.ACTIVE,S.INACTIVE] as const;
+function SnapshotMembers({value}:{value:MarketingSegmentVersion}){
+  const [open,setOpen]=useState(false);
+  const [page,setPage]=useState(0);
+  const size=20;
+  return <details onToggle={event=>{setOpen(event.currentTarget.open);if(!event.currentTarget.open)setPage(0);}}>
+    <summary>Состав и исходные версии</summary>
+    {open&&<>
+      <ul>{value.members.slice(page*size,(page+1)*size).map(m=><li key={m.accountId}><a href={accountHref(m.accountId)}><AccountName accountId={m.accountId}/></a> · <PartyName partyId={m.partyId}/> · версия клиента {String(m.accountVersion)}</li>)}</ul>
+      <p>{value.members.length?String(page*size+1)+"–"+String(Math.min((page+1)*size,value.members.length)):"0"} из {value.members.length}</p>
+      <Button type="button" variant="secondary" disabled={page===0} onClick={()=>setPage(v=>v-1)}>Предыдущие</Button>{" "}
+      <Button type="button" variant="secondary" disabled={(page+1)*size>=value.members.length} onClick={()=>setPage(v=>v+1)}>Следующие</Button>
+    </>}
+  </details>;
+}
 export function MarketingSegmentPanel(){
   const [cursor,setCursor]=useState("");
   const [draft,setDraft]=useState<Draft>();
@@ -33,7 +47,7 @@ export function MarketingSegmentPanel(){
   };
   const show=(v:MarketingSegmentVersion)=> <><p>Версия {String(v.version)} · {v.members.length} клиентов · {v.selection?.selection.case==="staticAccounts"?"Статический":"Динамический"}</p>
     <p>Снимок: {new Date(Number(v.capturedAtUnixNanos/1000000n)).toLocaleString("ru-RU")}</p>
-    <details><summary>Состав и исходные версии</summary><ul>{v.members.map(m=><li key={m.accountId}><a href={accountHref(m.accountId)}><AccountName accountId={m.accountId}/></a> · <PartyName partyId={m.partyId}/> · версия клиента {String(m.accountVersion)}</li>)}</ul></details></>;
+    <SnapshotMembers key={v.segmentId+":"+String(v.version)} value={v}/></>;
   return <Card title="Маркетинговые сегменты">
     <p>Статические списки сохраняют выбранных клиентов. Динамические снимки пересчитываются по имени и статусу клиента; старые версии сохраняются. Сегмент не является согласием на рассылку.</p>
     <QueryNotice query={query}/><QueryNotice query={me}/>
