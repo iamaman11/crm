@@ -845,13 +845,21 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    });
    assert.equal(overdueRule.status,200,formatRpcFailure(overdueRule));
    const overdueSourceId="automation-overdue-source-"+suffix;
-   const overdueDueAtSeconds=BigInt(Math.floor((Date.now()+30_000)/1000));
+   const overdueDueAtSeconds=BigInt(Math.floor((Date.now()-60_000)/1000));
    const overdueSource=await fixtureRpc(dispatch,tasks.createTask,admin,{
      taskId:overdueSourceId,accountId,subject:"Original overdue task "+suffix,priority:2,
      dueAt:{seconds:overdueDueAtSeconds,nanos:0},
      precondition:key("overdue-source")
    });
    assert.equal(overdueSource.status,200,formatRpcFailure(overdueSource));
+   const previewOverdue=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:overdueRuleId,version:1n,overdueTaskId:overdueSourceId
+   });
+   assert.equal(previewOverdue.status,200);assert.equal(previewOverdue.body.actionPlanned,true);
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,tenantB,{
+     ruleId:overdueRuleId,version:1n,overdueTaskId:overdueSourceId
+   })).status,404);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",overdueRuleId,overdueSourceId))[0]?.n,0);
    await tick();
    await tick();
    const overdueRuns=await sql(
@@ -865,7 +873,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      "the D1 source guard must use the scheduled event time, not the wall clock");
    assert.equal(overdueRun.attempt_count,1);
    const overdueTaskId=String(overdueRun.task_id);
+   assert.equal(overdueTaskId,previewOverdue.body.taskId);
    assert.notEqual(overdueTaskId,overdueSourceId);
+   const previewGenerated=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:overdueRuleId,version:1n,overdueTaskId:overdueTaskId
+   });
+   assert.equal(previewGenerated.status,200);assert.equal(previewGenerated.body.actionPlanned,false);
    assert.equal((await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:overdueTaskId}))
      .body.task?.subject,"Overdue follow-up "+suffix);
    assert.equal((await sql(
@@ -1444,6 +1457,15 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,once)).status,200);
    const tick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
    const rows=(id:string)=>sql("SELECT source_schedule_millis,task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_schedule_millis","tenant-a",id);
+   const previewSchedule=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)
+   });
+   const previewOffSeries=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start+1)
+   });
+   assert.equal(previewSchedule.status,200);assert.equal(previewSchedule.body.actionPlanned,true);
+   assert.equal(previewOffSeries.status,200);assert.equal(previewOffSeries.body.actionPlanned,false);
+   assert.deepEqual(await rows(ruleId),[]);
    await tick(start-1);assert.deepEqual(await rows(ruleId),[]);assert.deepEqual(await rows(once.ruleId),[]);
    await Promise.all([tick(start),tick(start)]);await tick(start);
    assert.deepEqual((await rows(ruleId)).map(row=>row.source_schedule_millis),[start]);
@@ -1461,6 +1483,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const saved=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read);
    assert.equal(saved.body.run?.sourceType,AutomationTrigger.SCHEDULE_DUE);
    assert.equal(saved.body.run?.sourceVersion,BigInt(start));
+   assert.equal(saved.body.run?.taskId,previewSchedule.body.taskId);
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
    for(const rule of [put,once])assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...rule,enabled:false,precondition:{...key("disable-"+rule.ruleId),expectedVersion:1n}
