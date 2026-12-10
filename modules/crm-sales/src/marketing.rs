@@ -48,10 +48,7 @@ impl SegmentSelection {
         Ok(Self::Static { account_ids })
     }
 
-    pub fn dynamic(
-        search: String,
-        status: Option<SegmentAccountStatus>,
-    ) -> Result<Self, SdkError> {
+    pub fn dynamic(search: String, status: Option<SegmentAccountStatus>) -> Result<Self, SdkError> {
         if search.trim() != search
             || search.chars().count() > 200
             || search.chars().any(char::is_control)
@@ -194,11 +191,8 @@ mod tests {
             name: "Active".into(),
             version: 1,
             captured_at: 10,
-            selection: SegmentSelection::dynamic(
-                "test".into(),
-                Some(SegmentAccountStatus::Active),
-            )
-            .unwrap(),
+            selection: SegmentSelection::dynamic("test".into(), Some(SegmentAccountStatus::Active))
+                .unwrap(),
             members: vec![member("a", 2)],
         }
         .revise(None, None)
