@@ -39,6 +39,11 @@ fn domain_step(s: wire::CadenceStepInput) -> Outcome<CadenceStep> {
     } else {
         return Err(invalid());
     };
+    if s.minimum_deal_probability_basis_points.is_some()
+        && s.condition != C::CADENCE_CONDITION_KIND_DEAL_PROBABILITY_AT_LEAST
+    {
+        return Err(invalid());
+    }
     let condition =
         if s.condition == C::CADENCE_CONDITION_KIND_STAGE_EQUALS && s.minimum_score.is_none() {
             CadenceCondition::StageEquals {
@@ -52,6 +57,10 @@ fn domain_step(s: wire::CadenceStepInput) -> Outcome<CadenceStep> {
             }
         } else if s.minimum_score.is_some() {
             return Err(invalid());
+        } else if s.condition == C::CADENCE_CONDITION_KIND_DEAL_PROBABILITY_AT_LEAST {
+            CadenceCondition::DealProbabilityAtLeast {
+                basis_points: s.minimum_deal_probability_basis_points.ok_or_else(invalid)?,
+            }
         } else if s.condition == C::CADENCE_CONDITION_KIND_ALWAYS {
             CadenceCondition::Always
         } else if s.condition == C::CADENCE_CONDITION_KIND_ACTIVITY_COMPLETED {
@@ -111,6 +120,10 @@ pub(super) fn project_step(s: CadenceStep) -> wire::CadenceStepInput {
         CadenceCondition::ScoreAtLeast { score } => {
             out.minimum_score = Some(score);
             C::CADENCE_CONDITION_KIND_SCORE_AT_LEAST
+        }
+        CadenceCondition::DealProbabilityAtLeast { basis_points } => {
+            out.minimum_deal_probability_basis_points = Some(basis_points);
+            C::CADENCE_CONDITION_KIND_DEAL_PROBABILITY_AT_LEAST
         }
     }
     .into();

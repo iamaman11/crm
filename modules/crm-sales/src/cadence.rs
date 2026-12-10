@@ -86,6 +86,7 @@ pub enum CadenceCondition {
     ActivityCompleted,
     StageEquals { stage_id: String },
     ScoreAtLeast { score: i32 },
+    DealProbabilityAtLeast { basis_points: u32 },
 }
 
 impl CadenceCondition {
@@ -97,6 +98,9 @@ impl CadenceCondition {
                 facts.stage_id.as_ref().map(|value| value == stage_id)
             }
             Self::ScoreAtLeast { score } => facts.score.map(|value| value >= *score),
+            Self::DealProbabilityAtLeast { basis_points } => facts
+                .deal_probability_basis_points
+                .map(|value| value >= *basis_points),
         }
     }
 }
@@ -148,6 +152,11 @@ impl CadenceDefinition {
             {
                 return Err(invalid("SALES_CADENCE_SCORE_INVALID"));
             }
+            if let CadenceCondition::DealProbabilityAtLeast { basis_points } = &step.condition
+                && *basis_points > 10_000
+            {
+                return Err(invalid("SALES_CADENCE_PROBABILITY_INVALID"));
+            }
         }
         Ok(())
     }
@@ -186,6 +195,7 @@ pub struct CadenceFacts {
     pub activity_completed: Option<bool>,
     pub stage_id: Option<String>,
     pub score: Option<i32>,
+    pub deal_probability_basis_points: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -561,6 +571,7 @@ mod tests {
             activity_completed: Some(true),
             stage_id: None,
             score: None,
+            deal_probability_basis_points: None,
         }
     }
 
@@ -655,6 +666,29 @@ mod tests {
             next.apply_due(4, due, &unknown_facts).unwrap().state,
             CadenceState::Completed
         );
+    }
+
+    #[test]
+    fn deal_probability_is_a_separate_exact_source_fact() {
+        let mut first = enrollment();
+        first.definition.steps[0].condition = CadenceCondition::DealProbabilityAtLeast {
+            basis_points: 7_500,
+        };
+        let due = first.due_at().unwrap();
+        let mut f = facts();
+        f.score = Some(100);
+        assert_eq!(first.decide(due, &f).unwrap(), CadenceDecision::Wait);
+        f.deal_probability_basis_points = Some(7_499);
+        assert_eq!(first.decide(due, &f).unwrap(), CadenceDecision::Advance(None));
+        f.deal_probability_basis_points = Some(7_500);
+        assert!(matches!(
+            first.decide(due, &f).unwrap(),
+            CadenceDecision::Claim { .. }
+        ));
+        first.definition.steps[0].condition = CadenceCondition::DealProbabilityAtLeast {
+            basis_points: 10_001,
+        };
+        assert!(first.definition.validate().is_err());
     }
 
     #[test]

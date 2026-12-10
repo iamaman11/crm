@@ -8,13 +8,13 @@ import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} 
 import {humanMember} from "./memberCatalog";
 import {enumValue} from "./enumFields";
 
-type Step=Pick<CadenceStepInput,"action"|"subject"|"templateId"|"templateVersion"|"delaySeconds"|"condition"|"stageId">&{minimumScore:number|undefined;otherwiseStep:number|undefined};
+type Step=Pick<CadenceStepInput,"action"|"subject"|"templateId"|"templateVersion"|"delaySeconds"|"condition"|"stageId">&{minimumScore:number|undefined;minimumDealProbabilityBasisPoints:number|undefined;otherwiseStep:number|undefined};
 const actions=[A.TASK,A.CALL,A.MEETING,A.EMAIL_INTENT,A.MANUAL,A.WAIT] as const;
-const conditionKinds=[C.ALWAYS,C.ACTIVITY_COMPLETED,C.STAGE_EQUALS,C.SCORE_AT_LEAST] as const;
-const toWire=(s:Step)=>{const {minimumScore,otherwiseStep,...rest}=s;return {...rest,...(minimumScore!==undefined?{minimumScore}:{}),...(otherwiseStep!==undefined?{otherwiseStep}:{})};};
-const fresh=():Step=>({action:A.TASK,subject:"",templateId:"",templateVersion:0n,delaySeconds:0,condition:C.ALWAYS,stageId:"",minimumScore:undefined,otherwiseStep:undefined});
+const conditionKinds=[C.ALWAYS,C.ACTIVITY_COMPLETED,C.STAGE_EQUALS,C.SCORE_AT_LEAST,C.DEAL_PROBABILITY_AT_LEAST] as const;
+const toWire=(s:Step)=>{const {minimumScore,minimumDealProbabilityBasisPoints,otherwiseStep,...rest}=s;return {...rest,...(minimumScore!==undefined?{minimumScore}:{}),...(minimumDealProbabilityBasisPoints!==undefined?{minimumDealProbabilityBasisPoints}:{}),...(otherwiseStep!==undefined?{otherwiseStep}:{})};};
+const fresh=():Step=>({action:A.TASK,subject:"",templateId:"",templateVersion:0n,delaySeconds:0,condition:C.ALWAYS,stageId:"",minimumScore:undefined,minimumDealProbabilityBasisPoints:undefined,otherwiseStep:undefined});
 const actionLabels:Record<number,string>={[A.TASK]:"Задача",[A.CALL]:"Звонок",[A.MEETING]:"Встреча",[A.EMAIL_INTENT]:"Email — намерение",[A.MANUAL]:"Ручное действие",[A.WAIT]:"Ожидание"};
-const conditions:Record<number,string>={[C.ALWAYS]:"Всегда",[C.ACTIVITY_COMPLETED]:"Действие выполнено",[C.STAGE_EQUALS]:"Этап сделки",[C.SCORE_AT_LEAST]:"Ручная оценка участия не ниже"};
+const conditions:Record<number,string>={[C.ALWAYS]:"Всегда",[C.ACTIVITY_COMPLETED]:"Действие выполнено",[C.STAGE_EQUALS]:"Этап сделки",[C.SCORE_AT_LEAST]:"Ручная оценка участия не ниже",[C.DEAL_PROBABILITY_AT_LEAST]:"Вероятность сделки не ниже"};
 function TemplatePreview({id,version}:{id:string;version:bigint}){
   const [open,setOpen]=useState(false);
   const query=useQuery(useCallback((signal:AbortSignal)=>open?api.messageComposition.getMessageTemplateVersion({templateId:id,channel:CompositionChannel.EMAIL,version},{signal}):Promise.resolve(undefined),[open,id,version]));
@@ -41,7 +41,7 @@ export function CadencePanel(){
   const admin=me.data?.active===true&&me.data.role===MemberRole.ADMIN&&humanMember(me.data.email);
   const edit=(value?:CadenceDefinitionVersion)=>{
     mutation.changed();
-    setDraft(value?{id:value.cadenceId,version:value.version,name:value.name,purpose:value.purpose,steps:value.steps.map(s=>({action:s.action,subject:s.subject,templateId:s.templateId,templateVersion:s.templateVersion,delaySeconds:s.delaySeconds,condition:s.condition,stageId:s.stageId,minimumScore:s.minimumScore,otherwiseStep:s.otherwiseStep}))}:{id:newId(),name:"",purpose:"sales.followup",steps:[fresh()]});
+    setDraft(value?{id:value.cadenceId,version:value.version,name:value.name,purpose:value.purpose,steps:value.steps.map(s=>({action:s.action,subject:s.subject,templateId:s.templateId,templateVersion:s.templateVersion,delaySeconds:s.delaySeconds,condition:s.condition,stageId:s.stageId,minimumScore:s.minimumScore,minimumDealProbabilityBasisPoints:s.minimumDealProbabilityBasisPoints,otherwiseStep:s.otherwiseStep}))}:{id:newId(),name:"",purpose:"sales.followup",steps:[fresh()]});
   };
   const change=(index:number,patch:Partial<Step>)=>{mutation.changed();setDraft(old=>old?{...old,steps:old.steps.map((s,i)=>i===index?{...s,...patch}:s)}:old);};
   const description=(s:Pick<Step,"action"|"subject"|"templateId"|"delaySeconds"|"condition">)=>actionLabels[s.action]+" · "+(s.subject||s.templateId||"—")+" · "+s.delaySeconds+" сек. · "+conditions[s.condition];
@@ -68,11 +68,12 @@ export function CadencePanel(){
           </SelectField>
           {s.action===A.EMAIL_INTENT?<><TextField label="ID шаблона" value={s.templateId} required onChange={e=>change(i,{templateId:e.target.value})}/><TextField label="Версия шаблона" type="number" min={1} value={String(s.templateVersion)} required onChange={e=>change(i,{templateVersion:BigInt(e.target.value||"0")})}/></>:s.action!==A.WAIT?<TextField label="Название действия" value={s.subject} required onChange={e=>change(i,{subject:e.target.value})}/>:null}
           <TextField label="Задержка, секунды" type="number" min={0} max={31622400} value={String(s.delaySeconds)} required onChange={e=>change(i,{delaySeconds:Number(e.target.value)})}/>
-          <SelectField label="Условие" value={String(s.condition)} onChange={e=>change(i,{condition:enumValue(e.target.value,conditionKinds,"Условие"),stageId:"",minimumScore:e.target.value===String(C.SCORE_AT_LEAST)?0:undefined})}>
+          <SelectField label="Условие" value={String(s.condition)} onChange={e=>change(i,{condition:enumValue(e.target.value,conditionKinds,"Условие"),stageId:"",minimumScore:e.target.value===String(C.SCORE_AT_LEAST)?0:undefined,minimumDealProbabilityBasisPoints:e.target.value===String(C.DEAL_PROBABILITY_AT_LEAST)?0:undefined})}>
             {Object.entries(conditions).map(([v,label])=><option key={v} value={v}>{label}</option>)}
           </SelectField>
           {s.condition===C.STAGE_EQUALS&&<TextField label="ID этапа" value={s.stageId} required onChange={e=>change(i,{stageId:e.target.value})}/>}
           {s.condition===C.SCORE_AT_LEAST&&<TextField label="Минимальная оценка (0–100)" type="number" min={0} max={100} value={String(s.minimumScore??0)} onChange={e=>change(i,{minimumScore:Number(e.target.value)})}/>}
+          {s.condition===C.DEAL_PROBABILITY_AT_LEAST&&<TextField label="Минимальная вероятность сделки (%)" type="number" min={0} max={100} step="0.01" value={String((s.minimumDealProbabilityBasisPoints??0)/100)} onChange={e=>change(i,{minimumDealProbabilityBasisPoints:Math.round(Number(e.target.value)*100)})}/>}
           <SelectField label="Если условие не выполнено" value={s.otherwiseStep===undefined?"":String(s.otherwiseStep)} onChange={e=>change(i,{otherwiseStep:e.target.value===""?undefined:Number(e.target.value)})}>
             <option value="">Завершить</option>{draft.steps.map((_,target)=>target>i?<option key={target} value={target}>Шаг {target+1}</option>:null)}
           </SelectField>

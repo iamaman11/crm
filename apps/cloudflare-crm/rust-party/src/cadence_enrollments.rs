@@ -658,11 +658,12 @@ struct Safety {
     disqualified: i64,
     critical_service: i64,
     stage_id: Option<String>,
+    deal_probability_basis_points: Option<u32>,
     allowed: i64,
     campaign_gate: String,
 }
 async fn safety(db: &D1Database, row: &Row) -> Result<Safety> {
-    bind(db,"SELECT replied,converted,disqualified,critical_service,stage_id,allowed,campaign_gate FROM crm_sales_cadence_safety WHERE tenant=? AND id=?",&[j(&row.tenant),j(&row.id)]).map_err(|_|storage())?.first::<Safety>(None).await.map_err(|_|storage())?.ok_or_else(storage)
+    bind(db,"SELECT replied,converted,disqualified,critical_service,stage_id,deal_probability_basis_points,allowed,campaign_gate FROM crm_sales_cadence_safety WHERE tenant=? AND id=?",&[j(&row.tenant),j(&row.id)]).map_err(|_|storage())?.first::<Safety>(None).await.map_err(|_|storage())?.ok_or_else(storage)
 }
 async fn system_save(
     db: &D1Database,
@@ -882,6 +883,7 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
         activity_completed: completed,
         stage_id: s.stage_id,
         score: value.assessment.as_ref().map(|a| a.score),
+        deal_probability_basis_points: s.deal_probability_basis_points,
     };
     match value.decide(now, &facts).map_err(|_| storage())? {
         CadenceDecision::Claim { operation_key, .. } => {

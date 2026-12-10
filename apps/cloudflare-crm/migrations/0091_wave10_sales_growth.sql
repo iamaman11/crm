@@ -422,7 +422,9 @@ CREATE VIEW crm_sales_cadence_stop_facts AS
   WHERE d.tenant=e.tenant AND d.party_id=e.party_id AND d.contact_point_id=e.contact_point_id
   AND o.direction='inbound' AND o.occurred_at>=e.started_at
   AND json_extract(cp.state,'$.status')='active' AND json_extract(cp.state,'$.verification.state')='verified')) AS replied,
- (SELECT json_extract(d.state,'$.stage.stage_id') FROM crm_sales_deal_records d WHERE d.tenant=e.tenant AND d.id=e.deal_id) AS stage_id
+ (SELECT json_extract(d.state,'$.stage.stage_id') FROM crm_sales_deal_records d WHERE d.tenant=e.tenant AND d.id=e.deal_id) AS stage_id,
+ (SELECT json_extract(d.state,'$.probability_basis_points') FROM crm_sales_deal_records d WHERE d.tenant=e.tenant AND d.id=e.deal_id
+  AND json_type(d.state,'$.probability_basis_points')='integer' AND json_extract(d.state,'$.probability_basis_points') BETWEEN 0 AND 10000) AS deal_probability_basis_points
  FROM crm_sales_cadence_enrollments e;
 CREATE VIEW crm_sales_cadence_safety AS
  SELECT f.*,g.gate AS campaign_gate, (g.gate='active' AND f.critical_service=0 AND f.converted=0 AND f.disqualified=0 AND f.replied=0
@@ -442,6 +444,8 @@ CREATE VIEW crm_sales_cadence_safety AS
   OR (json_type(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.score_at_least')='object'
    AND json_type(e.state,'$.assessment.score')='integer'
    AND json_extract(e.state,'$.assessment.score')>=json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.score_at_least.score'))
+  OR (json_type(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.deal_probability_at_least')='object'
+   AND f.deal_probability_basis_points>=json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.deal_probability_at_least.basis_points'))
  )) AS allowed
  FROM crm_sales_cadence_stop_facts f JOIN crm_sales_cadence_enrollments e ON e.tenant=f.tenant AND e.id=f.id
  JOIN crm_sales_cadence_campaign_gate g ON g.tenant=e.tenant AND g.id=e.id;

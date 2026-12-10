@@ -12,12 +12,12 @@ import type {BatchAudience} from "./CadenceBatchPanel";
 
 const statuses:Record<number,string>={[S.ACTIVE]:"Активно",[S.PAUSED]:"Пауза",[S.CLAIMED]:"Ожидает подтверждения действия",[S.UNKNOWN]:"Результат уточняется",[S.COMPLETED]:"Завершено",[S.STOPPED]:"Остановлено"};
 const actionNames:Record<number,string>={[A.TASK]:"Задача",[A.CALL]:"Звонок",[A.MEETING]:"Встреча",[A.EMAIL_INTENT]:"Подготовить email",[A.MANUAL]:"Ручное действие",[A.WAIT]:"Ожидание"};
-const conditionNames:Record<number,string>={[K.ALWAYS]:"Всегда",[K.ACTIVITY_COMPLETED]:"Предыдущее действие выполнено",[K.STAGE_EQUALS]:"Этап сделки",[K.SCORE_AT_LEAST]:"Ручная оценка не ниже"};
+const conditionNames:Record<number,string>={[K.ALWAYS]:"Всегда",[K.ACTIVITY_COMPLETED]:"Предыдущее действие выполнено",[K.STAGE_EQUALS]:"Этап сделки",[K.SCORE_AT_LEAST]:"Ручная оценка не ниже",[K.DEAL_PROBABILITY_AT_LEAST]:"Вероятность сделки не ниже"};
 function progress(v:CadenceParticipation){
   const step=v.plannedStep;
   return <><p>{statuses[v.status]??"Неизвестный статус"} · версия {String(v.version)} · шаг {Math.min(v.step+1,v.totalSteps)} из {v.totalSteps} · {v.assigneeIdentity}</p>
     {v.dueAtUnixNanos!==undefined&&<p>Следующее действие: {new Date(Number(v.dueAtUnixNanos/1000000n)).toLocaleString("ru-RU",{timeZone:v.timezone})} ({v.timezone})</p>}
-    {step&&<p>Запланированный шаг: {actionNames[step.action]??"Неизвестное действие"}{step.subject&&" · "+step.subject}{step.templateId&&" · шаблон "+step.templateId+" v"+String(step.templateVersion)}. Условие: {conditionNames[step.condition]??"Неизвестное условие"}{step.stageId&&" · "+step.stageId}{step.minimumScore!==undefined&&" "+step.minimumScore}. Выполнение проверяет планировщик.</p>}
+    {step&&<p>Запланированный шаг: {actionNames[step.action]??"Неизвестное действие"}{step.subject&&" · "+step.subject}{step.templateId&&" · шаблон "+step.templateId+" v"+String(step.templateVersion)}. Условие: {conditionNames[step.condition]??"Неизвестное условие"}{step.stageId&&" · "+step.stageId}{step.minimumScore!==undefined&&" "+step.minimumScore}{step.minimumDealProbabilityBasisPoints!==undefined&&" "+step.minimumDealProbabilityBasisPoints/100+"%"}. Выполнение проверяет планировщик.</p>}
     {v.outcomeCode&&<p>{v.outcomeCode}</p>}
     <p>Ручная оценка: {v.assessmentScore===undefined?"не задана":v.assessmentScore+"/100"}{v.assessmentReason&&" · "+v.assessmentReason}</p>
     {v.lastTaskId&&<a href={taskHref(v.lastTaskId,v.accountId)}>Открыть подтверждённую задачу</a>}</>;

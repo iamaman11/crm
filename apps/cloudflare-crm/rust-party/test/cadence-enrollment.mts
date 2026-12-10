@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID,createHash} from "node:crypto";
+import {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
+import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {WebChatService,WebChatMessageOrigin} from "../../../../packages/client/gen/crm/communications/v2/web_chat_pb.js";
 import {SalesCadenceService,CadenceActionKind as A,CadenceConditionKind as C} from "../../../../packages/client/gen/crm/sales/v2/cadence_pb.js";
 import {CadenceEnrollmentService,CadenceEnrollmentCommand as Command,CadenceEnrollmentStatus as Status} from "../../../../packages/client/gen/crm/sales/v2/cadence_enrollment_pb.js";
@@ -166,6 +168,27 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.deepEqual(await scoreTasks(high),[{subject:"Needs qualification"},{subject:"Qualified follow-up"}]);
   assert.deepEqual(await scoreTasks(low),[{subject:"Needs qualification"}]);
   console.log(JSON.stringify({event:"crm.native.cadence-assessment",result:"PASS",source_sha:sourceSha,unknown_wait:true,branch:true,history:true,role:true,replay:true,cas:true}));
+  // The actual Deal owner supplies a separate probability fact; an absent Deal is unknown.
+  const probabilityCadence="cadence-probability-"+randomUUID();
+  const probabilityDefinition={cadenceId:probabilityCadence,name:"Probability branch",purpose,steps:[{action:A.TASK,subject:"Qualified probability",condition:C.DEAL_PROBABILITY_AT_LEAST,minimumDealProbabilityBasisPoints:7500}],precondition:key()};
+  assert.equal((await fixtureRpcError(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{...probabilityDefinition,steps:[{...probabilityDefinition.steps[0],minimumDealProbabilityBasisPoints:10001}]})).status,400);
+  await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,probabilityDefinition);
+  const deals=DealService.method;
+  const pipeline=(await fixtureRpc(dispatch,deals.getPipeline,viewer,{pipelineId:"pipeline.enterprise"})).body.pipeline;
+  const stage=pipeline?.stages.find(s=>s.stageId==="qualified"&&!s.archived);assert.ok(stage);
+  const probabilityTargets=await Promise.all([create("Probability high"),create("Probability low"),create("Probability unknown")]);
+  for(const [index,target] of probabilityTargets.entries()){
+    const dealId=index<2?"cadence-deal-"+randomUUID():undefined;
+    if(dealId)await fixtureRpc(dispatch,deals.createDeal,admin,{...dealCreationInput(dealId,target.input.accountId,target.input.contactPointId),stage:{pipelineId:"pipeline.enterprise",stageId:stage.stageId,ordinal:stage.ordinal},probabilityBasisPoints:index===0?7500:7499,precondition:key()});
+    await fixtureRpc(dispatch,rpc.enrollCadence,admin,{...target.input,cadenceId:probabilityCadence,...(dealId?{dealId}:{})});
+  }
+  for(let i=0;i<6;i++)await runScheduled();
+  const probabilityResults=[];
+  for(const target of probabilityTargets)probabilityResults.push((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:target.input.enrollmentId})).body.enrollment);
+  assert.equal(probabilityResults[0]?.status,Status.COMPLETED);assert.ok(probabilityResults[0]?.lastTaskId);
+  assert.equal(probabilityResults[1]?.status,Status.COMPLETED);assert.equal(probabilityResults[1]?.lastTaskId,undefined);
+  assert.equal(probabilityResults[2]?.status,Status.ACTIVE);assert.equal(probabilityResults[2]?.lastTaskId,undefined);
+  console.log(JSON.stringify({event:"crm.native.cadence-deal-probability",result:"PASS",source_sha:sourceSha,exact_threshold:true,unknown_wait:true,original_deal:true}));
   // A real linked WebChat inbound observation after enrollment stops the
   // same Party before any Task. An earlier message is not a reply.
   const replyTarget=await create("Cadence web reply"),otherTarget=await create("Cadence other party");

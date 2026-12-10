@@ -20,6 +20,7 @@ enum CadenceConditionKind {
   CADENCE_CONDITION_KIND_ACTIVITY_COMPLETED = 2;
   CADENCE_CONDITION_KIND_STAGE_EQUALS = 3;
   CADENCE_CONDITION_KIND_SCORE_AT_LEAST = 4;
+  CADENCE_CONDITION_KIND_DEAL_PROBABILITY_AT_LEAST = 5;
 }
 
 message CadenceStepInput {
@@ -33,6 +34,7 @@ message CadenceStepInput {
   optional int32 minimum_score = 8;
   // Zero-based later step; absent means stop on a false condition.
   optional uint32 otherwise_step = 9;
+  optional uint32 minimum_deal_probability_basis_points = 10;
 }
 
 message CadenceDefinitionVersion {
