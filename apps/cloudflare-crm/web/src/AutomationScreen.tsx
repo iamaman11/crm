@@ -279,6 +279,67 @@ function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
 
 // The screen is ONLY a generated Connect/Rust projection. No browser rule
 // interpreter, callback that mutates Tasks, tenant field, or stored second state.
+type FlowStep="source"|"conditions"|"wait"|"approval"|"task"|"retry";
+type FlowDraft={trigger:AutomationTrigger;groups:number[];wait:string;approval:AutomationApprovalMode;
+  joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;attempts:string;enabled:boolean};
+function RuleFlow({draft,onFocus,onAdd}:{draft:FlowDraft;onFocus:(step:FlowStep)=>void;
+  onAdd:(step:"conditions"|"wait"|"approval")=>void}) {
+  const tile={border:"1px solid currentColor",borderRadius:8,padding:12,minWidth:0,overflowWrap:"anywhere" as const};
+  const arrow=<div aria-hidden="true" style={{textAlign:"center",fontSize:"1.25rem"}}>↓</div>;
+  const lanes={display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%, 12rem),1fr))",gap:8};
+  const gated=draft.approval!==AutomationApprovalMode.UNSPECIFIED;
+  return <section aria-label="Схема процесса" style={{minWidth:0,marginBlock:12}}>
+    <h4>Схема процесса</h4>
+    <p>{draft.enabled?"Будет активным после публикации":"Будет отключён после публикации"} ·
+      Нажмите узел, чтобы изменить его параметры. Схема отражает штатный исполняемый процесс, не отдельную программу.</p>
+    <div role="group" aria-label="Палитра узлов" style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+      <Button type="button" variant="secondary" onClick={()=>onAdd("conditions")}>Добавить ветвь условий</Button>
+      <Button type="button" variant="secondary" onClick={()=>onAdd("wait")}>Добавить ожидание</Button>
+      <Button type="button" variant="secondary" onClick={()=>onAdd("approval")}>Добавить согласование</Button>
+    </div>
+    <div style={{...tile,textAlign:"center"}}>
+      <Button type="button" variant="secondary" onClick={()=>onFocus("source")}>Узел события</Button>
+      <p>{triggerLabel(draft.trigger)}</p>
+    </div>
+    {arrow}
+    <div style={tile}>
+      <Button type="button" variant="secondary" onClick={()=>onFocus("conditions")}>Узел решения</Button>
+      {draft.groups.length===0?<p>Без дополнительных условий</p>:<div style={lanes}>
+        {draft.groups.map((count,i)=><div key={i} style={tile}>Ветвь ИЛИ {i+1}: {count} условий И</div>)}
+      </div>}
+      <div style={lanes}>
+        <p>Совпадение → продолжить</p>
+        <p>Ложь или неизвестно → без действия</p>
+      </div>
+    </div>
+    {arrow}
+    <div style={tile}>
+      <p>Условия допуска к исполнению (все применимые ограничения)</p>
+      <div style={lanes}>
+        <div style={tile}><Button type="button" variant="secondary" onClick={()=>onFocus("wait")}>Узел ожидания</Button>
+          <p>{Number(draft.wait)>0?draft.wait+" сек.":"Без отдельного ожидания"}</p></div>
+        <div style={tile}><Button type="button" variant="secondary" onClick={()=>onFocus("approval")}>Узел согласования</Button>
+          <p>{gated?approvalModeLabel(draft.approval):"Без согласования"}</p>
+          {gated&&<><div style={draft.approval===AutomationApprovalMode.PARALLEL?lanes:{display:"grid",gap:8}}>
+            <div style={tile}>{draft.firstApprover||"Первый согласующий не выбран"}</div>
+            {draft.approval!==AutomationApprovalMode.SINGLE&&<div style={tile}>
+              {draft.secondApprover||"Второй согласующий не выбран"}</div>}
+          </div><p>{draft.approval===AutomationApprovalMode.PARALLEL?(draft.joinAny?"Объединение ANY: одного достаточно":"Объединение ALL: оба обязательны"):
+            draft.approval===AutomationApprovalMode.SERIAL?"Последовательное одобрение":"Одно одобрение"}</p>
+          <p>Отклонение или истечение → без действия</p></>}
+        </div>
+      </div>
+    </div>
+    {arrow}
+    <div style={tile}>
+      <Button type="button" variant="secondary" onClick={()=>onFocus("task")}>Узел действия: создать задачу</Button>
+      <p>{draft.subject||"Укажите название задачи"}</p>
+      <Button type="button" variant="secondary" onClick={()=>onFocus("retry")}>Настроить повторы</Button>
+      <p>Не более {Number(draft.attempts)>0?draft.attempts:"5"} попыток с исходной квитанцией.</p>
+    </div>
+    <p>Другие действия и произвольные связи не поддерживаются текущим механизмом исполнения. Повтор — штатная ограниченная попытка, а не произвольный цикл.</p>
+  </section>;
+}
 function simulationOutcome(value:AutomationConditionOutcome) {
   switch(value) {
     case AutomationConditionOutcome.MATCHED:return "Условия выполнены";
@@ -362,11 +423,11 @@ function RuleSimulation({rule,interactionId,draft}:{rule:SimulationRule;interact
       setError(failure instanceof Error?failure.message:"Не удалось выполнить симуляцию");
     } finally {setBusy(false);}
   };
-  return <section aria-label="Симуляция правила">
+  return <section aria-label={draft?"Симуляция черновика":"Симуляция правила"}>
     <Button variant="secondary" onClick={()=>setOpen(value=>!value)}>
       {open?"Скрыть симуляцию":"Симуляция правила"}
     </Button>
-    {open&&<form aria-label="Проверка без записи" onChange={()=>{setResult(undefined);setError("");}}
+    {open&&<form aria-label={draft?"Проверка черновика без записи":"Проверка без записи"} onChange={()=>{setResult(undefined);setError("");}}
       onSubmit={event=>{event.preventDefault();void simulate();}}>
       <p>{draft?"Проверка неопубликованного черновика (предполагаемая версия "+(rule.version+1n).toString()+")":"Проверка версии "+rule.version.toString()} без создания запуска, задачи или квитанции.
         {interaction?" Используйте доступное взаимодействие.":overdue?" Используйте доступную задачу; повторная обработка зависит от журнала исполнений.":schedule?" Проверяется условное наступление выбранного времени, не очередь исполнения.":" Введите синтетические факты; они не меняют исходные записи."}</p>
@@ -738,6 +799,17 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <h3>{editing?"Изменить правило":"Создать правило"}</h3>
           <p>Выберите событие, название задачи и ответственного. При необходимости добавьте условия, ожидание и согласование.
             Отключение правила запрещает новые исполнения; история сохраняется.</p>
+          <RuleFlow draft={{trigger,groups:conditions.map(group=>group.length),wait:executionWait,
+            approval:approvalMode,joinAny,firstApprover,secondApprover,subject,attempts:attemptLimit,enabled}}
+            onFocus={step=>document.getElementById("automation-edit-"+step)?.focus()}
+            onAdd={step=>{
+              if(step==="conditions")setConditions(old=>[...old,[newPredicate()]]);
+              if(step==="wait"&&Number(executionWait)<=0)setExecutionWait("60");
+              if(step==="approval"&&approvalMode===AutomationApprovalMode.UNSPECIFIED)setApprovalMode(AutomationApprovalMode.SINGLE);
+              changedRule();
+              document.getElementById("automation-edit-"+step)?.focus();
+            }}/>
+          <div id="automation-edit-source" tabIndex={-1}>
           <SelectField label="Событие запуска" value={String(trigger)}
             onChange={e=>{const next=Number(e.target.value) as AutomationTrigger;setTrigger(next);
               changedRule();}}>
@@ -751,6 +823,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             <option value={AutomationTrigger.TASK_ASSIGNMENT_CHANGED}>Владелец задачи изменён (сотрудник или команда)</option>
             <option value={AutomationTrigger.TASK_OVERDUE}>Задача просрочена (автоматически)</option>
           </SelectField>
+          </div>
+          <div id="automation-edit-task" tabIndex={-1}>
           <TextField label="Название новой задачи" value={subject} required
             onChange={e=>{setSubject(e.target.value);changedRule();}}/>
           <SelectField label="Назначить активному сотруднику" value={assignee}
@@ -762,6 +836,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <TextField label="Срок после начала создания задачи (секунды; 0 — без срока)"
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);changedRule();}}/>
+          </div>
           {trigger===AutomationTrigger.TASK_OVERDUE&&<p>Одна задача на каждый эпизод просрочки. Перенос срока создаёт новый эпизод; редактирование правила само по себе не повторяет запуск. Завершённые задачи не запускают правило.</p>}
           {trigger===AutomationTrigger.IMPORT_FINISHED&&<>
             <AccountPicker label="Клиент для задачи по импорту" value={scheduleAccount} onSelect={id=>{setScheduleAccount(id);changedRule();}}/>
@@ -797,6 +872,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 onChange={event=>{setCalendarCount(event.target.value);changedRule();}}/>
             </>}
           </>}
+          <div id="automation-edit-wait" tabIndex={-1}>
           <TextField label="Ожидание до выполнения (секунды, 0 — сразу)"
             type="number" value={executionWait} required
             onChange={e=>{setExecutionWait(e.target.value);changedRule();}}/>
@@ -818,11 +894,14 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               onFirst={()=>setCalendarCursor("")}
               onNext={()=>setCalendarCursor(calendars.data?.pageInfo?.nextPageToken??"")}/>
           </>}
+          </div>
+          <div id="automation-edit-retry" tabIndex={-1}>
           <TextField label="Число попыток (0 — стандартные 5)" type="number" value={attemptLimit} required
             onChange={e=>{setAttemptLimit(e.target.value);changedRule();}}/>
           <TextField label="Начальная задержка повтора (секунды, 0 — стандартные 5)" type="number" value={retryDelay} required
             onChange={e=>{setRetryDelay(e.target.value);changedRule();}}/>
-          <fieldset style={{minInlineSize:0}}>
+          </div>
+          <fieldset id="automation-edit-conditions" tabIndex={-1} style={{minInlineSize:0}}>
             <legend>Условия выполнения</legend>
             <p>Группы объединяются через ИЛИ, условия внутри группы — через И. Неизвестный факт не разрешает действие.</p>
             {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>Условия по числовому баллу проверяются только при изменении категории здоровья; изменение балла внутри одной категории не является событием.</p>}
@@ -897,7 +976,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               setConditions(old=>[...old,[newPredicate()]]);changedRule();
             }}>Добавить группу ИЛИ</Button>
           </fieldset>
-          <fieldset style={{minInlineSize:0}}>
+          <fieldset id="automation-edit-approval" tabIndex={-1} style={{minInlineSize:0}}>
             <legend>Согласование запуска</legend>
             <p>Срок задачи отсчитывается от первой попытки создания после ожидания и согласования. Повтор не переносит уже зафиксированный срок. Исполнение — ближайший Cron после одобрения и минимального ожидания, до истечения срока согласования.</p>
             <SelectField label="Режим согласования" value={String(approvalMode)}

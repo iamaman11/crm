@@ -101,6 +101,17 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const revisions=page.getByRole("region",{name:"Версии правила"});
    await page.getByRole("button",{name:"Редактировать",exact:true}).click();
    await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle+" v2");
+   const graph=page.getByRole("region",{name:"Схема процесса"});
+   await expect(graph).toContainText(autoTitle+" v2");
+   await graph.getByRole("button",{name:"Добавить ожидание",exact:true}).click();
+   await expect(page.getByLabel("Ожидание до выполнения (секунды, 0 — сразу)",{exact:true})).toHaveValue("60");
+   await page.getByLabel("Ожидание до выполнения (секунды, 0 — сразу)",{exact:true}).fill("0");
+   await page.getByRole("button",{name:"Подготовить тест черновика",exact:true}).click();
+   const draftPreview=page.getByRole("region",{name:"Симуляция черновика"});
+   await draftPreview.getByLabel("Взаимодействие для симуляции").fill(sourceId);
+   await draftPreview.getByRole("button",{name:"Проверить без записи",exact:true}).click();
+   await expect(draftPreview.getByRole("status")).toContainText(autoTitle+" v2");
+   assert.equal((await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId))[0]?.version,1);
    await mutation(page.getByRole("button",{name:"Сохранить новую версию",exact:true}),AutomationService.method.putAutomationRule);
    await expect(page.getByRole("region",{name:"Правила автоматизации"}).getByText(autoTitle+" v2",{exact:true})).toBeVisible();
    await revisions.getByRole("button",{name:"Сравнить версии",exact:true}).click();
