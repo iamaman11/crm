@@ -1512,6 +1512,20 @@ message GetSalesForecastRequest {
   optional string receipt_idempotency_key = 3;
   int64 after_version = 4;
   uint32 page_size = 5;
+  optional int64 baseline_version = 6;
+}
+message SalesForecastScenarioDelta {
+  string name = 1;
+  SalesForecastScenario baseline = 2;
+  SalesForecastScenario selected = 3;
+  optional string adjustment_delta_minor_units_times_basis_points = 4;
+  optional string total_delta_minor_units_times_basis_points = 5;
+}
+message SalesForecastRevisionComparison {
+  SalesPerformanceComparisonStatus status = 1;
+  SalesForecastRevision baseline = 2;
+  optional string factual_weighted_delta_minor_units_times_basis_points = 3;
+  repeated SalesForecastScenarioDelta scenarios = 4;
 }
 message GetSalesForecastResponse {
   SalesForecastRevision forecast = 1;
@@ -1520,6 +1534,7 @@ message GetSalesForecastResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 4;
   bool can_submit = 5;
   repeated SalesForecastAction allowed_actions = 6;
+  SalesForecastRevisionComparison comparison = 7;
 }
 
 // Explicit claims; acceptance records attribution, never commissions or money.

@@ -2113,7 +2113,11 @@ impl sale_wire::DealService for SalesV2Service {
         let input = req.to_owned_message();
         let quota = Self::id(&input.quota_id)?;
         let size = Self::performance_page_size(input.page_size)?;
-        if input.after_version < 0 || input.version.is_some_and(|v| v < 1) {
+        if input.after_version < 0
+            || input.version.is_some_and(|v| v < 1)
+            || input.baseline_version.is_some_and(|v| v < 1)
+            || (input.baseline_version.is_some() && input.receipt_idempotency_key.is_some())
+        {
             return Err(ConnectError::invalid_argument(
                 "SALES_FORECAST_VERSION_INVALID",
             ));
@@ -2153,6 +2157,56 @@ impl sale_wire::DealService for SalesV2Service {
             crate::sales_forecast::get(&db, &self.tenant, &quota, input.version)
                 .await
                 .map_err(fail)?
+        };
+        let comparison = if let Some(version) = input.baseline_version {
+            let selected = forecast
+                .as_ref()
+                .ok_or_else(|| ConnectError::not_found("SALES_FORECAST_NOT_FOUND"))?;
+            let baseline = crate::sales_forecast::get(&db, &self.tenant, &quota, Some(version))
+                .await
+                .map_err(fail)?
+                .ok_or_else(|| ConnectError::not_found("SALES_FORECAST_NOT_FOUND"))?;
+            let result = selected
+                .compare_scenarios(&baseline)
+                .map_err(|e| ConnectError::internal(e.code))?;
+            use crm_sales::ComparisonStatus as D;
+            use sale_wire::SalesPerformanceComparisonStatus as W;
+            let scenario_wire = |s: crm_sales::ForecastScenario| sale_wire::SalesForecastScenario {
+                adjustment: Some(sale_wire::SalesForecastAdjustment {
+                    name: s.adjustment.name,
+                    adjustment_minor_units: s.adjustment.adjustment_minor_units,
+                    reason: s.adjustment.reason,
+                    ..Default::default()
+                })
+                .into(),
+                total_minor_units_times_basis_points: s.total_minor_units_times_basis_points,
+                ..Default::default()
+            };
+            Some(sale_wire::SalesForecastRevisionComparison {
+                status: match result.status {
+                    D::Comparable => W::SALES_PERFORMANCE_COMPARISON_STATUS_COMPARABLE,
+                    D::DifferentSeries => W::SALES_PERFORMANCE_COMPARISON_STATUS_DIFFERENT_SERIES,
+                    D::DifferentFormula => W::SALES_PERFORMANCE_COMPARISON_STATUS_DIFFERENT_FORMULA,
+                }
+                .into(),
+                baseline: Some(Self::forecast_revision_wire(baseline)?).into(),
+                factual_weighted_delta_minor_units_times_basis_points: result.factual_weighted_delta,
+                scenarios: result
+                    .scenarios
+                    .into_iter()
+                    .map(|s| sale_wire::SalesForecastScenarioDelta {
+                        name: s.name,
+                        baseline: s.baseline.map(scenario_wire).into(),
+                        selected: s.selected.map(scenario_wire).into(),
+                        adjustment_delta_minor_units_times_basis_points: s.adjustment_delta,
+                        total_delta_minor_units_times_basis_points: s.total_delta,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+        } else {
+            None
         };
         let current_projection = input.version.is_none() && input.receipt_idempotency_key.is_none();
         let can_submit = current_projection
@@ -2198,6 +2252,7 @@ impl sale_wire::DealService for SalesV2Service {
             confirmed_mutation: confirmed.into(),
             can_submit,
             allowed_actions,
+            comparison: comparison.into(),
             ..Default::default()
         })
     }
