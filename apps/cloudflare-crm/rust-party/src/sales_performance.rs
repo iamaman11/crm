@@ -299,9 +299,103 @@ pub(super) async fn get_visible(
     actor: &str,
 ) -> Result<Option<PerformanceReport>> {
     bind(db,
-        "SELECT r.state FROM crm_sales_performance_reports r WHERE r.tenant=?1 AND r.id=?2 AND (?3=1 OR (COALESCE(json_extract(r.state,'$.admin_only'),0)=0 AND (json_extract(r.state,'$.recipient_email') IS NULL OR EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=r.tenant AND m.email=?4 AND m.active=1 AND m.email=json_extract(r.state,'$.recipient_email') AND m.version=json_extract(r.state,'$.recipient_member_version')))))",
+        "SELECT r.state FROM crm_sales_performance_reports r WHERE r.tenant=?1 AND r.id=?2 AND (?3=1 OR (COALESCE(json_extract(r.state,'$.admin_only'),0)=0 AND (json_extract(r.state,'$.recipient_email') IS NULL OR EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=r.tenant AND m.email=?4 AND m.active=1 AND m.email=json_extract(r.state,'$.recipient_email') AND m.version=json_extract(r.state,'$.recipient_member_version') AND NOT EXISTS(SELECT 1 FROM crm_sales_performance_recipient_revocations v WHERE v.tenant=r.tenant AND v.report_id=r.id)))))",
         &[JsValue::from_str(tenant), JsValue::from_str(id), JsValue::from_f64(if admin {1.0} else {0.0}), JsValue::from_str(actor)])?
         .first::<StateRow>(None).await?.map(|row| decode(&row.state)).transpose()
+}
+
+#[derive(Deserialize)]
+pub(super) struct RecipientRevocation {
+    pub report_id: String,
+    pub reason: String,
+    pub actor: String,
+    pub request_id: String,
+    pub idem_digest: String,
+}
+
+pub(super) async fn recipient_revocation(
+    db: &D1Database,
+    tenant: &str,
+    report_id: &str,
+    key: Option<&str>,
+) -> Result<Option<RecipientRevocation>> {
+    bind(db,
+        "SELECT report_id,reason,actor,request_id,idem_digest FROM crm_sales_performance_recipient_revocations WHERE tenant=?1 AND report_id=?2 AND (?3 IS NULL OR idem_key=?3)",
+        &[JsValue::from_str(tenant), JsValue::from_str(report_id), key.map_or(JsValue::NULL, JsValue::from_str)])?
+        .first::<RecipientRevocation>(None).await
+}
+
+async fn revocation_replay(
+    ctx: &SaveContext<'_>,
+) -> Result<Option<std::result::Result<RecipientRevocation, Failure>>> {
+    let row = bind(ctx.db,
+        "SELECT report_id,reason,actor,request_id,idem_digest FROM crm_sales_performance_recipient_revocations WHERE tenant=? AND idem_key=?",
+        &[JsValue::from_str(ctx.tenant), JsValue::from_str(ctx.key)])?
+        .first::<RecipientRevocation>(None).await?;
+    Ok(row.map(|row| {
+        if row.idem_digest != ctx.digest {
+            Err(Failure::domain("IDEMPOTENCY_CONFLICT", ErrorCode::Aborted))
+        } else {
+            Ok(row)
+        }
+    }))
+}
+
+pub(super) async fn revoke_recipient(
+    ctx: &SaveContext<'_>,
+    report_id: &str,
+    reason: &str,
+) -> Result<std::result::Result<(RecipientRevocation, bool), Failure>> {
+    if let Some(prior) = revocation_replay(ctx).await? {
+        return Ok(prior.map(|row| (row, true)));
+    }
+    let Some(report) = get(ctx.db, ctx.tenant, report_id).await? else {
+        return Ok(Err(Failure::domain(
+            "SALES_PERFORMANCE_REPORT_NOT_FOUND",
+            ErrorCode::NotFound,
+        )));
+    };
+    if report.recipient_email.is_none() {
+        return Ok(Err(Failure::domain(
+            "SALES_REPORT_RECIPIENT_REQUIRED",
+            ErrorCode::FailedPrecondition,
+        )));
+    }
+    let write = bind(ctx.db,
+        "INSERT INTO crm_sales_performance_recipient_revocations(tenant,report_id,reason,actor,request_id,idem_key,idem_digest) SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?4 AND active=1 AND role='admin') AND NOT EXISTS(SELECT 1 FROM crm_sales_performance_reports WHERE tenant=?1 AND idem_key=?6) ON CONFLICT DO NOTHING",
+        &[JsValue::from_str(ctx.tenant), JsValue::from_str(report_id), JsValue::from_str(reason), JsValue::from_str(ctx.actor), JsValue::from_str(ctx.request_id), JsValue::from_str(ctx.key), JsValue::from_str(ctx.digest)])?
+        .run().await;
+    match d1_write::confirm(
+        write,
+        revocation_replay(ctx),
+        "SALES_REPORT_RECIPIENT_REVOKE_CONFLICT",
+        "SALES_REPORT_RECIPIENT_REVOKE_UNCONFIRMED",
+    )
+    .await
+    {
+        Ok(d1_write::Confirmation::Applied) => Ok(Ok((
+            RecipientRevocation {
+                report_id: report_id.to_owned(),
+                reason: reason.to_owned(),
+                actor: ctx.actor.to_owned(),
+                request_id: ctx.request_id.to_owned(),
+                idem_digest: ctx.digest.to_owned(),
+            },
+            false,
+        ))),
+        Ok(d1_write::Confirmation::Replayed(saved)) => Ok(saved.map(|row| (row, true))),
+        Err(error) => Ok(Err(Failure::Write(error))),
+    }
+}
+
+pub(super) fn revocation_digest(report_id: &str, reason: &str, actor: &str) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&("report-recipient-revoke-v1", report_id, reason, actor))
+                .expect("typed revocation intent")
+        )
+    )
 }
 
 pub(super) struct SaveContext<'a> {
@@ -469,7 +563,7 @@ pub(super) async fn list(
     actor: &str,
 ) -> Result<(Vec<PerformanceReport>, String)> {
     let rows = bind(db,
-        "SELECT r.state FROM crm_sales_performance_reports r WHERE r.tenant=?1 AND r.id>?2 AND (?3 IS NULL OR r.quota_id=?3) AND (?5=1 OR (COALESCE(json_extract(r.state,'$.admin_only'),0)=0 AND (json_extract(r.state,'$.recipient_email') IS NULL OR EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=r.tenant AND m.email=?6 AND m.active=1 AND m.email=json_extract(r.state,'$.recipient_email') AND m.version=json_extract(r.state,'$.recipient_member_version'))))) ORDER BY r.id LIMIT ?4",
+        "SELECT r.state FROM crm_sales_performance_reports r WHERE r.tenant=?1 AND r.id>?2 AND (?3 IS NULL OR r.quota_id=?3) AND (?5=1 OR (COALESCE(json_extract(r.state,'$.admin_only'),0)=0 AND (json_extract(r.state,'$.recipient_email') IS NULL OR EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=r.tenant AND m.email=?6 AND m.active=1 AND m.email=json_extract(r.state,'$.recipient_email') AND m.version=json_extract(r.state,'$.recipient_member_version') AND NOT EXISTS(SELECT 1 FROM crm_sales_performance_recipient_revocations v WHERE v.tenant=r.tenant AND v.report_id=r.id))))) ORDER BY r.id LIMIT ?4",
         &[JsValue::from_str(tenant), JsValue::from_str(after), quota_id.map_or(JsValue::NULL, JsValue::from_str), JsValue::from_f64((size+1) as f64), JsValue::from_f64(if admin {1.0} else {0.0}), JsValue::from_str(actor)])?
         .all().await?.results::<StateRow>()?;
     let more = rows.len() > size;

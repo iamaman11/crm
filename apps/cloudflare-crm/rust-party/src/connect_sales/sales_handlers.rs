@@ -674,9 +674,31 @@ impl SalesV2Service {
         } else {
             None
         };
+        let revocation = if self.admin {
+            sales_performance::recipient_revocation(&db, &self.tenant, &id, None)
+                .await
+                .map_err(|_| ConnectError::unavailable("SALES_REPORT_RECIPIENT_READ_FAILED"))?
+        } else {
+            None
+        };
         let confirmed_mutation = match receipt_key(input.receipt_idempotency_key.as_deref())? {
             None => None,
             Some(key) => {
+                let revoked = if self.admin {
+                    sales_performance::recipient_revocation(&db, &self.tenant, &id, Some(key))
+                        .await
+                        .map_err(|_| ConnectError::unavailable("SALES_REPORT_RECIPIENT_READ_FAILED"))?
+                } else {
+                    None
+                };
+                if let Some(row) = revoked {
+                    Some(core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        original_request_id: row.request_id,
+                        resource_version: 2,
+                        ..Default::default()
+                    })
+                } else {
                 let row = crud_receipt(&db, &self.tenant, key, CrudReceiptOwner::PerformanceReport)
                     .await
                     .map_err(|_| {
@@ -686,6 +708,7 @@ impl SalesV2Service {
                     Ok((sales_performance::decode(state)?.report_id, 1))
                 })
                 .map_err(|_| ConnectError::unavailable("SALES_PERFORMANCE_RECEIPT_DECODE_FAILED"))?
+                }
             }
         };
         let count = sales_performance::membership_count(
@@ -760,8 +783,19 @@ impl SalesV2Service {
                 .collect::<std::result::Result<Vec<_>, _>>()?,
             forecast_next: next,
             comparison: comparison.into(),
+            recipient_revocation: revocation.map(Self::recipient_revocation_wire).into(),
             ..Default::default()
         })
+    }
+
+    fn recipient_revocation_wire(value: sales_performance::RecipientRevocation) -> sale_wire::SalesReportRecipientRevocation {
+        sale_wire::SalesReportRecipientRevocation {
+            report_id: value.report_id,
+            reason: value.reason,
+            actor: value.actor,
+            original_request_id: value.request_id,
+            ..Default::default()
+        }
     }
 
     async fn scorecard_detail(
@@ -2394,6 +2428,57 @@ impl sale_wire::DealService for SalesV2Service {
         );
         RpcResponse::ok(sale_wire::SaveSalesPerformanceReportResponse {
             report: Some(Self::report_wire(saved.report)?).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn revoke_sales_report_recipient(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::RevokeSalesReportRecipientRequest>,
+    ) -> ServiceResult<sale_wire::RevokeSalesReportRecipientResponse> {
+        if !self.admin || self.actor.starts_with("service:") {
+            return Err(ConnectError::new(ErrorCode::PermissionDenied, "SALES_REPORT_RECIPIENT_REVOKE_DENIED"));
+        }
+        let input = req.to_owned_message();
+        let id = Self::id(&input.report_id)?;
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        if expected != Some(1) {
+            return Err(ConnectError::aborted("SALES_REPORT_RECIPIENT_REVOKE_CONFLICT"));
+        }
+        if input.reason.is_empty()
+            || input.reason.trim() != input.reason
+            || input.reason.len() > 500
+            || input.reason.chars().any(char::is_control)
+        {
+            return Err(ConnectError::invalid_argument("SALES_REPORT_RECIPIENT_REASON_INVALID"));
+        }
+        let db = self.d1()?;
+        let digest = sales_performance::revocation_digest(&id, &input.reason, &self.actor);
+        let ctx = sales_performance::SaveContext {
+            db: &db,
+            tenant: &self.tenant,
+            actor: &self.actor,
+            request_id: &self.request_id,
+            key: &key,
+            digest: &digest,
+        };
+        let (saved, replayed) = sales_performance::revoke_recipient(&ctx, &id, &input.reason)
+            .await
+            .map_err(|_| diagnostics::mutation_preparation_failure("RevokeSalesReportRecipient", &self.request_id))?
+            .map_err(|failure| failure.connect("RevokeSalesReportRecipient", &self.request_id))?;
+        let receipt = diagnostics::receipt(
+            "RevokeSalesReportRecipient",
+            &self.request_id,
+            Some(&saved.request_id),
+            2,
+            replayed,
+            None,
+        );
+        RpcResponse::ok(sale_wire::RevokeSalesReportRecipientResponse {
+            revocation: Some(Self::recipient_revocation_wire(saved)).into(),
             receipt: Some(receipt).into(),
             ..Default::default()
         })

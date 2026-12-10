@@ -845,6 +845,27 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
      assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,tenantB,{reportId:addressedId})).status,404);
      assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{...getReport,baselineReportId:addressedId})).status,404);
      assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,forecastReviewer,{kind:1,scope:{case:"report",value:{reportId:addressedId}}})).status,403);
+     const revokeIntent={reportId:addressedId,reason:"End temporary access",precondition:pre("report-revoke",1n)};
+     assert.equal((await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,forecastReviewer,revokeIntent)).status,403);
+     assert.equal((await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,tenantB,revokeIntent)).status,404);
+     await sql("CREATE TRIGGER fixture_fail_report_revoke BEFORE INSERT ON crm_audit WHEN NEW.action='sales.performance_report.recipient.revoke' BEGIN SELECT RAISE(ABORT,'fixture revoke rollback'); END");
+     try{
+       assertUnconfirmed(await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,admin,revokeIntent),"SALES_REPORT_RECIPIENT_REVOKE_UNCONFIRMED");
+       assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:addressedId})).body.report?.reportId,addressedId);
+     }finally{await sql("DROP TRIGGER fixture_fail_report_revoke");}
+     const revoked=(await fixtureRpc(dispatch,sales.revokeSalesReportRecipient,admin,revokeIntent)).body;
+     assert.equal(revoked.revocation?.reportId,addressedId);
+     assert.equal(revoked.receipt?.resourceVersion,2n);
+     assert.equal((await fixtureRpc(dispatch,sales.revokeSalesReportRecipient,admin,revokeIntent)).body.receipt?.replayed,true);
+     assert.equal((await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,admin,{...revokeIntent,reason:"Different reason"})).status,409);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:addressedId})).status,404);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{...getReport,baselineReportId:addressedId})).status,404);
+     const revokedRead=(await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,{reportId:addressedId,receiptIdempotencyKey:revokeIntent.precondition.idempotencyKey})).body;
+     assert.deepEqual(revokedRead.report,addressed.report);
+     assert.equal(revokedRead.confirmedMutation?.resourceVersion,2n);
+     assert.equal(revokedRead.recipientRevocation?.reason,revokeIntent.reason);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='sales.performance_report.recipient.revoke'","tenant-a",addressedId))[0]?.n,1);
+     await assert.rejects(sql("DELETE FROM crm_sales_performance_recipient_revocations WHERE tenant=? AND report_id=?","tenant-a",addressedId));
    }finally{
      await fixtureRpc(dispatch,member.updateMember,admin,{email:reviewer.email,role:MemberRole.ADMIN,precondition:pre("restricted-restore-role",downgraded.version)});
    }

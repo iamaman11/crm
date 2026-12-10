@@ -1287,6 +1287,21 @@ message SalesPerformanceComparison {
   SalesPerformanceDelta delta = 3;
   SalesForecastBridgePage forecast_bridge = 4;
 }
+message SalesReportRecipientRevocation {
+  string report_id = 1;
+  string reason = 2;
+  string actor = 3;
+  string original_request_id = 4;
+}
+message RevokeSalesReportRecipientRequest {
+  string report_id = 1;
+  string reason = 2;
+  crm.core.v2.MutationPrecondition precondition = 3;
+}
+message RevokeSalesReportRecipientResponse {
+  SalesReportRecipientRevocation revocation = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
 message GetSalesPerformanceReportRequest {
   string report_id = 1;
   optional string receipt_idempotency_key = 2;
@@ -1304,6 +1319,7 @@ message GetSalesPerformanceReportResponse {
   repeated SalesForecastSource forecast_sources = 6;
   string forecast_next = 7;
   SalesPerformanceComparison comparison = 8;
+  SalesReportRecipientRevocation recipient_revocation = 9;
 }
 message ListSalesPerformanceReportsRequest {
   crm.core.v2.PageRequest page = 1;
@@ -1830,6 +1846,9 @@ service DealService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc SaveSalesPerformanceReport(SaveSalesPerformanceReportRequest) returns (SaveSalesPerformanceReportResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc RevokeSalesReportRecipient(RevokeSalesReportRecipientRequest) returns (RevokeSalesReportRecipientResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc GetSalesPerformanceReport(GetSalesPerformanceReportRequest) returns (GetSalesPerformanceReportResponse) {

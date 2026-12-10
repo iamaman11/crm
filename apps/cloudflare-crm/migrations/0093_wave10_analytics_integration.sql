@@ -57,3 +57,30 @@ END;
 -- Frozen context is never editable after a successful report save.
 CREATE TRIGGER crm_sales_bridge_context_no_update BEFORE UPDATE ON crm_sales_performance_bridge_context
  BEGIN SELECT RAISE(ABORT,'SALES_FORECAST_BRIDGE_CONTEXT_IMMUTABLE'); END;
+-- One-way revocation of a named recipient; original report and evidence stay frozen.
+CREATE TABLE crm_sales_performance_recipient_revocations (
+ tenant TEXT NOT NULL, report_id TEXT NOT NULL,
+ reason TEXT NOT NULL CHECK(length(trim(reason)) BETWEEN 1 AND 500),
+ actor TEXT NOT NULL, request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
+ idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
+ PRIMARY KEY(tenant,report_id), UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,report_id) REFERENCES crm_sales_performance_reports(tenant,id)
+);
+CREATE TRIGGER crm_sales_report_revoke_guard BEFORE INSERT ON crm_sales_performance_recipient_revocations BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_sales_performance_reports r WHERE r.tenant=NEW.tenant AND r.id=NEW.report_id AND json_extract(r.state,'$.recipient_email') IS NOT NULL)
+ OR EXISTS(SELECT 1 FROM crm_sales_performance_reports r WHERE r.tenant=NEW.tenant AND r.idem_key=NEW.idem_key)
+ THEN RAISE(ABORT,'SALES_REPORT_RECIPIENT_REVOKE_CONFLICT') END;
+END;
+CREATE TRIGGER crm_sales_report_revoke_audit AFTER INSERT ON crm_sales_performance_recipient_revocations BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.performance_report.recipient.revoke',NEW.report_id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_sales_report_revoke_no_update BEFORE UPDATE ON crm_sales_performance_recipient_revocations
+ BEGIN SELECT RAISE(ABORT,'SALES_REPORT_RECIPIENT_REVOCATION_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_report_revoke_no_delete BEFORE DELETE ON crm_sales_performance_recipient_revocations
+ BEGIN SELECT RAISE(ABORT,'SALES_REPORT_RECIPIENT_REVOCATION_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_report_save_revocation_key_guard BEFORE INSERT ON crm_sales_performance_reports BEGIN
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM crm_sales_performance_recipient_revocations WHERE tenant=NEW.tenant AND idem_key=NEW.idem_key)
+ THEN RAISE(ABORT,'SALES_REPORT_RECIPIENT_REVOKE_CONFLICT') END;
+END;

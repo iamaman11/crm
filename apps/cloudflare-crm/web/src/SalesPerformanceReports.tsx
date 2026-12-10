@@ -111,6 +111,8 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
     lookup:async({resourceId,key},signal)=>(await api.deals.getSalesPerformanceReport({reportId:resourceId,receiptIdempotencyKey:key,pageSize:1},{signal})).confirmedMutation,
     refresh:async marker=>{open(marker.resourceId);await list.reload();}
   });
+  const [revokeReason,setRevokeReason]=useState("");
+  const revoke=useMutation({storageKey:"crm.sales.performance.recipient.revoke.v1",lookup:async({resourceId,key},signal)=>(await api.deals.getSalesPerformanceReport({reportId:resourceId,receiptIdempotencyKey:key,pageSize:1},{signal})).confirmedMutation,refresh:async()=>{await Promise.all([saved.reload(),list.reload(),compare.reload()]);}});
   const pending=mutation.busy||mutation.pending;
   const report=!saved.stale&&!saved.error&&saved.data?.report?.reportId===opened&&canSee(saved.data.report)?saved.data.report:undefined;
   const code=report?.quota?.configuration?.target?.currencyCode;
@@ -169,6 +171,14 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
         <SalesExportButton key={report.reportId+":forecast"} label="Скачать прогноз CSV" request={{kind:SalesAnalyticsExportKind.REPORT_FORECAST,scope:{case:"report",value:{reportId:report.reportId}}}}/>
       </div>}
       {(report.adminOnly||report.recipientEmail)?<p>{report.adminOnly?"Только администраторы":"Адресный доступ: "+report.recipientEmail}. Публикация этого снимка в общем прогнозе недоступна.</p>:<SalesForecastGovernance key={report.reportId} report={report} isAdmin={isAdmin}/>}
+      {isAdmin&&report.recipientEmail&&<section aria-label="Управление адресным доступом">
+        {saved.data.recipientRevocation?<p role="status">Доступ отозван: {saved.data.recipientRevocation.reason} · {saved.data.recipientRevocation.actor}.</p>:
+          <form onSubmit={event=>{event.preventDefault();if(!revokeReason.trim())return;void revoke.runIntent(()=>prepareMutation(api.deals.revokeSalesReportRecipient,{reportId:report.reportId,reason:revokeReason.trim(),precondition:{idempotencyKey:revoke.key,expectedVersion:1n}},report.reportId),async()=>{setRevokeReason("");await Promise.all([saved.reload(),list.reload(),compare.reload()]);});}}>
+            <TextField label="Причина отзыва доступа" value={revokeReason} required onChange={event=>{setRevokeReason(event.target.value);revoke.changed();}} disabled={revoke.busy||revoke.pending}/>
+            <Button type="submit" disabled={revoke.busy||revoke.pending||!revokeReason.trim()}>Отозвать адресный доступ</Button>
+          </form>}
+        <MutationNotice state={revoke}/>
+      </section>}
       <h5>Исторические коммерческие факты</h5>
       {!saved.data.actualHistoryAvailable?<p role="alert">Исходная история больше не подтверждается. Сохранённые итоги не пересчитаны; детализация недоступна.</p>:
         <><ul>{saved.data.actualFacts.map(f=><li key={f.dealId+":"+f.dealVersion.toString()}><a href={dealHref(f.dealId)}>Сделка {f.dealId}</a> · v{f.dealVersion.toString()} · {f.reversal?"Сторно":"Закрытие"} · {f.signedMinorUnits===undefined?"Сумма неизвестна":money(f.signedMinorUnits,code,currencies)}</li>)}</ul>
