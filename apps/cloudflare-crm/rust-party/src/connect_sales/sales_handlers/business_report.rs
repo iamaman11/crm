@@ -25,7 +25,7 @@ macro_rules! typed_call {
     }};
 }
 
-fn field_owner(field: Field) -> Checked<(Owner, Unit)> {
+pub(super) fn field_owner(field: Field) -> Checked<(Owner, Unit)> {
     Ok(match field {
         Field::BUSINESS_REPORT_FIELD_ORDER_COUNT => (
             Owner::BUSINESS_REPORT_OWNER_ORDERS,
@@ -124,11 +124,13 @@ fn metric(
     }
 }
 
+type Selection = (access::Actor, Option<String>, Vec<(Field, Owner, Unit)>);
+
 impl SalesV2Service {
-    pub(super) async fn business_report(
+    pub(super) async fn validate_business_selection(
         &self,
-        input: sale_wire::GetBusinessReportRequest,
-    ) -> Checked<sale_wire::GetBusinessReportResponse> {
+        input: &sale_wire::GetBusinessReportRequest,
+    ) -> Checked<Selection> {
         if !matches!(self.role.as_str(), "admin" | "viewer") {
             return Err(ConnectError::new(
                 connectrpc::ErrorCode::PermissionDenied,
@@ -185,6 +187,16 @@ impl SalesV2Service {
                 return Err(ConnectError::not_found("BUSINESS_REPORT_ACCOUNT_NOT_FOUND"));
             }
         }
+        Ok((actor, account_id, fields))
+    }
+
+    pub(super) async fn business_report(
+        &self,
+        input: sale_wire::GetBusinessReportRequest,
+    ) -> Checked<sale_wire::GetBusinessReportResponse> {
+        let (actor, account_id, fields) = self.validate_business_selection(&input).await?;
+        let start = input.start_unix_seconds;
+        let end = input.end_exclusive_unix_seconds;
         let wants = |owner: Owner| fields.iter().any(|(_, candidate, _)| *candidate == owner);
         let mut sources = Vec::new();
         let mut rows = Vec::new();

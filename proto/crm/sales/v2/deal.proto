@@ -1295,6 +1295,41 @@ message GetBusinessReportResponse {
   repeated BusinessReportMetric metrics = 3;
 }
 
+// A saved definition contains filters and field order, not owner facts.
+message BusinessReportDefinition {
+  string definition_id = 1;
+  string name = 2;
+  GetBusinessReportRequest selection = 3;
+  bool admin_only = 4;
+  int64 version = 5;
+}
+message SaveBusinessReportDefinitionRequest {
+  string definition_id = 1;
+  string name = 2;
+  GetBusinessReportRequest selection = 3;
+  bool admin_only = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message SaveBusinessReportDefinitionResponse {
+  BusinessReportDefinition definition = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message GetBusinessReportDefinitionRequest {
+  string definition_id = 1;
+  optional string receipt_idempotency_key = 2;
+}
+message GetBusinessReportDefinitionResponse {
+  BusinessReportDefinition definition = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListBusinessReportDefinitionsRequest {
+  crm.core.v2.PageRequest page = 1;
+}
+message ListBusinessReportDefinitionsResponse {
+  repeated BusinessReportDefinition definitions = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 message SalesPerformanceReport {
   string report_id = 1;
   string name = 2;
@@ -2010,6 +2045,15 @@ service DealService {
     option idempotency_level = IDEMPOTENT;
   }
   rpc ListSalesReportDeliveries(ListSalesReportDeliveriesRequest) returns (ListSalesReportDeliveriesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc SaveBusinessReportDefinition(SaveBusinessReportDefinitionRequest) returns (SaveBusinessReportDefinitionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetBusinessReportDefinition(GetBusinessReportDefinitionRequest) returns (GetBusinessReportDefinitionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListBusinessReportDefinitions(ListBusinessReportDefinitionsRequest) returns (ListBusinessReportDefinitionsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc GetBusinessReport(GetBusinessReportRequest) returns (GetBusinessReportResponse) {

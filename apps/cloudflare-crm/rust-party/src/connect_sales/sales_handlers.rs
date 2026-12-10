@@ -195,6 +195,7 @@ mod partner_programs;
 mod partner_registration;
 
 mod business_report;
+mod business_report_definition;
 mod sales_export;
 mod sales_history;
 
@@ -2837,6 +2838,33 @@ impl sale_wire::DealService for SalesV2Service {
             confirmed_mutation: confirmed.into(),
             ..Default::default()
         })
+    }
+
+    #[worker::send]
+    async fn save_business_report_definition(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::SaveBusinessReportDefinitionRequest>,
+    ) -> ServiceResult<sale_wire::SaveBusinessReportDefinitionResponse> {
+        RpcResponse::ok(self.save_business_definition(req.to_owned_message()).await?)
+    }
+
+    #[worker::send]
+    async fn get_business_report_definition(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::GetBusinessReportDefinitionRequest>,
+    ) -> ServiceResult<sale_wire::GetBusinessReportDefinitionResponse> {
+        RpcResponse::ok(self.get_business_definition(req.to_owned_message()).await?)
+    }
+
+    #[worker::send]
+    async fn list_business_report_definitions(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::ListBusinessReportDefinitionsRequest>,
+    ) -> ServiceResult<sale_wire::ListBusinessReportDefinitionsResponse> {
+        RpcResponse::ok(self.list_business_definition(req.to_owned_message()).await?)
     }
 
     #[worker::send]

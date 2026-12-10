@@ -128,3 +128,24 @@ CREATE TRIGGER crm_sales_report_delivery_outcome_no_delete BEFORE DELETE ON crm_
 
 -- Personal inbox keyset read: current actor is always part of the scope.
 CREATE INDEX idx_crm_sales_report_delivery_inbox ON crm_sales_report_delivery_intents(tenant,recipient_email,id);
+
+-- Immutable named report definitions: no cached business facts and no new grants.
+CREATE TABLE crm_sales_business_report_definitions (
+ tenant TEXT NOT NULL, id TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(json_valid(state)),
+ admin_only INTEGER NOT NULL CHECK(admin_only IN (0,1)),
+ actor TEXT NOT NULL, request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
+ idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
+ PRIMARY KEY(tenant,id), UNIQUE(tenant,idem_key),
+ CHECK(json_extract(state,'$.id')=id),
+ CHECK(json_extract(state,'$.admin_only')=admin_only)
+);
+CREATE TRIGGER crm_sales_business_report_definition_audit AFTER INSERT ON crm_sales_business_report_definitions BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.business_report.definition.save',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_sales_business_report_definition_no_update BEFORE UPDATE ON crm_sales_business_report_definitions
+ BEGIN SELECT RAISE(ABORT,'BUSINESS_REPORT_DEFINITION_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_business_report_definition_no_delete BEFORE DELETE ON crm_sales_business_report_definitions
+ BEGIN SELECT RAISE(ABORT,'BUSINESS_REPORT_DEFINITION_IMMUTABLE'); END;

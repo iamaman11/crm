@@ -296,6 +296,21 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.DealService.ListSalesReportDeliveries
+    - id: sales.business_report.definition.save
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.SaveBusinessReportDefinition
+    - id: sales.business_report.definition.get
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.GetBusinessReportDefinition
+    - id: sales.business_report.definition.list
+      version: 2.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.ListBusinessReportDefinitions
     - id: sales.business_report.get
       version: 2.0.0
       binding:
