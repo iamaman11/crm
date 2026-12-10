@@ -849,6 +849,15 @@ mod tests {
             metric_fields: Vec::new(),
         };
         let mut selected = baseline.clone();
+        assert!(baseline.metric_projection(false).is_empty());
+        use ReportMetricField as Field;
+        selected.metric_fields = vec![Field::Net, Field::RecipientCount, Field::WeightedCoverage];
+        assert_eq!(
+            selected.metric_projection(false),
+            vec![(Field::Net, Some("0".into())), (Field::WeightedCoverage, Some("0".into()))]
+        );
+        assert_eq!(selected.metric_projection(true)[1], (Field::RecipientCount, Some("0".into())));
+        assert!(!Field::valid_selection(&[Field::Net, Field::Net]));
         selected.report_id = "report-b".into();
         selected.quota.version = 2;
         selected.quota.target_minor_units = "2000".into();

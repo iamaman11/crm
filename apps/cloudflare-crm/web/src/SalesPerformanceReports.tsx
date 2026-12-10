@@ -1,7 +1,7 @@
 import {useCallback,useState} from "react";
 import {Button,TextField,SelectField,ScrollTable} from "@ultimate-crm/ui";
-import {SalesAnalyticsExportKind,SalesForecastDisposition,SalesPerformanceComparisonStatus} from "@ultimate-crm/client/cloudflare";
-import type {SalesPerformanceReport,SalesQuota,SalesQuotaFactCursor,SalesForecastSource,PreviewSalesPerformanceReportResponse} from "@ultimate-crm/client/cloudflare";
+import {SalesAnalyticsExportKind,SalesForecastDisposition,SalesPerformanceComparisonStatus,SalesReportMetricField as MetricField,SalesReportMetricUnit as MetricUnit} from "@ultimate-crm/client/cloudflare";
+import type {SalesPerformanceReport,SalesQuota,SalesQuotaFactCursor,SalesForecastSource,PreviewSalesPerformanceReportResponse,SalesReportMetric} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
 import {decimalUnits,weightedMoneyText,percent} from "./money";
@@ -42,6 +42,40 @@ function weighted(value:string,code:string,currencies:CurrencyCatalog|undefined)
 }
 function time(value:bigint):string {return new Date(Number(value/1000000n)).toISOString();}
 
+const reportMetrics:ReadonlyArray<{field:MetricField;label:string}>=[
+  {field:MetricField.TARGET,label:"Плановая сумма"},
+  {field:MetricField.NET,label:"Фактическая сумма нетто"},
+  {field:MetricField.REMAINING,label:"Остаток плана"},
+  {field:MetricField.ATTAINMENT,label:"Выполнение плана"},
+  {field:MetricField.WON_COUNT,label:"Выигранные сделки"},
+  {field:MetricField.LOST_COUNT,label:"Проигранные сделки"},
+  {field:MetricField.OPEN_FORECAST,label:"Открытый прогноз"},
+  {field:MetricField.WEIGHTED_FORECAST,label:"Взвешенный прогноз"},
+  {field:MetricField.WEIGHTED_COVERAGE,label:"Взвешенное покрытие"},
+  {field:MetricField.UNKNOWN_HISTORY_COUNT,label:"Неизвестная история"},
+  {field:MetricField.OTHER_CURRENCY_COUNT,label:"Сделки в другой валюте"},
+  {field:MetricField.RECIPIENT_COUNT,label:"Число адресных получателей (только администратор)"},
+];
+function metricValue(metric:SalesReportMetric,currencies:CurrencyCatalog|undefined):string{
+  const value=metric.exactValue;
+  if(value===undefined)return "Не применимо";
+  switch(metric.unit){
+    case MetricUnit.MINOR_UNITS:return metric.currencyCode?money(value,metric.currencyCode,currencies):"Нет валюты";
+    case MetricUnit.WEIGHTED_MINOR_UNITS:return metric.currencyCode?weighted(value,metric.currencyCode,currencies):"Нет валюты";
+    case MetricUnit.BASIS_POINTS:return ratio(value);
+    case MetricUnit.COUNT:return value;
+    default:return "Неизвестная единица";
+  }
+}
+function MetricPresentation({metrics,currencies}:{metrics:SalesReportMetric[];currencies:CurrencyCatalog|undefined}){
+  return <section aria-label="Выбранные показатели отчёта">
+    <h5>Выбранные показатели отчёта</h5>
+    <p>Порядок и значения зафиксированы в снимке; сервер возвращает только разрешённые для текущего пользователя показатели.</p>
+    {metrics.length===0?<p>Нет доступных показателей.</p>:<ScrollTable label="Выбранные показатели — таблица"><table><thead><tr><th scope="col">Показатель</th><th scope="col">Значение</th></tr></thead><tbody>
+      {metrics.map(metric=><tr key={metric.field}><th scope="row">{reportMetrics.find(m=>m.field===metric.field)?.label??"Неизвестный показатель"}</th><td>{metricValue(metric,currencies)}</td></tr>)}
+    </tbody></table></ScrollTable>}
+  </section>;
+}
 function Summary({report,currencies}:{report:SalesPerformanceReport;currencies:CurrencyCatalog|undefined}){
   const a=report.actuals,f=report.forecast,c=report.quota?.configuration;
   if(!a||!f||!c?.target)return <p role="alert">Отсутствуют обязательные данные отчёта.</p>;
@@ -79,6 +113,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
   const [draftId,setDraftId]=useState(newId);
   const [name,setName]=useState("");
   const [adminOnly,setAdminOnly]=useState(false);
+  const [metricFields,setMetricFields]=useState<MetricField[]>([]);
   const [recipient,setRecipient]=useState<string[]>([]);
   const [revokeRecipient,setRevokeRecipient]=useState("");
   const members=useQuery(useCallback(async(signal:AbortSignal)=>isAdmin?allMembers(signal):[],[isAdmin]));
@@ -144,12 +179,18 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
       {isAdmin&&<form aria-label="Сохранение коммерческого отчёта" onSubmit={event=>{
         event.preventDefault();if(!validRecipients)return;const id=draftId;
         void mutation.runIntent(()=>prepareMutation(api.deals.saveSalesPerformanceReport,{
-          reportId:id,name:name.trim(),quotaId,quotaVersion:version,adminOnly,recipients:selectedRecipients.map(m=>({email:m.email,memberVersion:m.version})),precondition:{idempotencyKey:mutation.key}
-        },id),async()=>{setName("");setDraftId(newId());open(id);await list.reload();});
+          reportId:id,name:name.trim(),quotaId,quotaVersion:version,adminOnly,recipients:selectedRecipients.map(m=>({email:m.email,memberVersion:m.version})),metricFields,precondition:{idempotencyKey:mutation.key}
+        },id),async()=>{setName("");setMetricFields([]);setDraftId(newId());open(id);await list.reload();});
       }}>
         <TextField label="Название отчёта" value={name} disabled={pending} required onChange={event=>{setName(event.target.value);mutation.changed();}}/>
         <p><label><input type="checkbox" checked={adminOnly} disabled={pending} onChange={event=>{setAdminOnly(event.target.checked);setRecipient([]);mutation.changed();}}/> Только администраторы</label> · ограниченный снимок нельзя подать в общий прогноз.</p>
         {!adminOnly&&<><label>Ограничить доступ сотрудниками<select multiple size={5} value={recipient} disabled={pending||members.busy||!!members.error} onChange={event=>{setRecipient(Array.from(event.target.selectedOptions,o=>o.value));mutation.changed();}}>{members.data?.filter(m=>m.active&&humanMember(m.email)).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}</select></label><Button variant="secondary" disabled={pending} onClick={()=>{setRecipient([]);mutation.changed();}}>Очистить получателей</Button><QueryNotice query={members}/><p>Без выбора — общий отчёт. До 20 сотрудников; изменение версии членства прекращает доступ конкретного сотрудника.</p></>}
+        <fieldset disabled={pending}><legend>Показатели сохранённого отчёта</legend>
+          <p>Выберите нужные показатели в порядке отображения. Без выбора сохраняется стандартный вид. Это настройка представления, а не новые права на исходные данные.</p>
+          {reportMetrics.map(m=><p key={m.field}><label><input type="checkbox" checked={metricFields.includes(m.field)} onChange={event=>{setMetricFields(old=>event.target.checked?[...old,m.field]:old.filter(field=>field!==m.field));mutation.changed();}}/> {m.label}</label></p>)}
+          {metricFields.length>0&&<p>Порядок: {metricFields.map(field=>reportMetrics.find(m=>m.field===field)?.label).join(" → ")}</p>}
+          <Button type="button" variant="secondary" onClick={()=>{setMetricFields([]);mutation.changed();}}>Стандартные показатели</Button>
+        </fieldset>
         <Button type="submit" disabled={pending||!name.trim()||!validRecipients}>Сохранить коммерческий отчёт</Button>
       </form>}
     </>}
@@ -168,8 +209,9 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
     <QueryNotice query={saved}/>
     {report&&code&&saved.data&&<section aria-label="Сохранённый коммерческий отчёт">
       <h5>{report.name}</h5><p><a href={salesPerformanceReportHref(report.reportId)}>Постоянная ссылка на отчёт</a></p>
-      <Summary report={report} currencies={currencies}/>
+      {report.metricFields.length>0?<><MetricPresentation metrics={saved.data.metrics} currencies={currencies}/><details><summary>Полный исходный снимок</summary><Summary report={report} currencies={currencies}/></details></>:<Summary report={report} currencies={currencies}/>}
       {isAdmin&&<div className={styles.actions}>
+        {report.metricFields.length>0&&<SalesExportButton key={report.reportId+":metrics"} label="Скачать выбранные показатели CSV" request={{kind:SalesAnalyticsExportKind.REPORT_METRICS,scope:{case:"report",value:{reportId:report.reportId}}}}/>}
         <SalesExportButton key={report.reportId+":report"} label="Скачать отчёт CSV" request={{kind:SalesAnalyticsExportKind.REPORT,scope:{case:"report",value:{reportId:report.reportId}}}}/>
         <SalesExportButton key={report.reportId+":actual"} disabled={!saved.data.actualHistoryAvailable} label="Скачать факты CSV" request={{kind:SalesAnalyticsExportKind.REPORT_ACTUALS,scope:{case:"report",value:{reportId:report.reportId}}}}/>
         <SalesExportButton key={report.reportId+":forecast"} label="Скачать прогноз CSV" request={{kind:SalesAnalyticsExportKind.REPORT_FORECAST,scope:{case:"report",value:{reportId:report.reportId}}}}/>

@@ -4131,12 +4131,24 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      await reportRegion.getByRole("button",{name:"Предпросмотр покрытия цели"}).click();
      await reportRegion.getByRole("region",{name:"Текущий прогноз"}).getByRole("heading",{name:"Прогнозное покрытие остатка цели"}).waitFor();
      await reportRegion.getByLabel("Название отчёта",{exact:true}).fill(reportName);
+     await reportRegion.getByLabel("Фактическая сумма нетто",{exact:true}).check();
+     await reportRegion.getByLabel("Число адресных получателей (только администратор)",{exact:true}).check();
      await mutation(reportRegion.getByRole("button",{name:"Сохранить коммерческий отчёт",exact:true}),DealService.method.saveSalesPerformanceReport);
      const reportDetail=reportRegion.getByRole("region",{name:"Сохранённый коммерческий отчёт"});
      await reportDetail.getByRole("heading",{name:reportName,exact:true}).waitFor();
      await reportDetail.getByRole("link",{name:"Постоянная ссылка на отчёт",exact:true}).click();
      await reloadDocument();
      await reportDetail.getByRole("heading",{name:reportName,exact:true}).waitFor();
+     const metricRegion=reportDetail.getByRole("region",{name:"Выбранные показатели отчёта",exact:true});
+     await metricRegion.getByRole("rowheader",{name:"Фактическая сумма нетто",exact:true}).waitFor();
+     await metricRegion.getByRole("rowheader",{name:"Число адресных получателей (только администратор)",exact:true}).waitFor();
+     const metricDownloadPending=page.waitForEvent("download");
+     await reportDetail.getByRole("button",{name:"Скачать выбранные показатели CSV",exact:true}).click();
+     const metricDownload=await metricDownloadPending;
+     assert.equal(metricDownload.suggestedFilename(),"crm-sales-report-metrics.csv");
+     const metricCsv=await readFile(await metricDownload.path(),"utf8");
+     assert.ok(metricCsv.includes(",recipient_count,0\n"));
+     assert.ok(!metricCsv.includes(",gross_minor_units,"));
      assert.equal(record((await sql("SELECT COUNT(*) n FROM crm_sales_performance_reports WHERE tenant=? AND json_extract(state,'$.name')=?",tenantA,reportName))[0]).n,1);
      const delivery=reportDetail.getByRole("region",{name:"Выдача отчёта по расписанию",exact:true});
      const deliveryRecipient=delivery.getByLabel("Получатель отложенного отчёта",{exact:true});
@@ -4167,6 +4179,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      try{
        const vp=await deliveryViewer.newPage();
        await vp.goto(new URL(reportHref,base).href);
+       const viewerMetrics=vp.getByRole("region",{name:"Выбранные показатели отчёта",exact:true});
+       await viewerMetrics.getByRole("rowheader",{name:"Фактическая сумма нетто",exact:true}).waitFor();
+       assert.equal(await viewerMetrics.getByRole("rowheader",{name:"Число адресных получателей (только администратор)",exact:true}).count(),0);
+       assert.equal(await vp.getByRole("button",{name:"Скачать выбранные показатели CSV",exact:true}).count(),0);
        const region=vp.getByRole("region",{name:"Выдача отчёта по расписанию",exact:true});
        await region.getByText("Нет доступных записей выдачи.",{exact:true}).waitFor();
        assert.equal(await region.getByRole("button",{name:"Запланировать выдачу отчёта",exact:true}).count(),0);
