@@ -416,10 +416,34 @@ pub(super) fn revocation_digest(
     )
 }
 
+// The verified actor must still be an active administrator when the snapshot
+// commits. Unlike human-only member selection, this also preserves the
+// existing explicitly enrolled service-admin Access contract.
+pub(super) async fn current_admin_version(
+    db: &D1Database,
+    tenant: &str,
+    actor: &str,
+) -> Result<Option<i64>> {
+    #[derive(Deserialize)]
+    struct Version {
+        version: String,
+    }
+    bind(
+        db,
+        "SELECT CAST(version AS TEXT) version FROM crm_users WHERE tenant_id=? AND email=? AND role='admin' AND active=1",
+        &[JsValue::from_str(tenant), JsValue::from_str(actor)],
+    )?
+    .first::<Version>(None)
+    .await?
+    .map(|row| row.version.parse().map_err(|_| invalid()))
+    .transpose()
+}
+
 pub(super) struct SaveContext<'a> {
     pub db: &'a D1Database,
     pub tenant: &'a str,
     pub actor: &'a str,
+    pub actor_version: i64,
     pub request_id: &'a str,
     pub key: &'a str,
     pub digest: &'a str,
@@ -537,9 +561,10 @@ pub(super) async fn save(
         report
             .recipient_member_version
             .map_or(JsValue::NULL, |v| JsValue::from_str(&v.to_string())),
+        JsValue::from_str(&ctx.actor_version.to_string()),
     ]);
     let insert = format!(
-        "INSERT INTO crm_sales_performance_reports(tenant,id,quota_id,quota_version,state,idem_key,idem_digest,request_id,actor) SELECT ?1,?8,?9,CAST(?10 AS INTEGER),?11,?12,?13,?14,?15 WHERE ({MEMBERSHIP} AND e.occurred_at_unix_nanos<=CAST(?5 AS INTEGER) AND o.sequence<=CAST(?6 AS INTEGER))=CAST(?7 AS INTEGER) AND (?16 IS NULL OR EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=?1 AND m.email=?16 AND m.active=1 AND m.version=CAST(?17 AS INTEGER))) AND NOT EXISTS(SELECT 1 FROM json_each(?11,'$.recipients') x WHERE NOT EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=?1 AND m.active=1 AND m.email=json_extract(x.value,'$.email') AND m.version=json_extract(x.value,'$.member_version'))) ON CONFLICT(tenant,id) DO NOTHING"
+        "INSERT INTO crm_sales_performance_reports(tenant,id,quota_id,quota_version,state,idem_key,idem_digest,request_id,actor) SELECT ?1,?8,?9,CAST(?10 AS INTEGER),?11,?12,?13,?14,?15 WHERE ({MEMBERSHIP} AND e.occurred_at_unix_nanos<=CAST(?5 AS INTEGER) AND o.sequence<=CAST(?6 AS INTEGER))=CAST(?7 AS INTEGER) AND EXISTS(SELECT 1 FROM crm_users a WHERE a.tenant_id=?1 AND a.email=?15 AND a.role='admin' AND a.active=1 AND a.version=CAST(?18 AS INTEGER)) AND (?16 IS NULL OR EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=?1 AND m.email=?16 AND m.active=1 AND m.version=CAST(?17 AS INTEGER))) AND NOT EXISTS(SELECT 1 FROM json_each(?11,'$.recipients') x WHERE NOT EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=?1 AND m.active=1 AND m.email=json_extract(x.value,'$.email') AND m.version=json_extract(x.value,'$.member_version'))) ON CONFLICT(tenant,id) DO NOTHING"
     );
     let mut writes = vec![bind(ctx.db, &insert, &args)?];
     // Chunk JSON payloads, not individual binds. A source row is a frozen

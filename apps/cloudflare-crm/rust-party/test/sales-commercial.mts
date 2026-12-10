@@ -833,6 +833,10 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    const addressedIntent={...reportIntent,reportId:addressedId,recipientEmail:reviewer.email,recipientMemberVersion:downgraded.version,precondition:pre("addressed-report")};
    try{
      assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,restrictedRead)).status,404);
+     const deniedAuthor={...reportIntent,reportId:"report-revoked-author-"+suffix,precondition:pre("report-revoked-author")};
+     assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,forecastReviewer,deniedAuthor)).status,403);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_performance_reports WHERE tenant=? AND id=?","tenant-a",deniedAuthor.reportId))[0]?.n,0);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",deniedAuthor.reportId))[0]?.n,0);
      assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{...getReport,baselineReportId:restrictedId})).status,404);
      assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,getReport)).body.report?.reportId,reportId);
      assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,forecastReviewer,{kind:1,scope:{case:"report",value:{reportId:restrictedId}}})).status,403);
