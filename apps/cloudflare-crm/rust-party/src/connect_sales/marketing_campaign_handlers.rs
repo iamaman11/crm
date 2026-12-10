@@ -2,7 +2,8 @@
 use super::*;
 use crate::marketing_campaigns as owner;
 use crm_sales::campaign::{
-    Budget, CampaignCohort, CampaignDefinition, CampaignStatus, CampaignVersion, EditionRef,
+    AdCreative, AdDesiredStatus, AdPlan, Budget, CampaignCohort, CampaignDefinition, CampaignStatus,
+    CampaignVersion, EditionRef,
 };
 use proto::crm::sales::v2 as wire;
 type Outcome<T> = std::result::Result<T, ConnectError>;
@@ -34,6 +35,62 @@ fn edition_wire(v: EditionRef) -> wire::CampaignEditionRef {
     wire::CampaignEditionRef {
         id: v.id,
         version: v.version,
+        ..Default::default()
+    }
+}
+fn ad_plan(v: &wire::CampaignAdPlan) -> Outcome<AdPlan> {
+    use wire::CampaignAdDesiredStatus as S;
+    let desired_status = if v.desired_status == S::CAMPAIGN_AD_DESIRED_STATUS_DRAFT {
+        AdDesiredStatus::Draft
+    } else if v.desired_status == S::CAMPAIGN_AD_DESIRED_STATUS_ACTIVE {
+        AdDesiredStatus::Active
+    } else if v.desired_status == S::CAMPAIGN_AD_DESIRED_STATUS_PAUSED {
+        AdDesiredStatus::Paused
+    } else {
+        return Err(invalid());
+    };
+    Ok(AdPlan {
+        account_ref: v.account_ref.clone(),
+        starts_at: v.starts_at_unix_nanos,
+        ends_at: v.ends_at_unix_nanos,
+        daily_limit_minor: v.daily_limit_minor_units,
+        desired_status,
+        creatives: v
+            .creatives
+            .iter()
+            .map(|c| AdCreative {
+                id: c.creative_id.clone(),
+                version: c.version,
+                title: c.title.clone(),
+                body: c.body.clone(),
+            })
+            .collect(),
+    })
+}
+fn ad_wire(v: AdPlan) -> wire::CampaignAdPlan {
+    use wire::CampaignAdDesiredStatus as S;
+    wire::CampaignAdPlan {
+        account_ref: v.account_ref,
+        starts_at_unix_nanos: v.starts_at,
+        ends_at_unix_nanos: v.ends_at,
+        daily_limit_minor_units: v.daily_limit_minor,
+        desired_status: match v.desired_status {
+            AdDesiredStatus::Draft => S::CAMPAIGN_AD_DESIRED_STATUS_DRAFT,
+            AdDesiredStatus::Active => S::CAMPAIGN_AD_DESIRED_STATUS_ACTIVE,
+            AdDesiredStatus::Paused => S::CAMPAIGN_AD_DESIRED_STATUS_PAUSED,
+        }
+        .into(),
+        creatives: v
+            .creatives
+            .into_iter()
+            .map(|c| wire::CampaignAdCreative {
+                creative_id: c.id,
+                version: c.version,
+                title: c.title,
+                body: c.body,
+                ..Default::default()
+            })
+            .collect(),
         ..Default::default()
     }
 }
@@ -69,6 +126,7 @@ fn definition(v: wire::CampaignDefinition) -> Outcome<CampaignDefinition> {
         control_bps: v.control_basis_points,
         variant_name: v.treatment_name,
         suppressed_party_ids: v.suppressed_party_ids,
+        ad_plan: v.ad_plan.as_option().map(ad_plan).transpose()?,
     })
 }
 fn projection(v: CampaignVersion) -> wire::MarketingCampaignVersion {
@@ -97,6 +155,7 @@ fn projection(v: CampaignVersion) -> wire::MarketingCampaignVersion {
         control_basis_points: d.control_bps,
         treatment_name: d.variant_name,
         suppressed_party_ids: d.suppressed_party_ids,
+        ad_plan: d.ad_plan.map(ad_wire).into(),
         ..Default::default()
     };
     wire::MarketingCampaignVersion {
@@ -109,6 +168,7 @@ fn projection(v: CampaignVersion) -> wire::MarketingCampaignVersion {
                 account_id: m.source.account_id,
                 account_version: m.source.account_version,
                 party_id: m.source.party_id,
+                creative: m.creative.map(edition_wire).into(),
                 cohort: match m.cohort {
                     CampaignCohort::Control => C::CAMPAIGN_COHORT_CONTROL,
                     CampaignCohort::Treatment => C::CAMPAIGN_COHORT_TREATMENT,

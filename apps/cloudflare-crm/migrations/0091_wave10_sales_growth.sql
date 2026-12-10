@@ -589,6 +589,30 @@ CREATE TRIGGER crm_sales_campaign_publish_guard BEFORE INSERT ON crm_sales_marke
    OR json_extract(p.state,'$.definition.variant_name') IS NOT json_extract(NEW.state,'$.definition.variant_name')
    OR json_extract(p.state,'$.definition.status')='completed'
    OR (json_extract(p.state,'$.definition.status')<>'draft' AND json_extract(NEW.state,'$.definition.status')='draft')))
+ OR (json_type(NEW.state,'$.definition.ad_plan')='object' AND (
+   json_extract(NEW.state,'$.definition.ad_plan.daily_limit_minor')<=0
+   OR json_extract(NEW.state,'$.definition.ad_plan.daily_limit_minor')>NEW.budget_minor
+   OR json_extract(NEW.state,'$.definition.ad_plan.starts_at')<=0
+   OR json_extract(NEW.state,'$.definition.ad_plan.ends_at')<=json_extract(NEW.state,'$.definition.ad_plan.starts_at')
+   OR json_array_length(NEW.state,'$.definition.ad_plan.creatives') NOT BETWEEN 1 AND 4
+   OR json_extract(NEW.state,'$.definition.ad_plan.desired_status') NOT IN ('draft','active','paused')))
+ OR EXISTS(SELECT 1 FROM crm_sales_marketing_campaign_current p WHERE p.tenant=NEW.tenant AND p.campaign_id=NEW.campaign_id
+  AND json_type(p.state,'$.definition.ad_plan')='object' AND (
+   json_type(NEW.state,'$.definition.ad_plan') IS NOT 'object'
+   OR json_extract(p.state,'$.definition.ad_plan.account_ref') IS NOT json_extract(NEW.state,'$.definition.ad_plan.account_ref')
+   OR p.budget_currency<>NEW.budget_currency
+   OR json_array_length(p.state,'$.definition.ad_plan.creatives')<>json_array_length(NEW.state,'$.definition.ad_plan.creatives')
+   OR EXISTS(SELECT 1 FROM json_each(p.state,'$.definition.ad_plan.creatives') old WHERE NOT EXISTS(
+    SELECT 1 FROM json_each(NEW.state,'$.definition.ad_plan.creatives') fresh
+    WHERE json_extract(fresh.value,'$.id')=json_extract(old.value,'$.id')
+    AND json_extract(fresh.value,'$.version')=json_extract(old.value,'$.version')+
+     (json_extract(fresh.value,'$.title') IS NOT json_extract(old.value,'$.title') OR json_extract(fresh.value,'$.body') IS NOT json_extract(old.value,'$.body'))))))
+ OR EXISTS(SELECT 1 FROM json_each(NEW.state,'$.members') m WHERE
+   (json_extract(m.value,'$.cohort')<>'treatment' AND json_extract(m.value,'$.creative') IS NOT NULL)
+   OR (json_extract(m.value,'$.cohort')='treatment' AND json_type(NEW.state,'$.definition.ad_plan')='object'
+    AND NOT EXISTS(SELECT 1 FROM json_each(NEW.state,'$.definition.ad_plan.creatives') c
+    WHERE json_extract(c.value,'$.id')=json_extract(m.value,'$.creative.id')
+    AND json_extract(c.value,'$.version')=json_extract(m.value,'$.creative.version'))))
  OR NOT EXISTS(SELECT 1 FROM crm_sales_marketing_segments s WHERE s.tenant=NEW.tenant AND s.segment_id=NEW.segment_id AND s.version=NEW.segment_version
   AND json_array_length(s.state,'$.members')=json_array_length(NEW.state,'$.members')
   AND NOT EXISTS(SELECT 1 FROM json_each(s.state,'$.members') m WHERE NOT EXISTS(

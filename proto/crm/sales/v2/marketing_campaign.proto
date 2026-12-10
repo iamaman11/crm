@@ -24,6 +24,29 @@ message CampaignEditionRef {
   int64 version = 2;
 }
 
+enum CampaignAdDesiredStatus {
+  CAMPAIGN_AD_DESIRED_STATUS_UNSPECIFIED = 0;
+  CAMPAIGN_AD_DESIRED_STATUS_DRAFT = 1;
+  CAMPAIGN_AD_DESIRED_STATUS_ACTIVE = 2;
+  CAMPAIGN_AD_DESIRED_STATUS_PAUSED = 3;
+}
+message CampaignAdCreative {
+  string creative_id = 1;
+  int64 version = 2;
+  string title = 3;
+  string body = 4;
+}
+// Meta / Instagram only in this wave: internal intended configuration,
+// never a connected cabinet, effective status, or external operation.
+message CampaignAdPlan {
+  string account_ref = 1;
+  int64 starts_at_unix_nanos = 2;
+  int64 ends_at_unix_nanos = 3;
+  // Same currency as CampaignDefinition.own_budget.
+  int64 daily_limit_minor_units = 4;
+  CampaignAdDesiredStatus desired_status = 5;
+  repeated CampaignAdCreative creatives = 6;
+}
 message CampaignDefinition {
   string campaign_id = 1;
   string name = 2;
@@ -36,6 +59,7 @@ message CampaignDefinition {
   uint32 control_basis_points = 9;
   string treatment_name = 10;
   repeated string suppressed_party_ids = 11;
+  CampaignAdPlan ad_plan = 12;
 }
 
 message CampaignMember {
@@ -43,6 +67,7 @@ message CampaignMember {
   int64 account_version = 2;
   string party_id = 3;
   CampaignCohort cohort = 4;
+  CampaignEditionRef creative = 5;
 }
 
 message MarketingCampaignVersion {

@@ -67,9 +67,80 @@ pub struct CampaignDefinition {
     pub control_bps: u32,
     pub variant_name: String,
     pub suppressed_party_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ad_plan: Option<AdPlan>,
 }
 fn label(v: &str, max: usize) -> bool {
     !v.is_empty() && v == v.trim() && v.chars().count() <= max && !v.chars().any(char::is_control)
+}
+/// An internal plan only. External account ownership and effective
+/// delivery must be established by the future adapter, not by this value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdDesiredStatus {
+    Draft,
+    Active,
+    Paused,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdCreative {
+    pub id: String,
+    pub version: i64,
+    pub title: String,
+    pub body: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdPlan {
+    pub account_ref: String,
+    pub starts_at: i64,
+    pub ends_at: i64,
+    pub daily_limit_minor: i64,
+    pub desired_status: AdDesiredStatus,
+    pub creatives: Vec<AdCreative>,
+}
+impl AdPlan {
+    fn validate(&self, budget: &Budget) -> Result<(), SdkError> {
+        crate::territories::check_id(&self.account_ref)?;
+        if self.starts_at <= 0
+            || self.ends_at <= self.starts_at
+            || self.daily_limit_minor <= 0
+            || self.daily_limit_minor > budget.minor_units
+            || !(1..=4).contains(&self.creatives.len())
+            || self.creatives.windows(2).any(|p| p[0].id >= p[1].id)
+        {
+            return Err(invalid("SALES_AD_PLAN_INVALID"));
+        }
+        for creative in &self.creatives {
+            crate::territories::check_id(&creative.id)?;
+            if creative.version <= 0 || !label(&creative.title, 120) || !label(&creative.body, 2000) {
+                return Err(invalid("SALES_AD_CREATIVE_INVALID"));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_revision(&self, old: Option<&Self>) -> Result<(), SdkError> {
+        if let Some(old) = old {
+            if old.account_ref != self.account_ref || old.creatives.len() != self.creatives.len() {
+                return Err(invalid("SALES_AD_SCOPE_IMMUTABLE"));
+            }
+            for (before, after) in old.creatives.iter().zip(&self.creatives) {
+                let changed = before.title != after.title || before.body != after.body;
+                let expected = before
+                    .version
+                    .checked_add(i64::from(changed))
+                    .ok_or_else(|| invalid("SALES_AD_CREATIVE_VERSION_INVALID"))?;
+                if before.id != after.id || after.version != expected {
+                    return Err(invalid("SALES_AD_CREATIVE_VERSION_INVALID"));
+                }
+            }
+        } else if self.creatives.iter().any(|c| c.version != 1) {
+            return Err(invalid("SALES_AD_CREATIVE_VERSION_INVALID"));
+        }
+        Ok(())
+    }
 }
 impl CampaignDefinition {
     pub fn validate(&self) -> Result<(), SdkError> {
@@ -93,6 +164,9 @@ impl CampaignDefinition {
             journey.validate()?;
         }
         self.budget.validate()?;
+        if let Some(ad) = &self.ad_plan {
+            ad.validate(&self.budget)?;
+        }
         for id in &self.suppressed_party_ids {
             crate::territories::check_id(id)?;
         }
@@ -103,6 +177,9 @@ impl CampaignDefinition {
     }
     pub fn canonical(mut self) -> Result<Self, SdkError> {
         self.suppressed_party_ids.sort();
+        if let Some(ad) = &mut self.ad_plan {
+            ad.creatives.sort_by(|a, b| a.id.cmp(&b.id));
+        }
         self.validate()?;
         Ok(self)
     }
@@ -119,6 +196,8 @@ pub enum CampaignCohort {
 pub struct CampaignMember {
     pub source: SegmentMember,
     pub cohort: CampaignCohort,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creative: Option<EditionRef>,
 }
 fn cohort(d: &CampaignDefinition, party: &str) -> CampaignCohort {
     if d.suppressed_party_ids
@@ -138,6 +217,24 @@ fn cohort(d: &CampaignDefinition, party: &str) -> CampaignCohort {
     } else {
         CampaignCohort::Treatment
     }
+}
+fn creative_for(d: &CampaignDefinition, party: &str) -> Option<EditionRef> {
+    let ad = d.ad_plan.as_ref()?;
+    if cohort(d, party) != CampaignCohort::Treatment {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    for part in ["creative", d.campaign_id.as_str(), party] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    let b = hash.finalize();
+    let index = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize % ad.creatives.len();
+    let c = &ad.creatives[index];
+    Some(EditionRef {
+        id: c.id.clone(),
+        version: c.version,
+    })
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -163,6 +260,7 @@ impl CampaignVersion {
             crate::territories::check_id(&m.source.party_id)?;
             if m.source.account_version <= 0
                 || m.cohort != cohort(&self.definition, &m.source.party_id)
+                || m.creative != creative_for(&self.definition, &m.source.party_id)
             {
                 return Err(invalid("SALES_CAMPAIGN_MEMBER_INVALID"));
             }
@@ -192,6 +290,17 @@ impl CampaignVersion {
                 return Err(invalid("SALES_CAMPAIGN_TRANSITION_INVALID"));
             }
         }
+        let previous_ad = previous.and_then(|v| v.definition.ad_plan.as_ref());
+        if let Some(ad) = &d.ad_plan {
+            ad.validate_revision(previous_ad)?;
+            if previous_ad.is_some_and(|p| p.account_ref != ad.account_ref)
+                || previous.is_some_and(|p| previous_ad.is_some() && p.definition.budget.currency != d.budget.currency)
+            {
+                return Err(invalid("SALES_AD_SCOPE_IMMUTABLE"));
+            }
+        } else if previous_ad.is_some() {
+            return Err(invalid("SALES_AD_PLAN_RETAINED"));
+        }
         if d.suppressed_party_ids
             .iter()
             .any(|id| !segment.members.iter().any(|m| &m.party_id == id))
@@ -205,6 +314,7 @@ impl CampaignVersion {
             .map(|source| CampaignMember {
                 source: source.clone(),
                 cohort: cohort(&d, &source.party_id),
+                creative: creative_for(&d, &source.party_id),
             })
             .collect();
         let value = Self {
@@ -263,6 +373,7 @@ mod tests {
             control_bps: 5000,
             variant_name: "B".into(),
             suppressed_party_ids: vec!["party-a".into()],
+            ad_plan: None,
         };
         let first = CampaignVersion::publish(draft.clone(), None, None, &segment).unwrap();
         assert_eq!(first.members[0].cohort, CampaignCohort::Suppressed);
@@ -272,6 +383,30 @@ mod tests {
         let second = CampaignVersion::publish(next, Some(&first), Some(1), &segment).unwrap();
         assert_eq!(first.members, second.members);
         assert_eq!(first.definition.budget.minor_units, 12500);
+        let mut advertised = draft.clone();
+        advertised.control_bps = 0;
+        advertised.ad_plan = Some(AdPlan {
+            account_ref: "account-meta".into(),
+            starts_at: 1,
+            ends_at: 2,
+            daily_limit_minor: 100,
+            desired_status: AdDesiredStatus::Draft,
+            creatives: vec![AdCreative {
+                id: "creative-a".into(),
+                version: 1,
+                title: "First title".into(),
+                body: "First text".into(),
+            }],
+        });
+        let ad_first = CampaignVersion::publish(advertised.clone(), None, None, &segment).unwrap();
+        assert!(ad_first.members[0].creative.is_none());
+        assert_eq!(ad_first.members[1].creative.as_ref().unwrap().version, 1);
+        let ad = advertised.ad_plan.as_mut().unwrap();
+        ad.creatives[0].body = "Revised text".into();
+        assert!(CampaignVersion::publish(advertised.clone(), Some(&ad_first), Some(1), &segment).is_err());
+        advertised.ad_plan.as_mut().unwrap().creatives[0].version = 2;
+        let ad_second = CampaignVersion::publish(advertised, Some(&ad_first), Some(1), &segment).unwrap();
+        assert_eq!(ad_second.members[1].creative.as_ref().unwrap().version, 2);
         let mut wrong = draft;
         wrong.control_bps = 0;
         assert!(CampaignVersion::publish(wrong, Some(&first), Some(1), &segment).is_err());
