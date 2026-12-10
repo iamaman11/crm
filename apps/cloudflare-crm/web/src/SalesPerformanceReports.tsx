@@ -82,7 +82,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
   const members=useQuery(useCallback(async(signal:AbortSignal)=>isAdmin?allMembers(signal):[],[isAdmin]));
   const member=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
   const selectedRecipient=!members.stale&&!members.error?members.data?.find(m=>m.email===recipient&&m.active&&humanMember(m.email)):undefined;
-  const canSee=(r:SalesPerformanceReport)=>isAdmin||(!r.adminOnly&&(!r.recipientEmail||(!member.stale&&!member.error&&member.data?.active&&member.data.email===r.recipientEmail&&member.data.version===r.recipientMemberVersion)));
+  const canSee=(r:SalesPerformanceReport|undefined)=>!!r&&(isAdmin||(!r.adminOnly&&(!r.recipientEmail||(!member.stale&&!member.error&&member.data?.active&&member.data.email===r.recipientEmail&&member.data.version===r.recipientMemberVersion))));
   const [opened,setOpened]=useState(reportId);
   const [actualAfter,setActualAfter]=useState<SalesQuotaFactCursor>();
   const [forecastAfter,setForecastAfter]=useState("");
@@ -116,7 +116,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
   const code=report?.quota?.configuration?.target?.currencyCode;
   const visibleReports=!list.stale&&!list.error?list.data?.reports.filter(canSee):undefined;
   const comparison=!compare.stale&&!compare.error&&compare.data?.comparison?.baseline?.reportId===compareId&&
-    compare.data?.report?.reportId===opened&&canSee(compare.data.comparison.baseline)?compare.data?.comparison:undefined;
+    compare.data?.report?.reportId===opened&&canSee(compare.data.comparison?.baseline)?compare.data?.comparison:undefined;
   const delta=comparison?.delta;
   const bridge=comparison?.forecastBridge;
   const snapshotSource=(s:SalesForecastSource|undefined)=>s?<>
@@ -136,7 +136,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
         {live.moreForecastSources&&<p>Показана первая страница. Сохраните снимок для полной стабильной постраничной детализации.</p>}
       </section>}
       {isAdmin&&<form aria-label="Сохранение коммерческого отчёта" onSubmit={event=>{
-        event.preventDefault();const id=draftId;
+        event.preventDefault();if(recipient&&!selectedRecipient)return;const id=draftId;
         void mutation.runIntent(()=>prepareMutation(api.deals.saveSalesPerformanceReport,{
           reportId:id,name:name.trim(),quotaId,quotaVersion:version,adminOnly,...(selectedRecipient?{recipientEmail:selectedRecipient.email,recipientMemberVersion:selectedRecipient.version}:{}),precondition:{idempotencyKey:mutation.key}
         },id),async()=>{setName("");setDraftId(newId());open(id);await list.reload();});

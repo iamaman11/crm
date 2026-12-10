@@ -329,7 +329,15 @@ pub(super) fn digest(
 ) -> String {
     // Preserve the exact digest for legacy tenant-shared replay.
     let bytes = if let Some((email, version)) = recipient {
-        serde_json::to_vec(&(report_id, name, quota_id, quota_version, admin_only, email, version))
+        serde_json::to_vec(&(
+            report_id,
+            name,
+            quota_id,
+            quota_version,
+            admin_only,
+            email,
+            version,
+        ))
     } else if admin_only {
         serde_json::to_vec(&(report_id, name, quota_id, quota_version, true))
     } else {
@@ -393,8 +401,13 @@ pub(super) async fn save(
         JsValue::from_str(ctx.digest),
         JsValue::from_str(ctx.request_id),
         JsValue::from_str(ctx.actor),
-        report.recipient_email.as_deref().map_or(JsValue::NULL, JsValue::from_str),
-        report.recipient_member_version.map_or(JsValue::NULL, |v| JsValue::from_str(&v.to_string())),
+        report
+            .recipient_email
+            .as_deref()
+            .map_or(JsValue::NULL, JsValue::from_str),
+        report
+            .recipient_member_version
+            .map_or(JsValue::NULL, |v| JsValue::from_str(&v.to_string())),
     ]);
     let insert = format!(
         "INSERT INTO crm_sales_performance_reports(tenant,id,quota_id,quota_version,state,idem_key,idem_digest,request_id,actor) SELECT ?1,?8,?9,CAST(?10 AS INTEGER),?11,?12,?13,?14,?15 WHERE ({MEMBERSHIP} AND e.occurred_at_unix_nanos<=CAST(?5 AS INTEGER) AND o.sequence<=CAST(?6 AS INTEGER))=CAST(?7 AS INTEGER) AND (?16 IS NULL OR EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=?1 AND m.email=?16 AND m.active=1 AND m.version=CAST(?17 AS INTEGER))) ON CONFLICT(tenant,id) DO NOTHING"

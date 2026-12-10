@@ -580,7 +580,7 @@ impl SalesV2Service {
             )
             .await
             .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_READ_FAILED"))?
-                .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
+            .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
             let (status, delta) = report
                 .compare(&baseline)
                 .map_err(|e| ConnectError::internal(e.code))?;
@@ -2319,7 +2319,10 @@ impl sale_wire::DealService for SalesV2Service {
         let id = Self::id(&input.report_id)?;
         let quota_id = Self::id(&input.quota_id)?;
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
-        let recipient = match (input.recipient_email.as_deref(), input.recipient_member_version) {
+        let recipient = match (
+            input.recipient_email.as_deref(),
+            input.recipient_member_version,
+        ) {
             (None, None) => None,
             (Some(email), Some(version))
                 if !input.admin_only
@@ -2365,7 +2368,9 @@ impl sale_wire::DealService for SalesV2Service {
                     .map_err(|_| preparation())?
                     != Some(version)
                 {
-                    return Err(ConnectError::aborted("SALES_REPORT_RECIPIENT_VERSION_CONFLICT"));
+                    return Err(ConnectError::aborted(
+                        "SALES_REPORT_RECIPIENT_VERSION_CONFLICT",
+                    ));
                 }
             }
             let (mut report, sources, bridge_context) = self
