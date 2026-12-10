@@ -22,14 +22,29 @@ pub(super) async fn scheduled(event: ScheduledEvent, env: &Env, _ctx: ScheduleCo
         // A delayed Cron invocation must catch up to the actual clock, while
         // tests can advance the scheduled event into the future deterministically.
         let now = scheduled_nanos.max(super::now_nanos());
-        super::activity_automation::dispatch_scheduled(&db, now)
-            .await
-            .map_err(|error| worker::Error::RustError(format!("{error:?}")))
+        let automation = super::activity_automation::dispatch_scheduled(&db, now).await;
+        let report_delivery = super::sales_report_delivery::dispatch(&db, now).await;
+        Ok((automation, report_delivery))
     }
     .await;
     match result {
-        Ok(summary) => console_log!("CRM_AUTOMATION_SCHEDULED_DISPATCH: {:?}", summary),
-        Err(error) => console_error!("CRM_AUTOMATION_SCHEDULED_DISPATCH_FAILED: {:?}", error),
+        Ok((Ok(summary), Ok(()))) => {
+            console_log!("CRM_AUTOMATION_SCHEDULED_DISPATCH: {:?}", summary);
+            console_log!("CRM_SALES_REPORT_DELIVERY_SCHEDULED_DISPATCH: ok");
+        }
+        Ok((Err(automation), Ok(()))) => {
+            console_error!("CRM_AUTOMATION_SCHEDULED_DISPATCH_FAILED: {:?}", automation);
+            console_log!("CRM_SALES_REPORT_DELIVERY_SCHEDULED_DISPATCH: ok");
+        }
+        Ok((Ok(summary), Err(delivery))) => {
+            console_log!("CRM_AUTOMATION_SCHEDULED_DISPATCH: {:?}", summary);
+            console_error!("CRM_SALES_REPORT_DELIVERY_SCHEDULED_DISPATCH_FAILED: {:?}", delivery);
+        }
+        Ok((Err(automation), Err(delivery))) => {
+            console_error!("CRM_AUTOMATION_SCHEDULED_DISPATCH_FAILED: {:?}", automation);
+            console_error!("CRM_SALES_REPORT_DELIVERY_SCHEDULED_DISPATCH_FAILED: {:?}", delivery);
+        }
+        Err(error) => console_error!("CRM_SCHEDULED_DISPATCH_FAILED: {:?}", error),
     }
 }
 
