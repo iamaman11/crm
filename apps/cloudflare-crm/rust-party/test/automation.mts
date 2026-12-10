@@ -845,7 +845,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    });
    assert.equal(overdueRule.status,200,formatRpcFailure(overdueRule));
    const overdueSourceId="automation-overdue-source-"+suffix;
-   const overdueDueAtSeconds=BigInt(Math.floor((Date.now()-60_000)/1000));
+   const overdueDueAtSeconds=BigInt(Math.floor((Date.now()+30_000)/1000));
    const overdueSource=await fixtureRpc(dispatch,tasks.createTask,admin,{
      taskId:overdueSourceId,accountId,subject:"Original overdue task "+suffix,priority:2,
      dueAt:{seconds:overdueDueAtSeconds,nanos:0},
@@ -855,7 +855,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const previewOverdue=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
      ruleId:overdueRuleId,version:1n,overdueTaskId:overdueSourceId
    });
-   assert.equal(previewOverdue.status,200);assert.equal(previewOverdue.body.actionPlanned,true);
+   assert.equal(previewOverdue.status,200);assert.equal(previewOverdue.body.actionPlanned,false);
    assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,tenantB,{
      ruleId:overdueRuleId,version:1n,overdueTaskId:overdueSourceId
    })).status,404);
@@ -873,7 +873,6 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      "the D1 source guard must use the scheduled event time, not the wall clock");
    assert.equal(overdueRun.attempt_count,1);
    const overdueTaskId=String(overdueRun.task_id);
-   assert.equal(overdueTaskId,previewOverdue.body.taskId);
    assert.notEqual(overdueTaskId,overdueSourceId);
    const previewGenerated=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
      ruleId:overdueRuleId,version:1n,overdueTaskId:overdueTaskId
@@ -892,6 +891,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      taskId:concurrentSourceId,accountId,subject:"Overdue concurrent source",priority:2,
      dueAt:{seconds:1700000000n,nanos:0},precondition:key("concurrent-source")
    })).status,200);
+   const previewConcurrent=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:overdueRuleId,version:1n,overdueTaskId:concurrentSourceId
+   });
+   assert.equal(previewConcurrent.status,200);assert.equal(previewConcurrent.body.actionPlanned,true);
    const concurrentTicks=await Promise.all([0,1].map(()=>runScheduled({
      cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+60_000)
    })));
@@ -903,6 +906,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(concurrentRuns[0]?.status,"committed");
    assert.equal(concurrentRuns[0]?.attempt_count,1);
    const concurrentTaskId=String(concurrentRuns[0]?.task_id);
+   assert.equal(concurrentTaskId,previewConcurrent.body.taskId);
    assert.equal((await sql(
      "SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",
      "tenant-a",concurrentTaskId))[0]?.n,1);
@@ -1161,6 +1165,21 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,200);
    const simulationCounts=()=>sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_runs WHERE tenant='tenant-a') runs,(SELECT COUNT(*) FROM crm_activity_automation_run_requests WHERE tenant='tenant-a') requests,(SELECT COUNT(*) FROM crm_activity_task_records WHERE tenant='tenant-a') tasks,(SELECT COUNT(*) FROM crm_activity_task_receipts WHERE tenant='tenant-a') receipts,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id='tenant-a') audit");
    const beforeSimulation=await simulationCounts();
+   const draftRuleId="w10-unpublished-"+suffix;
+   const draftRequest={ruleId:draftRuleId,version:0n,
+     draft:{ruleId:draftRuleId,trigger:AutomationTrigger.DEAL_CREATED,enabled:true,
+       taskSubject:"Unpublished simulation",assigneeEmail:"native-a@example.test"},
+     deal:{dealId:"draft-deal-"+suffix,accountId,sourceVersion:1n}};
+   const draftPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,admin,draftRequest);
+   assert.equal(draftPreview.status,200,formatRpcFailure(draftPreview));
+   assert.equal(draftPreview.body.draft,true);assert.equal(draftPreview.body.version,1n);
+   assert.equal(draftPreview.body.actionPlanned,true);
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,viewer,draftRequest)).status,403);
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,admin,{
+     ...draftRequest,draft:{...draftRequest.draft,assigneeEmail:"missing-"+suffix+"@example.test"}
+   })).status,400);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_rules WHERE tenant=? AND id=?","tenant-a",draftRuleId))[0]?.n,0);
+   assert.deepEqual(await simulationCounts(),beforeSimulation);
    const simulatedYes=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
      ruleId:yes,version:1n,deal:{dealId,accountId,sourceVersion:1n}
    });

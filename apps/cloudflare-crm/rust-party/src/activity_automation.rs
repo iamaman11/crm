@@ -706,21 +706,7 @@ pub(super) async fn get_receipt(
 ) -> Result<Option<d1_write::Receipt>, ConnectError> {
     receipt(db, tenant, key).await.map_err(|_| storage())
 }
-pub(super) async fn put(
-    db: &D1Database,
-    principal: &access::Actor,
-    mut input: RuleInput,
-    key: &str,
-    expected: Option<i64>,
-    request_id: &str,
-) -> Result<RuleSaved, ConnectError> {
-    let tenant = &principal.tenant;
-    let next_version = match expected {
-        Some(current) => current.checked_add(1),
-        None => Some(1),
-    }
-    .filter(|version| *version > 0)
-    .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_RULE_VERSION_INVALID"))?;
+fn normalize_rule(input: &mut RuleInput, version: i64) -> Result<AutomationRule, ConnectError> {
     if !input.schedule_timezone.is_empty() || !input.schedule_local_start.is_empty() {
         let start = resolve_schedule_local(&input.schedule_local_start, &input.schedule_timezone)?;
         if input.schedule_start_millis != 0 && input.schedule_start_millis != start {
@@ -728,13 +714,15 @@ pub(super) async fn put(
         }
         input.schedule_start_millis = start;
     }
-    let _checked = check(&input, next_version)?;
-    let hash = digest(&input, expected)?;
-    let schedule_occurrences_json =
-        serde_json::to_string(&calendar_occurrences(&input)?).map_err(|_| storage())?;
-    if let Some(prior) = receipt(db, tenant, key).await.map_err(|_| storage())? {
-        return saved_receipt(prior, &hash, &input.rule_id, true);
-    }
+    check(input, version)
+}
+
+/// Read-only dependency validation shared by draft simulation and publication.
+async fn validate_dependencies(
+    db: &D1Database,
+    tenant: &str,
+    input: &RuleInput,
+) -> Result<(), ConnectError> {
     if input.enabled
         && !super::access_members::valid_assignee(db, tenant, &input.assignee_email)
             .await
@@ -800,6 +788,32 @@ pub(super) async fn put(
             }
         }
     }
+    Ok(())
+}
+
+pub(super) async fn put(
+    db: &D1Database,
+    principal: &access::Actor,
+    mut input: RuleInput,
+    key: &str,
+    expected: Option<i64>,
+    request_id: &str,
+) -> Result<RuleSaved, ConnectError> {
+    let tenant = &principal.tenant;
+    let next_version = match expected {
+        Some(current) => current.checked_add(1),
+        None => Some(1),
+    }
+    .filter(|version| *version > 0)
+    .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_RULE_VERSION_INVALID"))?;
+    let _checked = normalize_rule(&mut input, next_version)?;
+    let hash = digest(&input, expected)?;
+    let schedule_occurrences_json =
+        serde_json::to_string(&calendar_occurrences(&input)?).map_err(|_| storage())?;
+    if let Some(prior) = receipt(db, tenant, key).await.map_err(|_| storage())? {
+        return saved_receipt(prior, &hash, &input.rule_id, true);
+    }
+    validate_dependencies(db, tenant, &input).await?;
     let insert = expected.is_none();
     let is_deal_changed = input.trigger == "deal_changed";
     let is_case_assignment_changed = input.trigger == "case_assignment_changed";
@@ -1205,7 +1219,9 @@ pub(super) enum PreviewSource<'a> {
 }
 
 pub(super) struct RulePreview {
-    pub rule: RuleRow,
+    pub rule: RuleInput,
+    pub version: i64,
+    pub draft: bool,
     pub plan: Option<crm_activities::automation::PlannedAutomationTask>,
     pub synthetic: bool,
     pub current_revision: bool,
@@ -1220,13 +1236,38 @@ pub(super) async fn simulate(
     rule_name: &str,
     version: i64,
     source: PreviewSource<'_>,
+    draft_input: Option<RuleInput>,
 ) -> Result<RulePreview, ConnectError> {
     let tenant = &principal.tenant;
     let id = rule_id(rule_name)?;
-    let rule = get_version(db, tenant, id.as_str(), version)
-        .await?
-        .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RULE_NOT_FOUND"))?;
-    let domain = check(&wire_input(&rule), version)?;
+    let draft = draft_input.is_some();
+    let (rule, version, domain) = if let Some(mut input) = draft_input {
+        if principal.role != "admin" || principal.scope_grant_id.is_some() {
+            return Err(ConnectError::permission_denied("AUTOMATION_DRAFT_ADMIN_REQUIRED"));
+        }
+        if input.rule_id != rule_name || version < 0 {
+            return Err(invalid("ACTIVITIES_AUTOMATION_RULE_INVALID"));
+        }
+        let current = get(db, tenant, id.as_str()).await?;
+        if current.as_ref().map_or(0, |row| row.version) != version {
+            return Err(ConnectError::aborted(
+                "ACTIVITIES_AUTOMATION_RULE_VERSION_CONFLICT",
+            ));
+        }
+        let next = version
+            .checked_add(1)
+            .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_RULE_VERSION_INVALID"))?;
+        let domain = normalize_rule(&mut input, next)?;
+        validate_dependencies(db, tenant, &input).await?;
+        (input, next, domain)
+    } else {
+        let row = get_version(db, tenant, id.as_str(), version)
+            .await?
+            .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_RULE_NOT_FOUND"))?;
+        let input = wire_input(&row);
+        let domain = check(&input, version)?;
+        (input, version, domain)
+    };
     let now = now_nanos();
     let synthetic = !matches!(
         &source,
@@ -1264,7 +1305,7 @@ pub(super) async fn simulate(
                 && occurrence_millis >= start
                 && occurrence_millis <= 8_000_000_000_000
                 && if rule.schedule_calendar_frequency > 0 {
-                    calendar_occurrences(&wire_input(&rule))?.contains(&occurrence_millis)
+                    calendar_occurrences(&rule)?.contains(&occurrence_millis)
                 } else {
                     occurrence_millis == start
                         || (interval > 0 && (occurrence_millis - start) % interval == 0)
@@ -1337,23 +1378,29 @@ pub(super) async fn simulate(
         ),
     }
     .map_err(|error| invalid_code(error.code))?;
-    let current_revision = get(db, tenant, id.as_str())
-        .await?
-        .is_some_and(|current| current.version == version);
-    let publisher_authorized = bind(
-        db,
-        "SELECT version FROM crm_activity_automation_rule_authority WHERE tenant=? AND rule_id=? AND version=?",
-        &[
-            JsValue::from_str(tenant),
-            JsValue::from_str(id.as_str()),
-            JsValue::from_f64(version as f64),
-        ],
-    )
-    .map_err(|_| storage())?
-    .first::<serde_json::Value>(None)
-    .await
-    .map_err(|_| storage())?
-    .is_some();
+    let current_revision = !draft
+        && get(db, tenant, id.as_str())
+            .await?
+            .is_some_and(|current| current.version == version);
+    let publisher_authorized = if draft {
+        // The signed admin is only a prospective publisher, not a publication.
+        true
+    } else {
+        bind(
+            db,
+            "SELECT version FROM crm_activity_automation_rule_authority WHERE tenant=? AND rule_id=? AND version=?",
+            &[
+                JsValue::from_str(tenant),
+                JsValue::from_str(id.as_str()),
+                JsValue::from_f64(version as f64),
+            ],
+        )
+        .map_err(|_| storage())?
+        .first::<serde_json::Value>(None)
+        .await
+        .map_err(|_| storage())?
+        .is_some()
+    };
     let assignee_active = super::access_members::valid_assignee(db, tenant, &rule.assignee_email)
         .await
         .map_err(|_| storage())?;
@@ -1376,6 +1423,8 @@ pub(super) async fn simulate(
     }
     Ok(RulePreview {
         rule,
+        version,
+        draft,
         plan,
         synthetic,
         current_revision,

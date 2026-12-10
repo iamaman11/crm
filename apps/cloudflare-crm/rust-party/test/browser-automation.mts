@@ -101,14 +101,14 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const revisions=page.getByRole("region",{name:"Версии правила"});
    await page.getByRole("button",{name:"Редактировать",exact:true}).click();
    await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle+" v2");
-   await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
+   await mutation(page.getByRole("button",{name:"Сохранить новую версию",exact:true}),AutomationService.method.putAutomationRule);
    await expect(page.getByRole("region",{name:"Правила автоматизации"}).getByText(autoTitle+" v2",{exact:true})).toBeVisible();
    await revisions.getByRole("button",{name:"Сравнить версии",exact:true}).click();
    await expect(revisions).toContainText("Версия 1 → текущая 2");
    await expect(revisions).toContainText(autoTitle+" → "+autoTitle+" v2");
    await revisions.getByRole("button",{name:"Восстановить в редакторе",exact:true}).click();
    await expect(page.getByLabel("Название новой задачи",{exact:true})).toHaveValue(autoTitle);
-   await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
+   await mutation(page.getByRole("button",{name:"Сохранить новую версию",exact:true}),AutomationService.method.putAutomationRule);
    await expect(page.getByRole("region",{name:"Правила автоматизации"}).getByText(autoTitle,{exact:true})).toBeVisible();
    await revisions.getByRole("button",{name:"Сравнить версии",exact:true}).click();
    await revisions.getByLabel("Номер версии для сравнения").fill("1");

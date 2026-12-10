@@ -112,16 +112,30 @@ impl auto_wire::AutomationService for AutomationV2Service {
         } else {
             automation::PreviewSource::Overdue(&input.overdue_task_id)
         };
+        let draft = if let Some(draft) = input.draft.as_option() {
+            if self.actor.role != "admin" || self.actor.scope_grant_id.is_some() {
+                return Err(ConnectError::permission_denied("AUTOMATION_DRAFT_ADMIN_REQUIRED"));
+            }
+            if draft.precondition.as_option().is_some() {
+                return Err(ConnectError::invalid_argument(
+                    "AUTOMATION_DRAFT_PRECONDITION_NOT_ALLOWED",
+                ));
+            }
+            Some(Self::rule_input(draft.clone())?)
+        } else {
+            None
+        };
         let preview = automation::simulate(
             &self.d1()?,
             &self.actor,
             &input.rule_id,
             input.version,
             source,
+            draft,
         )
         .await?;
         use auto_wire::AutomationSimulationEligibility as Eligibility;
-        let eligibility = if preview.rule.enabled != 1 {
+        let eligibility = if !preview.rule.enabled {
             Eligibility::AUTOMATION_SIMULATION_ELIGIBILITY_RULE_DISABLED
         } else if preview.plan.is_some() {
             Eligibility::AUTOMATION_SIMULATION_ELIGIBILITY_ELIGIBLE
@@ -140,7 +154,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
             .is_some_and(|plan| plan.condition_outcome == ConditionOutcome::Matched);
         let mut response = auto_wire::SimulateAutomationRuleResponse {
             rule_id: preview.rule.rule_id,
-            version: preview.rule.version,
+            version: preview.version,
+            draft: preview.draft,
             synthetic: preview.synthetic,
             eligibility: eligibility.into(),
             action_planned,
@@ -188,105 +203,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             .and_then(|p| p.expected_version)
             .is_none();
         let (key, expected) = wire_precondition(input.precondition.as_option(), create)?;
-        let trigger = match input.trigger {
-            buffa::EnumValue::Known(
-                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_INTERACTION_CREATED,
-            ) => "interaction_created",
-            buffa::EnumValue::Known(
-                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_OVERDUE,
-            ) => "task_overdue",
-            buffa::EnumValue::Known(
-                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CREATED,
-            ) => "deal_created",
-            buffa::EnumValue::Known(
-                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
-            ) => "deal_changed",
-            buffa::EnumValue::Known(
-                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED,
-            ) => "case_assignment_changed",
-            buffa::EnumValue::Known(
-                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED,
-            ) => "health_threshold_crossed",
-            buffa::EnumValue::Known(
-                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED,
-            ) => "task_assignment_changed",
-            buffa::EnumValue::Known(
-                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
-            ) => "schedule_due",
-            buffa::EnumValue::Known(
-                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_IMPORT_FINISHED,
-            ) => "import_finished",
-            _ => {
-                return Err(ConnectError::invalid_argument(
-                    "ACTIVITIES_AUTOMATION_TRIGGER_NOT_ENABLED",
-                ));
-            }
-        };
-        let policy = input.approval_policy.as_option();
-        use auto_wire::AutomationApprovalMode as Mode;
-        let approval_mode = match policy.map(|value| value.mode) {
-            None | Some(buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_UNSPECIFIED)) => {
-                "none"
-            }
-            Some(buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_SINGLE)) => "single",
-            Some(buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_SERIAL)) => "serial",
-            Some(buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_PARALLEL)) => "parallel",
-            _ => {
-                return Err(ConnectError::invalid_argument(
-                    "ACTIVITIES_AUTOMATION_APPROVAL_POLICY_INVALID",
-                ));
-            }
-        };
-        let row = automation::RuleInput {
-            rule_id: input.rule_id,
-            trigger: trigger.into(),
-            enabled: input.enabled,
-            task_subject: input.task_subject,
-            assignee_email: input.assignee_email,
-            due_after_seconds: input.due_after_seconds,
-            approval_mode: approval_mode.into(),
-            first_approver: policy
-                .map(|value| value.first_approver.clone())
-                .unwrap_or_default(),
-            second_approver: policy
-                .map(|value| value.second_approver.clone())
-                .unwrap_or_default(),
-            approval_delay_seconds: policy.map(|value| value.delay_seconds).unwrap_or_default(),
-            approval_expiry_seconds: policy.map(|value| value.expiry_seconds).unwrap_or_default(),
-            approval_join_any: if policy.is_some_and(|value| value.join_any) {
-                1
-            } else {
-                0
-            },
-            approval_escalation_slot: policy.map(|value| value.escalation_slot).unwrap_or_default(),
-            approval_escalation_approver: policy
-                .map(|value| value.escalation_approver.clone())
-                .unwrap_or_default(),
-            approval_escalation_after_seconds: policy
-                .map(|value| value.escalation_after_seconds)
-                .unwrap_or_default(),
-            conditions_json: Self::conditions_input(input.conditions.as_option())?,
-            wait_after_seconds: input.wait_after_seconds,
-            retry_attempt_limit: input.retry_attempt_limit,
-            retry_delay_seconds: input.retry_delay_seconds,
-            wait_calendar_id: input.wait_calendar_id,
-            wait_calendar_version: input.wait_calendar_version,
-            schedule_account_id: input.schedule_account_id,
-            import_account_id: input.import_account_id,
-            schedule_start_millis: input.schedule_start_millis,
-            schedule_interval_seconds: input.schedule_interval_seconds,
-            schedule_calendar_frequency: match input.schedule_calendar_frequency {
-                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_UNSPECIFIED) => 0,
-                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_DAILY) => 1,
-                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_WEEKLY) => 2,
-                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_MONTHLY) => 3,
-                _ => return Err(ConnectError::invalid_argument("AUTOMATION_SCHEDULE_CALENDAR_INVALID")),
-            },
-            schedule_calendar_interval: input.schedule_calendar_interval,
-            schedule_calendar_count: input.schedule_calendar_count,
-            schedule_timezone: input.schedule_timezone,
-            schedule_local_start: input.schedule_local_start,
-        };
+        let row = Self::rule_input(input)?;
         let saved = automation::put(
             &self.d1()?,
             &self.actor,
@@ -643,6 +560,110 @@ impl auto_wire::AutomationService for AutomationV2Service {
 }
 
 impl AutomationV2Service {
+    fn rule_input(
+        input: auto_wire::PutAutomationRuleRequest,
+    ) -> Result<automation::RuleInput, ConnectError> {
+        let trigger = match input.trigger {
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_INTERACTION_CREATED,
+            ) => "interaction_created",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_OVERDUE,
+            ) => "task_overdue",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CREATED,
+            ) => "deal_created",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_DEAL_CHANGED,
+            ) => "deal_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_CASE_ASSIGNMENT_CHANGED,
+            ) => "case_assignment_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_HEALTH_THRESHOLD_CROSSED,
+            ) => "health_threshold_crossed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_TASK_ASSIGNMENT_CHANGED,
+            ) => "task_assignment_changed",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_SCHEDULE_DUE,
+            ) => "schedule_due",
+            buffa::EnumValue::Known(
+                auto_wire::AutomationTrigger::AUTOMATION_TRIGGER_IMPORT_FINISHED,
+            ) => "import_finished",
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "ACTIVITIES_AUTOMATION_TRIGGER_NOT_ENABLED",
+                ));
+            }
+        };
+        let policy = input.approval_policy.as_option();
+        use auto_wire::AutomationApprovalMode as Mode;
+        let approval_mode = match policy.map(|value| value.mode) {
+            None | Some(buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_UNSPECIFIED)) => {
+                "none"
+            }
+            Some(buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_SINGLE)) => "single",
+            Some(buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_SERIAL)) => "serial",
+            Some(buffa::EnumValue::Known(Mode::AUTOMATION_APPROVAL_MODE_PARALLEL)) => "parallel",
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "ACTIVITIES_AUTOMATION_APPROVAL_POLICY_INVALID",
+                ));
+            }
+        };
+        Ok(automation::RuleInput {
+            rule_id: input.rule_id,
+            trigger: trigger.into(),
+            enabled: input.enabled,
+            task_subject: input.task_subject,
+            assignee_email: input.assignee_email,
+            due_after_seconds: input.due_after_seconds,
+            approval_mode: approval_mode.into(),
+            first_approver: policy
+                .map(|value| value.first_approver.clone())
+                .unwrap_or_default(),
+            second_approver: policy
+                .map(|value| value.second_approver.clone())
+                .unwrap_or_default(),
+            approval_delay_seconds: policy.map(|value| value.delay_seconds).unwrap_or_default(),
+            approval_expiry_seconds: policy.map(|value| value.expiry_seconds).unwrap_or_default(),
+            approval_join_any: if policy.is_some_and(|value| value.join_any) {
+                1
+            } else {
+                0
+            },
+            approval_escalation_slot: policy.map(|value| value.escalation_slot).unwrap_or_default(),
+            approval_escalation_approver: policy
+                .map(|value| value.escalation_approver.clone())
+                .unwrap_or_default(),
+            approval_escalation_after_seconds: policy
+                .map(|value| value.escalation_after_seconds)
+                .unwrap_or_default(),
+            conditions_json: Self::conditions_input(input.conditions.as_option())?,
+            wait_after_seconds: input.wait_after_seconds,
+            retry_attempt_limit: input.retry_attempt_limit,
+            retry_delay_seconds: input.retry_delay_seconds,
+            wait_calendar_id: input.wait_calendar_id,
+            wait_calendar_version: input.wait_calendar_version,
+            schedule_account_id: input.schedule_account_id,
+            import_account_id: input.import_account_id,
+            schedule_start_millis: input.schedule_start_millis,
+            schedule_interval_seconds: input.schedule_interval_seconds,
+            schedule_calendar_frequency: match input.schedule_calendar_frequency {
+                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_UNSPECIFIED) => 0,
+                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_DAILY) => 1,
+                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_WEEKLY) => 2,
+                buffa::EnumValue::Known(auto_wire::AutomationCalendarFrequency::AUTOMATION_CALENDAR_FREQUENCY_MONTHLY) => 3,
+                _ => return Err(ConnectError::invalid_argument("AUTOMATION_SCHEDULE_CALENDAR_INVALID")),
+            },
+            schedule_calendar_interval: input.schedule_calendar_interval,
+            schedule_calendar_count: input.schedule_calendar_count,
+            schedule_timezone: input.schedule_timezone,
+            schedule_local_start: input.schedule_local_start,
+        })
+    }
+
     fn conditions_input(
         value: Option<&auto_wire::AutomationConditions>,
     ) -> std::result::Result<String, ConnectError> {

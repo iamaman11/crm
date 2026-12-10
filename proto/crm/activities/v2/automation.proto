@@ -503,6 +503,9 @@ message SimulateAutomationRuleRequest {
   optional int64 schedule_occurrence_millis = 9;
   // Read an existing Task; no owner event is emitted.
   string overdue_task_id = 10;
+  // Admin-only uncommitted authoring input. No mutation precondition.
+  // version is the current head (zero for a new rule); result is prospective.
+  PutAutomationRuleRequest draft = 11;
 }
 enum AutomationSimulationEligibility {
   AUTOMATION_SIMULATION_ELIGIBILITY_UNSPECIFIED = 0;
@@ -530,6 +533,7 @@ message SimulateAutomationRuleResponse {
   bool publisher_authorized = 15;
   bool assignee_active = 16;
   bool approvers_active = 17;
+  bool draft = 18;
 }
 service AutomationService {
   rpc SimulateAutomationRule(SimulateAutomationRuleRequest) returns (SimulateAutomationRuleResponse) {
