@@ -105,9 +105,9 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
     refresh:async marker=>{open(marker.resourceId);await list.reload();}
   });
   const pending=mutation.busy||mutation.pending;
-  const report=saved.data?.report;
+  const report=!saved.stale&&!saved.error&&saved.data?.report?.reportId===opened?saved.data.report:undefined;
   const code=report?.quota?.configuration?.target?.currencyCode;
-  const comparison=compare.data?.comparison?.baseline?.reportId===compareId&&
+  const comparison=!compare.stale&&!compare.error&&compare.data?.comparison?.baseline?.reportId===compareId&&
     compare.data?.report?.reportId===opened?compare.data?.comparison:undefined;
   const delta=comparison?.delta;
   const bridge=comparison?.forecastBridge;

@@ -1280,7 +1280,18 @@ async function verifyOrdersBrowser(f:Fixture,longOrderId:string){
       await page.reload();
       await page.getByRole("heading",{name:"Заказы",exact:true}).waitFor();
       await assertEconomics(page,false);
-      console.log(JSON.stringify({event:"crm.browser.order-economics",result:"PASS",desktop:true,mobile:true,reload:true,viewer_export_hidden:true,admin_export:true,period_comparison:true}));
+      const bookmarkLink=page.getByRole("link",{name:"Постоянная ссылка на фильтр экономики",exact:true});
+      const savedHref=await bookmarkLink.getAttribute("href");
+      assert.ok(savedHref);
+      await bookmarkLink.click();
+      await page.waitForURL(url=>url.hash===savedHref);
+      await page.getByRole("heading",{name:"Изменения относительно предшествующего периода",exact:true}).waitFor();
+      await page.reload();
+      await page.getByRole("heading",{name:"Изменения относительно предшествующего периода",exact:true}).waitFor();
+      await page.getByRole("link",{name:orderId,exact:true}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"Скачать экономику CSV",exact:true}).count(),0);
+      assert.equal(await page.getByRole("checkbox",{name:"Сравнить с предшествующим периодом той же длительности"}).isChecked(),true);
+      console.log(JSON.stringify({event:"crm.browser.order-economics",result:"PASS",desktop:true,mobile:true,reload:true,viewer_export_hidden:true,admin_export:true,period_comparison:true,bookmark_reopened:true}));
     }finally{await viewerContext.close();}
   }finally{await browser.close();}
 }

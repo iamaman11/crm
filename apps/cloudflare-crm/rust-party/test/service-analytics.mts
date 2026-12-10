@@ -186,6 +186,14 @@ export async function verifyBrowserServiceAnalytics({page,sql,tenantA,caseId,che
   await expect(report.getByRole("region",{name:"Сравнение периодов обращений",exact:true})).toBeVisible();
   const bookmark=await report.getByRole("link",{name:"Постоянная ссылка на фильтр обращений",exact:true}).getAttribute("href");
   assert.ok(bookmark?.includes("report=1")&&bookmark.includes("compare=1"));
+  await report.getByRole("link",{name:"Постоянная ссылка на фильтр обращений",exact:true}).click();
+  await page.waitForURL(url=>url.hash===bookmark);
+  await expect(report.getByRole("region",{name:"Сравнение периодов обращений",exact:true})).toBeVisible();
+  await reloadDocument();
+  await expect(report.getByRole("region",{name:"Сравнение периодов обращений",exact:true})).toBeVisible();
+  await expect(report.getByLabel("Отчёт: очередь",{exact:true})).toHaveValue(String(row.queue_id));
+  await expect(report.getByRole("checkbox",{name:"Сравнить события с предшествующим периодом той же длительности"})).toBeChecked();
+  checkpoint("service-analytics-bookmark-reload-current-policy");
   const link=report.getByRole("link",{name:"Источник: "+String(row.subject),exact:true});
   await expect(link).toBeVisible();await expect(link).toHaveAttribute("href","#service?caseId="+encodeURIComponent(caseId));
   await link.click();
