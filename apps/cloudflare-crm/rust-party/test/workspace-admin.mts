@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {AdministrativeAuditScope,CompiledPermission,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
-import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {formatRpcFailure} from "../../scripts/rpc-error-response.mts";
 
@@ -136,9 +136,9 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.deepEqual((await fixtureRpc(dispatch,service.listAdministrativeAudit,admin,{
     scope:AdministrativeAuditScope.AUTOMATION,operationId:publicationId
   })).body.events,[]);
-  const foreignSearch=await fixtureRpc(dispatch,service.listAdministrativeAudit,tenantB,{operationId:auditId});
+  const foreignSearch=await fixtureRpcRace(dispatch,service.listAdministrativeAudit,tenantB,{operationId:auditId});
   assert.ok(foreignSearch.status===200||foreignSearch.status===403);
-  if(foreignSearch.status===200)assert.deepEqual(foreignSearch.body.events,[]);
+  if(foreignSearch.status===200)assert.deepEqual(foreignSearch.body?.events,[]);
   assert.equal((await fixtureRpcError(dispatch,service.listAdministrativeAudit,admin,{operationId:"x".repeat(201)})).status,400);
   const firstAudit=await fixtureRpc(dispatch,service.listAdministrativeAudit,admin,{
     scope:AdministrativeAuditScope.ACCESS,page:{pageSize:1}
