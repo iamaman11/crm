@@ -4442,7 +4442,7 @@ pub(super) async fn prepare_privacy_export_row_dispositions(
                     || items[0] != item
                     || chunks.len() != 2
                     || chunks[0].chunk_index != 0
-                    || chunks[1].chunk_index != index
+                    || chunks[1].chunk_index != i64::from(index)
                 {
                     return Err(invalid());
                 }
