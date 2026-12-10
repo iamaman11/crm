@@ -135,7 +135,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
         &self,
         _ctx: RequestContext,
         req: ServiceRequest<'_, auto_wire::PublishAutomationDraftRequest>,
-    ) -> ServiceResult<auto_wire::PutAutomationRuleResponse> {
+    ) -> ServiceResult<auto_wire::PublishAutomationDraftResponse> {
         let input = req.to_owned_message();
         let create = input
             .precondition
@@ -166,7 +166,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             &self.request_id,
         )
         .await?;
-        RpcResponse::ok(auto_wire::PutAutomationRuleResponse {
+        RpcResponse::ok(auto_wire::PublishAutomationDraftResponse {
             rule: Some(Self::rule(&saved.rule)?).into(),
             receipt: Some(core_v2::MutationReceipt {
                 request_id: self.request_id.clone(),

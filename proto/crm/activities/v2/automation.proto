@@ -263,6 +263,11 @@ message ListAutomationDraftsResponse {
   repeated AutomationDraft drafts = 1;
   crm.core.v2.PageInfo page_info = 2;
 }
+message PublishAutomationDraftResponse {
+  AutomationRule rule = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+
 message PublishAutomationDraftRequest {
   string rule_id = 1;
   int64 draft_version = 2;
@@ -586,7 +591,7 @@ service AutomationService {
   rpc ListAutomationDrafts(ListAutomationDraftsRequest) returns (ListAutomationDraftsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
-  rpc PublishAutomationDraft(PublishAutomationDraftRequest) returns (PutAutomationRuleResponse) {
+  rpc PublishAutomationDraft(PublishAutomationDraftRequest) returns (PublishAutomationDraftResponse) {
     option idempotency_level = IDEMPOTENT;
   }
   rpc SimulateAutomationRule(SimulateAutomationRuleRequest) returns (SimulateAutomationRuleResponse) {
