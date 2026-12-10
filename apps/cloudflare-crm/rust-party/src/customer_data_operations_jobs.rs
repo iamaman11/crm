@@ -4201,7 +4201,8 @@ pub(super) async fn prepare_privacy_export_row_dispositions(
         PrivacyOwnerOutcomeStatus, encode_owner_action_attempt_state,
         encode_owner_action_outcome_state,
     };
-    let invalid = || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_EXPORT_EVIDENCE_INVALID".into());
+    let invalid =
+        || worker::Error::RustError("CUSTOMER_DATA_PRIVACY_EXPORT_EVIDENCE_INVALID".into());
     let mut states = Vec::new();
     let mut settled = BTreeSet::new();
     let mut after = String::new();
@@ -4231,7 +4232,8 @@ pub(super) async fn prepare_privacy_export_row_dispositions(
         .results::<PrivacySelectionRow>()?;
         let terminal = rows.len() < 100;
         for row in rows {
-            let item = decode_export_selection_item_state(row.state.as_bytes()).map_err(sdk_error)?;
+            let item =
+                decode_export_selection_item_state(row.state.as_bytes()).map_err(sdk_error)?;
             if item.job_id().as_str() != row.job_id
                 || item.party_id().as_str() != party_id
                 || item.manifest_position() != row.manifest_position
@@ -4243,11 +4245,9 @@ pub(super) async fn prepare_privacy_export_row_dispositions(
             after = row.job_id.clone();
             let index = row.execution.chunk_index.ok_or_else(invalid)?;
             let chunk_id = export_row_chunk_id(tenant, &item, index);
-            let stage_id = PartyExportExecutionStageId::for_job_position(
-                item.job_id(),
-                item.manifest_position(),
-            )
-            .map_err(sdk_error)?;
+            let stage_id =
+                PartyExportExecutionStageId::for_job_position(item.job_id(), item.manifest_position())
+                    .map_err(sdk_error)?;
             let find = |kind: &str, id: &str, action| {
                 retention.items().iter().find(|entry| {
                     entry.owner_module_id().as_str() == MODULE_ID

@@ -305,13 +305,26 @@ CREATE TRIGGER crm_identity_unmerge_link_review_create_guard
 CREATE INDEX crm_privacy_party_minimization_export_fence
  ON crm_privacy_case_completions(tenant,json_extract(party_state,'$.party_id'),
    json_extract(party_state,'$.source_version')) WHERE party_state IS NOT NULL;
+CREATE TABLE crm_privacy_export_row_dispositions (
+ tenant TEXT NOT NULL,
+ job_id TEXT NOT NULL,
+ manifest_position INTEGER NOT NULL,
+ chunk_index INTEGER NOT NULL CHECK(chunk_index>0),
+ case_id TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(json_valid(state)),
+ PRIMARY KEY(tenant,job_id,manifest_position),
+ UNIQUE(tenant,job_id,chunk_index),
+ FOREIGN KEY(tenant,job_id,manifest_position) REFERENCES crm_customer_data_export_selection(tenant,job_id,manifest_position),
+ FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_completions(tenant,case_id)
+);
 CREATE VIEW crm_customer_data_stale_privacy_export_jobs AS
  SELECT DISTINCT s.tenant,s.job_id FROM crm_customer_data_export_selection s
  JOIN crm_customer_data_export_jobs j ON j.tenant=s.tenant AND j.id=s.job_id
  JOIN crm_privacy_case_completions f ON f.tenant=s.tenant AND f.party_state IS NOT NULL
    AND json_extract(f.party_state,'$.party_id')=s.party_id
    AND s.party_resource_version<=json_extract(f.party_state,'$.source_version')
- WHERE json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL;
+ WHERE json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL
+ UNION SELECT tenant,job_id FROM crm_privacy_export_row_dispositions;
 
 CREATE TRIGGER crm_customer_data_export_privacy_stale_selection_guard
  BEFORE INSERT ON crm_customer_data_export_selection
@@ -382,18 +395,6 @@ CREATE TRIGGER crm_customer_data_source_privacy_stale_finalize_guard
 -- Only the original Privacy completion transaction authorizes deletion.
 ALTER TABLE crm_privacy_case_completions ADD COLUMN export_rows_state TEXT NOT NULL DEFAULT '[]'
  CHECK(json_valid(export_rows_state) AND json_type(export_rows_state)='array');
-CREATE TABLE crm_privacy_export_row_dispositions (
- tenant TEXT NOT NULL,
- job_id TEXT NOT NULL,
- manifest_position INTEGER NOT NULL,
- chunk_index INTEGER NOT NULL CHECK(chunk_index>0),
- case_id TEXT NOT NULL,
- state TEXT NOT NULL CHECK(json_valid(state)),
- PRIMARY KEY(tenant,job_id,manifest_position),
- UNIQUE(tenant,job_id,chunk_index),
- FOREIGN KEY(tenant,job_id,manifest_position) REFERENCES crm_customer_data_export_selection(tenant,job_id,manifest_position),
- FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_completions(tenant,case_id)
-);
 CREATE TRIGGER crm_privacy_export_row_disposition_completion_guard
  BEFORE INSERT ON crm_privacy_case_completions WHEN json_array_length(NEW.export_rows_state)>0 BEGIN
  SELECT CASE WHEN json_extract(NEW.prior_state,'$.kind')!='erasure'
@@ -516,12 +517,3 @@ CREATE TRIGGER crm_privacy_export_row_disposition_apply
   json_extract(x.value,'$.chunk_id'),datetime('now'),NEW.request_id,NEW.actor FROM json_each(NEW.export_rows_state) x;
  END;
 
-DROP VIEW crm_customer_data_stale_privacy_export_jobs;
-CREATE VIEW crm_customer_data_stale_privacy_export_jobs AS
- SELECT DISTINCT s.tenant,s.job_id FROM crm_customer_data_export_selection s
- JOIN crm_customer_data_export_jobs j ON j.tenant=s.tenant AND j.id=s.job_id
- JOIN crm_privacy_case_completions f ON f.tenant=s.tenant AND f.party_state IS NOT NULL
-   AND json_extract(f.party_state,'$.party_id')=s.party_id
-   AND s.party_resource_version<=json_extract(f.party_state,'$.source_version')
- WHERE json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL
- UNION SELECT tenant,job_id FROM crm_privacy_export_row_dispositions;

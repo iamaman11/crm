@@ -1331,6 +1331,13 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   const oldCsv=await readCsv(exportId,oldExport.chunkCount);
   assert.ok(oldCsv.includes("Personal import name")&&oldCsv.includes("Other customer name"));
   const oldExportBytes=await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? ORDER BY chunk_index",tenant,exportId);
+  const oldExportStages=await sql("SELECT * FROM crm_customer_data_export_stages WHERE tenant=? AND job_id=? ORDER BY manifest_position",tenant,exportId);
+  const oldExportOutcomes=await sql("SELECT * FROM crm_customer_data_export_outcomes WHERE tenant=? AND job_id=? ORDER BY manifest_position",tenant,exportId);
+  const [ownExportRow]=await sql("SELECT s.manifest_position,json_extract(e.state,'$.stage_id') AS stage_id,json_extract(o.state,'$.artifact_chunk_index') AS chunk_index FROM crm_customer_data_export_selection s JOIN crm_customer_data_export_stages e ON e.tenant=s.tenant AND e.job_id=s.job_id AND e.manifest_position=s.manifest_position JOIN crm_customer_data_export_outcomes o ON o.tenant=s.tenant AND o.job_id=s.job_id AND o.manifest_position=s.manifest_position WHERE s.tenant=? AND s.job_id=? AND s.party_id=?",tenant,exportId,own.party_id);
+  assert.ok(ownExportRow);
+  const ownChunkRef="export-row-chunk-"+createHash("sha256").update(JSON.stringify([
+    "customer-data-export-row-chunk/v1",tenant,exportId,ownExportRow.manifest_position,ownExportRow.chunk_index])).digest("hex");
+  await assert.rejects(sql("DELETE FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? AND chunk_index=?",tenant,exportId,ownExportRow.chunk_index),/CUSTOMER_DATA_EXPORT_CHUNK_IMMUTABLE/);
   // A duplicate stored before the approved decision and an unfinished
   // duplicate must also respect the content fence after that decision.
   const sourceMethods=CustomerDataOperationsSourceService.method;
@@ -1371,6 +1378,8 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     assert.deepEqual(await rows(),before);
     assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_import_row_minimizations WHERE tenant=?",tenant))[0]?.n,0);
     assert.equal(await readCsv(exportId,oldExport.chunkCount),oldCsv,"Rollback must not withdraw a still-authorized artifact");
+    assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_export_row_dispositions WHERE tenant=?",tenant))[0]?.n,0);
+    assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_stages WHERE tenant=? AND job_id=? ORDER BY manifest_position",tenant,exportId),oldExportStages);
   }finally{await sql("DROP TRIGGER fixture_fail_import_minimize");}
   const completed=(await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,finish)).body;
   assert.equal(completed.privacyCase?.status,PrivacyCaseStatus.PARTIALLY_COMPLETED);
@@ -1404,8 +1413,21 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   assert.equal((await fixtureRpcError(dispatch,exportMethods.startPartyExportExecution,admin,{
     exportJobId:exportId,expectedVersion:oldExport.version,precondition:{idempotencyKey:exportId+"-stale"}
   })).body.code,"failed_precondition");
-  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? ORDER BY chunk_index",tenant,exportId),oldExportBytes);
-  assert.ok(completed.completion?.unresolved.some(item=>item.resourceType==="crm.customer-data-operations.export-row-chunk"),"Quarantine is not erasure");
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? ORDER BY chunk_index",tenant,exportId),oldExportBytes.filter(row=>row.chunk_index!==ownExportRow.chunk_index));
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_stages WHERE tenant=? AND job_id=? ORDER BY manifest_position",tenant,exportId),oldExportStages.filter(row=>row.manifest_position!==ownExportRow.manifest_position));
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_outcomes WHERE tenant=? AND job_id=? ORDER BY manifest_position",tenant,exportId),oldExportOutcomes);
+  assert.ok(!completed.completion?.unresolved.some(item=>item.resourceId===ownChunkRef||item.resourceId===ownExportRow.stage_id));
+  const dispositions=await sql("SELECT * FROM crm_privacy_export_row_dispositions WHERE tenant=? AND job_id=?",tenant,exportId);
+  assert.equal(dispositions.length,1);
+  assert.equal(dispositions[0]?.case_id,caseId);
+  assert.equal(dispositions[0]?.chunk_index,ownExportRow.chunk_index);
+  assert.ok(!String(dispositions[0]?.state).includes("Personal import name"));
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND action='customer_data.export.row.privacy.dispose' AND subject_id=?",tenant,ownChunkRef))[0]?.n,1);
+  await assert.rejects(sql("DELETE FROM crm_privacy_export_row_dispositions WHERE tenant=? AND job_id=?",tenant,exportId),/EXPORT_ROW_PRIVACY_EVIDENCE_IMMUTABLE/);
+  const oldChunk=oldExportBytes.find(row=>row.chunk_index===ownExportRow.chunk_index);
+  assert.ok(oldChunk);
+  await assert.rejects(sql("INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
+    tenant,exportId,oldChunk.chunk_index,oldChunk.chunk_sha256,oldChunk.chunk_hex,oldChunk.size_bytes),/EXPORT_ROW_PRIVACY_DISPOSED|CUSTOMER_DATA_EXPORT_CHUNK_ORDER_CONFLICT/);
   assert.equal((await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.validatePartyImportSourceBatch,admin,{
     artifactId,startRowPosition:1,maxRows:10
   })).body.code,"failed_precondition");
@@ -1438,6 +1460,20 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   assert.ok(current);assert.equal(current.privacyStale,false);
   const newCsv=await readCsv(freshId,current.chunkCount);
   assert.ok(!newCsv.includes("Personal import name")&&newCsv.includes("Other customer name"));
+  // A later original-owner discovery validates the minimized evidence at v2,
+  // not a fabricated live payload. The remaining proof was retained because
+  // raw mixed CSV is still an unresolved action.
+  const nextCase=caseId+"-followup";
+  await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
+    caseId:nextCase,kind:PrivacyCaseKind.ERASURE,precondition:{idempotencyKey:nextCase+"-create"}});
+  await fixtureRpc(dispatch,privacy.submitPrivacyCase,admin,{
+    caseId:nextCase,precondition:{expectedVersion:1n,idempotencyKey:nextCase+"-submit"}});
+  await fixtureRpc(dispatch,privacy.verifyOwnPrivacyCaseSubject,admin,{
+    caseId:nextCase,partyId:own.party_id,contactPointId,precondition:{expectedVersion:2n,idempotencyKey:nextCase+"-verify"}});
+  await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
+    caseId:nextCase,captureId:nextCase+"-observation",expectedCaseVersion:3n,precondition:{idempotencyKey:nextCase+"-capture"}});
+
+
   assert.equal((await fixtureRpc(dispatch,exportMethods.getPartyExportJob,admin,{exportJobId:exportId})).body.exportJob?.privacyStale,true);
   console.log(JSON.stringify({event:"crm.native-w10c-privacy-shared-artifacts",result:"PASS",old_export_access_withdrawn:true,
     same_digest_source_denied:true,new_upload_denied:true,pending_upload_fenced:true,actual_other_subject_preserved:true,old_bytes_not_claimed_erased:true,

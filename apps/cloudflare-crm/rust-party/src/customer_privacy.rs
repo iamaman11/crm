@@ -4037,12 +4037,13 @@ pub(super) async fn finish_privacy_case(
                         .evidence
                         .as_ref()
                         .is_some_and(|evidence| evidence.attempt.item_sequence() == item.sequence())
-                }) || disposed_sequences.contains(&item.sequence()) || exports.iter().any(|target| {
-                    target
-                        .evidence
-                        .as_ref()
-                        .is_some_and(|evidence| evidence.attempt.item_sequence() == item.sequence())
-                }) {
+                }) || disposed_sequences.contains(&item.sequence())
+                    || exports.iter().any(|target| {
+                        target.evidence.as_ref().is_some_and(|evidence| {
+                            evidence.attempt.item_sequence() == item.sequence()
+                        })
+                    })
+                {
                     // Retention and validated owner receipts are distinct
                     // settled dispositions, never invented deletion effects.
                 } else if item.owner_module_id().as_str() == crm_customer_enrichment::MODULE_ID
