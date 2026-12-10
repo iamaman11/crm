@@ -1396,12 +1396,12 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? ORDER BY chunk_index",tenant,exportId),oldExportBytes);
   assert.ok(completed.completion?.unresolved.some(item=>item.resourceType==="crm.customer-data-operations.export-row-chunk"),"Quarantine is not erasure");
   assert.equal((await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.validatePartyImportSourceBatch,admin,{
-    artifactId,startRow:1,maxRows:10
+    artifactId,startRowPosition:1,maxRows:10
   })).body.code,"failed_precondition");
   await assert.rejects(sql("UPDATE crm_customer_data_import_jobs SET status=status WHERE tenant=? AND id=?",tenant,job.importJobId),/CUSTOMER_DATA_SOURCE_PRIVACY_STALE/);
   const reupload=await uploadArtifact(dispatch,admin,bytes,"privacy-min-reupload");
   assert.equal((await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.validatePartyImportSourceBatch,admin,{
-    artifactId:reupload,startRow:1,maxRows:10
+    artifactId:reupload,startRowPosition:1,maxRows:10
   })).body.code,"failed_precondition");
   const freshId="privacy-min-current-export";
   const fresh=(await fixtureRpc(dispatch,exportMethods.createPartyExportJob,admin,{
