@@ -59,7 +59,9 @@ fn domain_step(s: wire::CadenceStepInput) -> Outcome<CadenceStep> {
             return Err(invalid());
         } else if s.condition == C::CADENCE_CONDITION_KIND_DEAL_PROBABILITY_AT_LEAST {
             CadenceCondition::DealProbabilityAtLeast {
-                basis_points: s.minimum_deal_probability_basis_points.ok_or_else(invalid)?,
+                basis_points: s
+                    .minimum_deal_probability_basis_points
+                    .ok_or_else(invalid)?,
             }
         } else if s.condition == C::CADENCE_CONDITION_KIND_ALWAYS {
             CadenceCondition::Always
