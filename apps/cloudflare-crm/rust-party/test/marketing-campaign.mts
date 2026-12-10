@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import {createHash,randomUUID} from "node:crypto";
+import {chromium} from "playwright";
+import {expect} from "playwright/test";
+import {fromBinary} from "@bufbuild/protobuf";
 import {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import {DealService,DealStatus,PartnerContribution,PartnerDecision} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {MarketingCampaignService,CampaignStatus as S,CampaignCohort as H,CampaignEventKind as E,CampaignLineageKind as L,CampaignAdDesiredStatus as Ad,CampaignAdEffectiveStatus as Effective} from "../../../../packages/client/gen/crm/sales/v2/marketing_campaign_pb.js";
@@ -11,12 +14,12 @@ import {MarketingSegmentService} from "../../../../packages/client/gen/crm/sales
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {PartyRelationshipService,RelationshipStatus} from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
-import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {fixtureRpc,fixtureRpcError,fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
-export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB,sourceSha,runScheduled}:{
+export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB,sourceSha,base,runScheduled}:{
   dispatch:RpcDispatch;sql:(statement:string,...bindings:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  admin:string;viewer:string;tenantB:string;sourceSha:string;runScheduled:(offsetMs?:number)=>Promise<unknown>;
+  admin:string;viewer:string;tenantB:string;sourceSha:string;base:string;runScheduled:(offsetMs?:number)=>Promise<unknown>;
 }){
   const rpc=MarketingCampaignService.method,key=()=>({idempotencyKey:randomUUID()}),prefix="campaign-"+randomUUID();
   const purpose="marketing.campaign.native",cadenceId=prefix+"-journey";
@@ -103,6 +106,56 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.ok(unscoped.pageInfo?.nextPageToken);
   assert.equal((await fixtureRpcError(dispatch,enrollment.listCadenceEnrollments,viewer,{...dealScope,page:{pageSize:1,pageToken:unscoped.pageInfo.nextPageToken}})).status,400);
   console.log(JSON.stringify({event:"crm.native.deal-cadence-guidance",result:"PASS",source_sha:sourceSha,exact_deal:true,viewer_parity:true,tenant:true,scope_cursor:true,original_task:true}));
+  // Exercise the real Deal card using the very same signed fixture and
+  // exact original Task receipt, not a mock client or a second owner.
+  const auditBeforePlan=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  const taskId=completed.lastTaskId;
+  const browser=await chromium.launch({headless:true});
+  try{
+    for(const [token,mobile] of [[admin,false],[viewer,true]] as const){
+      const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":token},timezoneId:"UTC",viewport:mobile?{width:390,height:844}:{width:1280,height:800}});
+      try{
+        const page=await context.newPage();
+        const openPlan=async()=>{
+          const region=page.getByRole("region",{name:"Подробности сделки "+dealId,exact:true});
+          const pending=page.waitForResponse(r=>r.url().endsWith(fixtureRpcPath(enrollment.listCadenceEnrollments))&&r.request().method()==="POST");
+          await region.getByText("План работы и следующие действия",{exact:true}).click();
+          const response=await pending;
+          assert.equal(response.status(),200);
+          assert.equal(response.headers()["x-crm-source-sha"],sourceSha);
+          const inputBytes=response.request().postDataBuffer();assert.ok(inputBytes);
+          const request=fromBinary(enrollment.listCadenceEnrollments.input,inputBytes);
+          assert.equal(request.dealId,dealId);assert.equal(request.orderByDue,true);
+          const body=fromBinary(enrollment.listCadenceEnrollments.output,new Uint8Array(await response.body()));
+          assert.deepEqual(body.enrollments,[completed]);
+          const plan=region.locator("details").filter({has:region.getByText("План работы и следующие действия",{exact:true})});
+          await expect(plan.getByRole("heading",{name:"Campaign journey · редакция 1",exact:true})).toBeVisible();
+          await expect(plan.getByText(/^Завершено · версия /)).toBeVisible();
+          await expect(plan.getByText(/Запланированный шаг:/)).toHaveCount(0);
+          const link=plan.getByRole("link",{name:"Открыть подтверждённую задачу",exact:true});
+          await expect(link).toHaveAttribute("href","#tasks?"+new URLSearchParams({accountId:b.accountId,taskId}).toString());
+          await expect(region.getByRole("region",{name:"Обязательные пункты текущего этапа"})).toBeVisible();
+          if(stage.rules?.exitChecklist.length){
+            for(const item of stage.rules.exitChecklist)
+              await expect(region.getByRole("region",{name:"Обязательные пункты текущего этапа"}).getByText(item.label,{exact:true})).toBeVisible();
+          }else{
+            await expect(region.getByText("Для текущего этапа обязательный чек-лист не задан.",{exact:true})).toBeVisible();
+          }
+        };
+        await page.goto(base+"/#sales/"+encodeURIComponent(dealId));
+        await openPlan();
+        await page.reload();
+        await openPlan();
+        await page.getByRole("link",{name:"Открыть подтверждённую задачу",exact:true}).click();
+        await page.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
+        await page.getByRole("heading",{name:"Prepare campaign contact",exact:true}).waitFor();
+        await page.goBack();
+        await page.getByRole("heading",{name:"Карточка сделки",exact:true}).waitFor();
+      }finally{await context.close();}
+    }
+  }finally{await browser.close();}
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),auditBeforePlan);
+  console.log(JSON.stringify({event:"crm.browser.deal-cadence-guidance",result:"PASS",source_sha:sourceSha,desktop:true,mobile:true,viewer_parity:true,exact_deal_rpc:true,exact_task:true,checklist:true,reload:true,back:true,no_read_mutation:true}));
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_effects e ON e.tenant=i.tenant AND e.intent_id=i.id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",member.enrollmentId),[{n:1}]);
   const revision={definition:{...first.definition,status:S.PAUSED},precondition:{...key(),expectedVersion:1n}};
   assert.equal((await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,revision)).body.receipt?.resourceVersion,2n);

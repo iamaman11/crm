@@ -508,7 +508,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
    assert.equal(result.outcome,"ok");
  }});
  await verifyMarketingSegments({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha});
- await verifyMarketingCampaign({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,runScheduled:async(offsetMs=0)=>{
+ await verifyMarketingCampaign({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,base,runScheduled:async(offsetMs=0)=>{
    const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+offsetMs)});
    assert.equal(result.outcome,"ok");
  }});

@@ -239,7 +239,7 @@ function DealPlaybook({deal,pipeline,catalogVersion}:{deal:Deal;pipeline:SalesPi
       <QueryNotice query={query}/>
       <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload().catch(()=>{})}>Обновить план работы</Button>
       {!query.busy&&!query.error&&query.data?.enrollments.length===0&&<p>У этой сделки нет связанных сценариев.</p>}
-      {query.data?.enrollments.map(v=><section key={v.enrollmentId}>
+      {!query.busy&&!query.error&&!query.stale&&query.data?.enrollments.map(v=><section key={v.enrollmentId}>
         <h5>{v.cadenceName} · редакция {String(v.cadenceVersion)}</h5>
         <CadenceProgress participation={v}/>
       </section>)}

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import {fromBinary} from "@bufbuild/protobuf";
 import {expect} from "playwright/test";
 import type {APIResponse,Dialog,Page,Response,Route} from "playwright";
 import type {BrowserSql} from "./browser-boundaries.mts";
 import {matchesRpcPath} from "./browser-boundaries.mts";
-import {PhoneChannelsService} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
+import {PhoneChannelsService,CallMediaState} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
 import {fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {phoneSmsSource,phoneCallSource,phoneSmsLabel,phoneBody,phoneReplySource,phoneReplyBrowserThread} from "./phone-channels.mts";
 type Options={
@@ -162,15 +163,37 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   const media=(await sql("SELECT thread_id,record_id FROM crm_phone_events WHERE tenant=? AND source_id=? AND provider_event_id='media-call-ended'",tenantA,phoneCallSource))[0];
   assert.ok(media?.thread_id&&media.record_id);
   const mediaHash=threadHash(phoneCallSource,media);
+  // Read only booleans from the existing synthetic grant, never emit
+  // identities, policy contents or provider metadata in diagnostics.
+  const grantState=await sql("SELECT a.revoked=0 AS live,a.access_until>CAST(? AS INTEGER) AS unexpired,COALESCE(u.active=1 AND u.version=a.reader_version,0) AS reader_current,COALESCE(p.revision=a.policy_revision,0) AS policy_current,EXISTS(SELECT 1 FROM crm_call_media_observations o WHERE o.tenant=a.tenant AND o.authorization_id=a.authorization_id) AS observed FROM crm_call_media_authorizations a LEFT JOIN crm_users u ON u.tenant_id=a.tenant AND u.email=a.reader_identity LEFT JOIN crm_sms_reply_policy p ON p.tenant=a.tenant AND p.thread_id=a.thread_id WHERE a.tenant=? AND a.authorization_id='w9-call-browser-media'",String(BigInt(Date.now())*1000000n),tenantA);
+  console.log(JSON.stringify({event:"crm.browser.call-media.preflight",grant_exists:grantState.length===1,...(grantState.length===1?grantState[0]:{})}));
+  assert.deepEqual(grantState,[{live:1,unexpired:1,reader_current:1,policy_current:1,observed:1}]);
+  const listMedia=PhoneChannelsService.method.listCallMedia;
+  const openMedia=async(target:Page,reader:boolean)=>{
+    const section=target.getByRole("region",{name:"Материалы звонка",exact:true});
+    const response=target.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(listMedia))&&r.request().method()==="POST");
+    await section.getByRole("button",{name:"Материалы звонка",exact:true}).click();
+    const read=await response;
+    assert.equal(read.status(),200);
+    const body=fromBinary(listMedia.output,new Uint8Array(await read.body()));
+    const reference=body.references.find(r=>r.authorizationId==="w9-call-browser-media");
+    console.log(JSON.stringify({event:"crm.browser.call-media.projection",reader,found:!!reference,state:reference?.state??null,has_reference:!!reference?.providerArtifactId}));
+    assert.equal(reference?.state,CallMediaState.OBSERVED);
+    assert.equal(reference?.providerArtifactId,reader?"browser-media-reference-fixture":undefined);
+    await expect(section.getByText("Ссылка зарегистрирована источником",{exact:true})).toBeVisible();
+    if(reader){
+      await expect(section.getByText(/browser-media-reference-fixture/)).toBeVisible();
+      await expect(section.getByRole("button",{name:"Отозвать доступ",exact:true})).toHaveCount(0);
+    }else{
+      await expect(section.getByText("Сведения доступны только указанному сотруднику.",{exact:true})).toBeVisible();
+      await expect(section.getByText(/browser-media-reference-fixture/)).toHaveCount(0);
+    }
+  };
   await navigate(mediaHash,"SMS и звонки");
-  await page.getByRole("button",{name:"Материалы звонка",exact:true}).click();
-  await expect(page.getByText("Ссылка зарегистрирована источником",{exact:true})).toBeVisible();
-  await expect(page.getByText("Сведения доступны только указанному сотруднику.",{exact:true})).toBeVisible();
-  await expect(page.getByText(/browser-media-reference-fixture/)).toHaveCount(0);
+  await openMedia(page,false);
+  checkpoint("W9D call media admin redaction and typed projection");
   await viewerPage.goto(base+"/#"+mediaHash);
-  await viewerPage.getByRole("button",{name:"Материалы звонка",exact:true}).click();
-  await expect(viewerPage.getByText(/browser-media-reference-fixture/)).toBeVisible();
-  await expect(viewerPage.getByRole("button",{name:"Отозвать доступ",exact:true})).toHaveCount(0);
+  await openMedia(viewerPage,true);
   checkpoint("W9D call media scoped visibility");
   const mediaRevoke=PhoneChannelsService.method.revokeCallMedia;
   const revokeResponse=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(mediaRevoke))&&r.request().method()==="POST");
