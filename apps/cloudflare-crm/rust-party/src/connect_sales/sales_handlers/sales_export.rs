@@ -701,7 +701,10 @@ fn history_csv_window(
                 ("open_at_cutoff_count", n(stage.open_at_cutoff_count)),
                 ("conversion_numerator", n(stage.conversion_numerator)),
                 ("conversion_denominator", n(stage.conversion_denominator)),
-                ("conversion_basis_points", opt(stage.conversion_basis_points)),
+                (
+                    "conversion_basis_points",
+                    opt(stage.conversion_basis_points),
+                ),
                 ("loss_basis_points", opt(stage.loss_basis_points)),
             ],
         )?;

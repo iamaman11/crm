@@ -215,7 +215,10 @@ async fn scan_history(
                     pipeline_id: row.pipeline_id.ok_or_else(failure)?,
                     stage_id: row.stage_id.ok_or_else(failure)?,
                     previous_stage_id: row.previous_stage_id,
-                    previous_stage_ordinal: row.previous_stage_ordinal.map(|v| integer(Some(v))).transpose()?,
+                    previous_stage_ordinal: row
+                        .previous_stage_ordinal
+                        .map(|v| integer(Some(v)))
+                        .transpose()?,
                     stage_ordinal: integer(row.stage_ordinal)?,
                     status: row.status.ok_or_else(failure)?,
                     previous_status: row.previous_status,
