@@ -877,6 +877,8 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
      assert.equal(exported.filename,"crm-sales-report-metrics.csv");
      assert.equal(exported.csvSha256Hex,createHash("sha256").update(exported.csv).digest("hex"));
      assert.ok(metricCsv.includes("metric,"+groupId+",recipient_count,2\n"));
+     assert.ok(metricCsv.includes("metric_unit,"+groupId+",recipient_count,count\n"));
+     assert.ok(metricCsv.includes("metric_unit,"+groupId+",net,minor_units\n"));
      assert.ok(metricCsv.includes("metric,"+groupId+",net,"+metricAdmin.metrics[0]?.exactValue+"\n"));
      assert.ok(!metricCsv.includes(",gross_minor_units,"));
      assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,viewer,metricExport)).status,403);

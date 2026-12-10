@@ -867,6 +867,13 @@ mod tests {
         selected.actuals.attainment = (9007199254740993i128 * 10_000 / 2000).to_string();
         selected.actuals.won_count = 1;
         selected.forecast = ForecastCoverage::new(&selected.actuals, &[]).unwrap();
+        assert_eq!(
+            selected.metric_projection(false),
+            vec![
+                (Field::Net, Some("9007199254740993".into())),
+                (Field::WeightedCoverage, None)
+            ]
+        );
         let (status, delta) = selected.compare(&baseline).unwrap();
         assert_eq!(status, ComparisonStatus::Comparable);
         let delta = delta.unwrap();

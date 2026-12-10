@@ -822,7 +822,16 @@ impl SalesV2Service {
                             buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_RECIPIENT_COUNT) => "recipient_count",
                             _ => return Err(malformed()),
                         };
+                        use sale_wire::SalesReportMetricUnit as Unit;
+                        let unit = match metric.unit {
+                            buffa::EnumValue::Known(Unit::SALES_REPORT_METRIC_UNIT_MINOR_UNITS) => "minor_units",
+                            buffa::EnumValue::Known(Unit::SALES_REPORT_METRIC_UNIT_WEIGHTED_MINOR_UNITS) => "minor_units_times_basis_points",
+                            buffa::EnumValue::Known(Unit::SALES_REPORT_METRIC_UNIT_BASIS_POINTS) => "basis_points",
+                            buffa::EnumValue::Known(Unit::SALES_REPORT_METRIC_UNIT_COUNT) => "count",
+                            _ => return Err(malformed()),
+                        };
                         csv.field("metric", &r.report_id, key, opt(metric.exact_value.as_deref()))?;
+                        csv.field("metric_unit", &r.report_id, key, t(unit))?;
                         if let Some(currency) = &metric.currency_code {
                             csv.field("metric_currency", &r.report_id, key, t(currency))?;
                         }
