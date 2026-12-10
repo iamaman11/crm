@@ -1,5 +1,6 @@
 import {QuoteGrantPanel} from "./QuoteGrantPanel";
 import {CadencePanel} from "./CadencePanel";
+import {MarketingSegmentPanel} from "./MarketingSegmentPanel";
 import {useCallback,useEffect,useRef,useState} from "react";
 import type {ReactNode} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
@@ -458,6 +459,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       {" · "}<a href="#workday">Рабочий день</a></p>
     <QuoteWorkQueue/>
     <CadencePanel/>
+    <MarketingSegmentPanel/>
     <section aria-label="Сохранённые представления">
       <h2>Сохранённые представления</h2>
       <p>Именованные фильтры доступны в этом рабочем пространстве. Применение

@@ -194,3 +194,59 @@ CREATE TRIGGER crm_sales_cadence_publish_audit AFTER INSERT ON crm_sales_cadence
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.cadence.publish',NEW.cadence_id,
  datetime('now'),NEW.request_id,NEW.actor_identity);
 END;
+
+-- Immutable segment capture; the original Account owner supplies exact source versions.
+CREATE TABLE crm_sales_marketing_segments (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ segment_id TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version>0),
+ state TEXT NOT NULL CHECK(json_valid(state)),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,segment_id,version),
+ UNIQUE(tenant,idem_key)
+);
+CREATE TRIGGER crm_marketing_segment_capture_guard BEFORE INSERT ON crm_sales_marketing_segments BEGIN
+ SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version)+1 FROM crm_sales_marketing_segments
+ WHERE tenant=NEW.tenant AND segment_id=NEW.segment_id),1)
+ OR json_extract(NEW.state,'$.segment_id') IS NOT NEW.segment_id
+ OR json_extract(NEW.state,'$.version') IS NOT NEW.version
+ OR json_extract(NEW.state,'$.selection.kind') NOT IN ('static','dynamic')
+ OR json_array_length(NEW.state,'$.members')>500
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+ AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ OR EXISTS(SELECT 1 FROM json_each(NEW.state,'$.members') m WHERE NOT EXISTS(
+  SELECT 1 FROM crm_account_records a WHERE a.tenant=NEW.tenant
+   AND a.id=json_extract(m.value,'$.account_id') AND a.version=json_extract(m.value,'$.account_version')
+   AND a.primary_party=json_extract(m.value,'$.party_id')
+ ))
+ OR (json_extract(NEW.state,'$.selection.kind')='static' AND (
+  json_array_length(NEW.state,'$.selection.account_ids')<>json_array_length(NEW.state,'$.members')
+  OR EXISTS(SELECT 1 FROM json_each(NEW.state,'$.selection.account_ids') s WHERE NOT EXISTS(
+   SELECT 1 FROM json_each(NEW.state,'$.members') m WHERE json_extract(m.value,'$.account_id')=s.value
+  ))
+ ))
+ OR (json_extract(NEW.state,'$.selection.kind')='dynamic' AND (
+  (SELECT COUNT(*) FROM crm_account_records a WHERE a.tenant=NEW.tenant
+   AND (json_extract(NEW.state,'$.selection.status') IS NULL OR json_extract(a.state,'$.status')=json_extract(NEW.state,'$.selection.status'))
+   AND (json_extract(NEW.state,'$.selection.search')='' OR instr(a.search_name,json_extract(NEW.state,'$.selection.search_key'))>0
+    OR instr(a.id,json_extract(NEW.state,'$.selection.search'))>0))<>json_array_length(NEW.state,'$.members')
+  OR EXISTS(SELECT 1 FROM json_each(NEW.state,'$.members') m JOIN crm_account_records a
+   ON a.tenant=NEW.tenant AND a.id=json_extract(m.value,'$.account_id')
+   WHERE (json_extract(NEW.state,'$.selection.status') IS NOT NULL AND json_extract(a.state,'$.status')<>json_extract(NEW.state,'$.selection.status'))
+   OR (json_extract(NEW.state,'$.selection.search')<>'' AND instr(a.search_name,json_extract(NEW.state,'$.selection.search_key'))=0
+    AND instr(a.id,json_extract(NEW.state,'$.selection.search'))=0))
+ ))
+ THEN RAISE(ABORT,'SALES_SEGMENT_CAPTURE_FENCE') END;
+END;
+CREATE TRIGGER crm_marketing_segment_no_update BEFORE UPDATE ON crm_sales_marketing_segments
+BEGIN SELECT RAISE(ABORT,'SALES_SEGMENT_VERSION_IMMUTABLE'); END;
+CREATE TRIGGER crm_marketing_segment_no_delete BEFORE DELETE ON crm_sales_marketing_segments
+BEGIN SELECT RAISE(ABORT,'SALES_SEGMENT_VERSION_RETAINED'); END;
+CREATE TRIGGER crm_marketing_segment_capture_audit AFTER INSERT ON crm_sales_marketing_segments BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.marketing.segment.capture',NEW.segment_id,
+ datetime('now'),NEW.request_id,NEW.actor_identity);
+END;

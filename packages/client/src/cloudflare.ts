@@ -28,6 +28,7 @@ import { PurposeContactService } from "../gen/crm/communications/v2/purpose_cont
 import { PhoneChannelsService } from "../gen/crm/communications/v2/phone_channels_pb.js";
 import { LeadService } from "../gen/crm/sales/v2/lead_pb.js";
 import { SalesCadenceService } from "../gen/crm/sales/v2/cadence_pb.js";
+import { MarketingSegmentService } from "../gen/crm/sales/v2/marketing_segment_pb.js";
 import { DealService as DealServiceV2 } from "../gen/crm/sales/v2/deal_pb.js";
 
 import { PrivacyCaseService, PrivacyContactDisclosureSchema, PrivacyConsentDisclosureSchema, PrivacyDisclosureBundleSchema } from "../gen/crm/customer_privacy/v2/case_pb.js";
@@ -305,6 +306,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     leads: createClient(LeadService, transport),
     deals: createClient(DealServiceV2, transport),
     cadences: createClient(SalesCadenceService, transport),
+    marketingSegments: createClient(MarketingSegmentService, transport),
     privacy: createClient(PrivacyCaseService, transport),
     enrichment: createClient(EnrichmentConfigurationService, transport),
     csv: createClient(PartyCsvService, transport),
@@ -423,3 +425,6 @@ export type { PurposeContact } from "../gen/crm/communications/v2/purpose_contac
 
 export { CadenceActionKind, CadenceConditionKind } from "../gen/crm/sales/v2/cadence_pb.js";
 export type { CadenceDefinitionVersion, CadenceStepInput } from "../gen/crm/sales/v2/cadence_pb.js";
+
+export { SegmentAccountStatus } from "../gen/crm/sales/v2/marketing_segment_pb.js";
+export type { MarketingSegmentVersion } from "../gen/crm/sales/v2/marketing_segment_pb.js";

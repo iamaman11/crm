@@ -21,6 +21,21 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
+    - id: sales.marketing.segment.capture
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingSegmentService.CaptureMarketingSegment
+    - id: sales.marketing.segment.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingSegmentService.GetMarketingSegment
+    - id: sales.marketing.segment.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingSegmentService.ListMarketingSegments
     - id: sales.cadence.publish
       version: 1.0.0
       binding:
@@ -521,6 +536,7 @@ provides:
     - sales.routing_rule
     - sales.quota
     - sales.cadence_version
+    - sales.marketing_segment
   ui_extensions:
     - id: sales.pipeline.navigation
       type: navigation.item
@@ -566,6 +582,7 @@ storage:
     - sales.routing_rule
     - sales.quota
     - sales.cadence_version
+    - sales.marketing_segment
   private_state_namespaces:
     - crm.sales
 security:
@@ -597,3 +614,4 @@ lifecycle:
     - sales.routing_rule
     - sales.quota
     - sales.cadence_version
+    - sales.marketing_segment

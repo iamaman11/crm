@@ -8,6 +8,7 @@ pub mod domain;
 pub mod forecast_governance;
 pub mod history;
 pub mod lead;
+pub mod marketing;
 pub mod partner_registration;
 pub mod performance;
 pub mod persistence;

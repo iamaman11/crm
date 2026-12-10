@@ -7,6 +7,7 @@ import {verifySearchDiscoveryScale} from "./search-discovery-scale.mts";
 import {verifyConsent,verifyConsentCustomerScope} from "./consent.mts";
 import {verifyPurposeContact} from "./purpose-contact.mts";
 import {verifyCadenceVersions} from "./cadence.mts";
+import {verifyMarketingSegments} from "./marketing-segment.mts";
 import {verifyTelegramAccountStorage} from "./communications-migration.mts";
 import {verifyTelegramAccountRpc} from "./telegram-accounts.mts";
 import {verifyExternalCalendar} from "./external-calendar.mts";
@@ -500,6 +501,7 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
  // The scale fixture must run after all tests that assume smaller datasets.
  await verifyConsentCustomerScope({dispatch:rpcFetch,sql,admin,viewer});
  await verifyCadenceVersions({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha});
+ await verifyMarketingSegments({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha});
  await verifyPurposeContact({dispatch:rpcFetch,sql,admin,viewer,tenantB,sourceSha,runScheduled:async()=>{
    const result=await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()});
    assert.equal(result.outcome,"ok");

@@ -71,6 +71,7 @@ mod identity_handlers;
 mod interaction_handlers;
 mod lead_handlers;
 mod member_handlers;
+mod marketing_segment_handlers;
 mod message_composition_handlers;
 mod order_handlers;
 mod overview_handlers;
@@ -2178,6 +2179,11 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(super::catalog::CatalogV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(marketing_segment_handlers::MarketingSegmentV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),

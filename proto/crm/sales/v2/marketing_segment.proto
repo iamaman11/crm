@@ -1,0 +1,74 @@
+syntax = "proto3";
+
+package crm.sales.v2;
+
+import "crm/core/v2/operation.proto";
+
+enum SegmentAccountStatus {
+  SEGMENT_ACCOUNT_STATUS_UNSPECIFIED = 0;
+  SEGMENT_ACCOUNT_STATUS_ACTIVE = 1;
+  SEGMENT_ACCOUNT_STATUS_INACTIVE = 2;
+}
+message StaticSegmentSelection {
+  repeated string account_ids = 1;
+}
+message DynamicSegmentSelection {
+  string search = 1;
+  SegmentAccountStatus status = 2;
+}
+message SegmentSelection {
+  oneof selection {
+    StaticSegmentSelection static_accounts = 1;
+    DynamicSegmentSelection dynamic_accounts = 2;
+  }
+}
+message SegmentMember {
+  string account_id = 1;
+  int64 account_version = 2;
+  string party_id = 3;
+}
+message MarketingSegmentVersion {
+  string segment_id = 1;
+  string name = 2;
+  int64 version = 3;
+  int64 captured_at_unix_nanos = 4;
+  SegmentSelection selection = 5;
+  repeated SegmentMember members = 6;
+}
+message CaptureMarketingSegmentRequest {
+  string segment_id = 1;
+  string name = 2;
+  SegmentSelection selection = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+message CaptureMarketingSegmentResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message GetMarketingSegmentRequest {
+  string segment_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetMarketingSegmentResponse {
+  MarketingSegmentVersion segment = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListMarketingSegmentsRequest {
+  optional string segment_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListMarketingSegmentsResponse {
+  repeated MarketingSegmentVersion segments = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+service MarketingSegmentService {
+  rpc CaptureMarketingSegment(CaptureMarketingSegmentRequest) returns (CaptureMarketingSegmentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetMarketingSegment(GetMarketingSegmentRequest) returns (GetMarketingSegmentResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListMarketingSegments(ListMarketingSegmentsRequest) returns (ListMarketingSegmentsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
