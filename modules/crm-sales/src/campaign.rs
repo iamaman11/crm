@@ -114,7 +114,8 @@ impl AdPlan {
         }
         for creative in &self.creatives {
             crate::territories::check_id(&creative.id)?;
-            if creative.version <= 0 || !label(&creative.title, 120) || !label(&creative.body, 2000) {
+            if creative.version <= 0 || !label(&creative.title, 120) || !label(&creative.body, 2000)
+            {
                 return Err(invalid("SALES_AD_CREATIVE_INVALID"));
             }
         }
@@ -294,7 +295,9 @@ impl CampaignVersion {
         if let Some(ad) = &d.ad_plan {
             ad.validate_revision(previous_ad)?;
             if previous_ad.is_some_and(|p| p.account_ref != ad.account_ref)
-                || previous.is_some_and(|p| previous_ad.is_some() && p.definition.budget.currency != d.budget.currency)
+                || previous.is_some_and(|p| {
+                    previous_ad.is_some() && p.definition.budget.currency != d.budget.currency
+                })
             {
                 return Err(invalid("SALES_AD_SCOPE_IMMUTABLE"));
             }
@@ -403,9 +406,13 @@ mod tests {
         assert_eq!(ad_first.members[1].creative.as_ref().unwrap().version, 1);
         let ad = advertised.ad_plan.as_mut().unwrap();
         ad.creatives[0].body = "Revised text".into();
-        assert!(CampaignVersion::publish(advertised.clone(), Some(&ad_first), Some(1), &segment).is_err());
+        assert!(
+            CampaignVersion::publish(advertised.clone(), Some(&ad_first), Some(1), &segment)
+                .is_err()
+        );
         advertised.ad_plan.as_mut().unwrap().creatives[0].version = 2;
-        let ad_second = CampaignVersion::publish(advertised, Some(&ad_first), Some(1), &segment).unwrap();
+        let ad_second =
+            CampaignVersion::publish(advertised, Some(&ad_first), Some(1), &segment).unwrap();
         assert_eq!(ad_second.members[1].creative.as_ref().unwrap().version, 2);
         let mut wrong = draft;
         wrong.control_bps = 0;

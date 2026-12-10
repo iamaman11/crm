@@ -185,6 +185,7 @@ fn cost_projection(v: owner::Cost) -> Outcome<wire::CampaignCostFact> {
     let amount = v.amount()?;
     let observed_at = v.observed_at()?;
     let campaign_version = v.campaign_version()?;
+    let revision = v.revision()?;
     Ok(wire::CampaignCostFact {
         campaign_id: v.campaign_id,
         campaign_version,
@@ -199,6 +200,8 @@ fn cost_projection(v: owner::Cost) -> Outcome<wire::CampaignCostFact> {
         observed_at_unix_nanos: observed_at,
         recorded_by: v.actor_identity,
         request_id: v.request_id,
+        revision,
+        correction_reason: v.correction_reason,
         ..Default::default()
     })
 }
@@ -443,7 +446,8 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
         req: ServiceRequest<'_, wire::RecordCampaignCostRequest>,
     ) -> ServiceResult<wire::RecordCampaignCostResponse> {
         let input = req.to_owned_message();
-        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let pre = input.precondition.as_option();
+        let (key, expected) = wire_precondition(pre, pre.and_then(|p| p.expected_version).is_none())?;
         let amount = input.amount.as_option().ok_or_else(invalid)?;
         let saved = owner::record_cost(
             &self.db()?,
@@ -461,13 +465,15 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
                     minor_units: amount.minor_units,
                 },
                 observed_at: input.observed_at_unix_nanos,
+                expected,
+                correction_reason: input.correction_reason,
             },
         )
         .await?;
         RpcResponse::ok(wire::RecordCampaignCostResponse {
             receipt: Some(core_v2::MutationReceipt {
                 request_id: self.request_id.clone(),
-                resource_version: 1,
+                resource_version: saved.revision()?,
                 replayed: saved.request_id != self.request_id,
                 original_request_id: Some(saved.request_id),
                 ..Default::default()
@@ -483,23 +489,34 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
         req: ServiceRequest<'_, wire::GetCampaignCostRequest>,
     ) -> ServiceResult<wire::GetCampaignCostResponse> {
         let input = req.to_owned_message();
+        let db = self.db()?;
         let v = owner::get_cost(
-            &self.db()?,
+            &db,
             &self.actor.tenant,
             &input.source_system,
             &input.source_record_id,
+            input.revision,
         )
         .await?;
-        let evidence = input
-            .receipt_idempotency_key
-            .as_deref()
-            .filter(|key| v.confirms(key))
-            .map(|_| core_v2::MutationCommitEvidence {
-                request_id: self.request_id.clone(),
-                resource_version: 1,
-                original_request_id: v.request_id.clone(),
-                ..Default::default()
-            });
+        let evidence = if let Some(key) = input.receipt_idempotency_key.as_deref() {
+            owner::cost_receipt(&db, &self.actor.tenant, key)
+                .await?
+                .filter(|r| {
+                    r.source_system == input.source_system
+                        && r.source_record_id == input.source_record_id
+                })
+                .map(|r| {
+                    Ok::<_, ConnectError>(core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        resource_version: r.revision()?,
+                        original_request_id: r.request_id,
+                        ..Default::default()
+                    })
+                })
+                .transpose()?
+        } else {
+            None
+        };
         RpcResponse::ok(wire::GetCampaignCostResponse {
             fact: Some(cost_projection(v)?).into(),
             confirmed_mutation: evidence.into(),

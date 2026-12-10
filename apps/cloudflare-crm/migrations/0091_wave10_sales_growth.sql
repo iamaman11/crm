@@ -637,6 +637,8 @@ END;
 -- under a new request key or under a different campaign in the same tenant.
 CREATE TABLE crm_sales_campaign_costs (
  tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ revision INTEGER NOT NULL CHECK(revision>0),
+ correction_reason TEXT NOT NULL CHECK((revision=1 AND correction_reason='') OR (revision>1 AND length(trim(correction_reason)) BETWEEN 1 AND 240)),
  campaign_id TEXT NOT NULL,
  campaign_version INTEGER NOT NULL,
  source_system TEXT NOT NULL,
@@ -648,13 +650,18 @@ CREATE TABLE crm_sales_campaign_costs (
  request_id TEXT NOT NULL,
  idem_key TEXT NOT NULL,
  command_digest TEXT NOT NULL,
- PRIMARY KEY(tenant,source_system,source_record_id),
+ PRIMARY KEY(tenant,source_system,source_record_id,revision),
  UNIQUE(tenant,idem_key),
  FOREIGN KEY(tenant,campaign_id,campaign_version) REFERENCES crm_sales_marketing_campaigns(tenant,campaign_id,version)
 );
 CREATE INDEX crm_sales_campaign_cost_list ON crm_sales_campaign_costs(tenant,campaign_id,source_system,source_record_id);
+CREATE VIEW crm_sales_campaign_current_costs AS
+ SELECT v.* FROM crm_sales_campaign_costs v WHERE NOT EXISTS(SELECT 1 FROM crm_sales_campaign_costs n
+ WHERE n.tenant=v.tenant AND n.source_system=v.source_system AND n.source_record_id=v.source_record_id AND n.revision>v.revision);
 CREATE TRIGGER crm_sales_campaign_cost_guard BEFORE INSERT ON crm_sales_campaign_costs BEGIN
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_sales_marketing_campaign_current c WHERE c.tenant=NEW.tenant AND c.campaign_id=NEW.campaign_id AND c.version=NEW.campaign_version)
+ SELECT CASE WHEN NEW.revision<>COALESCE((SELECT MAX(c.revision)+1 FROM crm_sales_campaign_costs c WHERE c.tenant=NEW.tenant AND c.source_system=NEW.source_system AND c.source_record_id=NEW.source_record_id),1)
+ OR (NEW.revision=1 AND NOT EXISTS(SELECT 1 FROM crm_sales_marketing_campaign_current c WHERE c.tenant=NEW.tenant AND c.campaign_id=NEW.campaign_id AND c.version=NEW.campaign_version))
+ OR (NEW.revision>1 AND NOT EXISTS(SELECT 1 FROM crm_sales_campaign_current_costs c WHERE c.tenant=NEW.tenant AND c.source_system=NEW.source_system AND c.source_record_id=NEW.source_record_id AND c.revision=NEW.revision-1 AND c.campaign_id=NEW.campaign_id AND c.campaign_version=NEW.campaign_version AND c.currency=NEW.currency AND c.observed_at=NEW.observed_at))
  OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
  AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
  THEN RAISE(ABORT,'SALES_CAMPAIGN_COST_FENCE') END;
@@ -665,7 +672,7 @@ CREATE TRIGGER crm_sales_campaign_cost_no_delete BEFORE DELETE ON crm_sales_camp
 BEGIN SELECT RAISE(ABORT,'SALES_CAMPAIGN_COST_RETAINED'); END;
 CREATE TRIGGER crm_sales_campaign_cost_audit AFTER INSERT ON crm_sales_campaign_costs BEGIN
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
- VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.marketing.campaign.cost',NEW.campaign_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,CASE WHEN NEW.revision=1 THEN 'sales.marketing.campaign.cost' ELSE 'sales.marketing.campaign.cost.correct' END,NEW.campaign_id,datetime('now'),NEW.request_id,NEW.actor_identity);
 END;
 
 -- A campaign participates through the existing Cadence/Communications

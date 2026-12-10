@@ -227,6 +227,8 @@ pub(super) struct CostInput {
     pub source_record_id: String,
     pub amount: Budget,
     pub observed_at: i64,
+    pub expected: Option<i64>,
+    pub correction_reason: String,
 }
 #[derive(Deserialize)]
 pub(super) struct Cost {
@@ -239,10 +241,11 @@ pub(super) struct Cost {
     pub observed_at: String,
     pub actor_identity: String,
     pub request_id: String,
-    idem_key: String,
+    revision: String,
+    pub correction_reason: String,
     command_digest: String,
 }
-const COST: &str = "campaign_id,CAST(campaign_version AS TEXT) campaign_version,source_system,source_record_id,currency,CAST(minor_units AS TEXT) minor_units,CAST(observed_at AS TEXT) observed_at,actor_identity,request_id,idem_key,command_digest";
+const COST: &str = "campaign_id,CAST(campaign_version AS TEXT) campaign_version,source_system,source_record_id,currency,CAST(minor_units AS TEXT) minor_units,CAST(observed_at AS TEXT) observed_at,actor_identity,request_id,CAST(revision AS TEXT) revision,correction_reason,command_digest";
 impl Cost {
     pub fn amount(&self) -> Result<i64> {
         self.minor_units.parse().map_err(|_| storage())
@@ -253,8 +256,8 @@ impl Cost {
     pub fn campaign_version(&self) -> Result<i64> {
         self.campaign_version.parse().map_err(|_| storage())
     }
-    pub fn confirms(&self, key: &str) -> bool {
-        self.idem_key == key
+    pub fn revision(&self) -> Result<i64> {
+        self.revision.parse().map_err(|_| storage())
     }
     fn check(self, d: &str) -> Result<Self> {
         if self.command_digest == d {
@@ -269,12 +272,16 @@ pub(super) async fn get_cost(
     tenant: &str,
     source: &str,
     record: &str,
+    revision: Option<i64>,
 ) -> Result<Cost> {
     id(source)?;
     id(record)?;
-    bind(db,&format!("SELECT {COST} FROM crm_sales_campaign_costs WHERE tenant=? AND source_system=? AND source_record_id=?"),&[j(tenant),j(source),j(record)]).map_err(|_|storage())?.first::<Cost>(None).await.map_err(|_|storage())?.ok_or_else(missing)
+    if revision.is_some_and(|v| v <= 0) {
+        return Err(invalid());
+    }
+    bind(db,&format!("SELECT {COST} FROM crm_sales_campaign_costs WHERE tenant=?1 AND source_system=?2 AND source_record_id=?3 AND (?4 IS NULL OR revision=CAST(?4 AS INTEGER)) ORDER BY revision DESC LIMIT 1"),&[j(tenant),j(source),j(record),revision.map_or(JsValue::NULL,n)]).map_err(|_|storage())?.first::<Cost>(None).await.map_err(|_|storage())?.ok_or_else(missing)
 }
-async fn cost_receipt(db: &D1Database, tenant: &str, key: &str) -> Result<Option<Cost>> {
+pub(super) async fn cost_receipt(db: &D1Database, tenant: &str, key: &str) -> Result<Option<Cost>> {
     bind(
         db,
         &format!("SELECT {COST} FROM crm_sales_campaign_costs WHERE tenant=? AND idem_key=?"),
@@ -310,11 +317,39 @@ pub(super) async fn record_cost(
     if let Some(saved) = cost_receipt(db, tenant, op.key).await? {
         return saved.check(&d);
     }
-    let campaign = get(db, tenant, &input.campaign_id, None)
-        .await?
-        .ok_or_else(missing)?;
-    let write=bind(db,"INSERT INTO crm_sales_campaign_costs(tenant,campaign_id,campaign_version,source_system,source_record_id,currency,minor_units,observed_at,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,CAST(? AS INTEGER),?,?,?,CAST(? AS INTEGER),CAST(? AS INTEGER),?,?,?,?) ON CONFLICT DO NOTHING",
-        &[j(tenant),j(&input.campaign_id),n(campaign.version),j(&input.source_system),j(&input.source_record_id),j(&input.amount.currency),n(input.amount.minor_units),n(input.observed_at),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d)]).map_err(|_|storage())?.run().await;
+    let (campaign_version, revision) = if let Some(expected) = input.expected {
+        if expected <= 0
+            || input.correction_reason.is_empty()
+            || input.correction_reason.trim() != input.correction_reason
+            || input.correction_reason.chars().count() > 240
+            || input.correction_reason.chars().any(char::is_control)
+        {
+            return Err(invalid());
+        }
+        let current = get_cost(db, tenant, &input.source_system, &input.source_record_id, None)
+            .await?;
+        if current.revision()? != expected
+            || current.campaign_id != input.campaign_id
+            || current.currency != input.amount.currency
+            || current.observed_at()? != input.observed_at
+        {
+            return Err(conflict());
+        }
+        (
+            current.campaign_version()?,
+            expected.checked_add(1).ok_or_else(conflict)?,
+        )
+    } else {
+        if !input.correction_reason.is_empty() {
+            return Err(invalid());
+        }
+        let campaign = get(db, tenant, &input.campaign_id, None)
+            .await?
+            .ok_or_else(missing)?;
+        (campaign.version, 1)
+    };
+    let write=bind(db,"INSERT INTO crm_sales_campaign_costs(tenant,campaign_id,campaign_version,source_system,source_record_id,currency,minor_units,observed_at,actor_identity,request_id,idem_key,command_digest,revision,correction_reason) SELECT ?,?,CAST(? AS INTEGER),?,?,?,CAST(? AS INTEGER),CAST(? AS INTEGER),?,?,?,?,CAST(? AS INTEGER),? WHERE COALESCE((SELECT MAX(revision) FROM crm_sales_campaign_costs WHERE tenant=? AND source_system=? AND source_record_id=?),0)=CAST(? AS INTEGER)",
+        &[j(tenant),j(&input.campaign_id),n(campaign_version),j(&input.source_system),j(&input.source_record_id),j(&input.amount.currency),n(input.amount.minor_units),n(input.observed_at),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d),n(revision),j(&input.correction_reason),j(tenant),j(&input.source_system),j(&input.source_record_id),n(input.expected.unwrap_or(0))]).map_err(|_|storage())?.run().await;
     if let Some(saved) = cost_receipt(db, tenant, op.key).await? {
         return saved.check(&d);
     }
@@ -344,7 +379,7 @@ pub(super) async fn list_costs(
         id(source)?;
         id(record)?;
     }
-    let mut values=bind(db,&format!("SELECT {COST} FROM crm_sales_campaign_costs WHERE tenant=?1 AND campaign_id=?2 AND (source_system>?3 OR (source_system=?3 AND source_record_id>?4)) ORDER BY source_system,source_record_id LIMIT ?5"),&[j(tenant),j(campaign),j(source),j(record),JsValue::from_f64(f64::from(size+1))]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Cost>().map_err(|_|storage())?;
+    let mut values=bind(db,&format!("SELECT {COST} FROM crm_sales_campaign_current_costs WHERE tenant=?1 AND campaign_id=?2 AND (source_system>?3 OR (source_system=?3 AND source_record_id>?4)) ORDER BY source_system,source_record_id LIMIT ?5"),&[j(tenant),j(campaign),j(source),j(record),JsValue::from_f64(f64::from(size+1))]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Cost>().map_err(|_|storage())?;
     let more = values.len() > size as usize;
     values.truncate(size as usize);
     let next = if more {
@@ -370,7 +405,7 @@ pub(super) async fn totals(db: &D1Database, tenant: &str, campaign: &str) -> Res
     id(campaign)?;
     // Aggregate distinct descendant IDs and current budgets before joining
     // cost facts: never multiply a budget by its number of recorded costs.
-    let values=bind(db,"WITH RECURSIVE tree(id) AS (SELECT campaign_id FROM crm_sales_marketing_campaign_current WHERE tenant=?1 AND campaign_id=?2 UNION SELECT c.campaign_id FROM crm_sales_marketing_campaign_current c JOIN tree t ON c.parent_id=t.id WHERE c.tenant=?1), plans AS (SELECT c.budget_currency currency,SUM(c.budget_minor) amount,COUNT(*) n FROM crm_sales_marketing_campaign_current c JOIN tree t ON t.id=c.campaign_id WHERE c.tenant=?1 GROUP BY c.budget_currency), actuals AS (SELECT c.currency,SUM(c.minor_units) amount,COUNT(DISTINCT c.campaign_id) n FROM crm_sales_campaign_costs c JOIN tree t ON t.id=c.campaign_id WHERE c.tenant=?1 GROUP BY c.currency), currencies AS (SELECT currency FROM plans UNION SELECT currency FROM actuals) SELECT k.currency currency_code,CAST(COALESCE(p.amount,0) AS TEXT) planned_minor_units,CAST(a.amount AS TEXT) observed_minor_units,COALESCE(p.n,0) campaigns_with_budget,COALESCE(a.n,0) campaigns_with_observation,(SELECT COUNT(*) FROM tree) campaign_count FROM currencies k LEFT JOIN plans p ON p.currency=k.currency LEFT JOIN actuals a ON a.currency=k.currency ORDER BY k.currency",&[j(tenant),j(campaign)]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Total>().map_err(|_|storage())?;
+    let values=bind(db,"WITH RECURSIVE tree(id) AS (SELECT campaign_id FROM crm_sales_marketing_campaign_current WHERE tenant=?1 AND campaign_id=?2 UNION SELECT c.campaign_id FROM crm_sales_marketing_campaign_current c JOIN tree t ON c.parent_id=t.id WHERE c.tenant=?1), plans AS (SELECT c.budget_currency currency,SUM(c.budget_minor) amount,COUNT(*) n FROM crm_sales_marketing_campaign_current c JOIN tree t ON t.id=c.campaign_id WHERE c.tenant=?1 GROUP BY c.budget_currency), actuals AS (SELECT c.currency,SUM(c.minor_units) amount,COUNT(DISTINCT c.campaign_id) n FROM crm_sales_campaign_current_costs c JOIN tree t ON t.id=c.campaign_id WHERE c.tenant=?1 GROUP BY c.currency), currencies AS (SELECT currency FROM plans UNION SELECT currency FROM actuals) SELECT k.currency currency_code,CAST(COALESCE(p.amount,0) AS TEXT) planned_minor_units,CAST(a.amount AS TEXT) observed_minor_units,COALESCE(p.n,0) campaigns_with_budget,COALESCE(a.n,0) campaigns_with_observation,(SELECT COUNT(*) FROM tree) campaign_count FROM currencies k LEFT JOIN plans p ON p.currency=k.currency LEFT JOIN actuals a ON a.currency=k.currency ORDER BY k.currency",&[j(tenant),j(campaign)]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Total>().map_err(|_|storage())?;
     if values.is_empty() {
         return Err(missing());
     }
@@ -630,7 +665,10 @@ pub(super) async fn deal_attribution(
     won_fact: &str,
 ) -> Result<Attribution> {
     id(campaign)?;
-    if !won_fact.starts_with("deal:") || won_fact.len() > 512 || won_fact.chars().any(char::is_control) {
+    if !won_fact.starts_with("deal:")
+        || won_fact.len() > 512
+        || won_fact.chars().any(char::is_control)
+    {
         return Err(invalid());
     }
     let won=bind(db,&format!("SELECT {LINEAGE_FIELDS} FROM crm_sales_campaign_lineage WHERE tenant=? AND campaign_id=? AND fact_id=? AND kind='deal_won'"),
@@ -662,5 +700,10 @@ pub(super) async fn deal_attribution(
             last = Some(row.fact);
         }
     }
-    Ok(Attribution { won, first, last, count })
+    Ok(Attribution {
+        won,
+        first,
+        last,
+        count,
+    })
 }
