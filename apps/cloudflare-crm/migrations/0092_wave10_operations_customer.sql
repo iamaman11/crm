@@ -349,6 +349,29 @@ CREATE TRIGGER crm_customer_data_export_privacy_stale_commit_guard
 -- preserving the original job, receipts, and privacy discovery evidence.
 CREATE INDEX crm_customer_data_source_content_fence
  ON crm_customer_data_source_artifacts(tenant,expected_sha256,expected_size_bytes);
+CREATE TABLE crm_privacy_source_dispositions (
+ tenant TEXT NOT NULL,
+ original_sha256 TEXT NOT NULL CHECK(length(original_sha256)=64),
+ size_bytes INTEGER NOT NULL CHECK(size_bytes BETWEEN 1 AND 262144),
+ revision INTEGER NOT NULL CHECK(revision>0),
+ case_id TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(json_valid(state)),
+ PRIMARY KEY(tenant,original_sha256,size_bytes,revision),
+ UNIQUE(tenant,case_id,original_sha256,size_bytes),
+ FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_completions(tenant,case_id)
+);
+CREATE TABLE crm_privacy_source_row_dispositions (
+ tenant TEXT NOT NULL,
+ job_id TEXT NOT NULL,
+ row_position INTEGER NOT NULL CHECK(row_position BETWEEN 1 AND 100000),
+ row_id TEXT NOT NULL,
+ party_id TEXT NOT NULL,
+ case_id TEXT NOT NULL,
+ PRIMARY KEY(tenant,job_id,row_position),
+ UNIQUE(tenant,row_id),
+ FOREIGN KEY(tenant,job_id) REFERENCES crm_customer_data_import_jobs(tenant,id),
+ FOREIGN KEY(tenant,case_id) REFERENCES crm_privacy_case_completions(tenant,case_id)
+);
 CREATE VIEW crm_customer_data_privacy_stale_source_artifacts AS
  SELECT DISTINCT a.tenant,a.id AS artifact_id
  FROM crm_privacy_import_row_minimizations p
@@ -356,7 +379,10 @@ CREATE VIEW crm_customer_data_privacy_stale_source_artifacts AS
  JOIN crm_customer_data_source_artifacts original ON original.tenant=j.tenant AND original.id=j.artifact_id
  JOIN crm_customer_data_source_artifacts a ON a.tenant=original.tenant
    AND a.expected_sha256=original.expected_sha256
-   AND a.expected_size_bytes=original.expected_size_bytes;
+   AND a.expected_size_bytes=original.expected_size_bytes
+ UNION SELECT a.tenant,a.id FROM crm_customer_data_source_artifacts a
+ JOIN crm_privacy_source_dispositions d ON d.tenant=a.tenant AND d.original_sha256=a.expected_sha256
+  AND d.size_bytes=a.expected_size_bytes;
 CREATE TRIGGER crm_customer_data_import_privacy_stale_create_guard
  BEFORE INSERT ON crm_customer_data_import_jobs WHEN EXISTS(
    SELECT 1 FROM crm_customer_data_privacy_stale_source_artifacts v
@@ -545,3 +571,213 @@ CREATE TRIGGER crm_privacy_export_row_disposition_apply
   json_extract(x.value,'$.chunk_id'),datetime('now'),NEW.request_id,NEW.actor FROM json_each(NEW.export_rows_state) x;
  END;
 
+
+-- Exact source content revision; evidence contains only blank replacements,
+-- hashes and approved owner coordinates, never a copy of remaining CSV bytes.
+ALTER TABLE crm_privacy_case_completions ADD COLUMN source_rows_state TEXT NOT NULL DEFAULT '[]'
+ CHECK(json_valid(source_rows_state) AND json_type(source_rows_state)='array');
+CREATE TRIGGER crm_privacy_source_completion_guard
+ BEFORE INSERT ON crm_privacy_case_completions WHEN json_array_length(NEW.source_rows_state)>0 BEGIN
+ SELECT CASE WHEN json_extract(NEW.prior_state,'$.kind')!='erasure'
+ OR EXISTS(SELECT 1 FROM crm_privacy_case_records other
+  WHERE other.tenant=NEW.tenant AND other.id<>NEW.case_id
+   AND json_extract(other.state,'$.subject_binding.canonical_party_id')=json_extract(NEW.prior_state,'$.subject_binding.canonical_party_id')
+   AND json_extract(other.state,'$.status.code') NOT IN ('completed','partially_completed','denied','cancelled','failed_terminal'))
+ THEN RAISE(ABORT,'SOURCE_PRIVACY_CASE_INVALID') END;
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM json_each(NEW.source_rows_state) x WHERE
+   json_array_length(x.value,'$.positions')<1
+   OR json_array_length(x.value,'$.aliases')<1
+   OR json_array_length(x.value,'$.jobs')<1
+   OR json_extract(x.value,'$.revision') IS NOT 1+COALESCE((SELECT MAX(d.revision)
+    FROM crm_privacy_source_dispositions d WHERE d.tenant=NEW.tenant
+     AND d.original_sha256=json_extract(x.value,'$.original_sha256') AND d.size_bytes=json_extract(x.value,'$.size_bytes')),0)
+   OR json_extract(x.value,'$.before_sha256') IS NOT COALESCE((SELECT json_extract(d.state,'$.result_sha256')
+    FROM crm_privacy_source_dispositions d WHERE d.tenant=NEW.tenant
+     AND d.original_sha256=json_extract(x.value,'$.original_sha256') AND d.size_bytes=json_extract(x.value,'$.size_bytes')
+    ORDER BY d.revision DESC LIMIT 1),json_extract(x.value,'$.original_sha256'))
+   OR length(json_extract(x.value,'$.result_sha256')) IS NOT 64
+   OR json_extract(x.value,'$.result_sha256')=json_extract(x.value,'$.before_sha256')
+   OR length(json_extract(x.value,'$.delimiter_hex')) IS NOT 2
+   OR json_extract(x.value,'$.delimiter_hex') GLOB '*[^0-9a-f]*'
+   OR json_array_length(x.value,'$.aliases')<>(SELECT COUNT(*) FROM crm_customer_data_source_artifacts a
+    WHERE a.tenant=NEW.tenant AND a.expected_sha256=json_extract(x.value,'$.original_sha256')
+     AND a.expected_size_bytes=json_extract(x.value,'$.size_bytes'))
+   OR json_array_length(x.value,'$.jobs')<>(SELECT COUNT(*) FROM crm_customer_data_import_jobs j
+    JOIN crm_customer_data_source_artifacts a ON a.tenant=j.tenant AND a.id=j.artifact_id
+    WHERE j.tenant=NEW.tenant AND a.expected_sha256=json_extract(x.value,'$.original_sha256')
+     AND a.expected_size_bytes=json_extract(x.value,'$.size_bytes'))
+   OR json_array_length(x.value,'$.aliases')<>(SELECT COUNT(DISTINCT json_extract(a.value,'$.artifact_id')) FROM json_each(x.value,'$.aliases') a)
+   OR json_array_length(x.value,'$.jobs')<>(SELECT COUNT(DISTINCT json_extract(j.value,'$.job_id')) FROM json_each(x.value,'$.jobs') j)
+   OR json_array_length(x.value,'$.positions')<>(SELECT COUNT(DISTINCT p.value) FROM json_each(x.value,'$.positions') p)
+ ) THEN RAISE(ABORT,'SOURCE_PRIVACY_CONTENT_CHANGED') END;
+ END;
+
+CREATE TRIGGER crm_privacy_source_jobs_guard
+ BEFORE INSERT ON crm_privacy_case_completions WHEN json_array_length(NEW.source_rows_state)>0 BEGIN
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM json_each(NEW.source_rows_state) x JOIN json_each(x.value,'$.jobs') j
+  WHERE NOT EXISTS(
+   SELECT 1 FROM crm_customer_data_import_jobs live JOIN crm_customer_data_source_artifacts a
+    ON a.tenant=live.tenant AND a.id=live.artifact_id
+   WHERE live.tenant=NEW.tenant AND live.id=json_extract(j.value,'$.job_id')
+    AND live.source_id=json_extract(j.value,'$.source_id') AND live.version=json_extract(j.value,'$.version')
+    AND live.status IN ('completed','cancelled')
+    AND a.expected_sha256=json_extract(x.value,'$.original_sha256') AND a.expected_size_bytes=json_extract(x.value,'$.size_bytes'))
+  OR json_array_length(j.value,'$.rows')<>json_array_length(x.value,'$.positions')
+  OR json_array_length(j.value,'$.rows')<>(SELECT COUNT(DISTINCT json_extract(e.value,'$.position')) FROM json_each(j.value,'$.rows') e)
+  OR EXISTS(SELECT 1 FROM json_each(j.value,'$.rows') e WHERE
+   NOT EXISTS(SELECT 1 FROM json_each(x.value,'$.positions') p WHERE p.value=json_extract(e.value,'$.position'))
+   OR EXISTS(SELECT 1 FROM crm_privacy_source_row_dispositions m WHERE m.tenant=NEW.tenant
+    AND m.job_id=json_extract(j.value,'$.job_id') AND m.row_position=json_extract(e.value,'$.position'))
+   OR NOT EXISTS(SELECT 1 FROM crm_party_source_identities b WHERE b.tenant=NEW.tenant
+    AND b.source_id=json_extract(j.value,'$.source_id') AND b.external_id_sha256=json_extract(e.value,'$.external_id_sha256')
+    AND b.party_id=json_extract(NEW.prior_state,'$.subject_binding.canonical_party_id'))
+   OR NOT EXISTS(
+    SELECT 1 FROM crm_privacy_action_plans a JOIN crm_privacy_plan_approvals v
+     ON v.tenant=a.tenant AND v.plan_id=a.id AND v.case_id=a.case_id
+    JOIN json_each(v.retention_state,'$.items') i
+    WHERE a.tenant=NEW.tenant AND a.case_id=NEW.case_id AND a.id=json_extract(NEW.prior_state,'$.action_plan_id')
+     AND json_extract(i.value,'$.owner_module_id')='crm.customer-data-operations'
+     AND json_extract(i.value,'$.resource_type')='crm.customer-data-operations.import-source-row'
+     AND json_extract(i.value,'$.resource_id')=json_extract(e.value,'$.row_id')
+     AND json_extract(i.value,'$.resource_version')=1 AND json_extract(i.value,'$.final_action')='anonymize'
+     AND json_extract(i.value,'$.legal_hold') IS NULL
+     AND json_extract(i.value,'$.sequence')=json_extract(json_extract(e.value,'$.attempt_state'),'$.item_sequence')
+     AND json_extract(i.value,'$.item_digest')=json_extract(json_extract(e.value,'$.attempt_state'),'$.item_digest')
+     AND json_extract(i.value,'$.resource_id')=json_extract(json_extract(e.value,'$.attempt_state'),'$.resource_id')
+     AND json_extract(i.value,'$.resource_type')=json_extract(json_extract(e.value,'$.attempt_state'),'$.resource_type')
+     AND json_extract(json_extract(e.value,'$.attempt_state'),'$.action_code')='anonymize'
+     AND json_extract(json_extract(e.value,'$.attempt_state'),'$.tenant_id')=NEW.tenant
+     AND json_extract(json_extract(e.value,'$.attempt_state'),'$.privacy_case_id')=NEW.case_id
+     AND json_extract(json_extract(e.value,'$.attempt_state'),'$.action_plan_id')=a.id
+     AND json_extract(json_extract(e.value,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest')
+     AND json_extract(json_extract(e.value,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest')
+     AND json_extract(json_extract(e.value,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(e.value,'$.attempt_state'),'$.attempt_id')
+     AND json_extract(json_extract(e.value,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(e.value,'$.attempt_state'),'$.attempt_digest')
+     AND json_extract(json_extract(e.value,'$.outcome_state'),'$.status')='succeeded'
+     AND NOT EXISTS(SELECT 1 FROM json_each(NEW.report_state,'$.unresolved') u
+      WHERE json_extract(u.value,'$.sequence')=json_extract(i.value,'$.sequence'))
+   ))
+ ) THEN RAISE(ABORT,'SOURCE_PRIVACY_JOB_EVIDENCE_INVALID') END;
+ END;
+
+CREATE TRIGGER crm_privacy_source_alias_guard
+ BEFORE INSERT ON crm_privacy_case_completions WHEN json_array_length(NEW.source_rows_state)>0 BEGIN
+ SELECT CASE WHEN EXISTS(
+  SELECT 1 FROM json_each(NEW.source_rows_state) x JOIN json_each(x.value,'$.aliases') a
+  WHERE NOT EXISTS(SELECT 1 FROM crm_customer_data_source_artifacts live WHERE live.tenant=NEW.tenant
+   AND live.id=json_extract(a.value,'$.artifact_id') AND live.expected_sha256=json_extract(x.value,'$.original_sha256')
+   AND live.expected_size_bytes=json_extract(x.value,'$.size_bytes') AND live.received_size_bytes=live.expected_size_bytes
+   AND live.finalized=json_extract(a.value,'$.finalized') AND live.next_chunk_index=json_extract(a.value,'$.next_chunk_index')
+   AND live.next_chunk_index-1=(SELECT COUNT(*) FROM crm_customer_data_source_chunks c WHERE c.tenant=live.tenant AND c.artifact_id=live.id))
+   OR json_array_length(a.value,'$.chunks')<1
+   OR json_array_length(a.value,'$.chunks')<>(SELECT COUNT(DISTINCT json_extract(c.value,'$.index')) FROM json_each(a.value,'$.chunks') c)
+   OR EXISTS(SELECT 1 FROM json_each(a.value,'$.chunks') c WHERE
+    NOT EXISTS(SELECT 1 FROM crm_customer_data_source_chunks live WHERE live.tenant=NEW.tenant
+     AND live.artifact_id=json_extract(a.value,'$.artifact_id') AND live.chunk_index=json_extract(c.value,'$.index')
+     AND live.chunk_sha256=json_extract(c.value,'$.before_sha256') AND live.size_bytes=json_extract(c.value,'$.size'))
+    OR length(json_extract(c.value,'$.result_sha256')) IS NOT 64
+    OR json_extract(c.value,'$.result_sha256')=json_extract(c.value,'$.before_sha256')
+    OR json_array_length(c.value,'$.patches')<1
+    OR EXISTS(SELECT 1 FROM json_each(c.value,'$.patches') p WHERE
+     json_type(p.value,'$.start') IS NOT 'integer' OR json_type(p.value,'$.end') IS NOT 'integer'
+     OR json_extract(p.value,'$.start')<CASE WHEN CAST(p.key AS INTEGER)=0 THEN 0
+      ELSE json_extract(c.value,'$.patches['||(CAST(p.key AS INTEGER)-1)||'].end') END
+     OR json_extract(p.value,'$.end')<=json_extract(p.value,'$.start')
+     OR json_extract(p.value,'$.end')>json_extract(c.value,'$.size')
+     OR length(json_extract(p.value,'$.hex')) IS NOT 2*(json_extract(p.value,'$.end')-json_extract(p.value,'$.start'))
+     OR replace(replace(json_extract(p.value,'$.hex'),'20',''),json_extract(x.value,'$.delimiter_hex'),'')!=''
+    ))
+ ) THEN RAISE(ABORT,'SOURCE_PRIVACY_ALIAS_EVIDENCE_INVALID') END;
+ END;
+
+CREATE TRIGGER crm_privacy_source_disposition_insert_guard BEFORE INSERT ON crm_privacy_source_dispositions BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_privacy_case_completions f JOIN json_each(f.source_rows_state) x
+  WHERE f.tenant=NEW.tenant AND f.case_id=NEW.case_id AND x.value=NEW.state
+   AND json_extract(x.value,'$.original_sha256')=NEW.original_sha256
+   AND json_extract(x.value,'$.size_bytes')=NEW.size_bytes AND json_extract(x.value,'$.revision')=NEW.revision)
+ THEN RAISE(ABORT,'SOURCE_PRIVACY_COMPLETION_REQUIRED') END;
+ END;
+CREATE TRIGGER crm_privacy_source_disposition_no_update BEFORE UPDATE ON crm_privacy_source_dispositions
+ BEGIN SELECT RAISE(ABORT,'SOURCE_PRIVACY_EVIDENCE_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_source_disposition_no_delete BEFORE DELETE ON crm_privacy_source_dispositions
+ BEGIN SELECT RAISE(ABORT,'SOURCE_PRIVACY_EVIDENCE_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_source_row_disposition_insert_guard BEFORE INSERT ON crm_privacy_source_row_dispositions BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_privacy_case_completions f
+  JOIN json_each(f.source_rows_state) x JOIN json_each(x.value,'$.jobs') j JOIN json_each(j.value,'$.rows') e
+  WHERE f.tenant=NEW.tenant AND f.case_id=NEW.case_id
+   AND json_extract(j.value,'$.job_id')=NEW.job_id AND json_extract(e.value,'$.position')=NEW.row_position
+   AND json_extract(e.value,'$.row_id')=NEW.row_id
+   AND json_extract(f.prior_state,'$.subject_binding.canonical_party_id')=NEW.party_id)
+ THEN RAISE(ABORT,'SOURCE_PRIVACY_COMPLETION_REQUIRED') END;
+ END;
+CREATE TRIGGER crm_privacy_source_row_disposition_no_update BEFORE UPDATE ON crm_privacy_source_row_dispositions
+ BEGIN SELECT RAISE(ABORT,'SOURCE_PRIVACY_EVIDENCE_IMMUTABLE'); END;
+CREATE TRIGGER crm_privacy_source_row_disposition_no_delete BEFORE DELETE ON crm_privacy_source_row_dispositions
+ BEGIN SELECT RAISE(ABORT,'SOURCE_PRIVACY_EVIDENCE_IMMUTABLE'); END;
+
+-- Reconstruct only from current original-owner bytes plus approved safe patches.
+-- The old hash must match exactly, so the same authority cannot be replayed.
+CREATE VIEW crm_privacy_source_chunk_patch_current AS
+ SELECT live.tenant,live.artifact_id,live.chunk_index,d.case_id,
+  json_extract(c.value,'$.result_sha256') AS result_sha256,
+  (SELECT group_concat(piece,'') FROM (
+    SELECT substr(live.chunk_hex,2*previous_end+1,2*(start-previous_end))||replacement AS piece
+    FROM (
+     SELECT json_extract(p.value,'$.start') AS start,
+      json_extract(p.value,'$.hex') AS replacement,
+      lag(json_extract(p.value,'$.end'),1,0) OVER(ORDER BY CAST(p.key AS INTEGER)) AS previous_end,
+      CAST(p.key AS INTEGER) AS ordinal
+     FROM json_each(c.value,'$.patches') p
+    ) ORDER BY ordinal
+   ))||substr(live.chunk_hex,2*json_extract(c.value,'$.patches[#-1].end')+1) AS result_hex
+ FROM crm_privacy_source_dispositions d JOIN json_each(d.state,'$.aliases') a
+ JOIN json_each(a.value,'$.chunks') c JOIN crm_customer_data_source_chunks live
+  ON live.tenant=d.tenant AND live.artifact_id=json_extract(a.value,'$.artifact_id')
+  AND live.chunk_index=json_extract(c.value,'$.index')
+ WHERE live.chunk_sha256=json_extract(c.value,'$.before_sha256')
+  AND live.size_bytes=json_extract(c.value,'$.size')
+  AND d.revision=(SELECT MAX(n.revision) FROM crm_privacy_source_dispositions n
+   WHERE n.tenant=d.tenant AND n.original_sha256=d.original_sha256 AND n.size_bytes=d.size_bytes);
+DROP TRIGGER crm_customer_data_source_chunk_no_update;
+CREATE TRIGGER crm_customer_data_source_chunk_no_update BEFORE UPDATE ON crm_customer_data_source_chunks
+ WHEN NEW.tenant IS NOT OLD.tenant OR NEW.artifact_id IS NOT OLD.artifact_id
+  OR NEW.chunk_index IS NOT OLD.chunk_index OR NEW.size_bytes IS NOT OLD.size_bytes
+  OR NOT EXISTS(SELECT 1 FROM crm_privacy_source_chunk_patch_current p
+   WHERE p.tenant=OLD.tenant AND p.artifact_id=OLD.artifact_id AND p.chunk_index=OLD.chunk_index
+    AND p.result_sha256=NEW.chunk_sha256 AND p.result_hex=NEW.chunk_hex)
+ BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SOURCE_CHUNK_IMMUTABLE'); END;
+
+CREATE TRIGGER crm_privacy_source_disposition_apply
+ AFTER INSERT ON crm_privacy_case_completions WHEN json_array_length(NEW.source_rows_state)>0 BEGIN
+ INSERT INTO crm_privacy_source_dispositions(tenant,original_sha256,size_bytes,revision,case_id,state)
+ SELECT NEW.tenant,json_extract(x.value,'$.original_sha256'),json_extract(x.value,'$.size_bytes'),
+  json_extract(x.value,'$.revision'),NEW.case_id,x.value FROM json_each(NEW.source_rows_state) x;
+ SELECT CASE WHEN changes()<>json_array_length(NEW.source_rows_state)
+ THEN RAISE(ABORT,'SOURCE_PRIVACY_EVIDENCE_UNCONFIRMED') END;
+ INSERT INTO crm_privacy_source_row_dispositions(tenant,job_id,row_position,row_id,party_id,case_id)
+ SELECT NEW.tenant,json_extract(j.value,'$.job_id'),json_extract(e.value,'$.position'),json_extract(e.value,'$.row_id'),
+  json_extract(NEW.prior_state,'$.subject_binding.canonical_party_id'),NEW.case_id
+ FROM json_each(NEW.source_rows_state) x JOIN json_each(x.value,'$.jobs') j JOIN json_each(j.value,'$.rows') e;
+ SELECT CASE WHEN changes()<>(SELECT COUNT(*) FROM json_each(NEW.source_rows_state) x
+  JOIN json_each(x.value,'$.jobs') j JOIN json_each(j.value,'$.rows') e)
+ THEN RAISE(ABORT,'SOURCE_PRIVACY_ROWS_UNCONFIRMED') END;
+ UPDATE crm_customer_data_source_chunks SET
+  chunk_hex=(SELECT p.result_hex FROM crm_privacy_source_chunk_patch_current p
+   WHERE p.tenant=crm_customer_data_source_chunks.tenant AND p.artifact_id=crm_customer_data_source_chunks.artifact_id
+    AND p.chunk_index=crm_customer_data_source_chunks.chunk_index AND p.case_id=NEW.case_id),
+  chunk_sha256=(SELECT p.result_sha256 FROM crm_privacy_source_chunk_patch_current p
+   WHERE p.tenant=crm_customer_data_source_chunks.tenant AND p.artifact_id=crm_customer_data_source_chunks.artifact_id
+    AND p.chunk_index=crm_customer_data_source_chunks.chunk_index AND p.case_id=NEW.case_id)
+ WHERE tenant=NEW.tenant AND EXISTS(SELECT 1 FROM crm_privacy_source_chunk_patch_current p
+  WHERE p.tenant=crm_customer_data_source_chunks.tenant AND p.artifact_id=crm_customer_data_source_chunks.artifact_id
+   AND p.chunk_index=crm_customer_data_source_chunks.chunk_index AND p.case_id=NEW.case_id);
+ SELECT CASE WHEN changes()<>(SELECT COUNT(*) FROM json_each(NEW.source_rows_state) x
+  JOIN json_each(x.value,'$.aliases') a JOIN json_each(a.value,'$.chunks') c)
+ THEN RAISE(ABORT,'SOURCE_PRIVACY_CHUNKS_UNCONFIRMED') END;
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ SELECT lower(hex(randomblob(16))),NEW.tenant,'customer_data.import.source_row.privacy.minimize',
+  json_extract(e.value,'$.row_id'),datetime('now'),NEW.request_id,NEW.actor
+ FROM json_each(NEW.source_rows_state) x JOIN json_each(x.value,'$.jobs') j JOIN json_each(j.value,'$.rows') e;
+ END;

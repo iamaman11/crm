@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use wasm_bindgen::JsValue;
 use worker::{D1Database, Result};
 
+#[path = "customer_data_source_privacy.rs"]
+mod source_privacy;
+
 const MAX_SOURCE_BYTES: usize = 262_144;
 const MAX_SOURCE_CHUNK_BYTES: usize = 16_384;
 const MAX_SOURCE_CHUNKS: u32 = 16;
@@ -202,11 +205,13 @@ async fn source_bytes(
         }
         bytes.extend_from_slice(&decoded);
     }
+    let disposed = source_privacy::current_digest(db, tenant, &artifact).await?;
+    let expected = disposed.as_deref().unwrap_or(&artifact.expected_sha256_hex);
     if bytes.len() != artifact.received_size_bytes as usize
         || bytes.len() > MAX_SOURCE_BYTES
-        || (artifact.finalized
+        || ((artifact.finalized || disposed.is_some())
             && (bytes.len() as u64 != artifact.expected_size_bytes
-                || hex(Sha256::digest(&bytes)) != artifact.expected_sha256_hex))
+                || hex(Sha256::digest(&bytes)) != expected))
     {
         return Err(worker::Error::RustError(
             "CUSTOMER_DATA_SOURCE_ARTIFACT_INTEGRITY_FAILED".into(),
@@ -3881,7 +3886,7 @@ async fn privacy_source_row_inventory(
         RetentionPolicyId::try_new(IMPORT_ROW_STATE_RETENTION_POLICY_ID).map_err(|_| invalid())?;
     let mut resources = Vec::new();
     let mut evidence = Sha256::new();
-    evidence.update(b"customer-data-privacy-source-rows/v4");
+    evidence.update(b"customer-data-privacy-source-rows/v5");
     let mut subject_jobs = BTreeMap::new();
     let mut subject_artifacts = BTreeSet::new();
     let mut known_content = BTreeSet::new();
@@ -3918,7 +3923,12 @@ async fn privacy_source_row_inventory(
             observed_jobs = observed_jobs.checked_add(1).ok_or_else(invalid)?;
             observed_versions = observed_versions.checked_add(version).ok_or_else(invalid)?;
             let bytes = source_bytes(db, tenant, &row.artifact_id, true).await?;
-            if hex(Sha256::digest(&bytes)) != job.source().content_sha256() {
+            let artifact = source_artifact(db, tenant, &row.artifact_id)
+                .await?
+                .ok_or_else(invalid)?;
+            if artifact.expected_sha256_hex != job.source().content_sha256()
+                || artifact.expected_size_bytes != bytes.len() as u64
+            {
                 return Err(invalid());
             }
             let content = (
@@ -3932,11 +3942,32 @@ async fn privacy_source_row_inventory(
                 return Err(invalid());
             }
             let before_rows = resources.len();
+            let disposed = source_privacy::disposed_rows(db, tenant, &job).await?;
             // The mapping is pinned to the original immutable bytes. Every
             // row is either exactly attributed or explicitly unresolved.
             let mut candidates = Vec::new();
             let mut digests = BTreeSet::new();
             for source_row in parsed.rows() {
+                if let Some(owner) = disposed.get(&source_row.row_position) {
+                    if source_row.columns.values().any(|value| !value.trim().is_empty()) {
+                        return Err(invalid());
+                    }
+                    if owner == party_id {
+                        resources.push(
+                            ScopeResource::new(
+                                "crm.customer-data-operations.import-source-row",
+                                RecordId::try_new(source_privacy::row_id(
+                                    tenant, &row.id, source_row.row_position,
+                                )).map_err(|_| invalid())?,
+                                2,
+                                DataClass::Personal,
+                                EvidenceClass::ImmutableRequiredEvidence,
+                                retention.clone(),
+                            ).map_err(|_| invalid())?,
+                        );
+                    }
+                    continue;
+                }
                 let external = job
                     .mapping()
                     .source_external_id_column()
@@ -3963,18 +3994,7 @@ async fn privacy_source_row_inventory(
                     Some(owner) if owner != party_id => continue,
                     Some(_) => {}
                 }
-                let opaque = format!(
-                    "import-source-row-{}",
-                    digest(
-                        &json!([
-                            "customer-data-import-source-row/v1",
-                            tenant,
-                            job.job_id().as_str(),
-                            position,
-                        ])
-                        .to_string()
-                    )
-                );
+                let opaque = source_privacy::row_id(tenant, &row.id, position);
                 resources.push(
                     ScopeResource::new(
                         "crm.customer-data-operations.import-source-row",
@@ -4054,8 +4074,10 @@ async fn privacy_source_row_inventory(
                     continue;
                 }
                 let bytes = source_bytes(db, tenant, &alias.id, false).await?;
+                let current = source_privacy::current_digest(db, tenant, &alias).await?;
                 if bytes.len() as u64 != alias.expected_size_bytes
-                    || hex(Sha256::digest(&bytes)) != alias.expected_sha256_hex
+                    || hex(Sha256::digest(&bytes))
+                        != current.as_deref().unwrap_or(&alias.expected_sha256_hex)
                 {
                     unresolved_source_data = true;
                     continue;
@@ -4106,6 +4128,7 @@ struct PrivacyDataCensus {
     artifacts: u64,
     finalized_artifacts: u64,
     artifact_chunks: u64,
+    source_dispositions: u64,
     bindings: u64,
     binding_versions: u64,
     import_rows: u64,
@@ -4137,6 +4160,7 @@ async fn privacy_data_census(db: &D1Database, tenant: &str) -> Result<PrivacyDat
          (SELECT COUNT(*) FROM crm_customer_data_source_artifacts WHERE tenant=?1) AS artifacts,
          (SELECT COUNT(*) FROM crm_customer_data_source_artifacts WHERE tenant=?1 AND finalized=1) AS finalized_artifacts,
          (SELECT COUNT(*) FROM crm_customer_data_source_chunks WHERE tenant=?1) AS artifact_chunks,
+         (SELECT COUNT(*) FROM crm_privacy_source_dispositions WHERE tenant=?1) AS source_dispositions,
          (SELECT COUNT(*) FROM crm_party_source_identities WHERE tenant=?1) AS bindings,
          (SELECT COALESCE(SUM(party_version),0) FROM crm_party_source_identities WHERE tenant=?1) AS binding_versions,
          (SELECT COUNT(*) FROM crm_customer_data_import_rows WHERE tenant=?1) AS import_rows,
@@ -4459,6 +4483,16 @@ pub(super) async fn prepare_privacy_export_row_dispositions(
         }
     }
     Ok((states, settled))
+}
+
+pub(super) async fn prepare_privacy_source_dispositions(
+    db: &D1Database,
+    tenant: &str,
+    party_id: &str,
+    retention: &crm_customer_privacy::PrivacyRetentionDecisionSet,
+    at: i64,
+) -> Result<(Vec<serde_json::Value>, BTreeSet<u32>)> {
+    source_privacy::prepare(db, tenant, party_id, retention, at).await
 }
 
 pub(super) struct PrivacyImportDisclosure {
