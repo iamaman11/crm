@@ -344,10 +344,10 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.equal((await fixtureRpcError(dispatch,rpc.publishMarketingCampaign,admin,{definition:{...experiment.definition,controlJourney:{id:treatmentId,version:1n}},precondition:key()})).status,400);
   assert.equal((await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,experiment)).body.receipt?.resourceVersion,1n);
   assert.equal((await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,experiment)).body.receipt?.replayed,true);
-  const assigned=(await fixtureRpc(dispatch,rpc.getMarketingCampaign,viewer,{campaignId:experimentId})).body.campaign;
-  assert.equal(assigned?.definition?.controlJourney?.id,baselineId);
-  assert.equal(assigned?.members.find(m=>m.partyId===baseline.partyId)?.cohort,H.CONTROL);
-  assert.equal(assigned?.members.find(m=>m.partyId===treatment.partyId)?.cohort,H.TREATMENT);
+  const experimentAssignment=(await fixtureRpc(dispatch,rpc.getMarketingCampaign,viewer,{campaignId:experimentId})).body.campaign;
+  assert.equal(experimentAssignment?.definition?.controlJourney?.id,baselineId);
+  assert.equal(experimentAssignment?.members.find(m=>m.partyId===baseline.partyId)?.cohort,H.CONTROL);
+  assert.equal(experimentAssignment?.members.find(m=>m.partyId===treatment.partyId)?.cohort,H.TREATMENT);
   const controlInput={...input(baseline,experimentId,1n),cadenceId:baselineId,segmentId,segmentVersion:1n};
   const treatmentInput={...input(treatment,experimentId,1n),cadenceId:treatmentId,segmentId,segmentVersion:1n};
   assert.equal((await fixtureRpcError(dispatch,enrollment.enrollCadence,admin,{...controlInput,cadenceId:treatmentId,precondition:key()})).status,403);
@@ -367,7 +367,7 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
     assert.equal(pending?.status,CadenceEnrollmentStatus.ACTIVE);
   }
   await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,{definition:experiment.definition,precondition:{...key(),expectedVersion:2n}});
-  assert.deepEqual((await fixtureRpc(dispatch,rpc.getMarketingCampaign,viewer,{campaignId:experimentId})).body.campaign?.members,assigned?.members);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getMarketingCampaign,viewer,{campaignId:experimentId})).body.campaign?.members,experimentAssignment?.members);
   for(let i=1;i<=5;i++)await runScheduled(i*300001);
   for(const [participant,subject] of [[controlInput,"Baseline A"],[treatmentInput,"Treatment B"]] as const){
     const done=(await fixtureRpc(dispatch,enrollment.getCadenceEnrollment,viewer,{enrollmentId:participant.enrollmentId})).body.enrollment;
