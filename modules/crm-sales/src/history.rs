@@ -427,7 +427,11 @@ impl HistoryAccumulator {
         let mut entry = Some(first);
         if in_window(first.at) {
             self.stages
-                .entry((history.pipeline_id.clone(), first.stage_id.clone(), first.catalog_version))
+                .entry((
+                    history.pipeline_id.clone(),
+                    first.stage_id.clone(),
+                    first.catalog_version,
+                ))
                 .or_default()
                 .entered += 1;
         }
@@ -505,7 +509,11 @@ impl HistoryAccumulator {
                     entry = Some(event);
                     if in_window(event.at) {
                         self.stages
-                            .entry((history.pipeline_id.clone(), event.stage_id.clone(), event.catalog_version))
+                            .entry((
+                                history.pipeline_id.clone(),
+                                event.stage_id.clone(),
+                                event.catalog_version,
+                            ))
                             .or_default()
                             .entered += 1;
                     }
@@ -521,7 +529,11 @@ impl HistoryAccumulator {
             && in_window(entered.at)
         {
             self.stages
-                .entry((history.pipeline_id.clone(), entered.stage_id.clone(), entered.catalog_version))
+                .entry((
+                    history.pipeline_id.clone(),
+                    entered.stage_id.clone(),
+                    entered.catalog_version,
+                ))
                 .or_default()
                 .open_at_cutoff += 1;
         }
@@ -567,8 +579,8 @@ impl HistoryAccumulator {
                 let conversion_numerator = stats.advanced + stats.won;
                 let conversion_denominator = stats.entered;
                 let conversion_basis_points = (conversion_denominator > 0).then(|| {
-                    (u128::from(conversion_numerator) * 10_000
-                        / u128::from(conversion_denominator)) as u32
+                    (u128::from(conversion_numerator) * 10_000 / u128::from(conversion_denominator))
+                        as u32
                 });
                 let loss_basis_points = (conversion_denominator > 0).then(|| {
                     (u128::from(stats.lost) * 10_000 / u128::from(conversion_denominator)) as u32
@@ -634,7 +646,8 @@ mod tests {
             pipeline_id: "p".into(),
             stage_id: stage.into(),
             previous_stage_id: previous_stage.map(str::to_owned),
-            previous_stage_ordinal: previous_stage.map(|value| if value == "offer" { 2 } else { 1 }),
+            previous_stage_ordinal: previous_stage
+                .map(|value| if value == "offer" { 2 } else { 1 }),
             stage_ordinal: if stage == "offer" { 2 } else { 1 },
             status,
             previous_status,
@@ -744,13 +757,21 @@ mod tests {
         assert_eq!(first.cycle.mean_seconds, Some(3));
         assert_eq!(first.deals[0].visits[0].seconds(), 2);
         assert_eq!(first.deals[0].visits[1].seconds(), 1);
-        let lead = first.stages.iter().find(|stage| stage.stage_id == "lead").unwrap();
+        let lead = first
+            .stages
+            .iter()
+            .find(|stage| stage.stage_id == "lead")
+            .unwrap();
         assert_eq!(lead.entered, 1);
         assert_eq!(lead.advanced, 1);
         assert_eq!(lead.conversion_numerator, 1);
         assert_eq!(lead.conversion_denominator, 1);
         assert_eq!(lead.conversion_basis_points, Some(10_000));
-        let offer = first.stages.iter().find(|stage| stage.stage_id == "offer").unwrap();
+        let offer = first
+            .stages
+            .iter()
+            .find(|stage| stage.stage_id == "offer")
+            .unwrap();
         assert_eq!(offer.entered, 1);
         assert_eq!(offer.won, 1);
         assert_eq!(offer.loss_basis_points, Some(0));
