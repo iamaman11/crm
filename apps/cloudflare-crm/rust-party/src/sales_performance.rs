@@ -404,8 +404,14 @@ pub(super) fn revocation_digest(
     format!(
         "{:x}",
         Sha256::digest(
-            serde_json::to_vec(&("report-recipient-revoke-v1", report_id, recipient, reason, actor))
-                .expect("typed revocation intent")
+            serde_json::to_vec(&(
+                "report-recipient-revoke-v1",
+                report_id,
+                recipient,
+                reason,
+                actor
+            ))
+            .expect("typed revocation intent")
         )
     )
 }

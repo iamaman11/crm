@@ -2569,7 +2569,10 @@ impl sale_wire::DealService for SalesV2Service {
         )
         .await
         .map_err(|_| {
-            diagnostics::mutation_preparation_failure("RevokeSalesReportRecipient", &self.request_id)
+            diagnostics::mutation_preparation_failure(
+                "RevokeSalesReportRecipient",
+                &self.request_id,
+            )
         })?
         .map_err(|failure| failure.connect("RevokeSalesReportRecipient", &self.request_id))?;
         let receipt = diagnostics::receipt(
