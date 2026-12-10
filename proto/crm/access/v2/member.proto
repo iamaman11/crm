@@ -156,6 +156,16 @@ message GetWorkspaceSettingsResponse {
   WorkspaceSettings settings = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
 }
+// Published versions only, newest first. The built-in version zero is
+// separately readable. The exclusive cursor remains stable after new writes.
+message ListWorkspaceSettingsRequest {
+  uint32 page_size = 1;
+  optional int64 before_version = 2;
+}
+message ListWorkspaceSettingsResponse {
+  repeated WorkspaceSettings settings = 1;
+  optional int64 next_before_version = 2;
+}
 message PreviewWorkspaceSettingsRequest {
   int64 base_version = 1;
   WorkspaceSettingsInput values = 2;
@@ -178,6 +188,9 @@ message PublishWorkspaceSettingsResponse {
 
 service MemberService {
   rpc GetWorkspaceSettings(GetWorkspaceSettingsRequest) returns (GetWorkspaceSettingsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListWorkspaceSettings(ListWorkspaceSettingsRequest) returns (ListWorkspaceSettingsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc PreviewWorkspaceSettings(PreviewWorkspaceSettingsRequest) returns (PreviewWorkspaceSettingsResponse) {

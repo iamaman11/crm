@@ -44,6 +44,44 @@ impl member_wire::MemberService for MemberV2Service {
     }
 
     #[worker::send]
+    async fn list_workspace_settings(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, member_wire::ListWorkspaceSettingsRequest>,
+    ) -> ServiceResult<member_wire::ListWorkspaceSettingsResponse> {
+        let input = req.to_owned_message();
+        let size = if input.page_size == 0 {
+            25
+        } else {
+            input.page_size
+        };
+        if size > 100 {
+            return Err(ConnectError::invalid_argument("page_size exceeds 100"));
+        }
+        if input
+            .before_version
+            .is_some_and(|version| !(1..=9_007_199_254_740_991).contains(&version))
+        {
+            return Err(ConnectError::invalid_argument(
+                "ACCESS_WORKSPACE_VERSION_INVALID",
+            ));
+        }
+        let (settings, next) = access_workspace::list(
+            &self.d1()?,
+            &self.actor.tenant,
+            input.before_version,
+            size as usize,
+        )
+        .await
+        .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
+        RpcResponse::ok(member_wire::ListWorkspaceSettingsResponse {
+            settings: settings.into_iter().map(workspace_wire).collect(),
+            next_before_version: next,
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn preview_workspace_settings(
         &self,
         _ctx: RequestContext,

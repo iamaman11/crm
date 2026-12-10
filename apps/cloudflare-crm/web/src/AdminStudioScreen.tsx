@@ -44,6 +44,10 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
   const [history,setHistory]=useState<WorkspaceSettings>();
   const [historyError,setHistoryError]=useState("");
   const [historyBusy,setHistoryBusy]=useState(false);
+  const [beforeVersion,setBeforeVersion]=useState<bigint>();
+  const publications=useQuery(useCallback(async(signal:AbortSignal)=>{
+    return api.members.listWorkspaceSettings({pageSize:10,beforeVersion},{signal});
+  },[beforeVersion,current.version]));
   const mutation=useMutation({
     storageKey:"crm.access.workspace.pending.v1",readOnlyRecovery:true,
     lookup:async({key},signal)=>(await api.members.getWorkspaceSettings({receiptIdempotencyKey:key},{signal})).confirmedMutation,
@@ -53,7 +57,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
   useEffect(()=>{
     setValues(readValues(current));setPreview(undefined);setPreviewError("");
     setHistoryVersion(current.version>0n?(current.version-1n).toString():"0");
-    setHistory(undefined);setHistoryError("");
+    setHistory(undefined);setHistoryError("");setBeforeVersion(undefined);
   },[current]);
   const change=(patch:Partial<Values>)=>{
     setValues(old=>({...old,...patch}));setPreview(undefined);setPreviewError("");mutation.changed();
@@ -78,6 +82,25 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
     <Button variant="secondary" disabled={pending||previewBusy||historyBusy} onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button>
     <fieldset style={{minInlineSize:0}}>
       <legend>История публикаций</legend>
+      <QueryNotice query={publications}/>
+      {publications.data&&<>
+        {publications.data.settings.length===0&&<p>На этой странице нет опубликованных версий. Исходная версия: 0.</p>}
+        <ul aria-label="Опубликованные версии">
+          {publications.data.settings.map(setting=><li key={setting.version.toString()}>
+            <Button type="button" variant="secondary" disabled={historyBusy}
+              onClick={()=>{setHistoryVersion(setting.version.toString());setHistory(setting);setHistoryError("");}}>
+              Версия {setting.version.toString()}
+            </Button>
+            <span> · {readValues(setting).workspaceName} · {readValues(setting).formatLocale}</span>
+            {setting.version===current.version&&<span> · действующая</span>}
+          </li>)}
+        </ul>
+        <Button type="button" variant="secondary" disabled={beforeVersion===undefined}
+          onClick={()=>setBeforeVersion(undefined)}>К новым версиям</Button>
+        <Button type="button" variant="secondary" disabled={publications.data.nextBeforeVersion===undefined}
+          onClick={()=>setBeforeVersion(publications.data?.nextBeforeVersion)}>Более ранние версии</Button>
+      </>}
+      <p>Открытие истории не меняет действующие настройки.</p>
       <TextField label="Версия настроек" type="number" value={historyVersion} disabled={historyBusy}
         onChange={event=>{setHistoryVersion(event.target.value);setHistory(undefined);setHistoryError("");}}/>
       <Button variant="secondary" disabled={historyBusy||!validVersion(historyVersion)||BigInt(historyVersion)>current.version}

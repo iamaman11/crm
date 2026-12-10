@@ -24,6 +24,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.access.v2.MemberService.GetWorkspaceSettings
+    - id: access.workspace.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.access.v2.MemberService.ListWorkspaceSettings
     - id: access.workspace.preview
       version: 1.0.0
       binding:

@@ -63,5 +63,33 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.workspaceName,values.workspaceName);
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{})).body.settings?.values?.workspaceName,"CRM");
   assert.equal((await audit()).length,beforeAudit.length+2);
-  console.log(JSON.stringify({event:"crm.native-w10-workspace",result:"PASS",preview_no_effects:true,tenant_isolation:true,immutable_restore:true,receipt_replay:true,viewer_denial:true}));
+  const beforeList=await snapshots(),beforeListAudit=await audit();
+  const firstPage=await fixtureRpc(dispatch,service.listWorkspaceSettings,viewer,{pageSize:1});
+  assert.equal(firstPage.status,200,formatRpcFailure(firstPage));
+  assert.deepEqual(firstPage.body.settings.map(item=>item.version),[2n]);
+  assert.equal(firstPage.body.nextBeforeVersion,2n);
+  const third=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,{
+    values,precondition:{idempotencyKey:"workspace-v3-"+suffix,expectedVersion:2n}
+  });
+  assert.equal(third.status,200,formatRpcFailure(third));
+  const afterThird=await snapshots(),afterThirdAudit=await audit();
+  assert.deepEqual(afterThird.slice(0,2),beforeList);
+  assert.equal(afterThirdAudit.length,beforeListAudit.length+1);
+  const secondPage=await fixtureRpc(dispatch,service.listWorkspaceSettings,viewer,{
+    pageSize:1,beforeVersion:firstPage.body.nextBeforeVersion
+  });
+  assert.equal(secondPage.status,200,formatRpcFailure(secondPage));
+  assert.deepEqual(secondPage.body.settings.map(item=>item.version),[1n]);
+  assert.equal(secondPage.body.nextBeforeVersion,undefined);
+  assert.deepEqual((await fixtureRpc(dispatch,service.listWorkspaceSettings,viewer,{})).body.settings.map(item=>item.version),[3n,2n,1n]);
+  assert.deepEqual((await fixtureRpc(dispatch,service.listWorkspaceSettings,tenantB,{})).body.settings,[]);
+  assert.equal((await fixtureRpcError(dispatch,service.listWorkspaceSettings,viewer,{pageSize:101})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,service.listWorkspaceSettings,viewer,{beforeVersion:0n})).status,400);
+  assert.deepEqual(await snapshots(),afterThird);assert.deepEqual(await audit(),afterThirdAudit);
+  // Restore defaults for independent later scenarios.
+  const final=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,{
+    values:defaultValues,precondition:{idempotencyKey:"workspace-v4-"+suffix,expectedVersion:3n}
+  });
+  assert.equal(final.status,200,formatRpcFailure(final));
+  console.log(JSON.stringify({event:"crm.native-w10-workspace",result:"PASS",preview_no_effects:true,tenant_isolation:true,immutable_restore:true,receipt_replay:true,viewer_denial:true,stable_history_pagination:true}));
 }

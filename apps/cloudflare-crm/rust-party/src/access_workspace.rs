@@ -81,6 +81,32 @@ pub(super) async fn read(
     })
 }
 
+pub(super) async fn list(
+    db: &D1Database,
+    tenant: &str,
+    before: Option<i64>,
+    size: usize,
+) -> Result<(Vec<Publication>, Option<i64>)> {
+    let rows = bind(
+        db,
+        "SELECT version,workspace_name,format_locale,home_section,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version<?2) ORDER BY version DESC LIMIT ?3",
+        &[
+            JsValue::from_str(tenant),
+            before.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
+            JsValue::from_f64((size + 1) as f64),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<Publication>()?;
+    let next = if rows.len() > size {
+        rows.get(size - 1).map(|row| row.version)
+    } else {
+        None
+    };
+    Ok((rows.into_iter().take(size).collect(), next))
+}
+
 pub(super) async fn receipt(
     db: &D1Database,
     tenant: &str,
