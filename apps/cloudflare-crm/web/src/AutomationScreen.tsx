@@ -250,7 +250,7 @@ function RuleRevisionComparison({current,canWrite,pending,onRestore,onClone}:{cu
   canWrite:boolean;pending:boolean;onRestore:(revision:AutomationRule)=>void;onClone:(revision:AutomationRule)=>void}) {
   const [open,setOpen]=useState(false);
   return <section aria-label="Версии правила">
-    <Button variant="secondary" onClick={()=>setOpen(!open)}>{open?"Скрыть сравнение":"Сравнить версии"}</Button>
+    <Button type="button" variant="secondary" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?"Скрыть сравнение":"Сравнить версии"}</Button>
     {open&&<RuleRevisionPicker current={current} canWrite={canWrite} pending={pending}
       onRestore={onRestore} onClone={onClone}/>}
   </section>;
@@ -787,9 +787,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               Выполнить для взаимодействия
             </Button>}
         </>}
-        <RuleRevisionComparison key={rule.ruleId+":"+rule.version.toString()} current={rule} canWrite={isAdmin} pending={pending}
+        <RuleRevisionComparison key={"revision:"+rule.ruleId+":"+rule.version.toString()} current={rule} canWrite={isAdmin} pending={pending}
           onRestore={revision=>beginEdit(revision,"restore",rule)} onClone={revision=>beginEdit(revision,"clone")}/>
-        <RuleSimulation key={rule.ruleId+":"+rule.version.toString()} rule={rule} interactionId={interactionId}/>
+        <RuleSimulation key={"simulation:"+rule.ruleId+":"+rule.version.toString()} rule={rule} interactionId={interactionId}/>
         <p><Button variant="secondary" disabled={runs.busy} onClick={()=>{
           setRunFilter(rule.ruleId);setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");
         }}>История этого правила</Button></p>

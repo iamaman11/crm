@@ -199,7 +199,14 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await expect(publishedRule.getByRole("heading",{name:autoTitle+" v2",exact:true})).toBeVisible();
    await expect(publishedRule).toContainText("Версия: 2");
    checkpoint("W10 exact published rule v2 readback");
-   await revisions.getByRole("button",{name:"Сравнить версии",exact:true}).click();
+   const compareButton=revisions.getByRole("button",{name:"Сравнить версии",exact:true});
+   await expect(compareButton).toHaveCount(1);
+   await expect(compareButton).toHaveAttribute("aria-expanded","false");
+   checkpoint("W10 unique collapsed revision control for v2");
+   await compareButton.click();
+   await expect(revisions.getByRole("button",{name:"Скрыть сравнение",exact:true})).toHaveAttribute("aria-expanded","true");
+   checkpoint("W10 revision comparison opened");
+   await expect(revisions.getByLabel("Номер версии для сравнения")).toHaveValue("1");
    await expect(revisions).toContainText("Версия 1 → текущая 2");
    await expect(revisions).toContainText(autoTitle+" → "+autoTitle+" v2");
    checkpoint("W10 exact immutable v1/v2 comparison");
