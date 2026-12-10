@@ -38,11 +38,17 @@ pub(super) async fn scheduled(event: ScheduledEvent, env: &Env, _ctx: ScheduleCo
         }
         Ok((Ok(summary), Err(delivery))) => {
             console_log!("CRM_AUTOMATION_SCHEDULED_DISPATCH: {:?}", summary);
-            console_error!("CRM_SALES_REPORT_DELIVERY_SCHEDULED_DISPATCH_FAILED: {:?}", delivery);
+            console_error!(
+                "CRM_SALES_REPORT_DELIVERY_SCHEDULED_DISPATCH_FAILED: {:?}",
+                delivery
+            );
         }
         Ok((Err(automation), Err(delivery))) => {
             console_error!("CRM_AUTOMATION_SCHEDULED_DISPATCH_FAILED: {:?}", automation);
-            console_error!("CRM_SALES_REPORT_DELIVERY_SCHEDULED_DISPATCH_FAILED: {:?}", delivery);
+            console_error!(
+                "CRM_SALES_REPORT_DELIVERY_SCHEDULED_DISPATCH_FAILED: {:?}",
+                delivery
+            );
         }
         Err(error) => console_error!("CRM_SCHEDULED_DISPATCH_FAILED: {:?}", error),
     }
