@@ -62,7 +62,7 @@ export function CadenceBatchPanel({definition,campaign,audience,enrollments,disa
   const accounts=(source.data?.segment?.members??[]).filter(v=>!audience||audience.accountIds.includes(v.accountId));
   const visible=accounts.slice(page*LIMIT,(page+1)*LIMIT);
   const selected=visible.filter(v=>!!contacts[v.accountId]);
-  const cancellable=enrollments.filter(v=>v.status===S.ACTIVE||v.status===S.PAUSED);
+  const cancellable=enrollments.filter(v=>v.status===S.ACTIVE||v.status===S.PAUSED||v.status===S.CLAIMED||v.status===S.UNKNOWN);
   const cancellation=cancellable.filter(v=>cancelIds.includes(v.enrollmentId));
   const unresolved=busy||pending===null||pending.length>0;
   const blocked=disabled||unresolved;
@@ -176,7 +176,7 @@ export function CadenceBatchPanel({definition,campaign,audience,enrollments,disa
       </>}
       {open&&<>
         <h4>Остановить выбранных участников</h4>
-        <p>Показаны активные и приостановленные участники текущей страницы. Каждая остановка проверяет прочитанную версию.</p>
+        <p>Показаны незавершённые участники текущей страницы. Каждая остановка проверяет прочитанную версию; уже созданное действие сначала должно быть подтверждено.</p>
         {cancellable.map(v=><label key={v.enrollmentId}><input type="checkbox" checked={cancelIds.includes(v.enrollmentId)} disabled={blocked||(!cancelIds.includes(v.enrollmentId)&&cancellation.length>=LIMIT)} onChange={e=>setCancelIds(old=>e.target.checked?[...old,v.enrollmentId]:old.filter(id=>id!==v.enrollmentId))}/><PartyName partyId={v.partyId}/> · <AccountName accountId={v.accountId}/>{" "}</label>)}
         <Button type="button" disabled={blocked||!cancellation.length} onClick={()=>{setResults([]);void publish({enrollments:[],cancellations:cancellation.map(v=>({enrollmentId:v.enrollmentId,command:C.CANCEL,precondition:{idempotencyKey:newId(),expectedVersion:v.version}}))});}}>Остановить выбранных ({cancellation.length})</Button>
       </>}

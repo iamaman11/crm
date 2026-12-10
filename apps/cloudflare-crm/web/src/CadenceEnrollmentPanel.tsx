@@ -85,6 +85,7 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
       {v.segmentId&&<p>Сегмент {v.segmentId} · снимок {String(v.segmentVersion)}</p>}
       {v.dealId&&<p><a href={dealHref(v.dealId)}>Связанная сделка</a></p>}
       {progress(v)}
+      {admin&&(v.status===S.CLAIMED||v.status===S.UNKNOWN)&&<Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();change(v,C.CANCEL);}}>Остановить, если действие ещё не создано</Button>}
       {admin&&(v.status===S.ACTIVE||v.status===S.PAUSED)&&<>
         <Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();change(v,v.status===S.ACTIVE?C.PAUSE:C.RESUME);}}>{v.status===S.ACTIVE?"Приостановить":"Продолжить"}</Button>{" "}
         <Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();change(v,C.CANCEL);}}>Остановить</Button>{" "}

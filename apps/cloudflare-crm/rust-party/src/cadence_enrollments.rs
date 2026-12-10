@@ -472,8 +472,8 @@ struct Change<'a> {
 async fn save(db: &D1Database, row: &Row, change: Change<'_>) -> Result<Saved> {
     let old = row.value()?;
     let state = serde_json::to_string(&change.value).map_err(|_| storage())?;
-    let write=bind(db,"UPDATE crm_sales_cadence_enrollments SET version=version+1,state=?,status=?,operation_key=?,assignee_identity=?,assignee_version=CAST(? AS INTEGER),last_task_id=?,last_task_request_id=?,outcome_code=?,next_check_at=CAST(? AS INTEGER),actor_identity=?,request_id=?,idem_key=?,command_digest=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER)",
-        &[j(&state),j(status(&change.value.state)),opt(operation(&change.value.state)),j(change.assignee),n(change.assignee_version),opt(change.last_task_id),opt(change.last_task_request_id),j(change.code),n(change.next_check_at),j(change.actor),j(change.trace),j(change.key),j(change.digest),j(&row.tenant),j(&row.id),n(old.version)]).map_err(|_|storage())?.run().await;
+    let write=bind(db,"UPDATE crm_sales_cadence_enrollments SET version=version+1,state=?,status=?,operation_key=?,assignee_identity=?,assignee_version=CAST(? AS INTEGER),last_task_id=?,last_task_request_id=?,outcome_code=?,next_check_at=CAST(? AS INTEGER),actor_identity=?,request_id=?,idem_key=?,command_digest=? WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND NOT (?=\'CANCELLED\' AND status IN (\'claimed\',\'unknown\') AND EXISTS(SELECT 1 FROM crm_purpose_contact_effects e WHERE e.tenant=crm_sales_cadence_enrollments.tenant AND e.intent_id=crm_sales_cadence_enrollments.operation_key))",
+        &[j(&state),j(status(&change.value.state)),opt(operation(&change.value.state)),j(change.assignee),n(change.assignee_version),opt(change.last_task_id),opt(change.last_task_request_id),j(change.code),n(change.next_check_at),j(change.actor),j(change.trace),j(change.key),j(change.digest),j(&row.tenant),j(&row.id),n(old.version),j(change.code)]).map_err(|_|storage())?.run().await;
     confirm(db, &row.tenant, change.key, change.digest, write.is_ok()).await
 }
 pub(super) async fn change(
@@ -497,6 +497,11 @@ pub(super) async fn change(
     }
     let row = get(db, tenant, enrollment_id, None).await?;
     let current = row.value()?;
+    let code = if matches!(&command, Command::Cancel) {
+        "CANCELLED"
+    } else {
+        ""
+    };
     let (next, assignee, assignee_version) = match command {
         Command::Pause => (
             current.pause(expected),
@@ -509,7 +514,10 @@ pub(super) async fn change(
             row.assignee_version()?,
         ),
         Command::Cancel => (
-            current.cancel(expected),
+            match operation(&current.state) {
+                Some(key) => current.cancel_unexecuted(expected, key),
+                None => current.cancel(expected),
+            },
             row.assignee_identity.clone(),
             row.assignee_version()?,
         ),
@@ -533,7 +541,7 @@ pub(super) async fn change(
             assignee_version,
             last_task_id: row.last_task_id.as_deref(),
             last_task_request_id: row.last_task_request_id.as_deref(),
-            code: "",
+            code,
             next_check_at,
             actor: &op.actor.identity,
             trace: op.request_id,

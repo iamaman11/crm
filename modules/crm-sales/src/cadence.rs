@@ -419,6 +419,17 @@ impl CadenceEnrollment {
         Ok(revised)
     }
 
+    /// The adapter must prove that the claimed original effect is absent
+    /// atomically with the stop, so a late worker cannot create it.
+    pub fn cancel_unexecuted(&self, expected: i64, key: &str) -> Result<Self, SdkError> {
+        let mut revised = self.revision(expected)?;
+        self.check_claim(key)?;
+        revised.state = CadenceState::Stopped {
+            reason: CadenceStopReason::Cancelled,
+        };
+        Ok(revised)
+    }
+
     pub fn reassign(&self, expected: i64, owner: SalesOwnerScope) -> Result<Self, SdkError> {
         let mut revised = self.revision(expected)?;
         if !matches!(self.state, CadenceState::Active | CadenceState::Paused) {
@@ -590,6 +601,13 @@ mod tests {
         assert!(unknown.confirm_effect(2, &key, due).is_err());
         assert!(unknown.confirm_effect(3, "other", due).is_err());
         assert!(unknown.cancel(3).is_err());
+        assert!(unknown.cancel_unexecuted(3, "other").is_err());
+        assert_eq!(
+            unknown.cancel_unexecuted(3, &key).unwrap().state,
+            CadenceState::Stopped {
+                reason: CadenceStopReason::Cancelled,
+            }
+        );
         let next = unknown.confirm_effect(3, &key, due).unwrap();
         assert_eq!(next.step, 1);
         assert_ne!(next.operation_key(), key);

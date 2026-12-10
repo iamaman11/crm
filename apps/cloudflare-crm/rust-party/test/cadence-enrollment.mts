@@ -97,6 +97,25 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   await runScheduled();
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_sales_cadence_enrollments WHERE tenant=? AND segment_id=? AND status='stopped'","tenant-a",segmentId),[{n:2}]);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_sales_cadence_enrollments e ON e.tenant=i.tenant AND e.id=i.cadence_enrollment_id WHERE e.tenant=? AND e.segment_id=?","tenant-a",segmentId),[{n:0}]);
+  // A real late Task write failure leaves the claimed step and original
+  // purpose-contact intent. A human stop must fence all later retries.
+  const inflight=await create("In-flight cancellation");
+  await fixtureRpc(dispatch,rpc.enrollCadence,admin,inflight.input);
+  await sql("CREATE TRIGGER fixture_cadence_cancel_inflight BEFORE INSERT ON crm_activity_task_records WHEN NEW.account_id='"+inflight.input.accountId+"' AND NEW.id LIKE 'purpose-contact-%' BEGIN SELECT RAISE(ABORT,'FIXTURE_CADENCE_INFLIGHT'); END");
+  try{
+    await runScheduled();
+    const inProgress=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:inflight.input.enrollmentId})).body.enrollment;
+    assert.ok(inProgress);assert.ok([Status.CLAIMED,Status.UNKNOWN].includes(inProgress.status));
+    const stop={enrollmentId:inflight.input.enrollmentId,command:Command.CANCEL,precondition:{...key(),expectedVersion:inProgress.version}};
+    assert.equal((await fixtureRpcError(dispatch,rpc.changeCadenceEnrollment,viewer,stop)).status,403);
+    assert.equal((await fixtureRpc(dispatch,rpc.changeCadenceEnrollment,admin,stop)).body.receipt?.resourceVersion,inProgress.version+1n);
+    assert.equal((await fixtureRpc(dispatch,rpc.changeCadenceEnrollment,admin,stop)).body.receipt?.replayed,true);
+  }finally{await sql("DROP TRIGGER fixture_cadence_cancel_inflight");}
+  await runScheduled();await runScheduled();
+  const stoppedFlight=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:inflight.input.enrollmentId})).body.enrollment;
+  assert.equal(stoppedFlight?.status,Status.STOPPED);assert.equal(stoppedFlight.outcomeCode,"CANCELLED");
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_effects e ON e.tenant=i.tenant AND e.intent_id=i.id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",inflight.input.enrollmentId),[{n:0}]);
+  console.log(JSON.stringify({event:"crm.native.cadence-inflight-stop",result:"PASS",source_sha:sourceSha,late_failure:true,zero_effects:true,replay:true}));
   const composition=MessageCompositionService.method,templateId="cadence-email-"+randomUUID();
   const template={templateId,channel:CompositionChannel.EMAIL,locale:"en",title:"Original email title",subject:"Original subject",body:"Original body",enabled:true,precondition:key()};
   const templateCadence="cadence-email-"+randomUUID();

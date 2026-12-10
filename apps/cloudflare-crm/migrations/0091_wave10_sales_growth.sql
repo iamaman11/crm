@@ -460,7 +460,11 @@ CREATE TRIGGER crm_sales_cadence_enrollment_guard BEFORE UPDATE ON crm_sales_cad
  OR json_extract(NEW.state,'$.party_id') IS NOT NEW.party_id
  OR json_extract(NEW.state,'$.contact_point_id') IS NOT NEW.contact_point_id
  OR json_extract(NEW.state,'$.owner.actor') IS NOT NEW.assignee_identity
- OR (NEW.actor_identity<>'service:crm-automation' AND (OLD.status NOT IN ('active','paused') OR NEW.status NOT IN ('active','paused','stopped')
+ OR (NEW.actor_identity<>'service:crm-automation' AND ((OLD.status NOT IN ('active','paused') AND NOT (
+   OLD.status IN ('claimed','unknown') AND NEW.status='stopped' AND NEW.outcome_code='CANCELLED'
+   AND NEW.assignee_identity=OLD.assignee_identity AND NEW.assignee_version=OLD.assignee_version
+   AND NOT EXISTS(SELECT 1 FROM crm_purpose_contact_effects e WHERE e.tenant=OLD.tenant AND e.intent_id=OLD.operation_key)))
+   OR NEW.status NOT IN ('active','paused','stopped')
    OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity AND u.role='admin' AND u.active=1 AND u.email NOT LIKE 'service:%')
    OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.assignee_identity AND u.active=1 AND u.version=NEW.assignee_version AND u.email NOT LIKE 'service:%')
    OR json_extract(NEW.state,'$.step') IS NOT json_extract(OLD.state,'$.step')))
@@ -616,6 +620,7 @@ END;
 -- another internal Task; pause defers without declaring an effect.
 CREATE VIEW crm_sales_cadence_campaign_gate AS
  SELECT e.tenant,e.id,CASE
+  WHEN e.status IN ('stopped','completed') THEN 'blocked'
   WHEN e.campaign_id IS NULL THEN 'active'
   WHEN c.campaign_id IS NULL OR NOT EXISTS(
    SELECT 1 FROM json_each(c.state,'$.members') m
