@@ -715,7 +715,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             const candidate=draft.candidate;
             if(!candidate)return null;
             const stale=draft.baseVersion!==draft.currentPublishedVersion;
-            return <Card key={candidate.ruleId} title={candidate.taskSubject}>
+            return <Card key={candidate.ruleId} title={"Черновик: "+candidate.taskSubject}>
               <p>Черновик {draft.draftVersion.toString()} · Основа {draft.baseVersion.toString()} · {stale?"Основа изменилась":"Готов к проверке"} · {draft.savedBy}</p>
               <Button variant="secondary" disabled={pending} onClick={()=>{
                 beginEdit(candidate,draft.baseVersion===0n?"clone":"edit",{...candidate,version:draft.baseVersion});
@@ -828,8 +828,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               candidate:input,baseVersion:editing?.version??0n,
               precondition:{idempotencyKey:draftMutation.key,...(draftVersion===undefined?{}:{expectedVersion:draftVersion})}
             },id),async()=>{
-              const saved=(await api.automations.getAutomationDraft({ruleId:id})).draft;
-              setDraftVersion(saved?.draftVersion);
+              // The confirmed receipt is for this exact CAS revision, not a
+              // potentially newer draft another administrator has saved meanwhile.
+              setDraftVersion((draftVersion??0n)+1n);
               if(draftCursor==="")await drafts.reload();else setDraftCursor("");
             });
             return;

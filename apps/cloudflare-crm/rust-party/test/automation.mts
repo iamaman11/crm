@@ -53,6 +53,25 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(historical.body.draft?.candidate?.taskSubject,candidate.taskSubject);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationDraft,admin,{ruleId,receiptIdempotencyKey:save.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
    assert.deepEqual(await published(),[]);
+   const list=await fixtureRpc(dispatch,automation.listAutomationDrafts,admin,{page:{pageSize:100}});
+   assert.equal(list.status,200,formatRpcFailure(list));
+   assert.equal(list.body.drafts.find(item=>item.candidate?.ruleId===ruleId)?.draftVersion,2n);
+   assert.equal((await fixtureRpcError(dispatch,automation.listAutomationDrafts,viewer,{})).status,403);
+   const draftRows=()=>sql("SELECT draft_version,state,request_id FROM crm_activity_automation_draft_versions WHERE tenant=? AND rule_id=? ORDER BY draft_version","tenant-a",ruleId);
+   const beforeFault=await draftRows();
+   const auditCount=()=>sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='automation.draft.save'","tenant-a",ruleId);
+   const auditBeforeFault=await auditCount();
+   await sql("CREATE TRIGGER fixture_fail_draft_audit BEFORE INSERT ON crm_audit WHEN NEW.action='automation.draft.save' BEGIN SELECT RAISE(ABORT,'fixture draft audit unavailable'); END");
+   try{
+     const fault={...save,precondition:{idempotencyKey:"draft-fault-"+suffix,expectedVersion:2n}};
+     assert.ok((await fixtureRpcError(dispatch,automation.saveAutomationDraft,admin,fault)).status>=400);
+     assert.deepEqual(await draftRows(),beforeFault);
+     assert.deepEqual(await auditCount(),auditBeforeFault);
+     assert.equal((await fixtureRpc(dispatch,automation.getAutomationDraft,admin,{ruleId,receiptIdempotencyKey:fault.precondition.idempotencyKey})).body.confirmedMutation,undefined);
+   }finally{await sql("DROP TRIGGER fixture_fail_draft_audit");}
+   assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,admin,{
+     ...save,precondition:{idempotencyKey:"draft-stale-save-"+suffix,expectedVersion:1n}
+   })).status,409);
    const publish={ruleId,draftVersion:2n,precondition:{idempotencyKey:"draft-publish-"+suffix}};
    assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,viewer,publish)).status,403);
    const p=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,publish);
@@ -61,6 +80,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,admin,{...publish,draftVersion:1n,precondition:{idempotencyKey:"draft-stale-"+suffix}})).status,409);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationDraft,admin,{ruleId})).body.draft?.currentPublishedVersion,1n);
    assert.equal((await published()).length,1);
+   assert.deepEqual(await draftRows(),beforeFault);
+   assert.deepEqual(await auditCount(),auditBeforeFault);
  }
  // P185 bounded: exact assignment events for account-linked Support Cases.
  {

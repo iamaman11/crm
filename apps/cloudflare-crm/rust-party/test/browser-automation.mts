@@ -20,6 +20,7 @@ type AutomationScenario = {
   runScheduled: (input:{cron:string;scheduledTime:Date})=>Promise<{outcome:string;noRetry:boolean}>;
 };
 type AutomationMethod = typeof AutomationService.method.putAutomationRule |
+  typeof AutomationService.method.saveAutomationDraft | typeof AutomationService.method.publishAutomationDraft |
   typeof AutomationService.method.decideAutomationApproval |
   typeof AutomationService.method.runInteractionAutomation |
   typeof AutomationService.method.cancelAutomationRun | typeof TaskService.method.createTask |
@@ -112,7 +113,19 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await draftPreview.getByRole("button",{name:"Проверить без записи",exact:true}).click();
    await expect(draftPreview.getByRole("status")).toContainText(autoTitle+" v2");
    assert.equal((await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId))[0]?.version,1);
-   await mutation(page.getByRole("button",{name:"Сохранить новую версию",exact:true}),AutomationService.method.putAutomationRule);
+   await mutation(page.getByRole("button",{name:"Сохранить черновик",exact:true}),AutomationService.method.saveAutomationDraft);
+   const draftRegion=page.getByRole("region",{name:"Сохранённые черновики"});
+   await expect(draftRegion).toContainText("Черновик: "+autoTitle+" v2");
+   assert.equal((await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId))[0]?.version,1);
+   const storedDraft=await sql("SELECT draft_version,base_version FROM crm_activity_automation_draft_versions WHERE tenant=? AND rule_id=?",tenantA,autoRuleId);
+   assert.deepEqual(storedDraft.map(row=>[row.draft_version,row.base_version]),[[1,1]]);
+   await reloadDocument();
+   await expect(draftRegion).toContainText("Черновик: "+autoTitle+" v2");
+   await draftRegion.getByRole("button",{name:"Открыть черновик",exact:true}).click();
+   await expect(page.getByLabel("Название новой задачи",{exact:true})).toHaveValue(autoTitle+" v2");
+   await mutation(draftRegion.getByRole("button",{name:"Опубликовать сохранённый черновик",exact:true}),AutomationService.method.publishAutomationDraft);
+   await expect(draftRegion).toContainText("Основа изменилась");
+   await expect(draftRegion.getByRole("button",{name:"Опубликовать сохранённый черновик",exact:true})).toBeDisabled();
    await expect(page.getByRole("region",{name:"Правила автоматизации"}).getByText(autoTitle+" v2",{exact:true})).toBeVisible();
    await revisions.getByRole("button",{name:"Сравнить версии",exact:true}).click();
    await expect(revisions).toContainText("Версия 1 → текущая 2");

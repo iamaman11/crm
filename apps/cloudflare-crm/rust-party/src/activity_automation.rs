@@ -913,11 +913,7 @@ pub(super) async fn list_drafts(
     .map_err(|_| storage())
 }
 
-fn checked_draft_receipt(
-    row: DraftRow,
-    hash: &str,
-    rule: &str,
-) -> Result<DraftRow, ConnectError> {
+fn checked_draft_receipt(row: DraftRow, hash: &str, rule: &str) -> Result<DraftRow, ConnectError> {
     if row.digest != hash || row.rule_id != rule {
         return Err(ConnectError::aborted("IDEMPOTENCY_CONFLICT"));
     }
@@ -945,8 +941,14 @@ pub(super) async fn save_draft(
     let rule = input.rule_id.clone();
     let candidate = draft_candidate(input, base + 1);
     let state = serde_json::to_string(&candidate).map_err(|_| storage())?;
-    let encoded = serde_json::to_vec(&json!(["save_automation_draft", principal.identity, base, expected, &state]))
-        .map_err(|_| storage())?;
+    let encoded = serde_json::to_vec(&json!([
+        "save_automation_draft",
+        principal.identity,
+        base,
+        expected,
+        &state
+    ]))
+    .map_err(|_| storage())?;
     let hash = format!("{:x}", Sha256::digest(encoded));
     if let Some(prior) = draft_receipt(db, tenant, key).await.map_err(|_| storage())? {
         return Ok((checked_draft_receipt(prior, &hash, &rule)?, true));

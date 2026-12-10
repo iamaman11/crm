@@ -22,9 +22,15 @@ impl auto_wire::AutomationService for AutomationV2Service {
             .as_option()
             .ok_or_else(|| ConnectError::invalid_argument("AUTOMATION_DRAFT_REQUIRED"))?;
         if candidate.precondition.as_option().is_some() {
-            return Err(ConnectError::invalid_argument("AUTOMATION_DRAFT_PRECONDITION_NOT_ALLOWED"));
+            return Err(ConnectError::invalid_argument(
+                "AUTOMATION_DRAFT_PRECONDITION_NOT_ALLOWED",
+            ));
         }
-        let create = input.precondition.as_option().and_then(|p| p.expected_version).is_none();
+        let create = input
+            .precondition
+            .as_option()
+            .and_then(|p| p.expected_version)
+            .is_none();
         let (key, expected) = wire_precondition(input.precondition.as_option(), create)?;
         let (saved, replayed) = automation::save_draft(
             &self.d1()?,
@@ -44,7 +50,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 replayed,
                 original_request_id: Some(saved.request_id),
                 ..Default::default()
-            }).into(),
+            })
+            .into(),
             ..Default::default()
         })
     }
@@ -87,7 +94,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, auto_wire::ListAutomationDraftsRequest>,
     ) -> ServiceResult<auto_wire::ListAutomationDraftsResponse> {
-        let size = if req.page.page_size == 0 { 25 } else { req.page.page_size };
+        let size = if req.page.page_size == 0 {
+            25
+        } else {
+            req.page.page_size
+        };
         if size > 100 {
             return Err(ConnectError::invalid_argument("page_size exceeds 100"));
         }
@@ -95,16 +106,26 @@ impl auto_wire::AutomationService for AutomationV2Service {
         if !after.is_empty() {
             automation::rule_id(after)?;
         }
-        let mut rows = automation::list_drafts(&self.d1()?, &self.actor.tenant, after, size + 1).await?;
+        let mut rows =
+            automation::list_drafts(&self.d1()?, &self.actor.tenant, after, size + 1).await?;
         let next = if rows.len() > size as usize {
             rows.truncate(size as usize);
-            rows.last().map(|row| row.rule_id.clone()).unwrap_or_default()
+            rows.last()
+                .map(|row| row.rule_id.clone())
+                .unwrap_or_default()
         } else {
             String::new()
         };
         RpcResponse::ok(auto_wire::ListAutomationDraftsResponse {
-            drafts: rows.iter().map(Self::draft_wire).collect::<std::result::Result<Vec<_>, _>>()?,
-            page_info: Some(core_v2::PageInfo { next_page_token: next, ..Default::default() }).into(),
+            drafts: rows
+                .iter()
+                .map(Self::draft_wire)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next,
+                ..Default::default()
+            })
+            .into(),
             ..Default::default()
         })
     }
@@ -116,14 +137,25 @@ impl auto_wire::AutomationService for AutomationV2Service {
         req: ServiceRequest<'_, auto_wire::PublishAutomationDraftRequest>,
     ) -> ServiceResult<auto_wire::PutAutomationRuleResponse> {
         let input = req.to_owned_message();
-        let create = input.precondition.as_option().and_then(|p| p.expected_version).is_none();
+        let create = input
+            .precondition
+            .as_option()
+            .and_then(|p| p.expected_version)
+            .is_none();
         let (key, expected) = wire_precondition(input.precondition.as_option(), create)?;
         let db = self.d1()?;
-        let draft = automation::get_draft(&db, &self.actor.tenant, &input.rule_id, Some(input.draft_version))
-            .await?
-            .ok_or_else(|| ConnectError::not_found("AUTOMATION_DRAFT_NOT_FOUND"))?;
+        let draft = automation::get_draft(
+            &db,
+            &self.actor.tenant,
+            &input.rule_id,
+            Some(input.draft_version),
+        )
+        .await?
+        .ok_or_else(|| ConnectError::not_found("AUTOMATION_DRAFT_NOT_FOUND"))?;
         if expected.unwrap_or(0) != draft.base_version {
-            return Err(ConnectError::aborted("ACTIVITIES_AUTOMATION_RULE_VERSION_CONFLICT"));
+            return Err(ConnectError::aborted(
+                "ACTIVITIES_AUTOMATION_RULE_VERSION_CONFLICT",
+            ));
         }
         let saved = automation::put(
             &db,
@@ -142,7 +174,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 replayed: saved.replayed,
                 original_request_id: saved.original_request_id,
                 ..Default::default()
-            }).into(),
+            })
+            .into(),
             ..Default::default()
         })
     }
