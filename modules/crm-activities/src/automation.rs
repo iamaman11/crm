@@ -384,6 +384,22 @@ impl ConditionPredicate {
 }
 
 impl RuleConditions {
+    /// Bound new definitions independently of historical readback and replay.
+    pub fn validate_definition_budget(&self) -> Result<(), SdkError> {
+        if self.any_of.len() > 16
+            || self.any_of.iter().any(|group| group.all_of.len() > 16)
+            || self
+                .any_of
+                .iter()
+                .map(|group| group.all_of.len())
+                .sum::<usize>()
+                > 64
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_CONDITION_BUDGET_EXCEEDED"));
+        }
+        Ok(())
+    }
+
     pub fn decode(value: &str) -> Result<Option<Self>, SdkError> {
         if value.is_empty() {
             return Ok(None);

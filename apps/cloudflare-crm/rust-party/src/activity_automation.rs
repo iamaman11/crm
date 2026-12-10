@@ -730,6 +730,13 @@ async fn validate_dependencies(
     tenant: &str,
     input: &RuleInput,
 ) -> Result<(), ConnectError> {
+    if let Some(conditions) =
+        RuleConditions::decode(&input.conditions_json).map_err(|error| invalid_code(error.code))?
+    {
+        conditions
+            .validate_definition_budget()
+            .map_err(|error| invalid_code(error.code))?;
+    }
     if input.enabled
         && !super::access_members::valid_assignee(db, tenant, &input.assignee_email)
             .await

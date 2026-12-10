@@ -96,6 +96,8 @@ function triggerLabel(trigger:AutomationTrigger) {
 }
 function automationErrorLabel(code:string) {
   switch(code) {
+    case "ACTIVITIES_AUTOMATION_CONDITION_BUDGET_EXCEEDED":
+      return "Слишком много условий: не более 16 ветвей, 16 условий в ветви и 64 условий всего.";
     case "AUTOMATION_WAIT_CALENDAR_NOT_FOUND":
     case "AUTOMATION_WAIT_CALENDAR_INVALID":
     case "AUTOMATION_WAIT_CALENDAR_DEADLINE_INVALID":
@@ -1082,6 +1084,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <fieldset id="automation-edit-conditions" tabIndex={-1} style={{minInlineSize:0}}>
             <legend>Условия выполнения</legend>
             <p>Группы объединяются через ИЛИ, условия внутри группы — через И. Неизвестный факт не разрешает действие.</p>
+            <p>Лимит новой версии: 16 групп, 16 условий в группе и 64 всего. Сейчас: {conditions.length} групп, {conditions.reduce((sum,group)=>sum+group.length,0)} условий.</p>
             {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>Условия по числовому баллу проверяются только при изменении категории здоровья; изменение балла внутри одной категории не является событием.</p>}
             {conditions.map((group,groupIndex)=><fieldset key={groupIndex} style={{minInlineSize:0}}>
               <legend>Группа {groupIndex+1}</legend>

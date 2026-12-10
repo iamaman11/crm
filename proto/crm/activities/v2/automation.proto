@@ -140,6 +140,8 @@ message AutomationConditionGroup {
   repeated AutomationConditionPredicate all_of = 1;
 }
 message AutomationConditions {
+  // New definitions: at most 16 groups, 16 predicates per group, 64 total.
+  // Historical versions remain readable and exact receipt replay is retained.
   repeated AutomationConditionGroup any_of = 1;
 }
 // Finite civil-date recurrence using the original Activities date policy.

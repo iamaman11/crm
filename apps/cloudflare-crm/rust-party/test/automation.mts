@@ -47,6 +47,17 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
      candidate:{...candidate,enabled:true,assigneeEmail:"absent-"+suffix+"@example.test"},baseVersion:0n
    })).status,400);
+   const predicate={field:AutomationConditionField.SOURCE_VERSION,operator:AutomationConditionOperator.EQUAL,integerOperand:1n};
+   const groups=(count:number,size:number)=>({anyOf:Array.from({length:count},()=>({allOf:Array.from({length:size},()=>({...predicate}))}))});
+   const bounded=await fixtureRpc(dispatch,automation.previewAutomationDraft,admin,{candidate:{...candidate,conditions:groups(4,16)},baseVersion:0n});
+   assert.equal(bounded.status,200,formatRpcFailure(bounded));
+   assert.equal(bounded.body.candidate?.conditions?.anyOf.length,4);
+   for(const [label,conditions] of [["groups",groups(17,1)],["per-group",groups(1,17)],["total",groups(5,13)]] as const){
+     const oversized={...candidate,conditions};
+     assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:oversized,baseVersion:0n})).status,400);
+     assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,admin,{candidate:oversized,baseVersion:0n,precondition:{idempotencyKey:"draft-budget-"+label+"-"+suffix}})).status,400);
+     assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...oversized,precondition:{idempotencyKey:"rule-budget-"+label+"-"+suffix}})).status,400);
+   }
    assert.deepEqual(await published(),[]);
    assert.deepEqual(await sql("SELECT draft_version FROM crm_activity_automation_draft_versions WHERE tenant=? AND rule_id=?","tenant-a",ruleId),[]);
    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),previewBefore);
@@ -1274,6 +1285,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,viewer,draftRequest)).status,403);
    assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,admin,{
      ...draftRequest,draft:{...draftRequest.draft,assigneeEmail:"missing-"+suffix+"@example.test"}
+   })).status,400);
+   const budgetPredicate={field:AutomationConditionField.SOURCE_VERSION,operator:AutomationConditionOperator.EQUAL,integerOperand:1n};
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,admin,{
+     ...draftRequest,draft:{...draftRequest.draft,conditions:{anyOf:[{allOf:Array.from({length:17},()=>({...budgetPredicate}))}]}}
    })).status,400);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_rules WHERE tenant=? AND id=?","tenant-a",draftRuleId))[0]?.n,0);
    assert.deepEqual(await simulationCounts(),beforeSimulation);
