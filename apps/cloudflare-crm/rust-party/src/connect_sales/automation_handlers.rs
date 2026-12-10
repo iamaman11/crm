@@ -755,8 +755,14 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 ));
             }
         };
+        if input.include_summary && input.rule_id.is_empty() {
+            return Err(ConnectError::invalid_argument(
+                "AUTOMATION_SUMMARY_RULE_REQUIRED",
+            ));
+        }
+        let db = self.d1()?;
         let mut rows = automation::list_runs(
-            &self.d1()?,
+            &db,
             &self.actor,
             &input.rule_id,
             input.rule_version,
@@ -777,8 +783,33 @@ impl auto_wire::AutomationService for AutomationV2Service {
             .iter()
             .map(Self::run)
             .collect::<std::result::Result<Vec<_>, _>>()?;
+        let summary = if input.include_summary {
+            let counts = automation::summarize_runs(
+                &db,
+                &self.actor,
+                &input.rule_id,
+                input.rule_version,
+                status,
+            )
+            .await?;
+            Some(auto_wire::AutomationRunSummary {
+                total: counts.total,
+                committed: counts.committed,
+                cancelled: counts.cancelled,
+                no_action: counts.no_action,
+                pending: counts.pending,
+                attempts: counts.attempts,
+                with_current_error: counts.with_current_error,
+                completion_samples: counts.completion_samples,
+                mean_completion_millis: counts.mean_completion_millis,
+                ..Default::default()
+            })
+        } else {
+            None
+        };
         RpcResponse::ok(auto_wire::ListAutomationRunsResponse {
             runs,
+            summary: summary.into(),
             page_info: Some(core_v2::PageInfo {
                 next_page_token: next,
                 ..Default::default()

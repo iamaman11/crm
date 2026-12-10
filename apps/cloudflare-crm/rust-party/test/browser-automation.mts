@@ -82,14 +82,18 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await page.getByRole("heading",{name:"Задача подтверждена",exact:true}).waitFor();
    await page.getByText("Попыток исполнения: 1 из 5",{exact:true}).waitFor();
    const historyFilter=page.getByRole("region",{name:"История автоматизации"});
+   const summary=historyFilter.getByRole("region",{name:"Сводка запусков"});
+   await expect(summary.getByText("Всего запусков",{exact:true}).locator("..").getByRole("definition")).toHaveText("1");
    await historyFilter.getByLabel("Статус запуска").selectOption("3");
    await expect(historyFilter.getByText("Запусков пока нет.",{exact:true})).toBeVisible();
+   await expect(summary.getByText("Всего запусков",{exact:true}).locator("..").getByRole("definition")).toHaveText("0");
    await historyFilter.getByLabel("Статус запуска").selectOption("2");
    await expect(historyFilter.getByRole("heading",{name:"Задача подтверждена",exact:true})).toBeVisible();
    await historyFilter.getByLabel("Закреплённая версия правила").fill("2");
    await expect(historyFilter.getByText("Запусков пока нет.",{exact:true})).toBeVisible();
    await historyFilter.getByLabel("Закреплённая версия правила").fill("1");
    await expect(historyFilter.getByRole("heading",{name:"Задача подтверждена",exact:true})).toBeVisible();
+   await expect(summary.getByText("Подтверждено",{exact:true}).locator("..").getByRole("definition")).toHaveText("1");
    await historyFilter.getByLabel("Закреплённая версия правила").fill("");
    await historyFilter.getByLabel("Статус запуска").selectOption("0");
    checkpoint("W10 automation run status and pinned version filters");

@@ -688,7 +688,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   });
   const runs=useQuery(useCallback(async(signal:AbortSignal)=>
     validRunVersion?api.automations.listAutomationRuns({
-      ruleId:runFilter,status:runStatus,...(runFilter&&runVersion?{ruleVersion:BigInt(runVersion)}:{}),
+      ruleId:runFilter,status:runStatus,includeSummary:!!runFilter,...(runFilter&&runVersion?{ruleVersion:BigInt(runVersion)}:{}),
       page:{pageSize:25,pageToken:runCursor}
     },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion]));
   const ruleMutation=useMutation({
@@ -1312,6 +1312,21 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         onChange={event=>{setRunVersion(event.target.value);setRunCursor("");}}/>}
       {!validRunVersion&&<p role="alert">Укажите положительный целый номер версии.</p>}
       <QueryNotice query={runs}/>
+      {runFilter&&runs.data?.summary&&<section aria-label="Сводка запусков">
+        <h3>Сводка по выбранному правилу и фильтрам</h3>
+        <dl>
+          <div><dt>Всего запусков</dt><dd>{runs.data.summary.total.toString()}</dd></div>
+          <div><dt>Подтверждено</dt><dd>{runs.data.summary.committed.toString()}</dd></div>
+          <div><dt>Незавершённые</dt><dd>{runs.data.summary.pending.toString()}</dd></div>
+          <div><dt>Отменено</dt><dd>{runs.data.summary.cancelled.toString()}</dd></div>
+          <div><dt>Без действия</dt><dd>{runs.data.summary.noAction.toString()}</dd></div>
+          <div><dt>Попыток исполнения</dt><dd>{runs.data.summary.attempts.toString()}</dd></div>
+          <div><dt>С текущим кодом ошибки</dt><dd>{runs.data.summary.withCurrentError.toString()}</dd></div>
+          <div><dt>Среднее время до подтверждения (мс)</dt><dd>{runs.data.summary.completionSamples>0n?
+            runs.data.summary.meanCompletionMillis.toString():"—"}</dd></div>
+        </dl>
+        <p>Подтверждённых запусков с измеренным временем: {runs.data.summary.completionSamples.toString()}. Включено ожидание согласований и сроков. Сводка — текущий снимок, не только текущая страница. Денежные затраты не измеряются.</p>
+      </section>}
       <Button variant="secondary" disabled={runs.busy}
         onClick={()=>void runs.reload().catch(()=>{})}>Обновить историю</Button>
       {runs.data?.runs.map(run=>{

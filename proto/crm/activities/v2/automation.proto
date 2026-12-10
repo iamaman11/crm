@@ -475,10 +475,27 @@ message ListAutomationRunsRequest {
   optional int64 rule_version = 3;
   // UNSPECIFIED selects all statuses. Applied before pagination.
   AutomationRunStatus status = 4;
+  // Optional live aggregate over matching visible rows, independent of cursor.
+  // Requires a specific rule_id.
+  bool include_summary = 5;
+}
+message AutomationRunSummary {
+  int64 total = 1;
+  int64 committed = 2;
+  int64 cancelled = 3;
+  int64 no_action = 4;
+  int64 pending = 5;
+  int64 attempts = 6;
+  int64 with_current_error = 7;
+  int64 completion_samples = 8;
+  // Mean wall-clock time from creation to committed Task receipt, including waits.
+  // Meaningful only when completion_samples is positive.
+  int64 mean_completion_millis = 9;
 }
 message ListAutomationRunsResponse {
   repeated AutomationRun runs = 1;
   crm.core.v2.PageInfo page_info = 2;
+  AutomationRunSummary summary = 3;
 }
 
 // The signed actor is the approver; no caller-supplied actor or tenant.

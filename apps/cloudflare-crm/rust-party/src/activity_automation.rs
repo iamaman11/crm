@@ -1395,6 +1395,80 @@ async fn read_run(
     .await
     .map_err(|_| storage())
 }
+// Shared visibility and status mapping for paged history and aggregate reads.
+fn run_filter() -> String {
+    let access = activity_interactions::interaction_access();
+    format!(
+        "a.tenant=? AND (a.source_type<>'interaction_created' OR EXISTS (\
+         SELECT 1 FROM crm_activity_interactions i WHERE i.tenant=a.tenant AND i.id=a.source_id AND {access})) \
+         AND (?='' OR a.rule_id=?) AND (? IS NULL OR a.rule_version=?) \
+         AND (?='' OR CASE WHEN a.status='pending' AND a.condition_outcome<>'matched' THEN 'no_action' \
+           WHEN a.status='pending' AND a.cancel_request_id IS NOT NULL THEN 'cancelled' ELSE a.status END=?)"
+    )
+}
+
+fn run_filter_bindings(
+    principal: &access::Actor,
+    rule_id: &str,
+    rule_version: Option<i64>,
+    status: &str,
+) -> Vec<JsValue> {
+    vec![
+        JsValue::from_str(&principal.tenant),
+        JsValue::from_str(&principal.identity),
+        JsValue::from_str(rule_id),
+        JsValue::from_str(rule_id),
+        rule_version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
+        rule_version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
+        JsValue::from_str(status),
+        JsValue::from_str(status),
+    ]
+}
+
+#[derive(Deserialize)]
+pub(super) struct RunSummary {
+    pub total: i64,
+    pub committed: i64,
+    pub cancelled: i64,
+    pub no_action: i64,
+    pub pending: i64,
+    pub attempts: i64,
+    pub with_current_error: i64,
+    pub completion_samples: i64,
+    pub mean_completion_millis: i64,
+}
+
+pub(super) async fn summarize_runs(
+    db: &D1Database,
+    principal: &access::Actor,
+    rule_id: &str,
+    rule_version: Option<i64>,
+    status: &str,
+) -> Result<RunSummary, ConnectError> {
+    let filter = run_filter();
+    bind(
+        db,
+        &format!(
+            "WITH visible AS (SELECT a.*, CASE WHEN a.status='pending' AND a.condition_outcome<>'matched' THEN 'no_action' \
+             WHEN a.status='pending' AND a.cancel_request_id IS NOT NULL THEN 'cancelled' ELSE a.status END AS visible_status \
+             FROM crm_activity_automation_runs a WHERE {filter}) \
+             SELECT COUNT(*) AS total,COALESCE(SUM(visible_status='committed'),0) AS committed, \
+             COALESCE(SUM(visible_status='cancelled'),0) AS cancelled,COALESCE(SUM(visible_status='no_action'),0) AS no_action, \
+             COALESCE(SUM(visible_status='pending'),0) AS pending,COALESCE(SUM(attempt_count),0) AS attempts, \
+             COALESCE(SUM(COALESCE(last_error_code,'')<>''),0) AS with_current_error, \
+             COUNT(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis THEN 1 END) AS completion_samples, \
+             COALESCE(CAST(AVG(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis \
+                 THEN completed_at_unix_millis-created_at_unix_millis END) AS INTEGER),0) AS mean_completion_millis FROM visible"
+        ),
+        &run_filter_bindings(principal, rule_id, rule_version, status),
+    )
+    .map_err(|_| storage())?
+    .first::<RunSummary>(None)
+    .await
+    .map_err(|_| storage())?
+    .ok_or_else(storage)
+}
+
 pub(super) async fn list_runs(
     db: &D1Database,
     principal: &access::Actor,
@@ -1404,29 +1478,14 @@ pub(super) async fn list_runs(
     after: i64,
     limit: u32,
 ) -> Result<Vec<RunRow>, ConnectError> {
-    let access = activity_interactions::interaction_access();
+    let filter = run_filter();
+    let mut bindings = run_filter_bindings(principal, rule_id, rule_version, status);
+    bindings.push(JsValue::from_f64(after as f64));
+    bindings.push(JsValue::from_f64(limit as f64));
     bind(
         db,
-        &format!(
-            "{RUN_SELECT} WHERE a.tenant=? AND (a.source_type<>'interaction_created' OR EXISTS (\
-             SELECT 1 FROM crm_activity_interactions i WHERE i.tenant=a.tenant AND i.id=a.source_id AND {access})) \
-             AND (?='' OR a.rule_id=?) AND (? IS NULL OR a.rule_version=?) \
-             AND (?='' OR CASE WHEN a.status='pending' AND a.condition_outcome<>'matched' THEN 'no_action' \
-               WHEN a.status='pending' AND a.cancel_request_id IS NOT NULL THEN 'cancelled' ELSE a.status END=?) \
-             AND a.seq>? ORDER BY a.seq LIMIT ?"
-        ),
-        &[
-            JsValue::from_str(&principal.tenant),
-            JsValue::from_str(&principal.identity),
-            JsValue::from_str(rule_id),
-            JsValue::from_str(rule_id),
-            rule_version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
-            rule_version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
-            JsValue::from_str(status),
-            JsValue::from_str(status),
-            JsValue::from_f64(after as f64),
-            JsValue::from_f64(limit as f64),
-        ],
+        &format!("{RUN_SELECT} WHERE {filter} AND a.seq>? ORDER BY a.seq LIMIT ?"),
+        &bindings,
     )
     .map_err(|_| storage())?
     .all()
