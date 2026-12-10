@@ -27,7 +27,7 @@ async function activeTeams(signal:AbortSignal){
 const statuses:Record<number,string>={[S.ACTIVE]:"Активно",[S.PAUSED]:"Пауза",[S.CLAIMED]:"Ожидает подтверждения действия",[S.UNKNOWN]:"Результат уточняется",[S.COMPLETED]:"Завершено",[S.STOPPED]:"Остановлено"};
 const actionNames:Record<number,string>={[A.TASK]:"Задача",[A.CALL]:"Звонок",[A.MEETING]:"Встреча",[A.EMAIL_INTENT]:"Подготовить email",[A.MANUAL]:"Ручное действие",[A.WAIT]:"Ожидание"};
 const conditionNames:Record<number,string>={[K.ALWAYS]:"Всегда",[K.ACTIVITY_COMPLETED]:"Предыдущее действие выполнено",[K.STAGE_EQUALS]:"Этап сделки",[K.SCORE_AT_LEAST]:"Ручная оценка не ниже",[K.DEAL_PROBABILITY_AT_LEAST]:"Вероятность сделки не ниже"};
-function progress(v:CadenceParticipation){
+export function CadenceProgress({participation:v}:{participation:CadenceParticipation}){
   const step=v.plannedStep;
   return <><p>{statuses[v.status]??"Неизвестный статус"} · версия {String(v.version)} · шаг {Math.min(v.step+1,v.totalSteps)} из {v.totalSteps} · {v.assigneeIdentity}</p>
     {v.dueAtUnixNanos!==undefined&&<p>Следующее действие: {new Date(Number(v.dueAtUnixNanos/1000000n)).toLocaleString("ru-RU",{timeZone:v.timezone})} ({v.timezone})</p>}
@@ -116,7 +116,7 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
       <p><PartyName partyId={v.partyId}/> · <AccountName accountId={v.accountId}/> · редакция {String(v.cadenceVersion)}{v.campaignId&&" · кампания "+v.campaignId+" v"+String(v.campaignVersion)}</p>
       {v.segmentId&&<p>Сегмент {v.segmentId} · снимок {String(v.segmentVersion)}</p>}
       {v.dealId&&<p><a href={dealHref(v.dealId)}>Связанная сделка</a></p>}
-      {progress(v)}
+      <CadenceProgress participation={v}/>
       {admin&&(v.status===S.CLAIMED||v.status===S.UNKNOWN)&&<Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();change(v,C.CANCEL);}}>Остановить, если действие ещё не создано</Button>}
       {admin&&(v.status===S.ACTIVE||v.status===S.PAUSED)&&<>
         <Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();change(v,v.status===S.ACTIVE?C.PAUSE:C.RESUME);}}>{v.status===S.ACTIVE?"Приостановить":"Продолжить"}</Button>{" "}
@@ -136,7 +136,7 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
     </Card>)}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
     {historyId&&<Card title="История участия"><QueryNotice query={history}/>
-      {history.data?.enrollments.map(v=><section key={String(v.version)}>{progress(v)}</section>)}
+      {history.data?.enrollments.map(v=><section key={String(v.version)}><CadenceProgress participation={v}/></section>)}
       <Paging next={history.data?.pageInfo?.nextPageToken??""} busy={history.busy} onFirst={()=>setHistoryCursor("")} onNext={()=>setHistoryCursor(history.data?.pageInfo?.nextPageToken??"")}/>
       <Button variant="secondary" onClick={()=>setHistoryId("")}>Закрыть историю</Button>
     </Card>}

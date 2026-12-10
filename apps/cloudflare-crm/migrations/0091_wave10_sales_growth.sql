@@ -371,6 +371,7 @@ CREATE UNIQUE INDEX crm_sales_cadence_single_active ON crm_sales_cadence_enrollm
 CREATE INDEX crm_sales_cadence_due ON crm_sales_cadence_enrollments(status,next_check_at,tenant,id);
 CREATE INDEX crm_sales_cadence_member_list ON crm_sales_cadence_enrollments(tenant,cadence_id,id);
 CREATE INDEX crm_sales_cadence_campaign_list ON crm_sales_cadence_enrollments(tenant,campaign_id,id);
+CREATE INDEX crm_sales_cadence_deal_list ON crm_sales_cadence_enrollments(tenant,deal_id,id);
 CREATE TABLE crm_sales_cadence_enrollment_events (
  tenant TEXT NOT NULL,
  enrollment_id TEXT NOT NULL,

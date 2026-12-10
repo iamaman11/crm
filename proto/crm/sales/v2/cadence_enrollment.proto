@@ -110,6 +110,8 @@ message ListCadenceEnrollmentsRequest {
   bool order_by_due = 7;
   // Live active Access Team membership of the assigned employee.
   optional string team_id = 8;
+  // Original linked Deal; filter before pagination, never infer by Account.
+  optional string deal_id = 9;
 }
 
 message ListCadenceEnrollmentsResponse {

@@ -89,6 +89,20 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.equal(completed.dealId,dealId);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records t,json_each(t.state,'$.related_resources') link WHERE t.tenant=? AND t.id=? AND json_extract(link.value,'$.resource_type')='sales.deal' AND json_extract(link.value,'$.resource_id')=?","tenant-a",completed.lastTaskId,dealId),[{n:1}]);
   assert.equal((await fixtureRpc(dispatch,enrollment.listCadenceEnrollments,viewer,{campaignId:childId,page:{pageSize:10}})).body.enrollments.length,1);
+  // Deal card reads only exact linked enrollments through the original
+  // typed list owner. An unrelated Deal in the same fixture is excluded.
+  const dealScope={dealId,orderByDue:true,page:{pageSize:1}};
+  const linkedRead=(await fixtureRpc(dispatch,enrollment.listCadenceEnrollments,viewer,dealScope)).body;
+  assert.deepEqual(linkedRead.enrollments,[completed]);
+  assert.equal(linkedRead.pageInfo?.nextPageToken,"");
+  assert.deepEqual((await fixtureRpc(dispatch,enrollment.listCadenceEnrollments,admin,{dealId,page:{pageSize:1}})).body.enrollments,[completed]);
+  assert.equal((await fixtureRpc(dispatch,enrollment.listCadenceEnrollments,viewer,{dealId:foreignDealId,orderByDue:true})).body.enrollments.length,0);
+  assert.equal((await fixtureRpc(dispatch,enrollment.listCadenceEnrollments,tenantB,dealScope)).body.enrollments.length,0);
+  assert.equal((await fixtureRpcError(dispatch,enrollment.listCadenceEnrollments,viewer,{dealId,enrollmentId:member.enrollmentId})).status,400);
+  const unscoped=(await fixtureRpc(dispatch,enrollment.listCadenceEnrollments,viewer,{orderByDue:true,page:{pageSize:1}})).body;
+  assert.ok(unscoped.pageInfo?.nextPageToken);
+  assert.equal((await fixtureRpcError(dispatch,enrollment.listCadenceEnrollments,viewer,{...dealScope,page:{pageSize:1,pageToken:unscoped.pageInfo.nextPageToken}})).status,400);
+  console.log(JSON.stringify({event:"crm.native.deal-cadence-guidance",result:"PASS",source_sha:sourceSha,exact_deal:true,viewer_parity:true,tenant:true,scope_cursor:true,original_task:true}));
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_effects e ON e.tenant=i.tenant AND e.intent_id=i.id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",member.enrollmentId),[{n:1}]);
   const revision={definition:{...first.definition,status:S.PAUSED},precondition:{...key(),expectedVersion:1n}};
   assert.equal((await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,revision)).body.receipt?.resourceVersion,2n);

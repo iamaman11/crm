@@ -18,6 +18,7 @@ import {ownerLabel,type ownerChoices} from "./ownerCatalog";
 import {RoutingExplanation} from "./SalesRouting";
 import {enumValue} from "./enumFields";
 import {TeamDistribution} from "./TeamDistribution";
+import {CadenceProgress} from "./CadenceEnrollmentPanel";
 
 const opportunityRoles=[OpportunityTeamRole.OBSERVER,OpportunityTeamRole.CONTRIBUTOR,OpportunityTeamRole.LEAD] as const;
 function opportunityRoleText(role:OpportunityTeamRole):string {
@@ -215,6 +216,39 @@ export function DealActions({capabilities,variant="record",onEdit,onAdvance,onCl
   </div>;
 }
 
+// Read the original Sales cadence participation, never reconstruct a
+// recommendation from a title, an Account-wide queue or a hidden mutation.
+function DealPlaybook({deal,pipeline,catalogVersion}:{deal:Deal;pipeline:SalesPipeline|undefined;catalogVersion:bigint|undefined}){
+  const [open,setOpen]=useState(false);
+  const [cursor,setCursor]=useState("");
+  const query=useQuery(useCallback((signal:AbortSignal)=>open?api.cadenceEnrollments.listCadenceEnrollments({dealId:deal.dealId,orderByDue:true,page:{pageSize:10,pageToken:cursor}},{signal}):Promise.resolve(undefined),[open,deal.dealId,cursor]));
+  const stage=pipeline?.stages.find(s=>s.stageId===deal.stage?.stageId);
+  const exactCatalog=catalogVersion!==undefined&&pipeline?.version===catalogVersion;
+  return <details onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary>План работы и следующие действия</summary>
+    {open&&<>
+      {deal.status===DealStatus.OPEN&&<section aria-label="Обязательные пункты текущего этапа">
+        <h4>Чек-лист выхода из этапа</h4>
+        {!exactCatalog||!stage?<p>Точная версия правил этапа не подтверждена. Обновите карточку.</p>:stage.rules?.exitChecklist.length?<>
+          <p>Воронка v{String(catalogVersion)} · {stage.name}. Подтверждение пунктов выполняется при штатном переходе этапа.</p>
+          <ul>{stage.rules.exitChecklist.map(item=><li key={item.itemId}>{item.label}</li>)}</ul>
+        </>:<p>Для текущего этапа обязательный чек-лист не задан.</p>}
+      </section>}
+      <h4>Связанные сценарии</h4>
+      <p>Порядок по ближайшему сроку, затем завершённые и остановленные сценарии. Запланированное действие не означает разрешение на исполнение.</p>
+      <QueryNotice query={query}/>
+      <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload().catch(()=>{})}>Обновить план работы</Button>
+      {!query.busy&&!query.error&&query.data?.enrollments.length===0&&<p>У этой сделки нет связанных сценариев.</p>}
+      {query.data?.enrollments.map(v=><section key={v.enrollmentId}>
+        <h5>{v.cadenceName} · редакция {String(v.cadenceVersion)}</h5>
+        <CadenceProgress participation={v}/>
+      </section>)}
+      {cursor&&<Button variant="secondary" disabled={query.busy} onClick={()=>setCursor("")}>В начало плана</Button>}
+      {query.data?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={query.busy} onClick={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}>Другие сценарии сделки</Button>}
+    </>}
+  </details>;
+}
+
 // One canonical GetDeal/ContactPoint read projection for inline/full page.
 export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvance,onClose,onReopen}:{
  dealId:string;currencies:CurrencyCatalog;pipelines:readonly SalesPipeline[];choices:DealOwnerChoices;
@@ -268,6 +302,7 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
       {deal.closedAt&&<p>Закрыта: {dateText(deal.closedAt)}</p>}
       <p><a href={dealTasksHref(deal.dealId,deal.accountId)}>Задачи этой сделки</a>
         {" · "}<a href={scopeHref("tasks",deal.accountId)}>Все задачи клиента</a></p>
+      <DealPlaybook key={deal.dealId} deal={deal} pipeline={pipeline} catalogVersion={details.data?.stageTiming?.catalogVersion}/>
       <DealActions capabilities={capabilities} onEdit={onEdit} onAdvance={onAdvance} onClose={onClose} onReopen={onReopen}/>
       {details.data?.teamDistribution&&<TeamDistribution key={"distribution:"+deal.dealId+":"+deal.version} options={details.data.teamDistribution}
         pending={distribution.busy||distribution.pending} onChanged={distribution.changed} onAssign={(scope,email)=>void distribution.runIntent(()=>prepareMutation(api.deals.updateDeal,{
