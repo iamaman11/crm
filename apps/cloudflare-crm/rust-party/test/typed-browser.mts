@@ -3733,8 +3733,56 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await viewerPage.getByRole("region",{name:"Массовое выполнение задач"}).waitFor();
        await expect(viewerPage.getByRole("checkbox",{name:"Выбрать задачу "+stale.subject,exact:true})).toHaveCount(0);
      }finally{await viewerContext.close();}
+     // The same workday preview also supports typed priority and assignment
+     // changes. The owner remains authoritative and each task gets its receipt.
+     const nextTask={taskId:crypto.randomUUID(),subject:"W10C bulk Reassign "+runId};
+     const nextCreated=await page.request.post(base+fixtureRpcPath(create),{headers:taskHeaders,
+       data:Buffer.from(encodeFixtureRpcInput(create,{...nextTask,accountId,priority:TaskPriority.NORMAL,
+         dueAt,precondition:{idempotencyKey:crypto.randomUUID()}}))});
+     await assertMutation(nextCreated,create.name);
+     await reloadDocument();
+     const preview=group.getByRole("region",{name:"Предварительный просмотр массового действия"});
+     const changeTasks=[stale,nextTask];
+     for(const task of changeTasks)
+       await page.getByRole("checkbox",{name:"Выбрать задачу "+task.subject,exact:true}).check();
+     await group.getByLabel("Массовое действие",{exact:true}).selectOption("priority");
+     await group.getByLabel("Новый приоритет задач",{exact:true}).selectOption(String(TaskPriority.URGENT));
+     await expect(preview.getByRole("listitem")).toHaveCount(2);
+     await expect(preview.getByText(/Высокий → Срочный/)).toHaveCount(1);
+     await expect(preview.getByText(/Обычный → Срочный/)).toHaveCount(1);
+     await preview.getByRole("button",{name:"Исключить: "+nextTask.subject,exact:true}).click();
+     await expect(preview.getByRole("listitem")).toHaveCount(1);
+     await page.getByRole("checkbox",{name:"Выбрать задачу "+nextTask.subject,exact:true}).check();
+     const beforeUpdate=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND action='activity_tasks.update' AND subject_id IN (?,?)",tenantA,stale.taskId,nextTask.taskId);
+     await group.getByRole("button",{name:"Изменить приоритет выбранных задач (2)",exact:true}).click();
+     for(const task of changeTasks)await outcome(task.taskId).getByText("Изменение подтверждено",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Закрыть результаты",exact:true})).toBeEnabled();
+     const afterPriority=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND action='activity_tasks.update' AND subject_id IN (?,?)",tenantA,stale.taskId,nextTask.taskId);
+     assert.equal(Number(afterPriority[0]?.n),Number(beforeUpdate[0]?.n)+2);
+     await group.getByRole("button",{name:"Закрыть результаты",exact:true}).click();
+     for(const task of changeTasks)
+       await page.getByRole("checkbox",{name:"Выбрать задачу "+task.subject,exact:true}).check();
+     await group.getByLabel("Массовое действие",{exact:true}).selectOption("assign");
+     await group.getByLabel("Новый ответственный задач",{exact:true}).selectOption("actor:native-viewer@example.test");
+     await expect(preview.getByRole("listitem")).toHaveCount(2);
+     await group.getByRole("button",{name:"Назначить выбранные задачи (2)",exact:true}).click();
+     for(const task of changeTasks)await outcome(task.taskId).getByText("Изменение подтверждено",{exact:true}).waitFor();
+     await expect(group.getByRole("button",{name:"Закрыть результаты",exact:true})).toBeEnabled();
+     for(const task of changeTasks){
+       const get=TaskService.method.getTask;
+       const reply=await page.request.post(base+fixtureRpcPath(get),{headers:taskHeaders,
+         data:Buffer.from(encodeFixtureRpcInput(get,{taskId:task.taskId}))});
+       assert.equal(reply.status(),200);
+       const result=decodeFixtureRpcOutput(get,new Uint8Array(await reply.body()));
+       assert.equal(result.task?.priority,TaskPriority.URGENT);
+       assert.equal(result.task?.owner?.owner.case,"assigneeIdentity");
+       assert.equal(result.task?.owner?.owner.value,"native-viewer@example.test");
+     }
+     const afterAssign=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND action='activity_tasks.update' AND subject_id IN (?,?)",tenantA,stale.taskId,nextTask.taskId);
+     assert.equal(Number(afterAssign[0]?.n),Number(afterPriority[0]?.n)+2);
+     await group.getByRole("button",{name:"Закрыть результаты",exact:true}).click();
      await page.setViewportSize({width:1280,height:720});
-     checkpoint("W10C mobile Workday bulk: mixed CAS outcomes, lost committed reply, exact read-only recovery after reload, one audit per committed Task, Viewer denied foreign owner");
+     checkpoint("W10C mobile Workday bulk: preview and remove selection, mixed CAS outcomes, lost committed reply, receipt recovery after reload, priority and assignment readback, Viewer denied foreign owner");
    }
 
 
