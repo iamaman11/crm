@@ -33,6 +33,7 @@ function CadenceDealPicker({accountId}:{accountId:string}){
 export function CadenceEnrollmentPanel({definition,campaign,audience}:{definition:CadenceDefinitionVersion;campaign?:{id:string;version:bigint};audience?:BatchAudience}){
   const [cursor,setCursor]=useState("");
   const [draft,setDraft]=useState<string>();
+  const [batchBlocked,setBatchBlocked]=useState(false);
   const [party,setParty]=useState("");
   const [account,setAccount]=useState("");
   const [reassign,setReassign]=useState<string>();
@@ -46,7 +47,8 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
   const refresh=async()=>{await query.reload();await history.reload();};
   const mutation=useMutation({storageKey:"crm.cadence.enrollment.pending."+(campaignId||definition.cadenceId),lookup:async({resourceId,key},signal)=>(await api.cadenceEnrollments.getCadenceEnrollment({enrollmentId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,refresh});
   const admin=me.data?.active===true&&me.data.role===MemberRole.ADMIN&&humanMember(me.data.email);
-  const blocked=mutation.busy||mutation.pending;
+  const singleBlocked=mutation.busy||mutation.pending;
+  const blocked=singleBlocked||batchBlocked;
   const change=(v:CadenceParticipation,command:C,assigneeIdentity?:string)=>void mutation.runIntent(()=>prepareMutation(api.cadenceEnrollments.changeCadenceEnrollment,{
     enrollmentId:v.enrollmentId,command,...(assigneeIdentity?{assigneeIdentity}:{}),precondition:{idempotencyKey:mutation.key,expectedVersion:v.version}
   },v.enrollmentId),async()=>{setReassign(undefined);await refresh();});
@@ -77,7 +79,7 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
       <Button type="submit" disabled={blocked}>Зачислить</Button>{" "}
       <Button type="button" variant="secondary" disabled={blocked} onClick={()=>setDraft(undefined)}>Отмена</Button>
     </form>}
-    {admin&&<CadenceBatchPanel key={campaignId||definition.cadenceId} definition={definition} campaign={campaign} audience={audience} enrollments={query.data?.enrollments??[]} disabled={blocked||!!draft} refresh={refresh}/>}
+    {admin&&<CadenceBatchPanel key={(campaignId||definition.cadenceId)+":"+String(campaign?.version??definition.version)} definition={definition} campaign={campaign} audience={audience} enrollments={query.data?.enrollments??[]} disabled={singleBlocked||!!draft} refresh={refresh} onBlocked={setBatchBlocked}/>}
     {query.data?.enrollments.map(v=><Card title="Участник" key={v.enrollmentId}>
       <p><PartyName partyId={v.partyId}/> · <AccountName accountId={v.accountId}/> · редакция {String(v.cadenceVersion)}{v.campaignId&&" · кампания "+v.campaignId+" v"+String(v.campaignVersion)}</p>
       {v.segmentId&&<p>Сегмент {v.segmentId} · снимок {String(v.segmentVersion)}</p>}

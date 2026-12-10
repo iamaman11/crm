@@ -64,7 +64,11 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   const dealId=await createDeal(b),foreignDealId=await createDeal(a);
   const member={...input(b,childId,1n),dealId};
   assert.equal((await fixtureRpcError(dispatch,enrollment.enrollCadence,admin,{...member,dealId:foreignDealId,precondition:key()})).status,400);
-  await fixtureRpc(dispatch,enrollment.enrollCadence,admin,member);
+  const batch={enrollments:[{...member,segmentId,segmentVersion:1n},{...input(a,childId,1n),segmentId,segmentVersion:1n}]};
+  const batchResult=(await fixtureRpc(dispatch,enrollment.applyCadenceBatch,admin,batch)).body.items;
+  assert.equal(batchResult[0]?.receipt?.resourceVersion,1n);assert.equal(batchResult[1]?.errorCode,"permission_denied");
+  const holdout=(await fixtureRpc(dispatch,enrollment.applyCadenceBatch,admin,{enrollments:[{...input(b,campaignId,1n),segmentId,segmentVersion:1n}]})).body.items;
+  assert.equal(holdout[0]?.errorCode,"permission_denied");
   const pausedChild={definition:{...child.definition,status:S.PAUSED},precondition:{...key(),expectedVersion:1n}};
   await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,pausedChild);
   await runScheduled();
@@ -80,6 +84,7 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   }
   assert.equal(completed?.status,CadenceEnrollmentStatus.COMPLETED);
   assert.equal(completed.campaignVersion,1n);
+  assert.equal(completed.segmentId,segmentId);assert.equal(completed.segmentVersion,1n);
   assert.ok(completed.lastTaskId);
   assert.equal(completed.dealId,dealId);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records t,json_each(t.state,'$.related_resources') link WHERE t.tenant=? AND t.id=? AND json_extract(link.value,'$.resource_type')='sales.deal' AND json_extract(link.value,'$.resource_id')=?","tenant-a",completed.lastTaskId,dealId),[{n:1}]);

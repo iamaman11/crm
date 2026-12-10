@@ -1,4 +1,4 @@
-import {useCallback,useRef,useState} from "react";
+import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,SelectField,TextField} from "@ultimate-crm/ui";
 import {CadenceEnrollmentCommand as C,CadenceEnrollmentStatus as S} from "@ultimate-crm/client/cloudflare";
 import type {CadenceDefinitionVersion,CadenceParticipation} from "@ultimate-crm/client/cloudflare";
@@ -22,8 +22,8 @@ function readMarkers(key:string):Marker[]|null {
     const value:unknown=JSON.parse(raw);
     if(!Array.isArray(value)||value.length>LIMIT)return null;
     const valid:Marker[]=[];
-    for(const row of value){
-      if(!row||typeof row.id!=="string"||typeof row.key!=="string"||typeof row.version!=="string"||!/^\d+$/.test(row.version))return null;
+    for(const row of value as unknown[]){
+      if(!row||typeof row!=="object"||!("id" in row)||!("key" in row)||!("version" in row)||typeof row.id!=="string"||typeof row.key!=="string"||typeof row.version!=="string"||!/^\d+$/.test(row.version)||valid.some(v=>v.id===row.id||v.key===row.key))return null;
       valid.push({id:row.id,key:row.key,version:row.version});
     }
     return valid;
@@ -36,10 +36,10 @@ function remaining(input:Batch,unknown:Marker[]):Batch {
   const ids=new Set(unknown.map(v=>v.id));
   return {enrollments:input.enrollments.filter(v=>ids.has(v.enrollmentId)),cancellations:input.cancellations.filter(v=>ids.has(v.enrollmentId))};
 }
-export function CadenceBatchPanel({definition,campaign,audience,enrollments,disabled,refresh}:{
-  definition:CadenceDefinitionVersion;campaign?:Edition|undefined;audience?:BatchAudience|undefined;enrollments:CadenceParticipation[];disabled:boolean;refresh:()=>Promise<unknown>;
+export function CadenceBatchPanel({definition,campaign,audience,enrollments,disabled,refresh,onBlocked}:{
+  definition:CadenceDefinitionVersion;campaign?:Edition|undefined;audience?:BatchAudience|undefined;enrollments:CadenceParticipation[];disabled:boolean;refresh:()=>Promise<unknown>;onBlocked:(value:boolean)=>void;
 }){
-  const storageKey="crm.cadence.batch.pending."+(campaign?.id??definition.cadenceId);
+  const storageKey="crm.cadence.batch.pending."+(campaign?"campaign."+campaign.id:"cadence."+definition.cadenceId);
   const [pending,setPending]=useState<Marker[]|null>(()=>readMarkers(storageKey));
   const [live,setLive]=useState<Batch>();
   const [busy,setBusy]=useState(false);
@@ -51,6 +51,7 @@ export function CadenceBatchPanel({definition,campaign,audience,enrollments,disa
   const [chosen,setChosen]=useState<Edition>();
   const [page,setPage]=useState(0);
   const [contacts,setContacts]=useState<Record<string,string>>({});
+  const [pickerEpoch,setPickerEpoch]=useState(0);
   const [owner,setOwner]=useState("");
   const [timezone,setTimezone]=useState(Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC");
   const [cancelIds,setCancelIds]=useState<string[]>([]);
@@ -63,7 +64,9 @@ export function CadenceBatchPanel({definition,campaign,audience,enrollments,disa
   const selected=visible.filter(v=>!!contacts[v.accountId]);
   const cancellable=enrollments.filter(v=>v.status===S.ACTIVE||v.status===S.PAUSED);
   const cancellation=cancellable.filter(v=>cancelIds.includes(v.enrollmentId));
-  const blocked=disabled||busy||pending===null||pending.length>0;
+  const unresolved=busy||pending===null||pending.length>0;
+  const blocked=disabled||unresolved;
+  useEffect(()=>{onBlocked(unresolved);return ()=>onBlocked(false);},[onBlocked,unresolved]);
   const persist=(next:Marker[])=>{
     if(next.length)sessionStorage.setItem(storageKey,JSON.stringify(next));else sessionStorage.removeItem(storageKey);
     setPending(next);
@@ -86,7 +89,7 @@ export function CadenceBatchPanel({definition,campaign,audience,enrollments,disa
       });
       setResults(old=>[...old.filter(v=>!outcome.some(x=>x.id===v.id)),...outcome]);
       persist(unknown);setLive(unknown.length?remaining(input,unknown):undefined);
-      setContacts({});setCancelIds([]);
+      setContacts({});setPickerEpoch(v=>v+1);setCancelIds([]);
       setNotice(unknown.length?"Есть неподтверждённые операции. Проверьте исходные подтверждения.":"Все результаты получены. Отклонённые участники не считаются зачисленными.");
     }catch(error){setNotice("Результат группы не подтверждён. "+api.describeError(error));}
     finally{try{await refresh();}catch{setNotice(old=>old+" Список не обновлён.");}inFlight.current=false;setBusy(false);}
@@ -111,7 +114,7 @@ export function CadenceBatchPanel({definition,campaign,audience,enrollments,disa
     }catch(error){setNotice("Не удалось завершить восстановление. "+api.describeError(error));}
     finally{inFlight.current=false;setBusy(false);}
   };
-  const changePage=(next:number)=>{setContacts({});setPage(next);};
+  const changePage=(next:number)=>{setContacts({});setPickerEpoch(v=>v+1);setPage(next);};
   return <section aria-label="Групповые операции сценария">
     <Button type="button" variant="secondary" disabled={busy} onClick={()=>setOpen(v=>!v)}>{open?"Скрыть групповые операции":"Групповые операции"}</Button>
     {(open||pending===null||pending.length>0||notice||results.length>0)&&<Card title="Групповое участие">
@@ -143,9 +146,9 @@ export function CadenceBatchPanel({definition,campaign,audience,enrollments,disa
           <p>Снимок {source.data.segment.name} · v{String(source.data.segment.version)} · доступно {accounts.length} клиентов. Выберите подтверждённый контакт для каждого нужного клиента.</p>
           <SelectField label="Ответственный группы" value={owner} disabled={blocked} onChange={event=>setOwner(event.target.value)}><option value="">Выберите сотрудника</option>{members.data?.filter(v=>v.active&&humanMember(v.email)).map(v=><option key={v.email} value={v.email}>{v.email}</option>)}</SelectField>
           <TextField label="Часовой пояс (IANA)" value={timezone} disabled={blocked} onChange={event=>setTimezone(event.target.value)}/>
-          {visible.map(v=><section key={v.accountId}><p><AccountName accountId={v.accountId}/> · <PartyName partyId={v.partyId}/></p>
-            <ContactPointPicker key={v.accountId+":"+String(page)+":"+String(source.data?.segment?.version)} partyId={v.partyId} name={"batch-"+v.accountId} label="Email для зачисления" emailOnly verifiedOnly onSelect={id=>setContacts(old=>({...old,[v.accountId]:id}))}/>
-          </section>)}
+          <fieldset disabled={blocked}>{visible.map(v=><section key={v.accountId}><p><AccountName accountId={v.accountId}/> · <PartyName partyId={v.partyId}/></p>
+            <ContactPointPicker key={v.accountId+":"+String(pickerEpoch)} partyId={v.partyId} name={"batch-"+v.accountId} label="Email для зачисления" emailOnly verifiedOnly onSelect={id=>setContacts(old=>({...old,[v.accountId]:id}))}/>
+          </section>)}</fieldset>
           <p>Выбрано на странице: {selected.length}. При переходе между страницами несохранённый выбор сбрасывается.</p>
           <Button type="button" disabled={blocked||!owner||!timezone||!selected.length||source.busy||!!source.error} onClick={()=>{
             if(segmentVersion===undefined)return;
