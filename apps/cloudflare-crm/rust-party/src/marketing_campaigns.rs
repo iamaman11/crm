@@ -750,3 +750,137 @@ pub(super) async fn deal_attribution(
         count,
     })
 }
+
+#[derive(Serialize)]
+pub(super) struct AdObservationInput {
+    pub campaign_id: String,
+    pub campaign_version: i64,
+    pub account_ref: String,
+    pub provider_campaign_ref: String,
+    pub source_system: String,
+    pub source_record_id: String,
+    pub observed_at: i64,
+    pub effective_status: &'static str,
+    pub daily_limit: Option<i64>,
+    pub total_limit: Option<i64>,
+    pub currency: String,
+}
+#[derive(Deserialize)]
+pub(super) struct AdObservation {
+    pub campaign_id: String,
+    pub campaign_version: String,
+    pub account_ref: String,
+    pub provider_campaign_ref: String,
+    pub source_system: String,
+    pub source_record_id: String,
+    pub observed_at: String,
+    pub effective_status: String,
+    pub daily_limit: Option<String>,
+    pub total_limit: Option<String>,
+    pub currency: String,
+    pub actor_identity: String,
+    pub request_id: String,
+    pub status_matches: Option<i32>,
+    pub daily_limit_matches: Option<i32>,
+    pub total_limit_matches: Option<i32>,
+    command_digest: String,
+}
+const AD_OBSERVATION: &str = "campaign_id,CAST(campaign_version AS TEXT) campaign_version,account_ref,provider_campaign_ref,source_system,source_record_id,CAST(observed_at AS TEXT) observed_at,effective_status,CAST(daily_limit AS TEXT) daily_limit,CAST(total_limit AS TEXT) total_limit,currency,actor_identity,request_id,status_matches,daily_limit_matches,total_limit_matches,command_digest";
+pub(super) async fn ad_observation_receipt(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+) -> Result<Option<AdObservation>> {
+    bind(db,&format!("SELECT {AD_OBSERVATION} FROM crm_sales_ad_observation_comparison WHERE tenant=? AND idem_key=?"),&[j(tenant),j(key)]).map_err(|_|storage())?.first(None).await.map_err(|_|storage())
+}
+pub(super) async fn record_ad_observation(
+    db: &D1Database,
+    op: Mutation<'_>,
+    input: AdObservationInput,
+) -> Result<AdObservation> {
+    admin(op.actor)?;
+    for v in [
+        &input.campaign_id,
+        &input.account_ref,
+        &input.provider_campaign_ref,
+        &input.source_system,
+        &input.source_record_id,
+    ] {
+        id(v)?;
+    }
+    if input.campaign_version <= 0
+        || input.observed_at <= 0
+        || input.observed_at > now_nanos()
+        || input.daily_limit.is_some_and(|v| v < 0)
+        || input.total_limit.is_some_and(|v| v < 0)
+    {
+        return Err(invalid());
+    }
+    let tenant = &op.actor.tenant;
+    let digest = hash(&(&op.actor.identity, &input))?;
+    let check = |saved: AdObservation| {
+        if saved.command_digest == digest {
+            Ok(saved)
+        } else {
+            Err(conflict())
+        }
+    };
+    if let Some(saved) = ad_observation_receipt(db, tenant, op.key).await? {
+        return check(saved);
+    }
+    let campaign = get(db, tenant, &input.campaign_id, Some(input.campaign_version))
+        .await?
+        .ok_or_else(missing)?;
+    let plan = campaign.definition.ad_plan.ok_or_else(invalid)?;
+    if plan.account_ref != input.account_ref || campaign.definition.budget.currency != input.currency
+    {
+        return Err(invalid());
+    }
+    let write=bind(db,"INSERT INTO crm_sales_ad_observations(tenant,campaign_id,campaign_version,account_ref,provider_campaign_ref,source_system,source_record_id,observed_at,effective_status,daily_limit,total_limit,currency,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,CAST(? AS INTEGER),?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),CAST(? AS INTEGER),?,?,?,?,?) ON CONFLICT DO NOTHING",
+        &[j(tenant),j(&input.campaign_id),n(input.campaign_version),j(&input.account_ref),j(&input.provider_campaign_ref),j(&input.source_system),j(&input.source_record_id),n(input.observed_at),j(input.effective_status),input.daily_limit.map_or(JsValue::NULL,n),input.total_limit.map_or(JsValue::NULL,n),j(&input.currency),j(&op.actor.identity),j(op.request_id),j(op.key),j(&digest)]).map_err(|_|storage())?.run().await;
+    if let Some(saved) = ad_observation_receipt(db, tenant, op.key).await? {
+        return check(saved);
+    }
+    if write.is_ok() {
+        Err(conflict())
+    } else {
+        Err(ConnectError::unavailable("SALES_AD_OBSERVATION_UNCONFIRMED"))
+    }
+}
+pub(super) async fn list_ad_observations(
+    db: &D1Database,
+    tenant: &str,
+    campaign: &str,
+    version: i64,
+    cursor: &str,
+    size: u32,
+) -> Result<(Vec<AdObservation>, String)> {
+    let v = get(db, tenant, campaign, Some(version))
+        .await?
+        .ok_or_else(missing)?;
+    if v.definition.ad_plan.is_none() || !(1..=100).contains(&size) || cursor.len() > 512 {
+        return Err(invalid());
+    }
+    let (at, source, record) = if cursor.is_empty() {
+        (i64::MAX, "", "")
+    } else {
+        let (at, rest) = cursor.split_once(':').ok_or_else(invalid)?;
+        let (source, record) = rest.split_once(':').ok_or_else(invalid)?;
+        id(source)?;
+        id(record)?;
+        (at.parse::<i64>().map_err(|_| invalid())?, source, record)
+    };
+    let mut values=bind(db,&format!("SELECT {AD_OBSERVATION} FROM crm_sales_ad_observation_comparison WHERE tenant=?1 AND campaign_id=?2 AND campaign_version=CAST(?3 AS INTEGER) AND (observed_at<CAST(?4 AS INTEGER) OR (observed_at=CAST(?4 AS INTEGER) AND (source_system>?5 OR (source_system=?5 AND source_record_id>?6)))) ORDER BY observed_at DESC,source_system,source_record_id LIMIT ?7"),
+        &[j(tenant),j(campaign),n(version),n(at),j(source),j(record),JsValue::from_f64(f64::from(size+1))]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<AdObservation>().map_err(|_|storage())?;
+    let more = values.len() > size as usize;
+    values.truncate(size as usize);
+    let next = if more {
+        values
+            .last()
+            .map(|v| format!("{}:{}:{}", v.observed_at, v.source_system, v.source_record_id))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok((values, next))
+}

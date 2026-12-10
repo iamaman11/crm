@@ -46,6 +46,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.MarketingCampaignService.ListCampaignLineage
+    - id: sales.marketing.campaign.ad-observation.record
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.RecordCampaignAdObservation
+    - id: sales.marketing.campaign.ad-observation.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.ListCampaignAdObservations
     - id: sales.marketing.campaign.cost.record
       version: 1.0.0
       binding:
@@ -633,6 +643,7 @@ provides:
     - sales.marketing_campaign
     - sales.marketing_campaign_cost
     - sales.marketing_campaign_event
+    - sales.marketing_ad_observation
   ui_extensions:
     - id: sales.pipeline.navigation
       type: navigation.item
@@ -685,6 +696,7 @@ storage:
     - sales.marketing_campaign
     - sales.marketing_campaign_cost
     - sales.marketing_campaign_event
+    - sales.marketing_ad_observation
   private_state_namespaces:
     - crm.sales
 security:
@@ -723,3 +735,4 @@ lifecycle:
     - sales.marketing_campaign
     - sales.marketing_campaign_cost
     - sales.marketing_campaign_event
+    - sales.marketing_ad_observation

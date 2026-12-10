@@ -277,7 +277,68 @@ message GetCampaignDealAttributionResponse {
   CampaignLineageFact last_observed_touch = 3;
   uint32 observed_touch_count = 4;
 }
+enum CampaignAdEffectiveStatus {
+  CAMPAIGN_AD_EFFECTIVE_STATUS_UNSPECIFIED = 0;
+  CAMPAIGN_AD_EFFECTIVE_STATUS_UNKNOWN = 1;
+  CAMPAIGN_AD_EFFECTIVE_STATUS_DRAFT = 2;
+  CAMPAIGN_AD_EFFECTIVE_STATUS_ACTIVE = 3;
+  CAMPAIGN_AD_EFFECTIVE_STATUS_PAUSED = 4;
+  CAMPAIGN_AD_EFFECTIVE_STATUS_REJECTED = 5;
+}
+// Operator-recorded observation, not an authenticated provider response.
+message CampaignAdObservation {
+  string campaign_id = 1;
+  int64 campaign_version = 2;
+  string account_ref = 3;
+  string provider_campaign_ref = 4;
+  string source_system = 5;
+  string source_record_id = 6;
+  int64 observed_at_unix_nanos = 7;
+  CampaignAdEffectiveStatus effective_status = 8;
+  optional int64 daily_limit_minor_units = 9;
+  optional int64 total_limit_minor_units = 10;
+  string currency_code = 11;
+  string recorded_by = 12;
+  string request_id = 13;
+  optional bool status_matches = 14;
+  optional bool daily_limit_matches = 15;
+  optional bool total_limit_matches = 16;
+}
+message RecordCampaignAdObservationRequest {
+  string campaign_id = 1;
+  int64 campaign_version = 2;
+  string account_ref = 3;
+  string provider_campaign_ref = 4;
+  string source_system = 5;
+  string source_record_id = 6;
+  int64 observed_at_unix_nanos = 7;
+  CampaignAdEffectiveStatus effective_status = 8;
+  optional int64 daily_limit_minor_units = 9;
+  optional int64 total_limit_minor_units = 10;
+  string currency_code = 11;
+  crm.core.v2.MutationPrecondition precondition = 12;
+}
+message RecordCampaignAdObservationResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message ListCampaignAdObservationsRequest {
+  string campaign_id = 1;
+  int64 campaign_version = 2;
+  crm.core.v2.PageRequest page = 3;
+  optional string receipt_idempotency_key = 4;
+}
+message ListCampaignAdObservationsResponse {
+  repeated CampaignAdObservation observations = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 3;
+}
 service MarketingCampaignService {
+  rpc RecordCampaignAdObservation(RecordCampaignAdObservationRequest) returns (RecordCampaignAdObservationResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListCampaignAdObservations(ListCampaignAdObservationsRequest) returns (ListCampaignAdObservationsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc GetCampaignCohortSummary(GetCampaignCohortSummaryRequest) returns (GetCampaignCohortSummaryResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }

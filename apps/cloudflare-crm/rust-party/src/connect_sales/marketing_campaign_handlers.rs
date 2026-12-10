@@ -279,7 +279,143 @@ fn lineage_projection(v: owner::Lineage) -> Outcome<wire::CampaignLineageFact> {
         ..Default::default()
     })
 }
+fn ad_observation_wire(v: owner::AdObservation) -> Outcome<wire::CampaignAdObservation> {
+    use wire::CampaignAdEffectiveStatus as S;
+    let effective_status = match v.effective_status.as_str() {
+        "unknown" => S::CAMPAIGN_AD_EFFECTIVE_STATUS_UNKNOWN,
+        "draft" => S::CAMPAIGN_AD_EFFECTIVE_STATUS_DRAFT,
+        "active" => S::CAMPAIGN_AD_EFFECTIVE_STATUS_ACTIVE,
+        "paused" => S::CAMPAIGN_AD_EFFECTIVE_STATUS_PAUSED,
+        "rejected" => S::CAMPAIGN_AD_EFFECTIVE_STATUS_REJECTED,
+        _ => return Err(invalid()),
+    };
+    let parse = |v: Option<String>| -> Outcome<Option<i64>> {
+        v.map(|s| s.parse().map_err(|_| invalid())).transpose()
+    };
+    Ok(wire::CampaignAdObservation {
+        campaign_id: v.campaign_id,
+        campaign_version: v.campaign_version.parse().map_err(|_| invalid())?,
+        account_ref: v.account_ref,
+        provider_campaign_ref: v.provider_campaign_ref,
+        source_system: v.source_system,
+        source_record_id: v.source_record_id,
+        observed_at_unix_nanos: v.observed_at.parse().map_err(|_| invalid())?,
+        effective_status: effective_status.into(),
+        daily_limit_minor_units: parse(v.daily_limit)?,
+        total_limit_minor_units: parse(v.total_limit)?,
+        currency_code: v.currency,
+        recorded_by: v.actor_identity,
+        request_id: v.request_id,
+        status_matches: v.status_matches.map(|b| b == 1),
+        daily_limit_matches: v.daily_limit_matches.map(|b| b == 1),
+        total_limit_matches: v.total_limit_matches.map(|b| b == 1),
+        ..Default::default()
+    })
+}
 impl wire::MarketingCampaignService for MarketingCampaignV2Service {
+    #[worker::send]
+    async fn record_campaign_ad_observation(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::RecordCampaignAdObservationRequest>,
+    ) -> ServiceResult<wire::RecordCampaignAdObservationResponse> {
+        use wire::CampaignAdEffectiveStatus as S;
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let effective_status = match input.effective_status {
+            x if x == S::CAMPAIGN_AD_EFFECTIVE_STATUS_UNKNOWN => "unknown",
+            x if x == S::CAMPAIGN_AD_EFFECTIVE_STATUS_DRAFT => "draft",
+            x if x == S::CAMPAIGN_AD_EFFECTIVE_STATUS_ACTIVE => "active",
+            x if x == S::CAMPAIGN_AD_EFFECTIVE_STATUS_PAUSED => "paused",
+            x if x == S::CAMPAIGN_AD_EFFECTIVE_STATUS_REJECTED => "rejected",
+            _ => return Err(invalid()),
+        };
+        let saved = owner::record_ad_observation(
+            &self.db()?,
+            owner::Mutation {
+                actor: &self.actor,
+                key: &key,
+                request_id: &self.request_id,
+            },
+            owner::AdObservationInput {
+                campaign_id: input.campaign_id,
+                campaign_version: input.campaign_version,
+                account_ref: input.account_ref,
+                provider_campaign_ref: input.provider_campaign_ref,
+                source_system: input.source_system,
+                source_record_id: input.source_record_id,
+                observed_at: input.observed_at_unix_nanos,
+                effective_status,
+                daily_limit: input.daily_limit_minor_units,
+                total_limit: input.total_limit_minor_units,
+                currency: input.currency_code,
+            },
+        )
+        .await?;
+        RpcResponse::ok(wire::RecordCampaignAdObservationResponse {
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: 1,
+                replayed: saved.request_id != self.request_id,
+                original_request_id: Some(saved.request_id),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_campaign_ad_observations(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListCampaignAdObservationsRequest>,
+    ) -> ServiceResult<wire::ListCampaignAdObservationsResponse> {
+        let input = req.to_owned_message();
+        let (cursor, size) = input.page.as_option().map_or(("", 25), |p| {
+            (
+                p.page_token.as_str(),
+                if p.page_size == 0 { 25 } else { p.page_size },
+            )
+        });
+        let db = self.db()?;
+        let (values, next) = owner::list_ad_observations(
+            &db,
+            &self.actor.tenant,
+            &input.campaign_id,
+            input.campaign_version,
+            cursor,
+            size,
+        )
+        .await?;
+        let evidence = if let Some(key) = input.receipt_idempotency_key.as_deref() {
+            owner::ad_observation_receipt(&db, &self.actor.tenant, key)
+                .await?
+                .filter(|s| {
+                    s.campaign_id == input.campaign_id
+                        && s.campaign_version.parse::<i64>().ok() == Some(input.campaign_version)
+                })
+                .map(|s| core_v2::MutationCommitEvidence {
+                    request_id: self.request_id.clone(),
+                    resource_version: 1,
+                    original_request_id: s.request_id,
+                    ..Default::default()
+                })
+        } else {
+            None
+        };
+        RpcResponse::ok(wire::ListCampaignAdObservationsResponse {
+            observations: values.into_iter().map(ad_observation_wire).collect::<Outcome<Vec<_>>>()?,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next,
+                ..Default::default()
+            })
+            .into(),
+            confirmed_mutation: evidence.into(),
+            ..Default::default()
+        })
+    }
+
     #[worker::send]
     async fn get_campaign_cohort_summary(
         &self,

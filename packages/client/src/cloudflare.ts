@@ -436,5 +436,5 @@ export type { MarketingSegmentVersion } from "../gen/crm/sales/v2/marketing_segm
 export { CadenceEnrollmentCommand, CadenceEnrollmentStatus } from "../gen/crm/sales/v2/cadence_enrollment_pb.js";
 export type { CadenceParticipation } from "../gen/crm/sales/v2/cadence_enrollment_pb.js";
 
-export { CampaignStatus, CampaignCohort, CampaignEventKind, CampaignLineageKind, CampaignAdDesiredStatus } from "../gen/crm/sales/v2/marketing_campaign_pb.js";
+export { CampaignStatus, CampaignCohort, CampaignEventKind, CampaignLineageKind, CampaignAdDesiredStatus, CampaignAdEffectiveStatus } from "../gen/crm/sales/v2/marketing_campaign_pb.js";
 export type { MarketingCampaignVersion, CampaignAdPlan, CampaignAdCreative, CampaignCostFact } from "../gen/crm/sales/v2/marketing_campaign_pb.js";

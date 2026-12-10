@@ -8,6 +8,7 @@ import {humanMember} from "./memberCatalog";
 import {enumValue} from "./enumFields";
 import {PartyName,AccountName} from "./Pickers";
 import {CampaignCostPanel} from "./CampaignCostPanel";
+import {CampaignAdReconciliationPanel} from "./CampaignAdReconciliationPanel";
 import {CampaignLineagePanel} from "./CampaignLineagePanel";
 import {CadenceEnrollmentPanel} from "./CadenceEnrollmentPanel";
 const states=[S.DRAFT,S.ACTIVE,S.PAUSED,S.COMPLETED] as const;
@@ -143,12 +144,12 @@ export function MarketingCampaignPanel(){
         {admin&&d.status!==S.COMPLETED&&<Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();setAudiencePage(0);setDraft(fromVersion(v));}}>Новая редакция</Button>}{" "}
         <Button variant="secondary" onClick={()=>{setHistoryId(d.campaignId);setHistoryCursor("");}}>История</Button>{" "}
         <Button variant="secondary" onClick={()=>setDetails(old=>old===d.campaignId?"":d.campaignId)}>{details===d.campaignId?"Скрыть":"Состав и затраты"}</Button>
-        {details===d.campaignId&&<><Cohorts key={String(v.version)} v={v}/><CohortSummary id={d.campaignId} version={v.version}/>{d.adPlan&&<AdPlanRead plan={d.adPlan} currency={d.ownBudget?.currencyCode??""}/>}<CampaignCostPanel campaignId={d.campaignId} admin={admin}/><CampaignLineagePanel campaignId={d.campaignId} admin={admin}/><CampaignJourney key={d.campaignId} v={v}/></>}
+        {details===d.campaignId&&<><Cohorts key={String(v.version)} v={v}/><CohortSummary id={d.campaignId} version={v.version}/>{d.adPlan&&<><AdPlanRead plan={d.adPlan} currency={d.ownBudget?.currencyCode??""}/><CampaignAdReconciliationPanel key={d.campaignId+":"+String(v.version)} campaignId={d.campaignId} version={v.version} accountRef={d.adPlan.accountRef} currency={d.ownBudget?.currencyCode??""} admin={admin}/></>}<CampaignCostPanel campaignId={d.campaignId} admin={admin}/><CampaignLineagePanel campaignId={d.campaignId} admin={admin}/><CampaignJourney key={d.campaignId} v={v}/></>}
       </Card>;
     })}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
     {historyId&&<Card title="История кампании"><QueryNotice query={history}/>
-      {history.data?.campaigns.map(v=><section key={String(v.version)}><h3>{v.definition?.name} · v{String(v.version)}</h3><p>{stateNames[v.definition?.status??S.UNSPECIFIED]} · {String(v.definition?.ownBudget?.minorUnits)} {v.definition?.ownBudget?.currencyCode}</p><p>Контроль: {v.members.filter(m=>m.cohort===H.CONTROL).length}, вариант: {v.members.filter(m=>m.cohort===H.TREATMENT).length}, исключено: {v.members.filter(m=>m.cohort===H.SUPPRESSED).length}</p>{v.definition?.adPlan&&<AdPlanRead plan={v.definition.adPlan} currency={v.definition.ownBudget?.currencyCode??""}/>} {v.definition&&<CohortSummary id={v.definition.campaignId} version={v.version}/>}</section>)}
+      {history.data?.campaigns.map(v=><section key={String(v.version)}><h3>{v.definition?.name} · v{String(v.version)}</h3><p>{stateNames[v.definition?.status??S.UNSPECIFIED]} · {String(v.definition?.ownBudget?.minorUnits)} {v.definition?.ownBudget?.currencyCode}</p><p>Контроль: {v.members.filter(m=>m.cohort===H.CONTROL).length}, вариант: {v.members.filter(m=>m.cohort===H.TREATMENT).length}, исключено: {v.members.filter(m=>m.cohort===H.SUPPRESSED).length}</p>{v.definition?.adPlan&&<><AdPlanRead plan={v.definition.adPlan} currency={v.definition.ownBudget?.currencyCode??""}/><CampaignAdReconciliationPanel key={v.definition.campaignId+":"+String(v.version)} campaignId={v.definition.campaignId} version={v.version} accountRef={v.definition.adPlan.accountRef} currency={v.definition.ownBudget?.currencyCode??""} admin={false}/></>} {v.definition&&<CohortSummary id={v.definition.campaignId} version={v.version}/>}</section>)}
       <Paging next={history.data?.pageInfo?.nextPageToken??""} busy={history.busy} onFirst={()=>setHistoryCursor("")} onNext={()=>setHistoryCursor(history.data?.pageInfo?.nextPageToken??"")}/>
       <Button variant="secondary" onClick={()=>setHistoryId("")}>Закрыть историю</Button>
     </Card>}

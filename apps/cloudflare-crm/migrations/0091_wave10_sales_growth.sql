@@ -840,3 +840,48 @@ CREATE TRIGGER crm_sales_referral_credit_audit AFTER INSERT ON crm_sales_referra
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.referral.credit.award',NEW.deal_id,datetime('now'),NEW.request_id,NEW.awarded_by);
 END;
+
+-- Manually entered advertising observations are independent of desired
+-- configuration and actual spend. Every observation retains its source.
+CREATE TABLE crm_sales_ad_observations (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ campaign_id TEXT NOT NULL,
+ campaign_version INTEGER NOT NULL,
+ account_ref TEXT NOT NULL,
+ provider_campaign_ref TEXT NOT NULL,
+ source_system TEXT NOT NULL,
+ source_record_id TEXT NOT NULL,
+ observed_at INTEGER NOT NULL CHECK(observed_at>0),
+ effective_status TEXT NOT NULL CHECK(effective_status IN ('unknown','draft','active','paused','rejected')),
+ daily_limit INTEGER CHECK(daily_limit>=0),
+ total_limit INTEGER CHECK(total_limit>=0),
+ currency TEXT NOT NULL,
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,source_system,source_record_id),
+ UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,campaign_id,campaign_version) REFERENCES crm_sales_marketing_campaigns(tenant,campaign_id,version)
+);
+CREATE INDEX crm_sales_ad_observation_list ON crm_sales_ad_observations(tenant,campaign_id,campaign_version,observed_at DESC,source_system,source_record_id);
+CREATE TRIGGER crm_sales_ad_observation_guard BEFORE INSERT ON crm_sales_ad_observations BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_sales_marketing_campaigns c WHERE c.tenant=NEW.tenant AND c.campaign_id=NEW.campaign_id
+ AND c.version=NEW.campaign_version AND json_extract(c.state,'$.definition.ad_plan.account_ref')=NEW.account_ref AND c.budget_currency=NEW.currency)
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ THEN RAISE(ABORT,'SALES_AD_OBSERVATION_FENCE') END;
+END;
+CREATE TRIGGER crm_sales_ad_observation_no_update BEFORE UPDATE ON crm_sales_ad_observations
+BEGIN SELECT RAISE(ABORT,'SALES_AD_OBSERVATION_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_ad_observation_no_delete BEFORE DELETE ON crm_sales_ad_observations
+BEGIN SELECT RAISE(ABORT,'SALES_AD_OBSERVATION_RETAINED'); END;
+CREATE TRIGGER crm_sales_ad_observation_audit AFTER INSERT ON crm_sales_ad_observations BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.marketing.ad.observation.record',NEW.campaign_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+CREATE VIEW crm_sales_ad_observation_comparison AS
+ SELECT o.*,CASE WHEN o.effective_status='unknown' THEN NULL ELSE o.effective_status=json_extract(c.state,'$.definition.ad_plan.desired_status') END status_matches,
+ o.daily_limit=json_extract(c.state,'$.definition.ad_plan.daily_limit_minor') daily_limit_matches,
+ o.total_limit=c.budget_minor total_limit_matches
+ FROM crm_sales_ad_observations o JOIN crm_sales_marketing_campaigns c
+ ON c.tenant=o.tenant AND c.campaign_id=o.campaign_id AND c.version=o.campaign_version;
