@@ -64,8 +64,18 @@ fn scope_digest(
     compare: bool,
     as_of: i64,
     revision: i64,
+    formula_version: u32,
 ) -> ReadResult<String> {
-    let bytes = serde_json::to_vec(&(tenant, pipeline, period, compare, as_of, revision))
+    let bytes = serde_json::to_vec(&(
+        "crm.sales.history.snapshot/v1",
+        formula_version,
+        tenant,
+        pipeline,
+        period,
+        compare,
+        as_of,
+        revision,
+    ))
         .map_err(|_| failure())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
@@ -286,6 +296,7 @@ impl SalesV2Service {
             if snapshot.as_of_unix_nanos <= 0
                 || snapshot.as_of_unix_nanos > now
                 || snapshot.revision < 0
+                || snapshot.formula_version != crm_sales::HISTORY_FORMULA_VERSION
             {
                 return Err(invalid());
             }
@@ -296,6 +307,7 @@ impl SalesV2Service {
                 input.compare_previous,
                 snapshot.as_of_unix_nanos,
                 snapshot.revision,
+                snapshot.formula_version,
             )?;
             if snapshot.scope_sha256_hex != digest {
                 return Err(invalid());
@@ -310,6 +322,7 @@ impl SalesV2Service {
         let snapshot = sale_wire::SalesHistorySnapshot {
             as_of_unix_nanos: as_of,
             revision,
+            formula_version: crm_sales::HISTORY_FORMULA_VERSION,
             scope_sha256_hex: scope_digest(
                 &self.tenant,
                 pipeline,
@@ -317,6 +330,7 @@ impl SalesV2Service {
                 input.compare_previous,
                 as_of,
                 revision,
+                crm_sales::HISTORY_FORMULA_VERSION,
             )?,
             ..Default::default()
         };

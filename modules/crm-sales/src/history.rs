@@ -5,6 +5,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 // Limits protect a single synchronous Worker invocation, not the browser page.
+pub const HISTORY_FORMULA_VERSION: u32 = 1;
 pub const MAX_HISTORY_SCAN_ROWS: usize = 65_536;
 pub const MAX_HISTORY_DEAL_EVENTS: usize = 4096;
 const MAX_HISTORY_DETAIL_FACTS: usize = 8192;

@@ -1301,6 +1301,7 @@ impl SalesV2Service {
                     [
                         ("as_of_unix_nanos", n(snapshot.as_of_unix_nanos)),
                         ("revision", n(snapshot.revision)),
+                        ("formula_version", n(snapshot.formula_version)),
                         ("scope_sha256_hex", t(&snapshot.scope_sha256_hex)),
                         ("time_zone", t(&request.time_zone)),
                         (

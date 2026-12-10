@@ -1574,8 +1574,9 @@ message ExportSalesAnalyticsResponse {
 message SalesHistorySnapshot {
   int64 as_of_unix_nanos = 1;
   int64 revision = 2;
-  // Binds the snapshot to the tenant, calendar window, zone and pipeline.
+  // Binds the snapshot to the tenant, calendar window, zone, pipeline and formula.
   string scope_sha256_hex = 3;
+  uint32 formula_version = 4;
 }
 message SalesHistoryDetailRequest {
   bool previous = 1;

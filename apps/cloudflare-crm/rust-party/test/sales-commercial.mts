@@ -263,6 +263,20 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
      period:{startDate:{year,month:1,day:1},endDate:{year,month:12,day:31}}};
    const history=(await fixtureRpc(dispatch,sales.getSalesHistory,viewer,historyInput)).body;
    assert.ok(history.current);
+   const historySnapshot=required(history.snapshot);
+   assert.equal(historySnapshot.formulaVersion,1);
+   const historySourceRevision=await revision("tenant-a");
+   assert.equal(historySnapshot.revision,historySourceRevision);
+   const historyAuditBeforeRebuild=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
+   const rebuiltHistory=(await fixtureRpc(dispatch,sales.getSalesHistory,viewer,{...historyInput,snapshot:historySnapshot})).body;
+   assert.deepEqual(rebuiltHistory.current,history.current);
+   assert.deepEqual(rebuiltHistory.previous,history.previous);
+   assert.deepEqual(rebuiltHistory.snapshot,historySnapshot);
+   assert.equal(rebuiltHistory.asOfUnixNanos,history.asOfUnixNanos);
+   assert.equal(await revision("tenant-a"),historySourceRevision);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,historyAuditBeforeRebuild);
+   assert.equal((await fixtureRpcError(dispatch,sales.getSalesHistory,viewer,{...historyInput,
+     snapshot:{...historySnapshot,formulaVersion:2}})).status,400);
    const historyDeal=history.current.deals.find(d=>d.dealId===one.dealId);
    assert.equal(required(historyDeal).status,3);
    assert.equal(required(historyDeal).finalCloseVersion,5n);
@@ -346,6 +360,7 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(historyCsv.csvSha256Hex,createHash("sha256").update(historyCsv.csv).digest("hex"));
    assert.deepEqual(required(required(historyCsv.history).current).finalCloses,history.current.finalCloses);
    assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("history_window,current,total_deal_count,"));
+   assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("formula_version,1\n"));
    assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("entered_count,6\n"));
    assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("conversion_numerator,2\n"));
    const historyDetailCsv=(await fixtureRpc(dispatch,sales.exportSalesAnalytics,admin,{kind:8,scope:{case:"history",value:{...historyExportScope,detail:{}}}})).body;
