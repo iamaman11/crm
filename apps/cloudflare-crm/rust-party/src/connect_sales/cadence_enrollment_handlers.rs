@@ -36,6 +36,93 @@ impl CadenceEnrollmentV2Service {
         })
     }
 }
+impl CadenceEnrollmentV2Service {
+    async fn enroll_one(
+        &self,
+        db: &D1Database,
+        input: wire::EnrollCadenceRequest,
+    ) -> Outcome<core_v2::MutationReceipt> {
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let saved = owner::enroll(
+            db,
+            self.op(&key),
+            owner::Input {
+                enrollment_id: input.enrollment_id,
+                cadence_id: input.cadence_id,
+                cadence_version: input.cadence_version,
+                party_id: input.party_id,
+                contact_point_id: input.contact_point_id,
+                account_id: input.account_id,
+                deal_id: input.deal_id,
+                campaign_id: input.campaign_id,
+                campaign_version: input.campaign_version,
+                segment_id: input.segment_id,
+                segment_version: input.segment_version,
+                assignee_identity: input.assignee_identity,
+                timezone: input.timezone,
+            },
+        )
+        .await?;
+        self.receipt(&saved)
+    }
+    async fn change_one(
+        &self,
+        db: &D1Database,
+        input: wire::ChangeCadenceEnrollmentRequest,
+    ) -> Outcome<core_v2::MutationReceipt> {
+        use wire::CadenceEnrollmentCommand as C;
+        let invalid = || ConnectError::invalid_argument("SALES_CADENCE_COMMAND_INVALID");
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let command = if input.command == C::CADENCE_ENROLLMENT_COMMAND_REASSIGN {
+            owner::Command::Reassign(input.assignee_identity.ok_or_else(invalid)?)
+        } else if input.assignee_identity.is_some() {
+            return Err(invalid());
+        } else if input.command == C::CADENCE_ENROLLMENT_COMMAND_PAUSE {
+            owner::Command::Pause
+        } else if input.command == C::CADENCE_ENROLLMENT_COMMAND_RESUME {
+            owner::Command::Resume
+        } else if input.command == C::CADENCE_ENROLLMENT_COMMAND_CANCEL {
+            owner::Command::Cancel
+        } else {
+            return Err(invalid());
+        };
+        let saved = owner::change(
+            db,
+            self.op(&key),
+            &input.enrollment_id,
+            expected.ok_or_else(invalid)?,
+            command,
+        )
+        .await?;
+        self.receipt(&saved)
+    }
+}
+
+fn batch_item(
+    enrollment_id: String,
+    result: Outcome<core_v2::MutationReceipt>,
+) -> wire::CadenceBatchItemResult {
+    match result {
+        Ok(receipt) => wire::CadenceBatchItemResult {
+            enrollment_id,
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        },
+        Err(error) => {
+            let code = error.code.as_str();
+            wire::CadenceBatchItemResult {
+                enrollment_id,
+                error_code: code.to_owned(),
+                unconfirmed: !matches!(
+                    code,
+                    "invalid_argument" | "permission_denied" | "not_found" | "aborted"
+                ),
+                ..Default::default()
+            }
+        }
+    }
+}
+
 fn projection(row: owner::Row) -> Outcome<wire::CadenceParticipation> {
     use wire::CadenceEnrollmentStatus as S;
     let value = row.value()?;
@@ -69,6 +156,14 @@ fn projection(row: owner::Row) -> Outcome<wire::CadenceParticipation> {
                 .map_err(|_| ConnectError::unavailable("SALES_CADENCE_STATE_INVALID"))
         })
         .transpose()?;
+    let segment_version = row
+        .segment_version
+        .as_ref()
+        .map(|v| {
+            v.parse::<i64>()
+                .map_err(|_| ConnectError::unavailable("SALES_CADENCE_STATE_INVALID"))
+        })
+        .transpose()?;
     Ok(wire::CadenceParticipation {
         enrollment_id: row.id,
         cadence_id: value.definition.cadence_id,
@@ -80,6 +175,8 @@ fn projection(row: owner::Row) -> Outcome<wire::CadenceParticipation> {
         deal_id: row.deal_id,
         campaign_id: row.campaign_id,
         campaign_version,
+        segment_id: row.segment_id,
+        segment_version,
         assignee_identity: row.assignee_identity,
         timezone: row.timezone,
         status: status.into(),
@@ -96,33 +193,76 @@ fn projection(row: owner::Row) -> Outcome<wire::CadenceParticipation> {
 }
 impl wire::CadenceEnrollmentService for CadenceEnrollmentV2Service {
     #[worker::send]
+    async fn apply_cadence_batch(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ApplyCadenceBatchRequest>,
+    ) -> ServiceResult<wire::ApplyCadenceBatchResponse> {
+        use std::collections::BTreeSet;
+        let input = req.to_owned_message();
+        let invalid = || ConnectError::invalid_argument("SALES_CADENCE_BATCH_INVALID");
+        let count = input.enrollments.len() + input.cancellations.len();
+        if !(1..=10).contains(&count)
+            || (!input.enrollments.is_empty() && !input.cancellations.is_empty())
+        {
+            return Err(invalid());
+        }
+        let mut ids = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        if let Some(first) = input.enrollments.first() {
+            if first.segment_id.is_none() || first.segment_version.is_none() {
+                return Err(invalid());
+            }
+            for item in &input.enrollments {
+                let (key, _) = wire_precondition(item.precondition.as_option(), true)?;
+                if item.cadence_id != first.cadence_id
+                    || item.cadence_version != first.cadence_version
+                    || item.segment_id != first.segment_id
+                    || item.segment_version != first.segment_version
+                    || item.campaign_id != first.campaign_id
+                    || item.campaign_version != first.campaign_version
+                    || !ids.insert(item.enrollment_id.clone())
+                    || !keys.insert(key)
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        for item in &input.cancellations {
+            let (key, _) = wire_precondition(item.precondition.as_option(), false)?;
+            if item.command != wire::CadenceEnrollmentCommand::CADENCE_ENROLLMENT_COMMAND_CANCEL
+                || item.assignee_identity.is_some()
+                || !ids.insert(item.enrollment_id.clone())
+                || !keys.insert(key)
+            {
+                return Err(invalid());
+            }
+        }
+        let db = self.db()?;
+        let mut items = Vec::with_capacity(count);
+        for item in input.enrollments {
+            let id = item.enrollment_id.clone();
+            items.push(batch_item(id, self.enroll_one(&db, item).await));
+        }
+        for item in input.cancellations {
+            let id = item.enrollment_id.clone();
+            items.push(batch_item(id, self.change_one(&db, item).await));
+        }
+        RpcResponse::ok(wire::ApplyCadenceBatchResponse {
+            items,
+            ..Default::default()
+        })
+    }
+    #[worker::send]
     async fn enroll_cadence(
         &self,
         _ctx: RequestContext,
         req: ServiceRequest<'_, wire::EnrollCadenceRequest>,
     ) -> ServiceResult<wire::EnrollCadenceResponse> {
         let input = req.to_owned_message();
-        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
-        let saved = owner::enroll(
-            &self.db()?,
-            self.op(&key),
-            owner::Input {
-                enrollment_id: input.enrollment_id,
-                cadence_id: input.cadence_id,
-                cadence_version: input.cadence_version,
-                party_id: input.party_id,
-                contact_point_id: input.contact_point_id,
-                account_id: input.account_id,
-                deal_id: input.deal_id,
-                campaign_id: input.campaign_id,
-                campaign_version: input.campaign_version,
-                assignee_identity: input.assignee_identity,
-                timezone: input.timezone,
-            },
-        )
-        .await?;
+        let receipt = self.enroll_one(&self.db()?, input).await?;
         RpcResponse::ok(wire::EnrollCadenceResponse {
-            receipt: Some(self.receipt(&saved)?).into(),
+            receipt: Some(receipt).into(),
             ..Default::default()
         })
     }
@@ -132,33 +272,10 @@ impl wire::CadenceEnrollmentService for CadenceEnrollmentV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, wire::ChangeCadenceEnrollmentRequest>,
     ) -> ServiceResult<wire::ChangeCadenceEnrollmentResponse> {
-        use wire::CadenceEnrollmentCommand as C;
         let input = req.to_owned_message();
-        let invalid = || ConnectError::invalid_argument("SALES_CADENCE_COMMAND_INVALID");
-        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
-        let command = if input.command == C::CADENCE_ENROLLMENT_COMMAND_REASSIGN {
-            owner::Command::Reassign(input.assignee_identity.ok_or_else(invalid)?)
-        } else if input.assignee_identity.is_some() {
-            return Err(invalid());
-        } else if input.command == C::CADENCE_ENROLLMENT_COMMAND_PAUSE {
-            owner::Command::Pause
-        } else if input.command == C::CADENCE_ENROLLMENT_COMMAND_RESUME {
-            owner::Command::Resume
-        } else if input.command == C::CADENCE_ENROLLMENT_COMMAND_CANCEL {
-            owner::Command::Cancel
-        } else {
-            return Err(invalid());
-        };
-        let saved = owner::change(
-            &self.db()?,
-            self.op(&key),
-            &input.enrollment_id,
-            expected.ok_or_else(invalid)?,
-            command,
-        )
-        .await?;
+        let receipt = self.change_one(&self.db()?, input).await?;
         RpcResponse::ok(wire::ChangeCadenceEnrollmentResponse {
-            receipt: Some(self.receipt(&saved)?).into(),
+            receipt: Some(receipt).into(),
             ..Default::default()
         })
     }

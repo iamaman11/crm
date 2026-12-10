@@ -3085,6 +3085,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.CadenceEnrollmentService/ApplyCadenceBatch",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.sales.v2.CadenceEnrollmentService/EnrollCadence",
         RpcPolicy {
             permission: RpcPermission::Write,

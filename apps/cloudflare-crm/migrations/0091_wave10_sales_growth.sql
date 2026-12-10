@@ -284,6 +284,8 @@ CREATE TABLE crm_sales_cadence_enrollments (
  deal_id TEXT,
  campaign_id TEXT,
  campaign_version INTEGER,
+ segment_id TEXT,
+ segment_version INTEGER,
  publisher_identity TEXT NOT NULL,
  publisher_version INTEGER NOT NULL CHECK(publisher_version>0),
  assignee_identity TEXT NOT NULL,
@@ -309,6 +311,8 @@ CREATE TABLE crm_sales_cadence_enrollments (
  FOREIGN KEY(tenant,contact_point_id) REFERENCES crm_contact_point_records(tenant,id),
  FOREIGN KEY(tenant,deal_id) REFERENCES crm_sales_deal_records(tenant,id),
  FOREIGN KEY(tenant,campaign_id,campaign_version) REFERENCES crm_sales_marketing_campaigns(tenant,campaign_id,version),
+ FOREIGN KEY(tenant,segment_id,segment_version) REFERENCES crm_sales_marketing_segments(tenant,segment_id,version),
+ CHECK((segment_id IS NULL)=(segment_version IS NULL)),
  CHECK((campaign_id IS NULL)=(campaign_version IS NULL)),
  CHECK((status IN ('claimed','unknown'))=(operation_key IS NOT NULL)),
  CHECK((last_task_id IS NULL)=(last_task_request_id IS NULL))
@@ -375,8 +379,11 @@ CREATE VIEW crm_sales_cadence_safety AS
 CREATE TRIGGER crm_sales_cadence_enroll_guard BEFORE INSERT ON crm_sales_cadence_enrollments BEGIN
  SELECT CASE WHEN NEW.version<>1 OR NEW.status<>'active' OR NEW.actor_identity<>NEW.publisher_identity
  OR NEW.last_task_id IS NOT NULL OR NEW.operation_key IS NOT NULL
+ OR (NEW.segment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_sales_marketing_segments s WHERE s.tenant=NEW.tenant AND s.segment_id=NEW.segment_id AND s.version=NEW.segment_version
+  AND EXISTS(SELECT 1 FROM json_each(s.state,'$.members') m WHERE json_extract(m.value,'$.account_id')=NEW.account_id AND json_extract(m.value,'$.party_id')=NEW.party_id)))
  OR (NEW.campaign_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_sales_marketing_campaign_current c WHERE c.tenant=NEW.tenant AND c.campaign_id=NEW.campaign_id AND c.version=NEW.campaign_version
   AND c.journey_id=NEW.cadence_id AND c.journey_version=NEW.cadence_version AND json_extract(c.state,'$.definition.status')='active'
+  AND (NEW.segment_id IS NULL OR (c.segment_id=NEW.segment_id AND c.segment_version=NEW.segment_version))
   AND EXISTS(SELECT 1 FROM json_each(c.state,'$.members') m WHERE json_extract(m.value,'$.source.account_id')=NEW.account_id
    AND json_extract(m.value,'$.source.party_id')=NEW.party_id AND json_extract(m.value,'$.cohort')='treatment')))
  OR json_extract(NEW.state,'$.enrollment_id') IS NOT NEW.id
@@ -395,6 +402,7 @@ CREATE TRIGGER crm_sales_cadence_enrollment_guard BEFORE UPDATE ON crm_sales_cad
  SELECT CASE WHEN NEW.tenant<>OLD.tenant OR NEW.id<>OLD.id OR NEW.cadence_id<>OLD.cadence_id OR NEW.cadence_version<>OLD.cadence_version
  OR NEW.account_id<>OLD.account_id OR NEW.party_id<>OLD.party_id OR NEW.contact_point_id<>OLD.contact_point_id
  OR NEW.campaign_id IS NOT OLD.campaign_id OR NEW.campaign_version IS NOT OLD.campaign_version
+ OR NEW.segment_id IS NOT OLD.segment_id OR NEW.segment_version IS NOT OLD.segment_version
  OR NEW.deal_id IS NOT OLD.deal_id OR NEW.publisher_identity<>OLD.publisher_identity OR NEW.publisher_version<>OLD.publisher_version
  OR NEW.timezone<>OLD.timezone OR NEW.started_at<>OLD.started_at OR NEW.version<>OLD.version+1
  OR OLD.status IN ('completed','stopped')
@@ -428,6 +436,7 @@ CREATE TRIGGER crm_sales_cadence_poll_guard BEFORE UPDATE ON crm_sales_cadence_e
  OR NEW.cadence_version IS NOT OLD.cadence_version OR NEW.account_id IS NOT OLD.account_id OR NEW.party_id IS NOT OLD.party_id
  OR NEW.contact_point_id IS NOT OLD.contact_point_id OR NEW.deal_id IS NOT OLD.deal_id OR NEW.publisher_identity IS NOT OLD.publisher_identity
  OR NEW.campaign_id IS NOT OLD.campaign_id OR NEW.campaign_version IS NOT OLD.campaign_version
+ OR NEW.segment_id IS NOT OLD.segment_id OR NEW.segment_version IS NOT OLD.segment_version
  OR NEW.publisher_version IS NOT OLD.publisher_version OR NEW.assignee_identity IS NOT OLD.assignee_identity OR NEW.assignee_version IS NOT OLD.assignee_version
  OR NEW.timezone IS NOT OLD.timezone OR NEW.started_at IS NOT OLD.started_at OR NEW.state IS NOT OLD.state OR NEW.status IS NOT OLD.status
  OR NEW.operation_key IS NOT OLD.operation_key OR NEW.last_task_id IS NOT OLD.last_task_id OR NEW.last_task_request_id IS NOT OLD.last_task_request_id

@@ -127,6 +127,8 @@ pub(super) struct Row {
     pub deal_id: Option<String>,
     pub campaign_id: Option<String>,
     pub campaign_version: Option<String>,
+    pub segment_id: Option<String>,
+    pub segment_version: Option<String>,
     pub timezone: String,
     pub started_at: String,
     pub state: String,
@@ -159,8 +161,8 @@ impl Row {
         self.publisher_version.parse().map_err(|_| storage())
     }
 }
-const ROW: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.campaign_id,CAST(e.campaign_version AS TEXT) campaign_version,e.timezone,CAST(e.started_at AS TEXT) started_at,e.state,e.assignee_identity,CAST(e.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,e.last_task_id,e.last_task_request_id,e.outcome_code";
-const HISTORY: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.campaign_id,CAST(e.campaign_version AS TEXT) campaign_version,e.timezone,CAST(e.started_at AS TEXT) started_at,h.state,h.assignee_identity,CAST(h.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,h.last_task_id,h.last_task_request_id,h.outcome_code";
+const ROW: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.campaign_id,CAST(e.campaign_version AS TEXT) campaign_version,e.segment_id,CAST(e.segment_version AS TEXT) segment_version,e.timezone,CAST(e.started_at AS TEXT) started_at,e.state,e.assignee_identity,CAST(e.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,e.last_task_id,e.last_task_request_id,e.outcome_code";
+const HISTORY: &str = "e.tenant,e.id,e.account_id,e.deal_id,e.campaign_id,CAST(e.campaign_version AS TEXT) campaign_version,e.segment_id,CAST(e.segment_version AS TEXT) segment_version,e.timezone,CAST(e.started_at AS TEXT) started_at,h.state,h.assignee_identity,CAST(h.assignee_version AS TEXT) assignee_version,e.publisher_identity,CAST(e.publisher_version AS TEXT) publisher_version,h.last_task_id,h.last_task_request_id,h.outcome_code";
 pub(super) async fn get(
     db: &D1Database,
     tenant: &str,
@@ -296,6 +298,8 @@ pub(super) struct Input {
     pub deal_id: Option<String>,
     pub campaign_id: Option<String>,
     pub campaign_version: Option<i64>,
+    pub segment_id: Option<String>,
+    pub segment_version: Option<i64>,
     pub assignee_identity: String,
     pub timezone: String,
 }
@@ -347,6 +351,20 @@ pub(super) async fn enroll(db: &D1Database, op: Mutation<'_>, input: Input) -> R
         sales_cadences::get(db, tenant, &input.cadence_id, Some(input.cadence_version))
             .await?
             .ok_or_else(missing)?;
+    match (&input.segment_id, input.segment_version) {
+        (None, None) => {}
+        (Some(segment_id), Some(version)) if version > 0 => {
+            let segment = super::marketing_segments::get(db, tenant, segment_id, Some(version))
+                .await?
+                .ok_or_else(missing)?;
+            if !segment.members.iter().any(|m| {
+                m.account_id == input.account_id && m.party_id == input.party_id
+            }) {
+                return Err(forbidden());
+            }
+        }
+        _ => return Err(invalid()),
+    }
     match (&input.campaign_id, input.campaign_version) {
         (None, None) => {}
         (Some(campaign_id), Some(version)) if version > 0 => {
@@ -356,6 +374,12 @@ pub(super) async fn enroll(db: &D1Database, op: Mutation<'_>, input: Input) -> R
                 .ok_or_else(missing)?;
             if campaign.version != version {
                 return Err(conflict());
+            }
+            if input.segment_id.as_ref().is_some_and(|id| {
+                id != &campaign.definition.segment.id
+                    || input.segment_version != Some(campaign.definition.segment.version)
+            }) {
+                return Err(forbidden());
             }
             if campaign.definition.status != CampaignStatus::Active
                 || campaign
@@ -419,8 +443,8 @@ pub(super) async fn enroll(db: &D1Database, op: Mutation<'_>, input: Input) -> R
         return Err(forbidden());
     }
     let state = serde_json::to_string(&value).map_err(|_| storage())?;
-    let write=bind(db,"INSERT INTO crm_sales_cadence_enrollments(tenant,id,cadence_id,cadence_version,account_id,party_id,contact_point_id,deal_id,campaign_id,campaign_version,publisher_identity,publisher_version,assignee_identity,assignee_version,timezone,started_at,version,state,status,next_check_at,outcome_code,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,?,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),1,?,'active',CAST(? AS INTEGER),'',?,?,?,?) ON CONFLICT DO NOTHING",
-        &[j(tenant),j(&input.enrollment_id),j(&input.cadence_id),n(input.cadence_version),j(&input.account_id),j(&input.party_id),j(&input.contact_point_id),opt(input.deal_id.as_deref()),opt(input.campaign_id.as_deref()),input.campaign_version.map_or(JsValue::NULL,n),j(&op.actor.identity),n(publisher_version),j(&assignee.email),n(assignee.version),j(&input.timezone),n(now),j(&state),n(check_time(&value,now)?),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d)]).map_err(|_|storage())?.run().await;
+    let write=bind(db,"INSERT INTO crm_sales_cadence_enrollments(tenant,id,cadence_id,cadence_version,account_id,party_id,contact_point_id,deal_id,campaign_id,campaign_version,segment_id,segment_version,publisher_identity,publisher_version,assignee_identity,assignee_version,timezone,started_at,version,state,status,next_check_at,outcome_code,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,?,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),1,?,'active',CAST(? AS INTEGER),'',?,?,?,?) ON CONFLICT DO NOTHING",
+        &[j(tenant),j(&input.enrollment_id),j(&input.cadence_id),n(input.cadence_version),j(&input.account_id),j(&input.party_id),j(&input.contact_point_id),opt(input.deal_id.as_deref()),opt(input.campaign_id.as_deref()),input.campaign_version.map_or(JsValue::NULL,n),opt(input.segment_id.as_deref()),input.segment_version.map_or(JsValue::NULL,n),j(&op.actor.identity),n(publisher_version),j(&assignee.email),n(assignee.version),j(&input.timezone),n(now),j(&state),n(check_time(&value,now)?),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d)]).map_err(|_|storage())?.run().await;
     confirm(db, tenant, op.key, &d, write.is_ok()).await
 }
 #[derive(Serialize)]
