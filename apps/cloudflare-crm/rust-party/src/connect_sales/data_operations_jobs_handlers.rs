@@ -82,7 +82,10 @@ impl CustomerDataOperationsJobsV2Service {
         }
     }
 
-    fn contract_pin(schema: Option<u32>, revision: Option<i64>) -> Result<i64, ConnectError> {
+    fn contract_pin(
+        schema: Option<u32>,
+        revision: Option<i64>,
+    ) -> std::result::Result<i64, ConnectError> {
         crm_customer_data_operations::sync_contract::compatible(schema, revision)
             .map_err(|error| ConnectError::invalid_argument(error.code))
     }
@@ -773,7 +776,9 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
             .map_err(|error| ConnectError::invalid_argument(error.code))?;
         let input = req.to_owned_message();
         if input.contract_revision.is_some_and(|version| version < 0) {
-            return Err(ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_CONTRACT_REVISION_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "CUSTOMER_DATA_SYNC_CONTRACT_REVISION_INVALID",
+            ));
         }
         let db = self.d1()?;
         let contract = owner::read_contract(
@@ -806,9 +811,17 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         let input = req.to_owned_message();
         let source = SourceSystemId::try_new(input.source_id)
             .map_err(|error| ConnectError::invalid_argument(error.code))?;
-        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
-        let expected = input.precondition.as_option().and_then(|value| value.expected_version)
-            .ok_or_else(|| ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_CONTRACT_REVISION_REQUIRED"))?;
+        let pre = input
+            .precondition
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("precondition required"))?;
+        if !(8..=120).contains(&pre.idempotency_key.len()) {
+            return Err(ConnectError::invalid_argument("IDEMPOTENCY_KEY_REQUIRED"));
+        }
+        let key = pre.idempotency_key.clone();
+        let expected = pre.expected_version.ok_or_else(|| {
+            ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_CONTRACT_REVISION_REQUIRED")
+        })?;
         Self::contract_pin(Some(input.schema_version), Some(expected))?;
         let desired = match input.state {
             buffa::EnumValue::Known(csv_wire::SyncContractState::SYNC_CONTRACT_STATE_ACTIVE) => {
@@ -817,7 +830,11 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
             buffa::EnumValue::Known(csv_wire::SyncContractState::SYNC_CONTRACT_STATE_SUSPENDED) => {
                 SyncContractState::Suspended
             }
-            _ => return Err(ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_CONTRACT_STATE_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "CUSTOMER_DATA_SYNC_CONTRACT_STATE_INVALID",
+                ));
+            }
         };
         let saved = owner::change_contract(
             &self.d1()?,
@@ -856,7 +873,8 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
     ) -> ServiceResult<csv_wire::CommitInboundSyncCheckpointResponse> {
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
-        let contract_revision = Self::contract_pin(input.contract_schema_version, input.contract_revision)?;
+        let contract_revision =
+            Self::contract_pin(input.contract_schema_version, input.contract_revision)?;
         let source_id = SourceSystemId::try_new(input.source_id)
             .map_err(|error| ConnectError::invalid_argument(error.code))?;
         let next_cursor = ExternalPartyIdentifierDigest::try_from_sha256(input.next_cursor_sha256)
@@ -980,7 +998,8 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
     ) -> ServiceResult<csv_wire::AcknowledgeOutboundSyncRecordResponse> {
         let input = req.to_owned_message();
         let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
-        let contract_revision = Self::contract_pin(input.contract_schema_version, input.contract_revision)?;
+        let contract_revision =
+            Self::contract_pin(input.contract_schema_version, input.contract_revision)?;
         SourceSystemId::try_new(&input.source_id)
             .map_err(|error| ConnectError::invalid_argument(error.code))?;
         TargetPartyId::try_new(&input.party_id)

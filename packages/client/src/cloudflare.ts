@@ -82,7 +82,7 @@ export type { Case, CaseReplyTemplate, PortalSurvey, PortalKnowledgeArticle, Cas
 export type { SkillRequirement, SupportSkill, MemberRoutingProfile, QueueRoutingPolicy, RoutingCandidate, CaseRoutingDecision } from "../gen/crm/support/v2/routing_pb.js";
 export { RoutingStrategy, RoutingExclusionReason } from "../gen/crm/support/v2/routing_pb.js";
 export type { HealthSnapshot, HealthRetentionEvidence, CustomerSuccessHistoryEntry, StakeholderMap, CustomerReview, RiskPlaybook, SuccessPlan, RenewalCommercialPeriod, CommercialRenewalOutcome } from "../gen/crm/customer_success/v2/customer_success_pb.js";
-export type { Order, OrderSettlement, OrderSettlementEvent, OrderFinancialReconciliation, OrderFinancialEvent, OrderFinancialObservation } from "../gen/crm/orders/v2/order_pb.js";
+export type { Order, OrderSettlement, OrderSettlementEvent, OrderFinancialReconciliation, OrderFinancialEvent, OrderFinancialObservation, OrderEconomicsAmounts } from "../gen/crm/orders/v2/order_pb.js";
 export type { Contract, ContractTerms, RegisteredServiceInstance, CommercialServiceTerms, ContractServiceTerms, ContractSourceLine, ServiceSlaPolicyReference } from "../gen/crm/contracts/v2/contract_pb.js";
 export { ContractState, ServiceEvidenceKind, WarrantyCoverageStatus, WarrantyStartKind, WarrantyDurationUnit } from "../gen/crm/contracts/v2/contract_pb.js";
 export type { Subscription, SubscriptionPlanRevision, SubscriptionEvent, CheckEntitlementResponse } from "../gen/crm/contracts/v2/subscription_pb.js";

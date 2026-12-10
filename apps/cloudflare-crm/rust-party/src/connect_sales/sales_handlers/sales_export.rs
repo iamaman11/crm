@@ -378,7 +378,14 @@ fn fact(csv: &mut Csv, f: &sale_wire::SalesQuotaFact) -> ExportResult<()> {
 }
 
 fn forecast(csv: &mut Csv, f: &sale_wire::SalesForecastSource) -> ExportResult<()> {
-    let section = "forecast_source";
+    forecast_section(csv, "forecast_source", f)
+}
+
+fn forecast_section(
+    csv: &mut Csv,
+    section: &str,
+    f: &sale_wire::SalesForecastSource,
+) -> ExportResult<()> {
     let id = &f.deal_id;
     use sale_wire::SalesForecastDisposition as D;
     let disposition = if f.disposition == D::SALES_FORECAST_DISPOSITION_INCLUDED {
@@ -393,6 +400,10 @@ fn forecast(csv: &mut Csv, f: &sale_wire::SalesForecastSource) -> ExportResult<(
         "missing_amount"
     } else if f.disposition == D::SALES_FORECAST_DISPOSITION_OTHER_CURRENCY {
         "other_currency"
+    } else if f.disposition == D::SALES_FORECAST_DISPOSITION_OUTSIDE_PERIOD {
+        "outside_period"
+    } else if f.disposition == D::SALES_FORECAST_DISPOSITION_OUTSIDE_SCOPE {
+        "outside_scope"
     } else {
         return Err(malformed());
     };
@@ -402,6 +413,7 @@ fn forecast(csv: &mut Csv, f: &sale_wire::SalesForecastSource) -> ExportResult<(
         [
             ("deal_version", n(f.deal_version)),
             ("pipeline_id", t(&f.pipeline_id)),
+            ("stage_id", t(f.stage_id.as_deref().unwrap_or(""))),
             (
                 "expected_close_date",
                 t(date(f.expected_close_date.as_option())),
@@ -451,6 +463,37 @@ fn forecast(csv: &mut Csv, f: &sale_wire::SalesForecastSource) -> ExportResult<(
         "credited_territory",
         f.credited_territory.as_option(),
     )
+}
+
+fn bridge_row(csv: &mut Csv, row: &sale_wire::SalesForecastBridgeRow) -> ExportResult<()> {
+    csv.fields(
+        "forecast_bridge",
+        &row.deal_id,
+        [
+            ("open_delta_minor_units", n(&row.open_delta_minor_units)),
+            (
+                "weighted_delta_minor_units_times_basis_points",
+                n(&row.weighted_delta_minor_units_times_basis_points),
+            ),
+            (
+                "amount_effect_minor_units_times_basis_points",
+                opt(row.amount_effect_minor_units_times_basis_points.as_deref()),
+            ),
+            (
+                "probability_effect_minor_units_times_basis_points",
+                opt(row.probability_effect_minor_units_times_basis_points.as_deref()),
+            ),
+            ("baseline_available", t(row.baseline.as_option().is_some())),
+            ("selected_available", t(row.selected.as_option().is_some())),
+        ],
+    )?;
+    if let Some(source) = row.baseline.as_option() {
+        forecast_section(csv, "bridge_baseline_source", source)?;
+    }
+    if let Some(source) = row.selected.as_option() {
+        forecast_section(csv, "bridge_selected_source", source)?;
+    }
+    Ok(())
 }
 
 fn score_metadata(
@@ -733,7 +776,7 @@ impl SalesV2Service {
                 let mut request = sale_wire::GetSalesPerformanceReportRequest {
                     report_id: scope.report_id.clone(),
                     baseline_report_id: scope.baseline_report_id.clone(),
-                    page_size: if actual || sources { 100 } else { 1 },
+                    page_size: if actual || sources || compare { 100 } else { 1 },
                     ..Default::default()
                 };
                 let mut page = self.read_performance_report(request.clone()).await?;
@@ -753,6 +796,53 @@ impl SalesV2Service {
                     )?;
                 }
                 let mut count = 0usize;
+                if compare {
+                    let mut open = 0i128;
+                    let mut weighted = 0i128;
+                    let expected = page
+                        .comparison
+                        .as_option()
+                        .and_then(|value| value.delta.as_option())
+                        .map(|delta| {
+                            Ok::<_, ConnectError>((
+                                delta.open_minor_units.parse::<i128>().map_err(|_| malformed())?,
+                                delta.weighted_minor_units_times_basis_points.parse::<i128>().map_err(|_| malformed())?,
+                            ))
+                        })
+                        .transpose()?;
+                    if let Some(expected) = expected {
+                        loop {
+                            let bridge = page
+                                .comparison
+                                .as_option()
+                                .and_then(|value| value.forecast_bridge.as_option())
+                                .ok_or_else(incomplete)?;
+                            count += bridge.rows.len();
+                            if count > MAX_DETAIL {
+                                return Err(capacity());
+                            }
+                            for row in &bridge.rows {
+                                let delta_open = row.open_delta_minor_units.parse::<i128>().map_err(|_| malformed())?;
+                                let delta_weighted = row.weighted_delta_minor_units_times_basis_points.parse::<i128>().map_err(|_| malformed())?;
+                                open = open.checked_add(delta_open).ok_or_else(malformed)?;
+                                weighted = weighted.checked_add(delta_weighted).ok_or_else(malformed)?;
+                                bridge_row(&mut csv, row)?;
+                            }
+                            if bridge.next_deal_id.is_empty() {
+                                break;
+                            }
+                            if bridge.rows.is_empty() || count >= MAX_DETAIL {
+                                return Err(capacity());
+                            }
+                            request.forecast_after = bridge.next_deal_id.clone();
+                            page = self.read_performance_report(request.clone()).await?;
+                        }
+                        if (open, weighted) != expected {
+                            return Err(incomplete());
+                        }
+                        csv.field("metadata", "", "bridge_source_count", n(count))?;
+                    }
+                }
                 if actual || sources {
                     if actual && !page.actual_history_available {
                         return Err(incomplete());

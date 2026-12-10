@@ -3,7 +3,7 @@ import {Button,Card,FeedbackPanel,PageHeader,SelectField,TextField} from "@ultim
 import {api,newId} from "./api";
 import {partyHref} from "./routes";
 import {MemberRole,PartyKind} from "@ultimate-crm/client/cloudflare";
-import {ImportJobStatus,ImportRowStatus,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,PartyExportKind,PartyExportJobStatus,PartyExportField} from "@ultimate-crm/client/cloudflare";
+import {ImportJobStatus,ImportRowStatus,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,PartyExportKind,PartyExportJobStatus,PartyExportField,SyncContractState} from "@ultimate-crm/client/cloudflare";
 
 import {enumValue} from "./enumFields";
 import {downloadCsv,downloadExportJob,sha256Bytes} from "./downloadCsv";
@@ -117,7 +117,7 @@ export function DataScreen() {
     const inbound=await api.dataOperations.getInboundSyncCheckpoint({sourceId},{signal});
     const contract=inbound.contract;
     if(!contract||contract.sourceId!==sourceId)throw Error("Не найден контракт источника");
-    const outbound=contract.state===2?undefined:await api.dataOperations.listOutboundSyncRecords({
+    const outbound=contract.state===SyncContractState.SUSPENDED?undefined:await api.dataOperations.listOutboundSyncRecords({
       sourceId,page:{pageSize:25,pageToken:syncPage},
       contractSchemaVersion:contract.schemaVersion,contractRevision:contract.revision
     },{signal});
@@ -580,25 +580,25 @@ export function DataScreen() {
           {syncState.data?.[0].contract?.sourceId===sourceId&&(()=>{
             const contract=syncState.data[0].contract!;
             return <>
-              <p>Контракт синхронизации: схема v{contract.schemaVersion} · редакция {contract.revision.toString()} · {contract.state===2?"Приостановлен":contract.revision===0n?"Совместимый исходный":"Активен"}</p>
+              <p>Контракт синхронизации: схема v{contract.schemaVersion} · редакция {contract.revision.toString()} · {contract.state===SyncContractState.SUSPENDED?"Приостановлен":contract.revision===0n?"Совместимый исходный":"Активен"}</p>
               <p>Внешняя доставка не разрешена. {contract.reason}</p>
               <TextField label="Причина изменения контракта" value={contractReason} onChange={e=>setContractReason(e.target.value)}/>
               <Button variant="secondary" disabled={!contractReason.trim()||syncMutation.busy||syncMutation.pending||syncState.busy}
                 onClick={()=>void syncMutation.runIntent(()=>{
                   const prepared=prepareMutation(api.dataOperations.changeSyncContract,{
-                    sourceId,schemaVersion:contract.schemaVersion,state:contract.state===2?1:contract.revision===0n?1:2,
+                    sourceId,schemaVersion:contract.schemaVersion,state:contract.state===SyncContractState.SUSPENDED?SyncContractState.ACTIVE:contract.revision===0n?SyncContractState.ACTIVE:SyncContractState.SUSPENDED,
                     reason:contractReason.trim(),precondition:{idempotencyKey:syncMutation.key,expectedVersion:contract.revision}
                   },sourceId);
                   return {...prepared,marker:{...prepared.marker,expectedVersion:contract.revision.toString()}};
                 },async()=>{setContractReason("");setSyncPage("");await syncState.reload();})}>
-                {contract.state===2?"Возобновить контракт":contract.revision===0n?"Закрепить версию контракта":"Приостановить контракт"}
+                {contract.state===SyncContractState.SUSPENDED?"Возобновить контракт":contract.revision===0n?"Закрепить версию контракта":"Приостановить контракт"}
               </Button>
             </>;
           })()}
           <TextField label="SHA-256 нового входного курсора" value={syncCursorHash} onChange={e=>setSyncCursorHash(e.target.value)} />
           {importJobs.filter(job=>job.sourceId===sourceId&&job.status===ImportJobStatus.COMPLETED&&job.succeededRows===job.totalRows&&job.invalidRows===0).map(job=><p key={job.importJobId}>
             {job.importJobId} · {job.mappingVersionId}
-            <Button disabled={!!durableAction||syncMutation.busy||syncMutation.pending||syncState.busy||!/^[a-f0-9]{64}$/.test(syncCursorHash)||!syncState.data?.[0].checkpoint||syncState.data[0].contract?.state!==1}
+            <Button disabled={!!durableAction||syncMutation.busy||syncMutation.pending||syncState.busy||!/^[a-f0-9]{64}$/.test(syncCursorHash)||!syncState.data?.[0].checkpoint||syncState.data[0].contract?.state!==SyncContractState.ACTIVE}
               onClick={()=>void syncMutation.runIntent(()=>{
                 const checkpoint=syncState.data?.[0].checkpoint;
                 if(!checkpoint||checkpoint.sourceId!==sourceId)throw Error("Обновите checkpoint источника.");

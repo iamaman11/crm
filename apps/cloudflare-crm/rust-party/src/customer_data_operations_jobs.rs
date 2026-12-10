@@ -4840,7 +4840,9 @@ pub(super) async fn privacy_scope_inventory(
 // row/conflict outcomes; acknowledgements never mutate original Parties.
 use super::d1_write::{Confirmation, OwnerFailure, Receipt};
 mod sync_contract;
-pub(super) use sync_contract::{ChangeInput, Contract, change_contract, read_contract, require_contract};
+pub(super) use sync_contract::{
+    ChangeInput, Contract, change_contract, read_contract, require_contract,
+};
 
 #[derive(Clone, Debug, serde::Serialize, Deserialize)]
 pub(super) struct InboundCheckpoint {

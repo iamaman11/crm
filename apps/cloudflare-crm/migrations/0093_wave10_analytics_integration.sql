@@ -54,3 +54,6 @@ CREATE TRIGGER crm_sync_outbound_contract_guard BEFORE INSERT ON crm_customer_da
  OR EXISTS(SELECT 1 FROM crm_customer_data_sync_contract_events WHERE tenant=NEW.tenant AND idem_key=NEW.idem_key)
  THEN RAISE(ABORT,'CUSTOMER_DATA_SYNC_CONTRACT_AUTHORITY_CONFLICT') END;
 END;
+-- Frozen context is never editable after a successful report save.
+CREATE TRIGGER crm_sales_bridge_context_no_update BEFORE UPDATE ON crm_sales_performance_bridge_context
+ BEGIN SELECT RAISE(ABORT,'SALES_FORECAST_BRIDGE_CONTEXT_IMMUTABLE'); END;

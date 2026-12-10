@@ -165,18 +165,24 @@ pub(crate) async fn change_contract(
     input: ChangeInput<'_>,
 ) -> Result<std::result::Result<SyncSaved<Contract>, OwnerFailure>> {
     if actor.role != "admin" {
-        return Ok(Err(failure("CUSTOMER_DATA_SYNC_CONTRACT_DENIED", ErrorCode::PermissionDenied)));
+        return Ok(Err(failure(
+            "CUSTOMER_DATA_SYNC_CONTRACT_DENIED",
+            ErrorCode::PermissionDenied,
+        )));
     }
     let tenant = actor.tenant.as_str();
-    let hash = digest(&json!([
-        "sync-contract-change-v1",
-        input.source,
-        input.expected,
-        input.schema,
-        input.desired,
-        input.reason,
-        actor.identity
-    ]).to_string());
+    let hash = digest(
+        &json!([
+            "sync-contract-change-v1",
+            input.source,
+            input.expected,
+            input.schema,
+            input.desired,
+            input.reason,
+            actor.identity
+        ])
+        .to_string(),
+    );
     if let Some(saved) = replay(db, tenant, input.key, &hash).await? {
         return Ok(saved);
     }
@@ -184,7 +190,10 @@ pub(crate) async fn change_contract(
         return Ok(Err(failure("IMPORT_SOURCE_NOT_FOUND", ErrorCode::NotFound)));
     };
     if current.revision != input.expected {
-        return Ok(Err(failure("CUSTOMER_DATA_SYNC_CONTRACT_REVISION_CONFLICT", ErrorCode::Aborted)));
+        return Ok(Err(failure(
+            "CUSTOMER_DATA_SYNC_CONTRACT_REVISION_CONFLICT",
+            ErrorCode::Aborted,
+        )));
     }
     let revision = match next_revision(
         current.revision,
@@ -194,7 +203,12 @@ pub(crate) async fn change_contract(
         input.reason,
     ) {
         Ok(revision) => revision,
-        Err(error) => return Ok(Err(OwnerFailure::domain(error.code, ErrorCode::InvalidArgument))),
+        Err(error) => {
+            return Ok(Err(OwnerFailure::domain(
+                error.code,
+                ErrorCode::InvalidArgument,
+            )));
+        }
     };
     if input.schema != SCHEMA_VERSION {
         return Err(sync_invalid());
