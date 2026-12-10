@@ -2781,6 +2781,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const captureReadPattern="**"+fixtureRpcPath(PrivacyCaseService.method.getOwnPrivacyScopeCapture);
    await page.route(captureReadPattern,route=>route.abort());
    await page.getByRole("button",{name:"Сверить сохранённый состав с текущими данными",exact:true}).click();
+   await expect(page.getByRole("dialog").locator(".crm-feedback-danger")).toBeVisible();
    await expect(page.getByText("Сохранённый неполный состав",{exact:true})).toHaveCount(0);
    await expect(page.getByText("Актуальность сохранённого состава",{exact:true})).toHaveCount(0);
    await expect(page.getByRole("button",{name:"Зафиксировать полный состав данных",exact:true})).toHaveCount(0);

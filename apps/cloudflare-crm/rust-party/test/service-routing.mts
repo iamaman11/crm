@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {fromBinary} from "@bufbuild/protobuf";
 import {expect} from "playwright/test";
 import type {Locator,Page,Response} from "playwright";
 import {fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -253,6 +254,9 @@ export async function verifyServiceRouting({
   });
   assert.ok(profiles.some(profile=>profile.memberEmail===viewerIdentity)===false);
   assert.ok(profiles.some(profile=>profile.memberEmail===second));
+  const inactiveRead=profiles.find(profile=>profile.memberEmail===inactive);
+  assert.equal(inactiveRead?.version,2n);
+  assert.equal(inactiveRead?.active,false);
   assert.deepEqual((await fixtureRpc(dispatch,routing.listSupportSkills,tenantB,{page:{pageSize:20}})).body.skills,[]);
   assert.deepEqual((await fixtureRpc(dispatch,routing.listMemberRoutingProfiles,tenantB,{page:{pageSize:20}})).body.profiles,[]);
 
@@ -419,11 +423,20 @@ type BrowserFixture={
 export async function verifyBrowserServiceRouting({
   page,sql,tenantA,caseId,queueId,adminIdentity,runId,reloadDocument,checkpoint,assertMutation,
 }:BrowserFixture){
-  const mutate=async(button:Locator,method:Parameters<typeof fixtureRpcPath>[0])=>{
+  const mutate=async(button:Locator,method:Parameters<typeof fixtureRpcPath>[0],profileVersion?:bigint)=>{
     const pending=page.waitForResponse(response=>
       new URL(response.url()).pathname===fixtureRpcPath(method)&&response.request().method()==="POST");
     await button.click();
-    await assertMutation(await pending,method.name);
+    const response=await pending;
+    if(profileVersion!==undefined){
+      const bytes=response.request().postDataBuffer();assert.ok(bytes);
+      const input=fromBinary(routing.setMemberRoutingProfile.input,bytes);
+      console.log(JSON.stringify({event:"crm.browser-routing-profile-cas",expected_version:profileVersion.toString(),
+        sent_version:input.precondition?.expectedVersion?.toString()??"missing",same_member:input.memberEmail===adminIdentity,status:response.status()}));
+      assert.equal(input.memberEmail,adminIdentity);
+      assert.equal(input.precondition?.expectedVersion,profileVersion);
+    }
+    await assertMutation(response,method.name);
     await page.getByRole("heading",{name:/^Сохранено/}).last().waitFor();
   };
   await expect(page.getByRole("heading",{name:"Навыки и маршрутизация",exact:true})).toBeVisible();
@@ -468,8 +481,10 @@ export async function verifyBrowserServiceRouting({
   // A temporary routing-profile deactivation is a real owner action,
   // not a simulated absence or an implicit change of Case ownership.
   await profileForm.getByLabel("Сотрудник",{exact:true}).selectOption(adminIdentity);
+  await expect(profileForm.getByText("Версия профиля: 1",{exact:true})).toBeVisible();
   await profileForm.getByLabel("Активность",{exact:true}).selectOption("false");
-  await mutate(profileForm.getByRole("button",{name:"Сохранить профиль",exact:true}),routing.setMemberRoutingProfile);
+  await mutate(profileForm.getByRole("button",{name:"Сохранить профиль",exact:true}),routing.setMemberRoutingProfile,1n);
+  checkpoint("W10C supervisor disabled routing profile version 2 committed");
   const team=(await sql("SELECT team_id FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0]?.team_id;
   assert.equal(typeof team,"string");
   const sourceUrl=page.url();
@@ -496,9 +511,12 @@ export async function verifyBrowserServiceRouting({
   await exception.getByRole("link").click();
   await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
   await profileForm.getByLabel("Сотрудник",{exact:true}).selectOption(adminIdentity);
+  await expect(profileForm.getByText("Версия профиля: 2",{exact:true})).toBeVisible();
+  await expect(profileForm.getByLabel("Активность",{exact:true})).toHaveValue("false");
+  checkpoint("W10C supervisor returned to confirmed inactive profile version 2");
   await profileForm.getByLabel("Активность",{exact:true}).selectOption("true");
   await profileForm.getByLabel("Навыки сотрудника",{exact:true}).selectOption([]);
-  await mutate(profileForm.getByRole("button",{name:"Сохранить профиль",exact:true}),routing.setMemberRoutingProfile);
+  await mutate(profileForm.getByRole("button",{name:"Сохранить профиль",exact:true}),routing.setMemberRoutingProfile,2n);
   await page.goto(exceptionsUrl.toString());
   const skillAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA);
   await expect(exception.getByText(/У ответственного отсутствует обязательный навык/)).toBeVisible();
@@ -508,8 +526,9 @@ export async function verifyBrowserServiceRouting({
   await exception.getByRole("link").click();
   await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
   await profileForm.getByLabel("Сотрудник",{exact:true}).selectOption(adminIdentity);
+  await expect(profileForm.getByText("Версия профиля: 3",{exact:true})).toBeVisible();
   await profileForm.getByLabel("Навыки сотрудника",{exact:true}).selectOption(skillId);
-  await mutate(profileForm.getByRole("button",{name:"Сохранить профиль",exact:true}),routing.setMemberRoutingProfile);
+  await mutate(profileForm.getByRole("button",{name:"Сохранить профиль",exact:true}),routing.setMemberRoutingProfile,3n);
   await page.goto(exceptionsUrl.toString());
   await expect(exceptions.getByRole("button",{name:"Обновить: Обращения и SLA",exact:true})).toBeEnabled();
   await expect(exceptions.getByText(/Проверено исходных записей на странице:/)).toBeVisible();

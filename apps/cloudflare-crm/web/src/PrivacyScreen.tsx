@@ -198,10 +198,10 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   });
   const member=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
   const canWrite=!member.busy&&!member.stale&&!member.error&&member.data?.active===true&&member.data.role===MemberRole.ADMIN;
-  const confirmedPlan=canWrite&&!planReview.busy&&!planReview.error&&
-    planReview.data?.privacyCase?.caseId===selected?.caseId&&selected&&
-    planReview.data?.privacyCase?.version===selected.version&&
-    planReview.data.privacyCase.actionPlanId===selected.actionPlanId?planReview.data:undefined;
+  const planCase=planReview.data?.privacyCase;
+  const confirmedPlan=canWrite&&!planReview.busy&&!planReview.error&&selected&&planCase&&
+    planCase.caseId===selected.caseId&&planCase.version===selected.version&&
+    planCase.actionPlanId===selected.actionPlanId?planReview.data:undefined;
   const reviewCaseId=canWrite&&selected?.actionPlanId&&!completion?selected.caseId:"";
   const reviewVersion=selected?.version;
   const readPlan=planReview.run;
@@ -280,9 +280,9 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     refresh:async({resourceId})=>{await loadCapture(resourceId);}
   });
   const [showCaptured,setShowCaptured]=useState(false);
-  const confirmedCapture=canWrite&&!capturedScope.busy&&!capturedScope.error&&
-    capturedScope.data?.capture?.preview?.caseId===selected?.caseId&&selected&&
-    capturedScope.data?.capture?.preview?.caseVersion===selected.version?capturedScope.data:undefined;
+  const capturePreview=capturedScope.data?.capture?.preview;
+  const confirmedCapture=canWrite&&!capturedScope.busy&&!capturedScope.error&&selected&&capturePreview&&
+    capturePreview.caseId===selected.caseId&&capturePreview.caseVersion===selected.version?capturedScope.data:undefined;
   const confirmedScope=canWrite&&!scope.busy&&!scope.error?scope.data:undefined;
   const displayedScope=showCaptured?confirmedCapture?.capture?.preview:confirmedScope;
   const mutation=useMutation({
