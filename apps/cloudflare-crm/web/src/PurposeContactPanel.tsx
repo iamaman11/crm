@@ -64,7 +64,7 @@ export function PurposeContactPanel({initialPartyId=""}:{initialPartyId?:string}
       <p><PartyName partyId={intent.partyId}/> · <AccountName accountId={intent.accountId}/></p>
       <p>{statuses[intent.status]??"Неизвестный статус"} · {intent.purpose} · {intent.assigneeIdentity}</p>
       <p>{new Date(Number(intent.dueAtUnixNanos/1000000n)).toLocaleString("ru-RU")}{intent.outcomeCode&&" · "+intent.outcomeCode}</p>
-      {intent.taskId&&<a href={taskHref(intent.taskId)}>Открыть созданную задачу</a>}
+      {intent.taskId&&<a href={taskHref(intent.taskId,intent.accountId)}>Открыть созданную задачу</a>}
       {admin&&(intent.status===PurposeContactStatus.QUEUED||intent.status===PurposeContactStatus.CLAIMED)&&
         <Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>void mutation.runIntent(()=>prepareMutation(api.purposeContacts.cancelPurposeContact,{
           intentId:intent.intentId,precondition:{idempotencyKey:mutation.key,expectedVersion:intent.version}

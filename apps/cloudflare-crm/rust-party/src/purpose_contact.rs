@@ -343,9 +343,10 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
     // INSERT. A lost response leaves the claim and immutable Task receipt.
     let _ = activity_tasks::create_automation_typed(task,&row.task_id,db,&row.tenant,SYSTEM,&trace).await;
     if let Some(request) = effect(db,&current).await? {
-        completed(db,&current,&request).await?;
+        completed(db,&current,&request).await
+    } else {
+        Err(ConnectError::unavailable("PURPOSE_CONTACT_TASK_UNCONFIRMED"))
     }
-    Ok(())
 }
 pub(super) async fn dispatch(db: &D1Database, now: i64) -> Result<(u32,u32)> {
     let rows=stmt(db,&format!("SELECT {ROW} FROM crm_purpose_contact_intents WHERE state IN ('queued','claimed') AND next_check_at<=CAST(? AS INTEGER) ORDER BY next_check_at,tenant,id LIMIT 50"), &[number(now)])?

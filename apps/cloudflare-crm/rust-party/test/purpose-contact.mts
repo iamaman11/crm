@@ -39,6 +39,12 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   assert.equal(queued.body.receipt?.resourceVersion,1n);
   assert.equal((await fixtureRpc(dispatch,rpc.queuePurposeContact,admin,first)).body.receipt?.replayed,true);
   await fixtureRpc(dispatch,rpc.queuePurposeContact,admin,second);
+  const cancelled=input(allowed);
+  await fixtureRpc(dispatch,rpc.queuePurposeContact,admin,cancelled);
+  const cancelInput={intentId:cancelled.intentId,precondition:{...key(),expectedVersion:1n}};
+  assert.equal((await fixtureRpc(dispatch,rpc.cancelPurposeContact,admin,cancelInput)).body.receipt?.resourceVersion,2n);
+  assert.equal((await fixtureRpc(dispatch,rpc.cancelPurposeContact,admin,cancelInput)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,{intentId:cancelled.intentId})).body.intent?.status,PurposeContactStatus.CANCELLED);
   const withdrawal={authorizationId:denied.authorizationId,precondition:{...key(),expectedVersion:1n}};
   await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,withdrawal);
   assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,{partyId:denied.partyId,contactPointId:denied.contactPointId,purpose:denied.purpose,channel:1})).body.allowed,false);
@@ -51,6 +57,7 @@ export async function verifyPurposeContact({dispatch,sql,admin,viewer,tenantB,ru
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getPurposeContact,admin,{intentId:first.intentId})).body.intent,firstRead.intent);
   assert.equal((await fixtureRpcError(dispatch,rpc.getPurposeContact,tenantB,{intentId:first.intentId})).status,404);
   assert.equal((await fixtureRpcError(dispatch,rpc.cancelPurposeContact,viewer,{intentId:first.intentId,precondition:{...key(),expectedVersion:2n}})).status,403);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects WHERE tenant=? AND intent_id=?","tenant-a",cancelled.intentId),[{n:0}]);
   const secondRead=(await fixtureRpc(dispatch,rpc.getPurposeContact,viewer,{intentId:second.intentId})).body.intent;
   assert.equal(secondRead?.status,PurposeContactStatus.COMPLETED);
   assert.ok(secondRead.taskId&&secondRead.taskRequestId);
