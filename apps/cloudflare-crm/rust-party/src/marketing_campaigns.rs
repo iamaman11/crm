@@ -162,3 +162,139 @@ pub(super) async fn totals(db:&D1Database,tenant:&str,campaign:&str)->Result<Vec
     if values.is_empty(){return Err(missing());}
     Ok(values)
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum EventKind {
+    Registered,
+    Attended,
+}
+impl EventKind {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Registered => "registered",
+            Self::Attended => "attended",
+        }
+    }
+}
+#[derive(Serialize)]
+pub(super) struct EventInput {
+    pub campaign_id: String,
+    pub event_id: String,
+    pub party_id: String,
+    pub account_id: String,
+    pub kind: EventKind,
+    pub source_system: String,
+    pub source_record_id: String,
+    pub occurred_at: i64,
+}
+#[derive(Deserialize)]
+pub(super) struct EventFact {
+    pub campaign_id: String,
+    pub campaign_version: String,
+    pub event_id: String,
+    pub party_id: String,
+    pub account_id: String,
+    pub kind: String,
+    pub source_system: String,
+    pub source_record_id: String,
+    pub occurred_at: String,
+    pub actor_identity: String,
+    pub request_id: String,
+    idem_key: String,
+    command_digest: String,
+}
+const EVENT: &str = "campaign_id,CAST(campaign_version AS TEXT) campaign_version,event_id,party_id,account_id,kind,source_system,source_record_id,CAST(occurred_at AS TEXT) occurred_at,actor_identity,request_id,idem_key,command_digest";
+impl EventFact {
+    pub fn campaign_version(&self) -> Result<i64> {
+        self.campaign_version.parse().map_err(|_| storage())
+    }
+    pub fn occurred_at(&self) -> Result<i64> {
+        self.occurred_at.parse().map_err(|_| storage())
+    }
+    pub fn confirms(&self, key: &str) -> bool {
+        self.idem_key == key
+    }
+    fn check(self, d: &str) -> Result<Self> {
+        if self.command_digest == d {
+            Ok(self)
+        } else {
+            Err(conflict())
+        }
+    }
+}
+pub(super) async fn get_event(db: &D1Database, tenant: &str, source: &str, record: &str) -> Result<EventFact> {
+    id(source)?;
+    id(record)?;
+    bind(db,&format!("SELECT {EVENT} FROM crm_sales_campaign_events WHERE tenant=? AND source_system=? AND source_record_id=?"),&[j(tenant),j(source),j(record)]).map_err(|_|storage())?.first::<EventFact>(None).await.map_err(|_|storage())?.ok_or_else(missing)
+}
+async fn event_receipt(db: &D1Database, tenant: &str, key: &str) -> Result<Option<EventFact>> {
+    bind(db,&format!("SELECT {EVENT} FROM crm_sales_campaign_events WHERE tenant=? AND idem_key=?"),&[j(tenant),j(key)]).map_err(|_|storage())?.first::<EventFact>(None).await.map_err(|_|storage())
+}
+pub(super) async fn record_event(db: &D1Database, op: Mutation<'_>, input: EventInput) -> Result<EventFact> {
+    admin(op.actor)?;
+    for v in [&input.campaign_id,&input.event_id,&input.party_id,&input.account_id,&input.source_system,&input.source_record_id] {
+        id(v)?;
+    }
+    if input.occurred_at<=0 || input.occurred_at>now_nanos() {
+        return Err(invalid());
+    }
+    let tenant=&op.actor.tenant;
+    let d=hash(&(&op.actor.identity,&input))?;
+    if let Some(saved)=event_receipt(db,tenant,op.key).await? {
+        return saved.check(&d);
+    }
+    let campaign=get(db,tenant,&input.campaign_id,None).await?.ok_or_else(missing)?;
+    if !campaign.members.iter().any(|m|m.source.party_id==input.party_id&&m.source.account_id==input.account_id) {
+        return Err(invalid());
+    }
+    if input.kind==EventKind::Attended {
+        let registration=bind(db,"SELECT CAST(occurred_at AS TEXT) occurred_at FROM crm_sales_campaign_events WHERE tenant=? AND campaign_id=? AND event_id=? AND party_id=? AND account_id=? AND kind='registered'",
+            &[j(tenant),j(&input.campaign_id),j(&input.event_id),j(&input.party_id),j(&input.account_id)]).map_err(|_|storage())?.first::<String>(Some("occurred_at")).await.map_err(|_|storage())?;
+        if registration.as_deref().and_then(|v|v.parse::<i64>().ok()).is_none_or(|t|t>input.occurred_at) {
+            return Err(conflict());
+        }
+    }
+    let write=bind(db,"INSERT INTO crm_sales_campaign_events(tenant,campaign_id,campaign_version,event_id,party_id,account_id,kind,source_system,source_record_id,occurred_at,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,CAST(? AS INTEGER),?,?,?,?,?,?,CAST(? AS INTEGER),?,?,?,?) ON CONFLICT DO NOTHING",
+        &[j(tenant),j(&input.campaign_id),n(campaign.version),j(&input.event_id),j(&input.party_id),j(&input.account_id),j(input.kind.code()),j(&input.source_system),j(&input.source_record_id),n(input.occurred_at),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d)]).map_err(|_|storage())?.run().await;
+    if let Some(saved)=event_receipt(db,tenant,op.key).await? {
+        return saved.check(&d);
+    }
+    if write.is_ok(){Err(conflict())}else{Err(ConnectError::unavailable("SALES_CAMPAIGN_EVENT_UNCONFIRMED"))}
+}
+#[derive(Deserialize)]
+pub(super) struct Lineage {
+    pub fact_id: String,
+    pub campaign_id: String,
+    pub campaign_version: String,
+    pub party_id: String,
+    pub account_id: String,
+    pub kind: String,
+    pub occurred_at: String,
+    pub source_system: String,
+    pub source_record_id: String,
+    pub request_id: String,
+    pub enrollment_id: Option<String>,
+    pub task_id: Option<String>,
+    pub deal_id: Option<String>,
+}
+impl Lineage {
+    pub fn campaign_version(&self)->Result<i64>{self.campaign_version.parse().map_err(|_|storage())}
+    pub fn occurred_at(&self)->Result<i64>{self.occurred_at.parse().map_err(|_|storage())}
+}
+pub(super) async fn lineage(db:&D1Database,tenant:&str,campaign:&str,party:Option<&str>,cursor:&str,size:u32)->Result<(Vec<Lineage>,String)>{
+    id(campaign)?;
+    if let Some(party)=party{id(party)?;}
+    if !(1..=100).contains(&size)||cursor.len()>512{return Err(invalid());}
+    let (at,fact)=if cursor.is_empty(){(0,"")}else{
+        let (at,fact)=cursor.split_once(':').ok_or_else(invalid)?;
+        let at=at.parse::<i64>().map_err(|_|invalid())?;
+        if at<=0||fact.is_empty()||fact.chars().any(char::is_control){return Err(invalid());}
+        (at,fact)
+    };
+    let mut values=bind(db,"SELECT fact_id,campaign_id,CAST(campaign_version AS TEXT) campaign_version,party_id,account_id,kind,CAST(occurred_at AS TEXT) occurred_at,source_system,source_record_id,request_id,enrollment_id,task_id,deal_id FROM crm_sales_campaign_lineage WHERE tenant=?1 AND campaign_id=?2 AND (?3 IS NULL OR party_id=?3) AND (occurred_at>CAST(?4 AS INTEGER) OR (occurred_at=CAST(?4 AS INTEGER) AND fact_id>?5)) ORDER BY occurred_at,fact_id LIMIT ?6",
+        &[j(tenant),j(campaign),opt(party),n(at),j(fact),JsValue::from_f64(f64::from(size+1))]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Lineage>().map_err(|_|storage())?;
+    let more=values.len()>size as usize;values.truncate(size as usize);
+    let next=if more{values.last().map(|v|format!("{}:{}",v.occurred_at,v.fact_id)).unwrap_or_default()}else{String::new()};
+    Ok((values,next))
+}

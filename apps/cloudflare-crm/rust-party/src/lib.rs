@@ -3031,6 +3031,24 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.MarketingCampaignService/RecordCampaignEvent",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/GetCampaignEvent",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.MarketingCampaignService/ListCampaignLineage",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.MarketingCampaignService/PublishMarketingCampaign",
         RpcPolicy {
             permission: RpcPermission::Write,

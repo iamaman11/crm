@@ -21,6 +21,21 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
+    - id: sales.marketing.campaign.event.record
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.RecordCampaignEvent
+    - id: sales.marketing.campaign.event.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.GetCampaignEvent
+    - id: sales.marketing.campaign.lineage.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.MarketingCampaignService.ListCampaignLineage
     - id: sales.marketing.campaign.cost.record
       version: 1.0.0
       binding:
@@ -596,6 +611,7 @@ provides:
     - sales.marketing_segment
     - sales.marketing_campaign
     - sales.marketing_campaign_cost
+    - sales.marketing_campaign_event
   ui_extensions:
     - id: sales.pipeline.navigation
       type: navigation.item
@@ -646,6 +662,7 @@ storage:
     - sales.marketing_segment
     - sales.marketing_campaign
     - sales.marketing_campaign_cost
+    - sales.marketing_campaign_event
   private_state_namespaces:
     - crm.sales
 security:
@@ -682,3 +699,4 @@ lifecycle:
     - sales.marketing_segment
     - sales.marketing_campaign
     - sales.marketing_campaign_cost
+    - sales.marketing_campaign_event

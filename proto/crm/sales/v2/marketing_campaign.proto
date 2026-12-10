@@ -134,7 +134,94 @@ message GetCampaignHierarchyTotalsResponse {
   uint32 campaign_count = 2;
 }
 
+enum CampaignEventKind {
+  CAMPAIGN_EVENT_KIND_UNSPECIFIED = 0;
+  CAMPAIGN_EVENT_KIND_REGISTERED = 1;
+  CAMPAIGN_EVENT_KIND_ATTENDED = 2;
+}
+
+message CampaignEventFact {
+  string campaign_id = 1;
+  int64 campaign_version = 2;
+  string event_id = 3;
+  string party_id = 4;
+  string account_id = 5;
+  CampaignEventKind kind = 6;
+  string source_system = 7;
+  string source_record_id = 8;
+  int64 occurred_at_unix_nanos = 9;
+  string recorded_by = 10;
+  string request_id = 11;
+}
+
+message RecordCampaignEventRequest {
+  string campaign_id = 1;
+  string event_id = 2;
+  string party_id = 3;
+  string account_id = 4;
+  CampaignEventKind kind = 5;
+  string source_system = 6;
+  string source_record_id = 7;
+  int64 occurred_at_unix_nanos = 8;
+  crm.core.v2.MutationPrecondition precondition = 9;
+}
+
+message RecordCampaignEventResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message GetCampaignEventRequest {
+  string source_system = 1;
+  string source_record_id = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetCampaignEventResponse {
+  CampaignEventFact fact = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+enum CampaignLineageKind {
+  CAMPAIGN_LINEAGE_KIND_UNSPECIFIED = 0;
+  CAMPAIGN_LINEAGE_KIND_REGISTERED = 1;
+  CAMPAIGN_LINEAGE_KIND_ATTENDED = 2;
+  CAMPAIGN_LINEAGE_KIND_ENROLLED = 3;
+  CAMPAIGN_LINEAGE_KIND_TASK_PREPARED = 4;
+  CAMPAIGN_LINEAGE_KIND_DEAL_WON = 5;
+}
+message CampaignLineageFact {
+  string fact_id = 1;
+  string campaign_id = 2;
+  int64 campaign_version = 3;
+  string party_id = 4;
+  string account_id = 5;
+  CampaignLineageKind kind = 6;
+  int64 occurred_at_unix_nanos = 7;
+  string source_system = 8;
+  string source_record_id = 9;
+  string original_request_id = 10;
+  optional string enrollment_id = 11;
+  optional string task_id = 12;
+  optional string deal_id = 13;
+}
+message ListCampaignLineageRequest {
+  string campaign_id = 1;
+  optional string party_id = 2;
+  crm.core.v2.PageRequest page = 3;
+}
+message ListCampaignLineageResponse {
+  repeated CampaignLineageFact facts = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
 service MarketingCampaignService {
+  rpc RecordCampaignEvent(RecordCampaignEventRequest) returns (RecordCampaignEventResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetCampaignEvent(GetCampaignEventRequest) returns (GetCampaignEventResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListCampaignLineage(ListCampaignLineageRequest) returns (ListCampaignLineageResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc RecordCampaignCost(RecordCampaignCostRequest) returns (RecordCampaignCostResponse) {
     option idempotency_level = IDEMPOTENT;
   }

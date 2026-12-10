@@ -568,3 +568,76 @@ CREATE VIEW crm_sales_cadence_campaign_gate AS
  END AS gate
  FROM crm_sales_cadence_enrollments e
  LEFT JOIN crm_sales_marketing_campaign_current c ON c.tenant=e.tenant AND c.campaign_id=e.campaign_id;
+
+-- Native operator-recorded acquisition and attendance facts. Source identity,
+-- business event identity and the exact campaign edition are retained.
+CREATE TABLE crm_sales_campaign_events (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ campaign_id TEXT NOT NULL,
+ campaign_version INTEGER NOT NULL,
+ event_id TEXT NOT NULL,
+ party_id TEXT NOT NULL,
+ account_id TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('registered','attended')),
+ source_system TEXT NOT NULL,
+ source_record_id TEXT NOT NULL,
+ occurred_at INTEGER NOT NULL CHECK(occurred_at>0),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,source_system,source_record_id),
+ UNIQUE(tenant,idem_key),
+ UNIQUE(tenant,campaign_id,event_id,party_id,account_id,kind),
+ FOREIGN KEY(tenant,campaign_id,campaign_version) REFERENCES crm_sales_marketing_campaigns(tenant,campaign_id,version),
+ FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id),
+ FOREIGN KEY(tenant,account_id) REFERENCES crm_account_records(tenant,id)
+);
+CREATE INDEX crm_sales_campaign_event_list ON crm_sales_campaign_events(tenant,campaign_id,occurred_at,source_system,source_record_id);
+CREATE TRIGGER crm_sales_campaign_event_guard BEFORE INSERT ON crm_sales_campaign_events BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_sales_marketing_campaign_current c WHERE c.tenant=NEW.tenant
+ AND c.campaign_id=NEW.campaign_id AND c.version=NEW.campaign_version
+ AND EXISTS(SELECT 1 FROM json_each(c.state,'$.members') m WHERE json_extract(m.value,'$.source.party_id')=NEW.party_id
+ AND json_extract(m.value,'$.source.account_id')=NEW.account_id))
+ OR (NEW.kind='attended' AND NOT EXISTS(SELECT 1 FROM crm_sales_campaign_events r WHERE r.tenant=NEW.tenant
+ AND r.campaign_id=NEW.campaign_id AND r.event_id=NEW.event_id AND r.party_id=NEW.party_id AND r.account_id=NEW.account_id
+ AND r.kind='registered' AND r.occurred_at<=NEW.occurred_at))
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+ AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ THEN RAISE(ABORT,'SALES_CAMPAIGN_EVENT_FENCE') END;
+END;
+CREATE TRIGGER crm_sales_campaign_event_no_update BEFORE UPDATE ON crm_sales_campaign_events
+BEGIN SELECT RAISE(ABORT,'SALES_CAMPAIGN_EVENT_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_campaign_event_no_delete BEFORE DELETE ON crm_sales_campaign_events
+BEGIN SELECT RAISE(ABORT,'SALES_CAMPAIGN_EVENT_RETAINED'); END;
+CREATE TRIGGER crm_sales_campaign_event_audit AFTER INSERT ON crm_sales_campaign_events BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.marketing.campaign.'||NEW.kind,NEW.campaign_id,datetime('now'),NEW.request_id,NEW.actor_identity);
+END;
+
+-- Read-only lineage, not causal credit. Original source facts only; neither
+-- an intent nor a prepared task represents a delivered message.
+CREATE VIEW crm_sales_campaign_lineage AS
+ SELECT tenant,campaign_id,campaign_version,party_id,account_id,kind,occurred_at,
+  'event:'||source_system||':'||source_record_id AS fact_id,source_system,source_record_id,
+  request_id,NULL AS enrollment_id,NULL AS task_id,NULL AS deal_id
+ FROM crm_sales_campaign_events
+ UNION ALL
+ SELECT e.tenant,e.campaign_id,e.campaign_version,e.party_id,e.account_id,'enrolled',e.started_at,
+  'enrollment:'||e.id,'crm.sales.cadence',e.id,h.request_id,e.id,NULL,e.deal_id
+ FROM crm_sales_cadence_enrollments e JOIN crm_sales_cadence_enrollment_events h
+ ON h.tenant=e.tenant AND h.enrollment_id=e.id AND h.version=1 WHERE e.campaign_id IS NOT NULL
+ UNION ALL
+ SELECT e.tenant,e.campaign_id,e.campaign_version,e.party_id,e.account_id,'task_prepared',f.started_at*1000000000,
+  'task:'||f.task_id,'crm.activities.task',f.task_id,f.task_request_id,e.id,f.task_id,e.deal_id
+ FROM crm_sales_cadence_enrollments e JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.cadence_enrollment_id=e.id
+ JOIN crm_purpose_contact_effects f ON f.tenant=i.tenant AND f.intent_id=i.id
+ JOIN crm_activity_task_receipts r ON r.tenant=f.tenant AND r.key=f.task_id AND r.original_request_id=f.task_request_id
+ WHERE e.campaign_id IS NOT NULL
+ UNION ALL
+ SELECT e.tenant,e.campaign_id,e.campaign_version,e.party_id,e.account_id,'deal_won',d.occurred_at_unix_nanos,
+  'deal:'||d.deal_id||':'||d.deal_version,'crm.sales.deal',d.deal_id||':'||d.deal_version,d.request_id,e.id,NULL,d.deal_id
+ FROM crm_sales_deal_events d JOIN crm_sales_cadence_enrollments e ON e.tenant=d.tenant AND e.deal_id=d.deal_id
+ WHERE e.campaign_id IS NOT NULL AND d.action='closed' AND d.status='won' AND d.occurred_at_unix_nanos>=e.started_at
+ AND e.id=(SELECT x.id FROM crm_sales_cadence_enrollments x WHERE x.tenant=e.tenant AND x.campaign_id=e.campaign_id
+ AND x.deal_id=d.deal_id AND x.started_at<=d.occurred_at_unix_nanos ORDER BY x.started_at DESC,x.id DESC LIMIT 1);

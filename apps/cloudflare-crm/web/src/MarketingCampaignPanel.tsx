@@ -8,6 +8,7 @@ import {humanMember} from "./memberCatalog";
 import {enumValue} from "./enumFields";
 import {PartyName,AccountName} from "./Pickers";
 import {CampaignCostPanel} from "./CampaignCostPanel";
+import {CampaignLineagePanel} from "./CampaignLineagePanel";
 import {CadenceEnrollmentPanel} from "./CadenceEnrollmentPanel";
 const states=[S.DRAFT,S.ACTIVE,S.PAUSED,S.COMPLETED] as const;
 const stateNames:Record<number,string>={[S.DRAFT]:"Черновик",[S.ACTIVE]:"Активная",[S.PAUSED]:"Пауза",[S.COMPLETED]:"Завершена"};
@@ -100,7 +101,7 @@ export function MarketingCampaignPanel(){
         {admin&&d.status!==S.COMPLETED&&<Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();setAudiencePage(0);setDraft(fromVersion(v));}}>Новая редакция</Button>}{" "}
         <Button variant="secondary" onClick={()=>{setHistoryId(d.campaignId);setHistoryCursor("");}}>История</Button>{" "}
         <Button variant="secondary" onClick={()=>setDetails(old=>old===d.campaignId?"":d.campaignId)}>{details===d.campaignId?"Скрыть":"Состав и затраты"}</Button>
-        {details===d.campaignId&&<><Cohorts key={String(v.version)} v={v}/><CampaignCostPanel campaignId={d.campaignId} admin={admin}/><CampaignJourney key={d.campaignId} v={v}/></>}
+        {details===d.campaignId&&<><Cohorts key={String(v.version)} v={v}/><CampaignCostPanel campaignId={d.campaignId} admin={admin}/><CampaignLineagePanel campaignId={d.campaignId} admin={admin}/><CampaignJourney key={d.campaignId} v={v}/></>}
       </Card>;
     })}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
