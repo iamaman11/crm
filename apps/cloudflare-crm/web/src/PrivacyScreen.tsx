@@ -164,6 +164,11 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     setErasureBusy(true);setErasureError("");setErasureProgress(undefined);
     try{
       const plan=await api.privacy.getPrivacyPlan({caseId});
+      if(plan.privacyCase?.caseId!==caseId||plan.privacyCase.version!==caseVersion||
+        plan.privacyCase.status!==PrivacyCaseStatus.PLANNED||plan.approvedAtUnixNanos===undefined||
+        plan.planDigest.length!==32||planDigest.length!==32||
+        !plan.planDigest.every((value,index)=>value===planDigest[index]))
+        throw Error("Утверждённый план изменился. Перечитайте обращение перед исполнением.");
       for(const target of plan.exportErasureTargets.filter(item=>!item.completed)){
         const idempotencyKey=await privacyCommandKey("erase-export",caseId,caseVersion,planDigest,target.fileId);
         await api.privacy.eraseApprovedPrivacyExport({caseId,fileId:target.fileId,planDigest,
@@ -193,6 +198,10 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
   });
   const member=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
   const canWrite=!member.busy&&!member.stale&&!member.error&&member.data?.active===true&&member.data.role===MemberRole.ADMIN;
+  const confirmedPlan=canWrite&&!planReview.busy&&!planReview.error&&
+    planReview.data?.privacyCase?.caseId===selected?.caseId&&selected&&
+    planReview.data?.privacyCase?.version===selected.version&&
+    planReview.data.privacyCase.actionPlanId===selected.actionPlanId?planReview.data:undefined;
   const reviewCaseId=canWrite&&selected?.actionPlanId&&!completion?selected.caseId:"";
   const reviewVersion=selected?.version;
   const readPlan=planReview.run;
@@ -271,7 +280,11 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     refresh:async({resourceId})=>{await loadCapture(resourceId);}
   });
   const [showCaptured,setShowCaptured]=useState(false);
-  const displayedScope=showCaptured?capturedScope.data?.capture?.preview:scope.data;
+  const confirmedCapture=canWrite&&!capturedScope.busy&&!capturedScope.error&&
+    capturedScope.data?.capture?.preview?.caseId===selected?.caseId&&selected&&
+    capturedScope.data?.capture?.preview?.caseVersion===selected.version?capturedScope.data:undefined;
+  const confirmedScope=canWrite&&!scope.busy&&!scope.error?scope.data:undefined;
+  const displayedScope=showCaptured?confirmedCapture?.capture?.preview:confirmedScope;
   const mutation=useMutation({
     storageKey:"crm.privacy.pending.v1",
     lookup:async({resourceId,key},signal)=>(await api.privacy.getPrivacyCase({
@@ -343,6 +356,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
     <PartyPicker label="Подтверждённый субъект обращения" required={false} value={caseParty}
       onSelect={id=>{setCaseParty(id);setCursor("");}}/>
     {caseParty&&<p>Только обращения с подтверждённой привязкой к этому исходному участнику. Неподтверждённые обращения доступны в общем реестре.</p>}
+    <Button variant="secondary" disabled={query.busy||mutation.busy||mutation.pending} onClick={()=>void query.reload().catch(()=>{})}>Обновить реестр обращений</Button>
     <QueryNotice query={query}/>
     {!query.busy&&!query.error&&query.data?.cases.length===0&&<p>Обращений в выбранном реестре нет.</p>}
     {!query.stale&&!query.error&&query.data?.cases.map(c=><Card key={c.caseId} title={kinds[c.kind]??"Запрос"}>
@@ -352,7 +366,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         catch(error){await mutation.reportError(error);}
       }}>Открыть запрос</Button>
     </Card>)}
-    <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+    {!query.busy&&!query.error&&!query.stale&&query.data&&<Paging next={query.data.pageInfo?.nextPageToken??""} busy={mutation.busy||mutation.pending} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>}
     <RecordPanel open={!!selected} title={selected?"Обращение "+selected.caseId:"Обращение"} onClose={()=>{if(!mutation.busy&&!mutation.pending&&!exportAction&&!disclosureBusy&&!erasureBusy)setSelected(undefined);}}>{selected&&<>
       <p>{statuses[selected.status]??"Неизвестный статус"} · {selected.subjectVerified?"Личность подтверждена":"Личность не подтверждена"}</p>
       {canWrite&&selected.status===PrivacyCaseStatus.SUBMITTED&&<form
@@ -402,39 +416,39 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
             signal=>api.privacy.getPrivacyPlan({caseId:selected.caseId},{signal})
           )}>Прочитать сохранённый план</Button>
           <QueryNotice query={planReview}/>
-          {planReview.data?.privacyCase?.caseId===selected.caseId&&planReview.data.privacyCase.version===selected.version&&
-            planReview.data.privacyCase.actionPlanId===selected.actionPlanId&&<>
-              <p>Юрисдикция: {planReview.data.jurisdictionCode} · версия политики: {planReview.data.policyVersion}</p>
-              <p>Заявленное основание: {planReview.data.policyAuthorityReference}</p>
-              <p>Запланированные действия: {planReview.data.plannedActions.map(x=>(advisoryLabels[x.action]??"Неизвестно")+": "+x.resourceCount).join(" · ")}</p>
-              <p>С учётом обязательного сохранения: {planReview.data.retentionActions.map(x=>(advisoryLabels[x.action]??"Неизвестно")+": "+x.resourceCount).join(" · ")}</p>
-              <p>Под действующими Legal Hold: {planReview.data.heldResourceCount}</p>
-              {planReview.data.approvedAtUnixNanos!==undefined&&<p>Квитанция утверждения и повторная проверка Retention сохранены.</p>}
+          {confirmedPlan?.privacyCase?.caseId===selected.caseId&&confirmedPlan.privacyCase.version===selected.version&&
+            confirmedPlan.privacyCase.actionPlanId===selected.actionPlanId&&<>
+              <p>Юрисдикция: {confirmedPlan.jurisdictionCode} · версия политики: {confirmedPlan.policyVersion}</p>
+              <p>Заявленное основание: {confirmedPlan.policyAuthorityReference}</p>
+              <p>Запланированные действия: {confirmedPlan.plannedActions.map(x=>(advisoryLabels[x.action]??"Неизвестно")+": "+x.resourceCount).join(" · ")}</p>
+              <p>С учётом обязательного сохранения: {confirmedPlan.retentionActions.map(x=>(advisoryLabels[x.action]??"Неизвестно")+": "+x.resourceCount).join(" · ")}</p>
+              <p>Под действующими Legal Hold: {confirmedPlan.heldResourceCount}</p>
+              {confirmedPlan.approvedAtUnixNanos!==undefined&&<p>Квитанция утверждения и повторная проверка Retention сохранены.</p>}
               {(selected.kind===PrivacyCaseKind.ACCESS||selected.kind===PrivacyCaseKind.PORTABILITY_EXPORT)&&selected.status===PrivacyCaseStatus.PLANNED&&
-                planReview.data.contactDisclosureTargets.length>0&&<>
+                confirmedPlan.contactDisclosureTargets.length>0&&<>
                   <p>Контакты из утверждённого состава. Каждый JSON содержит одну исходную запись и ссылку на её план. Это не полный экспорт обращения.</p>
-                  {planReview.data.contactDisclosureTargets.map(target=><article key={target.contactPointId}>
+                  {confirmedPlan.contactDisclosureTargets.map(target=><article key={target.contactPointId}>
                     <p>Контакт {target.contactPointId} · версия {target.sourceVersion.toString()}</p>
                     <Button disabled={disclosureBusy||planReview.busy||!!planReview.error}
-                      onClick={()=>{const plan=planReview.data;if(plan)void downloadContactDisclosure(selected.caseId,selected.version,
+                      onClick={()=>{const plan=confirmedPlan;if(plan)void downloadContactDisclosure(selected.caseId,selected.version,
                         plan.planDigest,target.contactPointId,target.sourceVersion);}}>Скачать контакт (JSON)</Button>
                   </article>)}
                 </>}
               {(selected.kind===PrivacyCaseKind.ACCESS||selected.kind===PrivacyCaseKind.PORTABILITY_EXPORT)&&selected.status===PrivacyCaseStatus.PLANNED&&
-                planReview.data.consentDisclosureTargets.length>0&&<>
+                confirmedPlan.consentDisclosureTargets.length>0&&<>
                   <p>Согласия из утверждённого состава: источник, цель, канал, основание, статус и версия. Сырые доказательства не выдаются.</p>
-                  {planReview.data.consentDisclosureTargets.map(target=><article key={target.authorizationId}>
+                  {confirmedPlan.consentDisclosureTargets.map(target=><article key={target.authorizationId}>
                     <p>Согласие {target.authorizationId} · версия {target.sourceVersion.toString()}</p>
                     <Button disabled={disclosureBusy||planReview.busy||!!planReview.error}
-                      onClick={()=>{const plan=planReview.data;if(plan)void downloadConsentDisclosure(selected.caseId,selected.version,
+                      onClick={()=>{const plan=confirmedPlan;if(plan)void downloadConsentDisclosure(selected.caseId,selected.version,
                         plan.planDigest,target.authorizationId,target.sourceVersion);}}>Скачать согласие (JSON)</Button>
                   </article>)}
                 </>}
               {(selected.kind===PrivacyCaseKind.ACCESS||selected.kind===PrivacyCaseKind.PORTABILITY_EXPORT)&&selected.status===PrivacyCaseStatus.PLANNED&&
-                planReview.data.approvedAtUnixNanos!==undefined&&<>
+                confirmedPlan.approvedAtUnixNanos!==undefined&&<>
                   <p>Один файл включает доступные персональные данные из всех подключённых разделов: карточку, контакты, согласия, связи, историю объединений, качество данных, историю запросов обогащения и строки импорта. Если часть данных не выдана, в файле будет перечень исключений. Повторное скачивание возвращает сохранённый файл.</p>
                   <Button disabled={disclosureBusy||planReview.busy||!!planReview.error}
-                    onClick={()=>{const plan=planReview.data;if(plan)void downloadDisclosureBundle(selected.caseId,selected.version,plan.planDigest);}}>
+                    onClick={()=>{const plan=confirmedPlan;if(plan)void downloadDisclosureBundle(selected.caseId,selected.version,plan.planDigest);}}>
                     Сформировать и скачать сохранённый JSON
                   </Button>
                 </>}
@@ -442,28 +456,28 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
               {selected.kind===PrivacyCaseKind.ERASURE&&selected.status===PrivacyCaseStatus.PLANNED&&<>
                 <p>Удаление содержимого ранее сохранённых JSON-файлов и значений обычных контактов необратимо. Повтор продолжает с сохранённых результатов. Подтверждающий контакт и остальные владельцы пока не обрабатываются этой командой.</p>
                 <Button variant="danger" disabled={erasureBusy||contactErasure.busy||contactErasure.pending||planReview.busy||!!planReview.error||
-                  ![...planReview.data.contactErasureTargets,...planReview.data.exportErasureTargets].some(target=>!target.completed)}
-                  onClick={()=>{const plan=planReview.data;if(plan)void runApprovedErasure(selected.caseId,selected.version,plan.planDigest);}}>
+                  ![...confirmedPlan.contactErasureTargets,...confirmedPlan.exportErasureTargets].some(target=>!target.completed)}
+                  onClick={()=>{const plan=confirmedPlan;if(plan)void runApprovedErasure(selected.caseId,selected.version,plan.planDigest);}}>
                   Исполнить разрешённое удаление
                 </Button>
                 {erasureProgress&&<p role="status">Исполнено операций: {erasureProgress.completedTargets} · осталось: {erasureProgress.remainingTargets} · остальные действия не входят в эту операцию.</p>}
                 {erasureError&&<p role="alert">{erasureError} · Результаты исполненных действий сохранены. Повтор продолжит оставшиеся.</p>}
-                {planReview.data.exportErasureTargets.map(target=><article key={target.fileId}>
+                {confirmedPlan.exportErasureTargets.map(target=><article key={target.fileId}>
                   <p>JSON-файл {target.fileId} · {target.completed?"Содержимое удалено, доказательство сохранено":"Ожидает удаления"}</p>
                   {target.completed&&<p>Результат {target.outcomeId}</p>}
                 </article>)}
-                {planReview.data.contactErasureTargets.map(target=><article key={target.contactPointId}>
+                {confirmedPlan.contactErasureTargets.map(target=><article key={target.contactPointId}>
                   <p>Контакт {target.contactPointId} · исходная версия {target.sourceVersion.toString()} · {target.completed?"Значения и исторические ответы минимизированы":"Ожидает исполнения"}</p>
                   {target.completed&&target.resultVersion!==undefined&&<p>Итоговая версия: {target.resultVersion.toString()} · результат {target.outcomeId}</p>}
                   {!target.completed&&<Button disabled={erasureBusy||contactErasure.busy||contactErasure.pending||planReview.busy||!!planReview.error}
-                    onClick={()=>{const plan=planReview.data;if(plan){
+                    onClick={()=>{const plan=confirmedPlan;if(plan){
                       contactErasure.changed();void contactErasure.runIntent(()=>prepareMutation(api.privacy.eraseApprovedContactPoint,{
                         caseId:selected.caseId,contactPointId:target.contactPointId,planDigest:plan.planDigest,
                         precondition:{expectedVersion:selected.version,idempotencyKey:contactErasure.key}
                       },selected.caseId),async()=>{await planReview.run(signal=>api.privacy.getPrivacyPlan({caseId:selected.caseId},{signal}));});
                     }}}>Необратимо удалить значения</Button>}
                 </article>)}
-                {[...planReview.data.contactErasureTargets,...planReview.data.exportErasureTargets].some(target=>target.completed)?
+                {[...confirmedPlan.contactErasureTargets,...confirmedPlan.exportErasureTargets].some(target=>target.completed)?
                   <p role="status">Часть плана исполнена необратимо. Отмена обращения недоступна; остальные действия требуют завершения.</p>:
                   <Button variant="danger" disabled={mutation.busy||mutation.pending||erasureBusy||contactErasure.busy||contactErasure.pending||planReview.busy||!!planReview.error}
                     onClick={()=>{mutation.changed();void mutation.runIntent(()=>prepareMutation(api.privacy.cancelPrivacyCase,{
@@ -471,11 +485,11 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
                     },selected.caseId),async()=>{setSelected(undefined);await query.reload();});}}>Отменить неисполненное обращение</Button>}
                 <MutationNotice state={contactErasure}/>
               </>}
-              {selected.status===PrivacyCaseStatus.PLANNED&&planReview.data.approvedAtUnixNanos!==undefined&&<>
+              {selected.status===PrivacyCaseStatus.PLANNED&&confirmedPlan.approvedAtUnixNanos!==undefined&&<>
                 <p>Завершение сохраняет фактический итог. Для удаления сначала исполните все доступные операции; для доступа подтвердите выдачу сохранённого файла; для ограничения сначала установите утверждённое ограничение. Подтверждающий контакт удаляется последним только при полном исполнении плана и отсутствии других открытых обращений. При частичном результате контакт сохраняется для повторной проверки личности. После закрытия новые выдачи и операции по этому плану недоступны.</p>
                 <label><input type="checkbox" checked={acceptPartial} onChange={event=>{setAcceptPartial(event.target.checked);mutation.changed();}}/> Допускаю частичный итог с перечнем неисполненных действий</label>
                 <Button disabled={mutation.busy||mutation.pending||erasureBusy||disclosureBusy||planReview.busy||!!planReview.error}
-                  onClick={()=>{const plan=planReview.data;if(plan){
+                  onClick={()=>{const plan=confirmedPlan;if(plan){
                     mutation.changed();void mutation.runIntent(()=>prepareMutation(api.privacy.finishPrivacyCase,{
                       caseId:selected.caseId,planDigest:plan.planDigest,acceptPartial,
                       precondition:{expectedVersion:selected.version,idempotencyKey:mutation.key}
@@ -487,7 +501,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
               </>}
               {selected.status===PrivacyCaseStatus.AWAITING_APPROVAL&&<Button
                 disabled={mutation.busy||mutation.pending||planReview.busy||!!planReview.error}
-                onClick={()=>{const plan=planReview.data;if(plan&&selected.actionPlanId){
+                onClick={()=>{const plan=confirmedPlan;if(plan&&selected.actionPlanId){
                   mutation.changed();void mutation.runIntent(()=>prepareMutation(api.privacy.approvePrivacyPlan,{
                     caseId:selected.caseId,planId:selected.actionPlanId!,planDigest:plan.planDigest,
                     precondition:{idempotencyKey:mutation.key,expectedVersion:selected.version}
@@ -502,13 +516,13 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         <QueryNotice query={caseExports}/>
         {exportActionError&&<p role="alert">{exportActionError}{exportActionRefreshed?" · Состояние задания перечитано; проверьте его перед повтором.":""}</p>}
         {(selected.status===PrivacyCaseStatus.SUBJECT_VERIFIED||
-          (selected.status===PrivacyCaseStatus.PLANNED&&planReview.data?.privacyCase?.caseId===selected.caseId&&
-            planReview.data.privacyCase.version===selected.version&&planReview.data.approvalRetentionDigest.length===32))&&<Button
+          (selected.status===PrivacyCaseStatus.PLANNED&&confirmedPlan?.privacyCase?.caseId===selected.caseId&&
+            confirmedPlan.privacyCase.version===selected.version&&confirmedPlan.approvalRetentionDigest.length===32))&&<Button
           disabled={!!exportAction||caseExports.busy||!!caseExports.error||caseExportMutation.busy||caseExportMutation.pending}
           onClick={()=>void caseExportMutation.runIntent(()=>prepareMutation(api.dataExport.createPartyExportJob,{
             exportJobId:exportId,kindFilter:PartyExportKind.PERSON,maximumResources:1,
             privacyCaseId:selected.caseId,expectedPrivacyCaseVersion:selected.version,
-            ...(selected.status===PrivacyCaseStatus.PLANNED&&planReview.data?{approvedPrivacyPlanDigest:planReview.data.planDigest}:{}),
+            ...(selected.status===PrivacyCaseStatus.PLANNED&&confirmedPlan?{approvedPrivacyPlanDigest:confirmedPlan.planDigest}:{}),
             precondition:{idempotencyKey:caseExportMutation.key}
           },exportId),async()=>{setExportId(newId());await caseExports.reload();})}>{selected.status===PrivacyCaseStatus.PLANNED?
           "Создать утверждённый экспорт исходной записи":"Создать экспорт исходной записи"}</Button>}
@@ -536,12 +550,12 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         <p>До утверждения доступен запрет коммуникаций. Утверждённое ограничение также блокирует обогащение, исполнение импорта из источника, обычный CSV-экспорт и исходящую синхронизацию данных. Остальные операции ещё не полностью подключены; обращение не считается исполненным полностью.</p>
         <QueryNotice query={caseRestrictions}/>
         {canWrite&&(selected.status===PrivacyCaseStatus.SUBJECT_VERIFIED||
-          (selected.status===PrivacyCaseStatus.PLANNED&&planReview.data?.privacyCase?.caseId===selected.caseId&&
-            planReview.data.privacyCase.version===selected.version&&planReview.data.approvalRetentionDigest.length===32))&&<Button
+          (selected.status===PrivacyCaseStatus.PLANNED&&confirmedPlan?.privacyCase?.caseId===selected.caseId&&
+            confirmedPlan.privacyCase.version===selected.version&&confirmedPlan.approvalRetentionDigest.length===32))&&<Button
           disabled={caseRestrictions.busy||caseRestrictions.stale||!!caseRestrictions.error||caseRestrictionMutation.busy||caseRestrictionMutation.pending||!!caseRestrictions.data?.restrictions.some(r=>r.status==="active")}
           onClick={()=>void caseRestrictionMutation.runIntent(()=>prepareMutation(api.privacy.placeCommunicationRestriction,{
             restrictionId:caseRestrictionId,privacyCaseId:selected.caseId,expectedPrivacyCaseVersion:selected.version,
-            ...(selected.status===PrivacyCaseStatus.PLANNED&&selected.actionPlanId&&planReview.data?{approvedPlanId:selected.actionPlanId,approvedPlanDigest:planReview.data.planDigest,
+            ...(selected.status===PrivacyCaseStatus.PLANNED&&selected.actionPlanId&&confirmedPlan?{approvedPlanId:selected.actionPlanId,approvedPlanDigest:confirmedPlan.planDigest,
               scope:PrivacyRestrictionScope.PROCESSING_AND_COMMUNICATION}:{}),
             precondition:{idempotencyKey:caseRestrictionMutation.key}
           },caseRestrictionId),async()=>{setCaseRestrictionId(newId());await Promise.all([caseRestrictions.reload(),restrictions.reload()]);})}>{selected.status===PrivacyCaseStatus.PLANNED?"Ограничить коммуникации и обработку":"Исполнить ограничение коммуникаций по обращению"}</Button>}
@@ -568,14 +582,14 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
           },captureId),async()=>{await loadCapture(captureId);await capturedScope.run(signal=>api.privacy.getOwnPrivacyScopeCapture({captureId,compareCurrent:true},{signal}));setCaptureId(newId());setShowCaptured(true);})}>Сохранить состав и предварительный план</Button>
         <Button variant="secondary" disabled={capturedScope.busy||captureMutation.busy}
           onClick={()=>{setShowCaptured(true);void capturedScope.run(signal=>api.privacy.getOwnPrivacyScopeCapture({caseId:selected.caseId},{signal}));}}>Открыть последнее сохранённое наблюдение</Button>
-        {showCaptured&&capturedScope.data?.capture?.preview?.caseId===selected.caseId&&<Button variant="secondary"
+        {showCaptured&&confirmedCapture?.capture?.preview?.caseId===selected.caseId&&<Button variant="secondary"
           disabled={capturedScope.busy||captureMutation.busy}
-          onClick={()=>{const id=capturedScope.data?.capture?.captureId;if(id)void capturedScope.run(signal=>api.privacy.getOwnPrivacyScopeCapture({captureId:id,compareCurrent:true},{signal}));}}>
+          onClick={()=>{const id=confirmedCapture?.capture?.captureId;if(id)void capturedScope.run(signal=>api.privacy.getOwnPrivacyScopeCapture({captureId:id,compareCurrent:true},{signal}));}}>
           Сверить сохранённый состав с текущими данными
         </Button>}
         <QueryNotice query={capturedScope}/>
-        {showCaptured&&capturedScope.data?.capture?.preview?.caseId===selected.caseId&&capturedScope.data.comparison&&(()=>{
-          const comparison=capturedScope.data.comparison;
+        {showCaptured&&confirmedCapture?.capture?.preview?.caseId===selected.caseId&&confirmedCapture.comparison&&(()=>{
+          const comparison=confirmedCapture.comparison;
           return <Card title="Актуальность сохранённого состава">
             <p>{comparison.unchanged?"Изменений в наблюдаемом составе не обнаружено.":"Сохранённый состав изменился. Перед планированием требуется новое наблюдение."}</p>
             <p>Добавлено: {comparison.addedResources} · исчезло: {comparison.removedResources} · изменено: {comparison.changedResources}.</p>
@@ -587,21 +601,21 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
             {comparison.partialOwnerModuleIds.length>0&&<p>Неполные владельцы: {comparison.partialOwnerModuleIds.join(", ")}.</p>}
             {comparison.missingOwnerModuleIds.length>0&&<p>Отсутствующие владельцы: {comparison.missingOwnerModuleIds.join(", ")}.</p>}
             {comparison.scopeSnapshotCandidateId&&<p>Полный состав подтверждён повторной сверкой. Сформирован кандидат итогового состава; утверждение и исполнение не разрешены.</p>}
-            {comparison.scopeSnapshotCandidateId&&!capturedScope.data?.capture?.discoverySnapshotId&&<Button
+            {comparison.scopeSnapshotCandidateId&&!confirmedCapture?.capture?.discoverySnapshotId&&<Button
               disabled={captureMutation.busy||captureMutation.pending||capturedScope.busy}
-              onClick={()=>{const source=capturedScope.data?.capture?.captureId;if(source)void captureMutation.runIntent(()=>prepareMutation(api.privacy.captureOwnPrivacyScope,{
+              onClick={()=>{const source=confirmedCapture?.capture?.captureId;if(source)void captureMutation.runIntent(()=>prepareMutation(api.privacy.captureOwnPrivacyScope,{
                 captureId,caseId:selected.caseId,expectedCaseVersion:selected.version,finalizeFromCaptureId:source,
                 precondition:{idempotencyKey:captureMutation.key}
               },captureId),async()=>{await loadCapture(captureId);setCaptureId(newId());setShowCaptured(true);});}}>Зафиксировать полный состав данных</Button>}
             {!comparison.executionAuthorized&&<p>Сверка не разрешает исполнение полного плана.</p>}
           </Card>;
         })()}
-        {showCaptured&&!capturedScope.busy&&!capturedScope.error&&!capturedScope.data?.capture&&<p>Сохранённых наблюдений нет.</p>}
-        {capturedScope.data?.capture?.preview?.caseId===selected.caseId&&<p>Сохранённое наблюдение: {capturedScope.data.capture.captureId} · версия обращения {capturedScope.data.capture.preview.caseVersion.toString()}.</p>}
-        {showCaptured&&capturedScope.data?.capture?.preview?.caseId===selected.caseId&&capturedScope.data.capture.discoverySnapshotId&&<p>Полный состав сохранён: {capturedScope.data.capture.discoverySnapshotId}. План обработки и разрешение на исполнение ещё не сформированы.</p>}
-        {showCaptured&&capturedScope.data?.capture?.preview?.caseId===selected.caseId&&capturedScope.data.capture.discoverySnapshotId&&
+        {showCaptured&&!capturedScope.busy&&!capturedScope.error&&capturedScope.data&&!capturedScope.data.capture&&<p>Сохранённых наблюдений нет.</p>}
+        {confirmedCapture?.capture?.preview?.caseId===selected.caseId&&<p>Сохранённое наблюдение: {confirmedCapture.capture.captureId} · версия обращения {confirmedCapture.capture.preview.caseVersion.toString()}.</p>}
+        {showCaptured&&confirmedCapture?.capture?.preview?.caseId===selected.caseId&&confirmedCapture.capture.discoverySnapshotId&&<p>Полный состав сохранён: {confirmedCapture.capture.discoverySnapshotId}. План обработки и разрешение на исполнение ещё не сформированы.</p>}
+        {showCaptured&&confirmedCapture?.capture?.preview?.caseId===selected.caseId&&confirmedCapture.capture.discoverySnapshotId&&
           canWrite&&<form onChange={mutation.changed} onSubmit={e=>{
-            e.preventDefault();const data=new FormData(e.currentTarget);const discoveryCaptureId=capturedScope.data?.capture?.captureId;
+            e.preventDefault();const data=new FormData(e.currentTarget);const discoveryCaptureId=confirmedCapture?.capture?.captureId;
             if(discoveryCaptureId)void mutation.runIntent(()=>prepareMutation(api.privacy.submitOwnPrivacyPlanForApproval,{
               caseId:selected.caseId,discoveryCaptureId,jurisdictionCode:String(data.get("jurisdiction")??""),
               policyAuthorityReference:String(data.get("policyAuthority")??""),
@@ -613,10 +627,10 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
             <Button type="submit" disabled={mutation.busy||mutation.pending}>Сформировать план для утверждения</Button>
           </form>}
         {canWrite&&<MutationNotice state={captureMutation}/>}
-        {scope.error&&<p role="alert">{scope.error}</p>}
+        <QueryNotice query={scope}/>
         {displayedScope?.caseId===selected.caseId&&displayedScope.caseVersion===selected.version&&
-          <Card title={capturedScope.data?.capture?.discoverySnapshotId&&showCaptured?"Подтверждённый состав данных":showCaptured?"Сохранённый неполный состав":"Неполный предварительный состав"}>
-            <p>{showCaptured?"Показан сохранённый состав.":"Данные читаются из действующей CRM."} {capturedScope.data?.capture?.discoverySnapshotId&&showCaptured?"Состав зафиксирован; можно подготовить план действий.":"Проверьте и зафиксируйте состав перед утверждением плана."}</p>
+          <Card title={confirmedCapture?.capture?.discoverySnapshotId&&showCaptured?"Подтверждённый состав данных":showCaptured?"Сохранённый неполный состав":"Неполный предварительный состав"}>
+            <p>{showCaptured?"Показан сохранённый состав.":"Данные читаются из действующей CRM."} {confirmedCapture?.capture?.discoverySnapshotId&&showCaptured?"Состав зафиксирован; можно подготовить план действий.":"Проверьте и зафиксируйте состав перед утверждением плана."}</p>
             <p>Проверено владельцев: {displayedScope.owners.filter(owner=>!owner.partial).length} из {displayedScope.owners.length+displayedScope.missingOwnerModuleIds.length}.
               Данных: {displayedScope.resources.length}.</p>
             <ul>{displayedScope.owners.map(owner=><li key={owner.ownerModuleId}>
