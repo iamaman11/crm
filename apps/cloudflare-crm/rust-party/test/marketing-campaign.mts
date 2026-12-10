@@ -10,6 +10,7 @@ import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/c
 import {MarketingSegmentService} from "../../../../packages/client/gen/crm/sales/v2/marketing_segment_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import {PartyRelationshipService,RelationshipStatus} from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
 import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
@@ -198,6 +199,26 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   const control=await summary(campaignId,2n);
   assert.equal(control.find(c=>c.cohort===H.CONTROL)?.registeredAccounts,1);
   assert.equal(control.find(c=>c.cohort===H.SUPPRESSED)?.registeredAccounts,1);
+  for(const suffix of ["buyer1","buyer2"]){
+    const buyer=prefix+"-"+suffix,relationshipId=prefix+"-link-"+suffix;
+    await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId:buyer,kind:1,displayName:buyer,precondition:key()});
+    const rel={relationshipId,fromPartyId:b.partyId,toPartyId:buyer,type:{code:"buying_group",directionality:1,fromRole:"account",toRole:"buyer"},precondition:key()};
+    await fixtureRpc(dispatch,PartyRelationshipService.method.createPartyRelationship,admin,rel);
+    const groupEvent={...registration,partyId:buyer,sourceRecordId:prefix+"-"+suffix,occurredAtUnixNanos:BigInt(Date.now())*1000000n,precondition:key(),buyingGroupRelationship:{id:relationshipId,version:1n}};
+    assert.equal((await fixtureRpcError(dispatch,rpc.recordCampaignEvent,admin,{...groupEvent,accountId:a.accountId,precondition:key()})).status,400);
+    assert.equal((await fixtureRpcError(dispatch,rpc.recordCampaignEvent,admin,{...groupEvent,buyingGroupRelationship:{id:relationshipId,version:2n},precondition:key()})).status,400);
+    assert.equal((await fixtureRpcError(dispatch,rpc.recordCampaignEvent,admin,{...groupEvent,buyingGroupRelationship:undefined,precondition:key()})).status,400);
+    const registeredGroup=await fixtureRpc(dispatch,rpc.recordCampaignEvent,admin,groupEvent);
+    const g=(await fixtureRpc(dispatch,rpc.getCampaignEvent,viewer,{sourceSystem:groupEvent.sourceSystem,sourceRecordId:groupEvent.sourceRecordId,receiptIdempotencyKey:groupEvent.precondition.idempotencyKey})).body;
+    assert.equal(g.fact?.accountId,b.accountId);assert.equal(g.fact?.partyId,buyer);assert.equal(g.fact?.buyingGroupRelationship?.id,relationshipId);assert.equal(g.confirmedMutation?.originalRequestId,registeredGroup.body.receipt?.requestId);
+    await fixtureRpc(dispatch,PartyRelationshipService.method.updatePartyRelationship,admin,{relationshipId,status:RelationshipStatus.INACTIVE,precondition:{...key(),expectedVersion:1n}});
+    assert.equal((await fixtureRpcError(dispatch,rpc.recordCampaignEvent,admin,{...groupEvent,kind:E.ATTENDED,sourceRecordId:prefix+"-denied-"+suffix,precondition:key(),buyingGroupRelationship:{id:relationshipId,version:2n}})).status,400);
+    assert.equal((await fixtureRpc(dispatch,rpc.recordCampaignEvent,admin,groupEvent)).body.receipt?.replayed,true);
+  }
+  assert.equal((await summary(childId,3n)).find(c=>c.cohort===H.TREATMENT)?.registeredAccounts,1);
+  assert.equal((await fixtureRpc(dispatch,rpc.getCampaignDealAttribution,viewer,attributionRequest)).body.observedTouchCount,3);
+  assert.deepEqual(await sql("SELECT COUNT(DISTINCT party_id) n FROM crm_sales_campaign_events WHERE tenant=? AND campaign_id=? AND account_id=? AND buying_group_id IS NOT NULL","tenant-a",childId,b.accountId),[{n:2}]);
+  console.log(JSON.stringify({event:"crm.native.campaign-buying-group",result:"PASS",source_sha:sourceSha,two_buyers:true,same_account:true,source_version:true,inactive_denial:true,distinct_account:true,replay:true}));
   const adsId=prefix+"-ads";
   const adPlan={accountRef:"meta-fixture-account",startsAtUnixNanos:BigInt(Date.now())*1000000n,endsAtUnixNanos:BigInt(Date.now()+86400000)*1000000n,dailyLimitMinorUnits:5n,desiredStatus:Ad.DRAFT,creatives:[{creativeId:"variant-a",version:1n,title:"A",body:"Original A"},{creativeId:"variant-b",version:1n,title:"B",body:"Original B"}]};
   const adDefinition={...child.definition,campaignId:adsId,status:S.DRAFT,adPlan};

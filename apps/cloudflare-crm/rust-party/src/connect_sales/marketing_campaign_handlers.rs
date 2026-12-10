@@ -205,6 +205,20 @@ fn cost_projection(v: owner::Cost) -> Outcome<wire::CampaignCostFact> {
         ..Default::default()
     })
 }
+fn buying_group_ref(
+    id: Option<String>,
+    version: Option<String>,
+) -> Outcome<Option<wire::CampaignEditionRef>> {
+    match (id, version) {
+        (None, None) => Ok(None),
+        (Some(id), Some(version)) => Ok(Some(wire::CampaignEditionRef {
+            id,
+            version: version.parse().map_err(|_| invalid())?,
+            ..Default::default()
+        })),
+        _ => Err(invalid()),
+    }
+}
 fn event_projection(v: owner::EventFact) -> Outcome<wire::CampaignEventFact> {
     let campaign_version = v.campaign_version()?;
     let occurred_at_unix_nanos = v.occurred_at()?;
@@ -229,6 +243,7 @@ fn event_projection(v: owner::EventFact) -> Outcome<wire::CampaignEventFact> {
         occurred_at_unix_nanos,
         recorded_by: v.actor_identity,
         request_id: v.request_id,
+        buying_group_relationship: buying_group_ref(v.buying_group_id, v.buying_group_version)?.into(),
         ..Default::default()
     })
 }
@@ -258,6 +273,7 @@ fn lineage_projection(v: owner::Lineage) -> Outcome<wire::CampaignLineageFact> {
         enrollment_id: v.enrollment_id,
         task_id: v.task_id,
         deal_id: v.deal_id,
+        buying_group_relationship: buying_group_ref(v.buying_group_id, v.buying_group_version)?.into(),
         ..Default::default()
     })
 }
@@ -357,6 +373,7 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
                 source_system: input.source_system,
                 source_record_id: input.source_record_id,
                 occurred_at: input.occurred_at_unix_nanos,
+                buying_group_relationship: input.buying_group_relationship.as_option().map(edition),
             },
         )
         .await?;

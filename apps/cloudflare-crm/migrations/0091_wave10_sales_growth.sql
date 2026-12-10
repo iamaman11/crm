@@ -698,6 +698,8 @@ CREATE VIEW crm_sales_cadence_campaign_gate AS
 -- business event identity and the exact campaign edition are retained.
 CREATE TABLE crm_sales_campaign_events (
  tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ buying_group_id TEXT,
+ buying_group_version INTEGER CHECK(buying_group_version>0),
  campaign_id TEXT NOT NULL,
  campaign_version INTEGER NOT NULL,
  event_id TEXT NOT NULL,
@@ -714,6 +716,7 @@ CREATE TABLE crm_sales_campaign_events (
  PRIMARY KEY(tenant,source_system,source_record_id),
  UNIQUE(tenant,idem_key),
  UNIQUE(tenant,campaign_id,event_id,party_id,account_id,kind),
+ CHECK((buying_group_id IS NULL)=(buying_group_version IS NULL)),
  FOREIGN KEY(tenant,campaign_id,campaign_version) REFERENCES crm_sales_marketing_campaigns(tenant,campaign_id,version),
  FOREIGN KEY(tenant,party_id) REFERENCES crm_party_records(tenant,id),
  FOREIGN KEY(tenant,account_id) REFERENCES crm_account_records(tenant,id)
@@ -722,8 +725,22 @@ CREATE INDEX crm_sales_campaign_event_list ON crm_sales_campaign_events(tenant,c
 CREATE TRIGGER crm_sales_campaign_event_guard BEFORE INSERT ON crm_sales_campaign_events BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_sales_marketing_campaign_current c WHERE c.tenant=NEW.tenant
  AND c.campaign_id=NEW.campaign_id AND c.version=NEW.campaign_version
- AND EXISTS(SELECT 1 FROM json_each(c.state,'$.members') m WHERE json_extract(m.value,'$.source.party_id')=NEW.party_id
- AND json_extract(m.value,'$.source.account_id')=NEW.account_id))
+ AND EXISTS(SELECT 1 FROM json_each(c.state,'$.members') m WHERE json_extract(m.value,'$.source.account_id')=NEW.account_id
+ AND ((NEW.buying_group_id IS NULL AND json_extract(m.value,'$.source.party_id')=NEW.party_id)
+ OR (NEW.buying_group_id IS NOT NULL AND EXISTS(
+ SELECT 1 FROM crm_party_relationship_records r JOIN crm_account_records a ON a.tenant=r.tenant AND a.id=NEW.account_id
+ WHERE r.tenant=NEW.tenant AND r.id=NEW.buying_group_id AND r.version=NEW.buying_group_version
+ AND r.from_party=json_extract(m.value,'$.source.party_id') AND a.primary_party=r.from_party AND r.to_party=NEW.party_id
+ AND json_extract(r.state,'$.relationship_type.code')='buying_group'
+ AND json_extract(r.state,'$.relationship_type.directionality')='directional'
+ AND json_extract(r.state,'$.relationship_type.from_role')='account'
+ AND json_extract(r.state,'$.relationship_type.to_role')='buyer'
+ AND json_extract(r.state,'$.status')='active'
+ AND (json_extract(r.state,'$.valid_from_unix_nanos') IS NULL OR json_extract(r.state,'$.valid_from_unix_nanos')<=NEW.occurred_at)
+ AND (json_extract(r.state,'$.valid_until_unix_nanos') IS NULL OR json_extract(r.state,'$.valid_until_unix_nanos')>NEW.occurred_at)
+ AND (json_extract(r.state,'$.valid_from_unix_nanos') IS NULL OR json_extract(r.state,'$.valid_from_unix_nanos')<=CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000)
+ AND (json_extract(r.state,'$.valid_until_unix_nanos') IS NULL OR json_extract(r.state,'$.valid_until_unix_nanos')>CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000)
+ AND NOT EXISTS(SELECT 1 FROM crm_privacy_relationship_minimizations p WHERE p.tenant=r.tenant AND p.relationship_id=r.id))))))
  OR (NEW.kind='attended' AND NOT EXISTS(SELECT 1 FROM crm_sales_campaign_events r WHERE r.tenant=NEW.tenant
  AND r.campaign_id=NEW.campaign_id AND r.event_id=NEW.event_id AND r.party_id=NEW.party_id AND r.account_id=NEW.account_id
  AND r.kind='registered' AND r.occurred_at<=NEW.occurred_at))
@@ -745,23 +762,23 @@ END;
 CREATE VIEW crm_sales_campaign_lineage AS
  SELECT tenant,campaign_id,campaign_version,party_id,account_id,kind,occurred_at,
   'event:'||source_system||':'||source_record_id AS fact_id,source_system,source_record_id,
-  request_id,NULL AS enrollment_id,NULL AS task_id,NULL AS deal_id
+  request_id,NULL AS enrollment_id,NULL AS task_id,NULL AS deal_id,buying_group_id,buying_group_version
  FROM crm_sales_campaign_events
  UNION ALL
  SELECT e.tenant,e.campaign_id,e.campaign_version,e.party_id,e.account_id,'enrolled',e.started_at,
-  'enrollment:'||e.id,'crm.sales.cadence',e.id,h.request_id,e.id,NULL,e.deal_id
+  'enrollment:'||e.id,'crm.sales.cadence',e.id,h.request_id,e.id,NULL,e.deal_id,NULL,NULL
  FROM crm_sales_cadence_enrollments e JOIN crm_sales_cadence_enrollment_events h
  ON h.tenant=e.tenant AND h.enrollment_id=e.id AND h.version=1 WHERE e.campaign_id IS NOT NULL
  UNION ALL
  SELECT e.tenant,e.campaign_id,e.campaign_version,e.party_id,e.account_id,'task_prepared',json_extract(r.state,'$.created_at_unix_nanos'),
-  'task:'||f.task_id,'crm.activities.task',f.task_id,f.task_request_id,e.id,f.task_id,e.deal_id
+  'task:'||f.task_id,'crm.activities.task',f.task_id,f.task_request_id,e.id,f.task_id,e.deal_id,NULL,NULL
  FROM crm_sales_cadence_enrollments e JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.cadence_enrollment_id=e.id
  JOIN crm_purpose_contact_effects f ON f.tenant=i.tenant AND f.intent_id=i.id
  JOIN crm_activity_task_receipts r ON r.tenant=f.tenant AND r.key=f.task_id AND r.original_request_id=f.task_request_id
  WHERE e.campaign_id IS NOT NULL
  UNION ALL
  SELECT e.tenant,e.campaign_id,e.campaign_version,e.party_id,e.account_id,'deal_won',d.occurred_at_unix_nanos,
-  'deal:'||d.deal_id||':'||d.deal_version,'crm.sales.deal',d.deal_id||':'||d.deal_version,d.request_id,e.id,NULL,d.deal_id
+  'deal:'||d.deal_id||':'||d.deal_version,'crm.sales.deal',d.deal_id||':'||d.deal_version,d.request_id,e.id,NULL,d.deal_id,NULL,NULL
  FROM crm_sales_deal_events d JOIN crm_sales_cadence_enrollments e ON e.tenant=d.tenant AND e.deal_id=d.deal_id
  WHERE e.campaign_id IS NOT NULL AND d.action='closed' AND d.status='won' AND d.occurred_at_unix_nanos>=e.started_at
  AND e.id=(SELECT x.id FROM crm_sales_cadence_enrollments x WHERE x.tenant=e.tenant AND x.campaign_id=e.campaign_id

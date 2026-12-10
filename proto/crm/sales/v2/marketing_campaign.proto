@@ -182,6 +182,8 @@ message CampaignEventFact {
   int64 occurred_at_unix_nanos = 9;
   string recorded_by = 10;
   string request_id = 11;
+  // Original Party Relationship owner, not a second buying-group directory.
+  CampaignEditionRef buying_group_relationship = 12;
 }
 
 message RecordCampaignEventRequest {
@@ -194,6 +196,7 @@ message RecordCampaignEventRequest {
   string source_record_id = 7;
   int64 occurred_at_unix_nanos = 8;
   crm.core.v2.MutationPrecondition precondition = 9;
+  CampaignEditionRef buying_group_relationship = 10;
 }
 
 message RecordCampaignEventResponse {
@@ -231,6 +234,7 @@ message CampaignLineageFact {
   optional string enrollment_id = 11;
   optional string task_id = 12;
   optional string deal_id = 13;
+  CampaignEditionRef buying_group_relationship = 14;
 }
 message ListCampaignLineageRequest {
   string campaign_id = 1;

@@ -1,7 +1,7 @@
 //! Original Sales campaign editions, pinned to retained source versions.
-use super::{access::Actor, bind, marketing_segments, now_nanos, sales_cadences};
+use super::{access::Actor, bind, marketing_segments, now_nanos, party_relationships, sales_cadences};
 use connectrpc::ConnectError;
-use crm_sales::campaign::{Budget, CampaignDefinition, CampaignVersion};
+use crm_sales::campaign::{Budget, CampaignDefinition, CampaignVersion, EditionRef};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasm_bindgen::JsValue;
@@ -442,6 +442,7 @@ pub(super) struct EventInput {
     pub source_system: String,
     pub source_record_id: String,
     pub occurred_at: i64,
+    pub buying_group_relationship: Option<EditionRef>,
 }
 #[derive(Deserialize)]
 pub(super) struct EventFact {
@@ -454,12 +455,14 @@ pub(super) struct EventFact {
     pub source_system: String,
     pub source_record_id: String,
     pub occurred_at: String,
+    pub buying_group_id: Option<String>,
+    pub buying_group_version: Option<String>,
     pub actor_identity: String,
     pub request_id: String,
     idem_key: String,
     command_digest: String,
 }
-const EVENT: &str = "campaign_id,CAST(campaign_version AS TEXT) campaign_version,event_id,party_id,account_id,kind,source_system,source_record_id,CAST(occurred_at AS TEXT) occurred_at,actor_identity,request_id,idem_key,command_digest";
+const EVENT: &str = "campaign_id,CAST(campaign_version AS TEXT) campaign_version,event_id,party_id,account_id,kind,source_system,source_record_id,CAST(occurred_at AS TEXT) occurred_at,buying_group_id,CAST(buying_group_version AS TEXT) buying_group_version,actor_identity,request_id,idem_key,command_digest";
 impl EventFact {
     pub fn campaign_version(&self) -> Result<i64> {
         self.campaign_version.parse().map_err(|_| storage())
@@ -526,11 +529,33 @@ pub(super) async fn record_event(
     let campaign = get(db, tenant, &input.campaign_id, None)
         .await?
         .ok_or_else(missing)?;
-    if !campaign
+    let member = campaign
         .members
         .iter()
-        .any(|m| m.source.party_id == input.party_id && m.source.account_id == input.account_id)
-    {
+        .find(|m| m.source.account_id == input.account_id)
+        .ok_or_else(invalid)?;
+    if let Some(link) = &input.buying_group_relationship {
+        link.validate().map_err(|_| invalid())?;
+        let relation = party_relationships::load(db, tenant, &link.id)
+            .await
+            .map_err(|_| storage())?
+            .ok_or_else(invalid)?;
+        let typ = relation.relationship_type();
+        if relation.version() != link.version
+            || relation.from_party_ref().as_str() != member.source.party_id
+            || relation.to_party_ref().as_str() != input.party_id
+            || typ.code() != "buying_group"
+            || typ.from_role() != "account"
+            || typ.to_role() != "buyer"
+            || !relation.is_effective_at(input.occurred_at)
+            || !relation.is_effective_at(now_nanos())
+            || party_relationships::privacy_minimized(db, tenant, &link.id)
+                .await
+                .map_err(|_| storage())?
+        {
+            return Err(invalid());
+        }
+    } else if member.source.party_id != input.party_id {
         return Err(invalid());
     }
     if input.kind == EventKind::Attended {
@@ -544,8 +569,8 @@ pub(super) async fn record_event(
             return Err(conflict());
         }
     }
-    let write=bind(db,"INSERT INTO crm_sales_campaign_events(tenant,campaign_id,campaign_version,event_id,party_id,account_id,kind,source_system,source_record_id,occurred_at,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,CAST(? AS INTEGER),?,?,?,?,?,?,CAST(? AS INTEGER),?,?,?,?) ON CONFLICT DO NOTHING",
-        &[j(tenant),j(&input.campaign_id),n(campaign.version),j(&input.event_id),j(&input.party_id),j(&input.account_id),j(input.kind.code()),j(&input.source_system),j(&input.source_record_id),n(input.occurred_at),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d)]).map_err(|_|storage())?.run().await;
+    let write=bind(db,"INSERT INTO crm_sales_campaign_events(tenant,campaign_id,campaign_version,event_id,party_id,account_id,kind,source_system,source_record_id,occurred_at,actor_identity,request_id,idem_key,command_digest,buying_group_id,buying_group_version) VALUES(?,?,CAST(? AS INTEGER),?,?,?,?,?,?,CAST(? AS INTEGER),?,?,?,?,?,CAST(? AS INTEGER)) ON CONFLICT DO NOTHING",
+        &[j(tenant),j(&input.campaign_id),n(campaign.version),j(&input.event_id),j(&input.party_id),j(&input.account_id),j(input.kind.code()),j(&input.source_system),j(&input.source_record_id),n(input.occurred_at),j(&op.actor.identity),j(op.request_id),j(op.key),j(&d),opt(input.buying_group_relationship.as_ref().map(|r|r.id.as_str())),input.buying_group_relationship.as_ref().map_or(JsValue::NULL,|r|n(r.version))]).map_err(|_|storage())?.run().await;
     if let Some(saved) = event_receipt(db, tenant, op.key).await? {
         return saved.check(&d);
     }
@@ -572,6 +597,8 @@ pub(super) struct Lineage {
     pub enrollment_id: Option<String>,
     pub task_id: Option<String>,
     pub deal_id: Option<String>,
+    pub buying_group_id: Option<String>,
+    pub buying_group_version: Option<String>,
 }
 impl Lineage {
     pub fn campaign_version(&self) -> Result<i64> {
@@ -606,7 +633,7 @@ pub(super) async fn lineage(
         }
         (at, fact)
     };
-    let mut values=bind(db,"SELECT fact_id,campaign_id,CAST(campaign_version AS TEXT) campaign_version,party_id,account_id,kind,CAST(occurred_at AS TEXT) occurred_at,source_system,source_record_id,request_id,enrollment_id,task_id,deal_id FROM crm_sales_campaign_lineage WHERE tenant=?1 AND campaign_id=?2 AND (?3 IS NULL OR party_id=?3) AND (occurred_at>CAST(?4 AS INTEGER) OR (occurred_at=CAST(?4 AS INTEGER) AND fact_id>?5)) ORDER BY occurred_at,fact_id LIMIT ?6",
+    let mut values=bind(db,"SELECT fact_id,campaign_id,CAST(campaign_version AS TEXT) campaign_version,party_id,account_id,kind,CAST(occurred_at AS TEXT) occurred_at,source_system,source_record_id,request_id,enrollment_id,task_id,deal_id,buying_group_id,CAST(buying_group_version AS TEXT) buying_group_version FROM crm_sales_campaign_lineage WHERE tenant=?1 AND campaign_id=?2 AND (?3 IS NULL OR party_id=?3) AND (occurred_at>CAST(?4 AS INTEGER) OR (occurred_at=CAST(?4 AS INTEGER) AND fact_id>?5)) ORDER BY occurred_at,fact_id LIMIT ?6",
         &[j(tenant),j(campaign),opt(party),n(at),j(fact),JsValue::from_f64(f64::from(size+1))]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Lineage>().map_err(|_|storage())?;
     let more = values.len() > size as usize;
     values.truncate(size as usize);
@@ -645,14 +672,14 @@ pub(super) async fn cohort_summary(
     bind(db, "WITH groups(cohort) AS (VALUES('control'),('treatment'),('suppressed')),
       members AS (SELECT json_extract(m.value,'$.cohort') cohort,json_extract(m.value,'$.source.account_id') account_id,json_extract(m.value,'$.source.party_id') party_id
        FROM crm_sales_marketing_campaigns c,json_each(c.state,'$.members') m WHERE c.tenant=?1 AND c.campaign_id=?2 AND c.version=CAST(?3 AS INTEGER)),
-      facts AS (SELECT account_id,party_id,kind FROM crm_sales_campaign_lineage WHERE tenant=?1 AND campaign_id=?2 AND campaign_version=CAST(?3 AS INTEGER))
+      facts AS (SELECT account_id,kind FROM crm_sales_campaign_lineage WHERE tenant=?1 AND campaign_id=?2 AND campaign_version=CAST(?3 AS INTEGER))
       SELECT g.cohort,COUNT(DISTINCT m.account_id) accounts,
        COUNT(DISTINCT CASE WHEN f.kind='registered' THEN m.account_id END) registered_accounts,
        COUNT(DISTINCT CASE WHEN f.kind='attended' THEN m.account_id END) attended_accounts,
        COUNT(DISTINCT CASE WHEN f.kind='enrolled' THEN m.account_id END) enrolled_accounts,
        COUNT(DISTINCT CASE WHEN f.kind='task_prepared' THEN m.account_id END) task_prepared_accounts,
        COUNT(DISTINCT CASE WHEN f.kind='deal_won' THEN m.account_id END) linked_won_accounts
-      FROM groups g LEFT JOIN members m ON m.cohort=g.cohort LEFT JOIN facts f ON f.account_id=m.account_id AND f.party_id=m.party_id
+      FROM groups g LEFT JOIN members m ON m.cohort=g.cohort LEFT JOIN facts f ON f.account_id=m.account_id
       GROUP BY g.cohort ORDER BY CASE g.cohort WHEN 'control' THEN 0 WHEN 'treatment' THEN 1 ELSE 2 END",
       &[j(tenant),j(campaign),n(version)]).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<CohortSummary>().map_err(|_|storage())
 }
@@ -663,7 +690,7 @@ pub(super) struct Attribution {
     pub last: Option<Lineage>,
     pub count: u32,
 }
-const LINEAGE_FIELDS: &str = "fact_id,campaign_id,CAST(campaign_version AS TEXT) campaign_version,party_id,account_id,kind,CAST(occurred_at AS TEXT) occurred_at,source_system,source_record_id,request_id,enrollment_id,task_id,deal_id";
+const LINEAGE_FIELDS: &str = "fact_id,campaign_id,CAST(campaign_version AS TEXT) campaign_version,party_id,account_id,kind,CAST(occurred_at AS TEXT) occurred_at,source_system,source_record_id,request_id,enrollment_id,task_id,deal_id,buying_group_id,CAST(buying_group_version AS TEXT) buying_group_version";
 pub(super) async fn deal_attribution(
     db: &D1Database,
     tenant: &str,
