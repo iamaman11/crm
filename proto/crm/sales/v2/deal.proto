@@ -1454,6 +1454,13 @@ enum SalesReportDeliveryOutcome {
   SALES_REPORT_DELIVERY_OUTCOME_RELEASED = 2;
   SALES_REPORT_DELIVERY_OUTCOME_EXCLUDED = 3;
 }
+enum SalesReportDeliveryExclusionReason {
+  SALES_REPORT_DELIVERY_EXCLUSION_REASON_UNSPECIFIED = 0;
+  SALES_REPORT_DELIVERY_EXCLUSION_REASON_REVOKED = 1;
+  SALES_REPORT_DELIVERY_EXCLUSION_REASON_MEMBERSHIP_INACTIVE = 2;
+  SALES_REPORT_DELIVERY_EXCLUSION_REASON_MEMBERSHIP_CHANGED = 3;
+  SALES_REPORT_DELIVERY_EXCLUSION_REASON_REPORT_SCOPE = 4;
+}
 message SalesReportDelivery {
   string delivery_id = 1;
   string report_id = 2;
@@ -1463,6 +1470,8 @@ message SalesReportDelivery {
   SalesReportDeliveryOutcome outcome = 6;
   optional int64 processed_at_unix_nanos = 7;
   string original_request_id = 8;
+  // Immutable reason observed at dispatch, not a reconstruction from current rights.
+  SalesReportDeliveryExclusionReason exclusion_reason = 9;
 }
 message ScheduleSalesReportDeliveryRequest {
   string delivery_id = 1;

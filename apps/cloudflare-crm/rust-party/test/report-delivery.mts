@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {DealService,SalesReportDeliveryOutcome as Outcome} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {DealService,SalesReportDeliveryOutcome as Outcome,SalesReportDeliveryExclusionReason as Reason} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {MemberService,MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -45,10 +45,16 @@ export async function verifyScheduledReportDelivery({dispatch,sql,admin,viewer,s
   assert.equal(outcome.get(positive.deliveryId),"released");
   assert.equal(outcome.get(staleIntent.deliveryId),"excluded");
   assert.equal(outcome.get(revoked.id),"excluded");
-  assert.equal((await fixtureRpc(dispatch,sales.listSalesReportDeliveries,admin,{reportId:revoked.report_id})).body.deliveries.find(row=>row.deliveryId===revoked.id)?.outcome,Outcome.EXCLUDED);
+  const revokedResult=(await fixtureRpc(dispatch,sales.listSalesReportDeliveries,admin,{reportId:revoked.report_id})).body.deliveries.find(row=>row.deliveryId===revoked.id);
+  assert.equal(revokedResult?.outcome,Outcome.EXCLUDED);
+  assert.equal(revokedResult?.exclusionReason,Reason.REVOKED);
+  const adminHistory=(await fixtureRpc(dispatch,sales.listSalesReportDeliveries,admin,{reportId})).body.deliveries;
+  assert.equal(adminHistory.find(row=>row.deliveryId===staleIntent.deliveryId)?.exclusionReason,Reason.MEMBERSHIP_CHANGED);
+  assert.equal(adminHistory.find(row=>row.deliveryId===positive.deliveryId)?.exclusionReason,Reason.UNSPECIFIED);
   const received=(await fixtureRpc(dispatch,sales.listSalesReportDeliveries,viewer,{reportId})).body.deliveries;
   assert.deepEqual(received.map(row=>row.deliveryId),[positive.deliveryId]);
   assert.equal(received[0]?.outcome,Outcome.RELEASED);
+  assert.equal(received[0]?.exclusionReason,Reason.UNSPECIFIED);
   const inbox=(await fixtureRpc(dispatch,sales.listSalesReportDeliveries,viewer,{page:{pageSize:1}})).body;
   assert.deepEqual(inbox.deliveries.map(row=>row.deliveryId),[positive.deliveryId]);
   assert.equal(inbox.pageInfo?.nextPageToken??"","");

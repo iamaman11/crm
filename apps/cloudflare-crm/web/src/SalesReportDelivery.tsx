@@ -1,12 +1,13 @@
 import {useCallback,useState} from "react";
 import {Button,SelectField,TextField,ScrollTable} from "@ultimate-crm/ui";
-import {MemberRole,SalesReportDeliveryOutcome} from "@ultimate-crm/client/cloudflare";
+import {MemberRole,SalesReportDeliveryOutcome,SalesReportDeliveryExclusionReason} from "@ultimate-crm/client/cloudflare";
 import type {SalesPerformanceReport} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice} from "./hooks";
 import {allMembers,humanMember} from "./memberCatalog";
 
 const label=(outcome:SalesReportDeliveryOutcome)=>outcome===SalesReportDeliveryOutcome.PENDING?"Ожидает срока":outcome===SalesReportDeliveryOutcome.RELEASED?"Выдана ссылка":outcome===SalesReportDeliveryOutcome.EXCLUDED?"Исключён при проверке прав":"Неизвестно";
+const reasonLabel=(reason:SalesReportDeliveryExclusionReason)=>reason===SalesReportDeliveryExclusionReason.REVOKED?"Доступ к отчёту отозван":reason===SalesReportDeliveryExclusionReason.MEMBERSHIP_INACTIVE?"Членство неактивно или недоступно":reason===SalesReportDeliveryExclusionReason.MEMBERSHIP_CHANGED?"Редакция членства изменилась":reason===SalesReportDeliveryExclusionReason.REPORT_SCOPE?"Получатель вне области доступа отчёта":"—";
 const stamp=(value:bigint)=>new Date(Number(value/1000000n)).toISOString();
 
 export function SalesReportDelivery({report,isAdmin,revoked}:{report:SalesPerformanceReport;isAdmin:boolean;revoked:string[]}){
@@ -50,8 +51,8 @@ export function SalesReportDelivery({report,isAdmin,revoked}:{report:SalesPerfor
     <MutationNotice state={mutation}/>
     <Button variant="secondary" disabled={list.busy} onClick={()=>void list.reload()}>Обновить результаты выдачи</Button>
     <QueryNotice query={list}/>
-    {rows&&<ScrollTable label="Результаты выдачи отчёта"><table><thead><tr>{isAdmin&&<th>Получатель</th>}<th>Срок UTC</th><th>Результат</th><th>Обработано UTC</th></tr></thead><tbody>
-      {rows.map(row=><tr key={row.deliveryId}>{isAdmin&&<td>{row.recipientEmail}</td>}<td>{stamp(row.dueAtUnixNanos)}</td><td>{label(row.outcome)}</td><td>{row.processedAtUnixNanos===undefined?"—":stamp(row.processedAtUnixNanos)}</td></tr>)}
+    {rows&&<ScrollTable label="Результаты выдачи отчёта"><table><thead><tr>{isAdmin&&<th>Получатель</th>}<th>Срок UTC</th><th>Результат</th>{isAdmin&&<th>Причина исключения</th>}<th>Обработано UTC</th></tr></thead><tbody>
+      {rows.map(row=><tr key={row.deliveryId}>{isAdmin&&<td>{row.recipientEmail}</td>}<td>{stamp(row.dueAtUnixNanos)}</td><td>{label(row.outcome)}</td>{isAdmin&&<td>{reasonLabel(row.exclusionReason)}</td>}<td>{row.processedAtUnixNanos===undefined?"—":stamp(row.processedAtUnixNanos)}</td></tr>)}
     </tbody></table>{rows.length===0&&<p>Нет доступных записей выдачи.</p>}</ScrollTable>}
     {cursor&&<Button variant="secondary" onClick={()=>setCursor("")}>Первая страница выдачи</Button>}
     {list.data?.pageInfo?.nextPageToken&&<Button variant="secondary" onClick={()=>setCursor(list.data?.pageInfo?.nextPageToken??"")}>Следующая страница выдачи</Button>}

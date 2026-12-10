@@ -15,7 +15,7 @@ type Failure = d1_write::OwnerFailure;
 // addressed grant through this delivery path.
 const ELIGIBLE: &str = "m.active=1 AND m.role IN ('admin','viewer') AND m.version=i.member_version AND m.email NOT LIKE 'service:%' AND ((COALESCE(json_extract(r.state,'$.admin_only'),0)=1 AND m.role='admin') OR (COALESCE(json_extract(r.state,'$.admin_only'),0)=0 AND ((json_extract(r.state,'$.recipient_email') IS NULL AND COALESCE(json_array_length(r.state,'$.recipients'),0)=0) OR (m.email=json_extract(r.state,'$.recipient_email') AND m.version=json_extract(r.state,'$.recipient_member_version')) OR EXISTS(SELECT 1 FROM json_each(r.state,'$.recipients') x WHERE json_extract(x.value,'$.email')=m.email AND json_extract(x.value,'$.member_version')=m.version)))) AND NOT EXISTS(SELECT 1 FROM crm_sales_performance_recipient_revocations v WHERE v.tenant=i.tenant AND v.report_id=i.report_id AND v.recipient_email=i.recipient_email)";
 
-const FIELDS: &str = "i.id,i.report_id,i.recipient_email,CAST(i.member_version AS TEXT) member_version,CAST(i.due_at AS TEXT) due_at,i.request_id,i.idem_digest,COALESCE(o.outcome,'pending') outcome,CAST(o.processed_at AS TEXT) processed_at";
+const FIELDS: &str = "i.id,i.report_id,i.recipient_email,CAST(i.member_version AS TEXT) member_version,CAST(i.due_at AS TEXT) due_at,i.request_id,i.idem_digest,COALESCE(o.outcome,'pending') outcome,CAST(o.processed_at AS TEXT) processed_at,COALESCE(o.exclusion_reason,'none') exclusion_reason";
 
 #[derive(Deserialize)]
 pub(super) struct Delivery {
@@ -28,6 +28,7 @@ pub(super) struct Delivery {
     pub idem_digest: String,
     pub outcome: String,
     pub processed_at: Option<String>,
+    pub exclusion_reason: String,
 }
 
 pub(super) struct Intent<'a> {
@@ -145,7 +146,7 @@ pub(super) async fn schedule(
 #[cfg(feature = "native")]
 pub(super) async fn dispatch(db: &D1Database, now: i64) -> Result<()> {
     let sql = format!(
-        "INSERT INTO crm_sales_report_delivery_outcomes(tenant,delivery_id,outcome,processed_at) SELECT i.tenant,i.id,CASE WHEN {ELIGIBLE} THEN 'released' ELSE 'excluded' END,CAST(?1 AS INTEGER) FROM crm_sales_report_delivery_intents i JOIN crm_sales_performance_reports r ON r.tenant=i.tenant AND r.id=i.report_id LEFT JOIN crm_users m ON m.tenant_id=i.tenant AND m.email=i.recipient_email WHERE i.due_at<=CAST(?1 AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_report_delivery_outcomes o WHERE o.tenant=i.tenant AND o.delivery_id=i.id) ORDER BY i.due_at,i.tenant,i.id LIMIT 50 ON CONFLICT DO NOTHING"
+        "INSERT INTO crm_sales_report_delivery_outcomes(tenant,delivery_id,outcome,processed_at,exclusion_reason) SELECT i.tenant,i.id,CASE WHEN {ELIGIBLE} THEN 'released' ELSE 'excluded' END,CAST(?1 AS INTEGER),CASE WHEN {ELIGIBLE} THEN 'none' WHEN EXISTS(SELECT 1 FROM crm_sales_performance_recipient_revocations v WHERE v.tenant=i.tenant AND v.report_id=i.report_id AND v.recipient_email=i.recipient_email) THEN 'revoked' WHEN m.email IS NULL OR m.active<>1 OR m.role NOT IN ('admin','viewer') OR m.email LIKE 'service:%' THEN 'membership_inactive' WHEN m.version<>i.member_version THEN 'membership_changed' ELSE 'report_scope' END FROM crm_sales_report_delivery_intents i JOIN crm_sales_performance_reports r ON r.tenant=i.tenant AND r.id=i.report_id LEFT JOIN crm_users m ON m.tenant_id=i.tenant AND m.email=i.recipient_email WHERE i.due_at<=CAST(?1 AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_report_delivery_outcomes o WHERE o.tenant=i.tenant AND o.delivery_id=i.id) ORDER BY i.due_at,i.tenant,i.id LIMIT 50 ON CONFLICT DO NOTHING"
     );
     let result = bind(db, &sql, &[JsValue::from_str(&now.to_string())])?
         .run()

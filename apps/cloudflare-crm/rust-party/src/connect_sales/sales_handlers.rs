@@ -100,6 +100,23 @@ fn delivery_wire(
             ));
         }
     };
+    use sale_wire::SalesReportDeliveryExclusionReason as Reason;
+    let exclusion_reason = match (row.outcome.as_str(), row.exclusion_reason.as_str()) {
+        ("pending" | "released", "none") => Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_UNSPECIFIED,
+        ("excluded", "revoked") => Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_REVOKED,
+        ("excluded", "membership_inactive") => {
+            Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_MEMBERSHIP_INACTIVE
+        }
+        ("excluded", "membership_changed") => {
+            Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_MEMBERSHIP_CHANGED
+        }
+        ("excluded", "report_scope") => Reason::SALES_REPORT_DELIVERY_EXCLUSION_REASON_REPORT_SCOPE,
+        _ => {
+            return Err(ConnectError::internal(
+                "SALES_REPORT_DELIVERY_STATE_INVALID",
+            ));
+        }
+    };
     Ok(sale_wire::SalesReportDelivery {
         delivery_id: row.id,
         report_id: row.report_id,
@@ -107,6 +124,7 @@ fn delivery_wire(
         recipient_member_version: row.member_version.parse().map_err(invalid)?,
         due_at_unix_nanos: row.due_at.parse().map_err(invalid)?,
         outcome: outcome.into(),
+        exclusion_reason: exclusion_reason.into(),
         processed_at_unix_nanos: row
             .processed_at
             .map(|value| value.parse())

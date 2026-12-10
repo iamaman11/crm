@@ -101,6 +101,9 @@ CREATE TABLE crm_sales_report_delivery_outcomes (
  tenant TEXT NOT NULL, delivery_id TEXT NOT NULL,
  outcome TEXT NOT NULL CHECK(outcome IN ('released','excluded')),
  processed_at INTEGER NOT NULL CHECK(processed_at>0),
+ exclusion_reason TEXT NOT NULL CHECK(
+  (outcome='released' AND exclusion_reason='none') OR
+  (outcome='excluded' AND exclusion_reason IN ('revoked','membership_inactive','membership_changed','report_scope'))),
  PRIMARY KEY(tenant,delivery_id),
  FOREIGN KEY(tenant,delivery_id) REFERENCES crm_sales_report_delivery_intents(tenant,id)
 );
