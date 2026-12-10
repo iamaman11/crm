@@ -60,11 +60,13 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const ruleRows=await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,autoTitle);
    assert.equal(ruleRows.length,1);
    const autoRuleId=string(ruleRows[0]?.id);
-   // The isolated browser tenant has exactly one published rule.
-   const executeButton=page.getByRole("region",{name:"Правила автоматизации"})
-     .getByRole("button",{name:"Выполнить для взаимодействия",exact:true});
+   // Other browser scenarios may publish disabled fixtures in this tenant.
+   // Operate on the exact rule confirmed by the original D1 readback.
+   const exactRule=page.getByRole("region",{name:"Правило "+autoRuleId,exact:true});
+   await expect(exactRule).toHaveCount(1);
+   const executeButton=exactRule.getByRole("button",{name:"Выполнить для взаимодействия",exact:true});
    await expect(executeButton).toHaveCount(1);
-   const preview=page.getByRole("region",{name:"Симуляция правила"});
+   const preview=exactRule.getByRole("region",{name:"Симуляция правила",exact:true});
    await preview.getByRole("button",{name:"Симуляция правила",exact:true}).click();
    await expect(preview.getByLabel("Взаимодействие для симуляции")).toHaveValue(sourceId);
    await preview.getByRole("button",{name:"Проверить без записи",exact:true}).click();
