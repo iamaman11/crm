@@ -1,4 +1,5 @@
 import {useCallback,useState} from "react";
+import {SharedContactKind} from "@ultimate-crm/client/cloudflare";
 import {Button,Card,FeedbackPanel,FormGrid,PageHeader,SelectField} from "@ultimate-crm/ui";
 import {api,field,newId} from "./api";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
@@ -13,6 +14,7 @@ const referenceLabels:Record<string,string>={account:"Клиенты",contact_po
 
 export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
   const [cursor,setCursor]=useState("");
+  const [contactKind,setContactKind]=useState(SharedContactKind.EMAIL);
   const [selectedCandidate,setSelectedCandidate]=useState("");
   const [reviewAttested,setReviewAttested]=useState(false);
   const [mergeSource,setMergeSource]=useState("");
@@ -24,7 +26,7 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
   const comparison=useReadAction<Awaited<ReturnType<typeof api.identityResolution.compareParties>>>();
   const referenceHistory=useReadAction<Awaited<ReturnType<typeof api.identityResolution.getMergeOperation>>>();
   const [referenceOperationId,setReferenceOperationId]=useState("");
-  const candidates=useQuery(useCallback((signal:AbortSignal)=>api.identityResolution.findSharedEmailCandidates({page:{pageSize:25,pageToken:cursor}},{signal}),[cursor]));
+  const candidates=useQuery(useCallback((signal:AbortSignal)=>api.identityResolution.findSharedEmailCandidates({contactKind,page:{pageSize:25,pageToken:cursor}},{signal}),[cursor,contactKind]));
   const activeCandidate=candidates.data?.candidates.find(c=>
     c.firstContactPointId+":"+c.secondContactPointId===selectedCandidate);
   const reviewFirst=activeCandidate?.firstParty?.partyId??comparison.data?.firstParty?.partyId??"";
@@ -137,7 +139,7 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
       "совпадает (не доказательство личности)":"различается"}.
   </p>;
   return <>
-    <PageHeader title="Качество и совпадения" description="Проверки помогают заметить проблему. Совпадение email не подтверждает личность и не объединяет записи."/>
+    <PageHeader title="Качество и совпадения" description="Проверки помогают заметить проблему. Совпадение email или телефона не подтверждает личность и не объединяет записи."/>
     <Card title="Проверить имя"><form onSubmit={e=>{
       e.preventDefault();const data=new FormData(e.currentTarget);
       void quality.run(signal=>api.dataQuality.evaluatePartyName({partyId:field(data,"partyId")},{signal}));
@@ -215,7 +217,7 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
             "Для объединения требуется подтверждённое и актуальное решение."}</p>}
         <label><input type="checkbox" checked={confirmedIdentity}
           onChange={e=>{setConfirmedIdentity(e.target.checked);mergeMutation.changed();}}/>
-          Я вручную проверил личность/организацию и подтверждаю, что это дубликат; совпадение email не является достаточным основанием.</label>{" "}
+          Я вручную проверил личность/организацию и подтверждаю, что это дубликат; совпадение контакта не является достаточным основанием.</label>{" "}
         <Button disabled={!confirmedIdentity||!source||!survivor||
           !reviewAllowsMerge||mergeMutation.busy||mergeMutation.pending}
           onClick={recordMerge}>Подтвердить объединение</Button>
@@ -268,7 +270,13 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
       </li>)}</ul>
       <MutationNotice state={unmergeMutation}/>
     </Card>}
-    <Card title="Совпадающие email"><QueryNotice query={candidates}/>
+    <Card title={contactKind===SharedContactKind.EMAIL?"Совпадающие email":"Совпадающие телефоны"}>
+      <SelectField label="Тип совпадения" value={String(contactKind)} onChange={event=>{
+        setContactKind(event.target.value===String(SharedContactKind.PHONE)?SharedContactKind.PHONE:SharedContactKind.EMAIL);
+        setCursor("");setSelectedCandidate("");setReviewAttested(false);setConfirmedIdentity(false);setMergeSource("");
+      }}><option value={String(SharedContactKind.EMAIL)}>Email</option><option value={String(SharedContactKind.PHONE)}>Телефон</option></SelectField>
+      <p>Один номер может принадлежать нескольким разным организациям. Сверьте исходные карточки; подтверждение контакта не подтверждает тождество участников.</p>
+      <QueryNotice query={candidates}/>
       <ul>{candidates.data?.candidates.map(c=>{
         const key=c.firstContactPointId+":"+c.secondContactPointId;
         return <li key={key}>

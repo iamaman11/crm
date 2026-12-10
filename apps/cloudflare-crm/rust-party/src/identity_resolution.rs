@@ -66,11 +66,16 @@ pub(super) async fn candidates_typed(
     tenant: &str,
     after: (&str, &str),
     size: usize,
+    kind: ContactPointKind,
 ) -> Result<std::result::Result<Vec<Candidate>, CandidateError>> {
     let now = now_nanos();
     let now_text = now.to_string();
-    let rows = bind(
-        db,
+    let kind_literal = match kind {
+        ContactPointKind::Email => "email",
+        ContactPointKind::Phone => "phone",
+        _ => return Ok(Err(CandidateError::SourceChanged)),
+    };
+    let query = format!(
         "WITH witnesses AS (
           SELECT a.state AS first_state,b.state AS second_state,
             a.party_id AS first_party,b.party_id AS second_party,
@@ -82,8 +87,8 @@ pub(super) async fn candidates_typed(
             ON b.tenant=a.tenant AND a.party_id<b.party_id
             AND json_extract(a.state,'$.normalized_value')=json_extract(b.state,'$.normalized_value')
           WHERE a.tenant=? AND (a.party_id,b.party_id)>(?,?)
-            AND json_extract(a.state,'$.kind')='email' AND json_extract(a.state,'$.status')='active'
-            AND json_extract(b.state,'$.kind')='email' AND json_extract(b.state,'$.status')='active'
+            AND json_extract(a.state,'$.kind')='{kind_literal}' AND json_extract(a.state,'$.status')='active'
+            AND json_extract(b.state,'$.kind')='{kind_literal}' AND json_extract(b.state,'$.status')='active'
             AND (json_extract(a.state,'$.valid_from_unix_nanos') IS NULL OR
                  json_extract(a.state,'$.valid_from_unix_nanos')<=CAST(? AS INTEGER))
             AND (json_extract(a.state,'$.valid_until_unix_nanos') IS NULL OR
@@ -100,7 +105,11 @@ pub(super) async fn candidates_typed(
           q.state AS second_party_state FROM page
           LEFT JOIN crm_party_records p ON p.tenant=? AND p.id=page.first_party
           LEFT JOIN crm_party_records q ON q.tenant=p.tenant AND q.id=page.second_party
-          ORDER BY page.first_party,page.second_party",
+          ORDER BY page.first_party,page.second_party"
+    );
+    let rows = bind(
+        db,
+        &query,
         &[
             JsValue::from_str(tenant),
             JsValue::from_str(after.0),
@@ -118,6 +127,44 @@ pub(super) async fn candidates_typed(
     .results::<CandidateRow>()?;
     let mut found = Vec::with_capacity(rows.len());
     for row in rows {
+        // Phone observations use the original normalized ContactPoint values.
+        // Never reinterpret a phone as an email or infer identity from it.
+        if kind == ContactPointKind::Phone {
+            let a = contact_points::decode(&row.first_state)?;
+            let b = contact_points::decode(&row.second_state)?;
+            let (Some(first_state), Some(second_state)) =
+                (row.first_party_state, row.second_party_state)
+            else {
+                return Ok(Err(CandidateError::SourceChanged));
+            };
+            let first = decode_party_state(first_state.as_bytes())
+                .map_err(|e| worker::Error::RustError(e.code))?;
+            let second = decode_party_state(second_state.as_bytes())
+                .map_err(|e| worker::Error::RustError(e.code))?;
+            if a.kind() != kind
+                || b.kind() != kind
+                || a.status() != ContactPointStatus::Active
+                || b.status() != ContactPointStatus::Active
+                || !a.is_valid_at(now)
+                || !b.is_valid_at(now)
+                || a.normalized_value() != b.normalized_value()
+                || a.party_ref().as_str() != first.party_id().as_str()
+                || b.party_ref().as_str() != second.party_id().as_str()
+                || first.party_id().as_str() >= second.party_id().as_str()
+            {
+                return Ok(Err(CandidateError::SourceChanged));
+            }
+            found.push(Candidate {
+                first,
+                second,
+                first_contact_point_id: a.contact_point_id().as_str().to_owned(),
+                second_contact_point_id: b.contact_point_id().as_str().to_owned(),
+                both_verified: a.verification().is_verified() && b.verification().is_verified(),
+                first_contact_version: a.version(),
+                second_contact_version: b.version(),
+            });
+            continue;
+        }
         let Some(first_contact) = observed_contact(&row.first_state, now)? else {
             return Ok(Err(CandidateError::SourceChanged));
         };
@@ -1273,8 +1320,8 @@ impl CandidateCaseRow {
             && right.version() == self.right_contact_version
             && left.party_ref().as_str() == self.left_party
             && right.party_ref().as_str() == self.right_party
-            && left.kind() == ContactPointKind::Email
-            && right.kind() == ContactPointKind::Email
+            && matches!(left.kind(), ContactPointKind::Email | ContactPointKind::Phone)
+            && left.kind() == right.kind()
             && left.status() == ContactPointStatus::Active
             && right.status() == ContactPointStatus::Active
             && left.is_valid_at(now)
@@ -1535,8 +1582,8 @@ pub(super) async fn review_candidate(
             || b.party_ref().as_str() != right_party
             || a.version() != left_contact_version
             || b.version() != right_contact_version
-            || a.kind() != ContactPointKind::Email
-            || b.kind() != ContactPointKind::Email
+            || !matches!(a.kind(), ContactPointKind::Email | ContactPointKind::Phone)
+            || a.kind() != b.kind()
             || a.status() != ContactPointStatus::Active
             || b.status() != ContactPointStatus::Active
             || !a.is_valid_at(now)
@@ -1560,10 +1607,11 @@ pub(super) async fn review_candidate(
         ]));
         let built = (|| {
             let signal = d::MatchSignal::try_new(
-                d::SignalKindCode::try_new(if verified {
-                    "shared_verified_email_observation"
-                } else {
-                    "shared_recorded_email_observation"
+                d::SignalKindCode::try_new(match (a.kind(), verified) {
+                    (ContactPointKind::Phone, true) => "shared_verified_phone_observation",
+                    (ContactPointKind::Phone, false) => "shared_recorded_phone_observation",
+                    (_, true) => "shared_verified_email_observation",
+                    (_, false) => "shared_recorded_email_observation",
                 })?,
                 d::SignalSourceCode::try_new("contact_points")?,
                 d::EvidenceReference::try_new(evidence_ref)?,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { IdentityResolutionService } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
+import { IdentityResolutionService, SharedContactKind } from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import { ContactPointKind, ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
@@ -337,6 +337,56 @@ export async function verifyIdentityResolution(
    r.resourceKind==="contact_point"&&r.referenceCount===2n));
  assert.deepEqual((await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId:mergeOpId})).body.originalReferenceSnapshot,
    committedSnapshot);
+ // Two different companies sharing a recorded switchboard remain distinct.
+ const phoneSuffix=randomUUID();
+ const phoneParties=["phone-company-a-"+phoneSuffix,"phone-company-b-"+phoneSuffix];
+ for(const [index,partyId] of phoneParties.entries()){
+   await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,kind:PartyKind.ORGANIZATION,
+     displayName:"Different company "+index,precondition:{idempotencyKey:"phone-party-"+partyId}});
+   await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{
+     contactPointId:"phone-contact-"+partyId,partyId,kind:ContactPointKind.PHONE,
+     value:index===0?"+1 (202) 555-0198":"+12025550198",preferred:false,
+     precondition:{idempotencyKey:"phone-contact-"+partyId}});
+ }
+ const phoneAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
+ const phoneMatches=await collectFixturePages(async pageToken=>{
+   const {body}=await fixtureRpc(dispatch,methods.findSharedEmailCandidates,viewer,{
+     contactKind:SharedContactKind.PHONE,page:{pageSize:1,pageToken}});
+   return {items:body.candidates,nextPageToken:body.pageInfo?.nextPageToken};
+ });
+ const phonePair=phoneMatches.find(c=>c.firstParty?.partyId===phoneParties[0]&&c.secondParty?.partyId===phoneParties[1]);
+ assert.ok(phonePair?.firstParty&&phonePair.secondParty);
+ assert.equal(phonePair.contactKind,SharedContactKind.PHONE);
+ assert.equal(phonePair.bothContactsVerified,false);
+ const foreignPhone=(await fixtureRpc(dispatch,methods.findSharedEmailCandidates,tenantB,{
+   contactKind:SharedContactKind.PHONE,page:{pageSize:100}})).body;
+ assert.ok(!foreignPhone.candidates.some(c=>phoneParties.includes(c.firstParty?.partyId??"")||phoneParties.includes(c.secondParty?.partyId??"")));
+ assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),phoneAudit);
+ const phoneReview={leftPartyId:phonePair.firstParty.partyId,rightPartyId:phonePair.secondParty.partyId,
+   leftPartyVersion:phonePair.firstParty.version,rightPartyVersion:phonePair.secondParty.version,
+   leftContactPointId:phonePair.firstContactPointId,rightContactPointId:phonePair.secondContactPointId,
+   leftContactVersion:phonePair.firstContactVersion,rightContactVersion:phonePair.secondContactVersion,
+   action:"register",precondition:{idempotencyKey:"phone-register-"+phoneSuffix}};
+ await sendFixtureRpc(dispatch,methods.reviewDuplicateCandidate,viewer,phoneReview,403);
+ const registeredPhone=(await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,phoneReview)).body;
+ assert.equal(registeredPhone.candidateCase?.status,"open");
+ assert.deepEqual(registeredPhone.candidateCase?.evidenceHistory[0]?.signalKinds,["shared_recorded_phone_observation"]);
+ assert.equal((await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,phoneReview)).body.receipt?.replayed,true);
+ await sendFixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,{...phoneReview,action:"confirm",
+   precondition:{expectedVersion:1n,idempotencyKey:"phone-confirm-"+phoneSuffix}},409);
+ const rejectedPhone=(await fixtureRpc(dispatch,methods.reviewDuplicateCandidate,admin,{...phoneReview,action:"dismiss",
+   precondition:{expectedVersion:1n,idempotencyKey:"phone-dismiss-"+phoneSuffix}})).body;
+ assert.equal(rejectedPhone.candidateCase?.status,"dismissed");
+ const phoneComparison=(await fixtureRpc(dispatch,methods.compareParties,viewer,{
+   firstPartyId:phoneParties[0],secondPartyId:phoneParties[1]})).body;
+ assert.equal(phoneComparison.identityConfirmed,false);
+ assert.equal(phoneComparison.operatorConfirmed,false);
+ await sendFixtureRpc(dispatch,methods.mergeParty,admin,{
+   operationId:"phone-invalid-merge-"+phoneSuffix,sourcePartyId:phoneParties[0],survivorPartyId:phoneParties[1],
+   sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"manual_identity_review",
+   precondition:{idempotencyKey:"phone-invalid-merge-"+phoneSuffix}},409);
+ console.log(JSON.stringify({event:"crm.native-w10c-shared-phone-review",result:"PASS",distinct_companies:true,
+   original_candidate_owner:true,unverified_confirmation_denied:true,dismissed_merge_denied:true,tenant_isolation:true,read_only_discovery:true,replay:true}));
  console.log(JSON.stringify({event:"crm.native-l03-merge-lineage",result:"PASS",
    generated_binary:true,role_policy:true,tenant_isolation:true,stale_party_guard:true,
    replay_receipt:true,immutable_history:true,canonical_resolve:true,

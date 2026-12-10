@@ -278,10 +278,19 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             return Err(ConnectError::invalid_argument("page_size exceeds 100"));
         }
         let after = &req.page.page_token;
+        let phone_scope = req.contact_kind
+            == identity_wire::SharedContactKind::SHARED_CONTACT_KIND_PHONE;
         let (first, second) = if after.is_empty() {
             (String::new(), String::new())
         } else {
-            let (first, second): (String, String) = serde_json::from_str(after)
+            let cursor = if phone_scope {
+                after.strip_prefix("phone:").ok_or_else(|| {
+                    ConnectError::invalid_argument("invalid page_token for phone scope")
+                })?
+            } else {
+                after.as_str()
+            };
+            let (first, second): (String, String) = serde_json::from_str(cursor)
                 .map_err(|_| ConnectError::invalid_argument("invalid page_token"))?;
             PartyV3Service::valid_id(&first)?;
             PartyV3Service::valid_id(&second)?;
@@ -294,11 +303,22 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             .env
             .d1("DB")
             .map_err(|_| ConnectError::internal("D1 unavailable"))?;
+        let contact_kind = match req.contact_kind {
+            buffa::EnumValue::Known(identity_wire::SharedContactKind::SHARED_CONTACT_KIND_UNSPECIFIED)
+            | buffa::EnumValue::Known(identity_wire::SharedContactKind::SHARED_CONTACT_KIND_EMAIL) => {
+                crm_contact_points::ContactPointKind::Email
+            }
+            buffa::EnumValue::Known(identity_wire::SharedContactKind::SHARED_CONTACT_KIND_PHONE) => {
+                crm_contact_points::ContactPointKind::Phone
+            }
+            _ => return Err(ConnectError::invalid_argument("IDENTITY_CONTACT_KIND_INVALID")),
+        };
         let candidates = match identity_resolution::candidates_typed(
             &db,
             &self.actor.tenant,
             (&first, &second),
             size as usize,
+            contact_kind,
         )
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
@@ -318,16 +338,27 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 both_contacts_verified: candidate.both_verified,
                 first_contact_version: candidate.first_contact_version,
                 second_contact_version: candidate.second_contact_version,
+                contact_kind: match contact_kind {
+                    crm_contact_points::ContactPointKind::Phone => {
+                        identity_wire::SharedContactKind::SHARED_CONTACT_KIND_PHONE.into()
+                    }
+                    _ => identity_wire::SharedContactKind::SHARED_CONTACT_KIND_EMAIL.into(),
+                },
                 ..Default::default()
             });
         }
         let next = if candidates.len() > size as usize {
             let last = &candidates[size as usize - 1];
-            serde_json::to_string(&(
+            let cursor = serde_json::to_string(&(
                 last.first.party_id().as_str(),
                 last.second.party_id().as_str(),
             ))
-            .map_err(|_| ConnectError::internal("candidate cursor unavailable"))?
+            .map_err(|_| ConnectError::internal("candidate cursor unavailable"))?;
+            if phone_scope {
+                format!("phone:{cursor}")
+            } else {
+                cursor
+            }
         } else {
             String::new()
         };

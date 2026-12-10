@@ -14,10 +14,19 @@ message SharedEmailCandidate {
   bool both_contacts_verified = 5;
   int64 first_contact_version = 6;
   int64 second_contact_version = 7;
+  SharedContactKind contact_kind = 8;
+}
+
+// Explicit observation kind; zero retains the email discovery scope.
+enum SharedContactKind {
+  SHARED_CONTACT_KIND_UNSPECIFIED = 0;
+  SHARED_CONTACT_KIND_EMAIL = 1;
+  SHARED_CONTACT_KIND_PHONE = 2;
 }
 
 message FindSharedEmailCandidatesRequest {
   crm.core.v2.PageRequest page = 1;
+  SharedContactKind contact_kind = 2;
 }
 
 message FindSharedEmailCandidatesResponse {
