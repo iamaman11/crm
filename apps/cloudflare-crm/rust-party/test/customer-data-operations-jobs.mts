@@ -1418,7 +1418,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     ...pendingInput,precondition:{idempotencyKey:"privacy-min-reupload-create"}
   })).body.code,"failed_precondition");
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_customer_data_source_artifacts WHERE tenant=?",tenant),staleCounts);
-  assert.equal((await fixtureRpc(dispatch,sourceMethods.createPartyImportSourceArtifact,admin,pendingInput)).body.replayed,true);
+  assert.equal((await fixtureRpc(dispatch,sourceMethods.createPartyImportSourceArtifact,admin,pendingInput)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpc(dispatch,sourceMethods.appendPartyImportSourceChunk,admin,pendingChunk)).body.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,sourceMethods.appendPartyImportSourceChunk,admin,{
     ...pendingChunk,precondition:{idempotencyKey:"privacy-min-pending-new-chunk"}

@@ -214,8 +214,16 @@ export async function verifyIdentityResolution(
  const [kindProof]=await sql("SELECT json_extract(state,'$.survivorship[1].source_value_sha256') AS digest FROM crm_identity_merge_records WHERE tenant=? AND id=?",
    "tenant-a",mergeOpId);
  assert.equal(kindProof?.digest,createHash("sha256").update("person").digest("hex"));
- await assert.rejects(async()=>sql("UPDATE crm_identity_merge_records SET state=json_set(state,'$.survivorship[1].evidence_ref','forged'),status='unmerged',version=2 WHERE tenant=? AND id=?",
-   "tenant-a",mergeOpId),/IDENTITY_MERGE_SELECTION_IMMUTABLE/);
+ // The new exact-review fence must reject an incomplete unmerge first.
+ await assert.rejects(async()=>sql("UPDATE crm_identity_merge_records SET status='unmerged',version=2 WHERE tenant=? AND id=?",
+   "tenant-a",mergeOpId),/IDENTITY_UNMERGE_LINK_REVIEW_CHANGED/);
+ // Supply the exact current review so the independent original selection
+ // immutability guard is exercised, not masked by the new BEFORE trigger.
+ const [reviewForTamper]=await sql("SELECT json_group_array(json_object('resource_kind',resource_kind,'resource_id',resource_id,'party_id',party_id,'account_id',account_id,'resource_version',resource_version,'account_version',account_version)) AS review FROM crm_identity_unmerge_link_review WHERE tenant=? AND operation_id=?",
+   "tenant-a",mergeOpId);
+ assert.equal(typeof reviewForTamper?.review,"string");
+ await assert.rejects(async()=>sql("UPDATE crm_identity_merge_records SET state=json_set(state,'$.survivorship[1].evidence_ref','forged'),unmerge_link_review=?,status='unmerged',version=2 WHERE tenant=? AND id=?",
+   String(reviewForTamper?.review),"tenant-a",mergeOpId),/IDENTITY_MERGE_SELECTION_IMMUTABLE/);
  const mergedComparison=await fixtureRpc(dispatch,methods.compareParties,viewer,{
    firstPartyId:mergeSourceId,secondPartyId:mergeSurvivorId});
  assert.equal(mergedComparison.body.operatorConfirmed,true);
