@@ -4516,6 +4516,7 @@ pub(super) async fn privacy_scope_inventory(
     struct InventoryInbound {
         source_id: String,
         sequence: i64,
+        contract_revision: i64,
         cursor_sha256: String,
         previous_cursor_sha256: String,
         import_job_id: String,
@@ -4531,7 +4532,7 @@ pub(super) async fn privacy_scope_inventory(
     loop {
         let rows = bind(
             db,
-            "SELECT i.source_id,i.sequence,i.cursor_sha256,i.previous_cursor_sha256,
+            "SELECT i.source_id,i.sequence,i.contract_revision,i.cursor_sha256,i.previous_cursor_sha256,
              i.import_job_id,i.import_job_version,i.mapping_version_id,i.artifact_sha256,
              i.idem_digest,i.request_id,r.state AS receipt_state,r.digest AS receipt_digest,
              r.original_request_id AS receipt_trace
@@ -4565,7 +4566,7 @@ pub(super) async fn privacy_scope_inventory(
             let job = read_import_job(db, tenant, &row.import_job_id)
                 .await?
                 .ok_or_else(invalid)?;
-            let expected_digest = digest(
+            let legacy_digest = digest(
                 &json!([
                     "sync-inbound-v1",
                     row.source_id,
@@ -4579,7 +4580,10 @@ pub(super) async fn privacy_scope_inventory(
                 ])
                 .to_string(),
             );
+            let expected_digest =
+                sync_contract::operation_digest(&legacy_digest, row.contract_revision);
             if row.sequence <= 0
+                || row.contract_revision < 0
                 || (row.source_id.as_str(), row.sequence)
                     <= (inbound_after_source.as_str(), inbound_after_sequence)
                 || ExternalPartyIdentifierDigest::try_from_sha256(&row.cursor_sha256).is_err()
@@ -4641,6 +4645,7 @@ pub(super) async fn privacy_scope_inventory(
     #[derive(Deserialize)]
     struct InventoryOutbound {
         source_id: String,
+        contract_revision: i64,
         external_id_sha256: String,
         party_id: String,
         party_version: i64,
@@ -4654,7 +4659,7 @@ pub(super) async fn privacy_scope_inventory(
     loop {
         let rows = bind(
             db,
-            "SELECT o.source_id,o.external_id_sha256,o.party_id,o.party_version,o.envelope_sha256,
+            "SELECT o.source_id,o.contract_revision,o.external_id_sha256,o.party_id,o.party_version,o.envelope_sha256,
              o.idem_digest,o.request_id,r.state AS receipt_state,r.digest AS receipt_digest,
              r.original_request_id AS receipt_trace
              FROM crm_customer_data_sync_outbound o
@@ -4679,8 +4684,11 @@ pub(super) async fn privacy_scope_inventory(
             let evidence: OutboundAcknowledgement =
                 serde_json::from_str(row.receipt_state.as_deref().ok_or_else(invalid)?)
                     .map_err(|_| invalid())?;
-            let expected_digest = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
-            if row.idem_digest != expected_digest
+            let legacy_digest = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
+            let expected_digest =
+                sync_contract::operation_digest(&legacy_digest, row.contract_revision);
+            if row.contract_revision < 0
+                || row.idem_digest != expected_digest
                 || row.receipt_digest.as_deref() != Some(row.idem_digest.as_str())
                 || row.receipt_trace.as_deref() != Some(row.request_id.as_str())
                 || evidence.source_id != row.source_id

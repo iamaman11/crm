@@ -914,13 +914,17 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.ok(own&&other&&typeof own.party_id==="string"&&typeof other.party_id==="string");
   const ownParty=own.party_id;
   assert.notEqual(ownParty,other.party_id);
+  const pin={contractSchemaVersion:1,contractRevision:1n};
+  const contractRequest={sourceId,schemaVersion:1,state:1,reason:"Pin privacy evidence source",precondition:{expectedVersion:0n,idempotencyKey:"privacy-data-contract-pin"}};
+  assert.equal((await fixtureRpc(dispatch,CustomerDataOperationsService.method.changeSyncContract,admin,contractRequest)).body.contract?.revision,1n);
   const inboundKey="privacy-data-inbound-checkpoint";
   const inbound=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.commitInboundSyncCheckpoint,admin,{
-    sourceId,expectedSequence:0n,previousCursorSha256:"",nextCursorSha256:"d".repeat(64),
+    sourceId,...pin,expectedSequence:0n,previousCursorSha256:"",nextCursorSha256:"d".repeat(64),
     importJobId:job.importJobId,importJobVersion:job.version,mappingVersionId:job.mappingVersionId,
     artifactSha256:job.sourceSha256Hex,precondition:{idempotencyKey:inboundKey},
   })).body.checkpoint;
   assert.equal(inbound?.sequence,1n);
+  assert.equal((await sql("SELECT contract_revision FROM crm_customer_data_sync_inbound WHERE tenant=? AND idem_key=?",tenant,inboundKey))[0]?.contract_revision,1);
   const contact=ContactPointService.method,privacy=PrivacyCaseService.method;
   const contactPointId="privacy-data-contact";
   await fixtureRpc(dispatch,contact.createContactPoint,admin,{
@@ -1001,7 +1005,7 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   // Approved processing restriction suppresses only the original subject's
   // outbound envelope; the other source-bound person remains available.
   const sync=CustomerDataOperationsService.method;
-  const beforeRestriction=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records;
+  const beforeRestriction=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...pin,page:{pageSize:25}})).body.records;
   const originalEnvelope=beforeRestriction.find(row=>row.partyId===ownParty);
   assert.ok(originalEnvelope?.envelopeSha256);
   const restrictionCase="privacy-data-sync-restriction";
@@ -1095,7 +1099,7 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.deepEqual(await sql("SELECT key FROM crm_customer_data_operation_receipts WHERE tenant=? AND key=?",
     tenant,restrictedExecution.precondition.idempotencyKey),[]);
 
-  const blocked=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records;
+  const blocked=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...pin,page:{pageSize:25}})).body.records;
   const blockedSubject=blocked.find(row=>row.partyId===ownParty);
   assert.equal(blockedSubject?.blockedReason,"PRIVACY_PROCESSING_RESTRICTED");
   assert.equal(blockedSubject?.displayName,"");
@@ -1110,14 +1114,14 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(blockedReconciliation.externalOutcome,1);
   assert.deepEqual(blocked.find(row=>row.partyId===other.party_id),beforeRestriction.find(row=>row.partyId===other.party_id));
   assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{
-    sourceId,externalIdSha256:originalEnvelope.externalIdSha256,partyId:ownParty,partyVersion:originalEnvelope.partyVersion,
+    sourceId,...pin,externalIdSha256:originalEnvelope.externalIdSha256,partyId:ownParty,partyVersion:originalEnvelope.partyVersion,
     envelopeSha256:originalEnvelope.envelopeSha256,precondition:{idempotencyKey:"privacy-data-sync-restricted-ack"}
   })).body.code,"failed_precondition");
   assert.deepEqual(await sql("SELECT party_id FROM crm_customer_data_sync_outbound WHERE tenant=?",tenant),[]);
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),blockedAudit);
   await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,{
     restrictionId,precondition:{expectedVersion:1n,idempotencyKey:"release-"+restrictionId}});
-  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records,beforeRestriction);
+  assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...pin,page:{pageSize:25}})).body.records,beforeRestriction);
   const releasedReconciliation=(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.reconciliation;
   assert.ok(releasedReconciliation);
   assert.equal(releasedReconciliation.indexedPrivacyBlockedBindings,0n);
@@ -1159,16 +1163,19 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   const ownSelection=selection.find(row=>row.party_id===ownParty);
   const otherSelection=selection.find(row=>row.party_id===other.party_id);
   assert.ok(ownSelection&&otherSelection);
-  const outbound=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records;
+  const outbound=(await fixtureRpc(dispatch,CustomerDataOperationsService.method.listOutboundSyncRecords,admin,{sourceId,...pin,page:{pageSize:25}})).body.records;
   const ownOutbound=outbound.find(record=>record.partyId===ownParty);
   const otherOutbound=outbound.find(record=>record.partyId===other.party_id);
   assert.ok(ownOutbound&&otherOutbound);
   for(const [index,record] of [ownOutbound,otherOutbound].entries()){
     assert.equal((await fixtureRpc(dispatch,CustomerDataOperationsService.method.acknowledgeOutboundSyncRecord,admin,{
-      sourceId,externalIdSha256:record.externalIdSha256,partyId:record.partyId,partyVersion:record.partyVersion,
+      sourceId,...pin,externalIdSha256:record.externalIdSha256,partyId:record.partyId,partyVersion:record.partyVersion,
       envelopeSha256:record.envelopeSha256,precondition:{idempotencyKey:"privacy-data-sync-ack-"+index}
     })).body.acknowledgement?.partyId,record.partyId);
   }
+  assert.deepEqual((await sql("SELECT contract_revision FROM crm_customer_data_sync_outbound WHERE tenant=? ORDER BY idem_key",tenant)).map(row=>row.contract_revision),[1,1]);
+  // Archived contract evidence must remain verifiable after suspension.
+  assert.equal((await fixtureRpc(dispatch,CustomerDataOperationsService.method.changeSyncContract,admin,{...contractRequest,state:2,reason:"Suspend after sync",precondition:{expectedVersion:1n,idempotencyKey:"privacy-data-contract-suspend"}})).body.contract?.revision,2n);
   // Created but unvalidated: exact original source binding is sufficient
   // for reference discovery; a same-name unresolved source remains excluded.
   const unvalidatedArtifact=await uploadArtifact(dispatch,admin,secondBytes,"privacy-data-source-unvalidated");
