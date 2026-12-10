@@ -3,6 +3,7 @@ import {Button,Card,FormGrid,ScrollTable,TextField} from "@ultimate-crm/ui";
 import {api,dateText} from "./api";
 import {QueryNotice,useQuery} from "./hooks";
 import {AccountPicker} from "./Pickers";
+import {RetentionCohortTable} from "./RetentionCohortTable";
 import {orderEconomicsHref,projectHref,serviceReportHref,validEconomicsSelection,customerSuccessHref} from "./routes";
 import type {EconomicsSelection} from "./routes";
 
@@ -47,10 +48,18 @@ export function BusinessPortfolio(){
     if(!scope)return undefined;
     return api.projects.getProjectPortfolio(scope.accountId?{accountId:scope.accountId}:{},{signal});
   },[scope]));
+  const health=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!scope?.accountId)return undefined;
+    const result=await api.customerSuccess.listHealthSnapshots({accountId:scope.accountId,page:{pageSize:1}},{signal});
+    const snapshot=result.snapshots[0];
+    if(snapshot&&snapshot.accountId!==scope.accountId)throw Error("Несовпадение клиента в снимке Customer Success");
+    return snapshot;
+  },[scope]));
+  const h=!health.stale&&!health.busy&&!health.error?health.data:undefined;
   const o=!orders.stale&&!orders.busy&&!orders.error?orders.data:undefined;
   const s=!service.stale&&!service.busy&&!service.error?service.data:undefined;
   const p=!projects.stale&&!projects.busy&&!projects.error?projects.data:undefined;
-  const pending=orders.busy||service.busy||projects.busy;
+  const pending=orders.busy||service.busy||projects.busy||health.busy;
   return <section aria-label="Межмодульный портфель"><Card title="Клиентский портфель: заказы, обслуживание, проекты">
     <p>Отдельная область от фильтров воронки продаж. Выберите клиента или весь доступный портфель. Интервал UTC полуоткрытый, до 366 дней; проекты и backlog отражают текущее состояние.</p>
     <form onSubmit={event=>{event.preventDefault();if(valid)setScope({...draft});}}>
@@ -77,6 +86,13 @@ export function BusinessPortfolio(){
           <p>Этапы: {p.completedMilestoneCount.toString()}/{p.milestoneCount.toString()} · учтённое время: {p.observedSeconds===undefined?"неизвестно":p.observedSeconds.toString()+" с"} · неизвестная длительность: {p.unknownDurationCount.toString()} · неизвестные затраты: {p.unknownCostCount.toString()}.</p>
           {p.costs.map(c=><p key={c.currencyCode}>{c.currencyCode}: {c.minorUnits.toString()} минимальных единиц · {c.observationCount.toString()} наблюдений, не бухгалтерское списание.</p>)}</>}
         <p><a href={projectHref({accountId:scope.accountId})}>Открыть портфель проектов</a>{" · "}<a href={customerSuccessHref(scope.accountId)}>Открыть успех клиентов</a></p>
+      </section>
+      <section aria-label="Портфель удержания"><h3>Удержание и здоровье клиента</h3><QueryNotice query={health}/>
+        {!scope.accountId?<p>Выберите клиента: общий показатель удержания требует полного серверного набора источников.</p>:
+          h?<><p>Последний сохранённый снимок {h.snapshotId} · v{h.version.toString()} · {dateText(h.createdAt)}. Оценка здоровья: {h.score??"Неизвестно"}. Не текущая оценка на конец выбранного периода.</p>
+          {h.inputs?.adoption?.retention?<RetentionCohortTable evidence={h.inputs.adoption.retention} from={scope.start} to={day(millis(scope.end)-DAY)}/>:<p>В этом снимке нет данных об удержании.</p>}</>:
+          !health.busy&&!health.error&&<p>Сохранённый снимок здоровья отсутствует.</p>}
+        <p><a href={customerSuccessHref(scope.accountId)}>Открыть исходные снимки Customer Success</a></p>
       </section>
     </>}
   </Card></section>;

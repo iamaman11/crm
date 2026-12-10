@@ -1,4 +1,5 @@
 import type {HealthRetentionEvidence} from "@ultimate-crm/client/cloudflare";
+import {RetentionCohortTable} from "./RetentionCohortTable";
 import {epochDayText,planStatusLabel,renewalStageLabel,renewalRiskLabel,subscriptionStateLabel} from "./businessPresentation";
 import {useCallback,useEffect,useState} from "react";
 import {
@@ -1351,6 +1352,7 @@ function RetentionEvidencePanel({accountId,retention}:{accountId:string;retentio
     {!valid&&<p role="alert">Дата начала должна быть не позже даты окончания.</p>}
     <p>Доля подтверждённых исходов: {rate===undefined?"не определена":rate+"%"} · продлено {renewed} · прекращено {terminated} · окончание без подтверждения {unknown}</p>
     {!retention.complete&&<p>Источники неполны — доля не рассчитывается.</p>}
+    <RetentionCohortTable evidence={retention} from={from} to={to}/>
     {rows.map(period=><details key={period.subscriptionId+":"+String(period.periodStart?.seconds)+":"+String(period.periodStart?.nanos)}>
       <summary>{retentionLabels[period.outcome]??period.outcome} · {dateText(period.periodStart)} — {dateText(period.periodEnd)}</summary>
       <p><a href={"#contracts?accountId="+encodeURIComponent(accountId)+"&contractId="+encodeURIComponent(period.contractId)}>Договор v{period.contractVersion.toString()}</a> · подписка {period.subscriptionId} v{period.subscriptionVersion.toString()}</p>
