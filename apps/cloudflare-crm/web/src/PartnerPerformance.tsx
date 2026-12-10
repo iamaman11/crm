@@ -6,7 +6,7 @@ import {QueryNotice,useQuery} from "./hooks";
 import {AccountPicker} from "./Pickers";
 import {accountHref,dealHref} from "./routes";
 
-const stamp=(ms:number)=>new Date(ms).toISOString().slice(0,16);
+const stamp=(ms:number)=>new Date(ms).toISOString().slice(0,23);
 const ms=(value:string)=>Date.parse(value+"Z");
 const nanos=(value:string)=>BigInt(ms(value))*1000000n;
 type Scope={partnerAccountId:string;start:string;end:string};
@@ -24,8 +24,8 @@ export function PartnerPerformance(){
     <p>Регистрации и решения учитываются отдельно по времени события; источник и влияние не смешиваются. Это показатели участия, а не подтверждённая выручка.</p>
     <form onSubmit={event=>{event.preventDefault();if(valid){setCursor("");setScope({...draft});}}}>
       <AccountPicker label="Партнёр для аналитики" value={draft.partnerAccountId} onSelect={partnerAccountId=>setDraft(old=>({...old,partnerAccountId}))}/>
-      <FormGrid><TextField label="Партнёр: начало UTC" type="datetime-local" value={draft.start} onChange={event=>setDraft(old=>({...old,start:event.target.value}))}/>
-      <TextField label="Партнёр: конец UTC (не включительно)" type="datetime-local" value={draft.end} onChange={event=>setDraft(old=>({...old,end:event.target.value}))}/></FormGrid>
+      <FormGrid><TextField label="Партнёр: начало UTC" type="datetime-local" step="0.001" value={draft.start} onChange={event=>setDraft(old=>({...old,start:event.target.value}))}/>
+      <TextField label="Партнёр: конец UTC (не включительно)" type="datetime-local" step="0.001" value={draft.end} onChange={event=>setDraft(old=>({...old,end:event.target.value}))}/></FormGrid>
       <Button type="submit" disabled={!valid||query.busy}>Рассчитать эффективность партнёра</Button>
     </form>
     <QueryNotice query={query}/>

@@ -240,6 +240,36 @@ export async function verifyDealPartners({dispatch,sql,admin,viewer,tenantB,jwt,
       assert.equal(await page.getByRole("button",{name:"Подать регистрацию",exact:true}).count(),0);
       assert.equal((await sql("SELECT COUNT(*) n FROM crm_users WHERE tenant_id=? AND email=?","tenant-a",browserPartnerSubject))[0]?.n,0);
     } finally {await partnerContext.close();}
+    const analyticsContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},timezoneId:"UTC",viewport:{width:390,height:844}});
+    try{
+      const page=await analyticsContext.newPage();
+      const audit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+      await page.goto(base+"/#insights");
+      const panel=page.getByRole("region",{name:"Эффективность партнёров",exact:true});
+      const run=async()=>{
+        const select=panel.getByLabel("Партнёр для аналитики",{exact:true});
+        await select.locator("option").filter({hasText:/./}).first().waitFor({state:"attached"});
+        await select.selectOption(loser.partnerAccountId);
+        await panel.getByLabel("Партнёр: начало UTC",{exact:true}).fill(new Date(Number(start/1000000n)).toISOString().slice(0,23));
+        await panel.getByLabel("Партнёр: конец UTC (не включительно)",{exact:true}).fill(new Date(Number((end+999999n)/1000000n)).toISOString().slice(0,23));
+        const response=page.waitForResponse(r=>r.url().endsWith("/crm.sales.v2.DealService/GetPartnerPerformance"));
+        await panel.getByRole("button",{name:"Рассчитать эффективность партнёра",exact:true}).click();
+        assert.equal((await response).status(),200);
+        const metrics=panel.getByRole("region",{name:"Показатели участия партнёра",exact:true});
+        const influenceRow=metrics.getByRole("row").filter({hasText:"Влияние"});
+        await influenceRow.waitFor();
+        assert.deepEqual(await influenceRow.getByRole("cell").allTextContents(),["1","1","0","0"]);
+        const links=panel.getByRole("region",{name:"Источники показателей партнёра",exact:true}).getByRole("link",{name:"Открыть сделку "+partnerDealId,exact:true});
+        await links.first().waitFor();
+        assert.equal(await links.count(),2);
+      };
+      await run();
+      await page.reload();
+      await page.setViewportSize({width:1280,height:720});
+      await run();
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),audit);
+      console.log(JSON.stringify({event:"crm.browser.partner-performance",result:"PASS",mobile:true,desktop:true,reload_fresh_read:true,viewer:true,read_only:true}));
+    }finally{await analyticsContext.close();}
   } finally {await browser.close();}
   console.log(JSON.stringify({event:"crm.browser.partner-grant",result:"PASS",issue:true,revoke:true,reload:true,mobile:true,external_portal:true}));
   // A partner outside crm_users receives only the explicitly granted Deal capability.

@@ -203,8 +203,8 @@ impl GroupRow {
 }
 
 mod partner_grants;
-mod partner_programs;
 mod partner_performance;
+mod partner_programs;
 mod partner_registration;
 
 mod business_report;
