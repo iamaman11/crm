@@ -56,6 +56,13 @@ export async function verifyBusinessReport({dispatch,sql,admin,viewer,tenantB,ac
   assert.equal((await fixtureRpc(dispatch,sales.saveBusinessReportDefinition,admin,input)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,sales.saveBusinessReportDefinition,admin,{...input,name:"Different"})).status,409);
   await fixtureRpc(dispatch,sales.saveBusinessReportDefinition,admin,hidden);
+  const failure={...input,definitionId:"business-def-rollback-"+suffix,precondition:{idempotencyKey:"business-def-rollback-"+suffix}};
+  await sql("CREATE TRIGGER fixture_fail_business_definition BEFORE INSERT ON crm_audit WHEN NEW.action='sales.business_report.definition.save' BEGIN SELECT RAISE(ABORT,'fixture business definition rollback'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,sales.saveBusinessReportDefinition,admin,failure)).status,503);
+    assert.equal((await sql("SELECT COUNT(*) n FROM crm_sales_business_report_definitions WHERE tenant=? AND id=?","tenant-a",failure.definitionId))[0]?.n,0);
+  }finally{await sql("DROP TRIGGER fixture_fail_business_definition");}
+  assert.equal((await fixtureRpc(dispatch,sales.saveBusinessReportDefinition,admin,failure)).body.receipt?.replayed,false);
   assert.equal((await fixtureRpcError(dispatch,sales.getBusinessReportDefinition,viewer,{definitionId:hidden.definitionId})).status,404);
   assert.equal((await fixtureRpcError(dispatch,sales.getBusinessReportDefinition,tenantB,{definitionId:input.definitionId})).status,404);
   const after=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;

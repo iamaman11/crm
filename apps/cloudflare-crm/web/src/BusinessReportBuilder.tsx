@@ -27,7 +27,7 @@ const coverageLabel=(coverage:Coverage)=>coverage===Coverage.COMPLETE?"Полн�
 const exact=(value:string|undefined,unit:Unit,currency:string|undefined)=>value===undefined?"Неизвестно / не применимо":unit===Unit.MINOR_UNITS?value+" минимальных единиц "+(currency??""):unit===Unit.SECONDS?value+" с":unit===Unit.PERCENT?value+"%":value;
 type Result=Awaited<ReturnType<typeof api.deals.getBusinessReport>>;
 
-export function BusinessReportBuilder({accountId,start,end,initialFields,definitionId,onSaved}:{accountId:string;start:string;end:string;initialFields?:Field[];definitionId?:string;onSaved:()=>void}){
+export function BusinessReportBuilder({accountId,start,end,initialFields,definitionId,onSaved}:{accountId:string;start:string;end:string;initialFields?:Field[]|undefined;definitionId?:string|undefined;onSaved:()=>void}){
   const [selected,setSelected]=useState<Field[]>(initialFields??[Field.ORDER_VALUE,Field.SERVICE_BACKLOG,Field.PROJECT_ACTIVE]);
   const [name,setName]=useState("");
   const [adminOnly,setAdminOnly]=useState(false);
