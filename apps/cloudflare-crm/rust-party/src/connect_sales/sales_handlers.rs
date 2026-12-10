@@ -565,10 +565,11 @@ impl SalesV2Service {
             }
         }
         let db = self.d1()?;
-        let report = sales_performance::get_visible(&db, &self.tenant, &id, self.admin, &self.actor)
-            .await
-            .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_READ_FAILED"))?
-            .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
+        let report =
+            sales_performance::get_visible(&db, &self.tenant, &id, self.admin, &self.actor)
+                .await
+                .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_REPORT_READ_FAILED"))?
+                .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
         let comparison = if let Some(baseline_id) = input.baseline_report_id.as_deref() {
             let baseline_id = Self::id(baseline_id)?;
             let baseline = sales_performance::get_visible(
@@ -687,7 +688,9 @@ impl SalesV2Service {
                 let revoked = if self.admin {
                     sales_performance::recipient_revocation(&db, &self.tenant, &id, Some(key))
                         .await
-                        .map_err(|_| ConnectError::unavailable("SALES_REPORT_RECIPIENT_READ_FAILED"))?
+                        .map_err(|_| {
+                            ConnectError::unavailable("SALES_REPORT_RECIPIENT_READ_FAILED")
+                        })?
                 } else {
                     None
                 };
@@ -2370,7 +2373,11 @@ impl sale_wire::DealService for SalesV2Service {
             {
                 Some((email, version))
             }
-            _ => return Err(ConnectError::invalid_argument("SALES_REPORT_RECIPIENT_INVALID")),
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "SALES_REPORT_RECIPIENT_INVALID",
+                ));
+            }
         };
         let digest = sales_performance::digest(
             &id,
@@ -2454,14 +2461,18 @@ impl sale_wire::DealService for SalesV2Service {
         let id = Self::id(&input.report_id)?;
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
         if expected != Some(1) {
-            return Err(ConnectError::aborted("SALES_REPORT_RECIPIENT_REVOKE_CONFLICT"));
+            return Err(ConnectError::aborted(
+                "SALES_REPORT_RECIPIENT_REVOKE_CONFLICT",
+            ));
         }
         if input.reason.is_empty()
             || input.reason.trim() != input.reason
             || input.reason.len() > 500
             || input.reason.chars().any(char::is_control)
         {
-            return Err(ConnectError::invalid_argument("SALES_REPORT_RECIPIENT_REASON_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "SALES_REPORT_RECIPIENT_REASON_INVALID",
+            ));
         }
         let db = self.d1()?;
         let digest = sales_performance::revocation_digest(&id, &input.reason, &self.actor);
