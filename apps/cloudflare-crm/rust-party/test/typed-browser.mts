@@ -4618,6 +4618,24 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    if(features.includes("native-ci"))await verifyBrowserServiceDepthViewer(deniedPage,base,browserServiceCase.caseId);
    if(features.includes("native-ci"))await verifyBrowserServiceAnalyticsViewer(deniedPage,base,browserServiceCase.caseId);
    checkpoint("Service Cases signed Viewer reads persisted case history without write controls");
+   // Privacy read-only user must never be offered admin-only owner commands.
+   // The register is a governed read; opening or reloading a case creates no audit.
+   const privacyViewerBefore=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
+   await deniedPage.setViewportSize({width:390,height:844});
+   await deniedPage.goto(base+"/#privacy");
+   await deniedPage.getByRole("heading",{name:"Запросы о данных",exact:true}).waitFor();
+   await expect(deniedPage.getByText(/^Режим просмотра: доступны реестр/)).toBeVisible();
+   await deniedPage.getByRole("button",{name:"Открыть запрос",exact:true}).first().click();
+   await expect(deniedPage.getByRole("dialog")).toBeVisible();
+   for(const name of ["Новое обращение","Подать запрос","Отменить запрос","Подтвердить свою личность","Установить Legal Hold","Снять Legal Hold","Ограничить коммуникации","Снять ограничение коммуникаций","Сохранить состав и предварительный план","Утвердить точный план","Завершить обращение с отчётом"]){
+     await expect(deniedPage.getByRole("button",{name,exact:true})).toHaveCount(0);
+   }
+   await deniedPage.reload();
+   await expect(deniedPage.getByText(/^Режим просмотра: доступны реестр/)).toBeVisible();
+   await expect(deniedPage.getByRole("button",{name:"Открыть запрос",exact:true}).first()).toBeVisible();
+   assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),privacyViewerBefore);
+   await deniedPage.setViewportSize({width:1280,height:720});
+   checkpoint("W10C C43 Privacy signed Viewer mobile register/open/reload without admin actions or write audit");
    // Viewer can read the same persisted plan/health but gets no mutation controls.
    const customerSuccessViewerAuditBefore=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=?",tenantA);
    const customerSuccessViewerAuditIds=new Set(customerSuccessViewerAuditBefore.map(row=>String(row.id)));
