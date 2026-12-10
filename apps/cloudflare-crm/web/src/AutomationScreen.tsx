@@ -735,7 +735,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     <section aria-label="Правила автоматизации">
       <h2>Правила</h2>
       <QueryNotice query={rules}/>
-      {rules.data?.rules.map(rule=><Card key={rule.ruleId} title={rule.taskSubject}>
+      {rules.data?.rules.map(rule=><section key={rule.ruleId} aria-label={"Правило "+rule.ruleId}>
+      <Card title={rule.taskSubject}>
         <p>ID: {rule.ruleId} · Версия: {rule.version.toString()} ·
           {rule.enabled?" Активно":" Отключено"}</p>
         <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
@@ -765,7 +766,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         <p><Button variant="secondary" disabled={runs.busy} onClick={()=>{
           setRunFilter(rule.ruleId);setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");
         }}>История этого правила</Button></p>
-      </Card>)}
+      </Card></section>)}
       <Paging next={rules.data?.pageInfo?.nextPageToken??""} busy={rules.busy}
         onFirst={()=>setRuleCursor("")}
         onNext={()=>setRuleCursor(rules.data?.pageInfo?.nextPageToken??"")}/>
@@ -777,7 +778,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             const candidate=draft.candidate;
             if(!candidate)return null;
             const stale=draft.baseVersion!==draft.currentPublishedVersion;
-            return <Card key={candidate.ruleId} title={"Черновик: "+candidate.taskSubject}>
+            return <section key={candidate.ruleId} aria-label={"Черновик правила "+candidate.ruleId}>
+            <Card title={"Черновик: "+candidate.taskSubject}>
               <p>Черновик {draft.draftVersion.toString()} · Основа {draft.baseVersion.toString()} · {stale?"Основа изменилась":"Готов к проверке"} · {draft.savedBy}</p>
               <DraftHistory key={draft.draftVersion.toString()} latest={draft} pending={pending} onRestore={historical=>{
                 beginEdit(historical,draft.currentPublishedVersion===0n?"clone":"edit",{...candidate,version:draft.currentPublishedVersion});
@@ -797,7 +799,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 candidate.ruleId),async()=>{reset();await rules.reload();await drafts.reload();})}>
                 Опубликовать сохранённый черновик
               </Button>
-            </Card>;
+            </Card></section>;
           })}
           <Paging next={drafts.data?.pageInfo?.nextPageToken??""} busy={drafts.busy}
             onFirst={()=>setDraftCursor("")} onNext={()=>setDraftCursor(drafts.data?.pageInfo?.nextPageToken??"")}/>

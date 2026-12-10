@@ -111,8 +111,9 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await navigate("automation","Автоматизация");
    // W10: compare a changed head with v1, restore through the normal CAS
    // editor, then clone as a new disabled rule. Original receipt stays exact.
-   const revisions=page.getByRole("region",{name:"Версии правила"});
-   await page.getByRole("button",{name:"Редактировать",exact:true}).click();
+   const publishedRule=page.getByRole("region",{name:"Правило "+autoRuleId,exact:true});
+   const revisions=publishedRule.getByRole("region",{name:"Версии правила",exact:true});
+   await publishedRule.getByRole("button",{name:"Редактировать",exact:true}).click();
    await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle+" v2");
    const graph=page.getByRole("region",{name:"Схема процесса"});
    await expect(graph).toContainText(autoTitle+" v2");
@@ -148,7 +149,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    checkpoint("W10 automation draft simulation matches candidate");
    assert.equal((await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId))[0]?.version,1);
    await mutation(page.getByRole("button",{name:"Сохранить черновик",exact:true}),AutomationService.method.saveAutomationDraft);
-   const draftRegion=page.getByRole("region",{name:"Сохранённые черновики"});
+   const draftRegion=page.getByRole("region",{name:"Черновик правила "+autoRuleId,exact:true});
    await expect(draftRegion).toContainText("Черновик: "+autoTitle+" v2");
    assert.equal((await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId))[0]?.version,1);
    const storedDraft=await sql("SELECT draft_version,base_version FROM crm_activity_automation_draft_versions WHERE tenant=? AND rule_id=?",tenantA,autoRuleId);
@@ -179,19 +180,28 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    assert.equal((await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId))[0]?.version,1);
    checkpoint("W10 immutable draft history comparison and restore as new draft");
    await mutation(draftRegion.getByRole("button",{name:"Опубликовать сохранённый черновик",exact:true}),AutomationService.method.publishAutomationDraft);
+   assert.deepEqual((await sql("SELECT version,task_subject FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId)).map(row=>[row.version,row.task_subject]),[[2,autoTitle+" v2"]]);
+   checkpoint("W10 saved draft publication receipt and D1 head v2");
    await expect(draftRegion).toContainText("Основа изменилась");
    await expect(draftRegion.getByRole("button",{name:"Опубликовать сохранённый черновик",exact:true})).toBeDisabled();
-   await expect(page.getByRole("region",{name:"Правила автоматизации"}).getByText(autoTitle+" v2",{exact:true})).toBeVisible();
+   checkpoint("W10 stale draft cannot publish twice");
+   await expect(publishedRule.getByRole("heading",{name:autoTitle+" v2",exact:true})).toBeVisible();
+   await expect(publishedRule).toContainText("Версия: 2");
+   checkpoint("W10 exact published rule v2 readback");
    await revisions.getByRole("button",{name:"Сравнить версии",exact:true}).click();
    await expect(revisions).toContainText("Версия 1 → текущая 2");
    await expect(revisions).toContainText(autoTitle+" → "+autoTitle+" v2");
+   checkpoint("W10 exact immutable v1/v2 comparison");
    await revisions.getByRole("button",{name:"Восстановить в редакторе",exact:true}).click();
    await expect(page.getByLabel("Название новой задачи",{exact:true})).toHaveValue(autoTitle);
    await mutation(page.getByRole("button",{name:"Сохранить новую версию",exact:true}),AutomationService.method.putAutomationRule);
-   await expect(page.getByRole("region",{name:"Правила автоматизации"}).getByText(autoTitle,{exact:true})).toBeVisible();
+   await expect(publishedRule.getByRole("heading",{name:autoTitle,exact:true})).toBeVisible();
+   await expect(publishedRule).toContainText("Версия: 3");
+   checkpoint("W10 original rule restored as v3");
    await revisions.getByRole("button",{name:"Сравнить версии",exact:true}).click();
    await revisions.getByLabel("Номер версии для сравнения").fill("1");
    await expect(revisions).toContainText("Настройки совпадают.");
+   checkpoint("W10 exact v1/v3 rollback parity");
    await revisions.getByRole("button",{name:"Клонировать версию",exact:true}).click();
    await expect(page.getByLabel("Активировать правило",{exact:true})).not.toBeChecked();
    await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle+" clone");
