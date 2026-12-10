@@ -326,8 +326,14 @@ pub(super) async fn record_cost(
         {
             return Err(invalid());
         }
-        let current = get_cost(db, tenant, &input.source_system, &input.source_record_id, None)
-            .await?;
+        let current = get_cost(
+            db,
+            tenant,
+            &input.source_system,
+            &input.source_record_id,
+            None,
+        )
+        .await?;
         if current.revision()? != expected
             || current.campaign_id != input.campaign_id
             || current.currency != input.amount.currency
@@ -676,8 +682,10 @@ pub(super) async fn deal_attribution(
     let at = won.occurred_at()?;
     // One SQL read snapshot chooses both ends and count. Historical source
     // facts can arrive late; result reflects currently recorded observations.
-    let values = [j(tenant),j(&won.party_id),j(&won.account_id),n(at)];
-    let query = format!("WITH touches AS (SELECT *,ROW_NUMBER() OVER(ORDER BY occurred_at,CASE kind WHEN 'registered' THEN 0 ELSE 1 END,fact_id,campaign_id) first_position,ROW_NUMBER() OVER(ORDER BY occurred_at DESC,CASE kind WHEN 'registered' THEN 0 ELSE 1 END DESC,fact_id DESC,campaign_id DESC) last_position,COUNT(*) OVER() touch_count FROM crm_sales_campaign_lineage WHERE tenant=? AND party_id=? AND account_id=? AND occurred_at<=CAST(? AS INTEGER) AND kind IN ('registered','attended')) SELECT {LINEAGE_FIELDS},first_position,last_position,touch_count FROM touches WHERE first_position=1 OR last_position=1 ORDER BY first_position");
+    let values = [j(tenant), j(&won.party_id), j(&won.account_id), n(at)];
+    let query = format!(
+        "WITH touches AS (SELECT *,ROW_NUMBER() OVER(ORDER BY occurred_at,CASE kind WHEN 'registered' THEN 0 ELSE 1 END,fact_id,campaign_id) first_position,ROW_NUMBER() OVER(ORDER BY occurred_at DESC,CASE kind WHEN 'registered' THEN 0 ELSE 1 END DESC,fact_id DESC,campaign_id DESC) last_position,COUNT(*) OVER() touch_count FROM crm_sales_campaign_lineage WHERE tenant=? AND party_id=? AND account_id=? AND occurred_at<=CAST(? AS INTEGER) AND kind IN ('registered','attended')) SELECT {LINEAGE_FIELDS},first_position,last_position,touch_count FROM touches WHERE first_position=1 OR last_position=1 ORDER BY first_position"
+    );
     #[derive(Deserialize)]
     struct Boundary {
         #[serde(flatten)]
@@ -686,7 +694,13 @@ pub(super) async fn deal_attribution(
         last_position: u32,
         touch_count: u32,
     }
-    let rows=bind(db,&query,&values).map_err(|_|storage())?.all().await.map_err(|_|storage())?.results::<Boundary>().map_err(|_|storage())?;
+    let rows = bind(db, &query, &values)
+        .map_err(|_| storage())?
+        .all()
+        .await
+        .map_err(|_| storage())?
+        .results::<Boundary>()
+        .map_err(|_| storage())?;
     let count = rows.first().map_or(0, |row| row.touch_count);
     let mut first = None;
     let mut last = None;

@@ -2,8 +2,8 @@
 use super::*;
 use crate::marketing_campaigns as owner;
 use crm_sales::campaign::{
-    AdCreative, AdDesiredStatus, AdPlan, Budget, CampaignCohort, CampaignDefinition, CampaignStatus,
-    CampaignVersion, EditionRef,
+    AdCreative, AdDesiredStatus, AdPlan, Budget, CampaignCohort, CampaignDefinition,
+    CampaignStatus, CampaignVersion, EditionRef,
 };
 use proto::crm::sales::v2 as wire;
 type Outcome<T> = std::result::Result<T, ConnectError>;
@@ -447,7 +447,8 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service {
     ) -> ServiceResult<wire::RecordCampaignCostResponse> {
         let input = req.to_owned_message();
         let pre = input.precondition.as_option();
-        let (key, expected) = wire_precondition(pre, pre.and_then(|p| p.expected_version).is_none())?;
+        let (key, expected) =
+            wire_precondition(pre, pre.and_then(|p| p.expected_version).is_none())?;
         let amount = input.amount.as_option().ok_or_else(invalid)?;
         let saved = owner::record_cost(
             &self.db()?,
