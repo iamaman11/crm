@@ -21,6 +21,26 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
+    - id: sales.cadence.enrollment.enroll
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.CadenceEnrollmentService.EnrollCadence
+    - id: sales.cadence.enrollment.change
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.CadenceEnrollmentService.ChangeCadenceEnrollment
+    - id: sales.cadence.enrollment.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.CadenceEnrollmentService.GetCadenceEnrollment
+    - id: sales.cadence.enrollment.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.CadenceEnrollmentService.ListCadenceEnrollments
     - id: sales.marketing.segment.capture
       version: 1.0.0
       binding:
@@ -536,6 +556,8 @@ provides:
     - sales.routing_rule
     - sales.quota
     - sales.cadence_version
+    - sales.cadence_enrollment
+    - sales.cadence_enrollment_event
     - sales.marketing_segment
   ui_extensions:
     - id: sales.pipeline.navigation
@@ -582,6 +604,8 @@ storage:
     - sales.routing_rule
     - sales.quota
     - sales.cadence_version
+    - sales.cadence_enrollment
+    - sales.cadence_enrollment_event
     - sales.marketing_segment
   private_state_namespaces:
     - crm.sales
@@ -614,4 +638,6 @@ lifecycle:
     - sales.routing_rule
     - sales.quota
     - sales.cadence_version
+    - sales.cadence_enrollment
+    - sales.cadence_enrollment_event
     - sales.marketing_segment

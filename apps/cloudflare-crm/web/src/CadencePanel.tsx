@@ -1,4 +1,5 @@
 import {useCallback,useState} from "react";
+import {CadenceEnrollmentPanel} from "./CadenceEnrollmentPanel";
 import {Button,Card,FormGrid,TextField,SelectField} from "@ultimate-crm/ui";
 import {CadenceActionKind as A,CadenceConditionKind as C,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {CadenceDefinitionVersion,CadenceStepInput} from "@ultimate-crm/client/cloudflare";
@@ -32,7 +33,7 @@ export function CadencePanel(){
   const description=(s:Pick<Step,"action"|"subject"|"templateId"|"delaySeconds"|"condition">)=>actionLabels[s.action]+" · "+(s.subject||s.templateId||"—")+" · "+s.delaySeconds+" сек. · "+conditions[s.condition];
   const blocked=mutation.busy||mutation.pending;
   return <Card title="Сценарии продаж">
-    <p>Публикация создаёт неизменяемую редакцию сценария. Старые версии сохраняются. Исполнение и зачисление участников пока не подключены.</p>
+    <p>Публикация создаёт неизменяемую редакцию сценария. Старые версии сохраняются. Участники исполняют закреплённую редакцию.</p>
     <QueryNotice query={query}/><QueryNotice query={me}/>
     {admin&&<Button disabled={blocked} onClick={()=>edit()}>Новый сценарий</Button>}
     {draft&&admin&&<form onSubmit={event=>{
@@ -72,6 +73,7 @@ export function CadencePanel(){
       <p>Версия {String(v.version)} · {v.purpose}</p><ol>{v.steps.map((s,i)=><li key={i}>{description(s)}</li>)}</ol>
       {admin&&<Button variant="secondary" disabled={blocked} onClick={()=>edit(v)}>Новая редакция</Button>}{" "}
       <Button variant="secondary" onClick={()=>{setHistoryId(v.cadenceId);setHistoryCursor("");}}>История версий</Button>
+      <CadenceEnrollmentPanel definition={v}/>
     </Card>)}
     <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
     {historyId&&<Card title="История сценария"><QueryNotice query={history}/>

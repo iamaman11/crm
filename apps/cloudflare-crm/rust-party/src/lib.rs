@@ -26,6 +26,8 @@ mod activity_scheduled;
 #[cfg(feature = "native")]
 mod activity_tasks;
 #[cfg(feature = "native")]
+mod cadence_enrollments;
+#[cfg(feature = "native")]
 mod catalog;
 #[cfg(feature = "native")]
 mod communication_preferences;
@@ -3016,6 +3018,30 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.sales.v2.MarketingSegmentService/ListMarketingSegments",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.CadenceEnrollmentService/EnrollCadence",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.CadenceEnrollmentService/ChangeCadenceEnrollment",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.CadenceEnrollmentService/GetCadenceEnrollment",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.CadenceEnrollmentService/ListCadenceEnrollments",
         RpcPolicy {
             permission: RpcPermission::Read,
         },

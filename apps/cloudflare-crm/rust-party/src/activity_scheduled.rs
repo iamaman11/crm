@@ -22,6 +22,14 @@ pub(super) async fn scheduled(event: ScheduledEvent, env: &Env, _ctx: ScheduleCo
         // A delayed Cron invocation must catch up to the actual clock, while
         // tests can advance the scheduled event into the future deterministically.
         let now = scheduled_nanos.max(super::now_nanos());
+        match super::cadence_enrollments::dispatch(&db, now).await {
+            Ok((processed, failed)) => console_log!(
+                "CRM_SALES_CADENCE_DISPATCH: processed={} failed={}",
+                processed,
+                failed
+            ),
+            Err(_) => console_error!("CRM_SALES_CADENCE_DISPATCH_FAILED"),
+        }
         match super::purpose_contact::dispatch(&db, now).await {
             Ok((processed, failed)) => console_log!(
                 "CRM_PURPOSE_CONTACT_DISPATCH: processed={} failed={}",

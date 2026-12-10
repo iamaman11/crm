@@ -61,6 +61,7 @@ use proto::crm::sales::v2 as sale_wire;
 // Domain Connect traits live in native Rust submodules; one router below.
 mod account_handlers;
 mod automation_handlers;
+mod cadence_enrollment_handlers;
 mod cadence_handlers;
 mod catalog_handlers;
 mod communication_preferences_handlers;
@@ -2192,6 +2193,11 @@ pub(super) fn router(
             request_id: request_id.to_owned(),
         },
     ))
+    .add_service(Arc::new(cadence_enrollment_handlers::CadenceEnrollmentV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
     .add_service(Arc::new(cadence_handlers::CadenceV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),

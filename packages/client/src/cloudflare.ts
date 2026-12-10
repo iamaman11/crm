@@ -28,6 +28,7 @@ import { PurposeContactService } from "../gen/crm/communications/v2/purpose_cont
 import { PhoneChannelsService } from "../gen/crm/communications/v2/phone_channels_pb.js";
 import { LeadService } from "../gen/crm/sales/v2/lead_pb.js";
 import { SalesCadenceService } from "../gen/crm/sales/v2/cadence_pb.js";
+import { CadenceEnrollmentService } from "../gen/crm/sales/v2/cadence_enrollment_pb.js";
 import { MarketingSegmentService } from "../gen/crm/sales/v2/marketing_segment_pb.js";
 import { DealService as DealServiceV2 } from "../gen/crm/sales/v2/deal_pb.js";
 
@@ -306,6 +307,7 @@ export function createCloudflareCrmClient(baseUrl: string) {
     leads: createClient(LeadService, transport),
     deals: createClient(DealServiceV2, transport),
     cadences: createClient(SalesCadenceService, transport),
+    cadenceEnrollments: createClient(CadenceEnrollmentService, transport),
     marketingSegments: createClient(MarketingSegmentService, transport),
     privacy: createClient(PrivacyCaseService, transport),
     enrichment: createClient(EnrichmentConfigurationService, transport),
@@ -428,3 +430,6 @@ export type { CadenceDefinitionVersion, CadenceStepInput } from "../gen/crm/sale
 
 export { SegmentAccountStatus } from "../gen/crm/sales/v2/marketing_segment_pb.js";
 export type { MarketingSegmentVersion } from "../gen/crm/sales/v2/marketing_segment_pb.js";
+
+export { CadenceEnrollmentCommand, CadenceEnrollmentStatus } from "../gen/crm/sales/v2/cadence_enrollment_pb.js";
+export type { CadenceParticipation } from "../gen/crm/sales/v2/cadence_enrollment_pb.js";

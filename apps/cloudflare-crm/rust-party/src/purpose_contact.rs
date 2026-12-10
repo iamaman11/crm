@@ -131,7 +131,7 @@ async fn admin(db: &D1Database, actor: &Actor) -> Result<i64> {
     Ok(member.version)
 }
 
-async fn grant(db: &D1Database, tenant: &str, input: &Input) -> Result<bool> {
+pub(super) async fn grant(db: &D1Database, tenant: &str, input: &Input) -> Result<bool> {
     let Some(account) = accounts::load(db, tenant, &input.account_id)
         .await
         .map_err(|_| storage())?
@@ -166,6 +166,9 @@ async fn grant(db: &D1Database, tenant: &str, input: &Input) -> Result<bool> {
 
 pub(super) async fn queue(db: &D1Database, op: &Mutation<'_>, input: Input) -> Result<Receipt> {
     input.validate()?;
+    if input.id.starts_with("cadence-") {
+        return Err(invalid());
+    }
     let publisher_version = admin(db, op.actor).await?;
     let digest = hash(&("queue", &op.actor.identity, &input))?;
     if let Some(saved) = receipt(db, &op.actor.tenant, op.key).await? {
@@ -185,6 +188,47 @@ pub(super) async fn queue(db: &D1Database, op: &Mutation<'_>, input: Input) -> R
         &[j(&op.actor.tenant),j(&input.id),j(&input.party_id),j(&input.contact_point_id),j(&input.account_id),j(&input.purpose),j(&input.subject),j(&assignee),number(member.version),j(&op.actor.identity),number(publisher_version),j(&task_id),number(input.due_at),number(input.due_at),j(&op.actor.identity),j(op.request_id),j(op.key),j(&digest)])?.run().await;
     confirm(db, &op.actor.tenant, op.key, &digest, result.is_ok()).await
 }
+/// Scheduled internal seam: no synthesized human Actor. SQL binds the
+/// original publisher and assignee versions to the claimed enrollment.
+pub(super) struct CadenceAuthority<'a> {
+    pub tenant: &'a str,
+    pub enrollment_id: &'a str,
+    pub publisher: &'a str,
+    pub publisher_version: i64,
+    pub assignee_version: i64,
+}
+pub(super) async fn queue_cadence(
+    db: &D1Database,
+    authority: CadenceAuthority<'_>,
+    input: Input,
+) -> Result<Receipt> {
+    input.validate()?;
+    if !input.id.starts_with("cadence-") {
+        return Err(invalid());
+    }
+    let digest = hash(&("cadence", authority.enrollment_id, &input))?;
+    if let Some(saved) = receipt(db, authority.tenant, &input.id).await? {
+        return saved.check(&digest);
+    }
+    if !grant(db, authority.tenant, &input).await? {
+        return Err(forbidden());
+    }
+    let task_id = format!("purpose-contact-{}", hash(&(authority.tenant, &input.id))?);
+    let trace = super::native_request_id().map_err(|_| storage())?;
+    let result=stmt(db,"INSERT INTO crm_purpose_contact_intents(tenant,id,party_id,contact_point_id,account_id,purpose,subject,assignee_identity,assignee_version,publisher_identity,publisher_version,task_id,cadence_enrollment_id,due_at,next_check_at,state,version,outcome_code,actor_identity,request_id,idem_key,command_digest) VALUES(?,?,?,?,?,?,?,?,CAST(? AS INTEGER),?,CAST(? AS INTEGER),?,?,CAST(? AS INTEGER),CAST(? AS INTEGER),'queued',1,'','service:crm-automation',?,?,?) ON CONFLICT(tenant,id) DO NOTHING",
+        &[j(authority.tenant),j(&input.id),j(&input.party_id),j(&input.contact_point_id),j(&input.account_id),j(&input.purpose),j(&input.subject),j(&input.assignee_identity),number(authority.assignee_version),j(authority.publisher),number(authority.publisher_version),j(&task_id),j(authority.enrollment_id),number(input.due_at),number(input.due_at),j(&trace),j(&input.id),j(&digest)])?.run().await;
+    confirm(db,authority.tenant,&input.id,&digest,result.is_ok()).await
+}
+pub(super) async fn find_cadence(
+    db: &D1Database,
+    tenant: &str,
+    enrollment_id: &str,
+    operation: &str,
+) -> Result<Option<Row>> {
+    stmt(db,&format!("SELECT {ROW} FROM crm_purpose_contact_intents WHERE tenant=? AND id=? AND cadence_enrollment_id=?"),
+        &[j(tenant),j(operation),j(enrollment_id)])?.first::<Row>(None).await.map_err(|_|storage())
+}
+
 async fn confirm(
     db: &D1Database,
     tenant: &str,

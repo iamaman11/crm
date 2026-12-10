@@ -1,0 +1,110 @@
+syntax = "proto3";
+
+package crm.sales.v2;
+
+import "crm/core/v2/operation.proto";
+
+enum CadenceEnrollmentStatus {
+  CADENCE_ENROLLMENT_STATUS_UNSPECIFIED = 0;
+  CADENCE_ENROLLMENT_STATUS_ACTIVE = 1;
+  CADENCE_ENROLLMENT_STATUS_PAUSED = 2;
+  CADENCE_ENROLLMENT_STATUS_CLAIMED = 3;
+  CADENCE_ENROLLMENT_STATUS_UNKNOWN = 4;
+  CADENCE_ENROLLMENT_STATUS_COMPLETED = 5;
+  CADENCE_ENROLLMENT_STATUS_STOPPED = 6;
+}
+
+enum CadenceEnrollmentCommand {
+  CADENCE_ENROLLMENT_COMMAND_UNSPECIFIED = 0;
+  CADENCE_ENROLLMENT_COMMAND_PAUSE = 1;
+  CADENCE_ENROLLMENT_COMMAND_RESUME = 2;
+  CADENCE_ENROLLMENT_COMMAND_CANCEL = 3;
+  CADENCE_ENROLLMENT_COMMAND_REASSIGN = 4;
+}
+
+message CadenceParticipation {
+  string enrollment_id = 1;
+  string cadence_id = 2;
+  int64 cadence_version = 3;
+  string cadence_name = 4;
+  string party_id = 5;
+  string contact_point_id = 6;
+  string account_id = 7;
+  optional string deal_id = 8;
+  string assignee_identity = 9;
+  string timezone = 10;
+  CadenceEnrollmentStatus status = 11;
+  int64 version = 12;
+  uint32 step = 13;
+  uint32 total_steps = 14;
+  int64 started_at_unix_nanos = 15;
+  optional int64 due_at_unix_nanos = 16;
+  optional string last_task_id = 17;
+  optional string last_task_request_id = 18;
+  string outcome_code = 19;
+}
+
+message EnrollCadenceRequest {
+  string enrollment_id = 1;
+  string cadence_id = 2;
+  int64 cadence_version = 3;
+  string party_id = 4;
+  string contact_point_id = 5;
+  string account_id = 6;
+  optional string deal_id = 7;
+  string assignee_identity = 8;
+  string timezone = 9;
+  crm.core.v2.MutationPrecondition precondition = 10;
+}
+
+message EnrollCadenceResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+
+message ChangeCadenceEnrollmentRequest {
+  string enrollment_id = 1;
+  CadenceEnrollmentCommand command = 2;
+  optional string assignee_identity = 3;
+  crm.core.v2.MutationPrecondition precondition = 4;
+}
+
+message ChangeCadenceEnrollmentResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+
+message GetCadenceEnrollmentRequest {
+  string enrollment_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+
+message GetCadenceEnrollmentResponse {
+  CadenceParticipation enrollment = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+
+message ListCadenceEnrollmentsRequest {
+  optional string cadence_id = 1;
+  optional string enrollment_id = 2;
+  crm.core.v2.PageRequest page = 3;
+}
+
+message ListCadenceEnrollmentsResponse {
+  repeated CadenceParticipation enrollments = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+
+service CadenceEnrollmentService {
+  rpc EnrollCadence(EnrollCadenceRequest) returns (EnrollCadenceResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ChangeCadenceEnrollment(ChangeCadenceEnrollmentRequest) returns (ChangeCadenceEnrollmentResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetCadenceEnrollment(GetCadenceEnrollmentRequest) returns (GetCadenceEnrollmentResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListCadenceEnrollments(ListCadenceEnrollmentsRequest) returns (ListCadenceEnrollmentsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}

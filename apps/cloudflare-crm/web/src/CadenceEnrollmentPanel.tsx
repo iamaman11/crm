@@ -1,0 +1,83 @@
+import {useCallback,useState} from "react";
+import {Button,Card,FormGrid,TextField,SelectField} from "@ultimate-crm/ui";
+import {CadenceEnrollmentCommand as C,CadenceEnrollmentStatus as S,MemberRole} from "@ultimate-crm/client/cloudflare";
+import type {CadenceDefinitionVersion,CadenceParticipation} from "@ultimate-crm/client/cloudflare";
+import {api,field,newId} from "./api";
+import {AccountPicker,PartyPicker,ContactPointPicker,PartyName,AccountName} from "./Pickers";
+import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
+import {allMembers,humanMember} from "./memberCatalog";
+import {taskHref} from "./routes";
+
+const statuses:Record<number,string>={[S.ACTIVE]:"Активно",[S.PAUSED]:"Пауза",[S.CLAIMED]:"Ожидает подтверждения действия",[S.UNKNOWN]:"Результат уточняется",[S.COMPLETED]:"Завершено",[S.STOPPED]:"Остановлено"};
+function progress(v:CadenceParticipation){
+  return <><p>{statuses[v.status]??"Неизвестный статус"} · версия {String(v.version)} · шаг {Math.min(v.step+1,v.totalSteps)} из {v.totalSteps} · {v.assigneeIdentity}</p>
+    {v.dueAtUnixNanos!==undefined&&<p>Следующее действие: {new Date(Number(v.dueAtUnixNanos/1000000n)).toLocaleString("ru-RU",{timeZone:v.timezone})} ({v.timezone})</p>}
+    {v.outcomeCode&&<p>{v.outcomeCode}</p>}
+    {v.lastTaskId&&<a href={taskHref(v.lastTaskId,v.accountId)}>Открыть подтверждённую задачу</a>}</>;
+}
+export function CadenceEnrollmentPanel({definition}:{definition:CadenceDefinitionVersion}){
+  const [cursor,setCursor]=useState("");
+  const [draft,setDraft]=useState<string>();
+  const [party,setParty]=useState("");
+  const [reassign,setReassign]=useState<string>();
+  const [historyId,setHistoryId]=useState("");
+  const [historyCursor,setHistoryCursor]=useState("");
+  const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const members=useQuery(useCallback(allMembers,[]));
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.cadenceEnrollments.listCadenceEnrollments({cadenceId:definition.cadenceId,page:{pageSize:20,pageToken:cursor}},{signal}),[definition.cadenceId,cursor]));
+  const history=useQuery(useCallback((signal:AbortSignal)=>historyId?api.cadenceEnrollments.listCadenceEnrollments({enrollmentId:historyId,page:{pageSize:20,pageToken:historyCursor}},{signal}):Promise.resolve(undefined),[historyId,historyCursor]));
+  const refresh=async()=>{await query.reload();await history.reload();};
+  const mutation=useMutation({storageKey:"crm.cadence.enrollment.pending."+definition.cadenceId,lookup:async({resourceId,key},signal)=>(await api.cadenceEnrollments.getCadenceEnrollment({enrollmentId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,refresh});
+  const admin=me.data?.active===true&&me.data.role===MemberRole.ADMIN&&humanMember(me.data.email);
+  const blocked=mutation.busy||mutation.pending;
+  const change=(v:CadenceParticipation,command:C,assigneeIdentity?:string)=>void mutation.runIntent(()=>prepareMutation(api.cadenceEnrollments.changeCadenceEnrollment,{
+    enrollmentId:v.enrollmentId,command,...(assigneeIdentity?{assigneeIdentity}:{}),precondition:{idempotencyKey:mutation.key,expectedVersion:v.version}
+  },v.enrollmentId),async()=>{setReassign(undefined);await refresh();});
+  const options=members.data?.filter(m=>m.active&&humanMember(m.email)).map(m=><option key={m.email} value={m.email}>{m.email}</option>);
+  return <section aria-label="Участники сценария">
+    <h3>Участники сценария</h3>
+    <p>Участие закрепляется за опубликованной редакцией. Задачи создаются штатным планировщиком после проверки действующего согласия; автоматической отправки нет.</p>
+    <QueryNotice query={query}/><QueryNotice query={me}/>
+    {admin&&<Button disabled={blocked||!!draft} onClick={()=>{mutation.changed();setParty("");setDraft(newId());}}>Добавить участника</Button>}{" "}
+    <Button variant="secondary" disabled={query.busy} onClick={()=>void refresh().catch(()=>{})}>Обновить участников</Button>
+    {draft&&admin&&<form key={draft} onChange={mutation.changed} onSubmit={event=>{
+      event.preventDefault();const data=new FormData(event.currentTarget);
+      void mutation.runIntent(()=>prepareMutation(api.cadenceEnrollments.enrollCadence,{
+        enrollmentId:draft,cadenceId:definition.cadenceId,cadenceVersion:definition.version,partyId:field(data,"partyId"),contactPointId:field(data,"cadenceContact"),accountId:field(data,"accountId"),assigneeIdentity:field(data,"cadenceOwner"),timezone:field(data,"cadenceTimezone"),
+        precondition:{idempotencyKey:mutation.key}
+      },draft),async()=>{setDraft(undefined);await refresh();});
+    }}>
+      <FormGrid>
+        <PartyPicker onSelect={setParty}/>
+        <ContactPointPicker key={party} partyId={party} name="cadenceContact" label="Подтверждённый email" emailOnly verifiedOnly required/>
+        <AccountPicker/>
+        <TextField name="cadenceTimezone" label="Часовой пояс (IANA)" defaultValue={Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC"} required/>
+        <SelectField name="cadenceOwner" label="Ответственный" defaultValue={me.data?.email??""} required><option value="">Выберите сотрудника</option>{options}</SelectField>
+      </FormGrid>
+      <QueryNotice query={members}/>
+      <Button type="submit" disabled={blocked}>Зачислить</Button>{" "}
+      <Button type="button" variant="secondary" disabled={blocked} onClick={()=>setDraft(undefined)}>Отмена</Button>
+    </form>}
+    {query.data?.enrollments.map(v=><Card title={<PartyName partyId={v.partyId}/>} key={v.enrollmentId}>
+      <p><AccountName accountId={v.accountId}/> · редакция {String(v.cadenceVersion)}</p>
+      {progress(v)}
+      {admin&&(v.status===S.ACTIVE||v.status===S.PAUSED)&&<>
+        <Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();change(v,v.status===S.ACTIVE?C.PAUSE:C.RESUME);}}>{v.status===S.ACTIVE?"Приостановить":"Продолжить"}</Button>{" "}
+        <Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();change(v,C.CANCEL);}}>Остановить</Button>{" "}
+        <Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();setReassign(v.enrollmentId);}}>Сменить ответственного</Button>
+        {reassign===v.enrollmentId&&<form onChange={mutation.changed} onSubmit={event=>{event.preventDefault();change(v,C.REASSIGN,field(new FormData(event.currentTarget),"newOwner"));}}>
+          <SelectField name="newOwner" label="Новый ответственный" required defaultValue={v.assigneeIdentity}>{options}</SelectField>
+          <Button type="submit" disabled={blocked}>Сохранить</Button>
+        </form>}
+      </>}
+      {" "}<Button variant="secondary" onClick={()=>{setHistoryId(v.enrollmentId);setHistoryCursor("");}}>История участия</Button>
+    </Card>)}
+    <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+    {historyId&&<Card title="История участия"><QueryNotice query={history}/>
+      {history.data?.enrollments.map(v=><section key={String(v.version)}>{progress(v)}</section>)}
+      <Paging next={history.data?.pageInfo?.nextPageToken??""} busy={history.busy} onFirst={()=>setHistoryCursor("")} onNext={()=>setHistoryCursor(history.data?.pageInfo?.nextPageToken??"")}/>
+      <Button variant="secondary" onClick={()=>setHistoryId("")}>Закрыть историю</Button>
+    </Card>}
+    <MutationNotice state={mutation}/>
+  </section>;
+}
