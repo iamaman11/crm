@@ -11,7 +11,8 @@ impl member_wire::MemberService for MemberV2Service {
         req: ServiceRequest<'_, member_wire::ListAdministrativeAuditRequest>,
     ) -> ServiceResult<member_wire::ListAdministrativeAuditResponse> {
         use member_wire::AdministrativeAuditScope as Scope;
-        let scope = match req.scope {
+        let input = req.to_owned_message();
+        let scope = match input.scope {
             buffa::EnumValue::Known(Scope::ADMINISTRATIVE_AUDIT_SCOPE_UNSPECIFIED) => {
                 access_workspace::AuditScope::All
             }
@@ -39,7 +40,7 @@ impl member_wire::MemberService for MemberV2Service {
             &self.d1()?,
             &self.actor.tenant,
             scope,
-            req.page.page_token,
+            &input.page.page_token,
             size as usize,
         )
         .await?;
