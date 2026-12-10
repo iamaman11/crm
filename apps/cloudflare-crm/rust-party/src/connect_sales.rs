@@ -2187,11 +2187,13 @@ pub(super) fn router(
         actor: verified.clone(),
         request_id: request_id.to_owned(),
     }))
-    .add_service(Arc::new(marketing_campaign_handlers::MarketingCampaignV2Service {
-        env: Arc::clone(&env),
-        actor: verified.clone(),
-        request_id: request_id.to_owned(),
-    }))
+    .add_service(Arc::new(
+        marketing_campaign_handlers::MarketingCampaignV2Service {
+            env: Arc::clone(&env),
+            actor: verified.clone(),
+            request_id: request_id.to_owned(),
+        },
+    ))
     .add_service(Arc::new(
         marketing_segment_handlers::MarketingSegmentV2Service {
             env: Arc::clone(&env),

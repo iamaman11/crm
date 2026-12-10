@@ -454,7 +454,18 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
     let before = policy(db, &row).await?;
     let granted = grant(db, &row.tenant, &row.input()?).await?;
     if before.campaign_gate == "paused" && granted {
-        system_transition(db, &row, SystemChange { state: "queued", code: "CAMPAIGN_PAUSED", revision: None, task_request_id: None, next_check_at: now.saturating_add(300_000_000_000) }).await?;
+        system_transition(
+            db,
+            &row,
+            SystemChange {
+                state: "queued",
+                code: "CAMPAIGN_PAUSED",
+                revision: None,
+                task_request_id: None,
+                next_check_at: now.saturating_add(300_000_000_000),
+            },
+        )
+        .await?;
         return Ok(());
     }
     let eligible = before.authority == 1 && granted;

@@ -202,7 +202,9 @@ pub(super) async fn list(
     cursor: &str,
     size: u32,
 ) -> Result<(Vec<Row>, String)> {
-    if !(1..=100).contains(&size) || cursor.len() > 180 || enrollment.is_some() && (cadence.is_some() || campaign.is_some())
+    if !(1..=100).contains(&size)
+        || cursor.len() > 180
+        || enrollment.is_some() && (cadence.is_some() || campaign.is_some())
     {
         return Err(invalid());
     }
@@ -356,8 +358,16 @@ pub(super) async fn enroll(db: &D1Database, op: Mutation<'_>, input: Input) -> R
                 return Err(conflict());
             }
             if campaign.definition.status != CampaignStatus::Active
-                || campaign.definition.journey.as_ref().is_none_or(|j| j.id != input.cadence_id || j.version != input.cadence_version)
-                || !campaign.members.iter().any(|m| m.source.account_id == input.account_id && m.source.party_id == input.party_id && m.cohort == CampaignCohort::Treatment)
+                || campaign
+                    .definition
+                    .journey
+                    .as_ref()
+                    .is_none_or(|j| j.id != input.cadence_id || j.version != input.cadence_version)
+                || !campaign.members.iter().any(|m| {
+                    m.source.account_id == input.account_id
+                        && m.source.party_id == input.party_id
+                        && m.cohort == CampaignCohort::Treatment
+                })
             {
                 return Err(forbidden());
             }
@@ -629,7 +639,13 @@ async fn reconcile(
     );
     let s = safety(db, row).await?;
     let granted = purpose_contact::grant(db, &row.tenant, &input).await?;
-    if s.campaign_gate == "paused" && granted && s.replied == 0 && s.converted == 0 && s.disqualified == 0 && s.critical_service == 0 {
+    if s.campaign_gate == "paused"
+        && granted
+        && s.replied == 0
+        && s.converted == 0
+        && s.disqualified == 0
+        && s.critical_service == 0
+    {
         return defer(db, row, value, now).await;
     }
     if s.allowed != 1 || !granted {
@@ -679,7 +695,12 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
     let facts = CadenceFacts {
         eligibility: if !granted {
             CadenceEligibility::Denied
-        } else if s.campaign_gate == "paused" && s.replied == 0 && s.converted == 0 && s.disqualified == 0 && s.critical_service == 0 {
+        } else if s.campaign_gate == "paused"
+            && s.replied == 0
+            && s.converted == 0
+            && s.disqualified == 0
+            && s.critical_service == 0
+        {
             CadenceEligibility::Deferred
         } else if s.allowed == 1
             || s.replied == 1

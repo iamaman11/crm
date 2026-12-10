@@ -61,7 +61,14 @@ fn projection(row: owner::Row) -> Outcome<wire::CadenceParticipation> {
         )
     };
     let total_steps = value.definition.steps.len() as u32;
-    let campaign_version = row.campaign_version.as_ref().map(|v| v.parse::<i64>().map_err(|_| ConnectError::unavailable("SALES_CADENCE_STATE_INVALID"))).transpose()?;
+    let campaign_version = row
+        .campaign_version
+        .as_ref()
+        .map(|v| {
+            v.parse::<i64>()
+                .map_err(|_| ConnectError::unavailable("SALES_CADENCE_STATE_INVALID"))
+        })
+        .transpose()?;
     Ok(wire::CadenceParticipation {
         enrollment_id: row.id,
         cadence_id: value.definition.cadence_id,

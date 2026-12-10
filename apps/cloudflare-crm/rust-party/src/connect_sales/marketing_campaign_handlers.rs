@@ -117,27 +117,97 @@ impl wire::MarketingCampaignService for MarketingCampaignV2Service{
     }
 
     #[worker::send]
-    async fn publish_marketing_campaign(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::PublishMarketingCampaignRequest>)->ServiceResult<wire::PublishMarketingCampaignResponse>{
-        let input=req.to_owned_message();let pre=input.precondition.as_option();
-        let (key,expected)=wire_precondition(pre,pre.and_then(|p|p.expected_version).is_none())?;
-        let d=definition(input.definition.as_option().cloned().ok_or_else(invalid)?)?;
-        let saved=owner::publish(&self.db()?,owner::Mutation{actor:&self.actor,key:&key,request_id:&self.request_id},expected,d).await?;
-        RpcResponse::ok(wire::PublishMarketingCampaignResponse{receipt:Some(core_v2::MutationReceipt{request_id:self.request_id.clone(),resource_version:saved.resource_version()?,replayed:saved.request_id!=self.request_id,original_request_id:Some(saved.request_id),..Default::default()}).into(),..Default::default()})
+    async fn publish_marketing_campaign(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::PublishMarketingCampaignRequest>,
+    ) -> ServiceResult<wire::PublishMarketingCampaignResponse> {
+        let input = req.to_owned_message();
+        let pre = input.precondition.as_option();
+        let (key, expected) =
+            wire_precondition(pre, pre.and_then(|p| p.expected_version).is_none())?;
+        let d = definition(input.definition.as_option().cloned().ok_or_else(invalid)?)?;
+        let saved = owner::publish(
+            &self.db()?,
+            owner::Mutation {
+                actor: &self.actor,
+                key: &key,
+                request_id: &self.request_id,
+            },
+            expected,
+            d,
+        )
+        .await?;
+        RpcResponse::ok(wire::PublishMarketingCampaignResponse {
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: saved.resource_version()?,
+                replayed: saved.request_id != self.request_id,
+                original_request_id: Some(saved.request_id),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
     }
     #[worker::send]
-    async fn get_marketing_campaign(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::GetMarketingCampaignRequest>)->ServiceResult<wire::GetMarketingCampaignResponse>{
-        let input=req.to_owned_message();let db=self.db()?;
-        let v=owner::get(&db,&self.actor.tenant,&input.campaign_id,input.version).await?.ok_or_else(||ConnectError::not_found("SALES_CAMPAIGN_NOT_FOUND"))?;
-        let mut evidence=None;
-        if let Some(key)=input.receipt_idempotency_key && let Some(s)=owner::receipt(&db,&self.actor.tenant,&key).await? && s.campaign_id==input.campaign_id{
-            evidence=Some(core_v2::MutationCommitEvidence{request_id:self.request_id.clone(),resource_version:s.resource_version()?,original_request_id:s.request_id,..Default::default()});
+    async fn get_marketing_campaign(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetMarketingCampaignRequest>,
+    ) -> ServiceResult<wire::GetMarketingCampaignResponse> {
+        let input = req.to_owned_message();
+        let db = self.db()?;
+        let v = owner::get(&db, &self.actor.tenant, &input.campaign_id, input.version)
+            .await?
+            .ok_or_else(|| ConnectError::not_found("SALES_CAMPAIGN_NOT_FOUND"))?;
+        let mut evidence = None;
+        if let Some(key) = input.receipt_idempotency_key
+            && let Some(s) = owner::receipt(&db, &self.actor.tenant, &key).await?
+            && s.campaign_id == input.campaign_id
+        {
+            evidence = Some(core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                resource_version: s.resource_version()?,
+                original_request_id: s.request_id,
+                ..Default::default()
+            });
         }
-        RpcResponse::ok(wire::GetMarketingCampaignResponse{campaign:Some(projection(v)).into(),confirmed_mutation:evidence.into(),..Default::default()})
+        RpcResponse::ok(wire::GetMarketingCampaignResponse {
+            campaign: Some(projection(v)).into(),
+            confirmed_mutation: evidence.into(),
+            ..Default::default()
+        })
     }
     #[worker::send]
-    async fn list_marketing_campaigns(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListMarketingCampaignsRequest>)->ServiceResult<wire::ListMarketingCampaignsResponse>{
-        let input=req.to_owned_message();let (cursor,size)=input.page.as_option().map_or(("",25),|p|(p.page_token.as_str(),if p.page_size==0{25}else{p.page_size}));
-        let (v,next)=owner::list(&self.db()?,&self.actor.tenant,input.campaign_id.as_deref(),cursor,size).await?;
-        RpcResponse::ok(wire::ListMarketingCampaignsResponse{campaigns:v.into_iter().map(projection).collect(),page_info:Some(core_v2::PageInfo{next_page_token:next,..Default::default()}).into(),..Default::default()})
+    async fn list_marketing_campaigns(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListMarketingCampaignsRequest>,
+    ) -> ServiceResult<wire::ListMarketingCampaignsResponse> {
+        let input = req.to_owned_message();
+        let (cursor, size) = input.page.as_option().map_or(("", 25), |p| {
+            (
+                p.page_token.as_str(),
+                if p.page_size == 0 { 25 } else { p.page_size },
+            )
+        });
+        let (v, next) = owner::list(
+            &self.db()?,
+            &self.actor.tenant,
+            input.campaign_id.as_deref(),
+            cursor,
+            size,
+        )
+        .await?;
+        RpcResponse::ok(wire::ListMarketingCampaignsResponse {
+            campaigns: v.into_iter().map(projection).collect(),
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next,
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
     }
 }
