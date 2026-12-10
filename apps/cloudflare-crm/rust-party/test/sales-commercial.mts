@@ -279,8 +279,8 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(required(winEvents[0]).action,"created");
    assert.equal(required(winEvents[1]).action,"moved");
    assert.equal(required(winEvents[2]).action,"closed");
-   assert.equal(required(winEvents[1]).previous_stage_ordinal,1);
-   assert.equal(required(winEvents[1]).stage_ordinal,2);
+   assert.equal(required(winEvents[1]).previous_stage_ordinal,"1");
+   assert.equal(required(winEvents[1]).stage_ordinal,"2");
    assert.equal(required(winEvents[2]).status,"won");
    assert.equal(required(winEvents[2]).reason_code,"qa.won");
    const eventAt=(index:number)=>BigInt(string(required(winEvents[index]).event_at));
@@ -313,8 +313,12 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(proposalFunnel.conversionDenominator,1n);
    assert.equal(proposalFunnel.conversionBasisPoints,10000);
    assert.equal(proposalFunnel.duration?.count,1n);
+   assert.equal(required(history.current.finalCloses).wonCount,1n);
    assert.equal(required(history.current.finalCloses).lostCount,4n);
+   assert.equal(required(history.current.finalCloses).totalCount,5n);
    assert.equal(required(history.current.finalCloses).denominator,5n);
+   assert.equal(required(history.current.creationCohort).wonCount,1n);
+   assert.equal(required(history.current.creationCohort).lostCount,4n);
    assert.equal(required(history.current.finalCloses).winRateBasisPoints,2000);
    assert.equal(required(history.current.creationCohort).totalCount,5n);
    assert.equal(required(history.current.creationCohort).cohortConversionBasisPoints,2000);
@@ -342,8 +346,8 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(historyCsv.csvSha256Hex,createHash("sha256").update(historyCsv.csv).digest("hex"));
    assert.deepEqual(required(required(historyCsv.history).current).finalCloses,history.current.finalCloses);
    assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("history_window,current,total_deal_count,"));
-   assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("entered_count,6\\n"));
-   assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("conversion_numerator,2\\n"));
+   assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("entered_count,6\n"));
+   assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("conversion_numerator,2\n"));
    const historyDetailCsv=(await fixtureRpc(dispatch,sales.exportSalesAnalytics,admin,{kind:8,scope:{case:"history",value:{...historyExportScope,detail:{}}}})).body;
    assert.ok(Buffer.from(historyDetailCsv.csv).toString("utf8").includes("historical_deal,"+one.dealId+","));
    assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,viewer,{kind:7,scope:{case:"history",value:historyExportScope}})).status,403);

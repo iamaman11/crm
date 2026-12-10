@@ -443,7 +443,7 @@ pub(super) struct SaveContext<'a> {
     pub db: &'a D1Database,
     pub tenant: &'a str,
     pub actor: &'a str,
-    pub actor_version: i64,
+    pub actor_version: Option<i64>,
     pub request_id: &'a str,
     pub key: &'a str,
     pub digest: &'a str,
@@ -529,6 +529,7 @@ pub(super) async fn save(
     bridge_context: &[ForecastSource],
 ) -> Result<std::result::Result<Saved, Failure>> {
     report.validate().map_err(|_| invalid())?;
+    let actor_version = ctx.actor_version.ok_or_else(invalid)?;
     if report.forecast.source_count() != Some(sources.len() as u64)
         || report.captured_by != ctx.actor
         || sources.iter().any(ForecastSource::bridge_context_only)
@@ -561,7 +562,7 @@ pub(super) async fn save(
         report
             .recipient_member_version
             .map_or(JsValue::NULL, |v| JsValue::from_str(&v.to_string())),
-        JsValue::from_str(&ctx.actor_version.to_string()),
+        JsValue::from_str(&actor_version.to_string()),
     ]);
     let insert = format!(
         "INSERT INTO crm_sales_performance_reports(tenant,id,quota_id,quota_version,state,idem_key,idem_digest,request_id,actor) SELECT ?1,?8,?9,CAST(?10 AS INTEGER),?11,?12,?13,?14,?15 WHERE ({MEMBERSHIP} AND e.occurred_at_unix_nanos<=CAST(?5 AS INTEGER) AND o.sequence<=CAST(?6 AS INTEGER))=CAST(?7 AS INTEGER) AND EXISTS(SELECT 1 FROM crm_users a WHERE a.tenant_id=?1 AND a.email=?15 AND a.role='admin' AND a.active=1 AND a.version=CAST(?18 AS INTEGER)) AND (?16 IS NULL OR EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=?1 AND m.email=?16 AND m.active=1 AND m.version=CAST(?17 AS INTEGER))) AND NOT EXISTS(SELECT 1 FROM json_each(?11,'$.recipients') x WHERE NOT EXISTS(SELECT 1 FROM crm_users m WHERE m.tenant_id=?1 AND m.active=1 AND m.email=json_extract(x.value,'$.email') AND m.version=json_extract(x.value,'$.member_version'))) ON CONFLICT(tenant,id) DO NOTHING"
