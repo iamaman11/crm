@@ -277,6 +277,11 @@ export async function verifyServiceRouting({
   });
   assert.equal(manual.status,200);
   assert.equal(manual.body.case?.assigneeIdentity,second);
+  const overloaded=(await fixtureRpc(dispatch,routing.getQueueWorkload,viewer,{queueId})).body.candidates.find(candidate=>candidate.memberEmail===second);
+  assert.ok(overloaded);
+  assert.equal(overloaded.capacity,1n);
+  assert.equal(overloaded.openCaseCount,2n);
+  assert.equal(overloaded.exclusionReason,RoutingExclusionReason.AT_CAPACITY);
 
   // A skill revision makes pinned profiles/policies stale until explicitly
   // refreshed. The read surface explains the stale policy and does not route.
@@ -459,6 +464,38 @@ export async function verifyBrowserServiceRouting({
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='support.case.service_exception'",tenantA,caseId))[0]?.n,1);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=?",tenantA,caseId))[0]?.n,12);
   checkpoint("service-routing-skills-profiles-policy-preview-dispatch-history-reload");
+
+  // A temporary routing-profile deactivation is a real owner action,
+  // not a simulated absence or an implicit change of Case ownership.
+  await profileForm.getByLabel("Сотрудник",{exact:true}).selectOption(adminIdentity);
+  await profileForm.getByLabel("Активность",{exact:true}).selectOption("false");
+  await mutate(profileForm.getByRole("button",{name:"Сохранить профиль",exact:true}),routing.setMemberRoutingProfile);
+  const team=(await sql("SELECT team_id FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0]?.team_id;
+  assert.equal(typeof team,"string");
+  const sourceUrl=page.url();
+  const exceptionsUrl=new URL(sourceUrl);
+  exceptionsUrl.hash="workday?teamId="+encodeURIComponent(String(team))+"&view=exceptions";
+  const before=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA);
+  await page.goto(exceptionsUrl.toString());
+  const exceptions=page.getByRole("region",{name:"Обращения и SLA",exact:true});
+  const exception=exceptions.getByRole("listitem").filter({has:page.locator('a[href="#service?caseId='+encodeURIComponent(caseId)+'"]')});
+  await expect(exception.getByText(/Профиль маршрутизации ответственного отключён/)).toBeVisible();
+  await reloadDocument();
+  await expect(exception.getByText(/Профиль маршрутизации ответственного отключён/)).toBeVisible();
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA),before);
+  await exception.getByRole("link").click();
+  await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
+  await profileForm.getByLabel("Сотрудник",{exact:true}).selectOption(adminIdentity);
+  await profileForm.getByLabel("Активность",{exact:true}).selectOption("true");
+  await mutate(profileForm.getByRole("button",{name:"Сохранить профиль",exact:true}),routing.setMemberRoutingProfile);
+  await page.goto(exceptionsUrl.toString());
+  await expect(exceptions.getByRole("button",{name:"Обновить: Обращения и SLA",exact:true})).toBeEnabled();
+  await expect(exceptions.getByText(/Проверено исходных записей на странице:/)).toBeVisible();
+  await expect(exception.getByText(/Профиль маршрутизации ответственного отключён/)).toHaveCount(0);
+  assert.deepEqual((await sql("SELECT assignee,version FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId))[0],row);
+  await page.goto(sourceUrl);
+  await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
+  checkpoint("W10C supervisor reads original disabled routing profile, reload and recovery without Case mutation");
 }
 
 export async function verifyBrowserServiceRoutingViewer(page:Page){

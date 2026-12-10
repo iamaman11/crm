@@ -1,7 +1,7 @@
 import {useCallback,useMemo,useState} from "react";
 import type {ReactNode} from "react";
 import {Button,PageHeader,SelectField} from "@ultimate-crm/ui";
-import {AutomationApprovalDecision,AutomationApprovalGateStatus,CaseStatus,MemberRole,OrderFinancialStatus,OrderOperationStatus,RenewalDecision,RenewalOpportunityKind,RenewalQueueSort} from "@ultimate-crm/client/cloudflare";
+import {AutomationApprovalDecision,AutomationApprovalGateStatus,CaseStatus,MemberRole,OrderFinancialStatus,OrderOperationStatus,RenewalDecision,RenewalOpportunityKind,RenewalQueueSort,RoutingExclusionReason} from "@ultimate-crm/client/cloudflare";
 import {api,dateText} from "./api";
 import type {Team} from "@ultimate-crm/client/cloudflare";
 import {useQuery,QueryNotice} from "./hooks";
@@ -49,8 +49,16 @@ function CaseExceptions({teamId,active,teams}:{teamId:string;active:ReadonlySet<
   const [status,setStatus]=useState(CaseStatus.OPEN);
   const load=useCallback(async(cursor:string,signal:AbortSignal):Promise<ExceptionPage>=>{
     const page=await api.support.listCases({page:{pageSize:PAGE_SIZE,pageToken:cursor},status,...(teamId?{teamId}:{})},{signal});
-    const clocks=await Promise.allSettled(page.cases.map(item=>api.supportSla.getCaseSla({caseId:item.caseId},{signal})));
+    // The routing owner counts all open work for each member, not only
+    // cases on this page. Read each distinct queue once, without reimplementing
+    // assignment eligibility or inventing a separate workload registry.
+    const queueIds=[...new Set(page.cases.filter(item=>item.assigneeIdentity).map(item=>item.queueId))];
+    const [clocks,workloads]=await Promise.all([
+      Promise.allSettled(page.cases.map(item=>api.supportSla.getCaseSla({caseId:item.caseId},{signal}))),
+      Promise.allSettled(queueIds.map(queueId=>api.supportRouting.getQueueWorkload({queueId},{signal}))),
+    ]);
     signal.throwIfAborted();
+    const byQueue=new Map(queueIds.map((queueId,index)=>[queueId,workloads[index]]));
     const rows:ExceptionRow[]=[];
     let incomplete=0;
     for(const [index,item] of page.cases.entries()){
@@ -58,22 +66,42 @@ function CaseExceptions({teamId,active,teams}:{teamId:string;active:ReadonlySet<
       const owner=item.assigneeIdentity??"";
       if(!owner)reasons.push("Не назначен сотрудник");
       else if(!active.has(owner)||!teams.some(team=>team.active&&team.teamId===item.teamId&&team.memberEmails.includes(owner)))reasons.push("Ответственный больше не допущен к этой команде");
+      let routingUnknown=false;
+      let overloaded=false;
+      if(owner){
+        const workload=byQueue.get(item.queueId);
+        if(workload?.status!=="fulfilled"||workload.value.queueId!==item.queueId){
+          routingUnknown=true;reasons.push("Нагрузка сотрудника не подтверждена");
+        }else{
+          const candidate=workload.value.candidates.find(value=>value.memberEmail===owner);
+          if(candidate?.exclusionReason===RoutingExclusionReason.PROFILE_INACTIVE)
+            reasons.push("Профиль маршрутизации ответственного отключён");
+          // Exactly at capacity is valid for already assigned work.
+          if(candidate&&candidate.capacity>0n&&candidate.openCaseCount>candidate.capacity){
+            overloaded=true;
+            reasons.push("Перегрузка ответственного: "+candidate.openCaseCount.toString()+" / "+candidate.capacity.toString());
+          }
+        }
+      }
       const reply=clocks[index];
       const sla=reply?.status==="fulfilled"?reply.value:undefined;
       const candidates=[sla?.publicResponse,sla?.snapshot?.resolution].filter(risk);
-      if(!sla){incomplete++;reasons.push("Не удалось прочитать SLA");}
+      let slaUnknown=false;
+      if(!sla){slaUnknown=true;reasons.push("Не удалось прочитать SLA");}
       else if(!sla.snapshot){if(reasons.length)reasons.push("SLA не назначен");}
-      else if(!sla.publicResponse){incomplete++;reasons.push("Срок публичного ответа неизвестен");}
+      else if(!sla.publicResponse){slaUnknown=true;reasons.push("Срок публичного ответа неизвестен");}
+      if(routingUnknown||slaUnknown)incomplete++;
       if(candidates.length)reasons.push(candidates.some(c=>c?.breached)?"Нарушен SLA":"Риск SLA: осталось не более 60 рабочих минут");
       if(!reasons.length)continue;
       const due=candidates.reduce<SlaClock|undefined>((best,clock)=>dateMillis(clock?.dueAt)<dateMillis(best?.dueAt)?clock:best,undefined);
       rows.push({key:item.caseId,title:item.subject,href:serviceHref({caseId:item.caseId}),reason:reasons.join("; "),
         owner:owner||"Команда "+item.teamId,due:due?.dueAt?dateText(due.dueAt):unknownDue,dueOrder:dateMillis(due?.dueAt),
-        rank:candidates.some(c=>c?.breached)?0:candidates.length?1:2});
+        rank:candidates.some(c=>c?.breached)?0:candidates.length||overloaded?1:2});
     }
     return {rows,examined:page.cases.length,next:page.pageInfo?.nextPageToken??"",incomplete};
   },[teamId,status,active,teams]);
   return <Page key={status} title="Обращения и SLA" load={load}>
+    <p>Нагрузка — открытые обращения сотрудника во всей организации по данным маршрутизации. Достигнутый лимит не считается перегрузкой уже назначенной работы.</p>
     <SelectField label="Статус обращений" value={String(status)} onChange={event=>setStatus(event.target.value===String(CaseStatus.IN_PROGRESS)?CaseStatus.IN_PROGRESS:CaseStatus.OPEN)}>
       <option value={String(CaseStatus.OPEN)}>Открытые</option><option value={String(CaseStatus.IN_PROGRESS)}>В работе</option>
     </SelectField>
