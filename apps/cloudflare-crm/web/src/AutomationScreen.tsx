@@ -379,6 +379,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Закреплённая версия правила":["Pinned rule revision","Przypięta wersja reguły"],
   "Укажите положительный целый номер версии.":["Enter a positive integer revision number.","Podaj dodatni całkowity numer wersji."],
   "Сводка запусков":["Run summary","Podsumowanie uruchomień"],
+  "Только с ошибками в истории":["Only runs with historical errors","Tylko uruchomienia z błędami w historii"],
   "Сводка по выбранному правилу и фильтрам":["Summary for selected rule and filters","Podsumowanie wybranej reguły i filtrów"],
   "Всего запусков":["Total runs","Wszystkie uruchomienia"],
   "Подтверждено":["Committed","Potwierdzono"],
@@ -1158,6 +1159,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [scheduleLocalStart,setScheduleLocalStart]=useState("");
   const [runFilter,setRunFilter]=useState("");
   const [runStatus,setRunStatus]=useState(AutomationRunStatus.UNSPECIFIED);
+  const [historyErrorsOnly,setHistoryErrorsOnly]=useState(false);
   const [runVersion,setRunVersion]=useState("");
   const validRunVersion=runVersion===""||(/^[1-9][0-9]{0,15}$/.test(runVersion)&&BigInt(runVersion)<=9_007_199_254_740_991n);
   const me=useQuery(useCallback(async(signal:AbortSignal)=>
@@ -1185,9 +1187,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   });
   const runs=useQuery(useCallback(async(signal:AbortSignal)=>
     validRunVersion?api.automations.listAutomationRuns({
-      ruleId:runFilter,status:runStatus,includeSummary:!!runFilter,...(runFilter&&runVersion?{ruleVersion:BigInt(runVersion)}:{}),
+      ruleId:runFilter,status:runStatus,withHistoryErrors:historyErrorsOnly,includeSummary:!!runFilter,...(runFilter&&runVersion?{ruleVersion:BigInt(runVersion)}:{}),
       page:{pageSize:25,pageToken:runCursor}
-    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion]));
+    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion,historyErrorsOnly]));
   const ruleMutation=useMutation({
     storageKey:"crm.automation.rule.pending.v1",
     lookup:async({resourceId,key},signal)=>
@@ -1804,6 +1806,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         <option value={AutomationRunStatus.CANCELLED}>{tr("Отменённые")}</option>
         <option value={AutomationRunStatus.NO_ACTION}>{tr("Без действия")}</option>
       </SelectField>
+      <label><input type="checkbox" checked={historyErrorsOnly} onChange={event=>{
+        setHistoryErrorsOnly(event.target.checked);setRunCursor("");
+      }}/> {tr("Только с ошибками в истории")}</label>
       {runFilter&&<TextField label={tr("Закреплённая версия правила")} type="number" value={runVersion}
         onChange={event=>{setRunVersion(event.target.value);setRunCursor("");}}/>}
       {!validRunVersion&&<p role="alert">{tr("Укажите положительный целый номер версии.")}</p>}

@@ -91,6 +91,12 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await expect(summary.getByText("Всего запусков",{exact:true}).locator("..").getByRole("definition")).toHaveText("1");
    await expect(summary.getByText("Ошибок исполнения в истории",{exact:true}).locator("..").getByRole("definition")).toHaveText("0");
    await expect(summary.getByText("Подтверждено после ошибки",{exact:true}).locator("..").getByRole("definition")).toHaveText("0");
+   const historyErrors=historyFilter.getByLabel("Только с ошибками в истории",{exact:true});
+   await historyErrors.check();
+   await expect(historyFilter.getByText("Запусков пока нет.",{exact:true})).toBeVisible();
+   await expect(summary.getByText("Всего запусков",{exact:true}).locator("..").getByRole("definition")).toHaveText("0");
+   await historyErrors.uncheck();
+   await expect(historyFilter.getByRole("heading",{name:"Задача подтверждена",exact:true})).toBeVisible();
    await historyFilter.getByLabel("Статус запуска").selectOption("3");
    await expect(historyFilter.getByText("Запусков пока нет.",{exact:true})).toBeVisible();
    await expect(summary.getByText("Всего запусков",{exact:true}).locator("..").getByRole("definition")).toHaveText("0");

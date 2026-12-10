@@ -725,6 +725,28 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(cancelledErrors.body.summary?.historyErrorEvents,5n);
    assert.equal(cancelledErrors.body.summary?.runsWithHistoryErrors,1n);
    assert.equal(cancelledErrors.body.summary?.committedAfterHistoryError,0n);
+   const failuresQuery={ruleId,ruleVersion:1n,withHistoryErrors:true,includeSummary:true,page:{pageSize:1}};
+   const failures=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,failuresQuery);
+   assert.equal(failures.status,200,formatRpcFailure(failures));
+   assert.equal(failures.body.summary?.total,2n);
+   assert.equal(failures.body.summary?.historyErrorEvents,6n);
+   assert.equal(failures.body.runs.length,1);
+   const failureNext=failures.body.pageInfo?.nextPageToken;
+   assert.ok(failureNext);
+   const failuresNext=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{
+     ...failuresQuery,page:{pageSize:1,pageToken:failureNext}
+   });
+   assert.deepEqual(failuresNext.body.summary,failures.body.summary);
+   assert.deepEqual(new Set([...failures.body.runs,...failuresNext.body.runs].map(run=>run.taskId)),
+     new Set([failed.taskId,recoverableRun.taskId]));
+   const committedFailures=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{
+     ...failuresQuery,status:AutomationRunStatus.COMMITTED
+   });
+   assert.equal(committedFailures.body.summary?.total,1n);
+   assert.equal(committedFailures.body.runs[0]?.taskId,recoverableRun.taskId);
+   const foreignFailures=await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,failuresQuery);
+   assert.equal(foreignFailures.body.summary?.total,0n);
+   assert.deepEqual(foreignFailures.body.runs,[]);
    assert.equal((await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,cancelInput)).body.receipt?.replayed,true);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
      ruleId,interactionId:exhausted,receiptIdempotencyKey:cancelInput.precondition.idempotencyKey

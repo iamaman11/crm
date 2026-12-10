@@ -481,6 +481,9 @@ message ListAutomationRunsRequest {
   // Optional live aggregate over matching visible rows, independent of cursor.
   // Requires a specific rule_id.
   bool include_summary = 5;
+  // Only runs with a persisted rejected, retryable or unknown execution event.
+  // Includes recovered runs and applies before pagination and aggregation.
+  bool with_history_errors = 6;
 }
 message AutomationRunSummary {
   int64 total = 1;

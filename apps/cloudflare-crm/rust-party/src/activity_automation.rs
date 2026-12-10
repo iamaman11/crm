@@ -1404,25 +1404,34 @@ fn run_filter() -> String {
          SELECT 1 FROM crm_activity_interactions i WHERE i.tenant=a.tenant AND i.id=a.source_id AND {access})) \
          AND (?='' OR a.rule_id=?) AND (? IS NULL OR a.rule_version=?) \
          AND (?='' OR CASE WHEN a.status='pending' AND a.condition_outcome<>'matched' THEN 'no_action' \
-           WHEN a.status='pending' AND a.cancel_request_id IS NOT NULL THEN 'cancelled' ELSE a.status END=?)"
+           WHEN a.status='pending' AND a.cancel_request_id IS NOT NULL THEN 'cancelled' ELSE a.status END=?) \
+         AND (?=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_step_history h WHERE h.tenant=a.tenant \
+           AND h.run_seq=a.seq AND h.kind IN ('rejected','retryable','unknown')))"
     )
 }
 
-fn run_filter_bindings(
-    principal: &access::Actor,
-    rule_id: &str,
-    rule_version: Option<i64>,
-    status: &str,
-) -> Vec<JsValue> {
+pub(super) struct RunFilter<'a> {
+    pub rule_id: &'a str,
+    pub rule_version: Option<i64>,
+    pub status: &'a str,
+    pub with_history_errors: bool,
+}
+
+fn run_filter_bindings(principal: &access::Actor, filter: &RunFilter<'_>) -> Vec<JsValue> {
     vec![
         JsValue::from_str(&principal.tenant),
         JsValue::from_str(&principal.identity),
-        JsValue::from_str(rule_id),
-        JsValue::from_str(rule_id),
-        rule_version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
-        rule_version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
-        JsValue::from_str(status),
-        JsValue::from_str(status),
+        JsValue::from_str(filter.rule_id),
+        JsValue::from_str(filter.rule_id),
+        filter
+            .rule_version
+            .map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
+        filter
+            .rule_version
+            .map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
+        JsValue::from_str(filter.status),
+        JsValue::from_str(filter.status),
+        JsValue::from_f64(if filter.with_history_errors { 1.0 } else { 0.0 }),
     ]
 }
 
@@ -1445,9 +1454,7 @@ pub(super) struct RunSummary {
 pub(super) async fn summarize_runs(
     db: &D1Database,
     principal: &access::Actor,
-    rule_id: &str,
-    rule_version: Option<i64>,
-    status: &str,
+    criteria: &RunFilter<'_>,
 ) -> Result<RunSummary, ConnectError> {
     let filter = run_filter();
     bind(
@@ -1469,7 +1476,7 @@ pub(super) async fn summarize_runs(
              COALESCE(CAST(AVG(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis \
                  THEN completed_at_unix_millis-created_at_unix_millis END) AS INTEGER),0) AS mean_completion_millis FROM visible"
         ),
-        &run_filter_bindings(principal, rule_id, rule_version, status),
+        &run_filter_bindings(principal, criteria),
     )
     .map_err(|_| storage())?
     .first::<RunSummary>(None)
@@ -1481,14 +1488,12 @@ pub(super) async fn summarize_runs(
 pub(super) async fn list_runs(
     db: &D1Database,
     principal: &access::Actor,
-    rule_id: &str,
-    rule_version: Option<i64>,
-    status: &str,
+    criteria: &RunFilter<'_>,
     after: i64,
     limit: u32,
 ) -> Result<Vec<RunRow>, ConnectError> {
     let filter = run_filter();
-    let mut bindings = run_filter_bindings(principal, rule_id, rule_version, status);
+    let mut bindings = run_filter_bindings(principal, criteria);
     bindings.push(JsValue::from_f64(after as f64));
     bindings.push(JsValue::from_f64(limit as f64));
     bind(

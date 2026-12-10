@@ -761,16 +761,14 @@ impl auto_wire::AutomationService for AutomationV2Service {
             ));
         }
         let db = self.d1()?;
-        let mut rows = automation::list_runs(
-            &db,
-            &self.actor,
-            &input.rule_id,
-            input.rule_version,
+        let criteria = automation::RunFilter {
+            rule_id: &input.rule_id,
+            rule_version: input.rule_version,
             status,
-            after,
-            size + 1,
-        )
-        .await?;
+            with_history_errors: input.with_history_errors,
+        };
+        let mut rows =
+            automation::list_runs(&db, &self.actor, &criteria, after, size + 1).await?;
         let next = if rows.len() > size as usize {
             rows.truncate(size as usize);
             rows.last()
@@ -784,14 +782,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             .map(Self::run)
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let summary = if input.include_summary {
-            let counts = automation::summarize_runs(
-                &db,
-                &self.actor,
-                &input.rule_id,
-                input.rule_version,
-                status,
-            )
-            .await?;
+            let counts = automation::summarize_runs(&db, &self.actor, &criteria).await?;
             Some(auto_wire::AutomationRunSummary {
                 total: counts.total,
                 committed: counts.committed,
