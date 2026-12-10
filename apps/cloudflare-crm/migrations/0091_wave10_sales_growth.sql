@@ -114,8 +114,8 @@ CREATE TRIGGER crm_purpose_contact_update_guard BEFORE UPDATE ON crm_purpose_con
  OR (NEW.state='cancelled' AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
   AND u.email=NEW.actor_identity AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'))
  OR (NEW.state<>'cancelled' AND NEW.actor_identity<>'service:crm-automation')
- OR (NEW.state='claimed' AND NOT EXISTS(SELECT 1 FROM crm_purpose_contact_policy p WHERE p.tenant=NEW.tenant
-  AND p.id=NEW.id AND p.authority=1 AND p.revision=NEW.policy_revision))
+ OR (NEW.state IN ('claimed','denied') AND NOT EXISTS(SELECT 1 FROM crm_purpose_contact_policy p WHERE p.tenant=NEW.tenant
+  AND p.id=NEW.id AND (NEW.state='denied' OR p.authority=1) AND p.revision=NEW.policy_revision))
  OR (NEW.state='completed' AND NOT EXISTS(SELECT 1 FROM crm_purpose_contact_effects e
   JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id
   WHERE e.tenant=NEW.tenant AND e.intent_id=NEW.id AND e.task_request_id=NEW.task_request_id))
@@ -149,8 +149,8 @@ END;
 -- Narrow cross-owner atomic fence: only this reserved internal action key
 -- and system actor. Ordinary manual and Automation Tasks are unchanged.
 CREATE TRIGGER crm_purpose_contact_task_guard BEFORE INSERT ON crm_activity_task_records
-WHEN NEW.actor='service:crm-automation' AND NEW.id LIKE 'purpose-contact-%' BEGIN
- SELECT CASE WHEN NEW.idem_key<>NEW.id OR NOT EXISTS(SELECT 1 FROM crm_purpose_contact_intents i
+WHEN NEW.id LIKE 'purpose-contact-%' BEGIN
+ SELECT CASE WHEN NEW.actor<>'service:crm-automation' OR NEW.idem_key<>NEW.id OR NOT EXISTS(SELECT 1 FROM crm_purpose_contact_intents i
  JOIN crm_purpose_contact_policy p ON p.tenant=i.tenant AND p.id=i.id
  WHERE i.tenant=NEW.tenant AND i.task_id=NEW.id AND i.account_id=NEW.account_id
  AND i.state='claimed' AND p.authority=1 AND p.revision=i.policy_revision)

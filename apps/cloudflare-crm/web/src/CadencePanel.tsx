@@ -5,9 +5,13 @@ import type {CadenceDefinitionVersion,CadenceStepInput} from "@ultimate-crm/clie
 import {api,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {humanMember} from "./memberCatalog";
+import {enumValue} from "./enumFields";
 
-type Step=Omit<CadenceStepInput,"$typeName"|"$unknown">;
-const fresh=():Step=>({action:A.TASK,subject:"",templateId:"",templateVersion:0n,delaySeconds:0,condition:C.ALWAYS,stageId:""});
+type Step=Pick<CadenceStepInput,"action"|"subject"|"templateId"|"templateVersion"|"delaySeconds"|"condition"|"stageId">&{minimumScore:number|undefined;otherwiseStep:number|undefined};
+const actions=[A.TASK,A.CALL,A.MEETING,A.EMAIL_INTENT,A.MANUAL,A.WAIT] as const;
+const conditionKinds=[C.ALWAYS,C.ACTIVITY_COMPLETED,C.STAGE_EQUALS,C.SCORE_AT_LEAST] as const;
+const toWire=(s:Step)=>{const {minimumScore,otherwiseStep,...rest}=s;return {...rest,...(minimumScore!==undefined?{minimumScore}:{}),...(otherwiseStep!==undefined?{otherwiseStep}:{})};};
+const fresh=():Step=>({action:A.TASK,subject:"",templateId:"",templateVersion:0n,delaySeconds:0,condition:C.ALWAYS,stageId:"",minimumScore:undefined,otherwiseStep:undefined});
 const actionLabels:Record<number,string>={[A.TASK]:"Задача",[A.CALL]:"Звонок",[A.MEETING]:"Встреча",[A.EMAIL_INTENT]:"Email — намерение",[A.MANUAL]:"Ручное действие",[A.WAIT]:"Ожидание"};
 const conditions:Record<number,string>={[C.ALWAYS]:"Всегда",[C.ACTIVITY_COMPLETED]:"Действие выполнено",[C.STAGE_EQUALS]:"Этап сделки",[C.SCORE_AT_LEAST]:"Оценка не ниже"};
 export function CadencePanel(){
@@ -22,10 +26,10 @@ export function CadencePanel(){
   const admin=me.data?.active===true&&me.data.role===MemberRole.ADMIN&&humanMember(me.data.email);
   const edit=(value?:CadenceDefinitionVersion)=>{
     mutation.changed();
-    setDraft(value?{id:value.cadenceId,version:value.version,name:value.name,purpose:value.purpose,steps:value.steps.map(s=>({action:s.action,subject:s.subject,templateId:s.templateId,templateVersion:s.templateVersion,delaySeconds:s.delaySeconds,condition:s.condition,stageId:s.stageId,...(s.minimumScore!==undefined?{minimumScore:s.minimumScore}:{}),...(s.otherwiseStep!==undefined?{otherwiseStep:s.otherwiseStep}:{})}))}:{id:newId(),name:"",purpose:"sales.followup",steps:[fresh()]});
+    setDraft(value?{id:value.cadenceId,version:value.version,name:value.name,purpose:value.purpose,steps:value.steps.map(s=>({action:s.action,subject:s.subject,templateId:s.templateId,templateVersion:s.templateVersion,delaySeconds:s.delaySeconds,condition:s.condition,stageId:s.stageId,minimumScore:s.minimumScore,otherwiseStep:s.otherwiseStep}))}:{id:newId(),name:"",purpose:"sales.followup",steps:[fresh()]});
   };
   const change=(index:number,patch:Partial<Step>)=>{mutation.changed();setDraft(old=>old?{...old,steps:old.steps.map((s,i)=>i===index?{...s,...patch}:s)}:old);};
-  const description=(s:Step)=>actionLabels[s.action]+" · "+(s.subject||s.templateId||"—")+" · "+s.delaySeconds+" сек. · "+conditions[s.condition];
+  const description=(s:Pick<Step,"action"|"subject"|"templateId"|"delaySeconds"|"condition">)=>actionLabels[s.action]+" · "+(s.subject||s.templateId||"—")+" · "+s.delaySeconds+" сек. · "+conditions[s.condition];
   const blocked=mutation.busy||mutation.pending;
   return <Card title="Сценарии продаж">
     <p>Публикация создаёт неизменяемую редакцию сценария. Старые версии сохраняются. Исполнение и зачисление участников пока не подключены.</p>
@@ -34,7 +38,7 @@ export function CadencePanel(){
     {draft&&admin&&<form onSubmit={event=>{
       event.preventDefault();
       void mutation.runIntent(()=>prepareMutation(api.cadences.publishCadenceVersion,{
-        cadenceId:draft.id,name:draft.name,purpose:draft.purpose,steps:draft.steps,
+        cadenceId:draft.id,name:draft.name,purpose:draft.purpose,steps:draft.steps.map(toWire),
         precondition:{idempotencyKey:mutation.key,...(draft.version!==undefined?{expectedVersion:draft.version}:{})}
       },draft.id),async()=>{setDraft(undefined);await query.reload();await history.reload();});
     }}>
@@ -44,12 +48,12 @@ export function CadencePanel(){
       </FormGrid>
       {draft.steps.map((s,i)=><Card title={"Шаг "+(i+1)} key={i}>
         <FormGrid>
-          <SelectField label="Действие" value={String(s.action)} onChange={e=>{const action=Number(e.target.value) as A;change(i,{action,subject:"",templateId:"",templateVersion:0n});}}>
+          <SelectField label="Действие" value={String(s.action)} onChange={e=>{const action=enumValue(e.target.value,actions,"Действие");change(i,{action,subject:"",templateId:"",templateVersion:action===A.EMAIL_INTENT?1n:0n});}}>
             {Object.entries(actionLabels).map(([v,label])=><option key={v} value={v}>{label}</option>)}
           </SelectField>
-          {s.action===A.EMAIL_INTENT?<><TextField label="ID шаблона" value={s.templateId} required onChange={e=>change(i,{templateId:e.target.value})}/><TextField label="Версия шаблона" type="number" min={1} value={String(s.templateVersion||1n)} required onChange={e=>change(i,{templateVersion:BigInt(e.target.value||"0")})}/></>:s.action!==A.WAIT?<TextField label="Название действия" value={s.subject} required onChange={e=>change(i,{subject:e.target.value})}/>:null}
+          {s.action===A.EMAIL_INTENT?<><TextField label="ID шаблона" value={s.templateId} required onChange={e=>change(i,{templateId:e.target.value})}/><TextField label="Версия шаблона" type="number" min={1} value={String(s.templateVersion)} required onChange={e=>change(i,{templateVersion:BigInt(e.target.value||"0")})}/></>:s.action!==A.WAIT?<TextField label="Название действия" value={s.subject} required onChange={e=>change(i,{subject:e.target.value})}/>:null}
           <TextField label="Задержка, секунды" type="number" min={0} max={31622400} value={String(s.delaySeconds)} required onChange={e=>change(i,{delaySeconds:Number(e.target.value)})}/>
-          <SelectField label="Условие" value={String(s.condition)} onChange={e=>change(i,{condition:Number(e.target.value) as C,stageId:"",minimumScore:undefined})}>
+          <SelectField label="Условие" value={String(s.condition)} onChange={e=>change(i,{condition:enumValue(e.target.value,conditionKinds,"Условие"),stageId:"",minimumScore:e.target.value===String(C.SCORE_AT_LEAST)?0:undefined})}>
             {Object.entries(conditions).map(([v,label])=><option key={v} value={v}>{label}</option>)}
           </SelectField>
           {s.condition===C.STAGE_EQUALS&&<TextField label="ID этапа" value={s.stageId} required onChange={e=>change(i,{stageId:e.target.value})}/>}

@@ -316,7 +316,7 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
     } else { None };
     if policy(db, &row).await? != before { return Err(conflict()); }
     if !eligible || restriction == Some("COMMUNICATIONS_PREFERENCE_CHANNEL_AVOIDED") {
-        system_transition(db,&row,SystemChange{state:"denied",code:if before.authority!=1 {"AUTHORITY_REVOKED"} else if !eligible {"CONSENT_DENIED"} else {"CHANNEL_AVOIDED"},revision:None,task_request_id:None,next_check_at:row.due()?}).await?;
+        system_transition(db,&row,SystemChange{state:"denied",code:if before.authority!=1 {"AUTHORITY_REVOKED"} else if !eligible {"CONSENT_DENIED"} else {"CHANNEL_AVOIDED"},revision:Some(&before.revision),task_request_id:None,next_check_at:row.due()?}).await?;
         return Ok(());
     }
     if let Some(code) = restriction {
