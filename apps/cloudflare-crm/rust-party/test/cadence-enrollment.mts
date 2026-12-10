@@ -171,12 +171,12 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   // The actual Deal owner supplies a separate probability fact; an absent Deal is unknown.
   const probabilityCadence="cadence-probability-"+randomUUID();
   const probabilityDefinition={cadenceId:probabilityCadence,name:"Probability branch",purpose,steps:[{action:A.TASK,subject:"Qualified probability",condition:C.DEAL_PROBABILITY_AT_LEAST,minimumDealProbabilityBasisPoints:7500}],precondition:key()};
-  assert.equal((await fixtureRpcError(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{...probabilityDefinition,steps:[{...probabilityDefinition.steps[0],minimumDealProbabilityBasisPoints:10001}]})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{...probabilityDefinition,steps:[{...probabilityDefinition.steps[0]!,minimumDealProbabilityBasisPoints:10001}]})).status,400);
   await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,probabilityDefinition);
   const deals=DealService.method;
   const pipeline=(await fixtureRpc(dispatch,deals.getPipeline,viewer,{pipelineId:"pipeline.enterprise"})).body.pipeline;
   const stage=pipeline?.stages.find(s=>s.stageId==="qualified"&&!s.archived);assert.ok(stage);
-  const probabilityTargets=await Promise.all([create("Probability high"),create("Probability low"),create("Probability unknown")]);
+  const probabilityTargets=[await create("Probability high"),await create("Probability low"),await create("Probability unknown")];
   for(const [index,target] of probabilityTargets.entries()){
     const dealId=index<2?"cadence-deal-"+randomUUID():undefined;
     if(dealId)await fixtureRpc(dispatch,deals.createDeal,admin,{...dealCreationInput(dealId,target.input.accountId,target.input.contactPointId),stage:{pipelineId:"pipeline.enterprise",stageId:stage.stageId,ordinal:stage.ordinal},probabilityBasisPoints:index===0?7500:7499,precondition:key()});

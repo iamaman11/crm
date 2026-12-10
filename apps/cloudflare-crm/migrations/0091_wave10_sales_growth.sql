@@ -445,6 +445,7 @@ CREATE VIEW crm_sales_cadence_safety AS
    AND json_type(e.state,'$.assessment.score')='integer'
    AND json_extract(e.state,'$.assessment.score')>=json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.score_at_least.score'))
   OR (json_type(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.deal_probability_at_least')='object'
+   AND f.deal_probability_basis_points IS NOT NULL
    AND f.deal_probability_basis_points>=json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.deal_probability_at_least.basis_points'))
  )) AS allowed
  FROM crm_sales_cadence_stop_facts f JOIN crm_sales_cadence_enrollments e ON e.tenant=f.tenant AND e.id=f.id
