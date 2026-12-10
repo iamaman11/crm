@@ -3,8 +3,9 @@ import type {ReactNode} from "react";
 import {Button,PageHeader,SelectField} from "@ultimate-crm/ui";
 import {AutomationApprovalDecision,AutomationApprovalGateStatus,CaseStatus,MemberRole,OrderFinancialStatus,OrderOperationStatus,RenewalDecision,RenewalOpportunityKind,RenewalQueueSort} from "@ultimate-crm/client/cloudflare";
 import {api,dateText} from "./api";
+import type {Team} from "@ultimate-crm/client/cloudflare";
 import {useQuery,QueryNotice} from "./hooks";
-import {allMembers} from "./memberCatalog";
+import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
 import {automationRunHref,customerSuccessHref,ordersHref,serviceHref,workdayHref} from "./routes";
 import {navigateTo} from "./navigation";
@@ -44,7 +45,7 @@ function Page({title,load,children}:{title:string;load:Loader;children?:ReactNod
 function risk(clock:SlaClock|undefined):boolean {
   return !!clock&&!clock.completedAt&&(clock.breached||!!clock.runningSince&&clock.remainingSeconds<=SLA_RISK_SECONDS);
 }
-function CaseExceptions({teamId,active}:{teamId:string;active:ReadonlySet<string>}) {
+function CaseExceptions({teamId,active,teams}:{teamId:string;active:ReadonlySet<string>;teams:readonly Team[]}) {
   const [status,setStatus]=useState(CaseStatus.OPEN);
   const load=useCallback(async(cursor:string,signal:AbortSignal):Promise<ExceptionPage>=>{
     const page=await api.support.listCases({page:{pageSize:PAGE_SIZE,pageToken:cursor},status,...(teamId?{teamId}:{})},{signal});
@@ -56,7 +57,7 @@ function CaseExceptions({teamId,active}:{teamId:string;active:ReadonlySet<string
       const reasons:string[]=[];
       const owner=item.assigneeIdentity??"";
       if(!owner)reasons.push("Не назначен сотрудник");
-      else if(!active.has(owner))reasons.push("Ответственный отсутствует среди активных сотрудников");
+      else if(!active.has(owner)||!teams.some(team=>team.active&&team.teamId===item.teamId&&team.memberEmails.includes(owner)))reasons.push("Ответственный больше не допущен к этой команде");
       const reply=clocks[index];
       const sla=reply?.status==="fulfilled"?reply.value:undefined;
       const candidates=[sla?.publicResponse,sla?.snapshot?.resolution].filter(risk);
@@ -71,7 +72,7 @@ function CaseExceptions({teamId,active}:{teamId:string;active:ReadonlySet<string
         rank:candidates.some(c=>c?.breached)?0:candidates.length?1:2});
     }
     return {rows,examined:page.cases.length,next:page.pageInfo?.nextPageToken??"",incomplete};
-  },[teamId,status,active]);
+  },[teamId,status,active,teams]);
   return <Page key={status} title="Обращения и SLA" load={load}>
     <SelectField label="Статус обращений" value={String(status)} onChange={event=>setStatus(event.target.value===String(CaseStatus.IN_PROGRESS)?CaseStatus.IN_PROGRESS:CaseStatus.OPEN)}>
       <option value={String(CaseStatus.OPEN)}>Открытые</option><option value={String(CaseStatus.IN_PROGRESS)}>В работе</option>
@@ -155,7 +156,7 @@ function SupervisorWork({teamId}:{teamId:string}) {
   const teams=useQuery(useCallback(allTeams,[]));
   const members=useQuery(useCallback(allMembers,[]));
   const active=useMemo(()=>new Set((members.data??[]).filter(member=>member.active).map(member=>member.email)),[members.data]);
-  const caseAssignees=useMemo(()=>new Set((members.data??[]).filter(member=>member.active&&member.role===MemberRole.ADMIN).map(member=>member.email)),[members.data]);
+  const caseAssignees=useMemo(()=>new Set((members.data??[]).filter(member=>member.active&&member.role===MemberRole.ADMIN&&humanMember(member.email)).map(member=>member.email)),[members.data]);
   // Use one stable authorized membership snapshot for this view; remount on
   // explicit full refresh so previously computed exceptions cannot survive it.
   const [generation,setGeneration]=useState(0);
@@ -167,12 +168,10 @@ function SupervisorWork({teamId}:{teamId:string}) {
       <option value="">Все команды</option>{teams.data?.map(team=><option key={team.teamId} value={team.teamId}>{team.name}</option>)}
     </SelectField>
     <p>Команда ограничивает обращения. Согласования, заказы и продления читаются в пределах всей доступной организации.</p>
-    {!members.busy&&!members.error&&members.data&&<MembershipExceptions key={generation} teamId={teamId} active={active} caseAssignees={caseAssignees}/>}
+    {!members.busy&&!members.error&&members.data&&<RenewalExceptions key={"renewals"+generation} active={active}/>}
+    {!members.busy&&!members.error&&members.data&&!teams.busy&&!teams.error&&teams.data&&<CaseExceptions key={"cases"+generation} teamId={teamId} active={caseAssignees} teams={teams.data}/>}
     <ApprovalExceptions key={"approvals"+generation}/><OrderExceptions key={"orders"+generation}/>
   </>;
-}
-function MembershipExceptions({teamId,active,caseAssignees}:{teamId:string;active:ReadonlySet<string>;caseAssignees:ReadonlySet<string>}) {
-  return <><CaseExceptions teamId={teamId} active={caseAssignees}/><RenewalExceptions active={active}/></>;
 }
 export function SupervisorScreen({teamId}:{teamId:string}) {
   const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));

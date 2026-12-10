@@ -278,17 +278,17 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             return Err(ConnectError::invalid_argument("page_size exceeds 100"));
         }
         let after = &req.page.page_token;
-        let phone_scope = req.contact_kind
-            == identity_wire::SharedContactKind::SHARED_CONTACT_KIND_PHONE;
+        let phone_scope =
+            req.contact_kind == identity_wire::SharedContactKind::SHARED_CONTACT_KIND_PHONE;
         let (first, second) = if after.is_empty() {
             (String::new(), String::new())
         } else {
-            let cursor = if phone_scope {
+            let cursor: &str = if phone_scope {
                 after.strip_prefix("phone:").ok_or_else(|| {
                     ConnectError::invalid_argument("invalid page_token for phone scope")
                 })?
             } else {
-                after.as_str()
+                after
             };
             let (first, second): (String, String) = serde_json::from_str(cursor)
                 .map_err(|_| ConnectError::invalid_argument("invalid page_token"))?;
