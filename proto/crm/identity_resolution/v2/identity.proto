@@ -130,12 +130,28 @@ message MergePartyResponse {
   MergeOperation operation = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
+// Explicit acknowledgement of a new or changed original Support Case link.
+// The original Party and Account ownership is retained, not reassigned.
+message UnmergeCaseReference {
+  string case_id = 1;
+  string party_id = 2;
+  string account_id = 3;
+  int64 case_version = 4;
+}
+message UnmergeCaseReview {
+  repeated UnmergeCaseReference cases = 1;
+  bool complete = 2;
+  bool committed = 3;
+  bool original_snapshot_available = 4;
+}
+
 message UnmergePartyRequest {
   string operation_id = 1;
   int64 source_party_version = 2;
   int64 survivor_party_version = 3;
   string reason = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  repeated UnmergeCaseReference reviewed_cases = 6;
 }
 message UnmergePartyResponse {
   MergeOperation operation = 1;
@@ -156,6 +172,7 @@ message GetMergeOperationResponse {
   MergeOperation operation = 1;
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
   MergeReferenceSnapshot original_reference_snapshot = 3;
+  UnmergeCaseReview case_review = 4;
 }
 message ListMergeOperationsByPartyRequest {
   string party_id = 1;

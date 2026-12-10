@@ -4,7 +4,7 @@ import {Button,Card,FeedbackPanel,FormGrid,PageHeader,SelectField} from "@ultima
 import {api,field,newId} from "./api";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {PartyPicker} from "./Pickers";
-import {partyHref} from "./routes";
+import {accountHref,partyHref,serviceHref} from "./routes";
 
 const referenceLabels:Record<string,string>={account:"Клиенты",contact_point:"Контакты",relationship:"Связи",
   candidate_case:"Решения о кандидатах",consent:"Согласия",source_identity:"Идентификаторы источника",source_field_observation:"История наблюдений полей",lead:"Лиды",lead_history:"История лидов",
@@ -22,6 +22,10 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
   const [confirmedIdentity,setConfirmedIdentity]=useState(false);
   const [mergeId,setMergeId]=useState(newId);
   const [unmergeReason,setUnmergeReason]=useState("incorrect_merge");
+  type CaseReview=NonNullable<Awaited<ReturnType<typeof api.identityResolution.getMergeOperation>>["caseReview"]>;
+  const [unmergeReview,setUnmergeReview]=useState<{operationId:string;review:CaseReview}>();
+  const [unmergeAttested,setUnmergeAttested]=useState(false);
+  const [readingReview,setReadingReview]=useState(false);
   const quality=useReadAction<Awaited<ReturnType<typeof api.dataQuality.evaluatePartyName>>>();
   const comparison=useReadAction<Awaited<ReturnType<typeof api.identityResolution.compareParties>>>();
   const referenceHistory=useReadAction<Awaited<ReturnType<typeof api.identityResolution.getMergeOperation>>>();
@@ -112,21 +116,32 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
     operationId:string;sourcePartyId:string;survivorPartyId:string;version:bigint;
   })=>{
     try {
-      const [sourceRecord,survivorRecord]=await Promise.all([
+      setReadingReview(true);
+      const [sourceRecord,survivorRecord,mergeRecord]=await Promise.all([
         api.partyRecords.getParty({partyId:operation.sourcePartyId}),
-        api.partyRecords.getParty({partyId:operation.survivorPartyId})
+        api.partyRecords.getParty({partyId:operation.survivorPartyId}),
+        api.identityResolution.getMergeOperation({operationId:operation.operationId})
       ]);
-      if(!sourceRecord.party||!survivorRecord.party)throw Error("Исходная запись недоступна.");
+      if(!sourceRecord.party||!survivorRecord.party||!mergeRecord.operation?.active||!mergeRecord.caseReview)throw Error("Исходная запись недоступна.");
+      const review=mergeRecord.caseReview;
+      if(!review.complete)throw Error("Список новых или изменённых обращений неполон; отмена объединения заблокирована.");
+      if(review.cases.length>0){
+        const same=unmergeReview?.operationId===operation.operationId&&unmergeReview.review.cases.length===review.cases.length&&
+          review.cases.every((row,i)=>{const prior=unmergeReview.review.cases[i];return prior?.caseId===row.caseId&&prior.partyId===row.partyId&&prior.accountId===row.accountId&&prior.caseVersion===row.caseVersion;});
+        if(!same||!unmergeAttested){setUnmergeReview({operationId:operation.operationId,review});setUnmergeAttested(false);return;}
+      }
       void unmergeMutation.runIntent(()=>prepareMutation(api.identityResolution.unmergeParty,{
         operationId:operation.operationId,
         sourcePartyVersion:sourceRecord.party!.version,
         survivorPartyVersion:survivorRecord.party!.version,
-        reason:unmergeReason,
+        reason:unmergeReason,reviewedCases:review.cases,
         precondition:{expectedVersion:operation.version,idempotencyKey:unmergeMutation.key}
       },operation.operationId),async()=>{
+        setUnmergeReview(undefined);setUnmergeAttested(false);
         await lineage.reload();await currentCanonical.reload();await refreshComparison();
       });
     }catch(error){await unmergeMutation.reportError(error);}
+    finally{setReadingReview(false);}
   };
   const comparisonResult=comparison.data&&<p>
     {comparison.data.firstParty&&<a href={partyHref(comparison.data.firstParty.partyId)}>{comparison.data.firstParty.displayName}</a>}
@@ -258,14 +273,28 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
                   <a href={partyHref(r.partyId)}>Участник</a>{" · "}{referenceLabels[r.resourceKind]??r.resourceKind}: {r.referenceCount.toString()}
                 </li>)}</ul>}</div>:
             <p>Для прежнего решения исторический снимок не записан.</p>)}
+        {referenceOperationId===operation.operationId&&referenceHistory.data?.operation?.operationId===operation.operationId&&referenceHistory.data.caseReview?.committed&&referenceHistory.data.caseReview.cases.length>0&&<div>
+          <h4>Сохранённые связи при отмене объединения</h4>
+          <ul>{referenceHistory.data.caseReview.cases.map(row=><li key={row.caseId}><a href={serviceHref({caseId:row.caseId})}>Обращение {row.caseId}</a> · v{row.caseVersion.toString()} · <a href={partyHref(row.partyId)}>Исходный участник</a>{row.accountId&&<> · <a href={accountHref(row.accountId)}>Исходный клиент</a></>}</li>)}</ul>
+        </div>}
         {operation.active&&<>
+          {unmergeReview?.operationId===operation.operationId&&<section aria-label="Проверка новых связей обращения">
+            <h4>Новые или изменённые обращения</h4>
+            <p>Проверьте каждую исходную связь. При отмене объединения она останется у указанного участника и клиента; перенос не выполняется.</p>
+            {!unmergeReview.review.originalSnapshotAvailable&&<p>Исторический снимок отсутствует; показаны все текущие прямые обращения.</p>}
+            <ul>{unmergeReview.review.cases.map(row=><li key={row.caseId}>
+              <a href={serviceHref({caseId:row.caseId})}>Обращение {row.caseId}</a> · версия {row.caseVersion.toString()} · <a href={partyHref(row.partyId)}>Исходный участник</a>
+              {row.accountId&&<> · <a href={accountHref(row.accountId)}>Исходный клиент</a></>}
+            </li>)}</ul>
+            <label><input type="checkbox" checked={unmergeAttested} onChange={event=>{setUnmergeAttested(event.target.checked);unmergeMutation.changed();}}/>Я проверил принадлежность всех перечисленных обращений; сохранить исходные связи.</label>
+          </section>}
           <SelectField label="Причина отмены" value={unmergeReason}
             onChange={e=>{setUnmergeReason(e.target.value);unmergeMutation.changed();}}>
             <option value="incorrect_merge">Ошибочное объединение</option>
             <option value="identity_changed">Уточнены сведения</option>
           </SelectField>
-          <Button variant="secondary" disabled={unmergeMutation.busy||unmergeMutation.pending}
-            onClick={()=>void undoMerge(operation)}>Отменить объединение</Button>
+          <Button variant="secondary" disabled={readingReview||unmergeMutation.busy||unmergeMutation.pending||(unmergeReview?.operationId===operation.operationId&&!unmergeAttested)}
+            onClick={()=>void undoMerge(operation)}>{unmergeReview?.operationId===operation.operationId?"Подтвердить разъединение":"Отменить объединение"}</Button>
         </>}
       </li>)}</ul>
       <MutationNotice state={unmergeMutation}/>

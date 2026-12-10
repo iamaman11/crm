@@ -1037,12 +1037,76 @@ pub(super) async fn create_merge_typed(
     committed_merge(receipt, &hash, &operation_id, 1, request_id)
 }
 
+#[derive(Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub(super) struct UnmergeCaseReference {
+    pub(super) case_id: String,
+    pub(super) party_id: String,
+    pub(super) account_id: String,
+    pub(super) case_version: i64,
+}
+
+pub(super) struct UnmergeCaseReview {
+    pub(super) cases: Vec<UnmergeCaseReference>,
+    pub(super) complete: bool,
+    pub(super) committed: bool,
+}
+
+pub(super) async fn unmerge_case_review(
+    db: &D1Database,
+    tenant: &str,
+    operation: &MergeOperation,
+) -> Result<UnmergeCaseReview> {
+    let args = [
+        JsValue::from_str(tenant),
+        JsValue::from_str(operation.operation_id().as_str()),
+    ];
+    if operation.status() == MergeOperationStatus::Active {
+        let mut cases = bind(
+            db,
+            "SELECT case_id,party_id,account_id,case_version
+             FROM crm_identity_unmerge_case_review
+             WHERE tenant=? AND operation_id=? ORDER BY case_id LIMIT 101",
+            &args,
+        )?
+        .all()
+        .await?
+        .results::<UnmergeCaseReference>()?;
+        let complete = cases.len() <= 100;
+        cases.truncate(100);
+        return Ok(UnmergeCaseReview {
+            cases,
+            complete,
+            committed: false,
+        });
+    }
+    #[derive(Deserialize)]
+    struct Saved {
+        unmerge_case_review: String,
+    }
+    let saved = bind(
+        db,
+        "SELECT unmerge_case_review FROM crm_identity_merge_records WHERE tenant=? AND id=?",
+        &args,
+    )?
+    .first::<Saved>(None)
+    .await?
+    .ok_or_else(|| worker::Error::RustError("IDENTITY_MERGE_NOT_FOUND".into()))?;
+    let cases = serde_json::from_str(&saved.unmerge_case_review)
+        .map_err(|_| worker::Error::RustError("IDENTITY_UNMERGE_CASE_REVIEW_INVALID".into()))?;
+    Ok(UnmergeCaseReview {
+        cases,
+        complete: true,
+        committed: true,
+    })
+}
+
 pub(super) struct UnmergeInput<'a> {
     pub(super) operation_id: &'a str,
     pub(super) expected_version: i64,
     pub(super) source_version: i64,
     pub(super) survivor_version: i64,
     pub(super) reason: String,
+    pub(super) reviewed_cases: Vec<UnmergeCaseReference>,
 }
 pub(super) async fn unmerge_typed(
     db: &D1Database,
@@ -1057,6 +1121,7 @@ pub(super) async fn unmerge_typed(
         source_version,
         survivor_version,
         reason,
+        mut reviewed_cases,
     } = input;
     let tenant = &actor.tenant;
     if !(8..=120).contains(&key.len()) {
@@ -1065,14 +1130,33 @@ pub(super) async fn unmerge_typed(
             ErrorCode::InvalidArgument,
         )));
     }
-    let hash = merge_digest(&json!([
-        "unmerge",
-        operation_id,
-        expected_version,
-        source_version,
-        survivor_version,
-        reason
-    ]));
+    if reviewed_cases.len() > 100 {
+        return Ok(Err(MergeFault::domain(
+            "IDENTITY_UNMERGE_CASE_REVIEW_LIMIT",
+            ErrorCode::InvalidArgument,
+        )));
+    }
+    reviewed_cases.sort_by(|a, b| a.case_id.cmp(&b.case_id));
+    let hash = if reviewed_cases.is_empty() {
+        merge_digest(&json!([
+            "unmerge",
+            operation_id,
+            expected_version,
+            source_version,
+            survivor_version,
+            reason
+        ]))
+    } else {
+        merge_digest(&json!([
+            "unmerge-case-review-v1",
+            operation_id,
+            expected_version,
+            source_version,
+            survivor_version,
+            reason,
+            reviewed_cases
+        ]))
+    };
     let existing = stored_merge(db, tenant, operation_id).await;
     if let Some(old) = merge_receipt(db, tenant, key).await? {
         return committed_merge(old, &hash, operation_id, 2, request_id);
@@ -1104,6 +1188,15 @@ pub(super) async fn unmerge_typed(
             ErrorCode::Aborted,
         )));
     }
+    let review = unmerge_case_review(db, tenant, &operation).await?;
+    if !review.complete || reviewed_cases != review.cases {
+        return Ok(Err(MergeFault::domain(
+            "IDENTITY_UNMERGE_CASE_REVIEW_REQUIRED",
+            ErrorCode::Aborted,
+        )));
+    }
+    let review_state = serde_json::to_string(&reviewed_cases)
+        .map_err(|_| worker::Error::RustError("IDENTITY_UNMERGE_CASE_REVIEW_INVALID".into()))?;
     let graph = canonical_paths(
         db,
         tenant,
@@ -1142,12 +1235,13 @@ pub(super) async fn unmerge_typed(
     let _acknowledgement = bind(
         db,
         "UPDATE crm_identity_merge_records SET state=?,version=2,status='unmerged',
-           idem_key=?,idem_digest=?,request_id=?,actor=?
+           unmerge_case_review=?,idem_key=?,idem_digest=?,request_id=?,actor=?
          WHERE tenant=? AND id=? AND version=? AND status='active'
            AND EXISTS(SELECT 1 FROM crm_party_records WHERE tenant=? AND id=? AND version=?)
            AND EXISTS(SELECT 1 FROM crm_party_records WHERE tenant=? AND id=? AND version=?)",
         &[
             JsValue::from_str(&state),
+            JsValue::from_str(&review_state),
             JsValue::from_str(key),
             JsValue::from_str(&hash),
             JsValue::from_str(request_id),
@@ -1320,7 +1414,10 @@ impl CandidateCaseRow {
             && right.version() == self.right_contact_version
             && left.party_ref().as_str() == self.left_party
             && right.party_ref().as_str() == self.right_party
-            && matches!(left.kind(), ContactPointKind::Email | ContactPointKind::Phone)
+            && matches!(
+                left.kind(),
+                ContactPointKind::Email | ContactPointKind::Phone
+            )
             && left.kind() == right.kind()
             && left.status() == ContactPointStatus::Active
             && right.status() == ContactPointStatus::Active

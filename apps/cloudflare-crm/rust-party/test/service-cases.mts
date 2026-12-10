@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {expect} from "playwright/test";
 import type {Locator,Page,Response} from "playwright";
+import {IdentityResolutionService} from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountStatus,AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {MemberRole,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
@@ -523,6 +524,42 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.equal(staffOutcomes.feedbackSummary.find(s=>s.measurement===2)?.metricMilli,undefined);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.service.portal-outcomes.native",result:"PASS",explicit_feedback:true,explicit_decline:true,knowledge_exact_revision:true,immutable_receipt:true,role_scope:true}));
+  // A new original Case created while the parties are canonically linked
+  // must be explicitly reviewed; the original owner is never reassigned.
+  const ir=IdentityResolutionService.method,operationId=randomUUID();
+  await fixtureRpc(dispatch,ir.mergeParty,admin,{operationId,sourcePartyId:party,survivorPartyId:otherParty,
+    sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"manual_identity_review",precondition:pre()});
+  const newCaseId=randomUUID();
+  await fixtureRpc(dispatch,c.createCase,admin,{...common,caseId:newCaseId,partyId:party,accountId:account,precondition:pre()});
+  const beforeReview=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'");
+  const review=(await fixtureRpc(dispatch,ir.getMergeOperation,viewer,{operationId})).body.caseReview;
+  assert.ok(review?.complete&&!review.committed&&review.originalSnapshotAvailable);
+  assert.deepEqual(review.cases.map(row=>[row.caseId,row.partyId,row.accountId,row.caseVersion]),[[newCaseId,party,account,1n]]);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeReview);
+  assert.equal((await fixtureRpcError(dispatch,ir.getMergeOperation,tenantB,{operationId})).status,404);
+  const undo={operationId,sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"incorrect_merge",precondition:pre(1n)};
+  assert.equal((await fixtureRpcError(dispatch,ir.unmergeParty,admin,undo)).status,409);
+  assert.equal((await fixtureRpcError(dispatch,ir.unmergeParty,viewer,{...undo,reviewedCases:review.cases})).status,403);
+  const secondCaseId=randomUUID();
+  await fixtureRpc(dispatch,c.createCase,admin,{...common,caseId:secondCaseId,partyId:otherParty,precondition:pre()});
+  assert.equal((await fixtureRpcError(dispatch,ir.unmergeParty,admin,{...undo,reviewedCases:review.cases})).status,409);
+  const current=(await fixtureRpc(dispatch,ir.getMergeOperation,admin,{operationId})).body.caseReview;
+  assert.ok(current?.complete&&current.cases.length===2);
+  const reviewedUndo={...undo,reviewedCases:current.cases};
+  const undone=(await fixtureRpc(dispatch,ir.unmergeParty,admin,reviewedUndo)).body;
+  assert.equal(undone.operation?.active,false);
+  assert.equal((await fixtureRpc(dispatch,ir.unmergeParty,admin,reviewedUndo)).body.receipt?.replayed,true);
+  const saved=(await fixtureRpc(dispatch,ir.getMergeOperation,viewer,{operationId})).body.caseReview;
+  assert.equal(saved?.committed,true);
+  assert.deepEqual(saved?.cases,current.cases);
+  for(const [id,owner,client] of [[newCaseId,party,account],[secondCaseId,otherParty,undefined]] as const){
+    const value=(await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id})).body.case;
+    assert.equal(value?.partyId,owner);assert.equal(value?.accountId,client);assert.equal(value?.version,1n);
+  }
+  assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.partyId,party);
+  assert.equal((await fixtureRpc(dispatch,ir.resolveCanonicalParty,viewer,{partyId:party})).body.canonicalPartyId,party);
+  console.log(JSON.stringify({event:"crm.native-w10c-unmerge-case-review",result:"PASS",new_cases:true,
+    stale_review_denied:true,explicit_original_mapping:true,tenant_isolation:true,immutable_readback:true,replay:true}));
   return {foreignAccount:{id:foreignAccount,name:"Support account "+foreignAccount},webChatCaseFixture:{partyId:party,caseId,accountCaseId:accountCase}};
 }
 

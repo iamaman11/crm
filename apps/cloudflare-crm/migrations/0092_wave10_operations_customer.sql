@@ -91,3 +91,46 @@ BEGIN
  ) THEN RAISE(ABORT,'IDENTITY_MERGE_REVIEW_STALE_OR_REQUIRED') END;
 END;
 
+
+-- W10C: review original Support links added or changed since the merge.
+-- No Support/Account writes; the mapping remains in the original merge row.
+ALTER TABLE crm_identity_merge_records ADD COLUMN unmerge_case_review TEXT NOT NULL DEFAULT '[]'
+ CHECK(json_valid(unmerge_case_review) AND json_type(unmerge_case_review)='array');
+
+CREATE VIEW crm_identity_unmerge_case_review AS
+ SELECT m.tenant,m.id AS operation_id,c.id AS case_id,c.party_id,
+        COALESCE(c.account_id,'') AS account_id,c.version AS case_version
+ FROM crm_identity_merge_records m
+ JOIN crm_support_cases c ON c.tenant=m.tenant
+   AND c.party_id IN (m.source_party,m.survivor_party)
+ WHERE m.status='active' AND NOT EXISTS (
+   SELECT 1 FROM crm_identity_merge_original_references r
+   WHERE r.tenant=m.tenant AND r.operation_id=m.id
+     AND r.resource_kind='support_case' AND r.party_id=c.party_id
+     AND r.record_key=c.id AND r.observed_version=c.version
+ );
+
+-- Compare the exact reviewed set in the same SQLite update transaction.
+-- A newly created/changed Case between read and commit fails closed.
+CREATE TRIGGER crm_identity_unmerge_case_review_guard
+ BEFORE UPDATE ON crm_identity_merge_records WHEN NEW.status='unmerged'
+ BEGIN
+ SELECT CASE WHEN json_array_length(NEW.unmerge_case_review)>100
+  OR json_array_length(NEW.unmerge_case_review) != (
+     SELECT COUNT(*) FROM crm_identity_unmerge_case_review v
+     WHERE v.tenant=OLD.tenant AND v.operation_id=OLD.id)
+  OR EXISTS (
+     SELECT 1 FROM crm_identity_unmerge_case_review v
+     WHERE v.tenant=OLD.tenant AND v.operation_id=OLD.id AND NOT EXISTS (
+       SELECT 1 FROM json_each(NEW.unmerge_case_review) j
+       WHERE json_extract(j.value,'$.case_id')=v.case_id
+         AND json_extract(j.value,'$.party_id')=v.party_id
+         AND json_extract(j.value,'$.account_id')=v.account_id
+         AND json_extract(j.value,'$.case_version')=v.case_version
+     ))
+ THEN RAISE(ABORT,'IDENTITY_UNMERGE_CASE_REVIEW_CHANGED') END;
+ END;
+CREATE TRIGGER crm_identity_unmerge_case_review_create_guard
+ BEFORE INSERT ON crm_identity_merge_records
+ WHEN json_array_length(NEW.unmerge_case_review)!=0
+ BEGIN SELECT RAISE(ABORT,'IDENTITY_UNMERGE_CASE_REVIEW_INVALID'); END;

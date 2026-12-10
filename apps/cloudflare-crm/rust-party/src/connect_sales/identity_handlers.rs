@@ -304,14 +304,20 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             .d1("DB")
             .map_err(|_| ConnectError::internal("D1 unavailable"))?;
         let contact_kind = match req.contact_kind {
-            buffa::EnumValue::Known(identity_wire::SharedContactKind::SHARED_CONTACT_KIND_UNSPECIFIED)
-            | buffa::EnumValue::Known(identity_wire::SharedContactKind::SHARED_CONTACT_KIND_EMAIL) => {
-                crm_contact_points::ContactPointKind::Email
+            buffa::EnumValue::Known(
+                identity_wire::SharedContactKind::SHARED_CONTACT_KIND_UNSPECIFIED,
+            )
+            | buffa::EnumValue::Known(
+                identity_wire::SharedContactKind::SHARED_CONTACT_KIND_EMAIL,
+            ) => crm_contact_points::ContactPointKind::Email,
+            buffa::EnumValue::Known(
+                identity_wire::SharedContactKind::SHARED_CONTACT_KIND_PHONE,
+            ) => crm_contact_points::ContactPointKind::Phone,
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "IDENTITY_CONTACT_KIND_INVALID",
+                ));
             }
-            buffa::EnumValue::Known(identity_wire::SharedContactKind::SHARED_CONTACT_KIND_PHONE) => {
-                crm_contact_points::ContactPointKind::Phone
-            }
-            _ => return Err(ConnectError::invalid_argument("IDENTITY_CONTACT_KIND_INVALID")),
         };
         let candidates = match identity_resolution::candidates_typed(
             &db,
@@ -551,6 +557,16 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 source_version: input.source_party_version,
                 survivor_version: input.survivor_party_version,
                 reason: input.reason,
+                reviewed_cases: input
+                    .reviewed_cases
+                    .into_iter()
+                    .map(|case| identity_resolution::UnmergeCaseReference {
+                        case_id: case.case_id,
+                        party_id: case.party_id,
+                        account_id: case.account_id,
+                        case_version: case.case_version,
+                    })
+                    .collect(),
             },
             &pre.idempotency_key,
             &self.request_id,
@@ -623,10 +639,31 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                     ..Default::default()
                 },
             );
+        let review = identity_resolution::unmerge_case_review(&db, &self.actor.tenant, &operation)
+            .await
+            .map_err(|error| diagnostics::read_error(&self.request_id, &error))?;
+        let case_review = identity_wire::UnmergeCaseReview {
+            cases: review
+                .cases
+                .into_iter()
+                .map(|case| identity_wire::UnmergeCaseReference {
+                    case_id: case.case_id,
+                    party_id: case.party_id,
+                    account_id: case.account_id,
+                    case_version: case.case_version,
+                    ..Default::default()
+                })
+                .collect(),
+            complete: review.complete,
+            committed: review.committed,
+            original_snapshot_available: snapshot.is_some(),
+            ..Default::default()
+        };
         RpcResponse::ok(identity_wire::GetMergeOperationResponse {
             operation: Some(Self::merge_wire(&operation)).into(),
             confirmed_mutation: confirmed_mutation.into(),
             original_reference_snapshot: snapshot.into(),
+            case_review: Some(case_review).into(),
             ..Default::default()
         })
     }
