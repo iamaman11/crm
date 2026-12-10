@@ -1,12 +1,15 @@
 import {useCallback,useMemo,useState} from "react";
 import {Button,PageHeader,SelectField} from "@ultimate-crm/ui";
-import {InteractionKind,TaskStatus,AppointmentStatus} from "@ultimate-crm/client/cloudflare";
+import {InteractionKind,TaskStatus,AppointmentStatus,MemberRole} from "@ultimate-crm/client/cloudflare";
+import type {Task} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,timestamp} from "./api";
 import {useQuery,QueryNotice} from "./hooks";
 import {accountHref,dealHref,taskHref,workdayHref,fieldWorkHref} from "./routes";
 import {navigateTo} from "./navigation";
 import {allTeams} from "./teamCatalog";
-import {ownerWire} from "./ownerCatalog";
+import {ownerWire,ownerValue} from "./ownerCatalog";
+import {humanMember} from "./memberCatalog";
+import {MAX_WORKDAY_SELECTION,useWorkdayBulk,WorkdayBulkPanel} from "./WorkdayBulkCompletion";
 
 function localToday():string {
   const now=new Date();
@@ -16,8 +19,8 @@ function localToday():string {
 }
 
 type BucketKind="before"|"today"|"after"|"undated";
-function TaskBucket({title,kind,start,before,mine,teamId}:{title:string;kind:BucketKind;
-  start:string;before:string;mine:boolean;teamId:string}) {
+function TaskBucket({title,kind,start,before,mine,teamId,batch,canComplete}:{title:string;kind:BucketKind;
+  start:string;before:string;mine:boolean;teamId:string;batch:ReturnType<typeof useWorkdayBulk>;canComplete:(task:Task)=>boolean}) {
   const [cursor,setCursor]=useState("");
   const query=useQuery(useCallback((signal:AbortSignal)=>api.tasks.listTasks({
     page:{pageSize:12,pageToken:cursor},
@@ -36,6 +39,10 @@ function TaskBucket({title,kind,start,before,mine,teamId}:{title:string;kind:Buc
     <QueryNotice query={query}/>
     {!query.busy&&!query.error&&tasks.length===0&&<p>Нет открытых задач в этом разделе.</p>}
     <ul>{tasks.map(task=><li key={task.taskId}>
+      {canComplete(task)&&<input type="checkbox" aria-label={"Выбрать задачу "+task.subject}
+        checked={batch.selected.some(row=>row.taskId===task.taskId)}
+        disabled={batch.locked||query.busy||!!query.error||(!batch.selected.some(row=>row.taskId===task.taskId)&&batch.selected.length>=MAX_WORKDAY_SELECTION)}
+        onChange={event=>batch.change(task,event.target.checked)}/>}{" "}
       <a href={taskHref(task.taskId,task.accountId)}><strong>{task.subject}</strong></a>
       {" · "}{dateText(task.dueAt)}
       <p>Клиент: <a href={accountHref(task.accountId)}>
@@ -103,6 +110,11 @@ function Appointments({start,before,mine,day}:{start:string;before:string;mine:b
 export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boolean;teamId?:string}) {
   const teams=useQuery(useCallback(allTeams,[]));
   const chosen=day||localToday();
+  const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const [revision,setRevision]=useState(0);
+  const batch=useWorkdayBulk(()=>setRevision(value=>value+1));
+  const canComplete=(task:Task)=>!me.busy&&!me.error&&me.data?.active===true&&humanMember(me.data.email)&&
+    (me.data.role===MemberRole.ADMIN||(me.data.role===MemberRole.VIEWER&&ownerValue(task.owner)==="actor:"+me.data.email));
   // Browser-local calendar bounds; explicit local date, not a 24h UTC guess.
   // Adjacent local midnights also cover daylight-saving transitions correctly.
   const bounds=useMemo(()=>{
@@ -133,14 +145,16 @@ export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boole
       текущего tenant. Список сортируется и ограничивается исходным владельцем до выдачи,
       а не по неполной странице в браузере. Режим «Моя очередь» сверяет настоящую
       идентичность Cloudflare Access, не строку email из браузера.</p>
-    <TaskBucket key={chosen+"/before"} title="До выбранной даты" kind="before"
-      start={bounds.start} before={bounds.before} mine={mine} teamId={teamId}/>
-    <TaskBucket key={chosen+"/today"} title="На выбранную дату" kind="today"
-      start={bounds.start} before={bounds.before} mine={mine} teamId={teamId}/>
-    <TaskBucket key={chosen+"/after"} title="Ближайшие после даты" kind="after"
-      start={bounds.start} before={bounds.before} mine={mine} teamId={teamId}/>
-    <TaskBucket key={chosen+"/undated"} title="Без срока" kind="undated"
-      start={bounds.start} before={bounds.before} mine={mine} teamId={teamId}/>
+    <QueryNotice query={me}/>
+    {!me.busy&&!me.error&&me.data?.active&&humanMember(me.data.email)&&<WorkdayBulkPanel batch={batch}/>}
+    <TaskBucket key={chosen+"/before/"+revision} title="До выбранной даты" kind="before"
+      start={bounds.start} before={bounds.before} mine={mine} teamId={teamId} batch={batch} canComplete={canComplete}/>
+    <TaskBucket key={chosen+"/today/"+revision} title="На выбранную дату" kind="today"
+      start={bounds.start} before={bounds.before} mine={mine} teamId={teamId} batch={batch} canComplete={canComplete}/>
+    <TaskBucket key={chosen+"/after/"+revision} title="Ближайшие после даты" kind="after"
+      start={bounds.start} before={bounds.before} mine={mine} teamId={teamId} batch={batch} canComplete={canComplete}/>
+    <TaskBucket key={chosen+"/undated/"+revision} title="Без срока" kind="undated"
+      start={bounds.start} before={bounds.before} mine={mine} teamId={teamId} batch={batch} canComplete={canComplete}/>
     {!teamId?<Appointments key={chosen+"/"+mine} start={bounds.start} before={bounds.before} mine={mine} day={chosen}/>:<p>Встречи назначаются сотрудникам. <a href={fieldWorkHref({tab:"schedule",day:chosen})}>Календарь назначений</a>.</p>}
     <RecentInteractions/>
     <p><a href="#tasks">Все задачи</a>{" · "}<a href="#sales">Все сделки</a>
