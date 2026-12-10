@@ -61,6 +61,7 @@ use proto::crm::sales::v2 as sale_wire;
 // Domain Connect traits live in native Rust submodules; one router below.
 mod account_handlers;
 mod automation_handlers;
+mod cadence_handlers;
 mod catalog_handlers;
 mod communication_preferences_handlers;
 mod consent_handlers;
@@ -70,8 +71,8 @@ mod external_calendar_handlers;
 mod identity_handlers;
 mod interaction_handlers;
 mod lead_handlers;
-mod member_handlers;
 mod marketing_segment_handlers;
+mod member_handlers;
 mod message_composition_handlers;
 mod order_handlers;
 mod overview_handlers;
@@ -81,7 +82,6 @@ mod purpose_contact_handlers;
 mod quality_handlers;
 mod quality_stewardship_handlers;
 mod relationship_handlers;
-mod cadence_handlers;
 mod sales_handlers;
 mod sales_quote_handlers;
 mod service_terms_wire;
@@ -2127,11 +2127,13 @@ pub(super) fn router(
             request_id: request_id.to_owned(),
         },
     ))
-    .add_service(Arc::new(purpose_contact_handlers::PurposeContactV2Service {
-        env: Arc::clone(&env),
-        actor: verified.clone(),
-        request_id: request_id.to_owned(),
-    }))
+    .add_service(Arc::new(
+        purpose_contact_handlers::PurposeContactV2Service {
+            env: Arc::clone(&env),
+            actor: verified.clone(),
+            request_id: request_id.to_owned(),
+        },
+    ))
     .add_service(Arc::new(web_chat_handlers::WebChatV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
@@ -2183,11 +2185,13 @@ pub(super) fn router(
         actor: verified.clone(),
         request_id: request_id.to_owned(),
     }))
-    .add_service(Arc::new(marketing_segment_handlers::MarketingSegmentV2Service {
-        env: Arc::clone(&env),
-        actor: verified.clone(),
-        request_id: request_id.to_owned(),
-    }))
+    .add_service(Arc::new(
+        marketing_segment_handlers::MarketingSegmentV2Service {
+            env: Arc::clone(&env),
+            actor: verified.clone(),
+            request_id: request_id.to_owned(),
+        },
+    ))
     .add_service(Arc::new(cadence_handlers::CadenceV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),

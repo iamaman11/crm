@@ -70,7 +70,12 @@ pub(super) struct Input {
 }
 impl Input {
     fn validate(&self) -> Result<()> {
-        for value in [&self.id, &self.party_id, &self.contact_point_id, &self.account_id] {
+        for value in [
+            &self.id,
+            &self.party_id,
+            &self.contact_point_id,
+            &self.account_id,
+        ] {
             id(value)?;
         }
         text(&self.purpose, 128)?;
@@ -116,8 +121,11 @@ async fn admin(db: &D1Database, actor: &Actor) -> Result<i64> {
         .await
         .map_err(|_| storage())?
         .ok_or_else(forbidden)?;
-    if actor.role != "admin" || member.role != "admin" || member.active != 1
-        || actor.identity.starts_with("service:") {
+    if actor.role != "admin"
+        || member.role != "admin"
+        || member.active != 1
+        || actor.identity.starts_with("service:")
+    {
         return Err(forbidden());
     }
     Ok(member.version)
@@ -131,7 +139,10 @@ async fn grant(db: &D1Database, tenant: &str, input: &Input) -> Result<bool> {
         return Ok(false);
     };
     if account.status() != crm_customer_accounts::AccountStatus::Active
-        || !account.party_associations().iter().any(|a| a.party().as_str() == input.party_id)
+        || !account
+            .party_associations()
+            .iter()
+            .any(|a| a.party().as_str() == input.party_id)
     {
         return Ok(false);
     }
@@ -174,14 +185,22 @@ pub(super) async fn queue(db: &D1Database, op: &Mutation<'_>, input: Input) -> R
         &[j(&op.actor.tenant),j(&input.id),j(&input.party_id),j(&input.contact_point_id),j(&input.account_id),j(&input.purpose),j(&input.subject),j(&assignee),number(member.version),j(&op.actor.identity),number(publisher_version),j(&task_id),number(input.due_at),number(input.due_at),j(&op.actor.identity),j(op.request_id),j(op.key),j(&digest)])?.run().await;
     confirm(db, &op.actor.tenant, op.key, &digest, result.is_ok()).await
 }
-async fn confirm(db: &D1Database, tenant: &str, key: &str, digest: &str, known: bool) -> Result<Receipt> {
+async fn confirm(
+    db: &D1Database,
+    tenant: &str,
+    key: &str,
+    digest: &str,
+    known: bool,
+) -> Result<Receipt> {
     if let Some(saved) = receipt(db, tenant, key).await? {
         return saved.check(digest);
     }
     if known {
         Err(conflict())
     } else {
-        Err(ConnectError::unavailable("PURPOSE_CONTACT_WRITE_UNCONFIRMED"))
+        Err(ConnectError::unavailable(
+            "PURPOSE_CONTACT_WRITE_UNCONFIRMED",
+        ))
     }
 }
 #[derive(Deserialize)]
@@ -224,20 +243,39 @@ impl Row {
 const ROW: &str = "tenant,id,party_id,contact_point_id,account_id,purpose,subject,assignee_identity,CAST(due_at AS TEXT) due_at,state,CAST(version AS TEXT) version,outcome_code,task_id,task_request_id";
 pub(super) async fn get(db: &D1Database, tenant: &str, intent_id: &str) -> Result<Row> {
     id(intent_id)?;
-    stmt(db,&format!("SELECT {ROW} FROM crm_purpose_contact_intents WHERE tenant=? AND id=?"), &[j(tenant),j(intent_id)])?
-        .first::<Row>(None).await.map_err(|_|storage())?.ok_or_else(missing)
+    stmt(
+        db,
+        &format!("SELECT {ROW} FROM crm_purpose_contact_intents WHERE tenant=? AND id=?"),
+        &[j(tenant), j(intent_id)],
+    )?
+    .first::<Row>(None)
+    .await
+    .map_err(|_| storage())?
+    .ok_or_else(missing)
 }
-pub(super) async fn list(db: &D1Database, tenant: &str, party: Option<&str>, cursor: &str, size: u32) -> Result<(Vec<Row>,String)> {
-    if !(1..=100).contains(&size) || cursor.len()>180 {
+pub(super) async fn list(
+    db: &D1Database,
+    tenant: &str,
+    party: Option<&str>,
+    cursor: &str,
+    size: u32,
+) -> Result<(Vec<Row>, String)> {
+    if !(1..=100).contains(&size) || cursor.len() > 180 {
         return Err(invalid());
     }
-    if let Some(party) = party { id(party)?; }
+    if let Some(party) = party {
+        id(party)?;
+    }
     let mut rows=stmt(db,&format!("SELECT {ROW} FROM crm_purpose_contact_intents WHERE tenant=?1 AND id>?2 AND (?3 IS NULL OR party_id=?3) ORDER BY id LIMIT ?4"),
         &[j(tenant),j(cursor),optional(party),JsValue::from_f64(f64::from(size+1))])?.all().await.map_err(|_|storage())?.results::<Row>().map_err(|_|storage())?;
-    let more = rows.len()>size as usize;
+    let more = rows.len() > size as usize;
     rows.truncate(size as usize);
-    let next=if more { rows.last().map(|row| row.id.clone()).unwrap_or_default() } else { String::new() };
-    Ok((rows,next))
+    let next = if more {
+        rows.last().map(|row| row.id.clone()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok((rows, next))
 }
 struct Transition<'a> {
     state: &'a str,
@@ -253,9 +291,14 @@ struct Transition<'a> {
 async fn transition(db: &D1Database, row: &Row, change: Transition<'_>) -> Result<Receipt> {
     let result=stmt(db,"UPDATE crm_purpose_contact_intents SET state=?,outcome_code=?,policy_revision=?,task_request_id=?,next_check_at=CAST(? AS INTEGER),actor_identity=?,request_id=?,idem_key=?,command_digest=?,version=version+1 WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER) AND state IN ('queued','claimed')",
         &[j(change.state),j(change.code),optional(change.revision),optional(change.task_request_id),number(change.next_check_at),j(change.actor),j(change.request_id),j(change.key),j(change.digest),j(&row.tenant),j(&row.id),j(&row.version)])?.run().await;
-    confirm(db,&row.tenant,change.key,change.digest,result.is_ok()).await
+    confirm(db, &row.tenant, change.key, change.digest, result.is_ok()).await
 }
-pub(super) async fn cancel(db: &D1Database, op: &Mutation<'_>, intent_id: &str, expected: i64) -> Result<Receipt> {
+pub(super) async fn cancel(
+    db: &D1Database,
+    op: &Mutation<'_>,
+    intent_id: &str,
+    expected: i64,
+) -> Result<Receipt> {
     admin(db, op.actor).await?;
     let digest = hash(&("cancel", intent_id, expected, &op.actor.identity))?;
     if let Some(saved) = receipt(db, &op.actor.tenant, op.key).await? {
@@ -265,7 +308,22 @@ pub(super) async fn cancel(db: &D1Database, op: &Mutation<'_>, intent_id: &str, 
     if row.resource_version()? != expected || !matches!(row.state.as_str(), "queued" | "claimed") {
         return Err(conflict());
     }
-    transition(db,&row,Transition{state:"cancelled",code:"CANCELLED",revision:None,task_request_id:None,next_check_at:row.due()?,actor:&op.actor.identity,key:op.key,request_id:op.request_id,digest:&digest}).await
+    transition(
+        db,
+        &row,
+        Transition {
+            state: "cancelled",
+            code: "CANCELLED",
+            revision: None,
+            task_request_id: None,
+            next_check_at: row.due()?,
+            actor: &op.actor.identity,
+            key: op.key,
+            request_id: op.request_id,
+            digest: &digest,
+        },
+    )
+    .await
 }
 #[derive(Deserialize, PartialEq, Eq)]
 struct Policy {
@@ -273,22 +331,54 @@ struct Policy {
     authority: i64,
 }
 async fn policy(db: &D1Database, row: &Row) -> Result<Policy> {
-    stmt(db,"SELECT revision,authority FROM crm_purpose_contact_policy WHERE tenant=? AND id=?",
-        &[j(&row.tenant),j(&row.id)])?.first::<Policy>(None).await.map_err(|_|storage())?.ok_or_else(storage)
+    stmt(
+        db,
+        "SELECT revision,authority FROM crm_purpose_contact_policy WHERE tenant=? AND id=?",
+        &[j(&row.tenant), j(&row.id)],
+    )?
+    .first::<Policy>(None)
+    .await
+    .map_err(|_| storage())?
+    .ok_or_else(storage)
 }
 async fn effect(db: &D1Database, row: &Row) -> Result<Option<String>> {
     stmt(db,"SELECT e.task_request_id FROM crm_purpose_contact_effects e JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id WHERE e.tenant=? AND e.intent_id=?",
         &[j(&row.tenant),j(&row.id)])?.first::<String>(Some("task_request_id")).await.map_err(|_|storage())
 }
 const SYSTEM: &str = super::activity_automation::AUTOMATION_ACTOR;
-async fn system_transition(db: &D1Database, row: &Row, change: SystemChange<'_>) -> Result<Receipt> {
-    let key = format!("purpose-contact-event-{}", hash(&(&row.tenant, &row.id, &row.version, change.state))?);
+async fn system_transition(
+    db: &D1Database,
+    row: &Row,
+    change: SystemChange<'_>,
+) -> Result<Receipt> {
+    let key = format!(
+        "purpose-contact-event-{}",
+        hash(&(&row.tenant, &row.id, &row.version, change.state))?
+    );
     let trace = super::native_request_id().map_err(|_| storage())?;
-    let digest = hash(&(&key, change.code, change.revision, change.task_request_id, change.next_check_at))?;
-    transition(db,row,Transition{
-        state:change.state, code:change.code, revision:change.revision, task_request_id:change.task_request_id,
-        next_check_at:change.next_check_at, actor:SYSTEM,key:&key,request_id:&trace,digest:&digest,
-    }).await
+    let digest = hash(&(
+        &key,
+        change.code,
+        change.revision,
+        change.task_request_id,
+        change.next_check_at,
+    ))?;
+    transition(
+        db,
+        row,
+        Transition {
+            state: change.state,
+            code: change.code,
+            revision: change.revision,
+            task_request_id: change.task_request_id,
+            next_check_at: change.next_check_at,
+            actor: SYSTEM,
+            key: &key,
+            request_id: &trace,
+            digest: &digest,
+        },
+    )
+    .await
 }
 struct SystemChange<'a> {
     state: &'a str,
@@ -298,7 +388,18 @@ struct SystemChange<'a> {
     next_check_at: i64,
 }
 async fn completed(db: &D1Database, row: &Row, request: &str) -> Result<()> {
-    system_transition(db,row,SystemChange{state:"completed",code:"TASK_PREPARED",revision:None,task_request_id:Some(request),next_check_at:row.due()?}).await?;
+    system_transition(
+        db,
+        row,
+        SystemChange {
+            state: "completed",
+            code: "TASK_PREPARED",
+            revision: None,
+            task_request_id: Some(request),
+            next_check_at: row.due()?,
+        },
+    )
+    .await?;
     Ok(())
 }
 async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
@@ -308,24 +409,75 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
     let before = policy(db, &row).await?;
     let eligible = before.authority == 1 && grant(db, &row.tenant, &row.input()?).await?;
     let restriction = if eligible {
-        match super::communication_preferences::check_proactive_email(db,&row.tenant,&row.party_id).await {
+        match super::communication_preferences::check_proactive_email(
+            db,
+            &row.tenant,
+            &row.party_id,
+        )
+        .await
+        {
             Ok(()) => None,
             Err(super::communication_preferences::SupportError::Blocked(code)) => Some(code),
             Err(super::communication_preferences::SupportError::Storage) => return Err(storage()),
         }
-    } else { None };
-    if policy(db, &row).await? != before { return Err(conflict()); }
+    } else {
+        None
+    };
+    if policy(db, &row).await? != before {
+        return Err(conflict());
+    }
     if !eligible || restriction == Some("COMMUNICATIONS_PREFERENCE_CHANNEL_AVOIDED") {
-        system_transition(db,&row,SystemChange{state:"denied",code:if before.authority!=1 {"AUTHORITY_REVOKED"} else if !eligible {"CONSENT_DENIED"} else {"CHANNEL_AVOIDED"},revision:Some(&before.revision),task_request_id:None,next_check_at:row.due()?}).await?;
+        system_transition(
+            db,
+            &row,
+            SystemChange {
+                state: "denied",
+                code: if before.authority != 1 {
+                    "AUTHORITY_REVOKED"
+                } else if !eligible {
+                    "CONSENT_DENIED"
+                } else {
+                    "CHANNEL_AVOIDED"
+                },
+                revision: Some(&before.revision),
+                task_request_id: None,
+                next_check_at: row.due()?,
+            },
+        )
+        .await?;
         return Ok(());
     }
     if let Some(code) = restriction {
-        system_transition(db,&row,SystemChange{state:"queued",code,revision:None,task_request_id:None,next_check_at:now.saturating_add(300_000_000_000)}).await?;
+        system_transition(
+            db,
+            &row,
+            SystemChange {
+                state: "queued",
+                code,
+                revision: None,
+                task_request_id: None,
+                next_check_at: now.saturating_add(300_000_000_000),
+            },
+        )
+        .await?;
         return Ok(());
     }
-    let saved=system_transition(db,&row,SystemChange{state:"claimed",code:"",revision:Some(&before.revision),task_request_id:None,next_check_at:row.due()?}).await?;
-    let current=get(db,&row.tenant,&row.id).await?;
-    if current.resource_version()?!=saved.resource_version()? || current.state!="claimed" {return Err(conflict());}
+    let saved = system_transition(
+        db,
+        &row,
+        SystemChange {
+            state: "claimed",
+            code: "",
+            revision: Some(&before.revision),
+            task_request_id: None,
+            next_check_at: row.due()?,
+        },
+    )
+    .await?;
+    let current = get(db, &row.tenant, &row.id).await?;
+    if current.resource_version()? != saved.resource_version()? || current.state != "claimed" {
+        return Err(conflict());
+    }
     let task = activity_tasks::CreateInput {
         id: row.task_id.clone(),
         subject: row.subject,
@@ -341,20 +493,34 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
     let trace = super::native_request_id().map_err(|_| storage())?;
     // The D1 trigger checks the exact live policy again in the original Task
     // INSERT. A lost response leaves the claim and immutable Task receipt.
-    let _ = activity_tasks::create_automation_typed(task,&row.task_id,db,&row.tenant,SYSTEM,&trace).await;
-    if let Some(request) = effect(db,&current).await? {
-        completed(db,&current,&request).await
+    let _ = activity_tasks::create_automation_typed(
+        task,
+        &row.task_id,
+        db,
+        &row.tenant,
+        SYSTEM,
+        &trace,
+    )
+    .await;
+    if let Some(request) = effect(db, &current).await? {
+        completed(db, &current, &request).await
     } else {
-        Err(ConnectError::unavailable("PURPOSE_CONTACT_TASK_UNCONFIRMED"))
+        Err(ConnectError::unavailable(
+            "PURPOSE_CONTACT_TASK_UNCONFIRMED",
+        ))
     }
 }
-pub(super) async fn dispatch(db: &D1Database, now: i64) -> Result<(u32,u32)> {
+pub(super) async fn dispatch(db: &D1Database, now: i64) -> Result<(u32, u32)> {
     let rows=stmt(db,&format!("SELECT {ROW} FROM crm_purpose_contact_intents WHERE state IN ('queued','claimed') AND next_check_at<=CAST(? AS INTEGER) ORDER BY next_check_at,tenant,id LIMIT 50"), &[number(now)])?
         .all().await.map_err(|_|storage())?.results::<Row>().map_err(|_|storage())?;
-    let mut processed=0;
-    let mut failed=0;
+    let mut processed = 0;
+    let mut failed = 0;
     for row in rows {
-        if dispatch_one(db,row,now).await.is_ok() {processed+=1;} else {failed+=1;}
+        if dispatch_one(db, row, now).await.is_ok() {
+            processed += 1;
+        } else {
+            failed += 1;
+        }
     }
-    Ok((processed,failed))
+    Ok((processed, failed))
 }

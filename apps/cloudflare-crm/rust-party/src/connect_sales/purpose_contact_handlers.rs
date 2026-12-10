@@ -13,84 +13,171 @@ impl OwnedService for PurposeContactV2Service {
 }
 impl PurposeContactV2Service {
     fn db(&self) -> std::result::Result<D1Database, ConnectError> {
-        self.env.d1("DB").map_err(|_| ConnectError::unavailable("PURPOSE_CONTACT_STORAGE_UNAVAILABLE"))
+        self.env
+            .d1("DB")
+            .map_err(|_| ConnectError::unavailable("PURPOSE_CONTACT_STORAGE_UNAVAILABLE"))
     }
     fn op<'a>(&'a self, key: &'a str) -> owner::Mutation<'a> {
-        owner::Mutation { actor:&self.actor,key,request_id:&self.request_id }
+        owner::Mutation {
+            actor: &self.actor,
+            key,
+            request_id: &self.request_id,
+        }
     }
-    fn receipt(&self,saved:&owner::Receipt) -> std::result::Result<core_v2::MutationReceipt,ConnectError> {
+    fn receipt(
+        &self,
+        saved: &owner::Receipt,
+    ) -> std::result::Result<core_v2::MutationReceipt, ConnectError> {
         Ok(core_v2::MutationReceipt {
-            request_id:self.request_id.clone(),
-            resource_version:saved.resource_version()?,
-            replayed:saved.request_id!=self.request_id,
-            original_request_id:Some(saved.request_id.clone()),
+            request_id: self.request_id.clone(),
+            resource_version: saved.resource_version()?,
+            replayed: saved.request_id != self.request_id,
+            original_request_id: Some(saved.request_id.clone()),
             ..Default::default()
         })
     }
 }
-fn projection(row:owner::Row) -> std::result::Result<wire::PurposeContact,ConnectError> {
+fn projection(row: owner::Row) -> std::result::Result<wire::PurposeContact, ConnectError> {
     use wire::PurposeContactStatus as S;
-    let status=match row.state.as_str() {
-        "queued"=>S::PURPOSE_CONTACT_STATUS_QUEUED,
-        "claimed"=>S::PURPOSE_CONTACT_STATUS_CLAIMED,
-        "completed"=>S::PURPOSE_CONTACT_STATUS_COMPLETED,
-        "denied"=>S::PURPOSE_CONTACT_STATUS_DENIED,
-        "cancelled"=>S::PURPOSE_CONTACT_STATUS_CANCELLED,
-        _=>return Err(ConnectError::unavailable("PURPOSE_CONTACT_STATE_INVALID")),
+    let status = match row.state.as_str() {
+        "queued" => S::PURPOSE_CONTACT_STATUS_QUEUED,
+        "claimed" => S::PURPOSE_CONTACT_STATUS_CLAIMED,
+        "completed" => S::PURPOSE_CONTACT_STATUS_COMPLETED,
+        "denied" => S::PURPOSE_CONTACT_STATUS_DENIED,
+        "cancelled" => S::PURPOSE_CONTACT_STATUS_CANCELLED,
+        _ => return Err(ConnectError::unavailable("PURPOSE_CONTACT_STATE_INVALID")),
     };
-    let version=row.resource_version()?;
-    let due_at_unix_nanos=row.due()?;
+    let version = row.resource_version()?;
+    let due_at_unix_nanos = row.due()?;
     Ok(wire::PurposeContact {
-        intent_id:row.id,party_id:row.party_id,contact_point_id:row.contact_point_id,account_id:row.account_id,
-        purpose:row.purpose,subject:row.subject,assignee_identity:row.assignee_identity,
-        due_at_unix_nanos,status:status.into(),version,outcome_code:row.outcome_code,
-        task_id:row.task_request_id.as_ref().map(|_|row.task_id),task_request_id:row.task_request_id,
+        intent_id: row.id,
+        party_id: row.party_id,
+        contact_point_id: row.contact_point_id,
+        account_id: row.account_id,
+        purpose: row.purpose,
+        subject: row.subject,
+        assignee_identity: row.assignee_identity,
+        due_at_unix_nanos,
+        status: status.into(),
+        version,
+        outcome_code: row.outcome_code,
+        task_id: row.task_request_id.as_ref().map(|_| row.task_id),
+        task_request_id: row.task_request_id,
         ..Default::default()
     })
 }
 impl wire::PurposeContactService for PurposeContactV2Service {
     #[worker::send]
-    async fn queue_purpose_contact(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::QueuePurposeContactRequest>)->ServiceResult<wire::QueuePurposeContactResponse>{
-        let input=req.to_owned_message();
-        let (key,_)=wire_precondition(input.precondition.as_option(),true)?;
-        let saved=owner::queue(&self.db()?,&self.op(&key),owner::Input{
-            id:input.intent_id,party_id:input.party_id,contact_point_id:input.contact_point_id,
-            account_id:input.account_id,purpose:input.purpose,subject:input.subject,
-            assignee_identity:input.assignee_identity,due_at:input.due_at_unix_nanos,
-        }).await?;
-        RpcResponse::ok(wire::QueuePurposeContactResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    async fn queue_purpose_contact(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::QueuePurposeContactRequest>,
+    ) -> ServiceResult<wire::QueuePurposeContactResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let saved = owner::queue(
+            &self.db()?,
+            &self.op(&key),
+            owner::Input {
+                id: input.intent_id,
+                party_id: input.party_id,
+                contact_point_id: input.contact_point_id,
+                account_id: input.account_id,
+                purpose: input.purpose,
+                subject: input.subject,
+                assignee_identity: input.assignee_identity,
+                due_at: input.due_at_unix_nanos,
+            },
+        )
+        .await?;
+        RpcResponse::ok(wire::QueuePurposeContactResponse {
+            receipt: Some(self.receipt(&saved)?).into(),
+            ..Default::default()
+        })
     }
     #[worker::send]
-    async fn cancel_purpose_contact(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::CancelPurposeContactRequest>)->ServiceResult<wire::CancelPurposeContactResponse>{
-        let input=req.to_owned_message();
-        let (key,expected)=wire_precondition(input.precondition.as_option(),false)?;
-        let saved=owner::cancel(&self.db()?,&self.op(&key),&input.intent_id,expected.ok_or_else(||ConnectError::invalid_argument("PURPOSE_CONTACT_VERSION_REQUIRED"))?).await?;
-        RpcResponse::ok(wire::CancelPurposeContactResponse{receipt:Some(self.receipt(&saved)?).into(),..Default::default()})
+    async fn cancel_purpose_contact(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::CancelPurposeContactRequest>,
+    ) -> ServiceResult<wire::CancelPurposeContactResponse> {
+        let input = req.to_owned_message();
+        let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
+        let saved = owner::cancel(
+            &self.db()?,
+            &self.op(&key),
+            &input.intent_id,
+            expected.ok_or_else(|| {
+                ConnectError::invalid_argument("PURPOSE_CONTACT_VERSION_REQUIRED")
+            })?,
+        )
+        .await?;
+        RpcResponse::ok(wire::CancelPurposeContactResponse {
+            receipt: Some(self.receipt(&saved)?).into(),
+            ..Default::default()
+        })
     }
     #[worker::send]
-    async fn get_purpose_contact(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::GetPurposeContactRequest>)->ServiceResult<wire::GetPurposeContactResponse>{
-        let input=req.to_owned_message();
-        let db=self.db()?;
-        let row=owner::get(&db,&self.actor.tenant,&input.intent_id).await?;
-        let mut confirmed=None;
-        if let Some(key)=input.receipt_idempotency_key {
-            if let Some(saved)=owner::receipt(&db,&self.actor.tenant,&key).await? {
-                if saved.intent_id==input.intent_id {
-                    confirmed=Some(core_v2::MutationCommitEvidence{
-                        request_id:self.request_id.clone(),resource_version:saved.resource_version()?,
-                        original_request_id:saved.request_id,..Default::default()
+    async fn get_purpose_contact(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetPurposeContactRequest>,
+    ) -> ServiceResult<wire::GetPurposeContactResponse> {
+        let input = req.to_owned_message();
+        let db = self.db()?;
+        let row = owner::get(&db, &self.actor.tenant, &input.intent_id).await?;
+        let mut confirmed = None;
+        if let Some(key) = input.receipt_idempotency_key {
+            if let Some(saved) = owner::receipt(&db, &self.actor.tenant, &key).await? {
+                if saved.intent_id == input.intent_id {
+                    confirmed = Some(core_v2::MutationCommitEvidence {
+                        request_id: self.request_id.clone(),
+                        resource_version: saved.resource_version()?,
+                        original_request_id: saved.request_id,
+                        ..Default::default()
                     });
                 }
             }
         }
-        RpcResponse::ok(wire::GetPurposeContactResponse{intent:Some(projection(row)?).into(),confirmed_mutation:confirmed.into(),..Default::default()})
+        RpcResponse::ok(wire::GetPurposeContactResponse {
+            intent: Some(projection(row)?).into(),
+            confirmed_mutation: confirmed.into(),
+            ..Default::default()
+        })
     }
     #[worker::send]
-    async fn list_purpose_contacts(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListPurposeContactsRequest>)->ServiceResult<wire::ListPurposeContactsResponse>{
-        let input=req.to_owned_message();
-        let (cursor,size)=input.page.as_option().map_or(("",50),|p|(p.page_token.as_str(),if p.page_size==0 {50}else{p.page_size}));
-        let (rows,next)=owner::list(&self.db()?,&self.actor.tenant,input.party_id.as_deref(),cursor,size).await?;
-        let intents=rows.into_iter().map(projection).collect::<std::result::Result<Vec<_>,ConnectError>>()?;
-        RpcResponse::ok(wire::ListPurposeContactsResponse{intents,page_info:Some(core_v2::PageInfo{next_page_token:next,..Default::default()}).into(),..Default::default()})
+    async fn list_purpose_contacts(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListPurposeContactsRequest>,
+    ) -> ServiceResult<wire::ListPurposeContactsResponse> {
+        let input = req.to_owned_message();
+        let (cursor, size) = input.page.as_option().map_or(("", 50), |p| {
+            (
+                p.page_token.as_str(),
+                if p.page_size == 0 { 50 } else { p.page_size },
+            )
+        });
+        let (rows, next) = owner::list(
+            &self.db()?,
+            &self.actor.tenant,
+            input.party_id.as_deref(),
+            cursor,
+            size,
+        )
+        .await?;
+        let intents = rows
+            .into_iter()
+            .map(projection)
+            .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        RpcResponse::ok(wire::ListPurposeContactsResponse {
+            intents,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next,
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
     }
 }

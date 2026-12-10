@@ -106,13 +106,19 @@ pub(super) async fn publish(
     definition: CadenceDefinition,
 ) -> Result<Saved> {
     if op.actor.role != "admin" || op.actor.identity.starts_with("service:") {
-        return Err(ConnectError::permission_denied("SALES_CADENCE_WRITE_REQUIRED"));
+        return Err(ConnectError::permission_denied(
+            "SALES_CADENCE_WRITE_REQUIRED",
+        ));
     }
-    definition.validate().map_err(|e| ConnectError::invalid_argument(e.code))?;
+    definition
+        .validate()
+        .map_err(|e| ConnectError::invalid_argument(e.code))?;
     let digest = format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&(&op.actor.identity, op.expected, &definition))
-            .map_err(|_| invalid())?)
+        Sha256::digest(
+            serde_json::to_vec(&(&op.actor.identity, op.expected, &definition))
+                .map_err(|_| invalid())?
+        )
     );
     let tenant = &op.actor.tenant;
     if let Some(saved) = receipt(db, tenant, op.key).await? {
@@ -159,25 +165,60 @@ pub(super) async fn list(
     }
     let (sql, marker, scope) = if let Some(cadence_id) = cadence_id {
         id(cadence_id)?;
-        let version = if cursor.is_empty() { 0 } else { cursor.parse::<i64>().map_err(|_| invalid())? };
+        let version = if cursor.is_empty() {
+            0
+        } else {
+            cursor.parse::<i64>().map_err(|_| invalid())?
+        };
         if version < 0 {
             return Err(invalid());
         }
-        ("SELECT state FROM crm_sales_cadence_versions WHERE tenant=?1 AND cadence_id=?2 AND version>CAST(?3 AS INTEGER) ORDER BY version LIMIT ?4", number(version), j(cadence_id))
+        (
+            "SELECT state FROM crm_sales_cadence_versions WHERE tenant=?1 AND cadence_id=?2 AND version>CAST(?3 AS INTEGER) ORDER BY version LIMIT ?4",
+            number(version),
+            j(cadence_id),
+        )
     } else {
-        ("SELECT v.state FROM crm_sales_cadence_versions v WHERE v.tenant=?1 AND (?2 IS NULL) AND v.cadence_id>?3 AND v.version=(SELECT MAX(x.version) FROM crm_sales_cadence_versions x WHERE x.tenant=v.tenant AND x.cadence_id=v.cadence_id) ORDER BY v.cadence_id LIMIT ?4", j(cursor), JsValue::NULL)
+        (
+            "SELECT v.state FROM crm_sales_cadence_versions v WHERE v.tenant=?1 AND (?2 IS NULL) AND v.cadence_id>?3 AND v.version=(SELECT MAX(x.version) FROM crm_sales_cadence_versions x WHERE x.tenant=v.tenant AND x.cadence_id=v.cadence_id) ORDER BY v.cadence_id LIMIT ?4",
+            j(cursor),
+            JsValue::NULL,
+        )
     };
-    let mut values = bind(db, sql, &[j(tenant), scope, marker, JsValue::from_f64(f64::from(size+1))])
-        .map_err(|_| storage())?
-        .all().await.map_err(|_| storage())?
-        .results::<Row>().map_err(|_| storage())?
-        .into_iter().map(Row::decode).collect::<Result<Vec<_>>>()?;
+    let mut values = bind(
+        db,
+        sql,
+        &[
+            j(tenant),
+            scope,
+            marker,
+            JsValue::from_f64(f64::from(size + 1)),
+        ],
+    )
+    .map_err(|_| storage())?
+    .all()
+    .await
+    .map_err(|_| storage())?
+    .results::<Row>()
+    .map_err(|_| storage())?
+    .into_iter()
+    .map(Row::decode)
+    .collect::<Result<Vec<_>>>()?;
     let more = values.len() > size as usize;
     values.truncate(size as usize);
     let next = if more {
-        values.last().map(|value| if cadence_id.is_some() {value.version.to_string()} else {value.cadence_id.clone()}).unwrap_or_default()
+        values
+            .last()
+            .map(|value| {
+                if cadence_id.is_some() {
+                    value.version.to_string()
+                } else {
+                    value.cadence_id.clone()
+                }
+            })
+            .unwrap_or_default()
     } else {
         String::new()
     };
-    Ok((values,next))
+    Ok((values, next))
 }
