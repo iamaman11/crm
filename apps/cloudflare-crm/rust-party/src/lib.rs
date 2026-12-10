@@ -87,11 +87,11 @@ mod sales_forecast;
 #[cfg(feature = "native")]
 mod sales_leads;
 mod sales_performance;
-mod sales_report_delivery;
 #[cfg(feature = "native")]
 mod sales_pipelines;
 #[cfg(feature = "native")]
 mod sales_quotes;
+mod sales_report_delivery;
 mod sales_routing;
 #[cfg(feature = "native")]
 mod sales_territories;

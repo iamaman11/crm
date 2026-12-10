@@ -12,7 +12,11 @@ fn delivery_wire(
         "pending" => Outcome::SALES_REPORT_DELIVERY_OUTCOME_PENDING,
         "released" => Outcome::SALES_REPORT_DELIVERY_OUTCOME_RELEASED,
         "excluded" => Outcome::SALES_REPORT_DELIVERY_OUTCOME_EXCLUDED,
-        _ => return Err(ConnectError::internal("SALES_REPORT_DELIVERY_STATE_INVALID")),
+        _ => {
+            return Err(ConnectError::internal(
+                "SALES_REPORT_DELIVERY_STATE_INVALID",
+            ));
+        }
     };
     Ok(sale_wire::SalesReportDelivery {
         delivery_id: row.id,
@@ -30,7 +34,6 @@ fn delivery_wire(
         ..Default::default()
     })
 }
-
 
 #[derive(serde::Deserialize)]
 struct GroupRow {
@@ -2661,7 +2664,10 @@ impl sale_wire::DealService for SalesV2Service {
         )
         .await
         .map_err(|_| {
-            diagnostics::mutation_preparation_failure("ScheduleSalesReportDelivery", &self.request_id)
+            diagnostics::mutation_preparation_failure(
+                "ScheduleSalesReportDelivery",
+                &self.request_id,
+            )
         })?
         .map_err(|failure| failure.connect("ScheduleSalesReportDelivery", &self.request_id))?;
         let receipt = diagnostics::receipt(
@@ -2699,7 +2705,9 @@ impl sale_wire::DealService for SalesV2Service {
             .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
         let key = receipt_key(input.receipt_idempotency_key.as_deref())?;
         if key.is_some() && (!self.admin || !after.is_empty()) {
-            return Err(ConnectError::invalid_argument("SALES_REPORT_DELIVERY_RECEIPT_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "SALES_REPORT_DELIVERY_RECEIPT_INVALID",
+            ));
         }
         let mut rows = crate::sales_report_delivery::list(
             &db,
@@ -2721,18 +2729,24 @@ impl sale_wire::DealService for SalesV2Service {
         } else {
             String::new()
         };
-        let confirmed = key.and_then(|_| rows.first()).map(|row| core_v2::MutationCommitEvidence {
-            request_id: self.request_id.clone(),
-            original_request_id: row.request_id.clone(),
-            resource_version: 1,
-            ..Default::default()
-        });
+        let confirmed = key
+            .and(rows.first())
+            .map(|row| core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                original_request_id: row.request_id.clone(),
+                resource_version: 1,
+                ..Default::default()
+            });
         RpcResponse::ok(sale_wire::ListSalesReportDeliveriesResponse {
-            deliveries: rows.into_iter().map(delivery_wire).collect::<std::result::Result<Vec<_>, _>>()?,
+            deliveries: rows
+                .into_iter()
+                .map(delivery_wire)
+                .collect::<std::result::Result<Vec<_>, _>>()?,
             page_info: Some(core_v2::PageInfo {
                 next_page_token: next,
                 ..Default::default()
-            }).into(),
+            })
+            .into(),
             confirmed_mutation: confirmed.into(),
             ..Default::default()
         })

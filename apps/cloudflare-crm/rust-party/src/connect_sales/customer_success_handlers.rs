@@ -1887,7 +1887,8 @@ impl wire::CustomerSuccessService for CustomerSuccessV2Service {
                 if let Some(snapshot) = snapshots.remove(&account_id) {
                     source.snapshot_id = Some(snapshot.snapshot_id.clone());
                     source.snapshot_version = Some(snapshot.version);
-                    source.captured_at = Some(Self::timestamp(snapshot.created_at_unix_nanos)).into();
+                    source.captured_at =
+                        Some(Self::timestamp(snapshot.created_at_unix_nanos)).into();
                     if let Some(retention) = snapshot
                         .inputs
                         .adoption
