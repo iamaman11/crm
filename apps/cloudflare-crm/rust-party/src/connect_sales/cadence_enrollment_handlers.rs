@@ -73,7 +73,17 @@ impl CadenceEnrollmentV2Service {
         use wire::CadenceEnrollmentCommand as C;
         let invalid = || ConnectError::invalid_argument("SALES_CADENCE_COMMAND_INVALID");
         let (key, expected) = wire_precondition(input.precondition.as_option(), false)?;
-        let command = if input.command == C::CADENCE_ENROLLMENT_COMMAND_REASSIGN {
+        let command = if input.command == C::CADENCE_ENROLLMENT_COMMAND_ASSESS {
+            if input.assignee_identity.is_some() {
+                return Err(invalid());
+            }
+            owner::Command::Assess {
+                score: input.assessment_score.ok_or_else(invalid)?,
+                reason: input.assessment_reason.ok_or_else(invalid)?,
+            }
+        } else if input.assessment_score.is_some() || input.assessment_reason.is_some() {
+            return Err(invalid());
+        } else if input.command == C::CADENCE_ENROLLMENT_COMMAND_REASSIGN {
             owner::Command::Reassign(input.assignee_identity.ok_or_else(invalid)?)
         } else if input.assignee_identity.is_some() {
             return Err(invalid());
@@ -152,6 +162,8 @@ fn projection(row: owner::Row) -> Outcome<wire::CadenceParticipation> {
         campaign_version,
         segment_id: row.segment_id,
         segment_version,
+        assessment_score: value.assessment.as_ref().map(|a| a.score),
+        assessment_reason: value.assessment.map(|a| a.reason),
         assignee_identity: row.assignee_identity,
         timezone: row.timezone,
         status: status.into(),

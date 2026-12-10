@@ -143,6 +143,11 @@ impl CadenceDefinition {
             if let CadenceCondition::StageEquals { stage_id } = &step.condition {
                 crate::territories::check_id(stage_id)?;
             }
+            if let CadenceCondition::ScoreAtLeast { score } = &step.condition
+                && !(0..=100).contains(score)
+            {
+                return Err(invalid("SALES_CADENCE_SCORE_INVALID"));
+            }
         }
         Ok(())
     }
@@ -232,6 +237,16 @@ pub struct CadenceEnrollment {
     pub step: u32,
     pub entered_at: i64,
     pub state: CadenceState,
+    #[serde(default)]
+    pub assessment: Option<CadenceAssessment>,
+}
+
+/// Explicit human assessment, not an inferred or automated lead score.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CadenceAssessment {
+    pub score: i32,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,6 +281,7 @@ impl CadenceEnrollment {
             step: 0,
             entered_at: now,
             state: CadenceState::Active,
+            assessment: None,
         })
     }
 
@@ -387,6 +403,22 @@ impl CadenceEnrollment {
             }
             _ => return Err(conflict("SALES_CADENCE_NOT_DUE")),
         }
+        Ok(revised)
+    }
+
+    pub fn assess(&self, expected: i64, score: i32, reason: &str) -> Result<Self, SdkError> {
+        let mut revised = self.revision(expected)?;
+        if !matches!(self.state, CadenceState::Active | CadenceState::Paused) {
+            return Err(conflict("SALES_CADENCE_ASSESS_NOT_ALLOWED"));
+        }
+        if !(0..=100).contains(&score) {
+            return Err(invalid("SALES_CADENCE_SCORE_INVALID"));
+        }
+        label(reason, 240)?;
+        revised.assessment = Some(CadenceAssessment {
+            score,
+            reason: reason.to_owned(),
+        });
         Ok(revised)
     }
 
@@ -623,6 +655,18 @@ mod tests {
             next.apply_due(4, due, &unknown_facts).unwrap().state,
             CadenceState::Completed
         );
+    }
+
+    #[test]
+    fn assessment_is_explicit_versioned_and_bounded() {
+        let first = enrollment();
+        assert!(first.assessment.is_none());
+        assert!(first.assess(1, 101, "Invalid").is_err());
+        assert!(first.assess(2, 70, "Stale").is_err());
+        let next = first.assess(1, 70, "Qualified by employee").unwrap();
+        assert_eq!(next.assessment.as_ref().unwrap().score, 70);
+        assert!(first.assessment.is_none());
+        assert_eq!(next.version, 2);
     }
 
     #[test]

@@ -15,6 +15,7 @@ function progress(v:CadenceParticipation){
   return <><p>{statuses[v.status]??"Неизвестный статус"} · версия {String(v.version)} · шаг {Math.min(v.step+1,v.totalSteps)} из {v.totalSteps} · {v.assigneeIdentity}</p>
     {v.dueAtUnixNanos!==undefined&&<p>Следующее действие: {new Date(Number(v.dueAtUnixNanos/1000000n)).toLocaleString("ru-RU",{timeZone:v.timezone})} ({v.timezone})</p>}
     {v.outcomeCode&&<p>{v.outcomeCode}</p>}
+    <p>Ручная оценка: {v.assessmentScore===undefined?"не задана":v.assessmentScore+"/100"}{v.assessmentReason&&" · "+v.assessmentReason}</p>
     {v.lastTaskId&&<a href={taskHref(v.lastTaskId,v.accountId)}>Открыть подтверждённую задачу</a>}</>;
 }
 function CadenceDealPicker({accountId}:{accountId:string}){
@@ -37,6 +38,7 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
   const [party,setParty]=useState("");
   const [account,setAccount]=useState("");
   const [reassign,setReassign]=useState<string>();
+  const [assess,setAssess]=useState<string>();
   const [historyId,setHistoryId]=useState("");
   const [historyCursor,setHistoryCursor]=useState("");
   const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
@@ -79,7 +81,7 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
       <Button type="submit" disabled={blocked}>Зачислить</Button>{" "}
       <Button type="button" variant="secondary" disabled={blocked} onClick={()=>setDraft(undefined)}>Отмена</Button>
     </form>}
-    {admin&&<CadenceBatchPanel key={(campaignId||definition.cadenceId)+":"+String(campaign?.version??definition.version)} definition={definition} campaign={campaign} audience={audience} enrollments={query.data?.enrollments??[]} disabled={singleBlocked||!!draft} refresh={refresh} onBlocked={setBatchBlocked}/>}
+    {admin&&<CadenceBatchPanel key={(campaignId||definition.cadenceId)+":"+String(campaign?.version??definition.version)} definition={definition} campaign={campaign} audience={audience} enrollments={query.data?.enrollments??[]} disabled={singleBlocked||!!draft||!!assess||!!reassign} refresh={refresh} onBlocked={setBatchBlocked}/>}
     {query.data?.enrollments.map(v=><Card title="Участник" key={v.enrollmentId}>
       <p><PartyName partyId={v.partyId}/> · <AccountName accountId={v.accountId}/> · редакция {String(v.cadenceVersion)}{v.campaignId&&" · кампания "+v.campaignId+" v"+String(v.campaignVersion)}</p>
       {v.segmentId&&<p>Сегмент {v.segmentId} · снимок {String(v.segmentVersion)}</p>}
@@ -90,6 +92,11 @@ export function CadenceEnrollmentPanel({definition,campaign,audience}:{definitio
         <Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();change(v,v.status===S.ACTIVE?C.PAUSE:C.RESUME);}}>{v.status===S.ACTIVE?"Приостановить":"Продолжить"}</Button>{" "}
         <Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();change(v,C.CANCEL);}}>Остановить</Button>{" "}
         <Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();setReassign(v.enrollmentId);}}>Сменить ответственного</Button>
+        {" "}<Button variant="secondary" disabled={blocked||!!draft||!!reassign} onClick={()=>{mutation.changed();setAssess(v.enrollmentId);}}>Записать оценку</Button>
+        {assess===v.enrollmentId&&<form key={v.enrollmentId+":"+String(v.version)} onChange={mutation.changed} onSubmit={event=>{
+          event.preventDefault();const data=new FormData(event.currentTarget);
+          void mutation.runIntent(()=>prepareMutation(api.cadenceEnrollments.changeCadenceEnrollment,{enrollmentId:v.enrollmentId,command:C.ASSESS,assessmentScore:Number(field(data,"score")),assessmentReason:field(data,"reason"),precondition:{idempotencyKey:mutation.key,expectedVersion:v.version}},v.enrollmentId),async()=>{setAssess(undefined);await refresh();});
+        }}><FormGrid><TextField name="score" label="Ручная оценка (0–100)" type="number" min={0} max={100} defaultValue={v.assessmentScore===undefined?"":String(v.assessmentScore)} required/><TextField name="reason" label="Основание оценки" defaultValue={v.assessmentReason??""} required/></FormGrid><Button type="submit" disabled={blocked}>Сохранить оценку</Button>{" "}<Button type="button" variant="secondary" disabled={blocked} onClick={()=>setAssess(undefined)}>Отмена</Button></form>}
         {reassign===v.enrollmentId&&<form onChange={mutation.changed} onSubmit={event=>{event.preventDefault();change(v,C.REASSIGN,field(new FormData(event.currentTarget),"newOwner"));}}>
           <SelectField name="newOwner" label="Новый ответственный" required defaultValue={v.assigneeIdentity}>{options}</SelectField>
           <Button type="submit" disabled={blocked}>Сохранить</Button>

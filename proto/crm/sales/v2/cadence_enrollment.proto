@@ -20,6 +20,7 @@ enum CadenceEnrollmentCommand {
   CADENCE_ENROLLMENT_COMMAND_RESUME = 2;
   CADENCE_ENROLLMENT_COMMAND_CANCEL = 3;
   CADENCE_ENROLLMENT_COMMAND_REASSIGN = 4;
+  CADENCE_ENROLLMENT_COMMAND_ASSESS = 5;
 }
 
 message CadenceParticipation {
@@ -46,6 +47,8 @@ message CadenceParticipation {
   optional int64 campaign_version = 21;
   optional string segment_id = 22;
   optional int64 segment_version = 23;
+  optional int32 assessment_score = 24;
+  optional string assessment_reason = 25;
 }
 
 message EnrollCadenceRequest {
@@ -74,6 +77,8 @@ message ChangeCadenceEnrollmentRequest {
   CadenceEnrollmentCommand command = 2;
   optional string assignee_identity = 3;
   crm.core.v2.MutationPrecondition precondition = 4;
+  optional int32 assessment_score = 5;
+  optional string assessment_reason = 6;
 }
 
 message ChangeCadenceEnrollmentResponse {

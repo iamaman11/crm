@@ -455,6 +455,7 @@ pub(super) enum Command {
     Resume,
     Cancel,
     Reassign(String),
+    Assess { score: i32, reason: String },
 }
 struct Change<'a> {
     value: CadenceEnrollment,
@@ -497,10 +498,10 @@ pub(super) async fn change(
     }
     let row = get(db, tenant, enrollment_id, None).await?;
     let current = row.value()?;
-    let code = if matches!(&command, Command::Cancel) {
-        "CANCELLED"
-    } else {
-        ""
+    let code = match &command {
+        Command::Cancel => "CANCELLED",
+        Command::Assess { .. } => "ASSESSMENT_RECORDED",
+        _ => "",
     };
     let (next, assignee, assignee_version) = match command {
         Command::Pause => (
@@ -521,6 +522,21 @@ pub(super) async fn change(
             row.assignee_identity.clone(),
             row.assignee_version()?,
         ),
+        Command::Assess { score, reason } => {
+            if !(0..=100).contains(&score)
+                || reason.is_empty()
+                || reason.trim() != reason
+                || reason.chars().count() > 240
+                || reason.chars().any(char::is_control)
+            {
+                return Err(invalid());
+            }
+            (
+                current.assess(expected, score, &reason),
+                row.assignee_identity.clone(),
+                row.assignee_version()?,
+            )
+        }
         Command::Reassign(identity) => {
             let m = member(db, tenant, &identity).await?;
             (
@@ -781,7 +797,7 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
         critical_service: s.critical_service == 1,
         activity_completed: completed,
         stage_id: s.stage_id,
-        score: None,
+        score: value.assessment.as_ref().map(|a| a.score),
     };
     match value.decide(now, &facts).map_err(|_| storage())? {
         CadenceDecision::Claim { operation_key, .. } => {

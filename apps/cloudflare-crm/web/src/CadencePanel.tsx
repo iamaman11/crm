@@ -14,7 +14,7 @@ const conditionKinds=[C.ALWAYS,C.ACTIVITY_COMPLETED,C.STAGE_EQUALS,C.SCORE_AT_LE
 const toWire=(s:Step)=>{const {minimumScore,otherwiseStep,...rest}=s;return {...rest,...(minimumScore!==undefined?{minimumScore}:{}),...(otherwiseStep!==undefined?{otherwiseStep}:{})};};
 const fresh=():Step=>({action:A.TASK,subject:"",templateId:"",templateVersion:0n,delaySeconds:0,condition:C.ALWAYS,stageId:"",minimumScore:undefined,otherwiseStep:undefined});
 const actionLabels:Record<number,string>={[A.TASK]:"Задача",[A.CALL]:"Звонок",[A.MEETING]:"Встреча",[A.EMAIL_INTENT]:"Email — намерение",[A.MANUAL]:"Ручное действие",[A.WAIT]:"Ожидание"};
-const conditions:Record<number,string>={[C.ALWAYS]:"Всегда",[C.ACTIVITY_COMPLETED]:"Действие выполнено",[C.STAGE_EQUALS]:"Этап сделки",[C.SCORE_AT_LEAST]:"Оценка не ниже"};
+const conditions:Record<number,string>={[C.ALWAYS]:"Всегда",[C.ACTIVITY_COMPLETED]:"Действие выполнено",[C.STAGE_EQUALS]:"Этап сделки",[C.SCORE_AT_LEAST]:"Ручная оценка участия не ниже"};
 function TemplatePreview({id,version}:{id:string;version:bigint}){
   const [open,setOpen]=useState(false);
   const query=useQuery(useCallback((signal:AbortSignal)=>open?api.messageComposition.getMessageTemplateVersion({templateId:id,channel:CompositionChannel.EMAIL,version},{signal}):Promise.resolve(undefined),[open,id,version]));
@@ -72,7 +72,7 @@ export function CadencePanel(){
             {Object.entries(conditions).map(([v,label])=><option key={v} value={v}>{label}</option>)}
           </SelectField>
           {s.condition===C.STAGE_EQUALS&&<TextField label="ID этапа" value={s.stageId} required onChange={e=>change(i,{stageId:e.target.value})}/>}
-          {s.condition===C.SCORE_AT_LEAST&&<TextField label="Минимальная оценка" type="number" value={String(s.minimumScore??0)} onChange={e=>change(i,{minimumScore:Number(e.target.value)})}/>}
+          {s.condition===C.SCORE_AT_LEAST&&<TextField label="Минимальная оценка (0–100)" type="number" min={0} max={100} value={String(s.minimumScore??0)} onChange={e=>change(i,{minimumScore:Number(e.target.value)})}/>}
           <SelectField label="Если условие не выполнено" value={s.otherwiseStep===undefined?"":String(s.otherwiseStep)} onChange={e=>change(i,{otherwiseStep:e.target.value===""?undefined:Number(e.target.value)})}>
             <option value="">Завершить</option>{draft.steps.map((_,target)=>target>i?<option key={target} value={target}>Шаг {target+1}</option>:null)}
           </SelectField>

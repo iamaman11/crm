@@ -420,6 +420,9 @@ CREATE VIEW crm_sales_cadence_safety AS
    AND EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=e.tenant AND t.id=e.last_task_id AND json_extract(t.state,'$.status')='completed'))
   OR (json_type(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.stage_equals')='object'
    AND f.stage_id=json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.stage_equals.stage_id'))
+  OR (json_type(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.score_at_least')='object'
+   AND json_type(e.state,'$.assessment.score')='integer'
+   AND json_extract(e.state,'$.assessment.score')>=json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].condition.score_at_least.score'))
  )) AS allowed
  FROM crm_sales_cadence_stop_facts f JOIN crm_sales_cadence_enrollments e ON e.tenant=f.tenant AND e.id=f.id
  JOIN crm_sales_cadence_campaign_gate g ON g.tenant=e.tenant AND g.id=e.id;
@@ -427,6 +430,7 @@ CREATE VIEW crm_sales_cadence_safety AS
 CREATE TRIGGER crm_sales_cadence_enroll_guard BEFORE INSERT ON crm_sales_cadence_enrollments BEGIN
  SELECT CASE WHEN NEW.version<>1 OR NEW.status<>'active' OR NEW.actor_identity<>NEW.publisher_identity
  OR NEW.last_task_id IS NOT NULL OR NEW.operation_key IS NOT NULL
+ OR json_extract(NEW.state,'$.assessment') IS NOT NULL
  OR (NEW.segment_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_sales_marketing_segments s WHERE s.tenant=NEW.tenant AND s.segment_id=NEW.segment_id AND s.version=NEW.segment_version
   AND EXISTS(SELECT 1 FROM json_each(s.state,'$.members') m WHERE json_extract(m.value,'$.account_id')=NEW.account_id AND json_extract(m.value,'$.party_id')=NEW.party_id)))
  OR (NEW.campaign_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_sales_marketing_campaign_current c WHERE c.tenant=NEW.tenant AND c.campaign_id=NEW.campaign_id AND c.version=NEW.campaign_version
@@ -460,6 +464,12 @@ CREATE TRIGGER crm_sales_cadence_enrollment_guard BEFORE UPDATE ON crm_sales_cad
  OR json_extract(NEW.state,'$.party_id') IS NOT NEW.party_id
  OR json_extract(NEW.state,'$.contact_point_id') IS NOT NEW.contact_point_id
  OR json_extract(NEW.state,'$.owner.actor') IS NOT NEW.assignee_identity
+ OR (json_extract(NEW.state,'$.assessment') IS NOT json_extract(OLD.state,'$.assessment') AND NOT (
+   NEW.actor_identity<>'service:crm-automation' AND OLD.status IN ('active','paused') AND NEW.status=OLD.status
+   AND NEW.outcome_code='ASSESSMENT_RECORDED' AND NEW.assignee_identity=OLD.assignee_identity
+   AND NEW.assignee_version=OLD.assignee_version
+   AND json_type(NEW.state,'$.assessment.score')='integer' AND json_extract(NEW.state,'$.assessment.score') BETWEEN 0 AND 100
+   AND json_type(NEW.state,'$.assessment.reason')='text' AND length(trim(json_extract(NEW.state,'$.assessment.reason'))) BETWEEN 1 AND 240))
  OR (NEW.actor_identity<>'service:crm-automation' AND ((OLD.status NOT IN ('active','paused') AND NOT (
    OLD.status IN ('claimed','unknown') AND NEW.status='stopped' AND NEW.outcome_code='CANCELLED'
    AND NEW.assignee_identity=OLD.assignee_identity AND NEW.assignee_version=OLD.assignee_version
