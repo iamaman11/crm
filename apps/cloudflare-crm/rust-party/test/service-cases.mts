@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {expect} from "playwright/test";
 import type {Locator,Page,Response} from "playwright";
+import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {IdentityResolutionService} from "../../../../packages/client/gen/crm/identity_resolution/v2/identity_pb.js";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountStatus,AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
@@ -527,8 +528,22 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   // A new original Case created while the parties are canonically linked
   // must be explicitly reviewed; the original owner is never reassigned.
   const ir=IdentityResolutionService.method,operationId=randomUUID();
+  const consent=ConsentAuthorizationService.method;
+  const consentContactId=randomUUID(),authorizationId=randomUUID();
+  await fixtureRpc(dispatch,contact.createContactPoint,admin,{contactPointId:consentContactId,partyId:party,
+    kind:ContactPointKind.EMAIL,value:identity,preferred:false,precondition:pre()});
+  await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{contactPointId:consentContactId,precondition:pre(1n)});
+  const consentScope={partyId:party,contactPointId:consentContactId,purpose:"identity.unmerge.fixture",channel:1};
+  await fixtureRpc(dispatch,consent.grantVerifiedEmailConsent,admin,{
+    authorizationId,partyId:party,contactPointId:consentContactId,purpose:consentScope.purpose,jurisdiction:"eu",precondition:pre()});
+  assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,consentScope)).body.allowed,true);
+  const oldAccount=(await fixtureRpc(dispatch,AccountService.method.getAccount,viewer,{accountId:account})).body.account;
   await fixtureRpc(dispatch,ir.mergeParty,admin,{operationId,sourcePartyId:party,survivorPartyId:otherParty,
     sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"manual_identity_review",precondition:pre()});
+  const withdrawn=(await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,knownService,{
+    authorizationId,precondition:pre(1n)})).body.authorization;
+  assert.equal(withdrawn?.status,2);
+  assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,consentScope)).body.allowed,false);
   const newCaseId=randomUUID();
   await fixtureRpc(dispatch,c.createCase,admin,{...common,caseId:newCaseId,partyId:party,accountId:account,precondition:pre()});
   const beforeReview=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'");
@@ -539,6 +554,7 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.equal((await fixtureRpcError(dispatch,ir.getMergeOperation,tenantB,{operationId})).status,404);
   const undo={operationId,sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"incorrect_merge",precondition:pre(1n)};
   assert.equal((await fixtureRpcError(dispatch,ir.unmergeParty,admin,undo)).status,409);
+  await assert.rejects(async()=>sql("UPDATE crm_identity_merge_records SET status='unmerged',version=2 WHERE tenant=? AND id=?","tenant-a",operationId),/IDENTITY_UNMERGE_CASE_REVIEW_CHANGED/);
   assert.equal((await fixtureRpcError(dispatch,ir.unmergeParty,viewer,{...undo,reviewedCases:review.cases})).status,403);
   const secondCaseId=randomUUID();
   await fixtureRpc(dispatch,c.createCase,admin,{...common,caseId:secondCaseId,partyId:otherParty,precondition:pre()});
@@ -558,8 +574,12 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   }
   assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.partyId,party);
   assert.equal((await fixtureRpc(dispatch,ir.resolveCanonicalParty,viewer,{partyId:party})).body.canonicalPartyId,party);
+  assert.deepEqual((await fixtureRpc(dispatch,AccountService.method.getAccount,viewer,{accountId:account})).body.account,oldAccount);
+  assert.equal((await fixtureRpc(dispatch,consent.evaluateConsent,viewer,consentScope)).body.allowed,false);
+  assert.deepEqual((await fixtureRpc(dispatch,consent.getConsentAuthorization,viewer,{authorizationId})).body.authorization,withdrawn);
   console.log(JSON.stringify({event:"crm.native-w10c-unmerge-case-review",result:"PASS",new_cases:true,
-    stale_review_denied:true,explicit_original_mapping:true,tenant_isolation:true,immutable_readback:true,replay:true}));
+    stale_review_denied:true,d1_guard:true,explicit_original_mapping:true,tenant_isolation:true,
+    immutable_readback:true,original_account_preserved:true,withdrawn_consent_still_denied:true,replay:true}));
   return {foreignAccount:{id:foreignAccount,name:"Support account "+foreignAccount},webChatCaseFixture:{partyId:party,caseId,accountCaseId:accountCase}};
 }
 
