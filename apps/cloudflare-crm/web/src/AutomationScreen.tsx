@@ -339,6 +339,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Требуется сверка подтверждения":["Receipt reconciliation required","Wymagane uzgodnienie potwierdzenia"],
   "Найдено возможное подтверждение Task. Rust сверит исходное намерение без новой задачи.":["A possible Task receipt was found. The server will reconcile the original intent without creating a new task.","Znaleziono możliwe potwierdzenie zadania. Serwer uzgodni pierwotne żądanie bez tworzenia nowego zadania."],
   "Выполняется":["Executing","W trakcie wykonywania"],
+  "Ожидает свободной ёмкости":["Waiting for execution capacity","Oczekuje na wolne miejsce wykonania"],
+  "Лимит одновременных попыток достигнут (4 на правило, 16 на рабочую область). Запуск сохранён, попытка не израсходована. После освобождения места обновите историю.":["Concurrent attempt limit reached (4 per rule, 16 per workspace). The run is stored; no attempt is consumed. Refresh history when capacity is available.","Osiągnięto limit równoczesnych prób (4 na regułę, 16 na obszar roboczy). Uruchomienie zapisano; próba nie została wykorzystana. Odśwież historię po zwolnieniu miejsca."],
   "Другой запрос владеет временным правом исполнения.":["Another request holds the execution lease.","Inne żądanie ma tymczasowe prawo wykonania."],
   "Ожидает срока":["Waiting until due","Oczekuje na termin"],
   "Сохранённое намерение продолжится по Cron после указанного срока.":["Cron will resume the stored intent after the specified time.","Cron wznowi zapisane żądanie po wskazanym terminie."],
@@ -422,6 +424,8 @@ function runDisposition(value:AutomationRunDisposition) {
       return {title:"Исполнение прекращено",detail:"Правило было отключено после запуска. Новая задача по этому запуску запрещена.",retry:false};
     case AutomationRunDisposition.RECONCILE_RECEIPT:
       return {title:"Требуется сверка подтверждения",detail:"Найдено возможное подтверждение Task. Rust сверит исходное намерение без новой задачи.",retry:true};
+    case AutomationRunDisposition.WAITING_CAPACITY:
+      return {title:"Ожидает свободной ёмкости",detail:"Лимит одновременных попыток достигнут (4 на правило, 16 на рабочую область). Запуск сохранён, попытка не израсходована. После освобождения места обновите историю.",retry:false};
     case AutomationRunDisposition.EXECUTING:
       return {title:"Выполняется",detail:"Другой запрос владеет временным правом исполнения.",retry:false};
     case AutomationRunDisposition.WAITING_TIME:

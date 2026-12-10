@@ -20,6 +20,10 @@ use worker::D1Database;
 
 pub(super) const MAX_ATTEMPTS: i64 = 5;
 const MAX_SCHEDULED_BATCH: u32 = 50;
+// One native Task action per attempt. Limit concurrent active leases across
+// all revisions of a rule and all rules of a tenant, not durable intentions.
+const MAX_RULE_ACTIVE_ATTEMPTS: i64 = 4;
+const MAX_TENANT_ACTIVE_ATTEMPTS: i64 = 16;
 pub(super) const AUTOMATION_ACTOR: &str = "service:crm-automation";
 
 fn default_approval_mode() -> String {
@@ -247,6 +251,8 @@ pub(super) struct RunRow {
     pub lease_until_unix_millis: i64,
     lease_request_id: Option<String>,
     lease_active: i64,
+    tenant_active_attempts: i64,
+    rule_active_attempts: i64,
     backoff_active: i64,
     task_exists: i64,
     cancel_key: Option<String>,
@@ -274,6 +280,7 @@ pub(super) enum RunDisposition {
     ApprovalBlocked,
     WaitingTime,
     Failed,
+    WaitingCapacity,
 }
 #[derive(Deserialize)]
 pub(super) struct StepEventRow {
@@ -313,6 +320,11 @@ impl RunRow {
             && self.source_stale == 0
     }
 
+    fn capacity_full(&self) -> bool {
+        self.tenant_active_attempts >= MAX_TENANT_ACTIVE_ATTEMPTS
+            || self.rule_active_attempts >= MAX_RULE_ACTIVE_ATTEMPTS
+    }
+
     pub(super) fn disposition(&self) -> Result<RunDisposition, ConnectError> {
         match self.status.as_str() {
             "committed" => Ok(RunDisposition::Committed),
@@ -345,6 +357,7 @@ impl RunRow {
                 Ok(RunDisposition::AttemptsExhausted)
             }
             "pending" if self.backoff_active == 1 => Ok(RunDisposition::Backoff),
+            "pending" if self.capacity_full() => Ok(RunDisposition::WaitingCapacity),
             "pending" => Ok(RunDisposition::RetryReady),
             _ => Err(ConnectError::internal(
                 "ACTIVITIES_AUTOMATION_RUN_STATUS_INVALID",
@@ -1357,6 +1370,10 @@ const RUN_SELECT: &str = concat!(
     " AS assignee_active,a.attempt_count,a.next_attempt_at_unix_millis,",
     "a.lease_until_unix_millis,a.lease_request_id,",
     "(a.lease_until_unix_millis>unixepoch('now')*1000) AS lease_active,",
+    "(SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=a.tenant",
+    " AND q.status='pending' AND q.cancel_request_id IS NULL AND q.lease_until_unix_millis>unixepoch('now')*1000) AS tenant_active_attempts,",
+    "(SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=a.tenant AND q.rule_id=a.rule_id",
+    " AND q.status='pending' AND q.cancel_request_id IS NULL AND q.lease_until_unix_millis>unixepoch('now')*1000) AS rule_active_attempts,",
     "(a.next_attempt_at_unix_millis>unixepoch('now')*1000) AS backoff_active,",
     "EXISTS(SELECT 1 FROM crm_activity_task_records t WHERE t.tenant=a.tenant",
     " AND t.id=a.task_id) AS task_exists,",
@@ -2062,6 +2079,9 @@ async fn execute_claimed(
         }
         RunDisposition::Backoff => {
             return Err(ConnectError::failed_precondition("AUTOMATION_RUN_BACKOFF"));
+        }
+        RunDisposition::WaitingCapacity => {
+            return Err(ConnectError::aborted("AUTOMATION_ATTEMPT_CAPACITY"));
         }
         RunDisposition::Failed => {
             return Err(ConnectError::failed_precondition("AUTOMATION_RUN_REJECTED"));
@@ -3826,6 +3846,11 @@ async fn acquire_attempt(
             " WHERE r.tenant=crm_activity_automation_runs.tenant AND r.rule_id=crm_activity_automation_runs.rule_id",
             " AND r.version=crm_activity_automation_runs.rule_version)",
             " AND lease_until_unix_millis<=unixepoch('now')*1000",
+            " AND (SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=crm_activity_automation_runs.tenant",
+            " AND q.status='pending' AND q.cancel_request_id IS NULL AND q.lease_until_unix_millis>unixepoch('now')*1000)<?",
+            " AND (SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=crm_activity_automation_runs.tenant",
+            " AND q.rule_id=crm_activity_automation_runs.rule_id AND q.status='pending' AND q.cancel_request_id IS NULL",
+            " AND q.lease_until_unix_millis>unixepoch('now')*1000)<?",
             " AND next_attempt_at_unix_millis<=unixepoch('now')*1000 AND source_stale=0",
             " AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v",
             " WHERE v.tenant=crm_activity_automation_runs.tenant",
@@ -3850,6 +3875,8 @@ async fn acquire_attempt(
             JsValue::from_str(&row.source_event_id),
             JsValue::from_f64(row.attempt_limit as f64),
             JsValue::from_f64((now / 1_000_000) as f64),
+            JsValue::from_f64(MAX_TENANT_ACTIVE_ATTEMPTS as f64),
+            JsValue::from_f64(MAX_RULE_ACTIVE_ATTEMPTS as f64),
         ],
     )
     .map_err(|_| storage())?
@@ -3863,6 +3890,8 @@ async fn acquire_attempt(
         && fresh.cancel_request_id.is_none()
     {
         Ok(fresh.task_due_anchor_millis)
+    } else if fresh.disposition()? == RunDisposition::WaitingCapacity {
+        Err(ConnectError::aborted("AUTOMATION_ATTEMPT_CAPACITY"))
     } else {
         Err(ConnectError::aborted("AUTOMATION_ATTEMPT_NOT_ACQUIRED"))
     }

@@ -1497,6 +1497,9 @@ impl AutomationV2Service {
                 WireDisposition::AUTOMATION_RUN_DISPOSITION_RECONCILE_RECEIPT
             }
             RunDisposition::Failed => WireDisposition::AUTOMATION_RUN_DISPOSITION_FAILED,
+            RunDisposition::WaitingCapacity => {
+                WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_CAPACITY
+            }
             RunDisposition::WaitingTime => WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_TIME,
             RunDisposition::Executing => WireDisposition::AUTOMATION_RUN_DISPOSITION_EXECUTING,
             RunDisposition::Backoff => WireDisposition::AUTOMATION_RUN_DISPOSITION_BACKOFF,
