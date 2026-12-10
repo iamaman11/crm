@@ -755,6 +755,108 @@ fn history_csv_deal(csv: &mut Csv, deal: &sale_wire::SalesHistoricalDeal) -> Exp
     Ok(())
 }
 
+fn business_field(value: buffa::EnumValue<sale_wire::BusinessReportField>) -> ExportResult<&'static str> {
+    use sale_wire::BusinessReportField as Value;
+    match value {
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_COUNT) => Ok("order_count"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_VALUE) => Ok("order_value"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_MARGIN) => Ok("order_margin"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_REFUND_INTENT) => Ok("order_refund_intent"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_RECOGNIZED_REVENUE) => Ok("order_recognized_revenue"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_SERVICE_BACKLOG) => Ok("service_backlog"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_SERVICE_REOPENED) => Ok("service_reopened"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_SERVICE_SLA_BREACHED) => Ok("service_sla_breached"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_PROJECT_ACTIVE) => Ok("project_active"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_PROJECT_OVERDUE) => Ok("project_overdue"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_PROJECT_OBSERVED_SECONDS) => Ok("project_observed_seconds"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_RENEWED) => Ok("retention_renewed"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_TERMINATED) => Ok("retention_terminated"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_UNKNOWN) => Ok("retention_unknown"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_KNOWN_PERCENT) => Ok("retention_known_percent"),
+        _ => Err(malformed()),
+    }
+}
+
+fn business_owner(value: buffa::EnumValue<sale_wire::BusinessReportOwner>) -> ExportResult<&'static str> {
+    use sale_wire::BusinessReportOwner as Value;
+    match value {
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_OWNER_ORDERS) => Ok("orders"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_OWNER_SUPPORT) => Ok("support"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_OWNER_PROJECTS) => Ok("projects"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_OWNER_RETENTION) => Ok("retention"),
+        _ => Err(malformed()),
+    }
+}
+
+fn business_unit(value: buffa::EnumValue<sale_wire::BusinessReportUnit>) -> ExportResult<&'static str> {
+    use sale_wire::BusinessReportUnit as Value;
+    match value {
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_UNIT_COUNT) => Ok("count"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_UNIT_MINOR_UNITS) => Ok("minor_units"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_UNIT_SECONDS) => Ok("seconds"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_UNIT_PERCENT) => Ok("percent"),
+        _ => Err(malformed()),
+    }
+}
+
+fn business_coverage(value: buffa::EnumValue<sale_wire::BusinessReportCoverage>) -> ExportResult<&'static str> {
+    use sale_wire::BusinessReportCoverage as Value;
+    match value {
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_COVERAGE_COMPLETE) => Ok("complete"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_COVERAGE_INCOMPLETE) => Ok("incomplete"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_COVERAGE_UNSUPPORTED_SCOPE) => Ok("unsupported_scope"),
+        _ => Err(malformed()),
+    }
+}
+
+fn business_csv(csv: &mut Csv, report: &sale_wire::GetBusinessReportResponse) -> ExportResult<()> {
+    let selection = report.selection.as_option().ok_or_else(malformed)?;
+    csv.fields(
+        "business_scope",
+        "",
+        [
+            ("account_id", t(selection.account_id.as_deref().unwrap_or(""))),
+            ("start_unix_seconds", n(selection.start_unix_seconds)),
+            ("end_exclusive_unix_seconds", n(selection.end_exclusive_unix_seconds)),
+            ("independent_owner_reads", t(true)),
+        ],
+    )?;
+    for (index, field) in selection.fields.iter().enumerate() {
+        csv.field("business_selection", &index.to_string(), "field", t(business_field(*field)?))?;
+    }
+    for source in &report.sources {
+        let id = business_owner(source.owner)?;
+        csv.fields(
+            "business_source",
+            id,
+            [
+                ("coverage", t(business_coverage(source.coverage)?)),
+                ("current_state", t(source.current_state)),
+                ("formula_version", t(source.formula_version.as_deref().unwrap_or(""))),
+                ("source_fingerprint", t(source.source_fingerprint.as_deref().unwrap_or(""))),
+                ("observed_seconds", opt(source.observed_at.as_option().map(|value| value.seconds))),
+                ("observed_nanos", opt(source.observed_at.as_option().map(|value| value.nanos))),
+            ],
+        )?;
+    }
+    for (index, metric) in report.metrics.iter().enumerate() {
+        let id = index.to_string();
+        csv.fields(
+            "business_metric",
+            &id,
+            [
+                ("field", t(business_field(metric.field)?)),
+                ("owner", t(business_owner(metric.owner)?)),
+                ("unit", t(business_unit(metric.unit)?)),
+                ("currency_code", t(metric.currency_code.as_deref().unwrap_or(""))),
+                ("known", t(metric.exact_value.is_some())),
+                ("value", opt(metric.exact_value.as_deref())),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 impl SalesV2Service {
     pub(super) async fn export_analytics(
         &self,
@@ -1144,6 +1246,16 @@ impl SalesV2Service {
                     csv.field("metadata", "", "source_count", n(count))?;
                     Ok(csv.finish("crm-sales-history-deals.csv"))
                 }
+            }
+            Some(Scope::BusinessReport(scope)) => {
+                if input.kind != Kind::SALES_ANALYTICS_EXPORT_KIND_BUSINESS_REPORT {
+                    return Err(invalid());
+                }
+                let report = self.business_report(scope.as_ref().clone()).await?;
+                business_csv(&mut csv, &report)?;
+                let mut result = csv.finish("crm-business-report.csv");
+                result.business_report = Some(report).into();
+                Ok(result)
             }
             None => Err(invalid()),
         }

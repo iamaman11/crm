@@ -1531,6 +1531,7 @@ enum SalesAnalyticsExportKind {
   SALES_ANALYTICS_EXPORT_KIND_HISTORY_DETAIL = 8;
   SALES_ANALYTICS_EXPORT_KIND_FORECAST_BRIDGE = 9;
   SALES_ANALYTICS_EXPORT_KIND_REPORT_METRICS = 10;
+  SALES_ANALYTICS_EXPORT_KIND_BUSINESS_REPORT = 11;
 }
 message SalesReportExportScope {
   string report_id = 1;
@@ -1542,6 +1543,7 @@ message ExportSalesAnalyticsRequest {
     SalesReportExportScope report = 2;
     GetSalesScorecardRequest scorecard = 3;
     GetSalesHistoryRequest history = 4;
+    GetBusinessReportRequest business_report = 5;
   }
 }
 message ExportSalesAnalyticsResponse {
@@ -1554,6 +1556,8 @@ message ExportSalesAnalyticsResponse {
   // For a live summary, exactly the snapshot used to construct the file.
   GetSalesScorecardResponse scorecard = 7;
   GetSalesHistoryResponse history = 8;
+  // Exactly the fresh, independently observed owner results in this CSV.
+  GetBusinessReportResponse business_report = 9;
 }
 
 // Read-only lifecycle analytics, fenced to an original tenant revision.

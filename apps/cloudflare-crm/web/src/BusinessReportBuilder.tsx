@@ -1,7 +1,8 @@
 import {useCallback,useState} from "react";
 import {Button,ScrollTable,TextField} from "@ultimate-crm/ui";
-import {BusinessReportField as Field,BusinessReportUnit as Unit,BusinessReportOwner as Owner,BusinessReportCoverage as Coverage,MemberRole} from "@ultimate-crm/client/cloudflare";
+import {BusinessReportField as Field,BusinessReportUnit as Unit,BusinessReportOwner as Owner,BusinessReportCoverage as Coverage,MemberRole,SalesAnalyticsExportKind} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,newId} from "./api";
+import {downloadCsv} from "./downloadCsv";
 import {useReadAction,useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice} from "./hooks";
 import {orderEconomicsHref,projectHref,serviceReportHref,customerSuccessHref} from "./routes";
 
@@ -43,7 +44,7 @@ export function BusinessReportBuilder({accountId,start,end,initialFields,definit
   const selection=()=>({...(accountId?{accountId}:{}),startUnixSeconds:BigInt(Date.parse(start+"T00:00:00Z")/1000),
     endExclusiveUnixSeconds:BigInt(Date.parse(end+"T00:00:00Z")/1000),fields:selected});
   const [revision,setRevision]=useState(0);
-  const query=useReadAction<{revision:number;result:Result}>();
+  const query=useReadAction<{revision:number;result:Result;csvHash?:string}>();
   const result=!query.busy&&!query.error&&query.data?.revision===revision?query.data.result:undefined;
   const href=(owner:Owner)=>owner===Owner.ORDERS?orderEconomicsHref(accountId,{start,end,compare:false}):
     owner===Owner.SUPPORT?serviceReportHref("",accountId,{from:start+"T00:00",to:end+"T00:00",queue:"",status:"",priority:"",assignee:"",compare:false}):
@@ -59,7 +60,14 @@ export function BusinessReportBuilder({accountId,start,end,initialFields,definit
       </fieldset>
       <Button type="submit" disabled={!selected.length||query.busy}>Сформировать выбранные показатели</Button>
     </form>
+    {isAdmin&&<Button variant="secondary" disabled={!selected.length||query.busy||pending} onClick={()=>void query.run(async signal=>{
+      const exported=await api.deals.exportSalesAnalytics({kind:SalesAnalyticsExportKind.BUSINESS_REPORT,scope:{case:"businessReport",value:selection()}},{signal});
+      if(!exported.businessReport)throw Error("Сервер не вернул исходный срез выгрузки");
+      downloadCsv(exported.csv,exported.filename,exported.mediaType);
+      return {revision,result:exported.businessReport,csvHash:exported.csvSha256Hex};
+    })}>Скачать межмодульный отчёт CSV</Button>}
     <QueryNotice query={query}/>
+    {result&&query.data?.csvHash&&<p role="status">Таблица обновлена точным срезом CSV. SHA-256 <code style={{overflowWrap:"anywhere"}}>{query.data.csvHash}</code></p>}
     {isAdmin&&<form aria-label="Сохранение конфигурации межмодульного отчёта" onSubmit={event=>{
       event.preventDefault();if(!selected.length||!name.trim())return;
       void mutation.runIntent(()=>prepareMutation(api.deals.saveBusinessReportDefinition,{definitionId:draftId,name:name.trim(),selection:selection(),adminOnly,precondition:{idempotencyKey:mutation.key}},draftId),async()=>{setDraftId(newId());setName("");onSaved();});

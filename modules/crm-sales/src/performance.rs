@@ -525,7 +525,11 @@ impl ReportMetricField {
             Self::Target | Self::Net | Self::Remaining | Self::OpenForecast => Unit::Money,
             Self::WeightedForecast => Unit::WeightedMoney,
             Self::Attainment | Self::WeightedCoverage => Unit::BasisPoints,
-            Self::WonCount | Self::LostCount | Self::UnknownHistoryCount | Self::OtherCurrencyCount | Self::RecipientCount => Unit::Count,
+            Self::WonCount
+            | Self::LostCount
+            | Self::UnknownHistoryCount
+            | Self::OtherCurrencyCount
+            | Self::RecipientCount => Unit::Count,
         }
     }
 
@@ -618,9 +622,16 @@ impl PerformanceReport {
                     Field::OpenForecast => Some(self.forecast.open.clone()),
                     Field::WeightedForecast => Some(self.forecast.weighted.clone()),
                     Field::WeightedCoverage => self.forecast.weighted_coverage.clone(),
-                    Field::UnknownHistoryCount => Some(self.actuals.unknown_history_count.to_string()),
-                    Field::OtherCurrencyCount => Some(self.forecast.other_currency_count.to_string()),
-                    Field::RecipientCount => Some((self.recipients.len() + usize::from(self.recipient_email.is_some())).to_string()),
+                    Field::UnknownHistoryCount => {
+                        Some(self.actuals.unknown_history_count.to_string())
+                    }
+                    Field::OtherCurrencyCount => {
+                        Some(self.forecast.other_currency_count.to_string())
+                    }
+                    Field::RecipientCount => Some(
+                        (self.recipients.len() + usize::from(self.recipient_email.is_some()))
+                            .to_string(),
+                    ),
                 };
                 (field, value)
             })
@@ -854,9 +865,15 @@ mod tests {
         selected.metric_fields = vec![Field::Net, Field::RecipientCount, Field::WeightedCoverage];
         assert_eq!(
             selected.metric_projection(false),
-            vec![(Field::Net, Some("0".into())), (Field::WeightedCoverage, Some("0".into()))]
+            vec![
+                (Field::Net, Some("0".into())),
+                (Field::WeightedCoverage, Some("0".into()))
+            ]
         );
-        assert_eq!(selected.metric_projection(true)[1], (Field::RecipientCount, Some("0".into())));
+        assert_eq!(
+            selected.metric_projection(true)[1],
+            (Field::RecipientCount, Some("0".into()))
+        );
         assert!(!Field::valid_selection(&[Field::Net, Field::Net]));
         selected.report_id = "report-b".into();
         selected.quota.version = 2;
