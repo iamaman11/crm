@@ -200,8 +200,10 @@ async fn prepare_group(
         {
             return Err(invalid());
         }
-        if !matches!(job.status(), ImportJobStatus::Completed | ImportJobStatus::Cancelled)
-            || job.source().parser_profile() != profile
+        if !matches!(
+            job.status(),
+            ImportJobStatus::Completed | ImportJobStatus::Cancelled
+        ) || job.source().parser_profile() != profile
         {
             return Ok(None);
         }
@@ -247,7 +249,9 @@ async fn prepare_group(
         )
         .await?;
         approved.retain(|_, (external, _)| {
-            identities.get(external).is_some_and(|owner| owner == party_id)
+            identities
+                .get(external)
+                .is_some_and(|owner| owner == party_id)
         });
         let positions = approved.keys().copied().collect::<BTreeSet<_>>();
         common = Some(match common {

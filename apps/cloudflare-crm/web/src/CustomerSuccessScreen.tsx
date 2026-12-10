@@ -12,8 +12,9 @@ import type {
 } from "@ultimate-crm/client/cloudflare";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,dateText,newId,timestamp} from "./api";
-import {contractsHref} from "./routes";
-import {AccountPicker} from "./Pickers";
+import {enumValue} from "./enumFields";
+import {contractsHref,taskHref} from "./routes";
+import {AccountPicker,AccountName,PartyName,PartyPicker,ContactPointPicker} from "./Pickers";
 import {
   MutationNotice,QueryNotice,prepareMutation,useMutation,useQuery
 } from "./hooks";
@@ -93,14 +94,37 @@ function historyLabel(value:CustomerSuccessHistoryEntry):string {
 
 
 const reviewRoles=[
-  [StakeholderRole.EXECUTIVE_SPONSOR,"Executive sponsor"],
-  [StakeholderRole.DECISION_MAKER,"Decision maker"],
-  [StakeholderRole.CHAMPION,"Champion"],
-  [StakeholderRole.TECHNICAL_OWNER,"Technical owner"],
-  [StakeholderRole.FINANCE_CONTACT,"Finance contact"],
+  [StakeholderRole.EXECUTIVE_SPONSOR,"Руководитель-спонсор"],
+  [StakeholderRole.DECISION_MAKER,"Принимает решения"],
+  [StakeholderRole.CHAMPION,"Куратор клиента"],
+  [StakeholderRole.TECHNICAL_OWNER,"Технический ответственный"],
+  [StakeholderRole.FINANCE_CONTACT,"Финансовый контакт"],
 ] as const;
 const roleName=(role:StakeholderRole)=>reviewRoles.find(([value])=>value===role)?.[1]??"—";
-const splitRefs=(value:string)=>value.split(/[,\n]/).map(item=>item.trim()).filter(Boolean);
+/** Traverse the original typed owner cursor, never infer a complete
+ * history from the first page. Reject a repeated cursor or permission drift.
+ * A failed load is not an empty editable catalog. */
+async function successPages<T,P extends {pageInfo?:{nextPageToken?:string};canWrite?:boolean}>(
+  load:(pageToken:string)=>Promise<P>, rows:(page:P)=>readonly T[]
+) {
+  const records:T[]=[];const seen=new Set<string>();
+  let next="",first:P|undefined;
+  do{
+    const page=await load(next);
+    if(first===undefined)first=page;
+    else if(first.canWrite!==page.canWrite)throw Error("Полномочия изменились при чтении истории.");
+    records.push(...rows(page));
+    next=page.pageInfo?.nextPageToken??"";
+    if(next&&seen.has(next))throw Error("Повторный курсор истории клиента.");
+    if(next)seen.add(next);
+  }while(next);
+  return {first:first!,records};
+}
+function newest<T extends {version:bigint}>(rows:readonly T[],id:(row:T)=>string):T[] {
+  const current=new Map<string,T>();
+  for(const row of rows)if((current.get(id(row))?.version??0n)<row.version)current.set(id(row),row);
+  return [...current.values()];
+}
 const riskLabel=(decision:RiskDecision)=>{
   switch(decision){
     case RiskDecision.THRESHOLD_CROSSED:return "Порог пересечён";
@@ -120,13 +144,15 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
   const [reviewId,setReviewId]=useState("");
   const [reviewKind,setReviewKind]=useState(CustomerReviewKind.BUSINESS_REVIEW);
   const [reviewAt,setReviewAt]=useState("");
-  const [participants,setParticipants]=useState("");
+  const [participants,setParticipants]=useState<string[]>([]);
+  const [participantChoice,setParticipantChoice]=useState("");
   const [agenda,setAgenda]=useState("");
   const [outcomes,setOutcomes]=useState("");
   const [decisions,setDecisions]=useState("");
   const [risks,setRisks]=useState("");
   const [nextAction,setNextAction]=useState("");
-  const [followUps,setFollowUps]=useState("");
+  const [followUps,setFollowUps]=useState<string[]>([]);
+  const [taskChoice,setTaskChoice]=useState("");
   const [playbookId,setPlaybookId]=useState("");
   const [playbookTitle,setPlaybookTitle]=useState("");
   const [threshold,setThreshold]=useState("40");
@@ -137,30 +163,36 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
   const accountQuery=useQuery(useCallback((signal:AbortSignal)=>
     api.accounts.getAccount({accountId},{signal}),[accountId]));
   const mapsQuery=useQuery(useCallback((signal:AbortSignal)=>
-    api.customerSuccess.listStakeholderMaps({accountId,page:{pageSize:100}},{signal}),[accountId]));
+    successPages(pageToken=>api.customerSuccess.listStakeholderMaps({accountId,page:{pageSize:100,pageToken}},{signal}),page=>page.maps),[accountId]));
   const reviewsQuery=useQuery(useCallback((signal:AbortSignal)=>
-    api.customerSuccess.listCustomerReviews({accountId,page:{pageSize:100}},{signal}),[accountId]));
+    successPages(pageToken=>api.customerSuccess.listCustomerReviews({accountId,page:{pageSize:100,pageToken}},{signal}),page=>page.reviews),[accountId]));
   const playbooksQuery=useQuery(useCallback((signal:AbortSignal)=>
-    api.customerSuccess.listRiskPlaybooks({accountId,page:{pageSize:100}},{signal}),[accountId]));
+    successPages(pageToken=>api.customerSuccess.listRiskPlaybooks({accountId,page:{pageSize:100,pageToken}},{signal}),page=>page.playbooks),[accountId]));
   const snapshotsQuery=useQuery(useCallback((signal:AbortSignal)=>
-    api.customerSuccess.listHealthSnapshots({accountId,page:{pageSize:100}},{signal}),[accountId,snapshotRevision]));
+    successPages(pageToken=>api.customerSuccess.listHealthSnapshots({accountId,page:{pageSize:100,pageToken}},{signal}),page=>page.snapshots),[accountId,snapshotRevision]));
   const evaluationsQuery=useQuery(useCallback((signal:AbortSignal)=>
-    api.customerSuccess.listRiskEvaluations({accountId,page:{pageSize:100}},{signal}),[accountId]));
-  const maps=mapsQuery.data?.maps??[];
-  const currentMap=maps[0];
-  const reviews=reviewsQuery.data?.reviews??[];
-  const playbooks=playbooksQuery.data?.playbooks??[];
-  const snapshots=snapshotsQuery.data?.snapshots??[];
-  const evaluations=evaluationsQuery.data?.evaluations??[];
-  const activeReviews=reviews.filter((entry,index)=>reviews.findIndex(item=>item.reviewId===entry.reviewId)===index);
-  const activePlaybooks=playbooks.filter((entry,index)=>playbooks.findIndex(item=>item.playbookId===entry.playbookId)===index);
+    successPages(pageToken=>api.customerSuccess.listRiskEvaluations({accountId,page:{pageSize:100,pageToken}},{signal}),page=>page.evaluations),[accountId]));
+  const reviewTasks=useQuery(useCallback((signal:AbortSignal)=>
+    successPages(pageToken=>api.tasks.listTasks({accountId,page:{pageSize:100,pageToken}},{signal}),page=>page.tasks),[accountId,snapshotRevision]));
+  const maps=mapsQuery.data?.records??[];
+  const currentMap=maps.reduce<(typeof maps)[number]|undefined>((latest,item)=>!latest||latest.version<item.version?item:latest,undefined);
+  const reviews=reviewsQuery.data?.records??[];
+  const playbooks=playbooksQuery.data?.records??[];
+  const snapshots=snapshotsQuery.data?.records??[];
+  const evaluations=evaluationsQuery.data?.records??[];
+  const tasks=reviewTasks.data?.records??[];
+  const activeReviews=newest(reviews,item=>item.reviewId);
+  const activePlaybooks=newest(playbooks,item=>item.playbookId);
   const editingReview=activeReviews.find(item=>item.reviewId===reviewId);
   const editingPlaybook=activePlaybooks.find(item=>item.playbookId===playbookId);
   const selectedPlaybook=playbooks.find(item=>item.playbookId+"@"+item.version===evaluationPlaybook);
   const accountVersion=accountQuery.data?.account?.version;
-  const writable=canWrite&&accountVersion!==undefined&&accountVersion>0n&&mapsQuery.data?.canWrite===true;
+  const writable=canWrite&&accountVersion!==undefined&&accountVersion>0n&&!accountQuery.busy&&!accountQuery.error;
+  const mapWritable=writable&&mapsQuery.data?.first.canWrite===true&&!mapsQuery.busy&&!mapsQuery.error;
+  const reviewWritable=writable&&reviewsQuery.data?.first.canWrite===true&&!reviewsQuery.busy&&!reviewsQuery.error&&!reviewTasks.busy&&!reviewTasks.error;
+  const playbookWritable=writable&&playbooksQuery.data?.first.canWrite===true&&!playbooksQuery.busy&&!playbooksQuery.error;
   const refresh=async()=>{
-    await Promise.all([mapsQuery.reload(),reviewsQuery.reload(),playbooksQuery.reload(),evaluationsQuery.reload(),onTasksChanged()]);
+    await Promise.all([mapsQuery.reload(),reviewsQuery.reload(),playbooksQuery.reload(),evaluationsQuery.reload(),reviewTasks.reload(),onTasksChanged()]);
   };
   const mutation=useMutation({
     storageKey:"crm.customer-success.reviews.pending.v1."+accountId,
@@ -173,30 +205,30 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
     idempotencyKey:mutation.key,...(version>0n?{expectedVersion:version}:{}),
   });
   const saveMap=(removeIndex?:number)=>{
-    if(!writable||accountVersion===undefined)return;
+    if(!mapWritable||accountVersion===undefined)return;
     const previous=currentMap?.version??0n;
     const stakeholders=currentMap?.stakeholders.filter((_,index)=>index!==removeIndex)??[];
     const request={map:{accountId,accountVersion,version:previous+1n,
       stakeholders:removeIndex===undefined?[...stakeholders,{partyId:partyId.trim(),...(contactId.trim()?{contactPointId:contactId.trim()}:{}),role}]:stakeholders},
       precondition:precondition(previous)};
-    void mutation.runIntent(()=>prepareMutation(api.customerSuccess.saveStakeholderMap,request,accountId),refresh);
+    void mutation.runIntent(()=>prepareMutation(api.customerSuccess.saveStakeholderMap,request,accountId),async()=>{setPartyId("");setContactId("");await refresh();});
   };
   const selectReview=(item:CustomerReview|undefined)=>{
     setReviewId(item?.reviewId??"");
     setReviewKind(item?.kind??CustomerReviewKind.BUSINESS_REVIEW);
     setReviewAt(timestampInput(item?.scheduledAt));
-    setParticipants(item?.participantPartyIds.join(", ")??"");
+    setParticipants([...item?.participantPartyIds??[]]);setParticipantChoice("");
     setAgenda(item?.agenda??"");setOutcomes(item?.outcomes??"");setDecisions(item?.decisions??"");
-    setRisks(item?.risks??"");setNextAction(item?.nextAction??"");setFollowUps(item?.followUpTaskIds.join(", ")??"");
+    setRisks(item?.risks??"");setNextAction(item?.nextAction??"");setFollowUps([...item?.followUpTaskIds??[]]);setTaskChoice("");
   };
   const saveReview=()=>{
-    if(!writable||accountVersion===undefined)return;
+    if(!reviewWritable||accountVersion===undefined||!participants.length||followUps.some(id=>!tasks.some(task=>task.taskId===id)))return;
     const id=editingReview?.reviewId??newId();
     const previous=editingReview?.version??0n;
     void mutation.runIntent(()=>prepareMutation(api.customerSuccess.saveCustomerReview,{
       review:{reviewId:id,accountId,accountVersion,version:previous+1n,kind:reviewKind,
-        scheduledAt:timestamp(reviewAt),participantPartyIds:splitRefs(participants),agenda,outcomes,decisions,risks,nextAction,
-        followUpTaskIds:splitRefs(followUps)},
+        scheduledAt:timestamp(reviewAt),participantPartyIds:participants,agenda,outcomes,decisions,risks,nextAction,
+        followUpTaskIds:followUps},
       precondition:precondition(previous),
     },id),async()=>{setReviewId(id);await refresh();});
   };
@@ -206,7 +238,7 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
     setActionDescription(item?.actionDescription??"");
   };
   const savePlaybook=()=>{
-    if(!writable||accountVersion===undefined)return;
+    if(!playbookWritable||accountVersion===undefined)return;
     const id=editingPlaybook?.playbookId??newId();
     const previous=editingPlaybook?.version??0n;
     void mutation.runIntent(()=>prepareMutation(api.customerSuccess.saveRiskPlaybook,{
@@ -215,58 +247,75 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
     },id),async()=>{setPlaybookId(id);await refresh();});
   };
   const evaluate=()=>{
-    if(!writable||!selectedPlaybook||!snapshots.some(item=>item.snapshotId===snapshotId))return;
+    if(!playbookWritable||snapshotsQuery.busy||snapshotsQuery.error||!selectedPlaybook||!snapshots.some(item=>item.snapshotId===snapshotId))return;
     void mutation.runIntent(()=>prepareMutation(api.customerSuccess.evaluateRiskPlaybook,{
       accountId,playbookId:selectedPlaybook.playbookId,playbookVersion:selectedPlaybook.version,snapshotId,
       precondition:precondition(0n),
     },snapshotId),refresh);
   };
   return <>
-    <Card title="Stakeholder Maps">
-      <p>Account: {accountId} · версия {accountVersion?.toString()??"—"}</p>
+    <Card title="Карта участников клиента">
+      <p>Клиент: <AccountName accountId={accountId}/> · версия {accountVersion?.toString()??"—"}</p>
       <QueryNotice query={accountQuery}/><QueryNotice query={mapsQuery}/>
-      <p>Отсутствующие роли: {currentMap?currentMap.missingRoles.map(roleName).join(", ")||"Все роли покрыты":reviewRoles.map(([,label])=>label).join(", ")}</p>
+      <p>Отсутствующие роли: {mapsQuery.busy||mapsQuery.error?"Не подтверждены":currentMap?currentMap.missingRoles.map(roleName).join(", ")||"Все роли покрыты":reviewRoles.map(([,label])=>label).join(", ")}</p>
       {currentMap?.stakeholders.map((item,index)=><div className="crm-record-row" key={item.partyId+":"+item.role}>
-        <strong>{roleName(item.role)}</strong> · Party {item.partyId} · ContactPoint {item.contactPointId??"—"}
-        {writable?<Button variant="secondary" disabled={blocked} onClick={()=>saveMap(index)}>Удалить роль</Button>:null}
+        <strong>{roleName(item.role)}</strong> · <PartyName partyId={item.partyId}/> {item.contactPointId&&<>· контакт привязан</>}
+        {mapWritable?<Button variant="secondary" disabled={blocked} onClick={()=>saveMap(index)}>Удалить роль</Button>:null}
       </div>)}
-      {writable?<><FormGrid>
-        <TextField label="Stakeholder Party ID" value={partyId} onChange={event=>setPartyId(event.target.value)}/>
-        <TextField label="Stakeholder ContactPoint ID" value={contactId} onChange={event=>setContactId(event.target.value)}/>
-        <SelectField label="Stakeholder role" value={String(role)} onChange={event=>setRole(Number(event.target.value) as StakeholderRole)}>
+      {mapWritable?<><FormGrid>
+        <PartyPicker label="Участник карты" value={partyId} onSelect={id=>{setPartyId(id);setContactId("");mutation.changed();}}/>
+        <ContactPointPicker key={partyId} partyId={partyId} label="Контакт участника карты" onSelect={id=>{setContactId(id);mutation.changed();}}/>
+        <SelectField label="Роль участника карты" value={String(role)} onChange={event=>{setRole(enumValue(event.target.value,reviewRoles.map(([value])=>value),"Роль участника"));mutation.changed();}}>
           {reviewRoles.map(([value,label])=><option key={value} value={value}>{label}</option>)}
         </SelectField>
-      </FormGrid><Button disabled={blocked||!partyId.trim()} onClick={()=>saveMap()}>Добавить Stakeholder</Button></>:null}
-      <details><summary>История Stakeholder Maps</summary>{maps.map(item=><div key={item.version.toString()} className="crm-record-row">
+      </FormGrid><Button disabled={blocked||!partyId||currentMap?.stakeholders.some(item=>item.partyId===partyId&&item.role===role)} onClick={()=>saveMap()}>Добавить участника карты</Button></>:null}
+      <details><summary>История карты участников</summary>{maps.map(item=><div key={item.version.toString()} className="crm-record-row">
         <strong>v{item.version.toString()}</strong> · Account v{item.accountVersion.toString()}
         {item.stakeholders.map(entry=><p key={entry.partyId+":"+entry.role}>{roleName(entry.role)} · {entry.partyId} · {entry.contactPointId??"—"}</p>)}
       </div>)}</details>
     </Card>
-    <Card title="Business Reviews и Touch Plans">
+    <Card title="Обзоры и план контактов">
       <QueryNotice query={reviewsQuery}/>
       {activeReviews.map(item=><div className="crm-record-row" key={item.reviewId}>
-        <strong>{item.agenda}</strong> · {item.kind===CustomerReviewKind.BUSINESS_REVIEW?"Business Review":"Touch Plan"} · v{item.version.toString()}
-        <p>{dateText(item.scheduledAt)} · Участники: {item.participantPartyIds.join(", ")}</p>
+        <strong>{item.agenda}</strong> · {item.kind===CustomerReviewKind.BUSINESS_REVIEW?"Деловой обзор":"План контактов"} · v{item.version.toString()}
+        <p>{dateText(item.scheduledAt)} · Участники: {item.participantPartyIds.map(id=><span key={id}><PartyName partyId={id}/>{" · "}</span>)}</p>
         <p>Результаты: {item.outcomes} · Решения: {item.decisions} · Риски: {item.risks}</p>
-        <p>Следующее действие: {item.nextAction} · Tasks: {item.followUpTaskIds.join(", ")}</p>
+        <p>Следующее действие: {item.nextAction}</p><p>Задачи: {item.followUpTaskIds.map(id=><span key={id}><a href={taskHref(id,accountId)}>{tasks.find(task=>task.taskId===id)?.subject??"Открыть задачу"}</a>{" · "}</span>)}</p>
       </div>)}
-      {writable?<><FormGrid>
-        <SelectField label="Редактируемый Business Review" value={reviewId} onChange={event=>selectReview(activeReviews.find(item=>item.reviewId===event.target.value))}>
+      {reviewWritable?<><FormGrid>
+        <SelectField label="Редактируемый обзор" value={reviewId} onChange={event=>selectReview(activeReviews.find(item=>item.reviewId===event.target.value))}>
           <option value="">Новая запись</option>{activeReviews.map(item=><option key={item.reviewId} value={item.reviewId}>{item.agenda}</option>)}
         </SelectField>
         <SelectField label="Тип встречи" value={String(reviewKind)} disabled={!!editingReview} onChange={event=>setReviewKind(Number(event.target.value) as CustomerReviewKind)}>
-          <option value={CustomerReviewKind.BUSINESS_REVIEW}>Business Review</option><option value={CustomerReviewKind.TOUCH_PLAN}>Touch Plan</option>
+          <option value={CustomerReviewKind.BUSINESS_REVIEW}>Деловой обзор</option><option value={CustomerReviewKind.TOUCH_PLAN}>План контактов</option>
         </SelectField>
-        <TextField label="Дата встречи" value={reviewAt} onChange={event=>setReviewAt(event.target.value)}/>
-        <TextField label="Участники Party IDs" value={participants} onChange={event=>setParticipants(event.target.value)}/>
+        <TextField label="Дата встречи" type="datetime-local" value={reviewAt} onChange={event=>{setReviewAt(event.target.value);mutation.changed();}}/>
+        <div>
+          <PartyPicker label="Участник встречи" value={participantChoice} onSelect={setParticipantChoice} required={false}/>
+          <Button type="button" variant="secondary" disabled={blocked||!participantChoice||participants.includes(participantChoice)} onClick={()=>{setParticipants(old=>[...old,participantChoice]);setParticipantChoice("");mutation.changed();}}>Добавить участника встречи</Button>
+          <ul aria-label="Участники встречи">{participants.map(id=><li key={id}><PartyName partyId={id}/>{" "}
+            <Button type="button" variant="secondary" disabled={blocked} onClick={()=>{setParticipants(old=>old.filter(item=>item!==id));mutation.changed();}}>Исключить участника</Button>
+          </li>)}</ul>
+        </div>
         <TextField label="Повестка" value={agenda} onChange={event=>setAgenda(event.target.value)}/>
         <TextField label="Результаты встречи" value={outcomes} onChange={event=>setOutcomes(event.target.value)}/>
         <TextField label="Решения встречи" value={decisions} onChange={event=>setDecisions(event.target.value)}/>
         <TextField label="Риски встречи" value={risks} onChange={event=>setRisks(event.target.value)}/>
         <TextField label="Следующее действие встречи" value={nextAction} onChange={event=>setNextAction(event.target.value)}/>
-        <TextField label="Follow-up Task IDs" value={followUps} onChange={event=>setFollowUps(event.target.value)}/>
-      </FormGrid><Button disabled={blocked||!agenda.trim()||!reviewAt||!participants.trim()||!nextAction.trim()} onClick={saveReview}>Сохранить Business Review</Button></>:null}
-      <details><summary>История Business Reviews</summary>{reviews.map(item=><div key={item.reviewId+":"+item.version} className="crm-record-row">
+        <div>
+          <SelectField label="Задача после встречи" value={taskChoice} onChange={event=>setTaskChoice(event.target.value)}>
+            <option value="">Выберите задачу клиента</option>
+            {tasks.filter(task=>!followUps.includes(task.taskId)).map(task=><option key={task.taskId} value={task.taskId}>{task.subject} · {taskStatusLabel(task.status)}</option>)}
+          </SelectField>
+          <Button type="button" variant="secondary" disabled={blocked||!taskChoice||!tasks.some(task=>task.taskId===taskChoice)||followUps.includes(taskChoice)} onClick={()=>{setFollowUps(old=>[...old,taskChoice]);setTaskChoice("");mutation.changed();}}>Добавить задачу встречи</Button>
+          <ul aria-label="Задачи встречи">{followUps.map(id=><li key={id}><a href={taskHref(id,accountId)}>{tasks.find(task=>task.taskId===id)?.subject??"Задача недоступна"}</a>{" "}
+            <Button type="button" variant="secondary" disabled={blocked} onClick={()=>{setFollowUps(old=>old.filter(item=>item!==id));mutation.changed();}}>Исключить задачу</Button>
+          </li>)}</ul>
+        </div>
+      </FormGrid><Button disabled={blocked||!agenda.trim()||!reviewAt||!participants.length||!nextAction.trim()||followUps.some(id=>!tasks.some(task=>task.taskId===id))} onClick={saveReview}>Сохранить обзор</Button></>:null}
+      <QueryNotice query={reviewTasks}/>
+      <Button variant="secondary" type="button" disabled={reviewTasks.busy||blocked} onClick={()=>void reviewTasks.reload()}>Обновить задачи клиента</Button>
+      <details><summary>История обзоров</summary>{reviews.map(item=><div key={item.reviewId+":"+item.version} className="crm-record-row">
         <strong>{item.reviewId} · v{item.version.toString()} · Account v{item.accountVersion.toString()}</strong>
         <p>{item.agenda} · {item.outcomes} · {item.decisions} · {item.risks} · {item.nextAction}</p>
         <p>{dateText(item.scheduledAt)} · {item.participantPartyIds.join(", ")} · {item.followUpTaskIds.join(", ")}</p>
@@ -278,7 +327,7 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
         <strong>{item.title}</strong> · v{item.version.toString()} · Score ≤ {item.scoreAtOrBelow}
         <p>{item.actionSubject} · {item.actionDescription} · Approved: {item.approvedBy}</p>
       </div>)}
-      {writable?<><FormGrid>
+      {playbookWritable?<><FormGrid>
         <SelectField label="Редактируемый Risk Playbook" value={playbookId} onChange={event=>selectPlaybook(activePlaybooks.find(item=>item.playbookId===event.target.value))}>
           <option value="">Новый playbook</option>{activePlaybooks.map(item=><option key={item.playbookId} value={item.playbookId}>{item.title}</option>)}
         </SelectField>
@@ -294,7 +343,7 @@ function CustomerSuccessReviews({accountId,canWrite,onTasksChanged,snapshotRevis
         <SelectField label="Health snapshot для оценки" value={snapshotId} onChange={event=>setSnapshotId(event.target.value)}>
           <option value="">Выберите снимок</option>{snapshots.map(item=><option key={item.snapshotId} value={item.snapshotId}>{item.snapshotId} · {item.score??"—"}</option>)}
         </SelectField>
-      </FormGrid><Button disabled={blocked||!selectedPlaybook||!snapshotId} onClick={evaluate}>Выполнить Risk Playbook</Button></>:null}
+      </FormGrid><Button disabled={blocked||snapshotsQuery.busy||!!snapshotsQuery.error||!selectedPlaybook||!snapshots.some(item=>item.snapshotId===snapshotId)} onClick={evaluate}>Выполнить Risk Playbook</Button></>:null}
       <details><summary>История версий Risk Playbooks</summary>{playbooks.map(item=><div key={item.playbookId+":"+item.version} className="crm-record-row">
         <strong>{item.title} · {item.playbookId} · v{item.version.toString()}</strong> · Score ≤ {item.scoreAtOrBelow}
         <p>{item.approvedBy} · {item.actionSubject} · {item.actionDescription}</p>
@@ -861,13 +910,13 @@ export function CustomerSuccessScreen({initialAccountId="",initialRenewalId=""}:
   const [taskPriority,setTaskPriority]=useState<TaskPriority>(TaskPriority.NORMAL);
   const [selectedTaskId,setSelectedTaskId]=useState("");
 
-  const plansQuery=useQuery(useCallback(async(signal:AbortSignal)=>
-    api.customerSuccess.listSuccessPlans({
-      page:{pageSize:100,pageToken:""},
+  const plansQuery=useQuery(useCallback((signal:AbortSignal)=>
+    successPages(pageToken=>api.customerSuccess.listSuccessPlans({
+      page:{pageSize:100,pageToken},
       ...(accountId.trim()?{accountId:accountId.trim()}:{}),
-    },{signal}),[accountId]));
-  const plans=plansQuery.data?.plans??[];
-  const canWrite=plansQuery.data?.canWrite===true;
+    },{signal}),page=>page.plans),[accountId]));
+  const plans=plansQuery.data?.records??[];
+  const canWrite=plansQuery.data?.first.canWrite===true&&!plansQuery.busy&&!plansQuery.error;
 
   useEffect(()=>{
     const firstPlan=plans[0];
@@ -901,12 +950,12 @@ export function CustomerSuccessScreen({initialAccountId="",initialRenewalId=""}:
   // and cancelling the milestone read before React can commit its result.
   const milestonesQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!selectedPlan)return undefined;
-    return api.customerSuccess.listOnboardingMilestones({
-      planId:selectedPlan.planId,page:{pageSize:100,pageToken:""}
-    },{signal});
+    return successPages(pageToken=>api.customerSuccess.listOnboardingMilestones({
+      planId:selectedPlan.planId,page:{pageSize:100,pageToken}
+    },{signal}),page=>page.milestones);
   },[selectedPlan?.planId]));
-  const milestones=milestonesQuery.data?.milestones??[];
-  const onboarding=milestonesQuery.data?.onboarding;
+  const milestones=milestonesQuery.data?.records??[];
+  const onboarding=milestonesQuery.data?.first.onboarding;
 
   useEffect(()=>{
     const firstMilestone=milestones[0];
@@ -933,20 +982,20 @@ export function CustomerSuccessScreen({initialAccountId="",initialRenewalId=""}:
 
   const historyQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!selectedPlan)return undefined;
-    return api.customerSuccess.listSuccessPlanHistory({
-      planId:selectedPlan.planId,page:{pageSize:50,pageToken:""}
-    },{signal});
+    return successPages(pageToken=>api.customerSuccess.listSuccessPlanHistory({
+      planId:selectedPlan.planId,page:{pageSize:50,pageToken}
+    },{signal}),page=>page.events);
   },[selectedPlan?.planId]));
-  const history=historyQuery.data?.events??[];
+  const history=historyQuery.data?.records??[];
 
   const tasksQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!selectedPlan)return undefined;
-    return api.customerSuccess.listAccountTasks({
-      planId:selectedPlan.planId,page:{pageSize:50,pageToken:""}
-    },{signal});
+    return successPages(pageToken=>api.customerSuccess.listAccountTasks({
+      planId:selectedPlan.planId,page:{pageSize:50,pageToken}
+    },{signal}),page=>page.tasks);
   },[selectedPlan?.planId]));
-  const tasks=tasksQuery.data?.tasks??[];
-  const completedTasks=tasks.filter(task=>task.status===TaskStatus.COMPLETED);
+  const tasks=tasksQuery.data?.records??[];
+  const completedTasks=tasksQuery.busy||tasksQuery.error?[]:tasks.filter(task=>task.status===TaskStatus.COMPLETED);
   const selectedMilestone=milestones.find(item=>item.milestoneId===selectedMilestoneId);
   const selectedTask=tasks.find(task=>task.taskId===selectedTaskId);
 
@@ -1122,7 +1171,7 @@ export function CustomerSuccessScreen({initialAccountId="",initialRenewalId=""}:
         </SelectField>
       </FormGrid>
       <QueryNotice query={plansQuery}/>
-      {plans.length===0&&!plansQuery.busy?<p>Для выбранного Account пока нет планов успеха.</p>:null}
+      {plans.length===0&&!plansQuery.busy?<p>Для выбранного клиента пока нет планов успеха.</p>:null}
     </Card>
 
     <CustomerSuccessRenewalQueue key={accountId} accountId={accountId} plan={selectedPlan} canWrite={canWrite} initialRecordId={accountId===initialAccountId?initialRenewalId:""}/>
