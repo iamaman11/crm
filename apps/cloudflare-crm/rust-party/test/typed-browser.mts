@@ -3718,6 +3718,17 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByLabel("Конец периода",{exact:true})).toHaveValue("2026-11-30");
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
      intelligenceAudit,"Portfolio reads/compare/Back/reload must never write audit");
+   const business=page.getByRole("region",{name:"Межмодульный портфель",exact:true});
+   const economicsRead=page.waitForResponse(r=>r.url().endsWith("/crm.orders.v2.OrderService/ListOrders")&&r.request().method()==="POST");
+   const supportRead=page.waitForResponse(r=>r.url().endsWith("/crm.support.v2.CaseService/GetServiceReport")&&r.request().method()==="POST");
+   const projectRead=page.waitForResponse(r=>r.url().endsWith("/crm.projects.v2.ProjectService/GetProjectPortfolio")&&r.request().method()==="POST");
+   await business.getByRole("button",{name:"Рассчитать клиентский портфель",exact:true}).click();
+   for(const result of await Promise.all([economicsRead,supportRead,projectRead]))assert.equal(result.status(),200);
+   await expect(business.getByRole("region",{name:"Экономика портфеля по валютам",exact:true})).toBeVisible();
+   await expect(business.getByRole("link",{name:"Открыть источники обслуживания",exact:true})).toHaveAttribute("href",/^#service\?report=1/);
+   await expect(business.getByRole("link",{name:"Открыть портфель проектов",exact:true})).toHaveAttribute("href","#projects");
+   assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,intelligenceAudit);
+   checkpoint("W10D cross-domain owner portfolio, exact source links and read-only D1");
    await navigate("insights?start=2026-02-30&end=2026-03-01","Страница не найдена");
    await page.goBack();
    await page.getByRole("heading",{name:"Аналитика бизнеса",exact:true}).waitFor();

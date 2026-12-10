@@ -11,6 +11,7 @@ import {salesPipelineHref,intelligenceHref,workdayHref} from "./routes";
 import {navigateTo} from "./navigation";
 import {allOwners,ownerWire} from "./ownerCatalog";
 import {SalesHistory} from "./SalesHistory";
+import {BusinessPortfolio} from "./BusinessPortfolio";
 
 // All portfolio facts are the generated Connect response. No browser aggregation.
 type PortfolioResponse=Awaited<ReturnType<typeof api.deals.getSalesPortfolio>>;
@@ -89,6 +90,7 @@ export function IntelligenceScreen({start,end,pipelineId,includeArchived,compare
       description="Портфель всех авторизованных воронок, прогноз и причины операционных рисков. Полные показатели рассчитывает исходный Rust Sales owner, не неполные страницы сделок."/>
     <p><a href="#sales">Сделки и настройка воронок</a>{" · "}
       <a href={workdayHref()}>Рабочий день и действия</a></p>
+    <BusinessPortfolio/>
     <SalesHistory start={start} end={end} pipelineId={pipelineId} compare={compare} historyZone={historyZone} includeArchived={includeArchived} owner={owner}/>
     <QueryNotice query={owners}/>
     <SelectField label="Ответственный за портфель" value={owner} onChange={e=>navigateTo(intelligenceHref({historyZone,start,end,pipelineId,includeArchived,compare,owner:e.target.value}))}>
