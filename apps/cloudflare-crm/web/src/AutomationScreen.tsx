@@ -160,6 +160,26 @@ function conditionOperators(field:Field) {
   ];
 }
 
+const conditionFieldLabels:Partial<Record<Field,string>>={
+  [Field.ACCOUNT_ID]:"Клиент",[Field.DEAL_ID]:"ID сделки",[Field.SOURCE_VERSION]:"Версия источника",
+  [Field.DEAL_EVENT_ACTION]:"Вид изменения",[Field.PREVIOUS_STAGE_ID]:"Предыдущий этап",[Field.CURRENT_STAGE_ID]:"Новый этап",
+  [Field.PREVIOUS_STATUS]:"Предыдущий статус",[Field.CURRENT_STATUS]:"Новый статус",
+  [Field.PREVIOUS_HEALTH_BAND]:"Предыдущая категория",[Field.CURRENT_HEALTH_BAND]:"Новая категория",
+  [Field.PREVIOUS_HEALTH_SCORE]:"Предыдущий балл",[Field.CURRENT_HEALTH_SCORE]:"Новый балл",
+  [Field.PREVIOUS_QUEUE_ID]:"Предыдущая очередь",[Field.CURRENT_QUEUE_ID]:"Новая очередь",
+  [Field.PREVIOUS_OWNER_KIND]:"Предыдущий тип владельца",[Field.CURRENT_OWNER_KIND]:"Новый тип владельца",
+  [Field.PREVIOUS_ASSIGNEE_ID]:"Предыдущий сотрудник",[Field.CURRENT_ASSIGNEE_ID]:"Новый сотрудник",
+  [Field.PREVIOUS_TEAM_ID]:"Предыдущая команда",[Field.CURRENT_TEAM_ID]:"Новая команда",
+  [Field.IMPORT_OUTCOME]:"Итог импорта",[Field.IMPORT_SUCCEEDED_ROWS]:"Успешные строки",
+  [Field.IMPORT_INVALID_ROWS]:"Отклонённые строки",[Field.IMPORT_TOTAL_ROWS]:"Всего строк",
+  [Field.IMPORT_CHECKPOINT]:"Обработано строк",
+};
+function conditionDescription(field:Field,operator:Op,value:string,negate:boolean){
+  const fact=conditionFieldLabels[field]??("Неизвестный факт "+String(field));
+  const comparison=conditionOperators(field).find(op=>op.value===operator)?.label??("Неизвестное сравнение "+String(operator));
+  return (negate?"НЕ ":"")+fact+" · "+comparison+(presence(operator)?"":" · "+(value||"Значение не задано"));
+}
+
 function scheduleDescription(rule:AutomationRule) {
   const frequency=rule.scheduleCalendarFrequency;
   const repeat=frequency!==AutomationCalendarFrequency.UNSPECIFIED?
@@ -190,9 +210,7 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
         {" "}{rule.retryDelaySeconds===0n?"5":rule.retryDelaySeconds.toString()} сек.</p>
       {rule.conditions?<ol>{rule.conditions.anyOf.map((group,index)=><li key={index}>
         Группа ИЛИ {index+1}<ul>{group.allOf.map((predicate,position)=><li key={position}>
-          {predicate.negate?"НЕ ":""}{Field[predicate.field]} ·
-          {" "}{conditionOperators(predicate.field).find(op=>op.value===predicate.operator)?.label??Op[predicate.operator]}
-          {" "}{predicate.textOperand??predicate.integerOperand?.toString()??""}
+          {conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate)}
         </li>)}</ul>
       </li>)}</ol>:<p>Без дополнительных условий.</p>}
       {rule.approvalPolicy&&<p>{approvalModeLabel(rule.approvalPolicy.mode)} ·
@@ -207,8 +225,7 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
 // publication form for cloning and restoring. Restoration never rewrites history.
 function revisionFields(rule:AutomationRule):[string,string][] {
   const conditions=rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>
-    (predicate.negate?"НЕ ":"")+Field[predicate.field]+" "+Op[predicate.operator]+" "+
-    (predicate.textOperand??predicate.integerOperand?.toString()??"")).join(" И ")).join(" ИЛИ ")??"Без условий";
+    conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate)).join(" И ")).join(" ИЛИ ")??"Без условий";
   const approval=rule.approvalPolicy;
   return [
     ["Событие",triggerLabel(rule.trigger)],
@@ -316,10 +333,11 @@ function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
 // The screen is ONLY a generated Connect/Rust projection. No browser rule
 // interpreter, callback that mutates Tasks, tenant field, or stored second state.
 type FlowStep="source"|"conditions"|"wait"|"approval"|"task"|"retry";
-type FlowDraft={trigger:AutomationTrigger;groups:number[];wait:string;approval:AutomationApprovalMode;
+type FlowDraft={trigger:AutomationTrigger;groups:ConditionDraft[][];wait:string;approval:AutomationApprovalMode;
   joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;attempts:string;enabled:boolean};
-function RuleFlow({draft,onFocus,onAdd,onMove,pending}:{draft:FlowDraft;onFocus:(step:FlowStep)=>void;
-  onAdd:(step:"conditions"|"wait"|"approval")=>void;onMove:(from:number,to:number)=>void;pending:boolean}) {
+function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,pending}:{draft:FlowDraft;onFocus:(step:FlowStep)=>void;
+  onAdd:(step:"conditions"|"wait"|"approval")=>void;onMove:(from:number,to:number)=>void;
+  onCopy:(index:number)=>void;onRemove:(index:number)=>void;pending:boolean}) {
   const dragged=useRef<number|undefined>(undefined);
   const move=(from:number,to:number)=>{if(!pending&&from!==to&&from>=0&&to>=0&&from<draft.groups.length&&to<draft.groups.length)onMove(from,to);};
   const tile={border:"1px solid currentColor",borderRadius:8,padding:12,minWidth:0,overflowWrap:"anywhere" as const};
@@ -343,14 +361,21 @@ function RuleFlow({draft,onFocus,onAdd,onMove,pending}:{draft:FlowDraft;onFocus:
     <div style={tile}>
       <Button type="button" variant="secondary" onClick={()=>onFocus("conditions")}>Узел решения</Button>
       {draft.groups.length===0?<p>Без дополнительных условий</p>:<div style={lanes}>
-        {draft.groups.map((count,i)=><div key={i} style={tile}
+        {draft.groups.map((group,i)=><div key={i} style={tile}
           role="group" aria-label={"Ветвь ИЛИ "+(i+1)}
           draggable={!pending&&draft.groups.length>1}
           onDragStart={event=>{if(pending)return;dragged.current=i;event.dataTransfer.effectAllowed="move";event.dataTransfer.setData("text/plain",String(i));}}
           onDragEnd={()=>{dragged.current=undefined;}}
           onDragOver={event=>{if(!pending&&dragged.current!==undefined){event.preventDefault();event.dataTransfer.dropEffect="move";}}}
           onDrop={event=>{const from=dragged.current;dragged.current=undefined;if(from===undefined||pending)return;event.preventDefault();move(from,i);}}>
-          <p>Ветвь ИЛИ {i+1}: {count} условий И</p>
+          <p>Ветвь ИЛИ {i+1}: {group.length} условий И</p>
+          <ul aria-label={"Условия ветви "+(i+1)}>{group.map((predicate,j)=><li key={j}>
+            {conditionDescription(predicate.field,predicate.operator,predicate.value,predicate.negate)}
+          </li>)}</ul>
+          <Button type="button" variant="secondary" disabled={pending}
+            onClick={()=>onCopy(i)}>Копировать ветвь {i+1}</Button>{" "}
+          <Button type="button" variant="secondary" disabled={pending||draft.groups.length===1}
+            onClick={()=>onRemove(i)}>Удалить ветвь {i+1}</Button>{" "}
           <Button type="button" variant="secondary" disabled={pending||i===0}
             onClick={()=>move(i,i-1)}>Переместить ветвь {i+1} раньше</Button>{" "}
           <Button type="button" variant="secondary" disabled={pending||i===draft.groups.length-1}
@@ -929,7 +954,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <h3>{editing?"Изменить правило":"Создать правило"}</h3>
           <p>Выберите событие, название задачи и ответственного. При необходимости добавьте условия, ожидание и согласование.
             Отключение правила запрещает новые исполнения; история сохраняется.</p>
-          <RuleFlow draft={{trigger,groups:conditions.map(group=>group.length),wait:executionWait,
+          <RuleFlow draft={{trigger,groups:conditions,wait:executionWait,
             approval:approvalMode,joinAny,firstApprover,secondApprover,subject,attempts:attemptLimit,enabled}}
             pending={pending}
             onFocus={step=>document.getElementById("automation-edit-"+step)?.focus()}
@@ -942,6 +967,17 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 next.splice(from,1);next.splice(to,0,group);
                 return next;
               });
+              changedRule();
+            }}
+            onCopy={index=>{
+              setConditions(old=>{
+                const group=old[index];if(!group)return old;
+                return [...old.slice(0,index+1),group.map(predicate=>({...predicate})),...old.slice(index+1)];
+              });
+              changedRule();
+            }}
+            onRemove={index=>{
+              setConditions(old=>old.length>1?old.filter((_,i)=>i!==index):old);
               changedRule();
             }}
             onAdd={step=>{

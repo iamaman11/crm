@@ -130,6 +130,17 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await groupOne.getByLabel("Значение условия").fill("1");
    await groupTwo.getByLabel("Факт",{exact:true}).selectOption({label:"Версия источника"});
    await groupTwo.getByLabel("Значение условия").fill("2");
+   await expect(graph.getByRole("list",{name:"Условия ветви 1",exact:true})).toContainText("Версия источника · Равно · 1");
+   await graph.getByRole("button",{name:"Копировать ветвь 1",exact:true}).click();
+   const groupThree=page.getByRole("group",{name:"Группа 3",exact:true});
+   await expect(groupTwo.getByLabel("Значение условия")).toHaveValue("1");
+   await expect(groupThree.getByLabel("Значение условия")).toHaveValue("2");
+   await groupTwo.getByLabel("Значение условия").fill("3");
+   await expect(groupOne.getByLabel("Значение условия")).toHaveValue("1");
+   await expect(graph.getByRole("list",{name:"Условия ветви 2",exact:true})).toContainText("Версия источника · Равно · 3");
+   await graph.getByRole("button",{name:"Удалить ветвь 2",exact:true}).click();
+   await expect(groupThree).toHaveCount(0);
+   await expect(groupTwo.getByLabel("Значение условия")).toHaveValue("2");
    await graph.getByRole("button",{name:"Переместить ветвь 2 раньше",exact:true}).click();
    await expect(groupOne.getByLabel("Значение условия")).toHaveValue("2");
    await graph.getByRole("group",{name:"Ветвь ИЛИ 1",exact:true}).dragTo(graph.getByRole("group",{name:"Ветвь ИЛИ 2",exact:true}));
