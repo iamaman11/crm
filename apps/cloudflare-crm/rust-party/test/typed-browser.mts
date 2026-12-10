@@ -4365,6 +4365,12 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceViewer.getByRole("list",{name:"Опубликованные версии"}).getByRole("button").first().click();
        await expect(workspaceViewer.getByRole("button",{name:"Восстановить в черновике"})).toHaveCount(0);
        await workspaceViewer.close();
+       await navigate("automation","Автоматизация");
+       const localizedGraph=page.getByRole("region",{name:"Schemat procesu",exact:true});
+       await expect(localizedGraph.getByRole("button",{name:"Dodaj gałąź warunków",exact:true})).toBeVisible();
+       await localizedGraph.getByRole("button",{name:"Dodaj gałąź warunków",exact:true}).click();
+       await expect(localizedGraph.getByRole("list",{name:"Warunki gałęzi 1",exact:true})).toContainText("Klient · Równe");
+       await navigate("admin-studio","Администрирование");
        await page.setViewportSize({width:390,height:844});
        assert.ok(await page.getByRole("region",{name:"Настройки рабочей области"}).evaluate(el=>el.getBoundingClientRect().width<=innerWidth+1));
        await workspaceForm.getByLabel("Название рабочей области").fill("CRM");

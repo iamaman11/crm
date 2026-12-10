@@ -10,6 +10,131 @@ import {taskHref} from "./routes";
 import {allMembers,humanMember} from "./memberCatalog";
 import {AccountPicker} from "./Pickers";
 
+// Localized presentation only. The server's typed values and persisted facts
+// are never translated or reinterpreted.
+const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Схема процесса":["Process diagram","Schemat procesu"],
+  "Будет активным после публикации":["Active after publication","Aktywny po publikacji"],
+  "Будет отключён после публикации":["Disabled after publication","Wyłączony po publikacji"],
+  "Нажмите узел, чтобы изменить его параметры. Схема отражает штатный исполняемый процесс, не отдельную программу.":["Select a node to edit its settings. The diagram represents the native executable process, not a separate program.","Wybierz węzeł, aby edytować ustawienia. Schemat przedstawia wykonywalny proces, a nie osobny program."],
+  "Палитра узлов":["Node palette","Paleta węzłów"],
+  "Добавить ветвь условий":["Add condition branch","Dodaj gałąź warunków"],
+  "Добавить ожидание":["Add wait","Dodaj oczekiwanie"],
+  "Добавить согласование":["Add approval","Dodaj zatwierdzanie"],
+  "Узел события":["Event node","Węzeł zdarzenia"],
+  "Узел решения":["Decision node","Węzeł decyzji"],
+  "Без дополнительных условий":["No additional conditions","Bez dodatkowych warunków"],
+  "Ветвь ИЛИ":["OR branch","Gałąź LUB"],
+  "условий И":["AND conditions","warunków I"],
+  "Условия ветви":["Branch conditions","Warunki gałęzi"],
+  "Источник":["Source","Źródło"],
+  "Копировать ветвь":["Copy branch","Kopiuj gałąź"],
+  "Удалить ветвь":["Remove branch","Usuń gałąź"],
+  "Переместить ветвь":["Move branch","Przenieś gałąź"],
+  "раньше":["earlier","wcześniej"],
+  "позже":["later","później"],
+  "Перетащите ветвь или используйте кнопки перемещения. Порядок проверок сохраняется; логика И/ИЛИ не меняется.":["Drag a branch or use the move buttons. Check order is preserved; AND/OR logic is unchanged.","Przeciągnij gałąź lub użyj przycisków przenoszenia. Kolejność sprawdzania jest zachowana; logika I/LUB pozostaje bez zmian."],
+  "Совпадение → продолжить":["Match → continue","Spełnione → kontynuuj"],
+  "Ложь или неизвестно → без действия":["False or unknown → no action","Fałsz lub nieznane → bez działania"],
+  "Условия допуска к исполнению (все применимые ограничения)":["Execution gates (all applicable constraints)","Warunki dopuszczenia do wykonania (wszystkie obowiązujące ograniczenia)"],
+  "Узел ожидания":["Wait node","Węzeł oczekiwania"],
+  "сек.":["sec.","s"],
+  "Без отдельного ожидания":["No separate wait","Bez osobnego oczekiwania"],
+  "Узел согласования":["Approval node","Węzeł zatwierdzania"],
+  "Без согласования":["No approval","Bez zatwierdzania"],
+  "Один согласующий":["One approver","Jeden zatwierdzający"],
+  "Последовательное согласование":["Sequential approval","Zatwierdzanie sekwencyjne"],
+  "Параллельное согласование":["Parallel approval","Zatwierdzanie równoległe"],
+  "Первый согласующий не выбран":["First approver not selected","Nie wybrano pierwszego zatwierdzającego"],
+  "Второй согласующий не выбран":["Second approver not selected","Nie wybrano drugiego zatwierdzającego"],
+  "Объединение ANY: одного достаточно":["ANY join: one is sufficient","Połączenie ANY: wystarczy jeden"],
+  "Объединение ALL: оба обязательны":["ALL join: both required","Połączenie ALL: wymagani obaj"],
+  "Последовательное одобрение":["Sequential approval","Zatwierdzanie sekwencyjne"],
+  "Одно одобрение":["Single approval","Jedno zatwierdzenie"],
+  "Отклонение или истечение → без действия":["Rejection or expiry → no action","Odrzucenie lub wygaśnięcie → bez działania"],
+  "Узел действия: создать задачу":["Action node: create task","Węzeł działania: utwórz zadanie"],
+  "Укажите название задачи":["Enter task title","Wpisz tytuł zadania"],
+  "Настроить повторы":["Configure retries","Skonfiguruj ponowienia"],
+  "Не более {n} попыток с исходной квитанцией.":["At most {n} attempts with the original receipt.","Maksymalnie {n} prób z pierwotnym potwierdzeniem."],
+  "Другие действия и произвольные связи не поддерживаются текущим механизмом исполнения. Повтор — штатная ограниченная попытка, а не произвольный цикл.":["Other actions and arbitrary connections are not supported by the current runtime. A retry is a bounded native attempt, not an arbitrary loop.","Inne działania i dowolne połączenia nie są obsługiwane przez bieżący mechanizm wykonawczy. Ponowienie jest ograniczoną próbą, a nie dowolną pętlą."],
+  "Взаимодействие создано":["Interaction created","Utworzono interakcję"],
+  "Сделка создана":["Deal created","Utworzono szansę sprzedaży"],
+  "Сделка изменена":["Deal changed","Zmieniono szansę sprzedaży"],
+  "Назначение обращения изменено":["Case assignment changed","Zmieniono przypisanie zgłoszenia"],
+  "Изменилась категория здоровья клиента":["Customer health band changed","Zmieniono kategorię kondycji klienta"],
+  "Владелец задачи изменён":["Task owner changed","Zmieniono właściciela zadania"],
+  "Задача просрочена":["Task overdue","Zadanie przeterminowane"],
+  "Расписание":["Schedule","Harmonogram"],
+  "Итог импорта данных":["Data import outcome","Wynik importu danych"],
+  "Неизвестный источник":["Unknown source","Nieznane źródło"],
+  "Клиент":["Account","Klient"],
+  "ID сделки":["Deal ID","ID szansy sprzedaży"],
+  "Версия источника":["Source version","Wersja źródła"],
+  "Вид изменения":["Change type","Typ zmiany"],
+  "Предыдущий этап":["Previous stage","Poprzedni etap"],
+  "Новый этап":["New stage","Nowy etap"],
+  "Предыдущий статус":["Previous status","Poprzedni status"],
+  "Новый статус":["New status","Nowy status"],
+  "Предыдущая категория":["Previous band","Poprzednia kategoria"],
+  "Новая категория":["New band","Nowa kategoria"],
+  "Предыдущий балл":["Previous score","Poprzednia ocena"],
+  "Новый балл":["New score","Nowa ocena"],
+  "Предыдущая очередь":["Previous queue","Poprzednia kolejka"],
+  "Новая очередь":["New queue","Nowa kolejka"],
+  "Предыдущий тип владельца":["Previous owner kind","Poprzedni typ właściciela"],
+  "Новый тип владельца":["New owner kind","Nowy typ właściciela"],
+  "Предыдущий сотрудник":["Previous staff member","Poprzedni pracownik"],
+  "Новый сотрудник":["New staff member","Nowy pracownik"],
+  "Предыдущая команда":["Previous team","Poprzedni zespół"],
+  "Новая команда":["New team","Nowy zespół"],
+  "Итог импорта":["Import outcome","Wynik importu"],
+  "Успешные строки":["Successful rows","Poprawne wiersze"],
+  "Отклонённые строки":["Rejected rows","Odrzucone wiersze"],
+  "Всего строк":["Total rows","Wszystkie wiersze"],
+  "Обработано строк":["Rows processed","Przetworzone wiersze"],
+  "Равно":["Equals","Równe"],
+  "Не равно":["Not equal","Różne"],
+  "Не меньше":["At least","Co najmniej"],
+  "Не больше":["At most","Co najwyżej"],
+  "Отсутствует":["Missing","Brak"],
+  "Присутствует":["Present","Obecne"],
+  "НЕ":["NOT","NIE"],
+  "Значение не задано":["Value not set","Nie ustawiono wartości"],
+  "Неизвестный факт":["Unknown fact","Nieznany fakt"],
+  "Неизвестное сравнение":["Unknown comparison","Nieznane porównanie"],
+  "Условия выполнены":["Conditions matched","Warunki spełnione"],
+  "Условия не выполнены":["Conditions not matched","Warunki niespełnione"],
+  "Недостаточно данных":["Insufficient data","Za mało danych"],
+  "Условия не оценивались":["Conditions not evaluated","Nie oceniono warunków"],
+  "Пошаговая трасса симуляции":["Step-by-step simulation trace","Ślad symulacji krok po kroku"],
+  "Результаты одного ответа сервера. Переключение шагов не повторяет запрос.":["Results from one server response. Changing steps does not repeat the request.","Wyniki jednej odpowiedzi serwera. Zmiana kroku nie ponawia żądania."],
+  "Шаг {n} из {total}:":["Step {n} of {total}:","Krok {n} z {total}:"],
+  "Предыдущий шаг":["Previous step","Poprzedni krok"],
+  "Следующий шаг":["Next step","Następny krok"],
+  "версия правила":["rule version","wersja reguły"],
+  "Синтетический вход":["Synthetic input","Dane syntetyczne"],
+  "Доступная исходная запись":["Accessible source record","Dostępny rekord źródłowy"],
+  "Правило отключено":["Rule disabled","Reguła wyłączona"],
+  "Источник не подходит":["Source ineligible","Źródło nie spełnia wymagań"],
+  "Источник принят для оценки":["Source eligible for evaluation","Źródło przyjęte do oceny"],
+  "Группа":["Group","Grupa"],
+  "Условие":["Condition","Warunek"],
+  "План действия":["Action plan","Plan działania"],
+  "Запланировано создание задачи:":["Task creation planned:","Zaplanowano utworzenie zadania:"],
+  "Действие не планируется.":["No action planned.","Nie zaplanowano działania."],
+  "Ожидание:":["Wait:","Oczekiwanie:"],
+  "нужно согласование":["approval required","wymagane zatwierdzenie"],
+  "без согласования":["no approval","bez zatwierdzania"],
+  "Эффект отсутствует.":["No effect.","Brak skutku."],
+  "Проверка полномочий и зависимостей приведена выше. Ни один шаг исполнения не выполнен.":["Authority and dependencies are shown above. No execution step has been performed.","Uprawnienia i zależności pokazano powyżej. Nie wykonano żadnego kroku procesu."],
+  "группа":["group","grupa"],
+};
+function processText(locale:string,source:string,parameters:Record<string,string>={}):string{
+  const variants=processTranslations[source];
+  const text=(locale==="en-GB"?variants?.[0]:locale==="pl-PL"?variants?.[1]:undefined)??source;
+  return text.replace(/\{([a-z]+)\}/g,(_,name:string)=>parameters[name]??"");
+}
+
 // Exhaustive presentation of the server's typed disposition, not a rule engine.
 function runDisposition(value:AutomationRunDisposition) {
   switch(value) {
@@ -157,7 +282,7 @@ const groupDraft=(group:NonNullable<AutomationRule["conditions"]>["anyOf"][numbe
     value:predicate.textOperand??predicate.integerOperand?.toString()??"",negate:predicate.negate})),
   ...(group.source?{source:{ruleId:group.source.ruleId,version:group.source.version,groupNumber:group.source.groupNumber}}:{})
 });
-const sourceLabel=(source:GroupSource)=>source.ruleId+" · v"+source.version.toString()+" · группа "+source.groupNumber;
+const sourceLabel=(source:GroupSource,locale="ru-RU")=>source.ruleId+" · v"+source.version.toString()+" · "+processText(locale,"группа")+" "+source.groupNumber;
 const newPredicate=():ConditionDraft=>({field:Field.ACCOUNT_ID,operator:Op.EQUAL,value:"",negate:false});
 const presence=(operator:Op)=>operator===Op.IS_MISSING||operator===Op.IS_PRESENT;
 const healthScoreField=(field:Field)=>field===Field.PREVIOUS_HEALTH_SCORE||field===Field.CURRENT_HEALTH_SCORE;
@@ -186,10 +311,13 @@ const conditionFieldLabels:Partial<Record<Field,string>>={
   [Field.IMPORT_INVALID_ROWS]:"Отклонённые строки",[Field.IMPORT_TOTAL_ROWS]:"Всего строк",
   [Field.IMPORT_CHECKPOINT]:"Обработано строк",
 };
-function conditionDescription(field:Field,operator:Op,value:string,negate:boolean){
-  const fact=conditionFieldLabels[field]??("Неизвестный факт "+String(field));
-  const comparison=conditionOperators(field).find(op=>op.value===operator)?.label??("Неизвестное сравнение "+String(operator));
-  return (negate?"НЕ ":"")+fact+" · "+comparison+(presence(operator)?"":" · "+(value||"Значение не задано"));
+function conditionDescription(field:Field,operator:Op,value:string,negate:boolean,locale="ru-RU"){
+  const tr=(source:string)=>processText(locale,source);
+  const fieldLabel=conditionFieldLabels[field];
+  const fact=fieldLabel?tr(fieldLabel):tr("Неизвестный факт")+" "+String(field);
+  const label=conditionOperators(field).find(op=>op.value===operator)?.label;
+  const comparison=label?tr(label):tr("Неизвестное сравнение")+" "+String(operator);
+  return (negate?tr("НЕ")+" ":"")+fact+" · "+comparison+(presence(operator)?"":" · "+(value||tr("Значение не задано")));
 }
 
 // Read the exact published group via the original typed owner. No form
@@ -291,7 +419,8 @@ function RuleRevisionComparison({current,canWrite,pending,onRestore,onClone}:{cu
   canWrite:boolean;pending:boolean;onRestore:(revision:AutomationRule)=>void;onClone:(revision:AutomationRule)=>void}) {
   const [open,setOpen]=useState(false);
   return <section aria-label="Версии правила">
-    <Button type="button" variant="secondary" aria-expanded={open} onClick={()=>setOpen(!open)}>{open?"Скрыть сравнение":"Сравнить версии"}</Button>
+    <button type="button" className="crm-button crm-button-secondary" aria-expanded={open}
+      onClick={()=>setOpen(value=>!value)}>{open?"Скрыть сравнение":"Сравнить версии"}</button>
     {open&&<RuleRevisionPicker current={current} canWrite={canWrite} pending={pending}
       onRestore={onRestore} onClone={onClone}/>}
   </section>;
@@ -378,86 +507,87 @@ function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
 type FlowStep="source"|"conditions"|"wait"|"approval"|"task"|"retry";
 type FlowDraft={trigger:AutomationTrigger;groups:GroupDraft[];wait:string;approval:AutomationApprovalMode;
   joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;attempts:string;enabled:boolean};
-function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,pending}:{draft:FlowDraft;onFocus:(step:FlowStep)=>void;
+function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,pending,locale}:{draft:FlowDraft;locale:string;onFocus:(step:FlowStep)=>void;
   onAdd:(step:"conditions"|"wait"|"approval")=>void;onMove:(from:number,to:number)=>void;
   onCopy:(index:number)=>void;onRemove:(index:number)=>void;pending:boolean}) {
+  const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const dragged=useRef<number|undefined>(undefined);
   const move=(from:number,to:number)=>{if(!pending&&from!==to&&from>=0&&to>=0&&from<draft.groups.length&&to<draft.groups.length)onMove(from,to);};
   const tile={border:"1px solid currentColor",borderRadius:8,padding:12,minWidth:0,overflowWrap:"anywhere" as const};
   const arrow=<div aria-hidden="true" style={{textAlign:"center",fontSize:"1.25rem"}}>↓</div>;
   const lanes={display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%, 12rem),1fr))",gap:8};
   const gated=draft.approval!==AutomationApprovalMode.UNSPECIFIED;
-  return <section aria-label="Схема процесса" style={{minWidth:0,marginBlock:12}}>
-    <h4>Схема процесса</h4>
-    <p>{draft.enabled?"Будет активным после публикации":"Будет отключён после публикации"} ·
-      Нажмите узел, чтобы изменить его параметры. Схема отражает штатный исполняемый процесс, не отдельную программу.</p>
-    <div role="group" aria-label="Палитра узлов" style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-      <Button type="button" variant="secondary" onClick={()=>onAdd("conditions")}>Добавить ветвь условий</Button>
-      <Button type="button" variant="secondary" onClick={()=>onAdd("wait")}>Добавить ожидание</Button>
-      <Button type="button" variant="secondary" onClick={()=>onAdd("approval")}>Добавить согласование</Button>
+  return <section lang={locale} aria-label={tr("Схема процесса")} style={{minWidth:0,marginBlock:12}}>
+    <h4>{tr("Схема процесса")}</h4>
+    <p>{draft.enabled?tr("Будет активным после публикации"):tr("Будет отключён после публикации")} ·
+      {tr("Нажмите узел, чтобы изменить его параметры. Схема отражает штатный исполняемый процесс, не отдельную программу.")}</p>
+    <div role="group" aria-label={tr("Палитра узлов")} style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+      <Button type="button" variant="secondary" onClick={()=>onAdd("conditions")}>{tr("Добавить ветвь условий")}</Button>
+      <Button type="button" variant="secondary" onClick={()=>onAdd("wait")}>{tr("Добавить ожидание")}</Button>
+      <Button type="button" variant="secondary" onClick={()=>onAdd("approval")}>{tr("Добавить согласование")}</Button>
     </div>
     <div style={{...tile,textAlign:"center"}}>
-      <Button type="button" variant="secondary" onClick={()=>onFocus("source")}>Узел события</Button>
-      <p>{triggerLabel(draft.trigger)}</p>
+      <Button type="button" variant="secondary" onClick={()=>onFocus("source")}>{tr("Узел события")}</Button>
+      <p>{tr(triggerLabel(draft.trigger))}</p>
     </div>
     {arrow}
     <div style={tile}>
-      <Button type="button" variant="secondary" onClick={()=>onFocus("conditions")}>Узел решения</Button>
-      {draft.groups.length===0?<p>Без дополнительных условий</p>:<div style={lanes}>
+      <Button type="button" variant="secondary" onClick={()=>onFocus("conditions")}>{tr("Узел решения")}</Button>
+      {draft.groups.length===0?<p>{tr("Без дополнительных условий")}</p>:<div style={lanes}>
         {draft.groups.map((group,i)=><div key={i} style={tile}
-          role="group" aria-label={"Ветвь ИЛИ "+(i+1)}
+          role="group" aria-label={tr("Ветвь ИЛИ")+" "+(i+1)}
           draggable={!pending&&draft.groups.length>1}
           onDragStart={event=>{if(pending)return;dragged.current=i;event.dataTransfer.effectAllowed="move";event.dataTransfer.setData("text/plain",String(i));}}
           onDragEnd={()=>{dragged.current=undefined;}}
           onDragOver={event=>{if(!pending&&dragged.current!==undefined){event.preventDefault();event.dataTransfer.dropEffect="move";}}}
           onDrop={event=>{const from=dragged.current;dragged.current=undefined;if(from===undefined||pending)return;event.preventDefault();move(from,i);}}>
-          <p>Ветвь ИЛИ {i+1}: {group.predicates.length} условий И</p>
-          {group.source&&<p>Источник: {sourceLabel(group.source)}</p>}
-          <ul aria-label={"Условия ветви "+(i+1)}>{group.predicates.map((predicate,j)=><li key={j}>
-            {conditionDescription(predicate.field,predicate.operator,predicate.value,predicate.negate)}
+          <p>{tr("Ветвь ИЛИ")} {i+1}: {group.predicates.length} {tr("условий И")}</p>
+          {group.source&&<p>{tr("Источник")}: {sourceLabel(group.source,locale)}</p>}
+          <ul aria-label={tr("Условия ветви")+" "+(i+1)}>{group.predicates.map((predicate,j)=><li key={j}>
+            {conditionDescription(predicate.field,predicate.operator,predicate.value,predicate.negate,locale)}
           </li>)}</ul>
           <Button type="button" variant="secondary" disabled={pending}
-            onClick={()=>onCopy(i)}>Копировать ветвь {i+1}</Button>{" "}
+            onClick={()=>onCopy(i)}>{tr("Копировать ветвь")} {i+1}</Button>{" "}
           <Button type="button" variant="secondary" disabled={pending||draft.groups.length===1}
-            onClick={()=>onRemove(i)}>Удалить ветвь {i+1}</Button>{" "}
+            onClick={()=>onRemove(i)}>{tr("Удалить ветвь")} {i+1}</Button>{" "}
           <Button type="button" variant="secondary" disabled={pending||i===0}
-            onClick={()=>move(i,i-1)}>Переместить ветвь {i+1} раньше</Button>{" "}
+            onClick={()=>move(i,i-1)}>{tr("Переместить ветвь")} {i+1} {tr("раньше")}</Button>{" "}
           <Button type="button" variant="secondary" disabled={pending||i===draft.groups.length-1}
-            onClick={()=>move(i,i+1)}>Переместить ветвь {i+1} позже</Button>
+            onClick={()=>move(i,i+1)}>{tr("Переместить ветвь")} {i+1} {tr("позже")}</Button>
         </div>)}
       </div>}
-      {draft.groups.length>1&&<p>Перетащите ветвь или используйте кнопки перемещения. Порядок проверок сохраняется; логика И/ИЛИ не меняется.</p>}
+      {draft.groups.length>1&&<p>{tr("Перетащите ветвь или используйте кнопки перемещения. Порядок проверок сохраняется; логика И/ИЛИ не меняется.")}</p>}
       <div style={lanes}>
-        <p>Совпадение → продолжить</p>
-        <p>Ложь или неизвестно → без действия</p>
+        <p>{tr("Совпадение → продолжить")}</p>
+        <p>{tr("Ложь или неизвестно → без действия")}</p>
       </div>
     </div>
     {arrow}
     <div style={tile}>
-      <p>Условия допуска к исполнению (все применимые ограничения)</p>
+      <p>{tr("Условия допуска к исполнению (все применимые ограничения)")}</p>
       <div style={lanes}>
-        <div style={tile}><Button type="button" variant="secondary" onClick={()=>onFocus("wait")}>Узел ожидания</Button>
-          <p>{Number(draft.wait)>0?draft.wait+" сек.":"Без отдельного ожидания"}</p></div>
-        <div style={tile}><Button type="button" variant="secondary" onClick={()=>onFocus("approval")}>Узел согласования</Button>
-          <p>{gated?approvalModeLabel(draft.approval):"Без согласования"}</p>
+        <div style={tile}><Button type="button" variant="secondary" onClick={()=>onFocus("wait")}>{tr("Узел ожидания")}</Button>
+          <p>{Number(draft.wait)>0?draft.wait+" "+tr("сек."):tr("Без отдельного ожидания")}</p></div>
+        <div style={tile}><Button type="button" variant="secondary" onClick={()=>onFocus("approval")}>{tr("Узел согласования")}</Button>
+          <p>{gated?tr(approvalModeLabel(draft.approval)):tr("Без согласования")}</p>
           {gated&&<><div style={draft.approval===AutomationApprovalMode.PARALLEL?lanes:{display:"grid",gap:8}}>
-            <div style={tile}>{draft.firstApprover||"Первый согласующий не выбран"}</div>
+            <div style={tile}>{draft.firstApprover||tr("Первый согласующий не выбран")}</div>
             {draft.approval!==AutomationApprovalMode.SINGLE&&<div style={tile}>
-              {draft.secondApprover||"Второй согласующий не выбран"}</div>}
-          </div><p>{draft.approval===AutomationApprovalMode.PARALLEL?(draft.joinAny?"Объединение ANY: одного достаточно":"Объединение ALL: оба обязательны"):
-            draft.approval===AutomationApprovalMode.SERIAL?"Последовательное одобрение":"Одно одобрение"}</p>
-          <p>Отклонение или истечение → без действия</p></>}
+              {draft.secondApprover||tr("Второй согласующий не выбран")}</div>}
+          </div><p>{draft.approval===AutomationApprovalMode.PARALLEL?(draft.joinAny?tr("Объединение ANY: одного достаточно"):tr("Объединение ALL: оба обязательны")):
+            draft.approval===AutomationApprovalMode.SERIAL?tr("Последовательное одобрение"):tr("Одно одобрение")}</p>
+          <p>{tr("Отклонение или истечение → без действия")}</p></>}
         </div>
       </div>
     </div>
     {arrow}
     <div style={tile}>
-      <Button type="button" variant="secondary" onClick={()=>onFocus("task")}>Узел действия: создать задачу</Button>
-      <p>{draft.subject||"Укажите название задачи"}</p>
-      <Button type="button" variant="secondary" onClick={()=>onFocus("retry")}>Настроить повторы</Button>
-      <p>Не более {Number(draft.attempts)>0?draft.attempts:"5"} попыток с исходной квитанцией.</p>
+      <Button type="button" variant="secondary" onClick={()=>onFocus("task")}>{tr("Узел действия: создать задачу")}</Button>
+      <p>{draft.subject||tr("Укажите название задачи")}</p>
+      <Button type="button" variant="secondary" onClick={()=>onFocus("retry")}>{tr("Настроить повторы")}</Button>
+      <p>{tr("Не более {n} попыток с исходной квитанцией.",{n:Number(draft.attempts)>0?draft.attempts:"5"})}</p>
     </div>
-    <p>Другие действия и произвольные связи не поддерживаются текущим механизмом исполнения. Повтор — штатная ограниченная попытка, а не произвольный цикл.</p>
+    <p>{tr("Другие действия и произвольные связи не поддерживаются текущим механизмом исполнения. Повтор — штатная ограниченная попытка, а не произвольный цикл.")}</p>
   </section>;
 }
 function simulationOutcome(value:AutomationConditionOutcome) {
@@ -474,34 +604,35 @@ type SimulationRule=Pick<AutomationRule,"ruleId"|"version"|"trigger"|"scheduleSt
 
 // The trace presents returned evaluator evidence; it never evaluates predicates
 // or infers whether a real approval, wait or Task write has been performed.
-function SimulationTrace({result,rule}:{result:SimulateAutomationRuleResponse;rule:SimulationRule}){
+function SimulationTrace({result,rule,locale}:{result:SimulateAutomationRuleResponse;rule:SimulationRule;locale:string}){
+  const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const [step,setStep]=useState(0);
   const labels=rule.conditionLabels??rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>
-    conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate)))??[];
+    conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate,locale)))??[];
   const steps=[
-    {title:"Источник",content:<p>{triggerLabel(rule.trigger)} · версия правила {result.version.toString()} · {result.synthetic?"Синтетический вход":"Доступная исходная запись"}. {result.eligibility===AutomationSimulationEligibility.RULE_DISABLED?"Правило отключено":result.eligibility===AutomationSimulationEligibility.SOURCE_INELIGIBLE?"Источник не подходит":"Источник принят для оценки"}</p>},
+    {title:tr("Источник"),content:<p>{tr(triggerLabel(rule.trigger))} · {tr("версия правила")} {result.version.toString()} · {result.synthetic?tr("Синтетический вход"):tr("Доступная исходная запись")}. {result.eligibility===AutomationSimulationEligibility.RULE_DISABLED?tr("Правило отключено"):result.eligibility===AutomationSimulationEligibility.SOURCE_INELIGIBLE?tr("Источник не подходит"):tr("Источник принят для оценки")}</p>},
     ...result.conditionEvidence.map((group,index)=>({
-      title:"Группа "+(index+1),
+      title:tr("Группа")+" "+(index+1),
       content:<ol>{group.predicateOutcomes.map((outcome,predicateIndex)=><li key={predicateIndex}>
-        {labels[index]?.[predicateIndex]??("Условие "+(predicateIndex+1))}: {simulationOutcome(outcome)}
+        {labels[index]?.[predicateIndex]??(tr("Условие")+" "+(predicateIndex+1))}: {tr(simulationOutcome(outcome))}
       </li>)}</ol>
     })),
-    {title:"План действия",content:<>
-      <p>{result.actionPlanned?"Запланировано создание задачи: "+result.taskSubject+" · "+result.assigneeEmail:"Действие не планируется."}</p>
-      <p>{result.actionPlanned?"Ожидание: "+result.waitAfterSeconds.toString()+" сек. · "+(result.approvalRequired?"нужно согласование":"без согласования"):"Эффект отсутствует."}</p>
-      <p>Проверка полномочий и зависимостей приведена выше. Ни один шаг исполнения не выполнен.</p>
+    {title:tr("План действия"),content:<>
+      <p>{result.actionPlanned?tr("Запланировано создание задачи:")+" "+result.taskSubject+" · "+result.assigneeEmail:tr("Действие не планируется.")}</p>
+      <p>{result.actionPlanned?tr("Ожидание:")+" "+result.waitAfterSeconds.toString()+" "+tr("сек.")+" · "+(result.approvalRequired?tr("нужно согласование"):tr("без согласования")):tr("Эффект отсутствует.")}</p>
+      <p>{tr("Проверка полномочий и зависимостей приведена выше. Ни один шаг исполнения не выполнен.")}</p>
     </>}
   ];
   const current=steps[step]??steps[0];
-  return <section aria-label="Пошаговая трасса симуляции">
-    <h4>Пошаговая трасса симуляции</h4>
-    <p>Результаты одного ответа сервера. Переключение шагов не повторяет запрос.</p>
+  return <section lang={locale} aria-label={tr("Пошаговая трасса симуляции")}>
+    <h4>{tr("Пошаговая трасса симуляции")}</h4>
+    <p>{tr("Результаты одного ответа сервера. Переключение шагов не повторяет запрос.")}</p>
     <div aria-live="polite">
-      <p>Шаг {step+1} из {steps.length}: <strong>{current?.title}</strong></p>
+      <p>{tr("Шаг {n} из {total}:",{n:String(step+1),total:String(steps.length)})} <strong>{current?.title}</strong></p>
       {current?.content}
     </div>
-    <Button type="button" variant="secondary" disabled={step===0} onClick={()=>setStep(value=>Math.max(0,value-1))}>Предыдущий шаг</Button>{" "}
-    <Button type="button" variant="secondary" disabled={step>=steps.length-1} onClick={()=>setStep(value=>Math.min(steps.length-1,value+1))}>Следующий шаг</Button>
+    <Button type="button" variant="secondary" disabled={step===0} onClick={()=>setStep(value=>Math.max(0,value-1))}>{tr("Предыдущий шаг")}</Button>{" "}
+    <Button type="button" variant="secondary" disabled={step>=steps.length-1} onClick={()=>setStep(value=>Math.min(steps.length-1,value+1))}>{tr("Следующий шаг")}</Button>
   </section>;
 }
 
@@ -522,7 +653,7 @@ function DefinitionDependencies({rule}:{rule:AutomationRule}){
     <p>Валидация не исполняет действие и не предоставляет дополнительных прав.</p>
   </section>;
 }
-function RuleSimulation({rule,interactionId,draft}:{rule:SimulationRule;interactionId:string;draft?:RuleDraftInput}) {
+function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;interactionId:string;draft?:RuleDraftInput;locale:string}) {
   const interaction=rule.trigger===AutomationTrigger.INTERACTION_CREATED;
   const changed=rule.trigger===AutomationTrigger.DEAL_CHANGED;
   const deal=changed||rule.trigger===AutomationTrigger.DEAL_CREATED;
@@ -664,13 +795,13 @@ function RuleSimulation({rule,interactionId,draft}:{rule:SimulationRule;interact
           {result.assigneeActive?" исполнитель активен":" исполнитель недоступен"} ·
           {result.approversActive?" согласующие доступны":" согласующий недоступен"}.</p>
         <p>Результат не является разрешением на исполнение. Реальный запуск заново проверит права и источник.</p>
-        <SimulationTrace result={result} rule={rule}/>
+        <SimulationTrace result={result} rule={rule} locale={locale}/>
       </div>}
     </form>}
   </section>;
 }
 
-export function AutomationScreen({initialInteractionId="",initialScheduleAccountId=""}:{initialInteractionId?:string;initialScheduleAccountId?:string}) {
+export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",locale="ru-RU"}:{initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string}) {
   const [ruleCursor,setRuleCursor]=useState("");
   const [runCursor,setRunCursor]=useState("");
   const [editing,setEditing]=useState<AutomationRule>();
@@ -882,7 +1013,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         </>}
         <RuleRevisionComparison key={"revision:"+rule.ruleId+":"+rule.version.toString()} current={rule} canWrite={isAdmin} pending={pending}
           onRestore={revision=>beginEdit(revision,"restore",rule)} onClone={revision=>beginEdit(revision,"clone")}/>
-        <RuleSimulation key={"simulation:"+rule.ruleId+":"+rule.version.toString()} rule={rule} interactionId={interactionId}/>
+        <RuleSimulation key={"simulation:"+rule.ruleId+":"+rule.version.toString()} rule={rule} interactionId={interactionId} locale={locale}/>
         <p><Button variant="secondary" disabled={runs.busy} onClick={()=>{
           setRunFilter(rule.ruleId);setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");
         }}>История этого правила</Button></p>
@@ -1034,7 +1165,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           }
           if(intent==="simulate"){
             setPreviewDraft({rule:{ruleId:id,version:editing?.version??0n,trigger,scheduleStartMillis:scheduled?BigInt(scheduleMillis):0n,
-              conditionLabels:conditions.map(group=>group.predicates.map(predicate=>conditionDescription(predicate.field,predicate.operator,predicate.value.trim(),predicate.negate)))},input});
+              conditionLabels:conditions.map(group=>group.predicates.map(predicate=>conditionDescription(predicate.field,predicate.operator,predicate.value.trim(),predicate.negate,locale)))},input});
             return;
           }
           setPreviewDraft(undefined);
@@ -1050,7 +1181,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <h3>{editing?"Изменить правило":"Создать правило"}</h3>
           <p>Выберите событие, название задачи и ответственного. При необходимости добавьте условия, ожидание и согласование.
             Отключение правила запрещает новые исполнения; история сохраняется.</p>
-          <RuleFlow draft={{trigger,groups:conditions,wait:executionWait,
+          <RuleFlow locale={locale} draft={{trigger,groups:conditions,wait:executionWait,
             approval:approvalMode,joinAny,firstApprover,secondApprover,subject,attempts:attemptLimit,enabled}}
             pending={pending}
             onFocus={step=>document.getElementById("automation-edit-"+step)?.focus()}
@@ -1336,7 +1467,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           </section>}
         </form>
         {previewDraft&&<RuleSimulation key={previewDraft.rule.ruleId+":"+previewDraft.rule.version.toString()}
-          rule={previewDraft.rule} draft={previewDraft.input} interactionId={interactionId}/>}
+          rule={previewDraft.rule} draft={previewDraft.input} interactionId={interactionId} locale={locale}/>}
       </>}
       <MutationNotice state={draftMutation}/>
       <MutationNotice state={ruleMutation}/>

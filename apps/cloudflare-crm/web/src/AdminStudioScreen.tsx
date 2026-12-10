@@ -177,7 +177,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
   return <section aria-label="Настройки рабочей области" style={{minWidth:0,overflowWrap:"anywhere"}}>
     <p>Текущая версия: {current.version.toString()} · {original.workspaceName} · {original.formatLocale} · {homeLabels[original.homeSection]??original.homeSection} · {navigationLabels[original.navigationProfile]??original.navigationProfile}</p>
     {current.publishedBy&&<p>Автор: {current.publishedBy} · ID публикации: {current.publicationRequestId}</p>}
-    <p>Локаль определяет формат дат, не перевод текста интерфейса. Стартовый раздел применяется при открытии CRM без явной ссылки.</p>
+    <p>Локаль определяет формат дат и язык схемы автоматизации и пошаговой трассы. Остальной интерфейс пока на русском. Стартовый раздел применяется при открытии CRM без явной ссылки.</p>
     <Button variant="secondary" disabled={pending||previewBusy||historyBusy} onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button>
     <fieldset style={{minInlineSize:0}}>
       <legend>История публикаций</legend>
