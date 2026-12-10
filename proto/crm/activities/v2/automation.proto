@@ -434,6 +434,9 @@ message AutomationRun {
   bool condition_evidence_available = 34;
   repeated AutomationConditionGroupEvidence condition_evidence = 35;
   AutomationImportResult import_result = 36;
+  // Original persisted request identity digest, not a digest of every source
+  // fact or the final Task receipt. Empty when historical evidence is unavailable.
+  string original_intent_digest = 37;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;

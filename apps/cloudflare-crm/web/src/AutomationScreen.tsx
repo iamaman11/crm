@@ -1414,6 +1414,17 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         {run.importResult&&<p>Импорт {run.sourceRecordId}: {run.importResult.outcome==="completed"?"Успешно":run.importResult.outcome==="partial"?"Частично":run.importResult.outcome==="rejected"?"Все строки отклонены":"Отменён"} · успешно {run.importResult.succeededRows.toString()} · отклонено {run.importResult.invalidRows.toString()} · всего {run.importResult.totalRows.toString()} · обработано {run.importResult.checkpoint.toString()}</p>}
         {run.sourceType===AutomationTrigger.SCHEDULE_DUE&&<p>Такт UTC: {new Date(Number(run.sourceVersion)).toISOString()}</p>}
         <p>Оригинальный запрос: {run.originalRequestId}</p>
+        <details>
+          <summary>Доказательства исходного запуска</summary>
+          <dl>
+            <div><dt>Инициатор</dt><dd>{run.requestedBy||"Не сохранён"}</dd></div>
+            <div><dt>ID события</dt><dd>{run.sourceEventId}</dd></div>
+            <div><dt>Создан</dt><dd>{run.createdAtUnixMillis>0n?dateMillisText(Number(run.createdAtUnixMillis)):"Не сохранено"}</dd></div>
+            <div><dt>Подтверждён</dt><dd>{run.completedAtUnixMillis>0n?dateMillisText(Number(run.completedAtUnixMillis)):"Нет отметки подтверждения"}</dd></div>
+            <div><dt>SHA-256 исходного намерения</dt><dd>{run.originalIntentDigest||"Историческое доказательство отсутствует"}</dd></div>
+          </dl>
+          <p>Хеш фиксирует исходное намерение запуска, а не все значения источника. Содержимое исходного запроса и ключ повторного исполнения не раскрываются.</p>
+        </details>
         {gate&&<section aria-label="Согласование запуска">
           <h3>{approvalStatusLabel(gate.status)}</h3>
           <p>Согласуемая задача: {gate.pinnedSubject} · Исполнитель: {gate.pinnedAssigneeEmail}</p>

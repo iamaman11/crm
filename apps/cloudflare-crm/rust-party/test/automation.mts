@@ -1350,6 +1350,14 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(simulatedYes.body.conditionEvidence,matched.conditionEvidence);
    assert.deepEqual(simulatedNo.body.conditionEvidence,skipped.conditionEvidence);
    assert.equal(matched.status,2);
+   const intentEvidence=await sql("SELECT run_request_digest,requested_by,original_request_id,created_at_unix_millis,completed_at_unix_millis FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",yes,dealId);
+   assert.equal(intentEvidence.length,1);
+   assert.match(matched.originalIntentDigest,/^[a-f0-9]{64}$/);
+   assert.equal(matched.originalIntentDigest,intentEvidence[0]?.run_request_digest);
+   assert.equal(matched.requestedBy,intentEvidence[0]?.requested_by);
+   assert.equal(matched.originalRequestId,intentEvidence[0]?.original_request_id);
+   assert.equal(matched.createdAtUnixMillis,BigInt(Number(intentEvidence[0]?.created_at_unix_millis)));
+   assert.equal(matched.completedAtUnixMillis,BigInt(Number(intentEvidence[0]?.completed_at_unix_millis)));
    assert.equal(matched.conditionEvidenceAvailable,true);
    assert.deepEqual(matched.conditionEvidence.map(group=>group.predicateOutcomes),[[1],[2,1]]);
    assert.equal(skipped.conditionEvidenceAvailable,true);
@@ -1417,7 +1425,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    await reloadAutomationWorker();
    await tick();
    assert.deepEqual(await evidenceRows(),evidenceBefore);
-   assert.deepEqual((await get(yes)).body.run?.conditionEvidence,matched.conditionEvidence);
+   const afterReload=(await get(yes)).body.run;
+   assert.deepEqual(afterReload?.conditionEvidence,matched.conditionEvidence);
+   assert.equal(afterReload?.originalIntentDigest,matched.originalIntentDigest);
+   assert.equal(afterReload?.originalRequestId,matched.originalRequestId);
    assert.deepEqual((await get(no)).body.run?.conditionEvidence,skipped.conditionEvidence);
    assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
      ruleId:unknownRule,interactionId:sourceId

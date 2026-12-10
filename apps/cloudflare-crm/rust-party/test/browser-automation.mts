@@ -82,6 +82,11 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await page.getByRole("heading",{name:"Задача подтверждена",exact:true}).waitFor();
    await page.getByText("Попыток исполнения: 1 из 5",{exact:true}).waitFor();
    const historyFilter=page.getByRole("region",{name:"История автоматизации"});
+   const proof=await sql("SELECT run_request_digest,requested_by FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?",tenantA,autoTaskId);
+   assert.equal(proof.length,1);assert.match(String(proof[0]?.run_request_digest),/^[a-f0-9]{64}$/);
+   await historyFilter.getByText("Доказательства исходного запуска",{exact:true}).click();
+   await expect(historyFilter.getByText(String(proof[0]?.run_request_digest),{exact:true})).toBeVisible();
+   await expect(historyFilter.getByText(String(proof[0]?.requested_by),{exact:true})).toBeVisible();
    const summary=historyFilter.getByRole("region",{name:"Сводка запусков"});
    await expect(summary.getByText("Всего запусков",{exact:true}).locator("..").getByRole("definition")).toHaveText("1");
    await historyFilter.getByLabel("Статус запуска").selectOption("3");

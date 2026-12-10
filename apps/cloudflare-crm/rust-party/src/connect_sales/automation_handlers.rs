@@ -1621,6 +1621,16 @@ impl AutomationV2Service {
             status: status.into(),
             requested_by: row.requested_by.clone(),
             original_request_id: row.original_request_id.clone(),
+            original_intent_digest: if row.run_request_digest.len() == 64
+                && row
+                    .run_request_digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            {
+                row.run_request_digest.clone()
+            } else {
+                String::new()
+            },
             task_request_id: row.task_request_id.clone().unwrap_or_default(),
             created_at_unix_millis: row.created_at_unix_millis,
             completed_at_unix_millis: row.completed_at_unix_millis.unwrap_or_default(),
