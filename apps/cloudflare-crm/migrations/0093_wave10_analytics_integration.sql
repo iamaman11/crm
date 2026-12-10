@@ -59,16 +59,16 @@ CREATE TRIGGER crm_sales_bridge_context_no_update BEFORE UPDATE ON crm_sales_per
  BEGIN SELECT RAISE(ABORT,'SALES_FORECAST_BRIDGE_CONTEXT_IMMUTABLE'); END;
 -- One-way revocation of a named recipient; original report and evidence stay frozen.
 CREATE TABLE crm_sales_performance_recipient_revocations (
- tenant TEXT NOT NULL, report_id TEXT NOT NULL,
+ tenant TEXT NOT NULL, report_id TEXT NOT NULL, recipient_email TEXT NOT NULL,
  reason TEXT NOT NULL CHECK(length(trim(reason)) BETWEEN 1 AND 500),
  actor TEXT NOT NULL, request_id TEXT NOT NULL,
  idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120),
  idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
- PRIMARY KEY(tenant,report_id), UNIQUE(tenant,idem_key),
+ PRIMARY KEY(tenant,report_id,recipient_email), UNIQUE(tenant,idem_key),
  FOREIGN KEY(tenant,report_id) REFERENCES crm_sales_performance_reports(tenant,id)
 );
 CREATE TRIGGER crm_sales_report_revoke_guard BEFORE INSERT ON crm_sales_performance_recipient_revocations BEGIN
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_sales_performance_reports r WHERE r.tenant=NEW.tenant AND r.id=NEW.report_id AND json_extract(r.state,'$.recipient_email') IS NOT NULL)
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM crm_sales_performance_reports r WHERE r.tenant=NEW.tenant AND r.id=NEW.report_id AND (json_extract(r.state,'$.recipient_email')=NEW.recipient_email OR EXISTS(SELECT 1 FROM json_each(r.state,'$.recipients') x WHERE json_extract(x.value,'$.email')=NEW.recipient_email)))
  OR EXISTS(SELECT 1 FROM crm_sales_performance_reports r WHERE r.tenant=NEW.tenant AND r.idem_key=NEW.idem_key)
  THEN RAISE(ABORT,'SALES_REPORT_RECIPIENT_REVOKE_CONFLICT') END;
 END;

@@ -472,6 +472,7 @@ mod tests {
             admin_only: false,
             recipient_email: None,
             recipient_member_version: None,
+            recipients: Vec::new(),
         }
     }
 

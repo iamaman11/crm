@@ -647,7 +647,7 @@ impl SalesV2Service {
                     }
                 }
                 .into(),
-                baseline: Some(Self::report_wire(baseline)?).into(),
+                baseline: Some(self.visible_report_wire(baseline)?).into(),
                 forecast_bridge: forecast_bridge.into(),
                 delta: delta
                     .map(|d| sale_wire::SalesPerformanceDelta {
@@ -675,22 +675,24 @@ impl SalesV2Service {
         } else {
             None
         };
-        let revocation = if self.admin {
-            sales_performance::recipient_revocation(&db, &self.tenant, &id, None)
+        let revocations = if self.admin {
+            sales_performance::recipient_revocations(&db, &self.tenant, &id, None)
                 .await
                 .map_err(|_| ConnectError::unavailable("SALES_REPORT_RECIPIENT_READ_FAILED"))?
         } else {
-            None
+            Vec::new()
         };
         let confirmed_mutation = match receipt_key(input.receipt_idempotency_key.as_deref())? {
             None => None,
             Some(key) => {
                 let revoked = if self.admin {
-                    sales_performance::recipient_revocation(&db, &self.tenant, &id, Some(key))
+                    sales_performance::recipient_revocations(&db, &self.tenant, &id, Some(key))
                         .await
                         .map_err(|_| {
                             ConnectError::unavailable("SALES_REPORT_RECIPIENT_READ_FAILED")
                         })?
+                        .into_iter()
+                        .next()
                 } else {
                     None
                 };
@@ -778,7 +780,7 @@ impl SalesV2Service {
         .await
         .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_FORECAST_READ_FAILED"))?;
         Ok(sale_wire::GetSalesPerformanceReportResponse {
-            report: Some(Self::report_wire(report)?).into(),
+            report: Some(self.visible_report_wire(report)?).into(),
             confirmed_mutation: confirmed_mutation.into(),
             actual_history_available,
             actual_facts,
@@ -789,7 +791,18 @@ impl SalesV2Service {
                 .collect::<std::result::Result<Vec<_>, _>>()?,
             forecast_next: next,
             comparison: comparison.into(),
-            recipient_revocation: revocation.map(Self::recipient_revocation_wire).into(),
+            recipient_revocation: revocations.first().map(|r| sale_wire::SalesReportRecipientRevocation {
+                report_id: r.report_id.clone(),
+                recipient_email: r.recipient_email.clone(),
+                reason: r.reason.clone(),
+                actor: r.actor.clone(),
+                original_request_id: r.request_id.clone(),
+                ..Default::default()
+            }).into(),
+            recipient_revocations: revocations
+                .into_iter()
+                .map(Self::recipient_revocation_wire)
+                .collect(),
             ..Default::default()
         })
     }
@@ -799,6 +812,7 @@ impl SalesV2Service {
     ) -> sale_wire::SalesReportRecipientRevocation {
         sale_wire::SalesReportRecipientRevocation {
             report_id: value.report_id,
+            recipient_email: value.recipient_email,
             reason: value.reason,
             actor: value.actor,
             original_request_id: value.request_id,
@@ -1051,10 +1065,21 @@ impl SalesV2Service {
                 admin_only: false,
                 recipient_email: None,
                 recipient_member_version: None,
+                recipients: Vec::new(),
             },
             snapshot.sources,
             snapshot.bridge_context,
         ))
+    }
+
+    fn visible_report_wire(
+        &self,
+        mut value: crm_sales::PerformanceReport,
+    ) -> std::result::Result<sale_wire::SalesPerformanceReport, ConnectError> {
+        if !self.admin {
+            value.recipients.retain(|r| r.email == self.actor);
+        }
+        Self::report_wire(value)
     }
 
     fn report_wire(
@@ -1078,6 +1103,15 @@ impl SalesV2Service {
             admin_only: value.admin_only,
             recipient_email: value.recipient_email,
             recipient_member_version: value.recipient_member_version,
+            recipients: value
+                .recipients
+                .into_iter()
+                .map(|r| sale_wire::SalesReportRecipient {
+                    email: r.email,
+                    member_version: r.member_version,
+                    ..Default::default()
+                })
+                .collect(),
             actuals: Some(sale_wire::SalesPerformanceActuals {
                 gross_minor_units: a.gross,
                 reversal_minor_units: a.reversals,
@@ -2379,6 +2413,29 @@ impl sale_wire::DealService for SalesV2Service {
                 ));
             }
         };
+        let mut recipients = input
+            .recipients
+            .iter()
+            .map(|r| crm_sales::ReportRecipient {
+                email: r.email.clone(),
+                member_version: r.member_version,
+            })
+            .collect::<Vec<_>>();
+        recipients.sort_by(|a, b| a.email.cmp(&b.email));
+        if !recipients.is_empty()
+            && (input.admin_only
+                || recipient.is_some()
+                || recipients.len() > 20
+                || recipients.windows(2).any(|p| p[0].email == p[1].email)
+                || recipients.iter().any(|r| {
+                    !r.valid()
+                        || access_members::email(&r.email).ok().as_deref() != Some(r.email.as_str())
+                }))
+        {
+            return Err(ConnectError::invalid_argument(
+                "SALES_REPORT_RECIPIENT_INVALID",
+            ));
+        }
         let digest = sales_performance::digest(
             &id,
             &input.name,
@@ -2386,6 +2443,7 @@ impl sale_wire::DealService for SalesV2Service {
             input.quota_version,
             input.admin_only,
             recipient,
+            &recipients,
         );
         let db = self.d1()?;
         let ctx = sales_performance::SaveContext {
@@ -2419,12 +2477,24 @@ impl sale_wire::DealService for SalesV2Service {
                     ));
                 }
             }
+            for r in &recipients {
+                if access_members::member_version(&db, &self.tenant, &r.email)
+                    .await
+                    .map_err(|_| preparation())?
+                    != Some(r.member_version)
+                {
+                    return Err(ConnectError::aborted(
+                        "SALES_REPORT_RECIPIENT_VERSION_CONFLICT",
+                    ));
+                }
+            }
             let (mut report, sources, bridge_context) = self
                 .capture_performance(&quota_id, input.quota_version, id, input.name, None)
                 .await?;
             report.admin_only = input.admin_only;
             report.recipient_email = recipient.map(|(email, _)| email.to_owned());
             report.recipient_member_version = recipient.map(|(_, version)| version);
+            report.recipients = recipients;
             sales_performance::save(&ctx, report, &sources, &bridge_context)
                 .await
                 .map_err(|_| preparation())?
@@ -2475,7 +2545,12 @@ impl sale_wire::DealService for SalesV2Service {
             ));
         }
         let db = self.d1()?;
-        let digest = sales_performance::revocation_digest(&id, &input.reason, &self.actor);
+        let digest = sales_performance::revocation_digest(
+            &id,
+            input.recipient_email.as_deref(),
+            &input.reason,
+            &self.actor,
+        );
         let ctx = sales_performance::SaveContext {
             db: &db,
             tenant: &self.tenant,
@@ -2484,7 +2559,12 @@ impl sale_wire::DealService for SalesV2Service {
             key: &key,
             digest: &digest,
         };
-        let (saved, replayed) = sales_performance::revoke_recipient(&ctx, &id, &input.reason)
+        let (saved, replayed) = sales_performance::revoke_recipient(
+            &ctx,
+            &id,
+            input.recipient_email.as_deref(),
+            &input.reason,
+        )
             .await
             .map_err(|_| {
                 diagnostics::mutation_preparation_failure(
@@ -2545,7 +2625,7 @@ impl sale_wire::DealService for SalesV2Service {
         RpcResponse::ok(sale_wire::ListSalesPerformanceReportsResponse {
             reports: reports
                 .into_iter()
-                .map(Self::report_wire)
+                .map(|report| self.visible_report_wire(report))
                 .collect::<std::result::Result<Vec<_>, _>>()?,
             page_info: Some(core_v2::PageInfo {
                 next_page_token: next,

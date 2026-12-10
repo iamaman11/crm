@@ -78,11 +78,14 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
   const [draftId,setDraftId]=useState(newId);
   const [name,setName]=useState("");
   const [adminOnly,setAdminOnly]=useState(false);
-  const [recipient,setRecipient]=useState("");
+  const [recipient,setRecipient]=useState<string[]>([]);
+  const [revokeRecipient,setRevokeRecipient]=useState("");
   const members=useQuery(useCallback(async(signal:AbortSignal)=>isAdmin?allMembers(signal):[],[isAdmin]));
   const member=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
-  const selectedRecipient=!members.stale&&!members.error?members.data?.find(m=>m.email===recipient&&m.active&&humanMember(m.email)):undefined;
-  const canSee=(r:SalesPerformanceReport|undefined)=>!!r&&(isAdmin||(!r.adminOnly&&(!r.recipientEmail||(!member.stale&&!member.error&&member.data?.active&&member.data.email===r.recipientEmail&&member.data.version===r.recipientMemberVersion))));
+  const selectedRecipients=!members.stale&&!members.error?members.data?.filter(m=>recipient.includes(m.email)&&m.active&&humanMember(m.email))??[]:[];
+  const validRecipients=recipient.length<=20&&recipient.length===selectedRecipients.length;
+  const recipientsOf=(r:SalesPerformanceReport)=>r.recipientEmail?[{email:r.recipientEmail,memberVersion:r.recipientMemberVersion}]:r.recipients;
+  const canSee=(r:SalesPerformanceReport|undefined)=>!!r&&(isAdmin||(!r.adminOnly&&(recipientsOf(r).length===0||(!member.stale&&!member.error&&member.data?.active&&recipientsOf(r).some(x=>member.data?.email===x.email&&member.data?.version===x.memberVersion)))));
   const [opened,setOpened]=useState(reportId);
   const [actualAfter,setActualAfter]=useState<SalesQuotaFactCursor>();
   const [forecastAfter,setForecastAfter]=useState("");
@@ -138,15 +141,15 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
         {live.moreForecastSources&&<p>Показана первая страница. Сохраните снимок для полной стабильной постраничной детализации.</p>}
       </section>}
       {isAdmin&&<form aria-label="Сохранение коммерческого отчёта" onSubmit={event=>{
-        event.preventDefault();if(recipient&&!selectedRecipient)return;const id=draftId;
+        event.preventDefault();if(!validRecipients)return;const id=draftId;
         void mutation.runIntent(()=>prepareMutation(api.deals.saveSalesPerformanceReport,{
-          reportId:id,name:name.trim(),quotaId,quotaVersion:version,adminOnly,...(selectedRecipient?{recipientEmail:selectedRecipient.email,recipientMemberVersion:selectedRecipient.version}:{}),precondition:{idempotencyKey:mutation.key}
+          reportId:id,name:name.trim(),quotaId,quotaVersion:version,adminOnly,recipients:selectedRecipients.map(m=>({email:m.email,memberVersion:m.version})),precondition:{idempotencyKey:mutation.key}
         },id),async()=>{setName("");setDraftId(newId());open(id);await list.reload();});
       }}>
         <TextField label="Название отчёта" value={name} disabled={pending} required onChange={event=>{setName(event.target.value);mutation.changed();}}/>
-        <p><label><input type="checkbox" checked={adminOnly} disabled={pending} onChange={event=>{setAdminOnly(event.target.checked);setRecipient("");mutation.changed();}}/> Только администраторы</label> · ограниченный снимок нельзя подать в общий прогноз.</p>
-        {!adminOnly&&<><SelectField label="Ограничить доступ сотрудником" value={recipient} disabled={pending||members.busy||!!members.error} onChange={event=>{setRecipient(event.target.value);mutation.changed();}}><option value="">Общий отчёт</option>{members.data?.filter(m=>m.active&&humanMember(m.email)).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}</SelectField><QueryNotice query={members}/><p>Администраторы и выбранный сотрудник. Изменение версии его членства прекращает адресный доступ.</p></>}
-        <Button type="submit" disabled={pending||!name.trim()||!!recipient&&!selectedRecipient}>Сохранить коммерческий отчёт</Button>
+        <p><label><input type="checkbox" checked={adminOnly} disabled={pending} onChange={event=>{setAdminOnly(event.target.checked);setRecipient([]);mutation.changed();}}/> Только администраторы</label> · ограниченный снимок нельзя подать в общий прогноз.</p>
+        {!adminOnly&&<><label>Ограничить доступ сотрудниками<select multiple size={5} value={recipient} disabled={pending||members.busy||!!members.error} onChange={event=>{setRecipient(Array.from(event.target.selectedOptions,o=>o.value));mutation.changed();}}>{members.data?.filter(m=>m.active&&humanMember(m.email)).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}</select></label><Button variant="secondary" disabled={pending} onClick={()=>{setRecipient([]);mutation.changed();}}>Очистить получателей</Button><QueryNotice query={members}/><p>Без выбора — общий отчёт. До 20 сотрудников; изменение версии членства прекращает доступ конкретного сотрудника.</p></>}
+        <Button type="submit" disabled={pending||!name.trim()||!validRecipients}>Сохранить коммерческий отчёт</Button>
       </form>}
     </>}
     <MutationNotice state={mutation}/>
@@ -154,7 +157,7 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
     <QueryNotice query={list}/>
     <ScrollTable label="Сохранённые коммерческие отчёты">
       <table><thead><tr><th scope="col">Отчёт</th><th scope="col">Цель</th><th scope="col">Снимок UTC</th><th scope="col">Выполнение</th><th scope="col">Взвешенное покрытие</th></tr></thead>
-        <tbody>{visibleReports?.map(r=><tr key={r.reportId}><th scope="row"><a href={salesPerformanceReportHref(r.reportId)} onClick={event=>{if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();navigateTo(salesPerformanceReportHref(r.reportId));}}}>{r.name}</a>{r.adminOnly?" · Только администраторы":r.recipientEmail?" · Адресный доступ":""}</th>
+        <tbody>{visibleReports?.map(r=><tr key={r.reportId}><th scope="row"><a href={salesPerformanceReportHref(r.reportId)} onClick={event=>{if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();navigateTo(salesPerformanceReportHref(r.reportId));}}}>{r.name}</a>{r.adminOnly?" · Только администраторы":recipientsOf(r).length?" · Адресный доступ":""}</th>
           <td>{r.quota?.configuration?.name} · v{r.quota?.version.toString()}</td><td>{time(r.capturedAtUnixNanos)}</td><td>{ratio(r.actuals?.attainmentBasisPoints)}</td><td>{ratio(r.forecast?.weightedCoverageBasisPoints)}</td></tr>)}</tbody>
       </table>
       {visibleReports?.length===0&&<p>Сохранённых отчётов нет.</p>}
@@ -170,12 +173,14 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
         <SalesExportButton key={report.reportId+":actual"} disabled={!saved.data.actualHistoryAvailable} label="Скачать факты CSV" request={{kind:SalesAnalyticsExportKind.REPORT_ACTUALS,scope:{case:"report",value:{reportId:report.reportId}}}}/>
         <SalesExportButton key={report.reportId+":forecast"} label="Скачать прогноз CSV" request={{kind:SalesAnalyticsExportKind.REPORT_FORECAST,scope:{case:"report",value:{reportId:report.reportId}}}}/>
       </div>}
-      {(report.adminOnly||report.recipientEmail)?<p>{report.adminOnly?"Только администраторы":"Адресный доступ: "+report.recipientEmail}. Публикация этого снимка в общем прогнозе недоступна.</p>:<SalesForecastGovernance key={report.reportId} report={report} isAdmin={isAdmin}/>}
-      {isAdmin&&report.recipientEmail&&<section aria-label="Управление адресным доступом">
-        {saved.data.recipientRevocation?<p role="status">Доступ отозван: {saved.data.recipientRevocation.reason} · {saved.data.recipientRevocation.actor}.</p>:
-          <form onSubmit={event=>{event.preventDefault();if(!revokeReason.trim())return;void revoke.runIntent(()=>prepareMutation(api.deals.revokeSalesReportRecipient,{reportId:report.reportId,reason:revokeReason.trim(),precondition:{idempotencyKey:revoke.key,expectedVersion:1n}},report.reportId),async()=>{setRevokeReason("");await Promise.all([saved.reload(),list.reload(),compare.reload()]);});}}>
+      {(report.adminOnly||recipientsOf(report).length>0)?<p>{report.adminOnly?"Только администраторы":"Адресный доступ"}. Публикация этого снимка в общем прогнозе недоступна.</p>:<SalesForecastGovernance key={report.reportId} report={report} isAdmin={isAdmin}/>}
+      {isAdmin&&recipientsOf(report).length>0&&<section aria-label="Управление адресным доступом">
+        {saved.data.recipientRevocations.map(v=><p key={v.recipientEmail} role="status">{v.recipientEmail}: доступ отозван — {v.reason} · {v.actor}.</p>)}
+        {recipientsOf(report).some(r=>!saved.data?.recipientRevocations.some(v=>v.recipientEmail===r.email))&&
+          <form onSubmit={event=>{event.preventDefault();if(!revokeReason.trim()||!revokeRecipient||!recipientsOf(report).some(r=>r.email===revokeRecipient&&!saved.data?.recipientRevocations.some(v=>v.recipientEmail===r.email)))return;void revoke.runIntent(()=>prepareMutation(api.deals.revokeSalesReportRecipient,{reportId:report.reportId,recipientEmail:revokeRecipient,reason:revokeReason.trim(),precondition:{idempotencyKey:revoke.key,expectedVersion:1n}},report.reportId),async()=>{setRevokeReason("");setRevokeRecipient("");await Promise.all([saved.reload(),list.reload(),compare.reload()]);});}}>
+            <SelectField label="Получатель для отзыва" value={revokeRecipient} disabled={revoke.busy||revoke.pending} onChange={event=>{setRevokeRecipient(event.target.value);revoke.changed();}}><option value="">Выберите сотрудника</option>{recipientsOf(report).filter(r=>!saved.data?.recipientRevocations.some(v=>v.recipientEmail===r.email)).map(r=><option key={r.email} value={r.email}>{r.email}</option>)}</SelectField>
             <TextField label="Причина отзыва доступа" value={revokeReason} required onChange={event=>{setRevokeReason(event.target.value);revoke.changed();}} disabled={revoke.busy||revoke.pending}/>
-            <Button type="submit" disabled={revoke.busy||revoke.pending||!revokeReason.trim()}>Отозвать адресный доступ</Button>
+            <Button type="submit" disabled={revoke.busy||revoke.pending||!revokeReason.trim()||!revokeRecipient}>Отозвать адресный доступ</Button>
           </form>}
         <MutationNotice state={revoke}/>
       </section>}

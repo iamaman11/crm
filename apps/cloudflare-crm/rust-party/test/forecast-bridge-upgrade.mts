@@ -63,7 +63,7 @@ export async function verifyForecastBridgeUpgrade(cwd:string){
     assert.deepEqual((await sql("SELECT name FROM d1_migrations ORDER BY name")).map(row=>row.name),names.slice(0,index+1));
     assert.deepEqual(await sql("SELECT * FROM crm_sales_performance_bridge_context"),[]);
     assert.deepEqual(await sql("SELECT * FROM crm_sales_performance_recipient_revocations"),[]);
-    await assert.rejects(sql("INSERT INTO crm_sales_performance_recipient_revocations VALUES(?,?,?,?,?,?,?)","t","report","legacy shared",actor,"revoke-request","revoke-key","a".repeat(64)));
+    await assert.rejects(sql("INSERT INTO crm_sales_performance_recipient_revocations VALUES(?,?,?,?,?,?,?,?)","t","report","viewer@upgrade.test","legacy shared",actor,"revoke-request","revoke-key","a".repeat(64)));
     const context=JSON.stringify({deal_id:"outside",deal_version:2,pipeline_id:"pipeline",stage_id:"stage",expected_close_date:{year:2027,month:1,day:1},amount:{minor_units:"1000",currency_code:"EUR"},probability_basis_points:5000,probability_source:"manual",category:"commit",credited_actor:null,credited_team:null,credited_territory:null,disposition:"outside_period"});
     await sql("INSERT INTO crm_sales_performance_bridge_context VALUES('t','report','outside',?)",context);
     await assert.rejects(sql("INSERT INTO crm_sales_performance_bridge_context VALUES('b','report','outside',?)",context));

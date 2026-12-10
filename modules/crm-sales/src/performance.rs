@@ -513,6 +513,26 @@ pub struct PerformanceReport {
     pub recipient_email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient_member_version: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recipients: Vec<ReportRecipient>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportRecipient {
+    pub email: String,
+    pub member_version: i64,
+}
+
+impl ReportRecipient {
+    pub fn valid(&self) -> bool {
+        self.member_version > 0
+            && self.email.len() <= 254
+            && self.email.contains('@')
+            && !self.email.starts_with("service:")
+            && self.email.to_lowercase() == self.email
+            && !self.email.chars().any(|c| c.is_whitespace() || c.is_control())
+    }
 }
 
 fn shared_report(value: &bool) -> bool {
@@ -521,7 +541,7 @@ fn shared_report(value: &bool) -> bool {
 
 impl PerformanceReport {
     pub fn restricted(&self) -> bool {
-        self.admin_only || self.recipient_email.is_some()
+        self.admin_only || self.recipient_email.is_some() || !self.recipients.is_empty()
     }
 
     pub fn validate_name(name: &str) -> Result<(), SdkError> {
@@ -554,7 +574,18 @@ impl PerformanceReport {
             }
             _ => false,
         };
+        let valid_group = self.recipients.is_empty()
+            || (!self.admin_only
+                && self.recipient_email.is_none()
+                && self.recipient_member_version.is_none()
+                && self.recipients.len() <= 20
+                && self.recipients.iter().all(ReportRecipient::valid)
+                && self
+                    .recipients
+                    .windows(2)
+                    .all(|pair| pair[0].email < pair[1].email));
         if !valid_recipient
+            || !valid_group
             || self.formula_version != 1
             || self.captured_by.is_empty()
             || self.captured_at.parse::<i64>().ok().is_none_or(|n| n < 0)
@@ -730,6 +761,7 @@ mod tests {
             admin_only: false,
             recipient_email: None,
             recipient_member_version: None,
+            recipients: Vec::new(),
         };
         let mut selected = baseline.clone();
         selected.report_id = "report-b".into();

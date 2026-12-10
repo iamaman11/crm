@@ -1212,6 +1212,11 @@ message SalesPerformanceReport {
   bool admin_only = 11;
   optional string recipient_email = 12;
   optional int64 recipient_member_version = 13;
+  repeated SalesReportRecipient recipients = 14;
+}
+message SalesReportRecipient {
+  string email = 1;
+  int64 member_version = 2;
 }
 message PreviewSalesPerformanceReportRequest {
   string quota_id = 1;
@@ -1233,6 +1238,8 @@ message SaveSalesPerformanceReportRequest {
   // Named recipient must match an active human Access membership version.
   optional string recipient_email = 7;
   optional int64 recipient_member_version = 8;
+  // Up to 20 distinct active members; mutually exclusive with legacy single recipient.
+  repeated SalesReportRecipient recipients = 9;
 }
 message SaveSalesPerformanceReportResponse {
   SalesPerformanceReport report = 1;
@@ -1292,11 +1299,13 @@ message SalesReportRecipientRevocation {
   string reason = 2;
   string actor = 3;
   string original_request_id = 4;
+  string recipient_email = 5;
 }
 message RevokeSalesReportRecipientRequest {
   string report_id = 1;
   string reason = 2;
   crm.core.v2.MutationPrecondition precondition = 3;
+  optional string recipient_email = 4;
 }
 message RevokeSalesReportRecipientResponse {
   SalesReportRecipientRevocation revocation = 1;
@@ -1320,6 +1329,7 @@ message GetSalesPerformanceReportResponse {
   string forecast_next = 7;
   SalesPerformanceComparison comparison = 8;
   SalesReportRecipientRevocation recipient_revocation = 9;
+  repeated SalesReportRecipientRevocation recipient_revocations = 10;
 }
 message ListSalesPerformanceReportsRequest {
   crm.core.v2.PageRequest page = 1;

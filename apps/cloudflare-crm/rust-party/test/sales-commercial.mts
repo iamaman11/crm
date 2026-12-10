@@ -848,6 +848,18 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
      const versionPinnedIntent={...addressedIntent,reportId:versionPinnedId,precondition:pre("version-pinned-report")};
      await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,versionPinnedIntent);
      assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:versionPinnedId})).body.report?.reportId,versionPinnedId);
+     const groupId="group-report-"+suffix;
+     const viewerMember=required((await fixtureRpc(dispatch,member.getMyMembership,viewer,{})).body.member);
+     const groupIntent={...reportIntent,reportId:groupId,recipients:[{email:reviewer.email,memberVersion:downgraded.version},{email:viewerMember.email,memberVersion:viewerMember.version}],precondition:pre("group-report")};
+     const group=(await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,groupIntent)).body;
+     assert.equal(group.report?.recipients.length,2);
+     assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,viewer,{reportId:groupId})).body.report?.recipients.map(r=>r.email),[viewerMember.email]);
+     assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:groupId})).body.report?.recipients.map(r=>r.email),[reviewer.email]);
+     const groupRevoke={reportId:groupId,recipientEmail:viewerMember.email,reason:"Revoke one of two",precondition:pre("group-revoke",1n)};
+     assert.equal((await fixtureRpc(dispatch,sales.revokeSalesReportRecipient,admin,groupRevoke)).body.revocation?.recipientEmail,viewerMember.email);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,viewer,{reportId:groupId})).status,404);
+     assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:groupId})).body.report?.reportId,groupId);
+     assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,admin,{reportId:groupId})).body.recipientRevocations.length,1);
      const revokeIntent={reportId:addressedId,reason:"End temporary access",precondition:pre("report-revoke",1n)};
      assert.equal((await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,forecastReviewer,revokeIntent)).status,403);
      assert.equal((await fixtureRpcError(dispatch,sales.revokeSalesReportRecipient,tenantB,revokeIntent)).status,404);
