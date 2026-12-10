@@ -126,6 +126,8 @@ enum ProjectIntent {
         version: i64,
         period: String,
         application: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        case_values: Vec<crm_projects::operational_case::FieldValue>,
     },
 }
 impl ProjectIntent {
@@ -168,6 +170,7 @@ impl ProjectIntent {
                 version,
                 period,
                 application,
+                case_values,
             } => {
                 if version <= 0 {
                     return Err(owner::invalid("PROJECTS_TEMPLATE_VERSION_INVALID"));
@@ -178,6 +181,7 @@ impl ProjectIntent {
                     template,
                     period_key: period,
                     application_id: application,
+                    case_values,
                 })
             }
         }
@@ -215,6 +219,11 @@ fn project_intent(input: wire::change_project_request::Change) -> Checked<Projec
                 version: v.template_version,
                 period: v.period_key,
                 application: v.application_id,
+                case_values: v
+                    .case_values
+                    .iter()
+                    .map(from_case_value)
+                    .collect::<Checked<Vec<_>>>()?,
             });
         }
     }))
@@ -452,6 +461,11 @@ impl wire::ProjectService for ProjectsV2Service {
                 .iter()
                 .map(from_template_milestone)
                 .collect::<Checked<Vec<_>>>()?,
+            case_fields: v
+                .case_fields
+                .iter()
+                .map(from_case_field)
+                .collect::<Checked<Vec<_>>>()?,
         };
         next.validate().map_err(owner::domain)?;
         let saved = if let Some(row) = m.prior::<p::WorkTemplate>(&next).await? {
@@ -656,12 +670,14 @@ async fn resolve_project_intent(
             version,
             period,
             application,
+            case_values,
         } => {
             ProjectIntent::Template {
                 id: id.clone(),
                 version: *version,
                 period: period.clone(),
                 application: application.clone(),
+                case_values: case_values.clone(),
             }
             .resolve(db, tenant, project)
             .await

@@ -1,6 +1,7 @@
 //! Explicit mapping between canonical Protobuf and the Projects Rust owner.
 use super::*;
 use crm_projects::{Owner, field_work as f, grant as g, project as p, scheduling as s};
+use crm_projects::operational_case as oc;
 use proto::crm::support::v2 as support;
 
 pub(super) fn required<T>(value: Option<&T>) -> Checked<&T> {
@@ -422,6 +423,74 @@ pub(super) fn to_template_milestone(v: p::TemplateMilestone) -> wire::TemplateMi
     }
 }
 
+pub(super) fn from_case_field(v: &wire::OperationalCaseField) -> Checked<oc::Field> {
+    let kind = match v.kind {
+        buffa::EnumValue::Known(wire::OperationalFieldKind::OPERATIONAL_FIELD_KIND_TEXT) => {
+            oc::FieldKind::Text
+        }
+        buffa::EnumValue::Known(wire::OperationalFieldKind::OPERATIONAL_FIELD_KIND_FLAG) => {
+            oc::FieldKind::Flag
+        }
+        _ => return Err(owner::invalid("PROJECTS_CASE_FIELDS_INVALID")),
+    };
+    Ok(oc::Field {
+        id: v.field_id.clone(),
+        label: v.label.clone(),
+        kind,
+        required: v.required,
+    })
+}
+
+pub(super) fn to_case_field(v: oc::Field) -> wire::OperationalCaseField {
+    let kind = match v.kind {
+        oc::FieldKind::Text => wire::OperationalFieldKind::OPERATIONAL_FIELD_KIND_TEXT,
+        oc::FieldKind::Flag => wire::OperationalFieldKind::OPERATIONAL_FIELD_KIND_FLAG,
+    };
+    wire::OperationalCaseField {
+        field_id: v.id,
+        label: v.label,
+        kind: kind.into(),
+        required: v.required,
+        ..Default::default()
+    }
+}
+
+pub(super) fn from_case_value(v: &wire::OperationalCaseValue) -> Checked<oc::FieldValue> {
+    use wire::operational_case_value::Value;
+    let value = match v.value.as_ref() {
+        Some(Value::Text(text)) => oc::Value::Text(text.clone()),
+        Some(Value::Flag(flag)) => oc::Value::Flag(*flag),
+        None => return Err(owner::invalid("PROJECTS_CASE_VALUE_INVALID")),
+    };
+    Ok(oc::FieldValue {
+        field_id: v.field_id.clone(),
+        value,
+    })
+}
+
+fn to_case_value(v: oc::FieldValue) -> wire::OperationalCaseValue {
+    use wire::operational_case_value::Value;
+    wire::OperationalCaseValue {
+        field_id: v.field_id,
+        value: Some(match v.value {
+            oc::Value::Text(text) => Value::Text(text),
+            oc::Value::Flag(flag) => Value::Flag(flag),
+        }),
+        ..Default::default()
+    }
+}
+
+fn to_operational_case(v: oc::OperationalCase) -> wire::OperationalCase {
+    wire::OperationalCase {
+        type_id: v.type_id,
+        type_version: v.type_version,
+        title: v.title,
+        fields: v.fields.into_iter().map(to_case_field).collect(),
+        values: v.values.into_iter().map(to_case_value).collect(),
+        ..Default::default()
+    }
+}
+
 pub(super) fn to_template(v: p::WorkTemplate) -> wire::WorkTemplate {
     wire::WorkTemplate {
         template_id: v.id,
@@ -433,6 +502,7 @@ pub(super) fn to_template(v: p::WorkTemplate) -> wire::WorkTemplate {
             .into_iter()
             .map(to_template_milestone)
             .collect(),
+        case_fields: v.case_fields.into_iter().map(to_case_field).collect(),
         ..Default::default()
     }
 }
@@ -461,6 +531,7 @@ pub(super) fn to_project(v: p::Project) -> wire::Project {
         records: v.records.into_iter().map(to_record).collect(),
         observations: v.observations.into_iter().map(to_observation).collect(),
         applications: v.applications.into_iter().map(to_application).collect(),
+        operational_case: v.operational_case.map(to_operational_case).into(),
         created_at: Some(time(v.created_at)).into(),
         updated_at: Some(time(v.updated_at)).into(),
         ..Default::default()

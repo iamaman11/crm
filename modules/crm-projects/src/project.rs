@@ -1,5 +1,6 @@
 //! Project aggregate, independent of Support Case lifecycle.
 //! Completion depends on original Task readback, not a copied Task status.
+use crate::operational_case::{Field, FieldValue, OperationalCase, validate_fields, validate_values};
 use crate::{DomainResult, Owner, instant, label, next_version, valid_id};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -138,6 +139,8 @@ pub struct WorkTemplate {
     pub title: String,
     pub workstreams: Vec<Workstream>,
     pub milestones: Vec<TemplateMilestone>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub case_fields: Vec<Field>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +165,8 @@ pub struct Project {
     pub records: Vec<ProjectRecord>,
     pub observations: Vec<Observation>,
     pub applications: Vec<TemplateApplication>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operational_case: Option<OperationalCase>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -189,6 +194,8 @@ pub enum Action {
         template: WorkTemplate,
         period_key: String,
         application_id: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        case_values: Vec<FieldValue>,
     },
 }
 
@@ -257,6 +264,7 @@ impl WorkTemplate {
             return Err("PROJECTS_TEMPLATE_INVALID");
         }
         validate_workstreams(&self.workstreams)?;
+        validate_fields(&self.case_fields)?;
         for m in &self.milestones {
             validate_checklist(&m.checklist)?;
             if !label(&m.title, 240)
@@ -299,6 +307,7 @@ impl Project {
             records: Vec::new(),
             observations: Vec::new(),
             applications: Vec::new(),
+            operational_case: None,
             created_at: now,
             updated_at: now,
         })
@@ -548,8 +557,26 @@ impl Project {
                 template,
                 period_key,
                 application_id,
+                case_values,
             } => {
                 template.validate()?;
+                validate_values(&template.case_fields, &case_values)?;
+                if !template.case_fields.is_empty() {
+                    if self.operational_case.is_some()
+                        || self.status != ProjectStatus::Planned
+                        || !self.workstreams.is_empty()
+                        || !self.applications.is_empty()
+                    {
+                        return Err("PROJECTS_CASE_ALREADY_STARTED");
+                    }
+                    next.operational_case = Some(OperationalCase {
+                        type_id: template.id.clone(),
+                        type_version: template.version,
+                        title: template.title.clone(),
+                        fields: template.case_fields.clone(),
+                        values: case_values,
+                    });
+                }
                 if !valid_id(&period_key)
                     || !valid_id(&application_id)
                     || self.applications.len() >= MAX_MILESTONES
@@ -719,6 +746,7 @@ mod tests {
                 dependencies: Vec::new(),
                 checklist: Vec::new(),
             }],
+            case_fields: Vec::new(),
         };
         let empty = BTreeSet::new();
         let p = project()
@@ -727,6 +755,7 @@ mod tests {
                     template: template.clone(),
                     period_key: "2026-12".into(),
                     application_id: "first".into(),
+                    case_values: Vec::new(),
                 },
                 2,
                 &empty,
@@ -739,7 +768,8 @@ mod tests {
                 Action::ApplyTemplate {
                     template,
                     period_key: "2026-12".into(),
-                    application_id: "second".into()
+                    application_id: "second".into(),
+                    case_values: Vec::new(),
                 },
                 3,
                 &empty
