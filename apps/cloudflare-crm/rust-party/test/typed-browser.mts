@@ -3731,9 +3731,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(business.getByRole("region",{name:"Портфель удержания",exact:true})).toContainText("Выберите клиента");
    const accountName=String((await sql("SELECT json_extract(state,'$.name') AS name FROM crm_account_records WHERE tenant=? AND id=?",tenantA,accountId))[0]?.name);
    assert.ok(accountName&&accountName!=="undefined");
-   const search=business.getByLabel("Поиск: Клиент портфеля",{exact:true});
-   await search.fill(accountName);
-   await search.press("Enter");
+   const portfolioAccountSearch=business.getByLabel("Поиск: Клиент портфеля",{exact:true});
+   await portfolioAccountSearch.fill(accountName);
+   await portfolioAccountSearch.press("Enter");
    const picker=business.getByLabel("Клиент портфеля",{exact:true});
    await picker.selectOption(accountId);
    const latestSnapshot=String((await sql("SELECT id FROM crm_customer_success_health_snapshots WHERE tenant=? AND account_id=? ORDER BY created_at DESC,id DESC LIMIT 1",tenantA,accountId))[0]?.id);
