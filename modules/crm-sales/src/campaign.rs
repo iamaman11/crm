@@ -459,8 +459,9 @@ mod tests {
                 .is_none()
         );
         experiment.status = CampaignStatus::Paused;
-        let paused = CampaignVersion::publish(experiment.clone(), Some(&assigned), Some(1), &segment)
-            .unwrap();
+        let paused =
+            CampaignVersion::publish(experiment.clone(), Some(&assigned), Some(1), &segment)
+                .unwrap();
         assert_eq!(assigned.members, paused.members);
         experiment.journey.as_mut().unwrap().version = 2;
         assert!(CampaignVersion::publish(experiment, Some(&paused), Some(2), &segment).is_err());
