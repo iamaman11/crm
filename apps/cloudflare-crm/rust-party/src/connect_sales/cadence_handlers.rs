@@ -66,61 +66,58 @@ fn domain_step(s: wire::CadenceStepInput) -> Outcome<CadenceStep> {
         action,
     })
 }
-fn projection(value: CadenceDefinition) -> wire::CadenceDefinitionVersion {
+pub(super) fn project_step(s: CadenceStep) -> wire::CadenceStepInput {
     use wire::{CadenceActionKind as A, CadenceConditionKind as C};
-    let steps = value
-        .steps
-        .into_iter()
-        .map(|s| {
-            let mut out = wire::CadenceStepInput {
-                delay_seconds: s.delay_seconds,
-                otherwise_step: s.otherwise,
-                ..Default::default()
-            };
-            out.action = match s.action {
-                CadenceAction::Task { subject } => {
-                    out.subject = subject;
-                    A::CADENCE_ACTION_KIND_TASK
-                }
-                CadenceAction::Call { subject } => {
-                    out.subject = subject;
-                    A::CADENCE_ACTION_KIND_CALL
-                }
-                CadenceAction::Meeting { subject } => {
-                    out.subject = subject;
-                    A::CADENCE_ACTION_KIND_MEETING
-                }
-                CadenceAction::Manual { subject } => {
-                    out.subject = subject;
-                    A::CADENCE_ACTION_KIND_MANUAL
-                }
-                CadenceAction::EmailIntent {
-                    template_id,
-                    template_version,
-                } => {
-                    out.template_id = template_id;
-                    out.template_version = template_version;
-                    A::CADENCE_ACTION_KIND_EMAIL_INTENT
-                }
-                CadenceAction::Wait => A::CADENCE_ACTION_KIND_WAIT,
-            }
-            .into();
-            out.condition = match s.condition {
-                CadenceCondition::Always => C::CADENCE_CONDITION_KIND_ALWAYS,
-                CadenceCondition::ActivityCompleted => C::CADENCE_CONDITION_KIND_ACTIVITY_COMPLETED,
-                CadenceCondition::StageEquals { stage_id } => {
-                    out.stage_id = stage_id;
-                    C::CADENCE_CONDITION_KIND_STAGE_EQUALS
-                }
-                CadenceCondition::ScoreAtLeast { score } => {
-                    out.minimum_score = Some(score);
-                    C::CADENCE_CONDITION_KIND_SCORE_AT_LEAST
-                }
-            }
-            .into();
-            out
-        })
-        .collect();
+    let mut out = wire::CadenceStepInput {
+        delay_seconds: s.delay_seconds,
+        otherwise_step: s.otherwise,
+        ..Default::default()
+    };
+    out.action = match s.action {
+        CadenceAction::Task { subject } => {
+            out.subject = subject;
+            A::CADENCE_ACTION_KIND_TASK
+        }
+        CadenceAction::Call { subject } => {
+            out.subject = subject;
+            A::CADENCE_ACTION_KIND_CALL
+        }
+        CadenceAction::Meeting { subject } => {
+            out.subject = subject;
+            A::CADENCE_ACTION_KIND_MEETING
+        }
+        CadenceAction::Manual { subject } => {
+            out.subject = subject;
+            A::CADENCE_ACTION_KIND_MANUAL
+        }
+        CadenceAction::EmailIntent {
+            template_id,
+            template_version,
+        } => {
+            out.template_id = template_id;
+            out.template_version = template_version;
+            A::CADENCE_ACTION_KIND_EMAIL_INTENT
+        }
+        CadenceAction::Wait => A::CADENCE_ACTION_KIND_WAIT,
+    }
+    .into();
+    out.condition = match s.condition {
+        CadenceCondition::Always => C::CADENCE_CONDITION_KIND_ALWAYS,
+        CadenceCondition::ActivityCompleted => C::CADENCE_CONDITION_KIND_ACTIVITY_COMPLETED,
+        CadenceCondition::StageEquals { stage_id } => {
+            out.stage_id = stage_id;
+            C::CADENCE_CONDITION_KIND_STAGE_EQUALS
+        }
+        CadenceCondition::ScoreAtLeast { score } => {
+            out.minimum_score = Some(score);
+            C::CADENCE_CONDITION_KIND_SCORE_AT_LEAST
+        }
+    }
+    .into();
+    out
+}
+fn projection(value: CadenceDefinition) -> wire::CadenceDefinitionVersion {
+    let steps = value.steps.into_iter().map(project_step).collect();
     wire::CadenceDefinitionVersion {
         cadence_id: value.cadence_id,
         version: value.version,

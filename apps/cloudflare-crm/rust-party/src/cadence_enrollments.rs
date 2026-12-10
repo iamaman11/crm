@@ -201,6 +201,7 @@ pub(super) struct ListFilter<'a> {
     pub campaign: Option<&'a str>,
     pub status: Option<&'a str>,
     pub assignee: Option<&'a str>,
+    pub order_by_due: bool,
 }
 pub(super) async fn list(
     db: &D1Database,
@@ -215,6 +216,7 @@ pub(super) async fn list(
         campaign,
         status,
         assignee,
+        order_by_due,
     } = filter;
     let assignee = assignee
         .map(access_members::email)
@@ -224,11 +226,23 @@ pub(super) async fn list(
     if !(1..=100).contains(&size)
         || cursor.len() > 256
         || enrollment.is_some()
-            && (cadence.is_some() || campaign.is_some() || status.is_some() || assignee.is_some())
+            && (cadence.is_some()
+                || campaign.is_some()
+                || status.is_some()
+                || assignee.is_some()
+                || order_by_due)
     {
         return Err(invalid());
     }
-    let scope = digest(&(tenant, cadence, enrollment, campaign, status, assignee))?;
+    let scope = digest(&(
+        tenant,
+        cadence,
+        enrollment,
+        campaign,
+        status,
+        assignee,
+        order_by_due,
+    ))?;
     let cursor = if cursor.is_empty() {
         ""
     } else {
@@ -266,20 +280,46 @@ pub(super) async fn list(
         if let Some(campaign) = campaign {
             id(campaign)?;
         }
-        (
-            format!(
-                "SELECT {ROW} FROM crm_sales_cadence_enrollments e WHERE e.tenant=?1 AND e.id>?2 AND (?3 IS NULL OR e.cadence_id=?3) AND (?4 IS NULL OR e.campaign_id=?4) AND (?5 IS NULL OR e.status=?5) AND (?6 IS NULL OR e.assignee_identity=?6) ORDER BY e.id LIMIT ?7"
-            ),
-            vec![
-                j(tenant),
-                j(cursor),
-                opt(cadence),
-                opt(campaign),
-                opt(status),
-                opt(assignee),
-                JsValue::from_f64(f64::from(size + 1)),
-            ],
-        )
+        if order_by_due {
+            let (after_due, after_id) = if cursor.is_empty() {
+                (0, "")
+            } else {
+                let (due, after_id) = cursor.split_once(':').ok_or_else(invalid)?;
+                id(after_id)?;
+                (due.parse::<i64>().map_err(|_| invalid())?, after_id)
+            };
+            if after_due < 0 {
+                return Err(invalid());
+            }
+            (
+                format!("WITH ranked AS (SELECT e.*,CASE WHEN e.status IN ('completed','stopped') THEN 9223372036854775807 ELSE json_extract(e.state,'$.entered_at')+1000000000*json_extract(e.state,'$.definition.steps['||json_extract(e.state,'$.step')||'].delay_seconds') END queue_due FROM crm_sales_cadence_enrollments e WHERE e.tenant=?1 AND (?2 IS NULL OR e.cadence_id=?2) AND (?3 IS NULL OR e.campaign_id=?3) AND (?4 IS NULL OR e.status=?4) AND (?5 IS NULL OR e.assignee_identity=?5)) SELECT {ROW} FROM ranked e WHERE (e.queue_due>CAST(?6 AS INTEGER) OR (e.queue_due=CAST(?6 AS INTEGER) AND e.id>?7)) ORDER BY e.queue_due,e.id LIMIT ?8"),
+                vec![
+                    j(tenant),
+                    opt(cadence),
+                    opt(campaign),
+                    opt(status),
+                    opt(assignee),
+                    n(after_due),
+                    j(after_id),
+                    JsValue::from_f64(f64::from(size + 1)),
+                ],
+            )
+        } else {
+            (
+                format!(
+                    "SELECT {ROW} FROM crm_sales_cadence_enrollments e WHERE e.tenant=?1 AND e.id>?2 AND (?3 IS NULL OR e.cadence_id=?3) AND (?4 IS NULL OR e.campaign_id=?4) AND (?5 IS NULL OR e.status=?5) AND (?6 IS NULL OR e.assignee_identity=?6) ORDER BY e.id LIMIT ?7"
+                ),
+                vec![
+                    j(tenant),
+                    j(cursor),
+                    opt(cadence),
+                    opt(campaign),
+                    opt(status),
+                    opt(assignee),
+                    JsValue::from_f64(f64::from(size + 1)),
+                ],
+            )
+        }
     };
     let mut rows = bind(db, &sql, &values)
         .map_err(|_| storage())?
@@ -294,6 +334,17 @@ pub(super) async fn list(
         let last = rows.last().ok_or_else(storage)?;
         let after = if enrollment.is_some() {
             last.value()?.version.to_string()
+        } else if order_by_due {
+            let value = last.value()?;
+            let due = if matches!(
+                value.state,
+                CadenceState::Completed | CadenceState::Stopped { .. }
+            ) {
+                i64::MAX
+            } else {
+                value.due_at().map_err(|_| storage())?
+            };
+            format!("{due}:{}", last.id)
         } else {
             last.id.clone()
         };

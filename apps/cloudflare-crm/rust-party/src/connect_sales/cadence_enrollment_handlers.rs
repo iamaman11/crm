@@ -132,6 +132,18 @@ fn projection(row: owner::Row) -> Outcome<wire::CadenceParticipation> {
                 .map_err(|_| ConnectError::unavailable("SALES_CADENCE_STATE_INVALID"))?,
         )
     };
+    let planned_step = if due_at_unix_nanos.is_some() {
+        Some(super::cadence_handlers::project_step(
+            value
+                .definition
+                .steps
+                .get(value.step as usize)
+                .ok_or_else(|| ConnectError::unavailable("SALES_CADENCE_STATE_INVALID"))?
+                .clone(),
+        ))
+    } else {
+        None
+    };
     let total_steps = value.definition.steps.len() as u32;
     let campaign_version = row
         .campaign_version
@@ -172,6 +184,7 @@ fn projection(row: owner::Row) -> Outcome<wire::CadenceParticipation> {
         total_steps,
         started_at_unix_nanos,
         due_at_unix_nanos,
+        planned_step: planned_step.into(),
         last_task_id: row.last_task_id,
         last_task_request_id: row.last_task_request_id,
         outcome_code: row.outcome_code,
@@ -265,6 +278,7 @@ impl wire::CadenceEnrollmentService for CadenceEnrollmentV2Service {
                 campaign: input.campaign_id.as_deref(),
                 status,
                 assignee: input.assignee_identity.as_deref(),
+                order_by_due: input.order_by_due,
             },
             cursor,
             size,

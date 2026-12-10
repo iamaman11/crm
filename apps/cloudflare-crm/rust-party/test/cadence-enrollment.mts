@@ -37,6 +37,14 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.equal((await fixtureRpcError(dispatch,rpc.enrollCadence,admin,{...granted.input,enrollmentId:"duplicate-"+randomUUID(),precondition:key()})).status,409);
   await fixtureRpc(dispatch,rpc.enrollCadence,admin,withdrawn.input);
   const enrollmentId=granted.input.enrollmentId;
+  const planned=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId})).body.enrollment;
+  assert.equal(planned?.plannedStep?.action,A.TASK);assert.equal(planned?.plannedStep?.subject,"Prepare cadence task");
+  const ordered=(await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,{cadenceId,orderByDue:true,page:{pageSize:1}})).body;
+  assert.ok(ordered.pageInfo?.nextPageToken);
+  const orderedNext=(await fixtureRpc(dispatch,rpc.listCadenceEnrollments,viewer,{cadenceId,orderByDue:true,page:{pageSize:1,pageToken:ordered.pageInfo.nextPageToken}})).body;
+  assert.ok(ordered.enrollments[0]&&orderedNext.enrollments[0]);
+  assert.notEqual(ordered.enrollments[0].enrollmentId,orderedNext.enrollments[0].enrollmentId);
+  assert.ok(ordered.enrollments[0].dueAtUnixNanos!<=orderedNext.enrollments[0].dueAtUnixNanos!);
   const change={enrollmentId,command:Command.PAUSE,precondition:{...key(),expectedVersion:1n}};
   assert.equal((await fixtureRpcError(dispatch,rpc.changeCadenceEnrollment,viewer,change)).status,403);
   assert.equal((await fixtureRpc(dispatch,rpc.changeCadenceEnrollment,admin,change)).body.receipt?.resourceVersion,2n);
@@ -51,7 +59,9 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
     if(active?.status===Status.COMPLETED)break;
   }
   assert.equal(active?.status,Status.COMPLETED);
-  assert.equal(active.cadenceVersion,1n);
+  assert.equal(active.cadenceVersion,1n);assert.equal(active.plannedStep,undefined);
+  const oldPlan=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId,version:1n})).body.enrollment;
+  assert.equal(oldPlan?.plannedStep?.subject,"Prepare cadence task");
   assert.ok(active.lastTaskId&&active.lastTaskRequestId);
   const stopped=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:withdrawn.input.enrollmentId})).body.enrollment;
   assert.equal(stopped?.status,Status.STOPPED);assert.equal(stopped.lastTaskId,undefined);

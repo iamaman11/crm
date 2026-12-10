@@ -3,6 +3,7 @@ syntax = "proto3";
 package crm.sales.v2;
 
 import "crm/core/v2/operation.proto";
+import "crm/sales/v2/cadence.proto";
 
 enum CadenceEnrollmentStatus {
   CADENCE_ENROLLMENT_STATUS_UNSPECIFIED = 0;
@@ -49,6 +50,8 @@ message CadenceParticipation {
   optional int64 segment_version = 23;
   optional int32 assessment_score = 24;
   optional string assessment_reason = 25;
+  // Planned step from the immutable enrolled version, not permission to execute.
+  CadenceStepInput planned_step = 26;
 }
 
 message EnrollCadenceRequest {
@@ -103,6 +106,8 @@ message ListCadenceEnrollmentsRequest {
   optional string campaign_id = 4;
   optional CadenceEnrollmentStatus status = 5;
   optional string assignee_identity = 6;
+  // Prioritize nonterminal participants by planned due time, then ID.
+  bool order_by_due = 7;
 }
 
 message ListCadenceEnrollmentsResponse {
