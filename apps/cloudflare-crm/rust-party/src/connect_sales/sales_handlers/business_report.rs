@@ -4,14 +4,14 @@ use super::*;
 use buffa::Message;
 use buffa::view::HasMessageView;
 use prost::bytes::Bytes;
-use sale_wire::{
-    BusinessReportCoverage as Coverage, BusinessReportField as Field, BusinessReportOwner as Owner,
-    BusinessReportUnit as Unit,
-};
 use proto::crm::customer_success::v2 as success;
 use proto::crm::orders::v2 as orders;
 use proto::crm::projects::v2 as projects;
 use proto::crm::support::v2 as support;
+use sale_wire::{
+    BusinessReportCoverage as Coverage, BusinessReportField as Field, BusinessReportOwner as Owner,
+    BusinessReportUnit as Unit,
+};
 
 type Checked<T> = std::result::Result<T, ConnectError>;
 
@@ -87,7 +87,11 @@ pub(super) fn field_owner(field: Field) -> Checked<(Owner, Unit)> {
             Owner::BUSINESS_REPORT_OWNER_RETENTION,
             Unit::BUSINESS_REPORT_UNIT_PERCENT,
         ),
-        _ => return Err(ConnectError::invalid_argument("BUSINESS_REPORT_FIELD_INVALID")),
+        _ => {
+            return Err(ConnectError::invalid_argument(
+                "BUSINESS_REPORT_FIELD_INVALID",
+            ));
+        }
     })
 }
 
@@ -146,16 +150,22 @@ impl SalesV2Service {
             || input.fields.is_empty()
             || input.fields.len() > 15
         {
-            return Err(ConnectError::invalid_argument("BUSINESS_REPORT_SELECTION_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "BUSINESS_REPORT_SELECTION_INVALID",
+            ));
         }
         let mut fields = Vec::new();
         for field in &input.fields {
             let buffa::EnumValue::Known(field) = field else {
-                return Err(ConnectError::invalid_argument("BUSINESS_REPORT_FIELD_INVALID"));
+                return Err(ConnectError::invalid_argument(
+                    "BUSINESS_REPORT_FIELD_INVALID",
+                ));
             };
             let (owner, unit) = field_owner(*field)?;
             if fields.iter().any(|(previous, _, _)| previous == field) {
-                return Err(ConnectError::invalid_argument("BUSINESS_REPORT_FIELD_DUPLICATE"));
+                return Err(ConnectError::invalid_argument(
+                    "BUSINESS_REPORT_FIELD_DUPLICATE",
+                ));
             }
             fields.push((*field, owner, unit));
         }
@@ -229,16 +239,17 @@ impl SalesV2Service {
                     request,
                 )
             })?;
-            let report = response
-                .body
-                .economics
-                .as_option()
-                .ok_or_else(|| ConnectError::internal("BUSINESS_REPORT_ORDER_SOURCE_INVALID"))?;
+            let report =
+                response.body.economics.as_option().ok_or_else(|| {
+                    ConnectError::internal("BUSINESS_REPORT_ORDER_SOURCE_INVALID")
+                })?;
             if report.start_unix_nanos != start * 1_000_000_000
                 || report.end_exclusive_unix_nanos != end * 1_000_000_000
                 || report.source_fingerprint.is_empty()
             {
-                return Err(ConnectError::internal("BUSINESS_REPORT_ORDER_SOURCE_INVALID"));
+                return Err(ConnectError::internal(
+                    "BUSINESS_REPORT_ORDER_SOURCE_INVALID",
+                ));
             }
             sources.push(sale_wire::BusinessReportSource {
                 owner: Owner::BUSINESS_REPORT_OWNER_ORDERS.into(),
@@ -255,14 +266,30 @@ impl SalesV2Service {
                 }
                 for row in &report.currencies {
                     let value = match field {
-                        Field::BUSINESS_REPORT_FIELD_ORDER_COUNT => Some(row.order_count.to_string()),
-                        Field::BUSINESS_REPORT_FIELD_ORDER_VALUE => Some(row.active_order_value_minor_units.clone()),
-                        Field::BUSINESS_REPORT_FIELD_ORDER_MARGIN => Some(row.known_margin_minor_units.clone()),
-                        Field::BUSINESS_REPORT_FIELD_ORDER_REFUND_INTENT => Some(row.refund_intent_minor_units.clone()),
-                        Field::BUSINESS_REPORT_FIELD_ORDER_RECOGNIZED_REVENUE => row.recognized_revenue_minor_units.clone(),
+                        Field::BUSINESS_REPORT_FIELD_ORDER_COUNT => {
+                            Some(row.order_count.to_string())
+                        }
+                        Field::BUSINESS_REPORT_FIELD_ORDER_VALUE => {
+                            Some(row.active_order_value_minor_units.clone())
+                        }
+                        Field::BUSINESS_REPORT_FIELD_ORDER_MARGIN => {
+                            Some(row.known_margin_minor_units.clone())
+                        }
+                        Field::BUSINESS_REPORT_FIELD_ORDER_REFUND_INTENT => {
+                            Some(row.refund_intent_minor_units.clone())
+                        }
+                        Field::BUSINESS_REPORT_FIELD_ORDER_RECOGNIZED_REVENUE => {
+                            row.recognized_revenue_minor_units.clone()
+                        }
                         _ => return Err(ConnectError::internal("BUSINESS_REPORT_FIELD_INVALID")),
                     };
-                    rows.push(metric(field, owner, unit, value, Some(row.currency_code.clone())));
+                    rows.push(metric(
+                        field,
+                        owner,
+                        unit,
+                        value,
+                        Some(row.currency_code.clone()),
+                    ));
                 }
             }
         }
@@ -285,20 +312,25 @@ impl SalesV2Service {
                     RequestContext::new(Default::default()),
                     request,
                 )
-            })?.body;
+            })?
+            .body;
             if report.from_unix_seconds != start || report.to_unix_seconds != end {
-                return Err(ConnectError::internal("BUSINESS_REPORT_SUPPORT_SOURCE_INVALID"));
+                return Err(ConnectError::internal(
+                    "BUSINESS_REPORT_SUPPORT_SOURCE_INVALID",
+                ));
             }
-            let summary = report.summary.as_option().ok_or_else(|| {
-                ConnectError::internal("BUSINESS_REPORT_SUPPORT_SOURCE_INVALID")
-            })?;
+            let summary = report
+                .summary
+                .as_option()
+                .ok_or_else(|| ConnectError::internal("BUSINESS_REPORT_SUPPORT_SOURCE_INVALID"))?;
             sources.push(sale_wire::BusinessReportSource {
                 owner: Owner::BUSINESS_REPORT_OWNER_SUPPORT.into(),
                 coverage: if report.complete_scope {
                     Coverage::BUSINESS_REPORT_COVERAGE_COMPLETE
                 } else {
                     Coverage::BUSINESS_REPORT_COVERAGE_INCOMPLETE
-                }.into(),
+                }
+                .into(),
                 observed_at: Some(stamp(report.captured_at_unix_seconds)).into(),
                 current_state: true,
                 ..Default::default()
@@ -308,12 +340,25 @@ impl SalesV2Service {
                     continue;
                 }
                 let value = match field {
-                    Field::BUSINESS_REPORT_FIELD_SERVICE_BACKLOG => Some(summary.backlog.to_string()),
-                    Field::BUSINESS_REPORT_FIELD_SERVICE_REOPENED => Some(summary.reopened_cases.to_string()),
-                    Field::BUSINESS_REPORT_FIELD_SERVICE_SLA_BREACHED => summary.first_response.as_option().map(|v| v.sla_breached.to_string()),
+                    Field::BUSINESS_REPORT_FIELD_SERVICE_BACKLOG => {
+                        Some(summary.backlog.to_string())
+                    }
+                    Field::BUSINESS_REPORT_FIELD_SERVICE_REOPENED => {
+                        Some(summary.reopened_cases.to_string())
+                    }
+                    Field::BUSINESS_REPORT_FIELD_SERVICE_SLA_BREACHED => summary
+                        .first_response
+                        .as_option()
+                        .map(|v| v.sla_breached.to_string()),
                     _ => return Err(ConnectError::internal("BUSINESS_REPORT_FIELD_INVALID")),
                 };
-                rows.push(metric(field, owner, unit, if report.complete_scope { value } else { None }, None));
+                rows.push(metric(
+                    field,
+                    owner,
+                    unit,
+                    if report.complete_scope { value } else { None },
+                    None,
+                ));
             }
         }
         if wants(Owner::BUSINESS_REPORT_OWNER_PROJECTS) {
@@ -332,7 +377,8 @@ impl SalesV2Service {
                     RequestContext::new(Default::default()),
                     request,
                 )
-            })?.body;
+            })?
+            .body;
             sources.push(sale_wire::BusinessReportSource {
                 owner: Owner::BUSINESS_REPORT_OWNER_PROJECTS.into(),
                 coverage: Coverage::BUSINESS_REPORT_COVERAGE_COMPLETE.into(),
@@ -345,9 +391,15 @@ impl SalesV2Service {
                     continue;
                 }
                 let value = match field {
-                    Field::BUSINESS_REPORT_FIELD_PROJECT_ACTIVE => Some(report.active_count.to_string()),
-                    Field::BUSINESS_REPORT_FIELD_PROJECT_OVERDUE => Some(report.overdue_count.to_string()),
-                    Field::BUSINESS_REPORT_FIELD_PROJECT_OBSERVED_SECONDS => report.observed_seconds.map(|v| v.to_string()),
+                    Field::BUSINESS_REPORT_FIELD_PROJECT_ACTIVE => {
+                        Some(report.active_count.to_string())
+                    }
+                    Field::BUSINESS_REPORT_FIELD_PROJECT_OVERDUE => {
+                        Some(report.overdue_count.to_string())
+                    }
+                    Field::BUSINESS_REPORT_FIELD_PROJECT_OBSERVED_SECONDS => {
+                        report.observed_seconds.map(|v| v.to_string())
+                    }
                     _ => return Err(ConnectError::internal("BUSINESS_REPORT_FIELD_INVALID")),
                 };
                 rows.push(metric(field, owner, unit, value, None));
@@ -376,20 +428,23 @@ impl SalesV2Service {
                     period_end_exclusive: Some(stamp(end)).into(),
                     ..Default::default()
                 };
-                let report = typed_call!(message, success::GetRetentionPortfolioRequest, |request| {
-                    success::CustomerSuccessService::get_retention_portfolio(
-                        &service,
-                        RequestContext::new(Default::default()),
-                        request,
-                    )
-                })?.body;
+                let report =
+                    typed_call!(message, success::GetRetentionPortfolioRequest, |request| {
+                        success::CustomerSuccessService::get_retention_portfolio(
+                            &service,
+                            RequestContext::new(Default::default()),
+                            request,
+                        )
+                    })?
+                    .body;
                 sources.push(sale_wire::BusinessReportSource {
                     owner: Owner::BUSINESS_REPORT_OWNER_RETENTION.into(),
                     coverage: if report.complete {
                         Coverage::BUSINESS_REPORT_COVERAGE_COMPLETE
                     } else {
                         Coverage::BUSINESS_REPORT_COVERAGE_INCOMPLETE
-                    }.into(),
+                    }
+                    .into(),
                     observed_at: report.read_at.clone(),
                     formula_version: Some(report.formula_version.clone()),
                     ..Default::default()
@@ -399,13 +454,27 @@ impl SalesV2Service {
                         continue;
                     }
                     let value = match field {
-                        Field::BUSINESS_REPORT_FIELD_RETENTION_RENEWED => Some(report.confirmed_renewals.to_string()),
-                        Field::BUSINESS_REPORT_FIELD_RETENTION_TERMINATED => Some(report.confirmed_terminations.to_string()),
-                        Field::BUSINESS_REPORT_FIELD_RETENTION_UNKNOWN => Some(report.ended_unconfirmed.to_string()),
-                        Field::BUSINESS_REPORT_FIELD_RETENTION_KNOWN_PERCENT => report.known_outcome_retention_percent.map(|v| v.to_string()),
+                        Field::BUSINESS_REPORT_FIELD_RETENTION_RENEWED => {
+                            Some(report.confirmed_renewals.to_string())
+                        }
+                        Field::BUSINESS_REPORT_FIELD_RETENTION_TERMINATED => {
+                            Some(report.confirmed_terminations.to_string())
+                        }
+                        Field::BUSINESS_REPORT_FIELD_RETENTION_UNKNOWN => {
+                            Some(report.ended_unconfirmed.to_string())
+                        }
+                        Field::BUSINESS_REPORT_FIELD_RETENTION_KNOWN_PERCENT => report
+                            .known_outcome_retention_percent
+                            .map(|v| v.to_string()),
                         _ => return Err(ConnectError::internal("BUSINESS_REPORT_FIELD_INVALID")),
                     };
-                    rows.push(metric(field, owner, unit, if report.complete { value } else { None }, None));
+                    rows.push(metric(
+                        field,
+                        owner,
+                        unit,
+                        if report.complete { value } else { None },
+                        None,
+                    ));
                 }
             }
         }

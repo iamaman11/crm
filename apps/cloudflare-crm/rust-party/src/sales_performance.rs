@@ -469,7 +469,10 @@ pub(super) fn metric_digest(base: String, fields: &[crm_sales::ReportMetricField
     }
     format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&("sales-report-metrics-v1", base, fields)).expect("typed metric selection"))
+        Sha256::digest(
+            serde_json::to_vec(&("sales-report-metrics-v1", base, fields))
+                .expect("typed metric selection")
+        )
     )
 }
 

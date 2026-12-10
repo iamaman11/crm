@@ -76,11 +76,7 @@ fn decode(row: &Row) -> Checked<sale_wire::BusinessReportDefinition> {
     })
 }
 
-async fn receipt(
-    db: &D1Database,
-    tenant: &str,
-    key: &str,
-) -> worker::Result<Option<Row>> {
+async fn receipt(db: &D1Database, tenant: &str, key: &str) -> worker::Result<Option<Row>> {
     bind(
         db,
         "SELECT state,request_id,idem_digest FROM crm_sales_business_report_definitions WHERE tenant=? AND idem_key=?",

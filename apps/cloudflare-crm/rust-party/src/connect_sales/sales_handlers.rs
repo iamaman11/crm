@@ -16,12 +16,24 @@ fn metric_field_domain(
         buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_WON_COUNT) => Ok(D::WonCount),
         buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_LOST_COUNT) => Ok(D::LostCount),
         buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_OPEN_FORECAST) => Ok(D::OpenForecast),
-        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_WEIGHTED_FORECAST) => Ok(D::WeightedForecast),
-        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_WEIGHTED_COVERAGE) => Ok(D::WeightedCoverage),
-        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_UNKNOWN_HISTORY_COUNT) => Ok(D::UnknownHistoryCount),
-        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_OTHER_CURRENCY_COUNT) => Ok(D::OtherCurrencyCount),
-        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_RECIPIENT_COUNT) => Ok(D::RecipientCount),
-        _ => Err(ConnectError::invalid_argument("SALES_REPORT_METRIC_FIELD_INVALID")),
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_WEIGHTED_FORECAST) => {
+            Ok(D::WeightedForecast)
+        }
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_WEIGHTED_COVERAGE) => {
+            Ok(D::WeightedCoverage)
+        }
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_UNKNOWN_HISTORY_COUNT) => {
+            Ok(D::UnknownHistoryCount)
+        }
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_OTHER_CURRENCY_COUNT) => {
+            Ok(D::OtherCurrencyCount)
+        }
+        buffa::EnumValue::Known(W::SALES_REPORT_METRIC_FIELD_RECIPIENT_COUNT) => {
+            Ok(D::RecipientCount)
+        }
+        _ => Err(ConnectError::invalid_argument(
+            "SALES_REPORT_METRIC_FIELD_INVALID",
+        )),
     }
 }
 
@@ -1213,7 +1225,11 @@ impl SalesV2Service {
             admin_only: value.admin_only,
             recipient_email: value.recipient_email,
             recipient_member_version: value.recipient_member_version,
-            metric_fields: value.metric_fields.into_iter().map(|field| metric_field_wire(field).into()).collect(),
+            metric_fields: value
+                .metric_fields
+                .into_iter()
+                .map(|field| metric_field_wire(field).into())
+                .collect(),
             recipients: value
                 .recipients
                 .into_iter()
@@ -2547,9 +2563,15 @@ impl sale_wire::DealService for SalesV2Service {
                 "SALES_REPORT_RECIPIENT_INVALID",
             ));
         }
-        let metric_fields = input.metric_fields.iter().map(metric_field_domain).collect::<std::result::Result<Vec<_>, _>>()?;
+        let metric_fields = input
+            .metric_fields
+            .iter()
+            .map(metric_field_domain)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         if !crm_sales::ReportMetricField::valid_selection(&metric_fields) {
-            return Err(ConnectError::invalid_argument("SALES_REPORT_METRIC_SELECTION_INVALID"));
+            return Err(ConnectError::invalid_argument(
+                "SALES_REPORT_METRIC_SELECTION_INVALID",
+            ));
         }
         let digest = sales_performance::digest(
             &id,
@@ -2846,7 +2868,10 @@ impl sale_wire::DealService for SalesV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, sale_wire::SaveBusinessReportDefinitionRequest>,
     ) -> ServiceResult<sale_wire::SaveBusinessReportDefinitionResponse> {
-        RpcResponse::ok(self.save_business_definition(req.to_owned_message()).await?)
+        RpcResponse::ok(
+            self.save_business_definition(req.to_owned_message())
+                .await?,
+        )
     }
 
     #[worker::send]
@@ -2864,7 +2889,10 @@ impl sale_wire::DealService for SalesV2Service {
         _ctx: RequestContext,
         req: ServiceRequest<'_, sale_wire::ListBusinessReportDefinitionsRequest>,
     ) -> ServiceResult<sale_wire::ListBusinessReportDefinitionsResponse> {
-        RpcResponse::ok(self.list_business_definition(req.to_owned_message()).await?)
+        RpcResponse::ok(
+            self.list_business_definition(req.to_owned_message())
+                .await?,
+        )
     }
 
     #[worker::send]

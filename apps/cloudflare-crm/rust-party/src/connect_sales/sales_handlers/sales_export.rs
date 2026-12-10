@@ -755,29 +755,57 @@ fn history_csv_deal(csv: &mut Csv, deal: &sale_wire::SalesHistoricalDeal) -> Exp
     Ok(())
 }
 
-fn business_field(value: buffa::EnumValue<sale_wire::BusinessReportField>) -> ExportResult<&'static str> {
+fn business_field(
+    value: buffa::EnumValue<sale_wire::BusinessReportField>,
+) -> ExportResult<&'static str> {
     use sale_wire::BusinessReportField as Value;
     match value {
         buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_COUNT) => Ok("order_count"),
         buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_VALUE) => Ok("order_value"),
         buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_MARGIN) => Ok("order_margin"),
-        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_REFUND_INTENT) => Ok("order_refund_intent"),
-        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_RECOGNIZED_REVENUE) => Ok("order_recognized_revenue"),
-        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_SERVICE_BACKLOG) => Ok("service_backlog"),
-        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_SERVICE_REOPENED) => Ok("service_reopened"),
-        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_SERVICE_SLA_BREACHED) => Ok("service_sla_breached"),
-        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_PROJECT_ACTIVE) => Ok("project_active"),
-        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_PROJECT_OVERDUE) => Ok("project_overdue"),
-        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_PROJECT_OBSERVED_SECONDS) => Ok("project_observed_seconds"),
-        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_RENEWED) => Ok("retention_renewed"),
-        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_TERMINATED) => Ok("retention_terminated"),
-        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_UNKNOWN) => Ok("retention_unknown"),
-        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_KNOWN_PERCENT) => Ok("retention_known_percent"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_REFUND_INTENT) => {
+            Ok("order_refund_intent")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_ORDER_RECOGNIZED_REVENUE) => {
+            Ok("order_recognized_revenue")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_SERVICE_BACKLOG) => {
+            Ok("service_backlog")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_SERVICE_REOPENED) => {
+            Ok("service_reopened")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_SERVICE_SLA_BREACHED) => {
+            Ok("service_sla_breached")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_PROJECT_ACTIVE) => {
+            Ok("project_active")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_PROJECT_OVERDUE) => {
+            Ok("project_overdue")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_PROJECT_OBSERVED_SECONDS) => {
+            Ok("project_observed_seconds")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_RENEWED) => {
+            Ok("retention_renewed")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_TERMINATED) => {
+            Ok("retention_terminated")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_UNKNOWN) => {
+            Ok("retention_unknown")
+        }
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_FIELD_RETENTION_KNOWN_PERCENT) => {
+            Ok("retention_known_percent")
+        }
         _ => Err(malformed()),
     }
 }
 
-fn business_owner(value: buffa::EnumValue<sale_wire::BusinessReportOwner>) -> ExportResult<&'static str> {
+fn business_owner(
+    value: buffa::EnumValue<sale_wire::BusinessReportOwner>,
+) -> ExportResult<&'static str> {
     use sale_wire::BusinessReportOwner as Value;
     match value {
         buffa::EnumValue::Known(Value::BUSINESS_REPORT_OWNER_ORDERS) => Ok("orders"),
@@ -788,7 +816,9 @@ fn business_owner(value: buffa::EnumValue<sale_wire::BusinessReportOwner>) -> Ex
     }
 }
 
-fn business_unit(value: buffa::EnumValue<sale_wire::BusinessReportUnit>) -> ExportResult<&'static str> {
+fn business_unit(
+    value: buffa::EnumValue<sale_wire::BusinessReportUnit>,
+) -> ExportResult<&'static str> {
     use sale_wire::BusinessReportUnit as Value;
     match value {
         buffa::EnumValue::Known(Value::BUSINESS_REPORT_UNIT_COUNT) => Ok("count"),
@@ -799,12 +829,16 @@ fn business_unit(value: buffa::EnumValue<sale_wire::BusinessReportUnit>) -> Expo
     }
 }
 
-fn business_coverage(value: buffa::EnumValue<sale_wire::BusinessReportCoverage>) -> ExportResult<&'static str> {
+fn business_coverage(
+    value: buffa::EnumValue<sale_wire::BusinessReportCoverage>,
+) -> ExportResult<&'static str> {
     use sale_wire::BusinessReportCoverage as Value;
     match value {
         buffa::EnumValue::Known(Value::BUSINESS_REPORT_COVERAGE_COMPLETE) => Ok("complete"),
         buffa::EnumValue::Known(Value::BUSINESS_REPORT_COVERAGE_INCOMPLETE) => Ok("incomplete"),
-        buffa::EnumValue::Known(Value::BUSINESS_REPORT_COVERAGE_UNSUPPORTED_SCOPE) => Ok("unsupported_scope"),
+        buffa::EnumValue::Known(Value::BUSINESS_REPORT_COVERAGE_UNSUPPORTED_SCOPE) => {
+            Ok("unsupported_scope")
+        }
         _ => Err(malformed()),
     }
 }
@@ -815,14 +849,25 @@ fn business_csv(csv: &mut Csv, report: &sale_wire::GetBusinessReportResponse) ->
         "business_scope",
         "",
         [
-            ("account_id", t(selection.account_id.as_deref().unwrap_or(""))),
+            (
+                "account_id",
+                t(selection.account_id.as_deref().unwrap_or("")),
+            ),
             ("start_unix_seconds", n(selection.start_unix_seconds)),
-            ("end_exclusive_unix_seconds", n(selection.end_exclusive_unix_seconds)),
+            (
+                "end_exclusive_unix_seconds",
+                n(selection.end_exclusive_unix_seconds),
+            ),
             ("independent_owner_reads", t(true)),
         ],
     )?;
     for (index, field) in selection.fields.iter().enumerate() {
-        csv.field("business_selection", &index.to_string(), "field", t(business_field(*field)?))?;
+        csv.field(
+            "business_selection",
+            &index.to_string(),
+            "field",
+            t(business_field(*field)?),
+        )?;
     }
     for source in &report.sources {
         let id = business_owner(source.owner)?;
@@ -832,10 +877,22 @@ fn business_csv(csv: &mut Csv, report: &sale_wire::GetBusinessReportResponse) ->
             [
                 ("coverage", t(business_coverage(source.coverage)?)),
                 ("current_state", t(source.current_state)),
-                ("formula_version", t(source.formula_version.as_deref().unwrap_or(""))),
-                ("source_fingerprint", t(source.source_fingerprint.as_deref().unwrap_or(""))),
-                ("observed_seconds", opt(source.observed_at.as_option().map(|value| value.seconds))),
-                ("observed_nanos", opt(source.observed_at.as_option().map(|value| value.nanos))),
+                (
+                    "formula_version",
+                    t(source.formula_version.as_deref().unwrap_or("")),
+                ),
+                (
+                    "source_fingerprint",
+                    t(source.source_fingerprint.as_deref().unwrap_or("")),
+                ),
+                (
+                    "observed_seconds",
+                    opt(source.observed_at.as_option().map(|value| value.seconds)),
+                ),
+                (
+                    "observed_nanos",
+                    opt(source.observed_at.as_option().map(|value| value.nanos)),
+                ),
             ],
         )?;
     }
@@ -848,7 +905,10 @@ fn business_csv(csv: &mut Csv, report: &sale_wire::GetBusinessReportResponse) ->
                 ("field", t(business_field(metric.field)?)),
                 ("owner", t(business_owner(metric.owner)?)),
                 ("unit", t(business_unit(metric.unit)?)),
-                ("currency_code", t(metric.currency_code.as_deref().unwrap_or(""))),
+                (
+                    "currency_code",
+                    t(metric.currency_code.as_deref().unwrap_or("")),
+                ),
                 ("known", t(metric.exact_value.is_some())),
                 ("value", opt(metric.exact_value.as_deref())),
             ],
@@ -903,36 +963,77 @@ impl SalesV2Service {
                             ("formula_version", n(r.formula_version)),
                             ("captured_at_unix_nanos", n(r.captured_at_unix_nanos)),
                             ("event_sequence", n(r.event_sequence)),
-                            ("quota_id", t(&r.quota.as_option().ok_or_else(malformed)?.quota_id)),
-                            ("quota_version", n(r.quota.as_option().ok_or_else(malformed)?.version)),
+                            (
+                                "quota_id",
+                                t(&r.quota.as_option().ok_or_else(malformed)?.quota_id),
+                            ),
+                            (
+                                "quota_version",
+                                n(r.quota.as_option().ok_or_else(malformed)?.version),
+                            ),
                         ],
                     )?;
                     for metric in &page.metrics {
                         use sale_wire::SalesReportMetricField as Field;
                         let key = match metric.field {
-                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_TARGET) => "target",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_TARGET) => {
+                                "target"
+                            }
                             buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_NET) => "net",
-                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_REMAINING) => "remaining",
-                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_ATTAINMENT) => "attainment",
-                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_WON_COUNT) => "won_count",
-                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_LOST_COUNT) => "lost_count",
-                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_OPEN_FORECAST) => "open_forecast",
-                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_WEIGHTED_FORECAST) => "weighted_forecast",
-                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_WEIGHTED_COVERAGE) => "weighted_coverage",
-                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_UNKNOWN_HISTORY_COUNT) => "unknown_history_count",
-                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_OTHER_CURRENCY_COUNT) => "other_currency_count",
-                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_RECIPIENT_COUNT) => "recipient_count",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_REMAINING) => {
+                                "remaining"
+                            }
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_ATTAINMENT,
+                            ) => "attainment",
+                            buffa::EnumValue::Known(Field::SALES_REPORT_METRIC_FIELD_WON_COUNT) => {
+                                "won_count"
+                            }
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_LOST_COUNT,
+                            ) => "lost_count",
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_OPEN_FORECAST,
+                            ) => "open_forecast",
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_WEIGHTED_FORECAST,
+                            ) => "weighted_forecast",
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_WEIGHTED_COVERAGE,
+                            ) => "weighted_coverage",
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_UNKNOWN_HISTORY_COUNT,
+                            ) => "unknown_history_count",
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_OTHER_CURRENCY_COUNT,
+                            ) => "other_currency_count",
+                            buffa::EnumValue::Known(
+                                Field::SALES_REPORT_METRIC_FIELD_RECIPIENT_COUNT,
+                            ) => "recipient_count",
                             _ => return Err(malformed()),
                         };
                         use sale_wire::SalesReportMetricUnit as Unit;
                         let unit = match metric.unit {
-                            buffa::EnumValue::Known(Unit::SALES_REPORT_METRIC_UNIT_MINOR_UNITS) => "minor_units",
-                            buffa::EnumValue::Known(Unit::SALES_REPORT_METRIC_UNIT_WEIGHTED_MINOR_UNITS) => "minor_units_times_basis_points",
-                            buffa::EnumValue::Known(Unit::SALES_REPORT_METRIC_UNIT_BASIS_POINTS) => "basis_points",
-                            buffa::EnumValue::Known(Unit::SALES_REPORT_METRIC_UNIT_COUNT) => "count",
+                            buffa::EnumValue::Known(Unit::SALES_REPORT_METRIC_UNIT_MINOR_UNITS) => {
+                                "minor_units"
+                            }
+                            buffa::EnumValue::Known(
+                                Unit::SALES_REPORT_METRIC_UNIT_WEIGHTED_MINOR_UNITS,
+                            ) => "minor_units_times_basis_points",
+                            buffa::EnumValue::Known(
+                                Unit::SALES_REPORT_METRIC_UNIT_BASIS_POINTS,
+                            ) => "basis_points",
+                            buffa::EnumValue::Known(Unit::SALES_REPORT_METRIC_UNIT_COUNT) => {
+                                "count"
+                            }
                             _ => return Err(malformed()),
                         };
-                        csv.field("metric", &r.report_id, key, opt(metric.exact_value.as_deref()))?;
+                        csv.field(
+                            "metric",
+                            &r.report_id,
+                            key,
+                            opt(metric.exact_value.as_deref()),
+                        )?;
                         csv.field("metric_unit", &r.report_id, key, t(unit))?;
                         if let Some(currency) = &metric.currency_code {
                             csv.field("metric_currency", &r.report_id, key, t(currency))?;
