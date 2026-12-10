@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {CustomerDataOperationsSourceService,CustomerDataOperationsService,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,ImportJobStatus} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import type { ImportJob } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
-import { AutomationConditionField, AutomationConditionOperator, AutomationService, AutomationTrigger } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import { AutomationConditionField, AutomationConditionOperator, AutomationRunStatus, AutomationService, AutomationTrigger } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -590,6 +590,26 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(pending.body.confirmedMutation,undefined);
    const waitingList=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId,page:{pageSize:25}});
    assert.equal(waitingList.body.runs.find(x=>x.interactionId===second)?.disposition,3);
+   const auditBeforeFiltered=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+   const pendingOnly=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{
+     ruleId,ruleVersion:1n,status:AutomationRunStatus.PENDING,page:{pageSize:1}
+   });
+   assert.equal(pendingOnly.status,200,formatRpcFailure(pendingOnly));
+   assert.deepEqual(pendingOnly.body.runs.map(run=>run.interactionId),[second]);
+   const committedOnly=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{
+     ruleId,ruleVersion:1n,status:AutomationRunStatus.COMMITTED,page:{pageSize:1}
+   });
+   assert.equal(committedOnly.status,200,formatRpcFailure(committedOnly));
+   assert.deepEqual(committedOnly.body.runs.map(run=>run.interactionId),[sourceId]);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{
+     ruleId,ruleVersion:2n,status:AutomationRunStatus.PENDING
+   })).body.runs,[]);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,{
+     ruleId,ruleVersion:1n,status:AutomationRunStatus.PENDING
+   })).body.runs,[]);
+   assert.equal((await fixtureRpcError(dispatch,automation.listAutomationRuns,viewer,{ruleVersion:1n})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.listAutomationRuns,viewer,{ruleId,ruleVersion:0n})).status,400);
+   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),auditBeforeFiltered);
    assert.equal((await fixtureRpc(dispatch,member.updateMember,admin,{
      email:person,active:true,precondition:rkey("reactivate",2n)
    })).status,200);

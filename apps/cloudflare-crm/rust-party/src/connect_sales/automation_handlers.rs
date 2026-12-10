@@ -705,9 +705,36 @@ impl auto_wire::AutomationService for AutomationV2Service {
         if size > 100 {
             return Err(ConnectError::invalid_argument("page_size exceeds 100"));
         }
-        let mut rows =
-            automation::list_runs(&self.d1()?, &self.actor, &input.rule_id, after, size + 1)
-                .await?;
+        if input.rule_version.is_some_and(|version| {
+            input.rule_id.is_empty() || !(1..=9_007_199_254_740_991).contains(&version)
+        }) {
+            return Err(ConnectError::invalid_argument(
+                "AUTOMATION_RUN_FILTER_VERSION_INVALID",
+            ));
+        }
+        use auto_wire::AutomationRunStatus as Status;
+        let status = match input.status {
+            buffa::EnumValue::Known(Status::AUTOMATION_RUN_STATUS_UNSPECIFIED) => "",
+            buffa::EnumValue::Known(Status::AUTOMATION_RUN_STATUS_PENDING) => "pending",
+            buffa::EnumValue::Known(Status::AUTOMATION_RUN_STATUS_COMMITTED) => "committed",
+            buffa::EnumValue::Known(Status::AUTOMATION_RUN_STATUS_CANCELLED) => "cancelled",
+            buffa::EnumValue::Known(Status::AUTOMATION_RUN_STATUS_NO_ACTION) => "no_action",
+            _ => {
+                return Err(ConnectError::invalid_argument(
+                    "AUTOMATION_RUN_FILTER_STATUS_INVALID",
+                ));
+            }
+        };
+        let mut rows = automation::list_runs(
+            &self.d1()?,
+            &self.actor,
+            &input.rule_id,
+            input.rule_version,
+            status,
+            after,
+            size + 1,
+        )
+        .await?;
         let next = if rows.len() > size as usize {
             rows.truncate(size as usize);
             rows.last()

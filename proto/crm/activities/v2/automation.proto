@@ -461,6 +461,10 @@ message GetAutomationRunResponse {
 message ListAutomationRunsRequest {
   string rule_id = 1;
   crm.core.v2.PageRequest page = 2;
+  // Filter on the pinned version, not the current publication.
+  optional int64 rule_version = 3;
+  // UNSPECIFIED selects all statuses. Applied before pagination.
+  AutomationRunStatus status = 4;
 }
 message ListAutomationRunsResponse {
   repeated AutomationRun runs = 1;

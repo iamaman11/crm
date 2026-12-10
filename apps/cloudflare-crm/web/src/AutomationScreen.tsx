@@ -572,6 +572,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [scheduleTimezone,setScheduleTimezone]=useState("");
   const [scheduleLocalStart,setScheduleLocalStart]=useState("");
   const [runFilter,setRunFilter]=useState("");
+  const [runStatus,setRunStatus]=useState(AutomationRunStatus.UNSPECIFIED);
+  const [runVersion,setRunVersion]=useState("");
+  const validRunVersion=runVersion===""||(/^[1-9][0-9]{0,15}$/.test(runVersion)&&BigInt(runVersion)<=9_007_199_254_740_991n);
   const me=useQuery(useCallback(async(signal:AbortSignal)=>
     (await api.members.getMyMembership({}, {signal})).member,[]));
   const isAdmin=me.data?.active===true&&me.data.role===MemberRole.ADMIN;
@@ -596,9 +599,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     refresh:async()=>{if(draftCursor==="")await drafts.reload();else setDraftCursor("");}
   });
   const runs=useQuery(useCallback(async(signal:AbortSignal)=>
-    api.automations.listAutomationRuns({
-      ruleId:runFilter,page:{pageSize:25,pageToken:runCursor}
-    },{signal}),[runFilter,runCursor]));
+    validRunVersion?api.automations.listAutomationRuns({
+      ruleId:runFilter,status:runStatus,...(runFilter&&runVersion?{ruleVersion:BigInt(runVersion)}:{}),
+      page:{pageSize:25,pageToken:runCursor}
+    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion]));
   const ruleMutation=useMutation({
     storageKey:"crm.automation.rule.pending.v1",
     lookup:async({resourceId,key},signal)=>
@@ -621,7 +625,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     refresh:async(marker)=>{
       const {ruleId}=parseRunResource(marker.resourceId);
       if(runFilter===ruleId&&runCursor==="")await runs.reload();
-      else {setRunFilter(ruleId);setRunCursor("");}
+      else {setRunFilter(ruleId);setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");}
     }
   });
   const cancelMutation=useMutation({
@@ -699,7 +703,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
       precondition:{idempotencyKey:runMutation.key}
     },runResource(ruleId,AutomationTrigger.INTERACTION_CREATED,sourceId,version)),async()=>{
       if(runFilter===ruleId&&runCursor==="")await runs.reload();
-      else {setRunFilter(ruleId);setRunCursor("");}
+      else {setRunFilter(ruleId);setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");}
     });
   return <div style={{minWidth:0,overflowWrap:"anywhere"}}>
     <PageHeader title="Автоматизация"
@@ -737,7 +741,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           onRestore={revision=>beginEdit(revision,"restore",rule)} onClone={revision=>beginEdit(revision,"clone")}/>
         <RuleSimulation key={rule.ruleId+":"+rule.version.toString()} rule={rule} interactionId={interactionId}/>
         <p><Button variant="secondary" disabled={runs.busy} onClick={()=>{
-          setRunFilter(rule.ruleId);setRunCursor("");
+          setRunFilter(rule.ruleId);setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");
         }}>История этого правила</Button></p>
       </Card>)}
       <Paging next={rules.data?.pageInfo?.nextPageToken??""} busy={rules.busy}
@@ -1148,8 +1152,20 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     <section aria-label="История автоматизации">
       <h2>Запуски</h2>
       {runFilter&&<p>Фильтр по правилу: {runFilter}{" "}
-        <Button variant="secondary" onClick={()=>{setRunFilter("");setRunCursor("");}}>
+        <Button variant="secondary" onClick={()=>{setRunFilter("");setRunVersion("");setRunCursor("");}}>
           Сбросить</Button></p>}
+      <SelectField label="Статус запуска" value={String(runStatus)} onChange={event=>{
+        setRunStatus(Number(event.target.value) as AutomationRunStatus);setRunCursor("");
+      }}>
+        <option value={AutomationRunStatus.UNSPECIFIED}>Все запуски</option>
+        <option value={AutomationRunStatus.PENDING}>Незавершённые</option>
+        <option value={AutomationRunStatus.COMMITTED}>Подтверждённые</option>
+        <option value={AutomationRunStatus.CANCELLED}>Отменённые</option>
+        <option value={AutomationRunStatus.NO_ACTION}>Без действия</option>
+      </SelectField>
+      {runFilter&&<TextField label="Закреплённая версия правила" type="number" value={runVersion}
+        onChange={event=>{setRunVersion(event.target.value);setRunCursor("");}}/>}
+      {!validRunVersion&&<p role="alert">Укажите положительный целый номер версии.</p>}
       <QueryNotice query={runs}/>
       <Button variant="secondary" disabled={runs.busy}
         onClick={()=>void runs.reload().catch(()=>{})}>Обновить историю</Button>

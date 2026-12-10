@@ -1340,6 +1340,8 @@ pub(super) async fn list_runs(
     db: &D1Database,
     principal: &access::Actor,
     rule_id: &str,
+    rule_version: Option<i64>,
+    status: &str,
     after: i64,
     limit: u32,
 ) -> Result<Vec<RunRow>, ConnectError> {
@@ -1349,13 +1351,20 @@ pub(super) async fn list_runs(
         &format!(
             "{RUN_SELECT} WHERE a.tenant=? AND (a.source_type<>'interaction_created' OR EXISTS (\
              SELECT 1 FROM crm_activity_interactions i WHERE i.tenant=a.tenant AND i.id=a.source_id AND {access})) \
-             AND (?='' OR a.rule_id=?) AND a.seq>? ORDER BY a.seq LIMIT ?"
+             AND (?='' OR a.rule_id=?) AND (? IS NULL OR a.rule_version=?) \
+             AND (?='' OR CASE WHEN a.status='pending' AND a.condition_outcome<>'matched' THEN 'no_action' \
+               WHEN a.status='pending' AND a.cancel_request_id IS NOT NULL THEN 'cancelled' ELSE a.status END=?) \
+             AND a.seq>? ORDER BY a.seq LIMIT ?"
         ),
         &[
             JsValue::from_str(&principal.tenant),
             JsValue::from_str(&principal.identity),
             JsValue::from_str(rule_id),
             JsValue::from_str(rule_id),
+            rule_version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
+            rule_version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
+            JsValue::from_str(status),
+            JsValue::from_str(status),
             JsValue::from_f64(after as f64),
             JsValue::from_f64(limit as f64),
         ],
