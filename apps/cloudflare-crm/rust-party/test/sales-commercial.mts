@@ -850,8 +850,9 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
      assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{reportId:versionPinnedId})).body.report?.reportId,versionPinnedId);
      const groupId="group-report-"+suffix;
      const viewerMember=required((await fixtureRpc(dispatch,member.getMyMembership,viewer,{})).body.member);
-     const groupIntent={...reportIntent,reportId:groupId,recipients:[{email:reviewer.email,memberVersion:downgraded.version},{email:viewerMember.email,memberVersion:viewerMember.version}],precondition:pre("group-report")};
-     assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...groupIntent,recipients:[groupIntent.recipients[0],groupIntent.recipients[0]],precondition:pre("group-duplicate")})).status,400);
+     const reviewerRecipient={email:reviewer.email,memberVersion:downgraded.version};
+     const groupIntent={...reportIntent,reportId:groupId,recipients:[reviewerRecipient,{email:viewerMember.email,memberVersion:viewerMember.version}],precondition:pre("group-report")};
+     assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...groupIntent,recipients:[reviewerRecipient,reviewerRecipient],precondition:pre("group-duplicate")})).status,400);
      assert.equal((await fixtureRpcError(dispatch,sales.saveSalesPerformanceReport,admin,{...groupIntent,adminOnly:true,precondition:pre("group-admin-conflict")})).status,400);
      const group=(await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,groupIntent)).body;
      assert.equal((await fixtureRpc(dispatch,sales.saveSalesPerformanceReport,admin,{...groupIntent,recipients:[...groupIntent.recipients].reverse()})).body.receipt?.replayed,true);
