@@ -1,8 +1,8 @@
-import {useState} from "react";
-import {Button,ScrollTable} from "@ultimate-crm/ui";
-import {BusinessReportField as Field,BusinessReportUnit as Unit,BusinessReportOwner as Owner,BusinessReportCoverage as Coverage} from "@ultimate-crm/client/cloudflare";
-import {api,dateText} from "./api";
-import {useReadAction,QueryNotice} from "./hooks";
+import {useCallback,useState} from "react";
+import {Button,ScrollTable,TextField} from "@ultimate-crm/ui";
+import {BusinessReportField as Field,BusinessReportUnit as Unit,BusinessReportOwner as Owner,BusinessReportCoverage as Coverage,MemberRole} from "@ultimate-crm/client/cloudflare";
+import {api,dateText,newId} from "./api";
+import {useReadAction,useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice} from "./hooks";
 import {orderEconomicsHref,projectHref,serviceReportHref,customerSuccessHref} from "./routes";
 
 const fields:ReadonlyArray<{id:Field;label:string}>=[
@@ -27,8 +27,21 @@ const coverageLabel=(coverage:Coverage)=>coverage===Coverage.COMPLETE?"Полн�
 const exact=(value:string|undefined,unit:Unit,currency:string|undefined)=>value===undefined?"Неизвестно / не применимо":unit===Unit.MINOR_UNITS?value+" минимальных единиц "+(currency??""):unit===Unit.SECONDS?value+" с":unit===Unit.PERCENT?value+"%":value;
 type Result=Awaited<ReturnType<typeof api.deals.getBusinessReport>>;
 
-export function BusinessReportBuilder({accountId,start,end}:{accountId:string;start:string;end:string}){
-  const [selected,setSelected]=useState<Field[]>([Field.ORDER_VALUE,Field.SERVICE_BACKLOG,Field.PROJECT_ACTIVE]);
+export function BusinessReportBuilder({accountId,start,end,initialFields,definitionId,onSaved}:{accountId:string;start:string;end:string;initialFields?:Field[];definitionId?:string;onSaved:()=>void}){
+  const [selected,setSelected]=useState<Field[]>(initialFields??[Field.ORDER_VALUE,Field.SERVICE_BACKLOG,Field.PROJECT_ACTIVE]);
+  const [name,setName]=useState("");
+  const [adminOnly,setAdminOnly]=useState(false);
+  const [draftId,setDraftId]=useState(newId);
+  const member=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const isAdmin=!member.stale&&!member.error&&member.data?.active&&member.data.role===MemberRole.ADMIN&&!member.data.email.startsWith("service:");
+  const mutation=useMutation({
+    storageKey:"crm.sales.business.definition.pending.v1",
+    lookup:async({resourceId,key},signal)=>(await api.deals.getBusinessReportDefinition({definitionId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
+    refresh:async()=>{onSaved();}
+  });
+  const pending=mutation.busy||mutation.pending;
+  const selection=()=>({...(accountId?{accountId}:{}),startUnixSeconds:BigInt(Date.parse(start+"T00:00:00Z")/1000),
+    endExclusiveUnixSeconds:BigInt(Date.parse(end+"T00:00:00Z")/1000),fields:selected});
   const [revision,setRevision]=useState(0);
   const query=useReadAction<{revision:number;result:Result}>();
   const result=!query.busy&&!query.error&&query.data?.revision===revision?query.data.result:undefined;
@@ -38,17 +51,24 @@ export function BusinessReportBuilder({accountId,start,end}:{accountId:string;st
   return <section aria-label="Конструктор межмодульного отчёта">
     <h3>Конструктор межмодульного отчёта</h3>
     <p>Выберите показатели в порядке отображения. Значения возвращаются исходными владельцами, валюты не складываются. Это запрос текущих данных, не сохранённый исторический снимок.</p>
-    <form onSubmit={event=>{event.preventDefault();if(!selected.length)return;void query.run(async signal=>({revision,result:await api.deals.getBusinessReport({
-      ...(accountId?{accountId}:{}),startUnixSeconds:BigInt(Date.parse(start+"T00:00:00Z")/1000),
-      endExclusiveUnixSeconds:BigInt(Date.parse(end+"T00:00:00Z")/1000),fields:selected
-    },{signal})}));}}>
-      <fieldset disabled={query.busy}><legend>Показатели межмодульного отчёта</legend>
-        {fields.map(field=><p key={field.id}><label><input type="checkbox" checked={selected.includes(field.id)} onChange={event=>{setSelected(old=>event.target.checked?[...old,field.id]:old.filter(id=>id!==field.id));setRevision(old=>old+1);}}/> {field.label}</label></p>)}
+    {definitionId&&<p>Открыта сохранённая конфигурация {definitionId}. Изменения не перезаписывают исходную версию.</p>}
+    <form onSubmit={event=>{event.preventDefault();if(!selected.length)return;void query.run(async signal=>({revision,result:await api.deals.getBusinessReport(selection(),{signal})}));}}>
+      <fieldset disabled={query.busy||pending}><legend>Показатели межмодульного отчёта</legend>
+        {fields.map(field=><p key={field.id}><label><input type="checkbox" checked={selected.includes(field.id)} onChange={event=>{setSelected(old=>event.target.checked?[...old,field.id]:old.filter(id=>id!==field.id));setRevision(old=>old+1);mutation.changed();}}/> {field.label}</label></p>)}
         <p>Порядок: {selected.map(id=>fields.find(f=>f.id===id)?.label).join(" → ")||"Не выбрано"}</p>
       </fieldset>
       <Button type="submit" disabled={!selected.length||query.busy}>Сформировать выбранные показатели</Button>
     </form>
     <QueryNotice query={query}/>
+    {isAdmin&&<form aria-label="Сохранение конфигурации межмодульного отчёта" onSubmit={event=>{
+      event.preventDefault();if(!selected.length||!name.trim())return;
+      void mutation.runIntent(()=>prepareMutation(api.deals.saveBusinessReportDefinition,{definitionId:draftId,name:name.trim(),selection:selection(),adminOnly,precondition:{idempotencyKey:mutation.key}},draftId),async()=>{setDraftId(newId());setName("");onSaved();});
+    }}>
+      <TextField label="Название межмодульного отчёта" value={name} required disabled={pending} onChange={event=>{setName(event.target.value);mutation.changed();}}/>
+      <p><label><input type="checkbox" checked={adminOnly} disabled={pending} onChange={event=>{setAdminOnly(event.target.checked);mutation.changed();}}/> Конфигурация только для администраторов</label></p>
+      <Button type="submit" disabled={pending||!selected.length||!name.trim()}>Сохранить конфигурацию отчёта</Button>
+    </form>}
+    <MutationNotice state={mutation}/>
     {result&&<>
       <ScrollTable label="Выбранные межмодульные показатели"><table><thead><tr><th scope="col">Показатель</th><th scope="col">Значение</th><th scope="col">Источник</th></tr></thead><tbody>
         {result.metrics.map(row=><tr key={row.field+":"+(row.currencyCode??"")}><th scope="row">{fields.find(f=>f.id===row.field)?.label??"Неизвестный показатель"}</th><td>{exact(row.exactValue,row.unit,row.currencyCode)}</td><td><a href={href(row.owner)}>{ownerLabel(row.owner)}</a></td></tr>)}

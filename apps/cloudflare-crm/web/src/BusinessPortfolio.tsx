@@ -5,10 +5,12 @@ import {QueryNotice,useQuery} from "./hooks";
 import {AccountPicker} from "./Pickers";
 import {RetentionCohortTable} from "./RetentionCohortTable";
 import {BusinessReportBuilder} from "./BusinessReportBuilder";
+import {BusinessReportDefinitions} from "./BusinessReportDefinitions";
+import type {BusinessReportField} from "@ultimate-crm/client/cloudflare";
 import {orderEconomicsHref,projectHref,serviceReportHref,validEconomicsSelection,customerSuccessHref} from "./routes";
 import type {EconomicsSelection} from "./routes";
 
-type Scope=EconomicsSelection&{accountId:string};
+type Scope=EconomicsSelection&{accountId:string;fields?:BusinessReportField[];definitionId?:string};
 const DAY=86400000;
 const day=(ms:number)=>new Date(ms).toISOString().slice(0,10);
 const millis=(date:string)=>Date.parse(date+"T00:00:00Z");
@@ -28,6 +30,8 @@ function CurrencyRows({report}:{report:NonNullable<Awaited<ReturnType<typeof api
 export function BusinessPortfolio(){
   const [draft,setDraft]=useState<Scope>(()=>({accountId:"",start:day(Date.now()-30*DAY),end:day(Date.now()),compare:false}));
   const [scope,setScope]=useState<Scope>();
+  const [definitionRevision,setDefinitionRevision]=useState(0);
+  const [openSequence,setOpenSequence]=useState(0);
   const valid=validEconomicsSelection(draft)&&millis(draft.end)<=Date.now()&&millis(draft.end)-millis(draft.start)<=366*DAY;
   const account=scope?.accountId;
   const orders=useQuery(useCallback(async(signal:AbortSignal)=>{
@@ -71,14 +75,15 @@ export function BusinessPortfolio(){
   const pending=orders.busy||service.busy||projects.busy||health.busy||retention.busy;
   return <section aria-label="Межмодульный портфель"><Card title="Клиентский портфель: заказы, обслуживание, проекты">
     <p>Отдельная область от фильтров воронки продаж. Выберите клиента или весь доступный портфель. Интервал UTC полуоткрытый, до 366 дней; проекты и backlog отражают текущее состояние.</p>
-    <form onSubmit={event=>{event.preventDefault();if(valid)setScope({...draft});}}>
+    <BusinessReportDefinitions revision={definitionRevision} onOpen={value=>{setDraft({accountId:value.accountId,start:value.start,end:value.end,compare:false});setScope({...value,compare:false});setOpenSequence(old=>old+1);}}/>
+    <form onSubmit={event=>{event.preventDefault();if(valid){setScope({...draft});setOpenSequence(old=>old+1);}}}>
       <AccountPicker label="Клиент портфеля" required={false} value={draft.accountId} onSelect={accountId=>setDraft(d=>({...d,accountId}))}/>
       <FormGrid><TextField label="Портфель: начало UTC" type="date" value={draft.start} onChange={event=>setDraft(d=>({...d,start:event.target.value}))}/>
         <TextField label="Портфель: конец UTC (не включительно)" type="date" value={draft.end} onChange={event=>setDraft(d=>({...d,end:event.target.value}))}/></FormGrid>
       <Button type="submit" disabled={!valid||pending}>Рассчитать клиентский портфель</Button>
     </form>
     {scope&&<>
-      <BusinessReportBuilder key={scope.accountId+":"+scope.start+":"+scope.end} accountId={scope.accountId} start={scope.start} end={scope.end}/>
+      <BusinessReportBuilder key={scope.accountId+":"+scope.start+":"+scope.end+":"+openSequence} accountId={scope.accountId} start={scope.start} end={scope.end} initialFields={scope.fields} definitionId={scope.definitionId} onSaved={()=>setDefinitionRevision(old=>old+1)}/>
       <p>Область: {account||"Все доступные клиенты"} · {scope.start} — {scope.end} UTC. Источники прочитаны независимо, не единый исторический снимок. Стоимость заказов и проектные затраты не складываются.</p>
       <section aria-label="Портфель заказов"><h3>Заказы, созданные в периоде</h3><QueryNotice query={orders}/>
         {o&&<><p>Формула v{o.formulaVersion} · прочитано {new Date(Number(o.readCompletedAtUnixNanos/1000000n)).toISOString()} · снимок {o.sourceFingerprint.slice(0,12)}. Минимальные единицы, без FX.</p><CurrencyRows report={o}/></>}

@@ -124,7 +124,7 @@ fn metric(
     }
 }
 
-type Selection = (access::Actor, Option<String>, Vec<(Field, Owner, Unit)>);
+pub(super) type Selection = (access::Actor, Option<String>, Vec<(Field, Owner, Unit)>);
 
 impl SalesV2Service {
     pub(super) async fn validate_business_selection(
