@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
-import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import { MemberService, MemberRole } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import { decodeFixtureDetail, fixtureRpc, fixtureRpcError, fixtureRpcRace } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
 import { record, records, string } from "../../scripts/json-boundary.mts";
@@ -821,7 +821,24 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    }
    assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,viewer,{kind:1,scope:{case:"report",value:{reportId:restrictedId}}})).status,403);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,readAudit);
-   console.log(JSON.stringify({event:"crm.w10d.restricted-report",result:"PASS",viewer_denial:true,comparison_denial:true,receipt_denial:true,immutable_visibility:true,keyset:true}));
+   // A previously permitted signed session loses access on its very next read.
+   // Restore the existing isolated reviewer through the original Access owner.
+   const reviewer=required((await fixtureRpc(dispatch,member.getMyMembership,forecastReviewer,{})).body.member);
+   assert.equal(reviewer.role,MemberRole.ADMIN);
+   assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,restrictedRead)).body.report?.adminOnly,true);
+   const downgraded=required((await fixtureRpc(dispatch,member.updateMember,admin,{
+     email:reviewer.email,role:MemberRole.VIEWER,precondition:pre("restricted-revoke-role",reviewer.version)
+   })).body.member);
+   try{
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,restrictedRead)).status,404);
+     assert.equal((await fixtureRpcError(dispatch,sales.getSalesPerformanceReport,forecastReviewer,{...getReport,baselineReportId:restrictedId})).status,404);
+     assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,getReport)).body.report?.reportId,reportId);
+     assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,forecastReviewer,{kind:1,scope:{case:"report",value:{reportId:restrictedId}}})).status,403);
+   }finally{
+     await fixtureRpc(dispatch,member.updateMember,admin,{email:reviewer.email,role:MemberRole.ADMIN,precondition:pre("restricted-restore-role",downgraded.version)});
+   }
+   assert.equal((await fixtureRpc(dispatch,sales.getSalesPerformanceReport,forecastReviewer,restrictedRead)).body.report?.adminOnly,true);
+   console.log(JSON.stringify({event:"crm.w10d.restricted-report",result:"PASS",viewer_denial:true,comparison_denial:true,receipt_denial:true,immutable_visibility:true,keyset:true,role_revocation:true}));
    console.log(JSON.stringify({event:"crm.native-d3-performance-report",result:"PASS",exact_forecast:true,immutable_report:true,source_paging:true,tenant_ab:true,receipt_replay:true,atomic_audit_rollback:true,no_read_audit:true,retention_visible:true}));
    (await fixtureRpc(dispatch,sales.updateTerritory,admin,{territoryId,configuration:{name:"Routing territory "+suffix,defaultOwner:actor(emailB),archived:true},precondition:pre("archive-territory",1n)})).body;
    assert.equal((await fixtureRpc(dispatch,member.updateTeam,admin,{teamId:team,active:false,precondition:pre("archive-team",1n)})).status,200);

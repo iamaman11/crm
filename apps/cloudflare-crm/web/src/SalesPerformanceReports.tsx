@@ -106,8 +106,9 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
     refresh:async marker=>{open(marker.resourceId);await list.reload();}
   });
   const pending=mutation.busy||mutation.pending;
-  const report=!saved.stale&&!saved.error&&saved.data?.report?.reportId===opened?saved.data.report:undefined;
+  const report=!saved.stale&&!saved.error&&saved.data?.report?.reportId===opened&&(isAdmin||!saved.data.report.adminOnly)?saved.data.report:undefined;
   const code=report?.quota?.configuration?.target?.currencyCode;
+  const visibleReports=!list.stale&&!list.error?list.data?.reports.filter(r=>isAdmin||!r.adminOnly):undefined;
   const comparison=!compare.stale&&!compare.error&&compare.data?.comparison?.baseline?.reportId===compareId&&
     compare.data?.report?.reportId===opened?compare.data?.comparison:undefined;
   const delta=comparison?.delta;
@@ -144,10 +145,10 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
     <QueryNotice query={list}/>
     <ScrollTable label="Сохранённые коммерческие отчёты">
       <table><thead><tr><th scope="col">Отчёт</th><th scope="col">Цель</th><th scope="col">Снимок UTC</th><th scope="col">Выполнение</th><th scope="col">Взвешенное покрытие</th></tr></thead>
-        <tbody>{list.data?.reports.map(r=><tr key={r.reportId}><th scope="row"><a href={salesPerformanceReportHref(r.reportId)} onClick={event=>{if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();navigateTo(salesPerformanceReportHref(r.reportId));}}}>{r.name}</a>{r.adminOnly?" · Только администраторы":""}</th>
+        <tbody>{visibleReports?.map(r=><tr key={r.reportId}><th scope="row"><a href={salesPerformanceReportHref(r.reportId)} onClick={event=>{if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();navigateTo(salesPerformanceReportHref(r.reportId));}}}>{r.name}</a>{r.adminOnly?" · Только администраторы":""}</th>
           <td>{r.quota?.configuration?.name} · v{r.quota?.version.toString()}</td><td>{time(r.capturedAtUnixNanos)}</td><td>{ratio(r.actuals?.attainmentBasisPoints)}</td><td>{ratio(r.forecast?.weightedCoverageBasisPoints)}</td></tr>)}</tbody>
       </table>
-      {list.data?.reports.length===0&&<p>Сохранённых отчётов нет.</p>}
+      {visibleReports?.length===0&&<p>Сохранённых отчётов нет.</p>}
     </ScrollTable>
     {reportCursor&&<Button variant="secondary" disabled={list.busy} onClick={()=>setReportCursor("")}>Первая страница отчётов</Button>}
     {list.data?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={list.busy} onClick={()=>setReportCursor(list.data?.pageInfo?.nextPageToken??"")}>Следующая страница отчётов</Button>}
@@ -171,11 +172,11 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
       {saved.data.forecastNext&&<Button variant="secondary" onClick={()=>setForecastAfter(saved.data?.forecastNext??"")}>Следующие сделки прогноза</Button>}
       <SelectField label="Сравнить с отчётом этой цели" value={compareId} onChange={event=>{setCompareId(event.target.value);setBridgeAfter("");}}>
         <option value="">Не сравнивать</option>
-        {compareId&&!list.data?.reports.some(r=>r.reportId===compareId)&&<option value={compareId}>{comparison?.baseline?.name??compareId}</option>}
-        {list.data?.reports.filter(r=>r.reportId!==report.reportId&&r.quota?.quotaId===report.quota?.quotaId).map(r=><option key={r.reportId} value={r.reportId}>{r.name}</option>)}
+        {compareId&&!visibleReports?.some(r=>r.reportId===compareId)&&<option value={compareId}>{comparison?.baseline?.name??compareId}</option>}
+        {visibleReports?.filter(r=>r.reportId!==report.reportId&&r.quota?.quotaId===report.quota?.quotaId).map(r=><option key={r.reportId} value={r.reportId}>{r.name}</option>)}
       </SelectField>
       <QueryNotice query={compare}/>
-      {comparison?.baseline&&<section aria-label="Сравнение коммерческих отчётов">
+      {comparison?.baseline&&(isAdmin||!comparison.baseline.adminOnly)&&<section aria-label="Сравнение коммерческих отчётов">
         <h5>Базовый отчёт: {comparison.baseline.name}</h5>
         <Summary report={comparison.baseline} currencies={currencies}/>
         {isAdmin&&<>

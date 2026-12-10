@@ -493,6 +493,15 @@ mod tests {
     }
 
     #[test]
+    fn restricted_capture_cannot_enter_shared_forecast() {
+        let mut source = report();
+        source.admin_only = true;
+        assert!(
+            ForecastRevision::submit(None, None, input(source), "author", 2).is_err()
+        );
+    }
+
+    #[test]
     fn immutable_approval_and_replacement() {
         let first = ForecastRevision::submit(None, None, input(report()), "author", 2).unwrap();
         assert_eq!(first.version, 1);
