@@ -782,7 +782,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               delaySeconds:BigInt(wait),expirySeconds:BigInt(expiry),joinAny:approvalMode===AutomationApprovalMode.PARALLEL&&joinAny,
               ...(escalate?{escalationSlot:BigInt(escalationSlot),escalationApprover,escalationAfterSeconds:BigInt(escalationSeconds)}:{})}}:{}),
           };
-          if((event.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="simulate"){
+          if((event.nativeEvent as SubmitEvent).submitter?.closest("[data-automation-intent]")?.getAttribute("data-automation-intent")==="simulate"){
             setPreviewDraft({rule:{ruleId:id,version:editing?.version??0n,trigger,scheduleStartMillis:scheduled?BigInt(scheduleMillis):0n},input});
             return;
           }
@@ -1029,9 +1029,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <Button type="submit" disabled={pending||!subject.trim()||!assignee}>
             {editing?"Сохранить новую версию":"Опубликовать правило"}
           </Button>{" "}
-          <Button type="submit" value="simulate" variant="secondary" disabled={pending||!subject.trim()||!assignee}>
+          <span data-automation-intent="simulate"><Button type="submit" variant="secondary" disabled={pending||!subject.trim()||!assignee}>
             Подготовить тест черновика
-          </Button>{" "}
+          </Button></span>{" "}
           {editing&&<Button type="button" variant="secondary" disabled={pending}
             onClick={reset}>Отмена</Button>}
         </form>
