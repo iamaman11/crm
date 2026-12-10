@@ -787,11 +787,11 @@ CREATE VIEW crm_sales_campaign_lineage AS
 -- Optional non-monetary referral recognition. Accepted original source and
 -- the program edition effective at the actual won event, never a payout.
 CREATE VIEW crm_sales_referral_eligible AS
- SELECT d.tenant,d.id deal_id,e.deal_version won_deal_version,e.request_id won_request_id,
+ SELECT d.tenant,d.id deal_id,d.version current_deal_version,e.deal_version won_deal_version,e.request_id won_request_id,
  r.registration_id,r.version registration_version,r.partner_account_id,p.version program_version,
  CAST(json_extract(p.state,'$.terms.referral_points') AS INTEGER) points
  FROM crm_sales_deal_records d
- JOIN crm_sales_deal_events e ON e.tenant=d.tenant AND e.deal_id=d.id AND e.deal_version=d.version
+ JOIN crm_sales_deal_events e ON e.tenant=d.tenant AND e.deal_id=d.id AND e.deal_version=(SELECT MAX(x.deal_version) FROM crm_sales_deal_events x WHERE x.tenant=d.tenant AND x.deal_id=d.id AND x.action IN ('closed','reopened'))
  JOIN crm_sales_partner_registration_events r ON r.tenant=d.tenant AND r.deal_id=d.id AND r.action='accept'
  JOIN crm_sales_partner_program_events p ON p.tenant=r.tenant AND p.account_id=r.partner_account_id
  AND p.version=json_extract(r.state,'$.decision_program_version')

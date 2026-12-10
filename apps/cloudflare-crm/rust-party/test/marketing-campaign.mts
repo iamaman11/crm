@@ -271,5 +271,16 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.equal(list.campaigns[0]?.version,1n);assert.ok(list.pageInfo?.nextPageToken);
   assert.equal((await fixtureRpc(dispatch,rpc.listMarketingCampaigns,viewer,{campaignId,page:{pageSize:1,pageToken:list.pageInfo.nextPageToken}})).body.campaigns[0]?.version,2n);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_sales_marketing_campaigns WHERE tenant=? AND campaign_id=?","tenant-a",campaignId),[{n:2}]);
+  // Reopening and achieving the same goal again cannot award a second credit.
+  const reopened=await fixtureRpc(dispatch,deals.reopenDeal,admin,{dealId,reasonCode:"customer-revisited",precondition:{...key(),expectedVersion:2n}});
+  assert.equal(reopened.body.deal?.status,DealStatus.OPEN);
+  assert.equal((await fixtureRpc(dispatch,deals.getReferralCredit,viewer,{dealId})).body.credit?.wonRequestId,won.body.receipt?.requestId);
+  const wonAgain=await fixtureRpc(dispatch,deals.closeDeal,admin,{...close,precondition:{...key(),expectedVersion:3n}});
+  assert.equal(wonAgain.body.deal?.status,DealStatus.WON);
+  assert.equal((await fixtureRpcError(dispatch,deals.awardReferralCredit,admin,{dealId,expectedDealVersion:4n,precondition:key()})).status,409);
+  assert.equal((await fixtureRpc(dispatch,deals.awardReferralCredit,admin,award)).body.receipt?.replayed,true);
+  assert.deepEqual((await fixtureRpc(dispatch,deals.getReferralCredit,viewer,{dealId})).body.credit,referral.credit);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_sales_referral_credits WHERE tenant=? AND deal_id=?","tenant-a",dealId),[{n:1}]);
+  console.log(JSON.stringify({event:"crm.native.referral-repeat-goal",result:"PASS",source_sha:sourceSha,first_won_retained:true,second_won_no_duplicate:true}));
   console.log(JSON.stringify({event:"crm.native.marketing-campaign",result:"PASS",source_sha:sourceSha,immutable:true,cohort:true,suppression:true,exact_money:true,hierarchy:true,unknown_cost:true,source_replay:true,separate_currency:true,campaign_execution:true,registration_attendance:true,source_lineage:true,linked_deal_task:true,won_deal_fact:true,role_tenant:true}));
 }

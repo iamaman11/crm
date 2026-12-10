@@ -177,7 +177,7 @@ pub(crate) async fn award_referral(
     if let Some(saved) = referral_receipt(ctx).await.map_err(read_failed)? {
         return check(saved);
     }
-    let write=bind(ctx.db,"INSERT INTO crm_sales_referral_credits(tenant,deal_id,won_deal_version,won_request_id,registration_id,registration_version,partner_account_id,program_version,points,request_id,awarded_by,idem_key,digest) SELECT tenant,deal_id,won_deal_version,won_request_id,registration_id,registration_version,partner_account_id,program_version,points,?,?,?,? FROM crm_sales_referral_eligible WHERE tenant=? AND deal_id=? AND won_deal_version=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_referral_credits c WHERE c.tenant=? AND (c.deal_id=? OR c.idem_key=?))",
+    let write=bind(ctx.db,"INSERT INTO crm_sales_referral_credits(tenant,deal_id,won_deal_version,won_request_id,registration_id,registration_version,partner_account_id,program_version,points,request_id,awarded_by,idem_key,digest) SELECT tenant,deal_id,won_deal_version,won_request_id,registration_id,registration_version,partner_account_id,program_version,points,?,?,?,? FROM crm_sales_referral_eligible WHERE tenant=? AND deal_id=? AND current_deal_version=CAST(? AS INTEGER) AND NOT EXISTS(SELECT 1 FROM crm_sales_referral_credits c WHERE c.tenant=? AND (c.deal_id=? OR c.idem_key=?))",
         &[text(ctx.request_id),text(ctx.actor),text(ctx.key),text(&digest),text(ctx.tenant),text(deal_id),number(expected_deal_version),text(ctx.tenant),text(deal_id),text(ctx.key)]).map_err(read_failed)?.run().await;
     if let Some(saved) = referral_receipt(ctx).await.map_err(read_failed)? {
         return check(saved);
