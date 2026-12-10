@@ -850,10 +850,11 @@ export async function verifyIdentityCandidateScale(
      subject:"Scale Case "+caseId,description:"Synthetic original Account association",priority:CasePriority.NORMAL,precondition:pre()});
  }
  const beforeScaleReview=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-identity-scale'");
- const firstPage=(await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId,reviewPage:{pageSize:100}})).body.linkReview;
- assert.ok(firstPage&&!firstPage.complete&&firstPage.pageInfo?.nextPageToken);
+ const firstRead=(await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId,page:{pageSize:100}})).body;
+ const firstPage=firstRead.linkReview;
+ assert.ok(firstPage&&!firstPage.complete&&firstRead.pageInfo?.nextPageToken);
  assert.equal(firstPage.links.length,100);
- const lastPage=(await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId,reviewPage:{pageSize:100,pageToken:firstPage.pageInfo.nextPageToken}})).body.linkReview;
+ const lastPage=(await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId,page:{pageSize:100,pageToken:firstRead.pageInfo.nextPageToken}})).body.linkReview;
  assert.ok(lastPage?.complete&&lastPage.links.length===1);
  const links=[...firstPage.links,...lastPage.links];
  assert.deepEqual(links.map(link=>link.resourceId),ids);
@@ -868,9 +869,10 @@ export async function verifyIdentityCandidateScale(
  assert.equal((await fixtureRpc(dispatch,methods.unmergeParty,admin,scaleUndo)).body.operation?.active,false);
  assert.equal((await fixtureRpc(dispatch,methods.unmergeParty,admin,scaleUndo)).body.receipt?.replayed,true);
  const history=await collectFixturePages(async pageToken=>{
-   const value=(await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId,reviewPage:{pageSize:100,pageToken}})).body.linkReview;
+   const read=(await fixtureRpc(dispatch,methods.getMergeOperation,viewer,{operationId,page:{pageSize:100,pageToken}})).body;
+   const value=read.linkReview;
    assert.ok(value?.committed);
-   return {items:value.links,nextPageToken:value.pageInfo?.nextPageToken};
+   return {items:value.links,nextPageToken:read.pageInfo?.nextPageToken};
  },100);
  assert.deepEqual(history,links);
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_support_cases WHERE tenant='tenant-identity-scale' AND account_id=?",accountId),101);

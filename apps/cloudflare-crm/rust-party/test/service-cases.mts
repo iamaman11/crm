@@ -561,11 +561,12 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.equal((await fixtureRpcError(dispatch,ir.unmergeParty,admin,{...undo,reviewedLinks:review.links})).status,409);
   const indirectCaseId=randomUUID();
   await fixtureRpc(dispatch,c.createCase,admin,{...common,caseId:indirectCaseId,accountId:account,precondition:pre()});
-  const firstPage=(await fixtureRpc(dispatch,ir.getMergeOperation,admin,{operationId,reviewPage:{pageSize:1}})).body.linkReview;
-  assert.ok(firstPage&&!firstPage.complete&&firstPage.pageInfo?.nextPageToken);
+  const firstRead=(await fixtureRpc(dispatch,ir.getMergeOperation,admin,{operationId,page:{pageSize:1}})).body;
+  const firstPage=firstRead.linkReview;
+  assert.ok(firstPage&&!firstPage.complete&&firstRead.pageInfo?.nextPageToken);
   assert.equal(firstPage.links[0]?.kind,UnmergeLinkKind.ACCOUNT_CASE);
   assert.equal(firstPage.links[0]?.resourceId,indirectCaseId);
-  const rest=(await fixtureRpc(dispatch,ir.getMergeOperation,admin,{operationId,reviewPage:{pageSize:2,pageToken:firstPage.pageInfo.nextPageToken}})).body.linkReview;
+  const rest=(await fixtureRpc(dispatch,ir.getMergeOperation,admin,{operationId,page:{pageSize:2,pageToken:firstRead.pageInfo.nextPageToken}})).body.linkReview;
   assert.ok(rest?.complete&&rest.links.length===2);
   const current=(await fixtureRpc(dispatch,ir.getMergeOperation,admin,{operationId})).body.linkReview;
   assert.ok(current?.complete&&current.links.length===3);

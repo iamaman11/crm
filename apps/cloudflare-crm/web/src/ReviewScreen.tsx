@@ -47,21 +47,21 @@ function OriginalLinks({links}:{links:Link[]}){
 }
 async function loadMergeReview(operationId:string,signal?:AbortSignal):Promise<MergeRead>{
   const options=signal?{signal}:{};
-  const first=await api.identityResolution.getMergeOperation({operationId,reviewPage:{pageSize:100}},options);
+  const first=await api.identityResolution.getMergeOperation({operationId,page:{pageSize:100}},options);
   const review=first.linkReview;
   if(!review)return first;
   const links=[...review.links],seen=new Set<string>();
-  let token=review.pageInfo?.nextPageToken??"",complete=review.complete;
+  let token=first.pageInfo?.nextPageToken??"",complete=review.complete;
   while(token){
     if(seen.has(token))throw Error("Повторился курсор исходных связей");
     seen.add(token);
-    const next=await api.identityResolution.getMergeOperation({operationId,reviewPage:{pageSize:100,pageToken:token}},options);
+    const next=await api.identityResolution.getMergeOperation({operationId,page:{pageSize:100,pageToken:token}},options);
     if(!next.linkReview||next.operation?.version!==first.operation?.version||next.linkReview.committed!==review.committed)
       throw Error("Состояние объединения изменилось; повторите чтение");
     links.push(...next.linkReview.links);
-    token=next.linkReview.pageInfo?.nextPageToken??"";complete=next.linkReview.complete;
+    token=next.pageInfo?.nextPageToken??"";complete=next.linkReview.complete;
   }
-  return {...first,linkReview:{...review,links,complete}};
+  return {...first,pageInfo:undefined,linkReview:{...review,links,complete}};
 }
 
 export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {

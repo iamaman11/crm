@@ -154,7 +154,6 @@ message UnmergeLinkReview {
   bool complete = 2;
   bool committed = 3;
   bool original_snapshot_available = 4;
-  crm.core.v2.PageInfo page_info = 5;
 }
 
 message UnmergePartyRequest {
@@ -172,7 +171,7 @@ message UnmergePartyResponse {
 message GetMergeOperationRequest {
   string operation_id = 1;
   optional string receipt_idempotency_key = 2;
-  crm.core.v2.PageRequest review_page = 3;
+  crm.core.v2.PageRequest page = 3;
 }
 // Immutable, versioned inventory of the known direct owner reference kinds.
 // No resource payload or private compound source key is returned by this read.
@@ -186,6 +185,7 @@ message GetMergeOperationResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
   MergeReferenceSnapshot original_reference_snapshot = 3;
   UnmergeLinkReview link_review = 4;
+  crm.core.v2.PageInfo page_info = 5;
 }
 message ListMergeOperationsByPartyRequest {
   string party_id = 1;

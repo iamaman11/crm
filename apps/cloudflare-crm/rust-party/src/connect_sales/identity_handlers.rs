@@ -668,17 +668,17 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                     ..Default::default()
                 },
             );
-        let size = if req.review_page.page_size == 0 {
+        let size = if req.page.page_size == 0 {
             100
         } else {
-            req.review_page.page_size
+            req.page.page_size
         };
         if size > 100 {
             return Err(ConnectError::invalid_argument(
                 "review page_size exceeds 100",
             ));
         }
-        let token = &req.review_page.page_token;
+        let token = &req.page.page_token;
         let after: (String, String, String) = if token.is_empty() {
             (String::new(), String::new(), String::new())
         } else {
@@ -745,11 +745,6 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             complete: review.complete,
             committed: review.committed,
             original_snapshot_available: snapshot.is_some(),
-            page_info: Some(core_v2::PageInfo {
-                next_page_token: review.next,
-                ..Default::default()
-            })
-            .into(),
             ..Default::default()
         };
         RpcResponse::ok(identity_wire::GetMergeOperationResponse {
@@ -757,6 +752,11 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             confirmed_mutation: confirmed_mutation.into(),
             original_reference_snapshot: snapshot.into(),
             link_review: Some(link_review).into(),
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: review.next,
+                ..Default::default()
+            })
+            .into(),
             ..Default::default()
         })
     }
