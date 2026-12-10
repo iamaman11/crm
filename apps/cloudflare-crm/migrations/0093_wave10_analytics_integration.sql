@@ -14,3 +14,43 @@ CREATE TABLE crm_sales_performance_bridge_context (
 -- Bound current order economics cohort selection with original-owner indexes.
 CREATE INDEX idx_crm_order_economics_period ON crm_order_records(tenant,created_at_unix_nanos,order_id);
 CREATE INDEX idx_crm_order_economics_account_period ON crm_order_records(tenant,account_id,created_at_unix_nanos,order_id);
+-- Source-owned contract lifecycle. Version zero preserves the frozen protocol.
+CREATE TABLE crm_customer_data_sync_contract_events (
+ tenant TEXT NOT NULL, source_id TEXT NOT NULL,
+ revision INTEGER NOT NULL CHECK(revision>0), schema_version INTEGER NOT NULL CHECK(schema_version=1),
+ state TEXT NOT NULL CHECK(state IN ('active','suspended')),
+ reason TEXT NOT NULL CHECK(length(trim(reason)) BETWEEN 1 AND 500),
+ actor TEXT NOT NULL, request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120), idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
+ PRIMARY KEY(tenant,source_id,revision), UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,source_id) REFERENCES crm_party_import_sources(tenant,id)
+);
+CREATE TRIGGER crm_sync_contract_revision_guard BEFORE INSERT ON crm_customer_data_sync_contract_events BEGIN
+ SELECT CASE WHEN NEW.revision<>COALESCE((SELECT MAX(revision) FROM crm_customer_data_sync_contract_events
+ WHERE tenant=NEW.tenant AND source_id=NEW.source_id),0)+1
+ OR NEW.state IS (SELECT state FROM crm_customer_data_sync_contract_events WHERE tenant=NEW.tenant AND source_id=NEW.source_id ORDER BY revision DESC LIMIT 1)
+ OR EXISTS(SELECT 1 FROM crm_customer_data_sync_receipts WHERE tenant=NEW.tenant AND key=NEW.idem_key)
+ THEN RAISE(ABORT,'CUSTOMER_DATA_SYNC_CONTRACT_REVISION_CONFLICT') END;
+END;
+CREATE TRIGGER crm_sync_contract_audit AFTER INSERT ON crm_customer_data_sync_contract_events BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'customer_data.sync.contract.change',NEW.source_id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_sync_contract_no_update BEFORE UPDATE ON crm_customer_data_sync_contract_events
+ BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SYNC_EVIDENCE_IMMUTABLE'); END;
+CREATE TRIGGER crm_sync_contract_no_delete BEFORE DELETE ON crm_customer_data_sync_contract_events
+ BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SYNC_EVIDENCE_IMMUTABLE'); END;
+ALTER TABLE crm_customer_data_sync_inbound ADD COLUMN contract_revision INTEGER NOT NULL DEFAULT 0 CHECK(contract_revision>=0);
+ALTER TABLE crm_customer_data_sync_outbound ADD COLUMN contract_revision INTEGER NOT NULL DEFAULT 0 CHECK(contract_revision>=0);
+CREATE TRIGGER crm_sync_inbound_contract_guard BEFORE INSERT ON crm_customer_data_sync_inbound BEGIN
+ SELECT CASE WHEN NEW.contract_revision<>COALESCE((SELECT MAX(revision) FROM crm_customer_data_sync_contract_events WHERE tenant=NEW.tenant AND source_id=NEW.source_id),0)
+ OR COALESCE((SELECT state FROM crm_customer_data_sync_contract_events WHERE tenant=NEW.tenant AND source_id=NEW.source_id ORDER BY revision DESC LIMIT 1),'active')<>'active'
+ OR EXISTS(SELECT 1 FROM crm_customer_data_sync_contract_events WHERE tenant=NEW.tenant AND idem_key=NEW.idem_key)
+ THEN RAISE(ABORT,'CUSTOMER_DATA_SYNC_CONTRACT_AUTHORITY_CONFLICT') END;
+END;
+CREATE TRIGGER crm_sync_outbound_contract_guard BEFORE INSERT ON crm_customer_data_sync_outbound BEGIN
+ SELECT CASE WHEN NEW.contract_revision<>COALESCE((SELECT MAX(revision) FROM crm_customer_data_sync_contract_events WHERE tenant=NEW.tenant AND source_id=NEW.source_id),0)
+ OR COALESCE((SELECT state FROM crm_customer_data_sync_contract_events WHERE tenant=NEW.tenant AND source_id=NEW.source_id ORDER BY revision DESC LIMIT 1),'active')<>'active'
+ OR EXISTS(SELECT 1 FROM crm_customer_data_sync_contract_events WHERE tenant=NEW.tenant AND idem_key=NEW.idem_key)
+ THEN RAISE(ABORT,'CUSTOMER_DATA_SYNC_CONTRACT_AUTHORITY_CONFLICT') END;
+END;

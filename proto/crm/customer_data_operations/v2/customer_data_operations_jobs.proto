@@ -409,11 +409,51 @@ message GetSyncMutationReceiptRequest {
 message GetSyncMutationReceiptResponse {
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 1;
 }
+// The original source owner supports this exact local synchronization contract.
+// It does not confer external-provider credentials or authority.
+enum SyncContractState {
+  SYNC_CONTRACT_STATE_UNSPECIFIED = 0;
+  SYNC_CONTRACT_STATE_ACTIVE = 1;
+  SYNC_CONTRACT_STATE_SUSPENDED = 2;
+}
+enum SyncContractOperation {
+  SYNC_CONTRACT_OPERATION_UNSPECIFIED = 0;
+  SYNC_CONTRACT_OPERATION_INBOUND_CHECKPOINT = 1;
+  SYNC_CONTRACT_OPERATION_OUTBOUND_RECORD = 2;
+  SYNC_CONTRACT_OPERATION_OUTBOUND_ACKNOWLEDGEMENT = 3;
+  SYNC_CONTRACT_OPERATION_RECEIPT_RECOVERY = 4;
+}
+message SyncContract {
+  string source_id = 1;
+  uint32 schema_version = 2;
+  // Zero means the frozen, unmanaged legacy contract.
+  int64 revision = 3;
+  SyncContractState state = 4;
+  string reason = 5;
+  string actor = 6;
+  string original_request_id = 7;
+  repeated SyncContractOperation operations = 8;
+  // No external delivery authority exists in this runtime.
+  bool external_delivery_authorized = 9;
+}
 message GetInboundSyncCheckpointRequest {
   string source_id = 1;
+  optional int64 contract_revision = 2;
 }
 message GetInboundSyncCheckpointResponse {
   InboundSyncCheckpoint checkpoint = 1;
+  SyncContract contract = 2;
+}
+message ChangeSyncContractRequest {
+  string source_id = 1;
+  uint32 schema_version = 2;
+  SyncContractState state = 3;
+  string reason = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message ChangeSyncContractResponse {
+  SyncContract contract = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
 }
 message CommitInboundSyncCheckpointRequest {
   string source_id = 1;
@@ -425,6 +465,8 @@ message CommitInboundSyncCheckpointRequest {
   string mapping_version_id = 7;
   string artifact_sha256 = 8;
   crm.core.v2.MutationPrecondition precondition = 9;
+  optional uint32 contract_schema_version = 10;
+  optional int64 contract_revision = 11;
 }
 message CommitInboundSyncCheckpointResponse {
   InboundSyncCheckpoint checkpoint = 1;
@@ -444,6 +486,8 @@ message OutboundSyncEnvelope {
 message ListOutboundSyncRecordsRequest {
   string source_id = 1;
   crm.core.v2.PageRequest page = 2;
+  optional uint32 contract_schema_version = 3;
+  optional int64 contract_revision = 4;
 }
 message ListOutboundSyncRecordsResponse {
   repeated OutboundSyncEnvelope records = 1;
@@ -456,6 +500,8 @@ message AcknowledgeOutboundSyncRecordRequest {
   int64 party_version = 4;
   string envelope_sha256 = 5;
   crm.core.v2.MutationPrecondition precondition = 6;
+  optional uint32 contract_schema_version = 7;
+  optional int64 contract_revision = 8;
 }
 message OutboundSyncAcknowledgement {
   string source_id = 1;
@@ -474,6 +520,9 @@ service CustomerDataOperationsService {
   }
   rpc GetInboundSyncCheckpoint(GetInboundSyncCheckpointRequest) returns (GetInboundSyncCheckpointResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ChangeSyncContract(ChangeSyncContractRequest) returns (ChangeSyncContractResponse) {
+    option idempotency_level = IDEMPOTENT;
   }
   rpc CommitInboundSyncCheckpoint(CommitInboundSyncCheckpointRequest) returns (CommitInboundSyncCheckpointResponse) {
     option idempotency_level = IDEMPOTENT;

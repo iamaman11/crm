@@ -1467,6 +1467,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.customer_data_operations.v2.CustomerDataOperationsService/ChangeSyncContract",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
         "/crm.customer_data_operations.v2.CustomerDataOperationsService/CommitInboundSyncCheckpoint",
         RpcPolicy {
             permission: RpcPermission::Write,

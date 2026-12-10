@@ -1966,6 +1966,7 @@ data_operations_jobs_service_adapter!(
         list_party_import_rows, ListPartyImportRowsRequest, ListPartyImportRowsResponse;
         get_sync_mutation_receipt, GetSyncMutationReceiptRequest, GetSyncMutationReceiptResponse;
         get_inbound_sync_checkpoint, GetInboundSyncCheckpointRequest, GetInboundSyncCheckpointResponse;
+        change_sync_contract, ChangeSyncContractRequest, ChangeSyncContractResponse;
         commit_inbound_sync_checkpoint, CommitInboundSyncCheckpointRequest, CommitInboundSyncCheckpointResponse;
         list_outbound_sync_records, ListOutboundSyncRecordsRequest, ListOutboundSyncRecordsResponse;
         acknowledge_outbound_sync_record, AcknowledgeOutboundSyncRecordRequest, AcknowledgeOutboundSyncRecordResponse;

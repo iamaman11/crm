@@ -111,11 +111,18 @@ export function DataScreen() {
   const [mappingPin,setMappingPin]=useState("");
   const [syncCursorHash,setSyncCursorHash]=useState("");
   const [syncPage,setSyncPage]=useState("");
-  const syncState=useQuery(useCallback(async(signal:AbortSignal)=>isAdmin&&sourceId?
-    await Promise.all([
-      api.dataOperations.getInboundSyncCheckpoint({sourceId},{signal}),
-      api.dataOperations.listOutboundSyncRecords({sourceId,page:{pageSize:25,pageToken:syncPage}},{signal})
-    ]):undefined,[isAdmin,sourceId,syncPage]));
+  const [contractReason,setContractReason]=useState("");
+  const syncState=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!isAdmin||!sourceId)return undefined;
+    const inbound=await api.dataOperations.getInboundSyncCheckpoint({sourceId},{signal});
+    const contract=inbound.contract;
+    if(!contract||contract.sourceId!==sourceId)throw Error("Не найден контракт источника");
+    const outbound=contract.state===2?undefined:await api.dataOperations.listOutboundSyncRecords({
+      sourceId,page:{pageSize:25,pageToken:syncPage},
+      contractSchemaVersion:contract.schemaVersion,contractRevision:contract.revision
+    },{signal});
+    return [inbound,outbound] as const;
+  },[isAdmin,sourceId,syncPage]));
   const syncMutation=useMutation({
     storageKey:"crm.data.sync.pending.v1",
     readOnlyRecovery:true,
@@ -570,10 +577,28 @@ export function DataScreen() {
           {syncState.error&&<FeedbackPanel tone="danger" title={syncState.error}/>}
           <Button disabled={syncState.busy||!!durableAction} onClick={()=>void runDurableAction("sync-refresh",syncState.reload)}>Обновить состояние синхронизации</Button>
           {syncState.data?.[0].checkpoint&&<p>Входной checkpoint: {syncState.data[0].checkpoint.sequence.toString()} · {syncState.data[0].checkpoint.importJobId||"Нет принятого задания"}</p>}
+          {syncState.data?.[0].contract?.sourceId===sourceId&&(()=>{
+            const contract=syncState.data[0].contract!;
+            return <>
+              <p>Контракт синхронизации: схема v{contract.schemaVersion} · редакция {contract.revision.toString()} · {contract.state===2?"Приостановлен":contract.revision===0n?"Совместимый исходный":"Активен"}</p>
+              <p>Внешняя доставка не разрешена. {contract.reason}</p>
+              <TextField label="Причина изменения контракта" value={contractReason} onChange={e=>setContractReason(e.target.value)}/>
+              <Button variant="secondary" disabled={!contractReason.trim()||syncMutation.busy||syncMutation.pending||syncState.busy}
+                onClick={()=>void syncMutation.runIntent(()=>{
+                  const prepared=prepareMutation(api.dataOperations.changeSyncContract,{
+                    sourceId,schemaVersion:contract.schemaVersion,state:contract.state===2?1:contract.revision===0n?1:2,
+                    reason:contractReason.trim(),precondition:{idempotencyKey:syncMutation.key,expectedVersion:contract.revision}
+                  },sourceId);
+                  return {...prepared,marker:{...prepared.marker,expectedVersion:contract.revision.toString()}};
+                },async()=>{setContractReason("");setSyncPage("");await syncState.reload();})}>
+                {contract.state===2?"Возобновить контракт":contract.revision===0n?"Закрепить версию контракта":"Приостановить контракт"}
+              </Button>
+            </>;
+          })()}
           <TextField label="SHA-256 нового входного курсора" value={syncCursorHash} onChange={e=>setSyncCursorHash(e.target.value)} />
           {importJobs.filter(job=>job.sourceId===sourceId&&job.status===ImportJobStatus.COMPLETED&&job.succeededRows===job.totalRows&&job.invalidRows===0).map(job=><p key={job.importJobId}>
             {job.importJobId} · {job.mappingVersionId}
-            <Button disabled={!!durableAction||syncMutation.busy||syncMutation.pending||syncState.busy||!/^[a-f0-9]{64}$/.test(syncCursorHash)||!syncState.data?.[0].checkpoint}
+            <Button disabled={!!durableAction||syncMutation.busy||syncMutation.pending||syncState.busy||!/^[a-f0-9]{64}$/.test(syncCursorHash)||!syncState.data?.[0].checkpoint||syncState.data[0].contract?.state!==1}
               onClick={()=>void syncMutation.runIntent(()=>{
                 const checkpoint=syncState.data?.[0].checkpoint;
                 if(!checkpoint||checkpoint.sourceId!==sourceId)throw Error("Обновите checkpoint источника.");
@@ -581,6 +606,8 @@ export function DataScreen() {
                   sourceId,expectedSequence:checkpoint.sequence,previousCursorSha256:checkpoint.cursorSha256,
                   nextCursorSha256:syncCursorHash,importJobId:job.importJobId,importJobVersion:job.version,
                   mappingVersionId:job.mappingVersionId,artifactSha256:job.sourceSha256Hex,
+                  contractSchemaVersion:syncState.data?.[0].contract?.schemaVersion,
+                  contractRevision:syncState.data?.[0].contract?.revision,
                   precondition:{idempotencyKey:syncMutation.key}
                 },sourceId);
                 // The receipt version is the next journal sequence, not a Party version.
@@ -588,7 +615,7 @@ export function DataScreen() {
               },async()=>{setSyncCursorHash("");await syncState.reload();})}>Принять завершённое задание в checkpoint</Button>
           </p>)}
           <h4>Ожидающие подтверждения версии участников</h4>
-          {syncState.data?.[1].records.map(record=><article key={record.externalIdSha256}>
+          {syncState.data?.[1]?.records.map(record=><article key={record.externalIdSha256}>
             <p>{record.displayName||"Недоступна каноническая привязка"} · версия {record.partyVersion.toString()}</p>
             <p><a href={partyHref(record.partyId)}>Открыть участника</a> · {record.blockedReason||"Ожидает локального подтверждения"}</p>
             {!record.blockedReason&&<Button disabled={!!durableAction||syncState.busy||syncMutation.busy||syncMutation.pending} onClick={()=>void syncMutation.runIntent(()=>{
@@ -596,6 +623,8 @@ export function DataScreen() {
               const prepared=prepareMutation(api.dataOperations.acknowledgeOutboundSyncRecord,{
                 sourceId:record.sourceId,externalIdSha256:record.externalIdSha256,
                 partyId:record.partyId,partyVersion:record.partyVersion,envelopeSha256:record.envelopeSha256,
+                contractSchemaVersion:syncState.data?.[0].contract?.schemaVersion,
+                contractRevision:syncState.data?.[0].contract?.revision,
                 precondition:{idempotencyKey:syncMutation.key}
               },sourceId);
               // Acknowledgement receipts identify the observed Party version.
@@ -603,8 +632,8 @@ export function DataScreen() {
             },async()=>{setSyncPage("");await syncState.reload();})}>Подтвердить локальную версию</Button>}
           </article>)}
           <Button variant="secondary" disabled={!syncPage||syncState.busy||!!durableAction} onClick={()=>setSyncPage("")}>Первая страница синхронизации</Button>
-          <Button variant="secondary" disabled={!syncState.data?.[1].pageInfo?.nextPageToken||syncState.busy||!!durableAction}
-            onClick={()=>setSyncPage(syncState.data?.[1].pageInfo?.nextPageToken??"")}>Следующая страница синхронизации</Button>
+          <Button variant="secondary" disabled={!syncState.data?.[1]?.pageInfo?.nextPageToken||syncState.busy||!!durableAction}
+            onClick={()=>setSyncPage(syncState.data?.[1]?.pageInfo?.nextPageToken??"")}>Следующая страница синхронизации</Button>
         </>}
       </section>
       <section aria-label="Задания экспорта">

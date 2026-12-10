@@ -41,6 +41,7 @@ pub mod export_selection_progress_persistence;
 pub mod persistence;
 pub mod profile;
 pub mod source_parser;
+pub mod sync_contract;
 pub mod validation;
 
 pub use domain::*;

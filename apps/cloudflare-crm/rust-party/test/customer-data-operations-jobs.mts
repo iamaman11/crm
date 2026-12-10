@@ -713,6 +713,40 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(outboundProof?.resourceVersion,outgoing.partyVersion);
   assert.equal(outboundProof?.originalRequestId,acknowledged.body.receipt?.originalRequestId);
   assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),beforeOutboundProofAudit);
+  const contractRequest={sourceId,schemaVersion:1,state:1,reason:"Pin supported local sync",precondition:{expectedVersion:0n,idempotencyKey:"sync-contract-native-pin"}};
+  assert.equal(initialSync.body.contract?.revision,0n);
+  assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,viewer,contractRequest)).body.code,"permission_denied");
+  assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,{...contractRequest,schemaVersion:2})).body.code,"invalid_argument");
+  await sql("CREATE TRIGGER fixture_fail_contract_audit BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.sync.contract.change' BEGIN SELECT RAISE(ABORT,'fixture contract audit unavailable'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,contractRequest)).body.code,"unavailable");
+    assert.equal((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.contract?.revision,0n);
+  }finally{await sql("DROP TRIGGER fixture_fail_contract_audit");}
+  const pinned=await fixtureRpc(dispatch,sync.changeSyncContract,admin,contractRequest);
+  assert.equal(pinned.body.contract?.revision,1n);
+  assert.equal(pinned.body.contract?.externalDeliveryAuthorized,false);
+  assert.equal((await fixtureRpc(dispatch,sync.changeSyncContract,admin,contractRequest)).body.receipt?.replayed,true);
+  const pinnedProof=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{sourceId,receiptIdempotencyKey:contractRequest.precondition.idempotencyKey})).body.confirmedMutation;
+  assert.equal(pinnedProof?.originalRequestId,pinned.body.receipt?.originalRequestId);
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId})).body.code,"aborted");
+  const pin={contractSchemaVersion:1,contractRevision:1n};
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...pin,contractSchemaVersion:99})).body.code,"invalid_argument");
+  const managed=(await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,...pin,page:{pageSize:1}})).body.records[0];
+  assert.ok(managed);
+  const managedAck={sourceId,externalIdSha256:managed.externalIdSha256,partyId:managed.partyId,partyVersion:managed.partyVersion,envelopeSha256:managed.envelopeSha256,...pin,precondition:{idempotencyKey:"sync-managed-native-ack"}};
+  const managedReceipt=(await fixtureRpc(dispatch,sync.acknowledgeOutboundSyncRecord,admin,managedAck)).body.receipt;
+  assert.equal((await sql("SELECT contract_revision FROM crm_customer_data_sync_outbound WHERE tenant='tenant-a' AND idem_key=?",managedAck.precondition.idempotencyKey))[0]?.contract_revision,1);
+  const suspend={...contractRequest,state:2,reason:"Review source",precondition:{expectedVersion:1n,idempotencyKey:"sync-contract-native-suspend"}};
+  assert.equal((await fixtureRpc(dispatch,sync.changeSyncContract,admin,suspend)).body.contract?.revision,2n);
+  assert.equal((await fixtureRpcError(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,contractSchemaVersion:1,contractRevision:2n})).body.code,"failed_precondition");
+  assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{...managedAck,contractRevision:2n,precondition:{idempotencyKey:"sync-managed-new-suspended"}})).body.code,"failed_precondition");
+  const recovery=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{sourceId,receiptIdempotencyKey:managedAck.precondition.idempotencyKey})).body.confirmedMutation;
+  assert.equal(recovery?.originalRequestId,managedReceipt?.originalRequestId);
+  assert.deepEqual((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId,contractRevision:1n})).body.contract,pinned.body.contract);
+  assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,{...suspend,precondition:{expectedVersion:1n,idempotencyKey:"sync-contract-stale-native"}})).body.code,"aborted");
+  assert.equal((await fixtureRpc(dispatch,sync.changeSyncContract,admin,{...contractRequest,reason:"Resume",precondition:{expectedVersion:2n,idempotencyKey:"sync-contract-native-resume"}})).body.contract?.revision,3n);
+  assert.equal((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.contract?.revision,3n);
+  console.log(JSON.stringify({event:"crm.native-sync-contract-lifecycle",result:"PASS",version_pin:true,viewer_denied:true,audit_rollback:true,replay:true,archive:true,suspend_resume:true,provider_delivery:false}));
   console.log(JSON.stringify({event:"crm.native-w8-internal-sync",result:"PASS",inbound_complete_only:true,cursor_cas:true,replay:true,
     audit_atomic:true,viewer_denied:true,outbound_versioned:true,local_edit_reappears:true,provider_delivery:false}));
   const listedImportJobs=await fixtureRpc(dispatch,CustomerDataOperationsService.method.listPartyImportJobs,admin,{

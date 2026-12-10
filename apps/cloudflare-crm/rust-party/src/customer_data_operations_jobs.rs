@@ -4839,6 +4839,8 @@ pub(super) async fn privacy_scope_inventory(
 // Source-scoped synchronization journals. Existing import jobs retain all
 // row/conflict outcomes; acknowledgements never mutate original Parties.
 use super::d1_write::{Confirmation, OwnerFailure, Receipt};
+mod sync_contract;
+pub(super) use sync_contract::{ChangeInput, Contract, change_contract, read_contract, require_contract};
 
 #[derive(Clone, Debug, serde::Serialize, Deserialize)]
 pub(super) struct InboundCheckpoint {
@@ -4875,6 +4877,7 @@ pub(super) struct InboundSyncInput {
     pub(super) import_job_version: i64,
     pub(super) mapping_version: MappingVersionId,
     pub(super) artifact_sha256: ExternalPartyIdentifierDigest,
+    pub(super) contract_revision: i64,
 }
 
 pub(super) struct OutboundSyncRecord {
@@ -4957,8 +4960,14 @@ pub(super) async fn sync_receipt_proof(
            AND o.party_version=json_extract(r.state,'$.party_version')
            AND o.idem_key=r.key AND o.idem_digest=r.digest
            AND o.request_id=r.original_request_id
-         WHERE r.tenant=? AND r.key=? AND o.source_id=?",
+         WHERE r.tenant=? AND r.key=? AND o.source_id=?
+         UNION ALL
+         SELECT revision AS resource_version,request_id AS original_request_id
+         FROM crm_customer_data_sync_contract_events WHERE tenant=? AND idem_key=? AND source_id=?",
         &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(key),
+            JsValue::from_str(source),
             JsValue::from_str(tenant),
             JsValue::from_str(key),
             JsValue::from_str(source),
@@ -5019,7 +5028,7 @@ pub(super) async fn commit_inbound_sync(
     let tenant = actor.tenant.as_str();
     let source = input.source_id.as_str();
     let next = input.next_cursor.as_str();
-    let hash = digest(
+    let legacy_hash = digest(
         &json!([
             "sync-inbound-v1",
             source,
@@ -5033,8 +5042,12 @@ pub(super) async fn commit_inbound_sync(
         ])
         .to_string(),
     );
+    let hash = sync_contract::operation_digest(&legacy_hash, input.contract_revision);
     if let Some(saved) = sync_replay(db, tenant, key, &hash).await? {
         return Ok(saved);
+    }
+    if let Err(failure) = require_contract(db, tenant, source, input.contract_revision).await? {
+        return Ok(Err(failure));
     }
     if input.expected_sequence < 0
         || input.expected_sequence >= 9_007_199_254_740_991
@@ -5094,8 +5107,8 @@ pub(super) async fn commit_inbound_sync(
     };
     let result = bind(
         db,
-        "INSERT INTO crm_customer_data_sync_inbound(tenant,source_id,sequence,cursor_sha256,previous_cursor_sha256,import_job_id,import_job_version,mapping_version_id,artifact_sha256,idem_key,idem_digest,request_id,actor)
-         SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE
+        "INSERT INTO crm_customer_data_sync_inbound(tenant,source_id,sequence,cursor_sha256,previous_cursor_sha256,import_job_id,import_job_version,mapping_version_id,artifact_sha256,idem_key,idem_digest,request_id,actor,contract_revision)
+         SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER) WHERE
            COALESCE((SELECT MAX(sequence) FROM crm_customer_data_sync_inbound WHERE tenant=? AND source_id=?),0)=?
            AND COALESCE((SELECT cursor_sha256 FROM crm_customer_data_sync_inbound WHERE tenant=? AND source_id=? ORDER BY sequence DESC LIMIT 1),'')=?
          ON CONFLICT DO NOTHING",
@@ -5106,6 +5119,7 @@ pub(super) async fn commit_inbound_sync(
             JsValue::from_f64(evidence.import_job_version as f64), JsValue::from_str(&evidence.mapping_version_id),
             JsValue::from_str(&evidence.artifact_sha256), JsValue::from_str(key), JsValue::from_str(&hash),
             JsValue::from_str(trace), JsValue::from_str(&actor.identity),
+            JsValue::from_str(&input.contract_revision.to_string()),
             JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_f64(input.expected_sequence as f64),
             JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(&input.previous_cursor),
         ],
@@ -5245,13 +5259,18 @@ pub(super) async fn acknowledge_outbound_sync(
     evidence: OutboundAcknowledgement,
     key: &str,
     trace: &str,
+    contract_revision: i64,
 ) -> Result<std::result::Result<SyncSaved<OutboundAcknowledgement>, OwnerFailure>> {
     let tenant = actor.tenant.as_str();
-    let hash = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
+    let legacy_hash = digest(&json!(["sync-outbound-ack-v1", &evidence]).to_string());
+    let hash = sync_contract::operation_digest(&legacy_hash, contract_revision);
     if let Some(saved) = sync_replay(db, tenant, key, &hash).await? {
         return Ok(saved);
     }
     let source = evidence.source_id.as_str();
+    if let Err(failure) = require_contract(db, tenant, source, contract_revision).await? {
+        return Ok(Err(failure));
+    }
     let external = evidence.external_id_sha256.as_str();
     let row = bind(
         db,
@@ -5287,8 +5306,8 @@ pub(super) async fn acknowledge_outbound_sync(
     }
     let result = bind(
         db,
-        "INSERT INTO crm_customer_data_sync_outbound(tenant,source_id,external_id_sha256,party_id,party_version,envelope_sha256,idem_key,idem_digest,request_id,actor)
-         SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(
+        "INSERT INTO crm_customer_data_sync_outbound(tenant,source_id,external_id_sha256,party_id,party_version,envelope_sha256,idem_key,idem_digest,request_id,actor,contract_revision)
+         SELECT ?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER) WHERE EXISTS(
           SELECT 1 FROM crm_party_source_identities b JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
           WHERE b.tenant=? AND b.source_id=? AND b.external_id_sha256=? AND b.party_id=? AND p.version=?
             AND NOT EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=b.tenant AND m.status='active'
@@ -5302,6 +5321,7 @@ pub(super) async fn acknowledge_outbound_sync(
             JsValue::from_str(&evidence.party_id), JsValue::from_f64(evidence.party_version as f64),
             JsValue::from_str(&evidence.envelope_sha256), JsValue::from_str(key), JsValue::from_str(&hash),
             JsValue::from_str(trace), JsValue::from_str(&actor.identity),
+            JsValue::from_str(&contract_revision.to_string()),
             JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(external),
             JsValue::from_str(&evidence.party_id), JsValue::from_f64(evidence.party_version as f64),
         ],
