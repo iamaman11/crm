@@ -34,6 +34,7 @@ import {ServiceScreen} from "./ServiceScreen";
 import {ServicePortalScreen} from "./ServicePortalScreen";
 import {CustomerSuccessScreen} from "./CustomerSuccessScreen";
 import {SearchScreen} from "./SearchScreen";
+import {WorkspaceNavigation} from "./WorkspaceNavigation";
 import {BuyerQuoteScreen} from "./BuyerQuoteScreen";
 import {BuyerDocumentScreen} from "./BuyerDocumentScreen";
 import {PartnerPortalScreen} from "./PartnerPortalScreen";
@@ -101,7 +102,7 @@ function App() {
     route.screen==="field-service"?<FieldWorkScreen key={hash} {...(route.fieldSelection?{selection:route.fieldSelection}:{})}/>:
     route.screen==="knowledge"?<KnowledgeScreen key={route.knowledgeSelection?JSON.stringify(route.knowledgeSelection):""} initialRevision={route.knowledgeSelection}/>:
     route.screen==="customer-success"?<CustomerSuccessScreen key={route.accountId+"/"+(route.renewalId??"")} initialAccountId={route.accountId} initialRenewalId={route.renewalId??""}/>:unreachable(route.screen);
-  return <AppShell productName="CRM" accountSlot={<ThemePicker/>}
+  return <AppShell productName="CRM" accountSlot={<><WorkspaceNavigation route={route}/><ThemePicker/></>}
     navigation={screens.map(s=>({id:s.id,label:s.label,href:"#"+s.id,current:s.id===current}))}>
     <div data-crm-route-kind={route.kind} data-crm-account-status={route.kind==="accounts"?(route.status??""):undefined}>
       {content}
