@@ -287,14 +287,20 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   const emailInput={...emailTarget.input,cadenceId:templateCadence},disabledInput={...disabledTarget.input,cadenceId:templateCadence};
   await fixtureRpc(dispatch,rpc.enrollCadence,admin,emailInput);
   let emailResult;
+  // Cadence reconciliation precedes purpose-contact dispatch on each real
+  // tick. If it sees a still-claimed intent it defers for 300 seconds.
+  // Advance the actual scheduled event clock instead of six immediate polls.
   for(let i=0;i<6;i++){
-    await runScheduled();
+    await runScheduled(i*300001);
     emailResult=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:emailInput.enrollmentId})).body.enrollment;
     if(emailResult?.status===Status.COMPLETED)break;
   }
   assert.equal(emailResult?.status,Status.COMPLETED);assert.ok(emailResult.lastTaskId);
   const taskTitle=await sql("SELECT json_extract(state,'$.subject') subject FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",emailResult.lastTaskId);
   assert.equal(taskTitle[0]?.subject,"Prepare email: Original email title ("+templateId+" v1)");
+  await runScheduled(1800006);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:emailInput.enrollmentId})).body.enrollment,emailResult);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_effects e ON e.tenant=i.tenant AND e.intent_id=i.id JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id WHERE i.tenant=? AND i.cadence_enrollment_id=? AND e.task_id=?","tenant-a",emailInput.enrollmentId,emailResult.lastTaskId),[{n:1}]);
   await fixtureRpc(dispatch,rpc.enrollCadence,admin,disabledInput);
   await fixtureRpc(dispatch,composition.saveMessageTemplate,admin,{...template,enabled:false,precondition:{...key(),expectedVersion:2n}});
   assert.equal((await fixtureRpcError(dispatch,composition.getMessageTemplateVersion,viewer,{templateId,channel:CompositionChannel.EMAIL,version:1n})).status,404);
