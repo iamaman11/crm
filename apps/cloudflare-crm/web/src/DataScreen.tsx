@@ -585,6 +585,7 @@ export function DataScreen() {
             return <>
               <p>Контракт синхронизации: схема v{contract.schemaVersion} · редакция {contract.revision.toString()} · {contract.state===SyncContractState.SUSPENDED?"Приостановлен":contract.revision===0n?"Совместимый исходный":"Активен"}</p>
               <p>Внешняя доставка не разрешена. {contract.reason}</p>
+              {syncState.data?.[0].quota&&<p>Квота организации: {syncState.data[0].quota.used} из {syncState.data[0].quota.limit} новых подтверждений за минуту UTC. Сброс: {new Date(Number(syncState.data[0].quota.resetAtUnixSeconds)*1000).toISOString()}. Повторы и чтение не расходуют квоту.</p>}
               {syncState.data?.[0].reconciliation&&<p>
                 Входной checkpoint {syncState.data[0].reconciliation.latestInboundSequence.toString()} · редакция контракта {syncState.data[0].reconciliation.latestInboundContractRevision.toString()} · локальных подтверждений {syncState.data[0].reconciliation.localOutboundAcknowledgements.toString()} · текущих неподтверждённых версий {syncState.data[0].reconciliation.currentUnacknowledgedBindings.toString()} · внешний результат: неизвестно.
               </p>}

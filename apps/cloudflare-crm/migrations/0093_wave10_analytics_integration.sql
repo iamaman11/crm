@@ -152,3 +152,21 @@ CREATE TRIGGER crm_sales_business_report_definition_no_delete BEFORE DELETE ON c
 
 -- Sales read-side partner attribution scope; original events remain authoritative.
 CREATE INDEX idx_crm_partner_performance_scope ON crm_sales_partner_registration_events(tenant,partner_account_id,version,registration_id);
+
+-- One bounded tenant-local counter, shared by the two original sync journals.
+-- The owner INSERT contains an atomic quota predicate; these AFTER triggers
+-- account only actual committed rows and roll back with receipts/audit.
+CREATE TABLE crm_customer_data_sync_quota (
+ tenant TEXT PRIMARY KEY, minute INTEGER NOT NULL CHECK(minute>=0),
+ used INTEGER NOT NULL CHECK(used BETWEEN 1 AND 120)
+);
+CREATE TRIGGER crm_sync_inbound_quota AFTER INSERT ON crm_customer_data_sync_inbound BEGIN
+ INSERT INTO crm_customer_data_sync_quota(tenant,minute,used)
+ VALUES(NEW.tenant,unixepoch()/60,1)
+ ON CONFLICT(tenant) DO UPDATE SET used=CASE WHEN minute=excluded.minute THEN used+1 ELSE 1 END,minute=excluded.minute;
+END;
+CREATE TRIGGER crm_sync_outbound_quota AFTER INSERT ON crm_customer_data_sync_outbound BEGIN
+ INSERT INTO crm_customer_data_sync_quota(tenant,minute,used)
+ VALUES(NEW.tenant,unixepoch()/60,1)
+ ON CONFLICT(tenant) DO UPDATE SET used=CASE WHEN minute=excluded.minute THEN used+1 ELSE 1 END,minute=excluded.minute;
+END;

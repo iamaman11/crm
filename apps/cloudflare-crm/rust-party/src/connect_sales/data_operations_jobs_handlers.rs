@@ -808,6 +808,9 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
         let reconciliation = owner::reconcile(&db, &self.actor.tenant, source.as_str())
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        let quota = owner::sync_quota(&db, &self.actor.tenant)
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         let invalid = || ConnectError::internal("CUSTOMER_DATA_SYNC_RECONCILIATION_INVALID");
         RpcResponse::ok(csv_wire::GetInboundSyncCheckpointResponse {
             checkpoint: Some(Self::sync_checkpoint(item)).into(),
@@ -835,6 +838,13 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
             })
             .into(),
             supported_profile: Some(Self::sync_profile()).into(),
+            quota: Some(csv_wire::SyncCommitQuota {
+                limit: owner::SYNC_COMMIT_LIMIT,
+                used: quota.used,
+                reset_at_unix_seconds: quota.reset_at_unix_seconds,
+                ..Default::default()
+            })
+            .into(),
             ..Default::default()
         })
     }

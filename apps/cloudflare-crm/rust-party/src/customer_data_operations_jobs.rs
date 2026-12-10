@@ -4844,6 +4844,36 @@ pub(super) use sync_contract::{
     ChangeInput, Contract, change_contract, read_contract, reconcile, require_contract,
 };
 
+// One bounded counter per tenant, shared by new inbound commits and outbound
+// acknowledgements. Reads, receipt replays and failed writes do not consume it.
+pub(super) const SYNC_COMMIT_LIMIT: u32 = 120;
+
+#[derive(Deserialize)]
+pub(super) struct SyncQuota {
+    pub(super) used: u32,
+    pub(super) reset_at_unix_seconds: i64,
+}
+
+pub(super) async fn sync_quota(db: &D1Database, tenant: &str) -> Result<SyncQuota> {
+    bind(
+        db,
+        "SELECT COALESCE((SELECT used FROM crm_customer_data_sync_quota
+         WHERE tenant=? AND minute=unixepoch()/60),0) used,
+         (unixepoch()/60+1)*60 reset_at_unix_seconds",
+        &[JsValue::from_str(tenant)],
+    )?
+    .first::<SyncQuota>(None)
+    .await?
+    .ok_or_else(sync_invalid)
+}
+
+fn sync_quota_exhausted() -> OwnerFailure {
+    OwnerFailure::domain(
+        "CUSTOMER_DATA_SYNC_QUOTA_EXHAUSTED",
+        ErrorCode::ResourceExhausted,
+    )
+}
+
 #[derive(Clone, Debug, serde::Serialize, Deserialize)]
 pub(super) struct InboundCheckpoint {
     pub(super) source_id: String,
@@ -5113,6 +5143,7 @@ pub(super) async fn commit_inbound_sync(
          SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER) WHERE
            COALESCE((SELECT MAX(sequence) FROM crm_customer_data_sync_inbound WHERE tenant=? AND source_id=?),0)=?
            AND COALESCE((SELECT cursor_sha256 FROM crm_customer_data_sync_inbound WHERE tenant=? AND source_id=? ORDER BY sequence DESC LIMIT 1),'')=?
+           AND NOT EXISTS(SELECT 1 FROM crm_customer_data_sync_quota WHERE tenant=?1 AND minute=unixepoch()/60 AND used>=120)
          ON CONFLICT DO NOTHING",
         &[
             JsValue::from_str(tenant), JsValue::from_str(source),
@@ -5140,7 +5171,14 @@ pub(super) async fn commit_inbound_sync(
             original_request_id: trace.to_owned(),
         })),
         Ok(Confirmation::Replayed(saved)) => Ok(saved),
-        Err(failure) => Ok(Err(OwnerFailure::Write(failure))),
+        Err(failure) => {
+            if matches!(&failure, crate::diagnostics::MutationFailure::Rejected(_))
+                && sync_quota(db, tenant).await?.used >= SYNC_COMMIT_LIMIT
+            {
+                return Ok(Err(sync_quota_exhausted()));
+            }
+            Ok(Err(OwnerFailure::Write(failure)))
+        }
     }
 }
 
@@ -5317,6 +5355,7 @@ pub(super) async fn acknowledge_outbound_sync(
             AND NOT EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions p
              WHERE p.tenant=b.tenant AND p.party_id=b.party_id AND p.status='active'
              AND json_extract(p.state,'$.scope')='processing_and_communication'))
+         AND NOT EXISTS(SELECT 1 FROM crm_customer_data_sync_quota WHERE tenant=?1 AND minute=unixepoch()/60 AND used>=120)
          ON CONFLICT DO NOTHING",
         &[
             JsValue::from_str(tenant), JsValue::from_str(source), JsValue::from_str(external),
@@ -5342,6 +5381,13 @@ pub(super) async fn acknowledge_outbound_sync(
             original_request_id: trace.to_owned(),
         })),
         Ok(Confirmation::Replayed(saved)) => Ok(saved),
-        Err(failure) => Ok(Err(OwnerFailure::Write(failure))),
+        Err(failure) => {
+            if matches!(&failure, crate::diagnostics::MutationFailure::Rejected(_))
+                && sync_quota(db, tenant).await?.used >= SYNC_COMMIT_LIMIT
+            {
+                return Ok(Err(sync_quota_exhausted()));
+            }
+            Ok(Err(OwnerFailure::Write(failure)))
+        }
     }
 }

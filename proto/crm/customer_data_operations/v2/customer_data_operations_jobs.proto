@@ -457,12 +457,20 @@ message SyncContractProfile {
   repeated SyncContractOperation operations = 2;
   bool external_delivery_authorized = 3;
 }
+// Tenant-wide UTC minute quota for committed inbound/outbound journal mutations.
+// Receipt recovery, reads, replays and unsuccessful writes do not consume it.
+message SyncCommitQuota {
+  uint32 limit = 1;
+  uint32 used = 2;
+  int64 reset_at_unix_seconds = 3;
+}
 message GetInboundSyncCheckpointResponse {
   InboundSyncCheckpoint checkpoint = 1;
   SyncContract contract = 2;
   // Current local journal reconciliation, even when viewing an archived contract.
   SyncReconciliation reconciliation = 3;
   SyncContractProfile supported_profile = 4;
+  SyncCommitQuota quota = 5;
 }
 message ChangeSyncContractRequest {
   string source_id = 1;
