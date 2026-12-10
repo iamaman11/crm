@@ -177,7 +177,7 @@ impl SalesV2Service {
         let key = receipt_key(input.receipt_idempotency_key.as_deref())?;
         let evidence = saved
             .as_ref()
-            .filter(|s| key.as_deref() == Some(s.idem_key.as_str()))
+            .filter(|s| key == Some(s.idem_key.as_str()))
             .map(|s| core_v2::MutationCommitEvidence {
                 request_id: self.request_id.clone(),
                 resource_version: 1,
