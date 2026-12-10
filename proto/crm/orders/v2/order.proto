@@ -159,6 +159,20 @@ message ListOrdersResponse {
   crm.core.v2.PageInfo page_info = 2;
   OrderEconomicsReport economics = 3;
 }
+// Export requires the exact source fingerprint shown in the report.
+message ExportOrderEconomicsRequest {
+  optional string account_id = 1;
+  OrderEconomicsFilter economics = 2;
+}
+message ExportOrderEconomicsResponse {
+  bytes csv = 1;
+  string csv_sha256_hex = 2;
+  string specification_version = 3;
+  string filename = 4;
+  string media_type = 5;
+  uint32 row_count = 6;
+  string source_fingerprint = 7;
+}
 message ChangeOrderRequest {
   string order_id = 1;
   string reason = 2;
@@ -566,6 +580,9 @@ service OrderService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ExportOrderEconomics(ExportOrderEconomicsRequest) returns (ExportOrderEconomicsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc ChangeOrder(ChangeOrderRequest) returns (ChangeOrderResponse) {

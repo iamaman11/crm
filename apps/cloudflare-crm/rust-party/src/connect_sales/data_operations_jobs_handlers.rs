@@ -811,13 +811,27 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
             checkpoint: Some(Self::sync_checkpoint(item)).into(),
             contract: Some(Self::contract_wire(contract)).into(),
             reconciliation: Some(csv_wire::SyncReconciliation {
-                latest_inbound_sequence: reconciliation.latest_sequence.parse().map_err(|_| invalid())?,
-                latest_inbound_contract_revision: reconciliation.latest_revision.parse().map_err(|_| invalid())?,
-                local_outbound_acknowledgements: reconciliation.acknowledged.parse().map_err(|_| invalid())?,
-                current_unacknowledged_bindings: reconciliation.pending.parse().map_err(|_| invalid())?,
-                external_outcome: csv_wire::SyncExternalOutcome::SYNC_EXTERNAL_OUTCOME_UNKNOWN.into(),
+                latest_inbound_sequence: reconciliation
+                    .latest_sequence
+                    .parse()
+                    .map_err(|_| invalid())?,
+                latest_inbound_contract_revision: reconciliation
+                    .latest_revision
+                    .parse()
+                    .map_err(|_| invalid())?,
+                local_outbound_acknowledgements: reconciliation
+                    .acknowledged
+                    .parse()
+                    .map_err(|_| invalid())?,
+                current_unacknowledged_bindings: reconciliation
+                    .pending
+                    .parse()
+                    .map_err(|_| invalid())?,
+                external_outcome: csv_wire::SyncExternalOutcome::SYNC_EXTERNAL_OUTCOME_UNKNOWN
+                    .into(),
                 ..Default::default()
-            }).into(),
+            })
+            .into(),
             supported_profile: Some(Self::sync_profile()).into(),
             ..Default::default()
         })

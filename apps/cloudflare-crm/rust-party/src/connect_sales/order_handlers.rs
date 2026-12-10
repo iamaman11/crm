@@ -1432,6 +1432,29 @@ impl wire::OrderService for OrdersV2Service {
         })
     }
     #[worker::send]
+    async fn export_order_economics(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ExportOrderEconomicsRequest>,
+    ) -> ServiceResult<wire::ExportOrderEconomicsResponse> {
+        let input = req.to_owned_message();
+        if self.actor.role != "admin" {
+            return Err(ConnectError::permission_denied("ORDER_ECONOMICS_EXPORT_DENIED"));
+        }
+        if let Some(account) = input.account_id.as_deref() {
+            id(account)?;
+        }
+        let filter = input
+            .economics
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("ORDER_ECONOMICS_FILTER_INVALID"))?;
+        RpcResponse::ok(
+            owner::economics::export(&self.db()?, &self.actor.tenant, input.account_id.as_deref(), filter)
+                .await?,
+        )
+    }
+
+    #[worker::send]
     async fn change_order(
         &self,
         _ctx: RequestContext,

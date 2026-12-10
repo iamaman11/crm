@@ -3429,6 +3429,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.orders.v2.OrderService/ExportOrderEconomics",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
         "/crm.orders.v2.OrderService/ChangeOrder",
         RpcPolicy {
             permission: RpcPermission::Write,

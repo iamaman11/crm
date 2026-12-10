@@ -32,6 +32,9 @@ provides:
     - id: orders.order.list
       version: 1.0.0
       binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.ListOrders }
+    - id: orders.economics.export
+      version: 1.0.0
+      binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.ExportOrderEconomics }
     - id: orders.order.change
       version: 1.0.0
       binding: { kind: protobuf_rpc, rpc: crm.orders.v2.OrderService.ChangeOrder }

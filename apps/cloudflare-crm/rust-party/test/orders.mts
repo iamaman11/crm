@@ -463,6 +463,17 @@ export async function verifyOrders(f:Fixture){
     assert.deepEqual(nextEconomics.currencies,economics.currencies);
     assert.equal((await fixtureRpcError(dispatch,rpc.listOrders,viewer,{...economicsRequest,page:{pageSize:1,pageToken:firstEconomics.pageInfo.nextPageToken},economics:{...economicsFilter,sourceFingerprint:"0".repeat(64)}})).status,409);
   }
+  const economicsExportRequest={accountId:intentOrder.accountId,economics:{...economicsFilter,sourceFingerprint:economics.sourceFingerprint}};
+  const economicsExport=(await fixtureRpc(dispatch,rpc.exportOrderEconomics,admin,economicsExportRequest)).body;
+  assert.equal(economicsExport.sourceFingerprint,economics.sourceFingerprint);
+  assert.equal(economicsExport.csvSha256Hex,(await import("node:crypto")).createHash("sha256").update(economicsExport.csv).digest("hex"));
+  const economicsCsv=Buffer.from(economicsExport.csv).toString("utf8");
+  assert.ok(economicsCsv.includes("order,"+orderId+",confirmed_receipt_minor_units,unknown"));
+  assert.ok(economicsCsv.includes("financial_source,"+financialId+",order_id,"+orderId));
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.exportOrderEconomics,admin,economicsExportRequest)).body,economicsExport);
+  assert.equal((await fixtureRpcError(dispatch,rpc.exportOrderEconomics,viewer,economicsExportRequest)).status,403);
+  assert.equal((await fixtureRpcError(dispatch,rpc.exportOrderEconomics,tenantB,economicsExportRequest)).status,409);
+  assert.equal((await fixtureRpcError(dispatch,rpc.exportOrderEconomics,admin,{...economicsExportRequest,economics:economicsFilter})).status,400);
   assert.equal((await fixtureRpc(dispatch,rpc.listOrders,tenantB,economicsRequest)).body.economics?.rows.length,0);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,economicsAudit);
   console.log(JSON.stringify({event:"crm.orders.economics",result:"PASS",exact_currency:true,unknown_payment:true,viewer:true,tenant_ab:true,read_only:true}));

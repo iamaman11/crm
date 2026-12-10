@@ -128,7 +128,7 @@ export function OrdersScreen({initialAccountId="",initialOrderId=""}:{initialAcc
     <PageHeader title="Заказы" description="Заказ создаётся только из принятой клиентом редакции Quote. Исполнение и отмена сверяются по явным подтверждениям."/>
     {initialAccountId&&<p><a href={accountHref(initialAccountId)}>Карточка клиента</a> · <a href={ordersHref("")}>Все заказы</a></p>}
     {initialOrderId&&<QueryNotice query={focused}/>}
-    <OrderEconomics key={initialAccountId} accountId={initialAccountId}/>
+    <OrderEconomics key={initialAccountId} accountId={initialAccountId} isAdmin={canWrite}/>
     {canWrite&&!initialAccountId&&<Card title="Создать заказ из принятого предложения">
       <FormGrid>
         <TextField label="Order ID" value={orderId} onChange={e=>setOrderId(e.target.value)}/>
