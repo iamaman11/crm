@@ -92,6 +92,16 @@ pub struct ConditionPredicate {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ConditionGroup {
     pub all_of: Vec<ConditionPredicate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ConditionGroupSource>,
+}
+
+/// Exact published native group, with predicates materialized in the caller.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ConditionGroupSource {
+    pub rule_id: String,
+    pub version: i64,
+    pub group_number: i32,
 }
 
 /// OR of AND groups, with explicit NOT on each predicate. No executable
@@ -415,6 +425,14 @@ impl RuleConditions {
             return Err(invalid("ACTIVITIES_AUTOMATION_CONDITIONS_INVALID"));
         }
         for group in &self.any_of {
+            if let Some(source) = &group.source
+                && (source.rule_id.trim() != source.rule_id
+                    || RecordId::try_new(source.rule_id.clone()).is_err()
+                    || !(1..=9_007_199_254_740_991).contains(&source.version)
+                    || source.group_number <= 0)
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_GROUP_SOURCE_INVALID"));
+            }
             for predicate in &group.all_of {
                 predicate.validate()?;
             }
@@ -1200,6 +1218,7 @@ mod tests {
         };
         let mut conditions = RuleConditions {
             any_of: vec![ConditionGroup {
+                source: None,
                 all_of: vec![account.clone(), missing_deal.clone()],
             }],
         };
@@ -1213,6 +1232,7 @@ mod tests {
             ConditionOutcome::False
         );
         conditions.any_of.push(ConditionGroup {
+            source: None,
             all_of: vec![account, version],
         });
         assert_eq!(
@@ -1231,6 +1251,7 @@ mod tests {
         let mut rule = rule(AutomationTrigger::HealthThresholdCrossed);
         rule.conditions = Some(RuleConditions {
             any_of: vec![ConditionGroup {
+                source: None,
                 all_of: vec![
                     ConditionPredicate {
                         field: ConditionField::PreviousHealthScore,
@@ -1378,6 +1399,7 @@ mod tests {
         let mut rule = rule(AutomationTrigger::CaseAssignmentChanged);
         rule.conditions = Some(RuleConditions {
             any_of: vec![ConditionGroup {
+                source: None,
                 all_of: vec![ConditionPredicate {
                     field: ConditionField::PreviousQueueId,
                     operator: ConditionOperator::Equal,
@@ -1416,6 +1438,7 @@ mod tests {
         let mut rule = rule(AutomationTrigger::DealChanged);
         rule.conditions = Some(RuleConditions {
             any_of: vec![ConditionGroup {
+                source: None,
                 all_of: vec![
                     ConditionPredicate {
                         field: ConditionField::PreviousStageId,

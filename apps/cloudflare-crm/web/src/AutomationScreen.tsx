@@ -96,6 +96,8 @@ function triggerLabel(trigger:AutomationTrigger) {
 }
 function automationErrorLabel(code:string) {
   switch(code) {
+    case "ACTIVITIES_AUTOMATION_GROUP_SOURCE_INVALID":
+      return "Исходная группа недоступна, несовместима или отличается от закреплённой версии.";
     case "ACTIVITIES_AUTOMATION_CONDITION_BUDGET_EXCEEDED":
       return "Слишком много условий: не более 16 ветвей, 16 условий в ветви и 64 условий всего.";
     case "AUTOMATION_WAIT_CALENDAR_NOT_FOUND":
@@ -148,6 +150,14 @@ function parseRunResource(resourceId:string) {
 }
 
 type ConditionDraft={field:Field;operator:Op;value:string;negate:boolean};
+type GroupSource={ruleId:string;version:bigint;groupNumber:number};
+type GroupDraft={predicates:ConditionDraft[];source?:GroupSource};
+const groupDraft=(group:NonNullable<AutomationRule["conditions"]>["anyOf"][number]):GroupDraft=>({
+  predicates:group.allOf.map(predicate=>({field:predicate.field,operator:predicate.operator,
+    value:predicate.textOperand??predicate.integerOperand?.toString()??"",negate:predicate.negate})),
+  ...(group.source?{source:{ruleId:group.source.ruleId,version:group.source.version,groupNumber:group.source.groupNumber}}:{})
+});
+const sourceLabel=(source:GroupSource)=>source.ruleId+" · v"+source.version.toString()+" · группа "+source.groupNumber;
 const newPredicate=():ConditionDraft=>({field:Field.ACCOUNT_ID,operator:Op.EQUAL,value:"",negate:false});
 const presence=(operator:Op)=>operator===Op.IS_MISSING||operator===Op.IS_PRESENT;
 const healthScoreField=(field:Field)=>field===Field.PREVIOUS_HEALTH_SCORE||field===Field.CURRENT_HEALTH_SCORE;
@@ -182,6 +192,36 @@ function conditionDescription(field:Field,operator:Op,value:string,negate:boolea
   return (negate?"НЕ ":"")+fact+" · "+comparison+(presence(operator)?"":" · "+(value||"Значение не задано"));
 }
 
+// Read the exact published group via the original typed owner. No form
+// submission or external effect occurs until the caller is explicitly saved.
+function ImportConditionGroup({ruleId,trigger,pending,onImport}:{ruleId:string;trigger:AutomationTrigger;pending:boolean;onImport:(group:GroupDraft)=>void}){
+  const [id,setId]=useState(""),[version,setVersion]=useState("1");
+  const [lookup,setLookup]=useState<{ruleId:string;version:bigint}>();
+  const valid=id.trim()!==""&&id.trim()!==ruleId&&/^[1-9][0-9]{0,15}$/.test(version)&&BigInt(version)<=9_007_199_254_740_991n;
+  const query=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!lookup)return undefined;
+    return (await api.automations.getAutomationRule(lookup,{signal})).rule;
+  },[lookup]));
+  const source=query.data?.ruleId===lookup?.ruleId&&query.data?.version===lookup?.version?query.data:undefined;
+  return <details>
+    <summary>Повторно использовать опубликованную группу</summary>
+    <TextField label="ID исходного правила" value={id} onChange={event=>{setId(event.target.value);setLookup(undefined);}}/>
+    <TextField label="Версия исходного правила" type="number" value={version} onChange={event=>{setVersion(event.target.value);setLookup(undefined);}}/>
+    <Button type="button" variant="secondary" disabled={!valid||pending||query.busy}
+      onClick={()=>setLookup({ruleId:id.trim(),version:BigInt(version)})}>Загрузить группы</Button>
+    <QueryNotice query={query}/>
+    {source&&source.trigger!==trigger&&<p role="alert">Событие запуска не совпадает.</p>}
+    {source&&source.trigger===trigger&&<>
+      {source.conditions?.anyOf.map((group,index)=><div key={index}>
+        <p>Группа {index+1}: {group.allOf.map(p=>conditionDescription(p.field,p.operator,p.textOperand??p.integerOperand?.toString()??"",p.negate)).join(" И ")}</p>
+        <Button type="button" variant="secondary" disabled={pending||!!group.source}
+          onClick={()=>onImport({...groupDraft(group),source:{ruleId:source.ruleId,version:source.version,groupNumber:index+1}})}>Использовать группу {index+1}</Button>
+      </div>)??<p>В этой версии нет групп.</p>}
+      <p>Группа сохраняется как точный снимок опубликованной версии. Вложенные ссылки не поддерживаются.</p>
+    </>}
+  </details>;
+}
+
 function scheduleDescription(rule:AutomationRule) {
   const frequency=rule.scheduleCalendarFrequency;
   const repeat=frequency!==AutomationCalendarFrequency.UNSPECIFIED?
@@ -211,7 +251,7 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
       <p>Повторы: {rule.retryAttemptLimit===0n?"5":rule.retryAttemptLimit.toString()} · Базовая задержка:
         {" "}{rule.retryDelaySeconds===0n?"5":rule.retryDelaySeconds.toString()} сек.</p>
       {rule.conditions?<ol>{rule.conditions.anyOf.map((group,index)=><li key={index}>
-        Группа ИЛИ {index+1}<ul>{group.allOf.map((predicate,position)=><li key={position}>
+        Группа ИЛИ {index+1}{group.source&&<p>Источник: {sourceLabel(group.source)}</p>}<ul>{group.allOf.map((predicate,position)=><li key={position}>
           {conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate)}
         </li>)}</ul>
       </li>)}</ol>:<p>Без дополнительных условий.</p>}
@@ -226,7 +266,8 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
 // Compare immutable revisions via the owner, and use the normal validated
 // publication form for cloning and restoring. Restoration never rewrites history.
 function revisionFields(rule:AutomationRule):[string,string][] {
-  const conditions=rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>
+  const conditions=rule.conditions?.anyOf.map(group=>
+    (group.source?"["+sourceLabel(group.source)+"] ":"")+group.allOf.map(predicate=>
     conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate)).join(" И ")).join(" ИЛИ ")??"Без условий";
   const approval=rule.approvalPolicy;
   return [
@@ -335,7 +376,7 @@ function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
 // The screen is ONLY a generated Connect/Rust projection. No browser rule
 // interpreter, callback that mutates Tasks, tenant field, or stored second state.
 type FlowStep="source"|"conditions"|"wait"|"approval"|"task"|"retry";
-type FlowDraft={trigger:AutomationTrigger;groups:ConditionDraft[][];wait:string;approval:AutomationApprovalMode;
+type FlowDraft={trigger:AutomationTrigger;groups:GroupDraft[];wait:string;approval:AutomationApprovalMode;
   joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;attempts:string;enabled:boolean};
 function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,pending}:{draft:FlowDraft;onFocus:(step:FlowStep)=>void;
   onAdd:(step:"conditions"|"wait"|"approval")=>void;onMove:(from:number,to:number)=>void;
@@ -370,8 +411,9 @@ function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,pending}:{draft:Fl
           onDragEnd={()=>{dragged.current=undefined;}}
           onDragOver={event=>{if(!pending&&dragged.current!==undefined){event.preventDefault();event.dataTransfer.dropEffect="move";}}}
           onDrop={event=>{const from=dragged.current;dragged.current=undefined;if(from===undefined||pending)return;event.preventDefault();move(from,i);}}>
-          <p>Ветвь ИЛИ {i+1}: {group.length} условий И</p>
-          <ul aria-label={"Условия ветви "+(i+1)}>{group.map((predicate,j)=><li key={j}>
+          <p>Ветвь ИЛИ {i+1}: {group.predicates.length} условий И</p>
+          {group.source&&<p>Источник: {sourceLabel(group.source)}</p>}
+          <ul aria-label={"Условия ветви "+(i+1)}>{group.predicates.map((predicate,j)=><li key={j}>
             {conditionDescription(predicate.field,predicate.operator,predicate.value,predicate.negate)}
           </li>)}</ul>
           <Button type="button" variant="secondary" disabled={pending}
@@ -606,7 +648,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [escalationSlot,setEscalationSlot]=useState("0");
   const [escalationApprover,setEscalationApprover]=useState("");
   const [escalationAfter,setEscalationAfter]=useState("3600");
-  const [conditions,setConditions]=useState<ConditionDraft[][]>([]);
+  const [conditions,setConditions]=useState<GroupDraft[]>([]);
   const [trigger,setTrigger]=useState<AutomationTrigger>(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
   const [interactionId,setInteractionId]=useState(initialInteractionId);
   const [scheduleAccount,setScheduleAccount]=useState(initialScheduleAccountId);
@@ -720,9 +762,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setCalendarInterval(String(rule.scheduleCalendarInterval||1n));
     setCalendarCount(String(rule.scheduleCalendarCount||12n));
     setScheduleTimezone(rule.scheduleTimezone);setScheduleLocalStart(rule.scheduleLocalStart);
-    setConditions(rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>({
-      field:predicate.field,operator:predicate.operator,value:predicate.textOperand??predicate.integerOperand?.toString()??"",negate:predicate.negate
-    })))??[]);
+    setConditions(rule.conditions?.anyOf.map(groupDraft)??[]);
     setApprovalMode(rule.approvalPolicy?.mode??AutomationApprovalMode.UNSPECIFIED);
     setJoinAny(rule.approvalPolicy?.joinAny??false);
     setFirstApprover(rule.approvalPolicy?.firstApprover??"");
@@ -866,7 +906,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             void ruleMutation.reportError(new Error("Эскалация: отдельный администратор и срок до истечения согласования."));
             return;
           }
-          if(conditions.some(group=>group.length===0||group.some(predicate=>
+          if(conditions.some(group=>group.predicates.length===0||group.predicates.some(predicate=>
             !presence(predicate.operator)&&(!predicate.value.trim()||
               (predicate.field===Field.SOURCE_VERSION&&(!/^[1-9][0-9]*$/.test(predicate.value)||
                 BigInt(predicate.value)>9_223_372_036_854_775_807n))||
@@ -907,7 +947,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             dueAfterSeconds:BigInt(seconds),waitAfterSeconds:BigInt(executionSeconds),
             retryAttemptLimit:BigInt(attempts),retryDelaySeconds:BigInt(backoff),
             ...(executionSeconds>0&&waitCalendar?{waitCalendarId:waitCalendar.id,waitCalendarVersion:waitCalendar.version}:{}),
-            ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({allOf:group.map(predicate=>({
+            ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({...(group.source?{source:group.source}:{}),allOf:group.predicates.map(predicate=>({
               field:predicate.field,operator:predicate.operator,negate:predicate.negate,
               ...(presence(predicate.operator)?{}:integerField(predicate.field)?
                 {integerOperand:BigInt(predicate.value)}:{textOperand:predicate.value.trim()})
@@ -974,7 +1014,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             onCopy={index=>{
               setConditions(old=>{
                 const group=old[index];if(!group)return old;
-                return [...old.slice(0,index+1),group.map(predicate=>({...predicate})),...old.slice(index+1)];
+                return [...old.slice(0,index+1),{...group,predicates:group.predicates.map(predicate=>({...predicate}))},...old.slice(index+1)];
               });
               changedRule();
             }}
@@ -983,7 +1023,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               changedRule();
             }}
             onAdd={step=>{
-              if(step==="conditions")setConditions(old=>[...old,[newPredicate()]]);
+              if(step==="conditions")setConditions(old=>[...old,{predicates:[newPredicate()]}]);
               if(step==="wait"&&Number(executionWait)<=0)setExecutionWait("60");
               if(step==="approval"&&approvalMode===AutomationApprovalMode.UNSPECIFIED)setApprovalMode(AutomationApprovalMode.SINGLE);
               changedRule();
@@ -1084,13 +1124,20 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <fieldset id="automation-edit-conditions" tabIndex={-1} style={{minInlineSize:0}}>
             <legend>Условия выполнения</legend>
             <p>Группы объединяются через ИЛИ, условия внутри группы — через И. Неизвестный факт не разрешает действие.</p>
-            <p>Лимит новой версии: 16 групп, 16 условий в группе и 64 всего. Сейчас: {conditions.length} групп, {conditions.reduce((sum,group)=>sum+group.length,0)} условий.</p>
+            <p>Лимит новой версии: 16 групп, 16 условий в группе и 64 всего. Сейчас: {conditions.length} групп, {conditions.reduce((sum,group)=>sum+group.predicates.length,0)} условий.</p>
             {trigger===AutomationTrigger.HEALTH_THRESHOLD_CROSSED&&<p>Условия по числовому баллу проверяются только при изменении категории здоровья; изменение балла внутри одной категории не является событием.</p>}
+            <ImportConditionGroup key={(editing?.ruleId??draftId)+":"+trigger} ruleId={editing?.ruleId??draftId} trigger={trigger} pending={pending}
+              onImport={group=>{setConditions(old=>[...old,group]);changedRule();}}/>
             {conditions.map((group,groupIndex)=><fieldset key={groupIndex} style={{minInlineSize:0}}>
               <legend>Группа {groupIndex+1}</legend>
-              {group.map((predicate,predicateIndex)=>{
+              {group.source?<><p>Закреплённый источник: {sourceLabel(group.source)}</p>
+                <ul>{group.predicates.map((predicate,index)=><li key={index}>{conditionDescription(predicate.field,predicate.operator,predicate.value,predicate.negate)}</li>)}</ul>
+                <Button type="button" variant="secondary" disabled={pending} onClick={()=>{
+                  setConditions(old=>old.map((g,i)=>i===groupIndex?{predicates:g.predicates}:g));changedRule();
+                }}>Отвязать и редактировать</Button>
+              </>:<>{group.predicates.map((predicate,predicateIndex)=>{
                 const update=(patch:Partial<ConditionDraft>)=>{
-                  setConditions(old=>old.map((g,i)=>i===groupIndex?g.map((p,j)=>j===predicateIndex?{...p,...patch}:p):g));
+                  setConditions(old=>old.map((g,i)=>i===groupIndex?{...g,predicates:g.predicates.map((p,j)=>j===predicateIndex?{...p,...patch}:p)}:g));
                   changedRule();
                 };
                 return <div key={predicateIndex}>
@@ -1144,17 +1191,17 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                       onChange={event=>update({value:event.target.value})}/> )}
                   <label><input type="checkbox" checked={predicate.negate} onChange={event=>update({negate:event.target.checked})}/> НЕ</label>
                   <Button type="button" variant="secondary" onClick={()=>{
-                    setConditions(old=>old.map((g,i)=>i===groupIndex?g.filter((_,j)=>j!==predicateIndex):g).filter(g=>g.length>0));
+                    setConditions(old=>old.map((g,i)=>i===groupIndex?{...g,predicates:g.predicates.filter((_,j)=>j!==predicateIndex)}:g).filter(g=>g.predicates.length>0));
                     changedRule();
                   }}>Удалить условие</Button>
                 </div>;
               })}
               <Button type="button" variant="secondary" onClick={()=>{
-                setConditions(old=>old.map((g,i)=>i===groupIndex?[...g,newPredicate()]:g));changedRule();
-              }}>Добавить И</Button>
+                setConditions(old=>old.map((g,i)=>i===groupIndex?{...g,predicates:[...g.predicates,newPredicate()]}:g));changedRule();
+              }}>Добавить И</Button></>}
             </fieldset>)}
             <Button type="button" variant="secondary" onClick={()=>{
-              setConditions(old=>[...old,[newPredicate()]]);changedRule();
+              setConditions(old=>[...old,{predicates:[newPredicate()]}]);changedRule();
             }}>Добавить группу ИЛИ</Button>
           </fieldset>
           <fieldset id="automation-edit-approval" tabIndex={-1} style={{minInlineSize:0}}>

@@ -136,8 +136,16 @@ message AutomationConditionPredicate {
   optional int64 integer_operand = 4;
   bool negate = 5;
 }
+message AutomationConditionGroupSource {
+  string rule_id = 1;
+  int64 version = 2;
+  int32 group_number = 3;
+}
 message AutomationConditionGroup {
   repeated AutomationConditionPredicate all_of = 1;
+  // Optional exact published native condition group; all_of is its verified
+  // immutable snapshot. No nested references or mutable-head execution.
+  AutomationConditionGroupSource source = 2;
 }
 message AutomationConditions {
   // New definitions: at most 16 groups, 16 predicates per group, 64 total.

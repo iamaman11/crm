@@ -736,6 +736,31 @@ async fn validate_dependencies(
         conditions
             .validate_definition_budget()
             .map_err(|error| invalid_code(error.code))?;
+        for group in &conditions.any_of {
+            let Some(source) = &group.source else {
+                continue;
+            };
+            let invalid_source = || invalid("ACTIVITIES_AUTOMATION_GROUP_SOURCE_INVALID");
+            if source.rule_id == input.rule_id {
+                return Err(invalid_source());
+            }
+            let original = get_version(db, tenant, &source.rule_id, source.version)
+                .await?
+                .ok_or_else(invalid_source)?;
+            if original.trigger != input.trigger {
+                return Err(invalid_source());
+            }
+            let source_conditions = RuleConditions::decode(&original.conditions_json)
+                .map_err(|_| invalid_source())?
+                .ok_or_else(invalid_source)?;
+            let original_group = source_conditions
+                .any_of
+                .get((source.group_number - 1) as usize)
+                .ok_or_else(invalid_source)?;
+            if original_group.source.is_some() || original_group.all_of != group.all_of {
+                return Err(invalid_source());
+            }
+        }
     }
     if input.enabled
         && !super::access_members::valid_assignee(db, tenant, &input.assignee_email)

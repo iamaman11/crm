@@ -5,8 +5,8 @@
 use super::*;
 use crate::activity_automation as automation;
 use crm_activities::automation::{
-    ConditionField, ConditionGroup, ConditionOperator, ConditionOutcome, ConditionPredicate,
-    RuleConditions,
+    ConditionField, ConditionGroup, ConditionGroupSource, ConditionOperator, ConditionOutcome,
+    ConditionPredicate, RuleConditions,
 };
 
 impl auto_wire::AutomationService for AutomationV2Service {
@@ -1013,7 +1013,14 @@ impl AutomationV2Service {
                     negate: predicate.negate,
                 });
             }
-            groups.push(ConditionGroup { all_of: predicates });
+            groups.push(ConditionGroup {
+                all_of: predicates,
+                source: group.source.as_option().map(|source| ConditionGroupSource {
+                    rule_id: source.rule_id.clone(),
+                    version: source.version,
+                    group_number: source.group_number,
+                }),
+            });
         }
         let conditions = RuleConditions { any_of: groups };
         conditions
@@ -1034,6 +1041,15 @@ impl AutomationV2Service {
                     .any_of
                     .into_iter()
                     .map(|group| auto_wire::AutomationConditionGroup {
+                        source: group
+                            .source
+                            .map(|source| auto_wire::AutomationConditionGroupSource {
+                                rule_id: source.rule_id,
+                                version: source.version,
+                                group_number: source.group_number,
+                                ..Default::default()
+                            })
+                            .into(),
                         all_of: group
                             .all_of
                             .into_iter()

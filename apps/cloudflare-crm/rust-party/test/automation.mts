@@ -1251,9 +1251,19 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,200);
    const baseRule={trigger:3,enabled:true,taskSubject:"W8 typed condition",assigneeEmail:person,dueAfterSeconds:0n};
    const predicate={field:1,operator:1,textOperand:accountId};
+   const sourceRuleId="w10-reusable-"+suffix;
+   const sourceRule={...baseRule,ruleId:sourceRuleId,taskSubject:"W10 reusable source",enabled:false,conditions:{anyOf:[{allOf:[predicate]}]}};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...sourceRule,precondition:key("source-v1")})).status,200);
+   const pin={ruleId:sourceRuleId,version:1n,groupNumber:1};
+   const badRuleId="w10-invalid-source-"+suffix;
+   for(const [label,source,operand] of [["self",{...pin,ruleId:badRuleId},accountId],["missing",{...pin,version:99n},accountId],["mismatch",pin,"different-account"]] as const){
+     assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
+       baseVersion:0n,candidate:{...baseRule,ruleId:badRuleId,conditions:{anyOf:[{source,allOf:[{...predicate,textOperand:operand}]}]}}
+     })).status,400,label);
+   }
    const publish=async(label:string,textOperand:string)=>{
      const ruleId="w8-condition-"+label+"-"+suffix;
-     const conditions={anyOf:[{allOf:[{...predicate,textOperand}]},
+     const conditions={anyOf:[{allOf:[{...predicate,textOperand}],...(label==="yes"?{source:pin}:{})},
        ...(label==="yes"?[{allOf:[{...predicate,textOperand:"different-account"},{...predicate,textOperand:accountId}]}]:[])]};
      const put={...baseRule,ruleId,conditions,precondition:key(label)};
      const saved=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
@@ -1263,6 +1273,19 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      return ruleId;
    };
    const yes=await publish("yes",accountId),no=await publish("no","different-account");
+   const pinned=await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId:yes,version:1n});
+   assert.equal(pinned.body.rule?.conditions?.anyOf[0]?.source?.ruleId,pin.ruleId);
+   assert.equal(pinned.body.rule?.conditions?.anyOf[0]?.source?.version,pin.version);
+   assert.equal(pinned.body.rule?.conditions?.anyOf[0]?.source?.groupNumber,pin.groupNumber);
+   assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
+     baseVersion:0n,candidate:{...baseRule,ruleId:badRuleId,conditions:{anyOf:[{source:{ruleId:yes,version:1n,groupNumber:1},allOf:[predicate]}]}}
+   })).status,400);
+   const changed=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...sourceRule,conditions:{anyOf:[{allOf:[{...predicate,textOperand:"different-account"}]}]},precondition:{...key("source-v2"),expectedVersion:1n}
+   });
+   assert.equal(changed.status,200,formatRpcFailure(changed));
+   assert.equal(changed.body.rule?.version,2n);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId:yes,version:1n})).body.rule,pinned.body.rule);
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
      ...baseRule,ruleId:"w8-invalid-"+suffix,conditions:{anyOf:[{allOf:[{...predicate,field:3}]}]},
      precondition:key("invalid")
