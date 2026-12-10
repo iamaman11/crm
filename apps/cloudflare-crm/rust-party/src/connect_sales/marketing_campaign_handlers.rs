@@ -1,119 +1,452 @@
 //! Typed Campaign definition and membership.
 use super::*;
 use crate::marketing_campaigns as owner;
-use crm_sales::campaign::{Budget,CampaignCohort,CampaignDefinition,CampaignStatus,CampaignVersion,EditionRef};
+use crm_sales::campaign::{
+    Budget, CampaignCohort, CampaignDefinition, CampaignStatus, CampaignVersion, EditionRef,
+};
 use proto::crm::sales::v2 as wire;
-type Outcome<T>=std::result::Result<T,ConnectError>;
-pub(super) struct MarketingCampaignV2Service{pub env:Arc<Env>,pub actor:access::Actor,pub request_id:String}
-impl OwnedService for MarketingCampaignV2Service{const OWNER:&'static str=crm_sales::MODULE_ID;}
-impl MarketingCampaignV2Service{
-    fn db(&self)->Outcome<D1Database>{self.env.d1("DB").map_err(|_|ConnectError::unavailable("SALES_CAMPAIGN_STORAGE_UNAVAILABLE"))}
+type Outcome<T> = std::result::Result<T, ConnectError>;
+pub(super) struct MarketingCampaignV2Service {
+    pub env: Arc<Env>,
+    pub actor: access::Actor,
+    pub request_id: String,
 }
-fn invalid()->ConnectError{ConnectError::invalid_argument("SALES_CAMPAIGN_INPUT_INVALID")}
-fn edition(v:&wire::CampaignEditionRef)->EditionRef{EditionRef{id:v.id.clone(),version:v.version}}
-fn edition_wire(v:EditionRef)->wire::CampaignEditionRef{wire::CampaignEditionRef{id:v.id,version:v.version,..Default::default()}}
-fn definition(v:wire::CampaignDefinition)->Outcome<CampaignDefinition>{
+impl OwnedService for MarketingCampaignV2Service {
+    const OWNER: &'static str = crm_sales::MODULE_ID;
+}
+impl MarketingCampaignV2Service {
+    fn db(&self) -> Outcome<D1Database> {
+        self.env
+            .d1("DB")
+            .map_err(|_| ConnectError::unavailable("SALES_CAMPAIGN_STORAGE_UNAVAILABLE"))
+    }
+}
+fn invalid() -> ConnectError {
+    ConnectError::invalid_argument("SALES_CAMPAIGN_INPUT_INVALID")
+}
+fn edition(v: &wire::CampaignEditionRef) -> EditionRef {
+    EditionRef {
+        id: v.id.clone(),
+        version: v.version,
+    }
+}
+fn edition_wire(v: EditionRef) -> wire::CampaignEditionRef {
+    wire::CampaignEditionRef {
+        id: v.id,
+        version: v.version,
+        ..Default::default()
+    }
+}
+fn definition(v: wire::CampaignDefinition) -> Outcome<CampaignDefinition> {
     use wire::CampaignStatus as S;
-    let status=if v.status==S::CAMPAIGN_STATUS_DRAFT{CampaignStatus::Draft}else if v.status==S::CAMPAIGN_STATUS_ACTIVE{CampaignStatus::Active}else if v.status==S::CAMPAIGN_STATUS_PAUSED{CampaignStatus::Paused}else if v.status==S::CAMPAIGN_STATUS_COMPLETED{CampaignStatus::Completed}else{return Err(invalid());};
-    let segment=edition(v.segment.as_option().ok_or_else(invalid)?);
-    let journey=v.journey.as_option().map(edition);
-    let money=v.own_budget.as_option().ok_or_else(invalid)?;
-    let budget=Budget{currency:money.currency_code.clone(),minor_units:money.minor_units};
-    Ok(CampaignDefinition{campaign_id:v.campaign_id,name:v.name,goal:v.goal,parent_id:v.parent_id,segment,journey,status,budget,control_bps:v.control_basis_points,variant_name:v.treatment_name,suppressed_party_ids:v.suppressed_party_ids})
-}
-fn projection(v:CampaignVersion)->wire::MarketingCampaignVersion{
-    use wire::{CampaignStatus as S,CampaignCohort as C};
-    let d=v.definition;
-    let definition=wire::CampaignDefinition{campaign_id:d.campaign_id,name:d.name,goal:d.goal,parent_id:d.parent_id,segment:Some(edition_wire(d.segment)).into(),journey:d.journey.map(edition_wire).into(),
-        status:match d.status{CampaignStatus::Draft=>S::CAMPAIGN_STATUS_DRAFT,CampaignStatus::Active=>S::CAMPAIGN_STATUS_ACTIVE,CampaignStatus::Paused=>S::CAMPAIGN_STATUS_PAUSED,CampaignStatus::Completed=>S::CAMPAIGN_STATUS_COMPLETED}.into(),
-        own_budget:Some(core_v2::ExactMoney{currency_code:d.budget.currency,minor_units:d.budget.minor_units,..Default::default()}).into(),control_basis_points:d.control_bps,treatment_name:d.variant_name,suppressed_party_ids:d.suppressed_party_ids,..Default::default()};
-    wire::MarketingCampaignVersion{definition:Some(definition).into(),version:v.version,members:v.members.into_iter().map(|m|wire::CampaignMember{account_id:m.source.account_id,account_version:m.source.account_version,party_id:m.source.party_id,
-        cohort:match m.cohort{CampaignCohort::Control=>C::CAMPAIGN_COHORT_CONTROL,CampaignCohort::Treatment=>C::CAMPAIGN_COHORT_TREATMENT,CampaignCohort::Suppressed=>C::CAMPAIGN_COHORT_SUPPRESSED}.into(),..Default::default()}).collect(),..Default::default()}
-}
-fn cost_projection(v:owner::Cost)->Outcome<wire::CampaignCostFact>{
-    let amount=v.amount()?;
-    let observed_at=v.observed_at()?;
-    let campaign_version=v.campaign_version()?;
-    Ok(wire::CampaignCostFact{campaign_id:v.campaign_id,campaign_version,source_system:v.source_system,source_record_id:v.source_record_id,
-        amount:Some(core_v2::ExactMoney{currency_code:v.currency,minor_units:amount,..Default::default()}).into(),
-        observed_at_unix_nanos:observed_at,recorded_by:v.actor_identity,request_id:v.request_id,..Default::default()})
-}
-fn event_projection(v:owner::EventFact)->Outcome<wire::CampaignEventFact>{
-    let campaign_version=v.campaign_version()?;let occurred_at_unix_nanos=v.occurred_at()?;
-    let kind=match v.kind.as_str(){
-        "registered"=>wire::CampaignEventKind::CAMPAIGN_EVENT_KIND_REGISTERED,
-        "attended"=>wire::CampaignEventKind::CAMPAIGN_EVENT_KIND_ATTENDED,
-        _=>return Err(ConnectError::unavailable("SALES_CAMPAIGN_EVENT_STATE_INVALID")),
+    let status = if v.status == S::CAMPAIGN_STATUS_DRAFT {
+        CampaignStatus::Draft
+    } else if v.status == S::CAMPAIGN_STATUS_ACTIVE {
+        CampaignStatus::Active
+    } else if v.status == S::CAMPAIGN_STATUS_PAUSED {
+        CampaignStatus::Paused
+    } else if v.status == S::CAMPAIGN_STATUS_COMPLETED {
+        CampaignStatus::Completed
+    } else {
+        return Err(invalid());
     };
-    Ok(wire::CampaignEventFact{campaign_id:v.campaign_id,campaign_version,event_id:v.event_id,party_id:v.party_id,account_id:v.account_id,kind:kind.into(),source_system:v.source_system,source_record_id:v.source_record_id,occurred_at_unix_nanos,recorded_by:v.actor_identity,request_id:v.request_id,..Default::default()})
+    let segment = edition(v.segment.as_option().ok_or_else(invalid)?);
+    let journey = v.journey.as_option().map(edition);
+    let money = v.own_budget.as_option().ok_or_else(invalid)?;
+    let budget = Budget {
+        currency: money.currency_code.clone(),
+        minor_units: money.minor_units,
+    };
+    Ok(CampaignDefinition {
+        campaign_id: v.campaign_id,
+        name: v.name,
+        goal: v.goal,
+        parent_id: v.parent_id,
+        segment,
+        journey,
+        status,
+        budget,
+        control_bps: v.control_basis_points,
+        variant_name: v.treatment_name,
+        suppressed_party_ids: v.suppressed_party_ids,
+    })
 }
-fn lineage_projection(v:owner::Lineage)->Outcome<wire::CampaignLineageFact>{
+fn projection(v: CampaignVersion) -> wire::MarketingCampaignVersion {
+    use wire::{CampaignCohort as C, CampaignStatus as S};
+    let d = v.definition;
+    let definition = wire::CampaignDefinition {
+        campaign_id: d.campaign_id,
+        name: d.name,
+        goal: d.goal,
+        parent_id: d.parent_id,
+        segment: Some(edition_wire(d.segment)).into(),
+        journey: d.journey.map(edition_wire).into(),
+        status: match d.status {
+            CampaignStatus::Draft => S::CAMPAIGN_STATUS_DRAFT,
+            CampaignStatus::Active => S::CAMPAIGN_STATUS_ACTIVE,
+            CampaignStatus::Paused => S::CAMPAIGN_STATUS_PAUSED,
+            CampaignStatus::Completed => S::CAMPAIGN_STATUS_COMPLETED,
+        }
+        .into(),
+        own_budget: Some(core_v2::ExactMoney {
+            currency_code: d.budget.currency,
+            minor_units: d.budget.minor_units,
+            ..Default::default()
+        })
+        .into(),
+        control_basis_points: d.control_bps,
+        treatment_name: d.variant_name,
+        suppressed_party_ids: d.suppressed_party_ids,
+        ..Default::default()
+    };
+    wire::MarketingCampaignVersion {
+        definition: Some(definition).into(),
+        version: v.version,
+        members: v
+            .members
+            .into_iter()
+            .map(|m| wire::CampaignMember {
+                account_id: m.source.account_id,
+                account_version: m.source.account_version,
+                party_id: m.source.party_id,
+                cohort: match m.cohort {
+                    CampaignCohort::Control => C::CAMPAIGN_COHORT_CONTROL,
+                    CampaignCohort::Treatment => C::CAMPAIGN_COHORT_TREATMENT,
+                    CampaignCohort::Suppressed => C::CAMPAIGN_COHORT_SUPPRESSED,
+                }
+                .into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+fn cost_projection(v: owner::Cost) -> Outcome<wire::CampaignCostFact> {
+    let amount = v.amount()?;
+    let observed_at = v.observed_at()?;
+    let campaign_version = v.campaign_version()?;
+    Ok(wire::CampaignCostFact {
+        campaign_id: v.campaign_id,
+        campaign_version,
+        source_system: v.source_system,
+        source_record_id: v.source_record_id,
+        amount: Some(core_v2::ExactMoney {
+            currency_code: v.currency,
+            minor_units: amount,
+            ..Default::default()
+        })
+        .into(),
+        observed_at_unix_nanos: observed_at,
+        recorded_by: v.actor_identity,
+        request_id: v.request_id,
+        ..Default::default()
+    })
+}
+fn event_projection(v: owner::EventFact) -> Outcome<wire::CampaignEventFact> {
+    let campaign_version = v.campaign_version()?;
+    let occurred_at_unix_nanos = v.occurred_at()?;
+    let kind = match v.kind.as_str() {
+        "registered" => wire::CampaignEventKind::CAMPAIGN_EVENT_KIND_REGISTERED,
+        "attended" => wire::CampaignEventKind::CAMPAIGN_EVENT_KIND_ATTENDED,
+        _ => {
+            return Err(ConnectError::unavailable(
+                "SALES_CAMPAIGN_EVENT_STATE_INVALID",
+            ));
+        }
+    };
+    Ok(wire::CampaignEventFact {
+        campaign_id: v.campaign_id,
+        campaign_version,
+        event_id: v.event_id,
+        party_id: v.party_id,
+        account_id: v.account_id,
+        kind: kind.into(),
+        source_system: v.source_system,
+        source_record_id: v.source_record_id,
+        occurred_at_unix_nanos,
+        recorded_by: v.actor_identity,
+        request_id: v.request_id,
+        ..Default::default()
+    })
+}
+fn lineage_projection(v: owner::Lineage) -> Outcome<wire::CampaignLineageFact> {
     use wire::CampaignLineageKind as K;
-    let campaign_version=v.campaign_version()?;let occurred_at_unix_nanos=v.occurred_at()?;
-    let kind=match v.kind.as_str(){
-        "registered"=>K::CAMPAIGN_LINEAGE_KIND_REGISTERED,
-        "attended"=>K::CAMPAIGN_LINEAGE_KIND_ATTENDED,
-        "enrolled"=>K::CAMPAIGN_LINEAGE_KIND_ENROLLED,
-        "task_prepared"=>K::CAMPAIGN_LINEAGE_KIND_TASK_PREPARED,
-        "deal_won"=>K::CAMPAIGN_LINEAGE_KIND_DEAL_WON,
-        _=>return Err(ConnectError::unavailable("SALES_CAMPAIGN_LINEAGE_INVALID")),
+    let campaign_version = v.campaign_version()?;
+    let occurred_at_unix_nanos = v.occurred_at()?;
+    let kind = match v.kind.as_str() {
+        "registered" => K::CAMPAIGN_LINEAGE_KIND_REGISTERED,
+        "attended" => K::CAMPAIGN_LINEAGE_KIND_ATTENDED,
+        "enrolled" => K::CAMPAIGN_LINEAGE_KIND_ENROLLED,
+        "task_prepared" => K::CAMPAIGN_LINEAGE_KIND_TASK_PREPARED,
+        "deal_won" => K::CAMPAIGN_LINEAGE_KIND_DEAL_WON,
+        _ => return Err(ConnectError::unavailable("SALES_CAMPAIGN_LINEAGE_INVALID")),
     };
-    Ok(wire::CampaignLineageFact{fact_id:v.fact_id,campaign_id:v.campaign_id,campaign_version,party_id:v.party_id,account_id:v.account_id,kind:kind.into(),occurred_at_unix_nanos,source_system:v.source_system,source_record_id:v.source_record_id,original_request_id:v.request_id,enrollment_id:v.enrollment_id,task_id:v.task_id,deal_id:v.deal_id,..Default::default()})
+    Ok(wire::CampaignLineageFact {
+        fact_id: v.fact_id,
+        campaign_id: v.campaign_id,
+        campaign_version,
+        party_id: v.party_id,
+        account_id: v.account_id,
+        kind: kind.into(),
+        occurred_at_unix_nanos,
+        source_system: v.source_system,
+        source_record_id: v.source_record_id,
+        original_request_id: v.request_id,
+        enrollment_id: v.enrollment_id,
+        task_id: v.task_id,
+        deal_id: v.deal_id,
+        ..Default::default()
+    })
 }
-impl wire::MarketingCampaignService for MarketingCampaignV2Service{
+impl wire::MarketingCampaignService for MarketingCampaignV2Service {
     #[worker::send]
-    async fn record_campaign_event(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RecordCampaignEventRequest>)->ServiceResult<wire::RecordCampaignEventResponse>{
-        let input=req.to_owned_message();let (key,_)=wire_precondition(input.precondition.as_option(),true)?;
-        let kind=if input.kind==wire::CampaignEventKind::CAMPAIGN_EVENT_KIND_REGISTERED{owner::EventKind::Registered}
-        else if input.kind==wire::CampaignEventKind::CAMPAIGN_EVENT_KIND_ATTENDED{owner::EventKind::Attended}else{return Err(invalid());};
-        let saved=owner::record_event(&self.db()?,owner::Mutation{actor:&self.actor,key:&key,request_id:&self.request_id},owner::EventInput{campaign_id:input.campaign_id,event_id:input.event_id,party_id:input.party_id,account_id:input.account_id,kind,source_system:input.source_system,source_record_id:input.source_record_id,occurred_at:input.occurred_at_unix_nanos}).await?;
-        RpcResponse::ok(wire::RecordCampaignEventResponse{receipt:Some(core_v2::MutationReceipt{request_id:self.request_id.clone(),resource_version:1,replayed:saved.request_id!=self.request_id,original_request_id:Some(saved.request_id),..Default::default()}).into(),..Default::default()})
+    async fn record_campaign_event(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::RecordCampaignEventRequest>,
+    ) -> ServiceResult<wire::RecordCampaignEventResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let kind = if input.kind == wire::CampaignEventKind::CAMPAIGN_EVENT_KIND_REGISTERED {
+            owner::EventKind::Registered
+        } else if input.kind == wire::CampaignEventKind::CAMPAIGN_EVENT_KIND_ATTENDED {
+            owner::EventKind::Attended
+        } else {
+            return Err(invalid());
+        };
+        let saved = owner::record_event(
+            &self.db()?,
+            owner::Mutation {
+                actor: &self.actor,
+                key: &key,
+                request_id: &self.request_id,
+            },
+            owner::EventInput {
+                campaign_id: input.campaign_id,
+                event_id: input.event_id,
+                party_id: input.party_id,
+                account_id: input.account_id,
+                kind,
+                source_system: input.source_system,
+                source_record_id: input.source_record_id,
+                occurred_at: input.occurred_at_unix_nanos,
+            },
+        )
+        .await?;
+        RpcResponse::ok(wire::RecordCampaignEventResponse {
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: 1,
+                replayed: saved.request_id != self.request_id,
+                original_request_id: Some(saved.request_id),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
     }
     #[worker::send]
-    async fn get_campaign_event(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::GetCampaignEventRequest>)->ServiceResult<wire::GetCampaignEventResponse>{
-        let input=req.to_owned_message();
-        let v=owner::get_event(&self.db()?,&self.actor.tenant,&input.source_system,&input.source_record_id).await?;
-        let evidence=input.receipt_idempotency_key.as_deref().filter(|key|v.confirms(key)).map(|_|core_v2::MutationCommitEvidence{request_id:self.request_id.clone(),resource_version:1,original_request_id:v.request_id.clone(),..Default::default()});
-        RpcResponse::ok(wire::GetCampaignEventResponse{fact:Some(event_projection(v)?).into(),confirmed_mutation:evidence.into(),..Default::default()})
+    async fn get_campaign_event(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetCampaignEventRequest>,
+    ) -> ServiceResult<wire::GetCampaignEventResponse> {
+        let input = req.to_owned_message();
+        let v = owner::get_event(
+            &self.db()?,
+            &self.actor.tenant,
+            &input.source_system,
+            &input.source_record_id,
+        )
+        .await?;
+        let evidence = input
+            .receipt_idempotency_key
+            .as_deref()
+            .filter(|key| v.confirms(key))
+            .map(|_| core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                resource_version: 1,
+                original_request_id: v.request_id.clone(),
+                ..Default::default()
+            });
+        RpcResponse::ok(wire::GetCampaignEventResponse {
+            fact: Some(event_projection(v)?).into(),
+            confirmed_mutation: evidence.into(),
+            ..Default::default()
+        })
     }
     #[worker::send]
-    async fn list_campaign_lineage(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListCampaignLineageRequest>)->ServiceResult<wire::ListCampaignLineageResponse>{
-        let input=req.to_owned_message();let (cursor,size)=input.page.as_option().map_or(("",25),|p|(p.page_token.as_str(),if p.page_size==0{25}else{p.page_size}));
-        let (v,next)=owner::lineage(&self.db()?,&self.actor.tenant,&input.campaign_id,input.party_id.as_deref(),cursor,size).await?;
-        let facts=v.into_iter().map(lineage_projection).collect::<Outcome<Vec<_>>>()?;
-        RpcResponse::ok(wire::ListCampaignLineageResponse{facts,page_info:Some(core_v2::PageInfo{next_page_token:next,..Default::default()}).into(),..Default::default()})
+    async fn list_campaign_lineage(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListCampaignLineageRequest>,
+    ) -> ServiceResult<wire::ListCampaignLineageResponse> {
+        let input = req.to_owned_message();
+        let (cursor, size) = input.page.as_option().map_or(("", 25), |p| {
+            (
+                p.page_token.as_str(),
+                if p.page_size == 0 { 25 } else { p.page_size },
+            )
+        });
+        let (v, next) = owner::lineage(
+            &self.db()?,
+            &self.actor.tenant,
+            &input.campaign_id,
+            input.party_id.as_deref(),
+            cursor,
+            size,
+        )
+        .await?;
+        let facts = v
+            .into_iter()
+            .map(lineage_projection)
+            .collect::<Outcome<Vec<_>>>()?;
+        RpcResponse::ok(wire::ListCampaignLineageResponse {
+            facts,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next,
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
     }
 
     #[worker::send]
-    async fn record_campaign_cost(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::RecordCampaignCostRequest>)->ServiceResult<wire::RecordCampaignCostResponse>{
-        let input=req.to_owned_message();
-        let (key,_)=wire_precondition(input.precondition.as_option(),true)?;
-        let amount=input.amount.as_option().ok_or_else(invalid)?;
-        let saved=owner::record_cost(&self.db()?,owner::Mutation{actor:&self.actor,key:&key,request_id:&self.request_id},owner::CostInput{campaign_id:input.campaign_id,source_system:input.source_system,source_record_id:input.source_record_id,amount:Budget{currency:amount.currency_code.clone(),minor_units:amount.minor_units},observed_at:input.observed_at_unix_nanos}).await?;
-        RpcResponse::ok(wire::RecordCampaignCostResponse{receipt:Some(core_v2::MutationReceipt{request_id:self.request_id.clone(),resource_version:1,replayed:saved.request_id!=self.request_id,original_request_id:Some(saved.request_id),..Default::default()}).into(),..Default::default()})
+    async fn record_campaign_cost(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::RecordCampaignCostRequest>,
+    ) -> ServiceResult<wire::RecordCampaignCostResponse> {
+        let input = req.to_owned_message();
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let amount = input.amount.as_option().ok_or_else(invalid)?;
+        let saved = owner::record_cost(
+            &self.db()?,
+            owner::Mutation {
+                actor: &self.actor,
+                key: &key,
+                request_id: &self.request_id,
+            },
+            owner::CostInput {
+                campaign_id: input.campaign_id,
+                source_system: input.source_system,
+                source_record_id: input.source_record_id,
+                amount: Budget {
+                    currency: amount.currency_code.clone(),
+                    minor_units: amount.minor_units,
+                },
+                observed_at: input.observed_at_unix_nanos,
+            },
+        )
+        .await?;
+        RpcResponse::ok(wire::RecordCampaignCostResponse {
+            receipt: Some(core_v2::MutationReceipt {
+                request_id: self.request_id.clone(),
+                resource_version: 1,
+                replayed: saved.request_id != self.request_id,
+                original_request_id: Some(saved.request_id),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
     }
     #[worker::send]
-    async fn get_campaign_cost(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::GetCampaignCostRequest>)->ServiceResult<wire::GetCampaignCostResponse>{
-        let input=req.to_owned_message();
-        let v=owner::get_cost(&self.db()?,&self.actor.tenant,&input.source_system,&input.source_record_id).await?;
-        let evidence=input.receipt_idempotency_key.as_deref().filter(|key|v.confirms(key)).map(|_|core_v2::MutationCommitEvidence{request_id:self.request_id.clone(),resource_version:1,original_request_id:v.request_id.clone(),..Default::default()});
-        RpcResponse::ok(wire::GetCampaignCostResponse{fact:Some(cost_projection(v)?).into(),confirmed_mutation:evidence.into(),..Default::default()})
+    async fn get_campaign_cost(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetCampaignCostRequest>,
+    ) -> ServiceResult<wire::GetCampaignCostResponse> {
+        let input = req.to_owned_message();
+        let v = owner::get_cost(
+            &self.db()?,
+            &self.actor.tenant,
+            &input.source_system,
+            &input.source_record_id,
+        )
+        .await?;
+        let evidence = input
+            .receipt_idempotency_key
+            .as_deref()
+            .filter(|key| v.confirms(key))
+            .map(|_| core_v2::MutationCommitEvidence {
+                request_id: self.request_id.clone(),
+                resource_version: 1,
+                original_request_id: v.request_id.clone(),
+                ..Default::default()
+            });
+        RpcResponse::ok(wire::GetCampaignCostResponse {
+            fact: Some(cost_projection(v)?).into(),
+            confirmed_mutation: evidence.into(),
+            ..Default::default()
+        })
     }
     #[worker::send]
-    async fn list_campaign_costs(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::ListCampaignCostsRequest>)->ServiceResult<wire::ListCampaignCostsResponse>{
-        let input=req.to_owned_message();
-        let (cursor,size)=input.page.as_option().map_or(("",25),|p|(p.page_token.as_str(),if p.page_size==0{25}else{p.page_size}));
-        let (v,next)=owner::list_costs(&self.db()?,&self.actor.tenant,&input.campaign_id,cursor,size).await?;
-        let facts=v.into_iter().map(cost_projection).collect::<Outcome<Vec<_>>>()?;
-        RpcResponse::ok(wire::ListCampaignCostsResponse{facts,page_info:Some(core_v2::PageInfo{next_page_token:next,..Default::default()}).into(),..Default::default()})
+    async fn list_campaign_costs(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::ListCampaignCostsRequest>,
+    ) -> ServiceResult<wire::ListCampaignCostsResponse> {
+        let input = req.to_owned_message();
+        let (cursor, size) = input.page.as_option().map_or(("", 25), |p| {
+            (
+                p.page_token.as_str(),
+                if p.page_size == 0 { 25 } else { p.page_size },
+            )
+        });
+        let (v, next) = owner::list_costs(
+            &self.db()?,
+            &self.actor.tenant,
+            &input.campaign_id,
+            cursor,
+            size,
+        )
+        .await?;
+        let facts = v
+            .into_iter()
+            .map(cost_projection)
+            .collect::<Outcome<Vec<_>>>()?;
+        RpcResponse::ok(wire::ListCampaignCostsResponse {
+            facts,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next,
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
     }
     #[worker::send]
-    async fn get_campaign_hierarchy_totals(&self,_ctx:RequestContext,req:ServiceRequest<'_,wire::GetCampaignHierarchyTotalsRequest>)->ServiceResult<wire::GetCampaignHierarchyTotalsResponse>{
-        let input=req.to_owned_message();
-        let rows=owner::totals(&self.db()?,&self.actor.tenant,&input.campaign_id).await?;
-        let campaign_count=rows.first().map_or(0,|r|r.campaign_count);
-        let totals=rows.into_iter().map(|r|Ok(wire::CampaignCurrencyTotal{currency_code:r.currency_code,planned_minor_units:r.planned_minor_units.parse().map_err(|_|invalid())?,observed_minor_units:r.observed_minor_units.map(|v|v.parse().map_err(|_|invalid())).transpose()?,campaigns_with_budget:r.campaigns_with_budget,campaigns_with_observation:r.campaigns_with_observation,..Default::default()})).collect::<Outcome<Vec<_>>>()?;
-        RpcResponse::ok(wire::GetCampaignHierarchyTotalsResponse{totals,campaign_count,..Default::default()})
+    async fn get_campaign_hierarchy_totals(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, wire::GetCampaignHierarchyTotalsRequest>,
+    ) -> ServiceResult<wire::GetCampaignHierarchyTotalsResponse> {
+        let input = req.to_owned_message();
+        let rows = owner::totals(&self.db()?, &self.actor.tenant, &input.campaign_id).await?;
+        let campaign_count = rows.first().map_or(0, |r| r.campaign_count);
+        let totals = rows
+            .into_iter()
+            .map(|r| {
+                Ok(wire::CampaignCurrencyTotal {
+                    currency_code: r.currency_code,
+                    planned_minor_units: r.planned_minor_units.parse().map_err(|_| invalid())?,
+                    observed_minor_units: r
+                        .observed_minor_units
+                        .map(|v| v.parse().map_err(|_| invalid()))
+                        .transpose()?,
+                    campaigns_with_budget: r.campaigns_with_budget,
+                    campaigns_with_observation: r.campaigns_with_observation,
+                    ..Default::default()
+                })
+            })
+            .collect::<Outcome<Vec<_>>>()?;
+        RpcResponse::ok(wire::GetCampaignHierarchyTotalsResponse {
+            totals,
+            campaign_count,
+            ..Default::default()
+        })
     }
 
     #[worker::send]
