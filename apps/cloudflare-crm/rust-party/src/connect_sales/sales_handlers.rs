@@ -3,6 +3,22 @@
 use super::*;
 use crate::diagnostics;
 
+fn delivery_wire(row: crate::sales_report_delivery::Delivery) -> std::result::Result<sale_wire::SalesReportDelivery, ConnectError> {
+    let invalid = |_| ConnectError::internal("SALES_REPORT_DELIVERY_STATE_INVALID");
+    Ok(sale_wire::SalesReportDelivery {
+        delivery_id: row.id,
+        report_id: row.report_id,
+        recipient_email: row.recipient_email,
+        recipient_member_version: row.member_version.parse().map_err(invalid)?,
+        due_at_unix_nanos: row.due_at.parse().map_err(invalid)?,
+        outcome: row.outcome,
+        processed_at_unix_nanos: row.processed_at.map(|value| value.parse()).transpose().map_err(invalid)?,
+        original_request_id: row.request_id,
+        ..Default::default()
+    })
+}
+
+
 #[derive(serde::Deserialize)]
 struct GroupRow {
     #[serde(default)]
@@ -2586,6 +2602,125 @@ impl sale_wire::DealService for SalesV2Service {
         RpcResponse::ok(sale_wire::RevokeSalesReportRecipientResponse {
             revocation: Some(Self::recipient_revocation_wire(saved)).into(),
             receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn schedule_sales_report_delivery(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::ScheduleSalesReportDeliveryRequest>,
+    ) -> ServiceResult<sale_wire::ScheduleSalesReportDeliveryResponse> {
+        if !self.admin || self.actor.starts_with("service:") {
+            return Err(ConnectError::new(
+                connectrpc::ErrorCode::PermissionDenied,
+                "SALES_REPORT_DELIVERY_DENIED",
+            ));
+        }
+        let input = req.to_owned_message();
+        let id = Self::id(&input.delivery_id)?;
+        let report_id = Self::id(&input.report_id)?;
+        let (key, _) = wire_precondition(input.precondition.as_option(), true)?;
+        let recipient = input
+            .recipient
+            .as_option()
+            .map(|recipient| crm_sales::ReportRecipient {
+                email: recipient.email.clone(),
+                member_version: recipient.member_version,
+            })
+            .filter(crm_sales::ReportRecipient::valid)
+            .ok_or_else(|| ConnectError::invalid_argument("SALES_REPORT_RECIPIENT_INVALID"))?;
+        let db = self.d1()?;
+        let (row, replayed) = crate::sales_report_delivery::schedule(
+            &db,
+            &crate::sales_report_delivery::Intent {
+                tenant: &self.tenant,
+                actor: &self.actor,
+                request_id: &self.request_id,
+                id: &id,
+                report_id: &report_id,
+                recipient: &recipient,
+                due_at: input.due_at_unix_nanos,
+                key: &key,
+            },
+            crate::now_nanos(),
+        )
+        .await
+        .map_err(|_| {
+            diagnostics::mutation_preparation_failure("ScheduleSalesReportDelivery", &self.request_id)
+        })?
+        .map_err(|failure| failure.connect("ScheduleSalesReportDelivery", &self.request_id))?;
+        let receipt = diagnostics::receipt(
+            "ScheduleSalesReportDelivery",
+            &self.request_id,
+            Some(&row.request_id),
+            1,
+            replayed,
+            None,
+        );
+        RpcResponse::ok(sale_wire::ScheduleSalesReportDeliveryResponse {
+            delivery: Some(delivery_wire(row)?).into(),
+            receipt: Some(receipt).into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
+    async fn list_sales_report_deliveries(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, sale_wire::ListSalesReportDeliveriesRequest>,
+    ) -> ServiceResult<sale_wire::ListSalesReportDeliveriesResponse> {
+        let input = req.to_owned_message();
+        let report_id = Self::id(&input.report_id)?;
+        let size = Self::performance_page_size(input.page.page_size)?;
+        let after = &input.page.page_token;
+        if !after.is_empty() {
+            Self::id(after)?;
+        }
+        let db = self.d1()?;
+        sales_performance::get_visible(&db, &self.tenant, &report_id, self.admin, &self.actor)
+            .await
+            .map_err(|_| ConnectError::internal("SALES_REPORT_DELIVERY_READ_FAILED"))?
+            .ok_or_else(|| ConnectError::not_found("SALES_PERFORMANCE_REPORT_NOT_FOUND"))?;
+        let key = receipt_key(input.receipt_idempotency_key.as_deref())?;
+        if key.is_some() && (!self.admin || !after.is_empty()) {
+            return Err(ConnectError::invalid_argument("SALES_REPORT_DELIVERY_RECEIPT_INVALID"));
+        }
+        let mut rows = crate::sales_report_delivery::list(
+            &db,
+            &crate::sales_report_delivery::ListScope {
+                tenant: &self.tenant,
+                actor: &self.actor,
+                admin: self.admin,
+                report_id: &report_id,
+                after,
+                size,
+                receipt_key: key.as_deref(),
+            },
+        )
+        .await
+        .map_err(|_| ConnectError::internal("SALES_REPORT_DELIVERY_READ_FAILED"))?;
+        let next = if rows.len() > size {
+            rows.pop();
+            rows.last().map(|row| row.id.clone()).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let confirmed = key.and_then(|_| rows.first()).map(|row| core_v2::MutationCommitEvidence {
+            request_id: self.request_id.clone(),
+            original_request_id: row.request_id.clone(),
+            resource_version: 1,
+            ..Default::default()
+        });
+        RpcResponse::ok(sale_wire::ListSalesReportDeliveriesResponse {
+            deliveries: rows.into_iter().map(delivery_wire).collect::<std::result::Result<Vec<_>, _>>()?,
+            page_info: Some(core_v2::PageInfo {
+                next_page_token: next,
+                ..Default::default()
+            }).into(),
+            confirmed_mutation: confirmed.into(),
             ..Default::default()
         })
     }

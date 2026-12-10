@@ -1311,6 +1311,39 @@ message RevokeSalesReportRecipientResponse {
   SalesReportRecipientRevocation revocation = 1;
   crm.core.v2.MutationReceipt receipt = 2;
 }
+// One-time internal delivery of a saved report reference. No new grant.
+message SalesReportDelivery {
+  string delivery_id = 1;
+  string report_id = 2;
+  string recipient_email = 3;
+  int64 recipient_member_version = 4;
+  int64 due_at_unix_nanos = 5;
+  string outcome = 6;
+  optional int64 processed_at_unix_nanos = 7;
+  string original_request_id = 8;
+}
+message ScheduleSalesReportDeliveryRequest {
+  string delivery_id = 1;
+  string report_id = 2;
+  SalesReportRecipient recipient = 3;
+  int64 due_at_unix_nanos = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message ScheduleSalesReportDeliveryResponse {
+  SalesReportDelivery delivery = 1;
+  crm.core.v2.MutationReceipt receipt = 2;
+}
+message ListSalesReportDeliveriesRequest {
+  string report_id = 1;
+  crm.core.v2.PageRequest page = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message ListSalesReportDeliveriesResponse {
+  repeated SalesReportDelivery deliveries = 1;
+  crm.core.v2.PageInfo page_info = 2;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 3;
+}
+
 message GetSalesPerformanceReportRequest {
   string report_id = 1;
   optional string receipt_idempotency_key = 2;
@@ -1860,6 +1893,12 @@ service DealService {
   }
   rpc RevokeSalesReportRecipient(RevokeSalesReportRecipientRequest) returns (RevokeSalesReportRecipientResponse) {
     option idempotency_level = IDEMPOTENT;
+  }
+  rpc ScheduleSalesReportDelivery(ScheduleSalesReportDeliveryRequest) returns (ScheduleSalesReportDeliveryResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc ListSalesReportDeliveries(ListSalesReportDeliveriesRequest) returns (ListSalesReportDeliveriesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
   }
   rpc GetSalesPerformanceReport(GetSalesPerformanceReportRequest) returns (GetSalesPerformanceReportResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;

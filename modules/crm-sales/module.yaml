@@ -286,6 +286,16 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.sales.v2.DealService.RevokeSalesReportRecipient
+    - id: sales.performance_report.delivery.schedule
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.ScheduleSalesReportDelivery
+    - id: sales.performance_report.delivery.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.DealService.ListSalesReportDeliveries
     - id: sales.performance_report.get
       version: 2.0.0
       binding:

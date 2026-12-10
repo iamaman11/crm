@@ -87,6 +87,7 @@ mod sales_forecast;
 #[cfg(feature = "native")]
 mod sales_leads;
 mod sales_performance;
+mod sales_report_delivery;
 #[cfg(feature = "native")]
 mod sales_pipelines;
 #[cfg(feature = "native")]
@@ -2793,6 +2794,18 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.sales.v2.DealService/ScheduleSalesReportDelivery",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.DealService/ListSalesReportDeliveries",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
         "/crm.sales.v2.DealService/GetSalesPerformanceReport",
         RpcPolicy {
             permission: RpcPermission::Read,
@@ -4106,6 +4119,12 @@ pub async fn scheduled(event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
     #[cfg(feature = "native")]
     let scheduled_at = event.schedule();
     activity_scheduled::scheduled(event, &env, ctx).await;
+    #[cfg(feature = "native")]
+    if let Ok(db) = env.d1("DB")
+        && let Err(_) = sales_report_delivery::dispatch(&db, now_nanos()).await
+    {
+        console_error!("CRM_SALES_REPORT_DELIVERY_DISPATCH_UNCONFIRMED");
+    }
     #[cfg(feature = "native")]
     if scheduled_at.is_finite()
         && scheduled_at > 0.0

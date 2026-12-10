@@ -84,3 +84,44 @@ CREATE TRIGGER crm_sales_report_save_revocation_key_guard BEFORE INSERT ON crm_s
  SELECT CASE WHEN EXISTS(SELECT 1 FROM crm_sales_performance_recipient_revocations WHERE tenant=NEW.tenant AND idem_key=NEW.idem_key)
  THEN RAISE(ABORT,'SALES_REPORT_RECIPIENT_REVOKE_CONFLICT') END;
 END;
+
+-- One-time internal release of an existing immutable report reference.
+-- A release is not email delivery, a new report capture, or a new access grant.
+CREATE TABLE crm_sales_report_delivery_intents (
+ tenant TEXT NOT NULL, id TEXT NOT NULL, report_id TEXT NOT NULL,
+ recipient_email TEXT NOT NULL, member_version INTEGER NOT NULL CHECK(member_version>0),
+ due_at INTEGER NOT NULL CHECK(due_at>0), actor TEXT NOT NULL, request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL CHECK(length(idem_key) BETWEEN 8 AND 120), idem_digest TEXT NOT NULL CHECK(length(idem_digest)=64),
+ PRIMARY KEY(tenant,id), UNIQUE(tenant,idem_key),
+ FOREIGN KEY(tenant,report_id) REFERENCES crm_sales_performance_reports(tenant,id)
+);
+CREATE INDEX idx_crm_sales_report_delivery_due ON crm_sales_report_delivery_intents(due_at,tenant,id);
+CREATE INDEX idx_crm_sales_report_delivery_report ON crm_sales_report_delivery_intents(tenant,report_id,id);
+CREATE TABLE crm_sales_report_delivery_outcomes (
+ tenant TEXT NOT NULL, delivery_id TEXT NOT NULL,
+ outcome TEXT NOT NULL CHECK(outcome IN ('released','excluded')),
+ processed_at INTEGER NOT NULL CHECK(processed_at>0),
+ PRIMARY KEY(tenant,delivery_id),
+ FOREIGN KEY(tenant,delivery_id) REFERENCES crm_sales_report_delivery_intents(tenant,id)
+);
+CREATE TRIGGER crm_sales_report_delivery_outcome_guard BEFORE INSERT ON crm_sales_report_delivery_outcomes BEGIN
+ SELECT CASE WHEN NEW.processed_at<(SELECT due_at FROM crm_sales_report_delivery_intents WHERE tenant=NEW.tenant AND id=NEW.delivery_id)
+ THEN RAISE(ABORT,'SALES_REPORT_DELIVERY_NOT_DUE') END;
+END;
+CREATE TRIGGER crm_sales_report_delivery_intent_audit AFTER INSERT ON crm_sales_report_delivery_intents BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.report_delivery.schedule',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+CREATE TRIGGER crm_sales_report_delivery_outcome_audit AFTER INSERT ON crm_sales_report_delivery_outcomes BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ SELECT lower(hex(randomblob(16))),NEW.tenant,'sales.report_delivery.'||NEW.outcome,NEW.delivery_id,datetime('now'),i.request_id,'service:crm-report-delivery'
+ FROM crm_sales_report_delivery_intents i WHERE i.tenant=NEW.tenant AND i.id=NEW.delivery_id;
+END;
+CREATE TRIGGER crm_sales_report_delivery_intent_no_update BEFORE UPDATE ON crm_sales_report_delivery_intents
+ BEGIN SELECT RAISE(ABORT,'SALES_REPORT_DELIVERY_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_report_delivery_intent_no_delete BEFORE DELETE ON crm_sales_report_delivery_intents
+ BEGIN SELECT RAISE(ABORT,'SALES_REPORT_DELIVERY_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_report_delivery_outcome_no_update BEFORE UPDATE ON crm_sales_report_delivery_outcomes
+ BEGIN SELECT RAISE(ABORT,'SALES_REPORT_DELIVERY_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_report_delivery_outcome_no_delete BEFORE DELETE ON crm_sales_report_delivery_outcomes
+ BEGIN SELECT RAISE(ABORT,'SALES_REPORT_DELIVERY_IMMUTABLE'); END;
