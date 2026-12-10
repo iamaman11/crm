@@ -2,14 +2,14 @@ import {useCallback,useMemo,useState} from "react";
 import type {ReactNode} from "react";
 import {Button,PageHeader,SelectField} from "@ultimate-crm/ui";
 import {AutomationApprovalDecision,AutomationApprovalGateStatus,CaseStatus,MemberRole,OrderFinancialStatus,OrderOperationStatus,RenewalDecision,RenewalOpportunityKind,RenewalQueueSort} from "@ultimate-crm/client/cloudflare";
-import type {SlaClock} from "@ultimate-crm/client/cloudflare";
 import {api,dateText} from "./api";
 import {useQuery,QueryNotice} from "./hooks";
 import {allMembers} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
-import {customerSuccessHref,ordersHref,serviceHref,workdayHref} from "./routes";
+import {automationRunHref,customerSuccessHref,ordersHref,serviceHref,workdayHref} from "./routes";
 import {navigateTo} from "./navigation";
 
+type SlaClock=NonNullable<Awaited<ReturnType<typeof api.supportSla.getCaseSla>>["publicResponse"]>;
 type ExceptionRow={key:string;title:string;href:string;reason:string;owner:string;due:string;dueOrder:number;rank:number};
 type ExceptionPage={rows:ExceptionRow[];next:string;examined:number;incomplete:number};
 type Loader=(cursor:string,signal:AbortSignal)=>Promise<ExceptionPage>;
@@ -31,7 +31,7 @@ function Page({title,load,children}:{title:string;load:Loader;children?:ReactNod
     {data&&<>
       <p>Проверено исходных записей на странице: {data.examined}. Исключений: {rows.length}.</p>
       {data.incomplete>0&&<p role="status">Неполные сведения: {data.incomplete} записей. Откройте источник для проверки; это не подтверждение отсутствия исключений.</p>}
-      {!rows.length&&<p>На этой странице исключений нет.</p>}
+      {!rows.length&&data.incomplete===0&&<p>На этой странице исключений нет.</p>}
       <ul>{rows.map(row=><li key={row.key}>
         <a href={row.href}><strong>{row.title}</strong></a>
         <p>{row.reason} · Ответственный: {row.owner||"Не назначен"} · Срок: {row.due}</p>
@@ -93,13 +93,13 @@ function ApprovalExceptions() {
       const owners=[gate.firstDecision===AutomationApprovalDecision.UNSPECIFIED?(gate.firstDelegate||gate.firstApprover):"",
         gate.secondDecision===AutomationApprovalDecision.UNSPECIFIED?(gate.secondDelegate||gate.secondApprover):""].filter(Boolean);
       rows.push({key:run.ruleId+"/"+run.sourceEventId+"/"+run.ruleVersion.toString(),title:gate.pinnedSubject||"Согласование "+run.ruleId,
-        href:"#automation",reason:(expired?"Срок согласования истёк":absent?"Полномочия согласующего утрачены":"Наступил срок эскалации")+" · Правило "+run.ruleId+" · Источник "+run.sourceId,
+        href:automationRunHref(run),reason:(expired?"Срок согласования истёк":absent?"Полномочия согласующего утрачены":"Наступил срок эскалации")+" · Правило "+run.ruleId+" · Источник "+run.sourceId,
         owner:owners.join(", "),due:millisText(expired?gate.expiresAtUnixMillis:gate.escalationDueUnixMillis),
         dueOrder:Number(expired?gate.expiresAtUnixMillis:gate.escalationDueUnixMillis),rank:expired?0:1});
     }
     return {rows,examined:page.runs.length,next:page.pageInfo?.nextPageToken??"",incomplete:0};
   },[]);
-  return <Page title="Согласования" load={load}><p>Решение и история находятся в исходном разделе автоматизации. Состояние согласования не изменяется чтением.</p></Page>;
+  return <Page title="Согласования" load={load}><p>Ссылка открывает точный исходный запуск и его историю. Состояние согласования не изменяется чтением.</p></Page>;
 }
 function OrderExceptions() {
   const load=useCallback(async(cursor:string,signal:AbortSignal):Promise<ExceptionPage>=>{
@@ -142,19 +142,20 @@ function RenewalExceptions({active}:{active:ReadonlySet<string>}) {
       if(![RenewalDecision.OPEN,RenewalDecision.PROCEED,RenewalDecision.DEFERRED].includes(record.decision))continue;
       if(record.ownerIdentity&&active.has(record.ownerIdentity))continue;
       const ms=record.dueDateEpochDay*86400000;
-      rows.push({key:record.recordId,title:record.nextAction||"Продление "+record.recordId,href:customerSuccessHref(record.accountId),
+      rows.push({key:record.recordId,title:record.nextAction||"Продление "+record.recordId,href:customerSuccessHref(record.accountId,record.recordId),
         reason:(record.ownerIdentity?"Ответственный не активен":"Ответственный не назначен")+" · Координация "+record.recordId,
         owner:record.ownerIdentity,due:new Date(ms).toISOString().slice(0,10),dueOrder:ms,rank:ms<Date.now()?0:1});
     }
     return {rows,examined:page.items.length,next:page.pageInfo?.nextPageToken??"",incomplete};
   },[active]);
-  return <Page title="Продления без действующего ответственного" load={load}><p>Дата продления — календарная дата исходной записи. Изменение ответственного выполняется в координации клиента.</p></Page>;
+  return <Page title="Продления без действующего ответственного" load={load}><p>Дата продления — календарная дата исходной записи. Ссылка открывает точную координацию клиента, где можно изменить ответственного.</p></Page>;
 }
 
 function SupervisorWork({teamId}:{teamId:string}) {
   const teams=useQuery(useCallback(allTeams,[]));
   const members=useQuery(useCallback(allMembers,[]));
-  const active=useMemo(()=>new Set((members.data??[]).filter(member=>member.active&&member.role===MemberRole.ADMIN).map(member=>member.email)),[members.data]);
+  const active=useMemo(()=>new Set((members.data??[]).filter(member=>member.active).map(member=>member.email)),[members.data]);
+  const caseAssignees=useMemo(()=>new Set((members.data??[]).filter(member=>member.active&&member.role===MemberRole.ADMIN).map(member=>member.email)),[members.data]);
   // Use one stable authorized membership snapshot for this view; remount on
   // explicit full refresh so previously computed exceptions cannot survive it.
   const [generation,setGeneration]=useState(0);
@@ -166,12 +167,12 @@ function SupervisorWork({teamId}:{teamId:string}) {
       <option value="">Все команды</option>{teams.data?.map(team=><option key={team.teamId} value={team.teamId}>{team.name}</option>)}
     </SelectField>
     <p>Команда ограничивает обращения. Согласования, заказы и продления читаются в пределах всей доступной организации.</p>
-    {!members.busy&&!members.error&&members.data&&<MembershipExceptions key={generation} teamId={teamId} active={active}/>}
+    {!members.busy&&!members.error&&members.data&&<MembershipExceptions key={generation} teamId={teamId} active={active} caseAssignees={caseAssignees}/>}
     <ApprovalExceptions key={"approvals"+generation}/><OrderExceptions key={"orders"+generation}/>
   </>;
 }
-function MembershipExceptions({teamId,active}:{teamId:string;active:ReadonlySet<string>}) {
-  return <><CaseExceptions teamId={teamId} active={active}/><RenewalExceptions active={active}/></>;
+function MembershipExceptions({teamId,active,caseAssignees}:{teamId:string;active:ReadonlySet<string>;caseAssignees:ReadonlySet<string>}) {
+  return <><CaseExceptions teamId={teamId} active={caseAssignees}/><RenewalExceptions active={active}/></>;
 }
 export function SupervisorScreen({teamId}:{teamId:string}) {
   const me=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));

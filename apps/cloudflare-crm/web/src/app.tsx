@@ -73,7 +73,7 @@ function App() {
       initialPartyId={route.partyId} focusedContactPointId={route.contactPointId??""}/>:
     route.screen==="relationships"?<RelationshipScreen key={route.partyId+"/"+(route.relationshipId??"")}
       initialPartyId={route.partyId} focusedRelationshipId={route.relationshipId??""}/>:
-    route.screen==="automation"?<AutomationScreen key={route.accountId+"/"+(route.interactionId??"")} initialInteractionId={route.interactionId??""} initialScheduleAccountId={route.accountId}/>:
+    route.screen==="automation"?<AutomationScreen key={hash} initialInteractionId={route.interactionId??""} initialScheduleAccountId={route.accountId} {...(route.automationSelection?{initialRun:route.automationSelection}:{})}/>:
     route.screen==="tasks"?<TaskScreen key={route.accountId+"/"+(route.taskId??"")+"/"+(route.dealId??"")+"/"+(route.overdue?"overdue":"all")+"/"+(route.assigneeEmail??"")+"/"+(route.mine?"mine":"team")+"/"+(route.teamId??"")}
       initialAccountId={route.accountId} focusedTaskId={route.taskId??""}
       initialDealId={route.dealId??""} initialSearch={route.search??""}
@@ -100,7 +100,7 @@ function App() {
     route.screen==="projects"?<ProjectsScreen key={hash} {...(route.projectSelection?{selection:route.projectSelection}:{})}/>:
     route.screen==="field-service"?<FieldWorkScreen key={hash} {...(route.fieldSelection?{selection:route.fieldSelection}:{})}/>:
     route.screen==="knowledge"?<KnowledgeScreen key={route.knowledgeSelection?JSON.stringify(route.knowledgeSelection):""} initialRevision={route.knowledgeSelection}/>:
-    route.screen==="customer-success"?<CustomerSuccessScreen key={route.accountId} initialAccountId={route.accountId}/>:unreachable(route.screen);
+    route.screen==="customer-success"?<CustomerSuccessScreen key={route.accountId+"/"+(route.renewalId??"")} initialAccountId={route.accountId} initialRenewalId={route.renewalId??""}/>:unreachable(route.screen);
   return <AppShell productName="CRM" accountSlot={<ThemePicker/>}
     navigation={screens.map(s=>({id:s.id,label:s.label,href:"#"+s.id,current:s.id===current}))}>
     <div data-crm-route-kind={route.kind} data-crm-account-status={route.kind==="accounts"?(route.status??""):undefined}>

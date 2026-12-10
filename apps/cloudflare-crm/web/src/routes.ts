@@ -1,5 +1,5 @@
 import type {AccountStatus} from "@ultimate-crm/client/cloudflare";
-import {SalesQuotaCadence,SalesScorecardAxis} from "@ultimate-crm/client/cloudflare";
+import {AutomationTrigger,SalesQuotaCadence,SalesScorecardAxis} from "@ultimate-crm/client/cloudflare";
 import type {api} from "./api";
 import {inputDate,parseDate} from "./calendarInput";
 import {boundedInt,enumValue} from "./enumFields";
@@ -39,6 +39,7 @@ export const searchSources=["all","parties","accounts","sales","tasks","knowledg
 export type SearchSource=typeof searchSources[number];
 export type PhoneSelection={sourceId:string;threadId:string;recordId:string;manage:boolean};
 export type WebChatSelection={sourceId:string;threadId:string;entryId:string;manage:boolean};
+export type AutomationRunSelection={ruleId:string;sourceId:string;sourceType:AutomationTrigger;ruleVersion:bigint};
 export type ExternalCalendarSelection={sourceId:string;eventId:string};
 export type EmailSelection={accountId:string;draftId:string;manage:boolean;observationId?:string};
 export type KnowledgeSelection={articleId:string;locale:string;revisionId:string};
@@ -62,7 +63,7 @@ export type Route =
   | {kind:"buyer-document";deliveryId:string;documentVersion:bigint}
   | {kind:"partner-portal";grantId:string;grantVersion:bigint}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;automationSelection?:AutomationRunSelection;renewalId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
   | {kind:"service-portal";grantId:string;caseId:string}
   | {kind:"not-found";path:string};
 
@@ -250,6 +251,20 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     return {kind:"section",screen:"team",partyId:"",accountId:"",reportId:id};
   }
   if(path==="automation"){
+    // Exact original run selection. No browser authority or new rule is inferred.
+    if(["ruleId","sourceId","sourceType","ruleVersion"].some(key=>params.has(key))){
+      const keys=["ruleId","sourceId","sourceType","ruleVersion"];
+      const ruleId=params.get("ruleId")??"",sourceId=params.get("sourceId")??"";
+      const version=params.get("ruleVersion")??"",type=params.get("sourceType")??"";
+      const sourceType=Object.values(AutomationTrigger).find((value):value is AutomationTrigger=>
+        typeof value==="number"&&value!==AutomationTrigger.UNSPECIFIED&&String(value)===type);
+      if([...params.keys()].some(key=>!keys.includes(key))||keys.some(key=>params.getAll(key).length!==1)||
+        !validTeamId(ruleId)||!sourceId||sourceId.length>512||sourceId.trim()!==sourceId||/\p{Cc}/u.test(sourceId)||
+        sourceType===undefined||!/^\d{1,19}$/.test(version)||BigInt(version)<=0n||BigInt(version)>9223372036854775807n)
+        return {kind:"not-found",path:source};
+      return {kind:"section",screen:"automation",partyId:"",accountId:"",
+        automationSelection:{ruleId,sourceId,sourceType,ruleVersion:BigInt(version)}};
+    }
     const ids=params.getAll("interactionId"),id=ids[0]??"";
     const accounts=params.getAll("accountId"),accountId=accounts[0]??"";
     let invalid=false;
@@ -412,8 +427,11 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const caseId=caseIds[0]??"";
     const serviceQueryInvalid=path==="service"&&[...params.keys()].some(key=>
       !["caseId","partyId","accountId"].includes(key));
+    const renewalIds=path==="customer-success"?params.getAll("renewalId"):[];
+    const renewalId=renewalIds[0]??"";
     const customerSuccessQueryInvalid=path==="customer-success"&&
-      [...params.keys()].some(key=>key!=="accountId");
+      ([...params.keys()].some(key=>key!=="accountId"&&key!=="renewalId")||renewalIds.length>1||
+      (renewalIds.length>0&&(!validTeamId(renewalId)||!accountId)));
     const invalidCustomerSuccessAccount=path==="customer-success"&&
       accountIds.length>0&&!validTeamId(accountId);
     const focusedPartyRecord=contacts.length>0||relations.length>0;
@@ -442,7 +460,7 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
          id.length>128||id.includes("/")||id.includes("\\")||id==="."||id===".."||id.includes("%")))
       return {kind:"not-found",path:source};
     return {kind:"section",screen:path,partyId,
-      accountId,...(caseId?{caseId}:{}),...(taskId?{taskId}:{}),...(dealId?{dealId}:{}),
+      accountId,...(renewalId?{renewalId}:{}),...(caseId?{caseId}:{}),...(taskId?{taskId}:{}),...(dealId?{dealId}:{}),
       ...(contactPointId?{contactPointId}:{}),...(relationshipId?{relationshipId}:{}),
       ...(searches[0]?{search:searches[0]}:{}),
       ...(overdueValues.length?{overdue:true}:{}),
@@ -469,6 +487,10 @@ export function intelligenceHref(opts:{start?:string;end?:string;pipelineId?:str
 }
 /** A bounded original Interaction ID is only a URL selection, never a
  * browser-side rule or authorization decision. */
+export function automationRunHref(run:AutomationRunSelection):string {
+  return "#automation?"+new URLSearchParams({ruleId:run.ruleId,sourceId:run.sourceId,
+    sourceType:String(run.sourceType),ruleVersion:run.ruleVersion.toString()}).toString();
+}
 export function automationHref(interactionId:string):string {
   return "#automation?"+new URLSearchParams({interactionId}).toString();
 }
@@ -649,8 +671,11 @@ export function contractsHref(accountId:string,contractId=""):string {
   if(contractId)params.set("contractId",contractId);
   return "#contracts"+(params.size?"?"+params.toString():"");
 }
-export function customerSuccessHref(accountId:string):string {
-  return "#customer-success"+(accountId?"?"+new URLSearchParams({accountId}).toString():"");
+export function customerSuccessHref(accountId:string,renewalId=""):string {
+  const params=new URLSearchParams();
+  if(accountId)params.set("accountId",accountId);
+  if(accountId&&renewalId)params.set("renewalId",renewalId);
+  return "#customer-success"+(params.size?"?"+params.toString():"");
 }
 
 export function projectHref(selection:Partial<ProjectSelection>={}) {

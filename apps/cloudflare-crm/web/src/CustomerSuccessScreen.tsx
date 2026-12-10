@@ -417,8 +417,8 @@ function CommercialPeriodDetails({period,accountId,outcome,linked,current}:{
   </section>;
 }
 
-function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
-  accountId:string;plan:SuccessPlan|undefined;canWrite:boolean;
+function CustomerSuccessRenewalQueue({accountId,plan,canWrite,initialRecordId=""}:{
+  accountId:string;plan:SuccessPlan|undefined;canWrite:boolean;initialRecordId?:string;
 }) {
   const [kindFilter,setKindFilter]=useState("");
   const [decisionFilter,setDecisionFilter]=useState("");
@@ -465,6 +465,10 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
   useEffect(()=>{
     setPageTokens([""]);setSelectedRecordId("");
   },[accountId,kindFilter,decisionFilter,ownerFilter,dueFrom,dueTo,sort,linkFilter,includeSuperseded,subscriptionFilter,contractFilter,exactFilter]);
+  // The route pins the exact original record, independently of queue pagination.
+  useEffect(()=>{
+    if(initialRecordId){setSelectedRecordId(initialRecordId);setMode("edit");}
+  },[initialRecordId]);
 
   const queueQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!accountId.trim())return undefined;
@@ -498,14 +502,19 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
   const selectedSubscription=subscriptions.find(value=>value.subscriptionId===subscriptionId&&value.source?.accountId===accountId.trim());
   const selectedPeriod=commercialPeriodInput(selectedSubscription);
   const nextSubscriptionPage=subscriptionsQuery.data?.pageInfo?.nextPageToken;
-  const detailQuery=useQuery(useCallback(async(signal:AbortSignal)=>
-    selectedRecordId?api.customerSuccess.getRenewalCoordination({recordId:selectedRecordId},{signal}):undefined,
-  [selectedRecordId]));
-  const historyQuery=useQuery(useCallback(async(signal:AbortSignal)=>
-    selectedRecordId?api.customerSuccess.listRenewalCoordinationHistory({
-      recordId:selectedRecordId,page:{pageSize:25,pageToken:historyPageToken}
-    },{signal}):undefined,[selectedRecordId,historyPageToken]));
+  const detailQuery=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!selectedRecordId)return undefined;
+    const value=await api.customerSuccess.getRenewalCoordination({recordId:selectedRecordId},{signal});
+    if(!value.item?.coordination||value.item.coordination.accountId!==accountId)
+      throw Error("Координация не найдена у этого клиента");
+    return value;
+  },[selectedRecordId,accountId]));
   const coordination=detailQuery.data?.item?.coordination;
+  const verifiedRecordId=coordination?.recordId??"";
+  const historyQuery=useQuery(useCallback(async(signal:AbortSignal)=>
+    verifiedRecordId?api.customerSuccess.listRenewalCoordinationHistory({
+      recordId:verifiedRecordId,page:{pageSize:25,pageToken:historyPageToken}
+    },{signal}):undefined,[verifiedRecordId,historyPageToken]));
   const currentDeal=detailQuery.data?.currentDeal;
   const history=historyQuery.data?.versions??[];
   const deals=dealsQuery.data?.deals??[];
@@ -826,7 +835,7 @@ function CustomerSuccessRenewalQueue({accountId,plan,canWrite}:{
   </Card>;
 }
 
-export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:string}={}) {
+export function CustomerSuccessScreen({initialAccountId="",initialRenewalId=""}:{initialAccountId?:string;initialRenewalId?:string}={}) {
   const [accountId,setAccountId]=useState(initialAccountId);
   const [selectedPlanId,setSelectedPlanId]=useState("");
   const [planName,setPlanName]=useState("План успеха клиента");
@@ -1116,7 +1125,7 @@ export function CustomerSuccessScreen({initialAccountId=""}:{initialAccountId?:s
       {plans.length===0&&!plansQuery.busy?<p>Для выбранного Account пока нет планов успеха.</p>:null}
     </Card>
 
-    <CustomerSuccessRenewalQueue key={accountId} accountId={accountId} plan={selectedPlan} canWrite={canWrite}/>
+    <CustomerSuccessRenewalQueue key={accountId} accountId={accountId} plan={selectedPlan} canWrite={canWrite} initialRecordId={accountId===initialAccountId?initialRenewalId:""}/>
 
     <Card title={selectedPlan?"План успеха":"Создать план успеха"}>
       <FormGrid>

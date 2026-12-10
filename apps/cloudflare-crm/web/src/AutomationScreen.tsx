@@ -7,6 +7,7 @@ import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {taskHref} from "./routes";
+import type {AutomationRunSelection} from "./routes";
 import {allMembers,humanMember} from "./memberCatalog";
 import {AccountPicker} from "./Pickers";
 
@@ -213,7 +214,7 @@ function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
 
 // The screen is ONLY a generated Connect/Rust projection. No browser rule
 // interpreter, callback that mutates Tasks, tenant field, or stored second state.
-export function AutomationScreen({initialInteractionId="",initialScheduleAccountId=""}:{initialInteractionId?:string;initialScheduleAccountId?:string}) {
+export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",initialRun}:{initialInteractionId?:string;initialScheduleAccountId?:string;initialRun?:AutomationRunSelection}) {
   const [ruleCursor,setRuleCursor]=useState("");
   const [runCursor,setRunCursor]=useState("");
   const [editing,setEditing]=useState<AutomationRule>();
@@ -263,10 +264,17 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const rules=useQuery(useCallback(async(signal:AbortSignal)=>
     api.automations.listAutomationRules({page:{pageSize:25,pageToken:ruleCursor}},{signal}),
   [ruleCursor]));
-  const runs=useQuery(useCallback(async(signal:AbortSignal)=>
-    api.automations.listAutomationRuns({
+  const runs=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(initialRun){
+      const {ruleVersion,...source}=initialRun;
+      const response=await api.automations.getAutomationRun({...source,expectedRuleVersion:ruleVersion},{signal});
+      if(!response.run)throw Error("Исходный запуск не найден");
+      return {runs:[response.run],pageInfo:undefined};
+    }
+    return api.automations.listAutomationRuns({
       ruleId:runFilter,page:{pageSize:25,pageToken:runCursor}
-    },{signal}),[runFilter,runCursor]));
+    },{signal});
+  },[runFilter,runCursor,initialRun]));
   const ruleMutation=useMutation({
     storageKey:"crm.automation.rule.pending.v1",
     lookup:async({resourceId,key},signal)=>
@@ -399,7 +407,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               Выполнить для взаимодействия
             </Button>}
         </>}
-        <p><Button variant="secondary" disabled={runs.busy} onClick={()=>{
+        <p><Button variant="secondary" disabled={runs.busy||!!initialRun} onClick={()=>{
           setRunFilter(rule.ruleId);setRunCursor("");
         }}>История этого правила</Button></p>
       </Card>)}
@@ -731,7 +739,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     </section>}
     <section aria-label="История автоматизации">
       <h2>Запуски</h2>
-      {runFilter&&<p>Фильтр по правилу: {runFilter}{" "}
+      {initialRun&&<p>Открыт точный исходный запуск. <a href="#automation">Все запуски</a></p>}
+      {!initialRun&&runFilter&&<p>Фильтр по правилу: {runFilter}{" "}
         <Button variant="secondary" onClick={()=>{setRunFilter("");setRunCursor("");}}>
           Сбросить</Button></p>}
       <QueryNotice query={runs}/>

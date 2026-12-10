@@ -694,4 +694,7 @@ export async function verifyBrowserServiceCasesViewer(page:Page,base:string,case
   await expect(page.getByText(/^Продолжить обслуживание · Browser manual service decision /)).toBeVisible();
   await expect(page.getByRole("button",{name:"Записать ручное решение",exact:true})).toHaveCount(0);
   await verifyBrowserServiceRoutingViewer(page);
+  await page.goto(base+"/#workday?view=exceptions");
+  await expect(page.getByText("Рабочее место руководителя доступно активному администратору.",{exact:false})).toBeVisible();
+  await expect(page.getByRole("region",{name:"Обращения и SLA",exact:true})).toHaveCount(0);
 }

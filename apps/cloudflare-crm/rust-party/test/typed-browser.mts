@@ -734,6 +734,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByText("В очереди пока нет записей.",{exact:true})).toBeVisible();
    await page.getByLabel("Связь с Sales Deal",{exact:true}).selectOption({label:"Все"});
    await expect(page.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
+   const renewalReadAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await navigate("customer-success?accountId="+encodeURIComponent(accountId)+"&renewalId="+encodeURIComponent(renewalRecordId),"Успех клиента");
+   await expect(page.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
+   await reloadDocument();
+   await expect(page.locator(".crm-renewal-detail")).toContainText(renewalSnapshotId);
+   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA),renewalReadAudit);
+   checkpoint("W10C exact renewal source route and reload, zero read mutations");
    checkpoint("Customer Success renewal coordination create, link filter and reload readback");
    const successReceipts=await sql(
      "SELECT resource_kind,version FROM crm_customer_success_receipts r WHERE r.tenant=? AND ("+

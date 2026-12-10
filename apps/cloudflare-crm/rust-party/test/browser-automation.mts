@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {expect} from "playwright/test";
 import type {Locator, Page, Response} from "playwright";
-import {AutomationService} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import {AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import {SlaService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
@@ -342,6 +342,11 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      await page.goto(dealReturnUrl.toString());
      await page.getByRole("button",{name:"Одобрить запуск",exact:true}).waitFor();
      await reloadDocument();
+     await navigate("automation?"+new URLSearchParams({ruleId:approvalRuleId,sourceId:approvalDealId,sourceType:String(AutomationTrigger.DEAL_CREATED),ruleVersion:"1"}).toString(),"Автоматизация");
+     await expect(page.getByText("Открыт точный исходный запуск.",{exact:false})).toBeVisible();
+     await expect(page.getByRole("region",{name:"История автоматизации"}).getByText("Правило: "+approvalRuleId+" · Версия: 1",{exact:true})).toBeVisible();
+     await reloadDocument();
+     await expect(page.getByRole("button",{name:"Одобрить запуск",exact:true})).toBeVisible();
      await mutation(page.getByRole("button",{name:"Одобрить запуск",exact:true}),AutomationService.method.decideAutomationApproval);
      await page.getByText("Готово к исполнению",{exact:true}).waitFor();
      await reloadDocument();await page.getByText("Готово к исполнению",{exact:true}).waitFor();
