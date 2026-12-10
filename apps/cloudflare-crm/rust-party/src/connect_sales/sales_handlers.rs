@@ -2469,16 +2469,15 @@ impl sale_wire::DealService for SalesV2Service {
         let saved = if let Some(saved) = prior {
             saved
         } else {
-            if let Some((email, version)) = recipient {
-                if access_members::member_version(&db, &self.tenant, email)
+            if let Some((email, version)) = recipient
+                && access_members::member_version(&db, &self.tenant, email)
                     .await
                     .map_err(|_| preparation())?
                     != Some(version)
-                {
-                    return Err(ConnectError::aborted(
-                        "SALES_REPORT_RECIPIENT_VERSION_CONFLICT",
-                    ));
-                }
+            {
+                return Err(ConnectError::aborted(
+                    "SALES_REPORT_RECIPIENT_VERSION_CONFLICT",
+                ));
             }
             for r in &recipients {
                 if access_members::member_version(&db, &self.tenant, &r.email)
