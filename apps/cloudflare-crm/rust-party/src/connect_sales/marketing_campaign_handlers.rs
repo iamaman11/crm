@@ -243,7 +243,8 @@ fn event_projection(v: owner::EventFact) -> Outcome<wire::CampaignEventFact> {
         occurred_at_unix_nanos,
         recorded_by: v.actor_identity,
         request_id: v.request_id,
-        buying_group_relationship: buying_group_ref(v.buying_group_id, v.buying_group_version)?.into(),
+        buying_group_relationship: buying_group_ref(v.buying_group_id, v.buying_group_version)?
+            .into(),
         ..Default::default()
     })
 }
@@ -273,7 +274,8 @@ fn lineage_projection(v: owner::Lineage) -> Outcome<wire::CampaignLineageFact> {
         enrollment_id: v.enrollment_id,
         task_id: v.task_id,
         deal_id: v.deal_id,
-        buying_group_relationship: buying_group_ref(v.buying_group_id, v.buying_group_version)?.into(),
+        buying_group_relationship: buying_group_ref(v.buying_group_id, v.buying_group_version)?
+            .into(),
         ..Default::default()
     })
 }

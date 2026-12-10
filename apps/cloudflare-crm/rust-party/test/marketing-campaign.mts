@@ -207,7 +207,7 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
     const groupEvent={...registration,partyId:buyer,sourceRecordId:prefix+"-"+suffix,occurredAtUnixNanos:BigInt(Date.now())*1000000n,precondition:key(),buyingGroupRelationship:{id:relationshipId,version:1n}};
     assert.equal((await fixtureRpcError(dispatch,rpc.recordCampaignEvent,admin,{...groupEvent,accountId:a.accountId,precondition:key()})).status,400);
     assert.equal((await fixtureRpcError(dispatch,rpc.recordCampaignEvent,admin,{...groupEvent,buyingGroupRelationship:{id:relationshipId,version:2n},precondition:key()})).status,400);
-    assert.equal((await fixtureRpcError(dispatch,rpc.recordCampaignEvent,admin,{...groupEvent,buyingGroupRelationship:undefined,precondition:key()})).status,400);
+    assert.equal((await fixtureRpcError(dispatch,rpc.recordCampaignEvent,admin,{...registration,partyId:buyer,sourceRecordId:groupEvent.sourceRecordId,precondition:key()})).status,400);
     const registeredGroup=await fixtureRpc(dispatch,rpc.recordCampaignEvent,admin,groupEvent);
     const g=(await fixtureRpc(dispatch,rpc.getCampaignEvent,viewer,{sourceSystem:groupEvent.sourceSystem,sourceRecordId:groupEvent.sourceRecordId,receiptIdempotencyKey:groupEvent.precondition.idempotencyKey})).body;
     assert.equal(g.fact?.accountId,b.accountId);assert.equal(g.fact?.partyId,buyer);assert.equal(g.fact?.buyingGroupRelationship?.id,relationshipId);assert.equal(g.confirmedMutation?.originalRequestId,registeredGroup.body.receipt?.requestId);

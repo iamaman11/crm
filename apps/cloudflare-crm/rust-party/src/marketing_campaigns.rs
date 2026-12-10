@@ -1,5 +1,7 @@
 //! Original Sales campaign editions, pinned to retained source versions.
-use super::{access::Actor, bind, marketing_segments, now_nanos, party_relationships, sales_cadences};
+use super::{
+    access::Actor, bind, marketing_segments, now_nanos, party_relationships, sales_cadences,
+};
 use connectrpc::ConnectError;
 use crm_sales::campaign::{Budget, CampaignDefinition, CampaignVersion, EditionRef};
 use serde::{Deserialize, Serialize};
