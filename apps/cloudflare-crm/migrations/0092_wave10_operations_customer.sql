@@ -297,3 +297,61 @@ CREATE TRIGGER crm_identity_unmerge_link_review_guard
 CREATE TRIGGER crm_identity_unmerge_link_review_create_guard
  BEFORE INSERT ON crm_identity_merge_records WHEN NEW.unmerge_link_review IS NOT NULL
  BEGIN SELECT RAISE(ABORT,'IDENTITY_UNMERGE_LINK_REVIEW_INVALID'); END;
+
+-- W10C C43/C46/C349: a minimized Party version cannot reappear through
+-- a previously emitted ordinary export. Preserve its immutable evidence,
+-- but withdraw access to the whole stale shared artifact. Fresh exports
+-- select current original Party versions. No parallel authorization owner.
+CREATE INDEX crm_privacy_party_minimization_export_fence
+ ON crm_privacy_case_completions(tenant,json_extract(party_state,'$.party_id'),
+   json_extract(party_state,'$.source_version')) WHERE party_state IS NOT NULL;
+CREATE VIEW crm_customer_data_stale_privacy_export_jobs AS
+ SELECT DISTINCT s.tenant,s.job_id FROM crm_customer_data_export_selection s
+ JOIN crm_customer_data_export_jobs j ON j.tenant=s.tenant AND j.id=s.job_id
+ JOIN crm_privacy_case_completions f ON f.tenant=s.tenant AND f.party_state IS NOT NULL
+   AND json_extract(f.party_state,'$.party_id')=s.party_id
+   AND s.party_resource_version<=json_extract(f.party_state,'$.source_version')
+ WHERE json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL;
+
+CREATE TRIGGER crm_customer_data_export_privacy_stale_selection_guard
+ BEFORE INSERT ON crm_customer_data_export_selection
+ WHEN EXISTS(
+  SELECT 1 FROM crm_customer_data_export_jobs j
+  JOIN crm_privacy_case_completions f ON f.tenant=j.tenant AND f.party_state IS NOT NULL
+  WHERE j.tenant=NEW.tenant AND j.id=NEW.job_id
+   AND json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL
+   AND json_extract(f.party_state,'$.party_id')=NEW.party_id
+   AND NEW.party_resource_version<=json_extract(f.party_state,'$.source_version'))
+ BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_EXPORT_PRIVACY_STALE'); END;
+CREATE TRIGGER crm_customer_data_export_privacy_stale_commit_guard
+ BEFORE UPDATE ON crm_customer_data_export_jobs
+ WHEN NEW.status!='cancelled' AND EXISTS(
+   SELECT 1 FROM crm_customer_data_stale_privacy_export_jobs v
+   WHERE v.tenant=NEW.tenant AND v.job_id=NEW.id)
+ BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_EXPORT_PRIVACY_STALE'); END;
+
+-- An immutable shared raw CSV may contain another subject's data and cannot
+-- be rewritten or claimed erased. Block reprocessing the same known bytes
+-- (including another artifact ID with the same digest and size), while
+-- preserving the original job, receipts, and privacy discovery evidence.
+CREATE INDEX crm_customer_data_source_content_fence
+ ON crm_customer_data_source_artifacts(tenant,expected_sha256,expected_size_bytes);
+CREATE VIEW crm_customer_data_privacy_stale_source_artifacts AS
+ SELECT DISTINCT a.tenant,a.id AS artifact_id
+ FROM crm_privacy_import_row_minimizations p
+ JOIN crm_customer_data_import_jobs j ON j.tenant=p.tenant AND j.id=p.job_id
+ JOIN crm_customer_data_source_artifacts original ON original.tenant=j.tenant AND original.id=j.artifact_id
+ JOIN crm_customer_data_source_artifacts a ON a.tenant=original.tenant
+   AND a.expected_sha256=original.expected_sha256
+   AND a.expected_size_bytes=original.expected_size_bytes;
+CREATE TRIGGER crm_customer_data_import_privacy_stale_create_guard
+ BEFORE INSERT ON crm_customer_data_import_jobs WHEN EXISTS(
+   SELECT 1 FROM crm_customer_data_privacy_stale_source_artifacts v
+   WHERE v.tenant=NEW.tenant AND v.artifact_id=NEW.artifact_id)
+ BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SOURCE_PRIVACY_STALE'); END;
+CREATE TRIGGER crm_customer_data_import_privacy_stale_update_guard
+ BEFORE UPDATE ON crm_customer_data_import_jobs
+ WHEN NEW.status!='cancelled' AND EXISTS(
+   SELECT 1 FROM crm_customer_data_privacy_stale_source_artifacts v
+   WHERE v.tenant=NEW.tenant AND v.artifact_id=NEW.artifact_id)
+ BEGIN SELECT RAISE(ABORT,'CUSTOMER_DATA_SOURCE_PRIVACY_STALE'); END;

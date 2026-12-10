@@ -672,6 +672,10 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
   await page.getByRole("button",{name:"Открыть повторно",exact:true}).click();
   await page.getByLabel("Причина",{exact:true}).fill("Browser reopen");
   await mutate(save(),c.reopenCase);
+  // The supervisor returned directly to the exact record route. Verify the
+  // original list→permalink path as well, rather than expecting a self-link.
+  await navigate("service?partyId="+encodeURIComponent(partyId)+"&accountId="+encodeURIComponent(accountId),"Обращения");
+  await page.locator("section").filter({has:page.getByRole("heading",{name:subject,exact:true})}).getByRole("button",{name:"Открыть обращение",exact:true}).click();
   await page.getByRole("link",{name:"Постоянная ссылка на обращение",exact:true}).click();
   await expect(page).toHaveURL(new RegExp("#service\\?caseId="+caseId+"$"));
   await reloadDocument();

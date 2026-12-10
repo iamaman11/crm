@@ -1284,14 +1284,8 @@ pub(super) async fn unmerge_typed(
     let mut after = (String::new(), String::new(), String::new());
     let mut matched = 0;
     loop {
-        let page = unmerge_link_review(
-            db,
-            tenant,
-            &operation,
-            (&after.0, &after.1, &after.2),
-            100,
-        )
-        .await?;
+        let page = unmerge_link_review(db, tenant, &operation, (&after.0, &after.1, &after.2), 100)
+            .await?;
         let end = matched + page.links.len();
         if reviewed_links.get(matched..end) != Some(page.links.as_slice())
             || (page.complete && end != reviewed_links.len())

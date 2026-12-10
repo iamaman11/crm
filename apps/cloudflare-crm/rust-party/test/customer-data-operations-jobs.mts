@@ -1307,6 +1307,30 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     precondition:{idempotencyKey:"privacy-min-import-contact"}});
   await fixtureRpc(dispatch,contact.verifyOwnEmailContactPoint,admin,{
     contactPointId,precondition:{expectedVersion:1n,idempotencyKey:"privacy-min-import-verify"}});
+  const exportMethods=CustomerDataExportService.method;
+  const exportId="privacy-min-shared-export";
+  const createdExport=(await fixtureRpc(dispatch,exportMethods.createPartyExportJob,admin,{
+    exportJobId:exportId,kindFilter:PartyExportKind.PERSON,maximumResources:2,
+    precondition:{idempotencyKey:exportId+"-create"}
+  })).body.exportJob;
+  assert.ok(createdExport);
+  const oldExportStart={exportJobId:exportId,expectedVersion:createdExport.version,
+    precondition:{idempotencyKey:exportId+"-start"}};
+  const oldExport=(await fixtureRpc(dispatch,exportMethods.startPartyExportExecution,admin,oldExportStart)).body.exportJob;
+  assert.equal(oldExport?.status,PartyExportJobStatus.COMPLETED);
+  assert.equal(oldExport?.privacyStale,false);
+  const readCsv=async(exportJobId:string,chunkCount:number)=>{
+    const chunks:Buffer[]=[];
+    for(let chunkIndex=0;chunkIndex<chunkCount;chunkIndex++){
+      const row=(await fixtureRpc(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{exportJobId,chunkIndex})).body;
+      chunks.push(Buffer.from(row.chunkBytes));
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  };
+  assert.ok(oldExport);
+  const oldCsv=await readCsv(exportId,oldExport.chunkCount);
+  assert.ok(oldCsv.includes("Personal import name")&&oldCsv.includes("Other customer name"));
+  const oldExportBytes=await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? ORDER BY chunk_index",tenant,exportId);
   const caseId="privacy-min-import-case";
   await fixtureRpc(dispatch,privacy.createPrivacyCase,admin,{
     caseId,kind:PrivacyCaseKind.ERASURE,precondition:{idempotencyKey:caseId+"-create"}});
@@ -1335,6 +1359,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     assert.ok((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,finish)).status>=400);
     assert.deepEqual(await rows(),before);
     assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_privacy_import_row_minimizations WHERE tenant=?",tenant))[0]?.n,0);
+    assert.equal(await readCsv(exportId,oldExport.chunkCount),oldCsv,"Rollback must not withdraw a still-authorized artifact");
   }finally{await sql("DROP TRIGGER fixture_fail_import_minimize");}
   const completed=(await fixtureRpc(dispatch,privacy.finishPrivacyCase,admin,finish)).body;
   assert.equal(completed.privacyCase?.status,PrivacyCaseStatus.PARTIALLY_COMPLETED);
@@ -1355,5 +1380,43 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     importJobId:job.importJobId,page:{pageSize:10}})).body;
   assert.ok(read.importRows.some(row=>row.importRowId===own.row_id&&row.displayName==="privacy_minimized"));
   assert.ok(read.importRows.some(row=>row.importRowId===other.row_id&&row.displayName==="Other customer name"));
+  assert.equal(completed.completion?.partyMinimized,true);
+  const stale=(await fixtureRpc(dispatch,exportMethods.getPartyExportJob,admin,{exportJobId:exportId})).body.exportJob;
+  assert.equal(stale?.privacyStale,true);
+  assert.equal(stale?.status,PartyExportJobStatus.COMPLETED,"Historical execution outcome must not be rewritten");
+  assert.equal(stale?.contentSha256Hex,oldExport.contentSha256Hex);
+  for(let chunkIndex=0;chunkIndex<oldExport.chunkCount;chunkIndex++){
+    assert.equal((await fixtureRpcError(dispatch,exportMethods.getPartyExportArtifactChunk,admin,{exportJobId:exportId,chunkIndex})).body.code,"not_found");
+  }
+  const replay=(await fixtureRpc(dispatch,exportMethods.startPartyExportExecution,admin,oldExportStart)).body;
+  assert.equal(replay.receipt?.replayed,true);assert.equal(replay.exportJob?.privacyStale,true);
+  assert.equal((await fixtureRpcError(dispatch,exportMethods.startPartyExportExecution,admin,{
+    exportJobId:exportId,expectedVersion:oldExport.version,precondition:{idempotencyKey:exportId+"-stale"}
+  })).body.code,"failed_precondition");
+  assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? ORDER BY chunk_index",tenant,exportId),oldExportBytes);
+  assert.ok(completed.completion?.unresolved.some(item=>item.resourceType==="crm.customer-data-operations.export-row-chunk"),"Quarantine is not erasure");
+  assert.equal((await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.validatePartyImportSourceBatch,admin,{
+    artifactId,startRow:1,maxRows:10
+  })).body.code,"failed_precondition");
+  await assert.rejects(sql("UPDATE crm_customer_data_import_jobs SET status=status WHERE tenant=? AND id=?",tenant,job.importJobId),/CUSTOMER_DATA_SOURCE_PRIVACY_STALE/);
+  const reupload=await uploadArtifact(dispatch,admin,bytes,"privacy-min-reupload");
+  assert.equal((await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.validatePartyImportSourceBatch,admin,{
+    artifactId:reupload,startRow:1,maxRows:10
+  })).body.code,"failed_precondition");
+  const freshId="privacy-min-current-export";
+  const fresh=(await fixtureRpc(dispatch,exportMethods.createPartyExportJob,admin,{
+    exportJobId:freshId,kindFilter:PartyExportKind.PERSON,maximumResources:2,precondition:{idempotencyKey:freshId+"-create"}
+  })).body.exportJob;
+  assert.ok(fresh);
+  const current=(await fixtureRpc(dispatch,exportMethods.startPartyExportExecution,admin,{
+    exportJobId:freshId,expectedVersion:fresh.version,precondition:{idempotencyKey:freshId+"-start"}
+  })).body.exportJob;
+  assert.ok(current);assert.equal(current.privacyStale,false);
+  const newCsv=await readCsv(freshId,current.chunkCount);
+  assert.ok(!newCsv.includes("Personal import name")&&newCsv.includes("Other customer name"));
+  assert.equal((await fixtureRpc(dispatch,exportMethods.getPartyExportJob,admin,{exportJobId:exportId})).body.exportJob?.privacyStale,true);
+  console.log(JSON.stringify({event:"crm.native-w10c-privacy-shared-artifacts",result:"PASS",old_export_access_withdrawn:true,
+    same_digest_source_denied:true,actual_other_subject_preserved:true,old_bytes_not_claimed_erased:true,
+    fresh_export_safe:true,original_receipt_replay:true,atomic_rollback:true}));
   console.log(JSON.stringify({event:"crm.native-w8-privacy-import-minimization",result:"PASS",original_result_preserved:true,atomic_rollback:true,other_subject_unchanged:true,shared_source_unresolved:true,no_resurrection:true}));
 }

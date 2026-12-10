@@ -200,6 +200,19 @@ impl CustomerDataOperationsJobsV2Service {
         }
     }
 
+    async fn export_job_read_view(
+        &self,
+        job: &PartyExportJob,
+        chunk_count: u32,
+    ) -> std::result::Result<csv_wire::PartyExportJob, ConnectError> {
+        let mut view = Self::export_job_view(job, chunk_count);
+        view.privacy_stale =
+            owner::export_privacy_stale(&self.d1()?, &self.actor.tenant, job.job_id().as_str())
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        Ok(view)
+    }
+
     fn export_job_view(job: &PartyExportJob, chunk_count: u32) -> csv_wire::PartyExportJob {
         let kind_filter = match job.specification().scope().kind_filter() {
             None => csv_wire::PartyExportKind::PARTY_EXPORT_KIND_ALL,
@@ -1363,7 +1376,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
         .map_err(|failure| failure.connect("CreatePartyExportJob", &self.request_id))?;
         RpcResponse::ok(csv_wire::CreatePartyExportJobResponse {
-            export_job: Some(Self::export_job_view(&job, 0)).into(),
+            export_job: Some(self.export_job_read_view(&job, 0).await?).into(),
             receipt: Some(Self::receipt(
                 &self.request_id,
                 job.version(),
@@ -1402,7 +1415,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         RpcResponse::ok(csv_wire::StartPartyExportExecutionResponse {
-            export_job: Some(Self::export_job_view(&job, chunks)).into(),
+            export_job: Some(self.export_job_read_view(&job, chunks).await?).into(),
             receipt: Some(Self::receipt(
                 &self.request_id,
                 job.version(),
@@ -1441,7 +1454,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
         .await
         .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
         RpcResponse::ok(csv_wire::CancelPartyExportJobResponse {
-            export_job: Some(Self::export_job_view(&job, chunks)).into(),
+            export_job: Some(self.export_job_read_view(&job, chunks).await?).into(),
             receipt: Some(Self::receipt(
                 &self.request_id,
                 job.version(),
@@ -1489,7 +1502,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
                 }),
         };
         RpcResponse::ok(csv_wire::GetPartyExportJobResponse {
-            export_job: Some(Self::export_job_view(&job, chunks)).into(),
+            export_job: Some(self.export_job_read_view(&job, chunks).await?).into(),
             confirmed_mutation: confirmed_mutation.into(),
             ..Default::default()
         })
@@ -1535,7 +1548,7 @@ impl csv_wire::CustomerDataExportService for CustomerDataOperationsJobsV2Service
             )
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
-            export_jobs.push(Self::export_job_view(item, chunks));
+            export_jobs.push(self.export_job_read_view(item, chunks).await?);
         }
         RpcResponse::ok(csv_wire::ListPartyExportJobsResponse {
             export_jobs,

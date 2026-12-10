@@ -631,6 +631,18 @@ pub(super) async fn finalize_source_artifact(
         })?;
     Ok(Ok((refreshed, false, request_id.to_owned())))
 }
+async fn source_privacy_stale(db: &D1Database, tenant: &str, artifact_id: &str) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT 1 AS present FROM crm_customer_data_privacy_stale_source_artifacts
+         WHERE tenant=? AND artifact_id=? LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(artifact_id)],
+    )?
+    .first::<ExistingRow>(None)
+    .await?
+    .is_some())
+}
+
 pub(super) struct SourceBatchInfo {
     pub parsed_rows: u32,
     pub next_row_position: u32,
@@ -654,6 +666,9 @@ pub(super) async fn validate_source_batch(
         return Ok(Err(precondition(
             "CUSTOMER_DATA_SOURCE_ARTIFACT_NOT_FINALIZED",
         )));
+    }
+    if source_privacy_stale(db, tenant, artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
     }
     let bytes = source_bytes(db, tenant, artifact_id, true).await?;
     let profile = ImportParserProfile::csv_v1(b',', b'"').map_err(sdk_error)?;
@@ -748,6 +763,9 @@ pub(super) async fn create_import_job(
     }
     if !parties::import_source_exists(db, &actor.tenant, source_id).await? {
         return Ok(Err(missing("IMPORT_SOURCE_NOT_FOUND")));
+    }
+    if source_privacy_stale(db, &actor.tenant, artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
     }
     let bytes = source_bytes(db, &actor.tenant, artifact_id, true).await?;
     let parsed = match parse_import_source(&bytes, &parser_profile) {
@@ -1026,6 +1044,9 @@ pub(super) async fn validate_import_rows(
     let Some(record) = import_job_record(db, &actor.tenant, job_id).await? else {
         return Ok(Err(missing("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND")));
     };
+    if source_privacy_stale(db, &actor.tenant, &record.artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+    }
     let mut job = decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
     if job.version() != expected_version {
         return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_JOB_VERSION_CONFLICT")));
@@ -1411,6 +1432,9 @@ pub(super) async fn finalize_import_validation(
     let Some(record) = import_job_record(db, &actor.tenant, job_id).await? else {
         return Ok(Err(missing("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND")));
     };
+    if source_privacy_stale(db, &actor.tenant, &record.artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+    }
     let mut job = decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
     if job.version() != expected_version {
         return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_JOB_VERSION_CONFLICT")));
@@ -1508,6 +1532,9 @@ pub(super) async fn start_import_execution(
     let Some(record) = import_job_record(db, &actor.tenant, job_id).await? else {
         return Ok(Err(missing("CUSTOMER_DATA_IMPORT_JOB_NOT_FOUND")));
     };
+    if source_privacy_stale(db, &actor.tenant, &record.artifact_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_SOURCE_PRIVACY_STALE")));
+    }
     let mut job = decode_import_job_state(record.state.as_bytes()).map_err(sdk_error)?;
     if job.version() != expected_version {
         return Ok(Err(conflict("CUSTOMER_DATA_IMPORT_JOB_VERSION_CONFLICT")));
@@ -2625,6 +2652,22 @@ async fn ordinary_export_restricted(db: &D1Database, tenant: &str, job_id: &str)
     .is_some())
 }
 
+pub(super) async fn export_privacy_stale(
+    db: &D1Database,
+    tenant: &str,
+    job_id: &str,
+) -> Result<bool> {
+    Ok(bind(
+        db,
+        "SELECT 1 AS present FROM crm_customer_data_stale_privacy_export_jobs
+         WHERE tenant=? AND job_id=? LIMIT 1",
+        &[JsValue::from_str(tenant), JsValue::from_str(job_id)],
+    )?
+    .first::<ExistingRow>(None)
+    .await?
+    .is_some())
+}
+
 pub(super) async fn start_export_execution(
     db: &D1Database,
     actor: &access::Actor,
@@ -2684,6 +2727,9 @@ pub(super) async fn start_export_execution(
             Ok(_) => return Ok(Err(conflict("PRIVACY_EXPORT_SUBJECT_CHANGED"))),
             Err(failure) => return Ok(Err(failure)),
         }
+    }
+    if export_privacy_stale(db, &actor.tenant, job_id).await? {
+        return Ok(Err(precondition("CUSTOMER_DATA_EXPORT_PRIVACY_STALE")));
     }
     if ordinary_export_restricted(db, &actor.tenant, job_id).await? {
         return Ok(Err(precondition("PRIVACY_PROCESSING_RESTRICTED")));
@@ -3229,6 +3275,8 @@ pub(super) async fn get_export_artifact_chunk(
        WHERE k.tenant=? AND k.job_id=? AND k.chunk_index=? AND j.status='completed'
        AND NOT EXISTS(SELECT 1 FROM crm_customer_data_restricted_export_jobs r
         WHERE r.tenant=j.tenant AND r.job_id=j.id)
+       AND NOT EXISTS(SELECT 1 FROM crm_customer_data_stale_privacy_export_jobs v
+        WHERE v.tenant=j.tenant AND v.job_id=j.id)
        AND (json_extract(j.state,'$.specification.scope.privacy_subject') IS NULL OR EXISTS(
          SELECT 1 FROM crm_privacy_case_records c
          WHERE c.tenant=j.tenant

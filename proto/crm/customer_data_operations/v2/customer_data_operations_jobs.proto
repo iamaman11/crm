@@ -163,6 +163,9 @@ message PartyExportJob {
   optional string privacy_case_id = 18;
   optional int64 privacy_case_version = 19;
   optional string privacy_subject_party_id = 20;
+  // Historical shared CSV is no longer authorized after a selected Party was minimized.
+  // This is a read-time fence, not a claim that stored bytes were deleted.
+  bool privacy_stale = 21;
 }
 
 message CreatePartyImportSourceArtifactRequest {

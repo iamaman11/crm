@@ -632,12 +632,13 @@ export function DataScreen() {
             onClick={()=>{setExportKind(job.kindFilter);
               setExportMaximum(job.maximumResources);setExportFields(job.fields);setExportPin(job.specificationVersionId);}}>Использовать спецификацию экспорта</Button>
           <p>Выбрано: {job.selectedResources}; checkpoint: {job.checkpointManifestPosition}; попыток: {job.executionAttempts}; частей: {job.chunkCount}; размер: {job.sizeBytes.toString()} байт.</p>
+          {job.privacyStale&&<p role="status">Доступ к прежнему CSV закрыт после минимизации исходных данных. История сохранена; файл не считается удалённым. Создайте новый экспорт актуальных записей.</p>}
           {job.status!==PartyExportJobStatus.COMPLETED&&job.status!==PartyExportJobStatus.CANCELLED&&
-            <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction(job.exportJobId,()=>resumeExportJob(job.exportJobId))}>Продолжить экспорт</Button>}
+            <Button disabled={job.privacyStale||!!durableAction||durableBusy} onClick={()=>void runDurableAction(job.exportJobId,()=>resumeExportJob(job.exportJobId))}>Продолжить экспорт</Button>}
           {job.status!==PartyExportJobStatus.COMPLETED&&job.status!==PartyExportJobStatus.CANCELLED&&
             <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction("cancel-"+job.exportJobId,()=>cancelExportJob(job.exportJobId))}>Отменить</Button>}
           {job.status===PartyExportJobStatus.COMPLETED&&
-            <Button disabled={!!durableAction||durableBusy} onClick={()=>void runDurableAction("download-"+job.exportJobId,()=>downloadExportJob(job.exportJobId))}>Скачать неизменяемый файл</Button>}
+            <Button disabled={job.privacyStale||!!durableAction||durableBusy} onClick={()=>void runDurableAction("download-"+job.exportJobId,()=>downloadExportJob(job.exportJobId))}>Скачать неизменяемый файл</Button>}
         </article>)}
       </section>
     </Card>

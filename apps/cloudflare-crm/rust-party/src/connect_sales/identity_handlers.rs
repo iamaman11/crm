@@ -674,7 +674,9 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
             req.review_page.page_size
         };
         if size > 100 {
-            return Err(ConnectError::invalid_argument("review page_size exceeds 100"));
+            return Err(ConnectError::invalid_argument(
+                "review page_size exceeds 100",
+            ));
         }
         let token = &req.review_page.page_token;
         let after: (String, String, String) = if token.is_empty() {
@@ -684,8 +686,12 @@ impl identity_wire::IdentityResolutionService for IdentityV2Service {
                 .map_err(|_| ConnectError::invalid_argument("invalid review page_token"))?;
             if !matches!(
                 value.0.as_str(),
-                "account_case" | "account_contract" | "account_deal"
-                    | "account_document" | "account_order" | "support_case"
+                "account_case"
+                    | "account_contract"
+                    | "account_deal"
+                    | "account_document"
+                    | "account_order"
+                    | "support_case"
             ) {
                 return Err(ConnectError::invalid_argument("invalid review page_token"));
             }
