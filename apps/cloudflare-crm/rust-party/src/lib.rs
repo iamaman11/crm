@@ -81,6 +81,8 @@ mod purpose_contact;
 #[cfg(feature = "native")]
 mod sales_activities_link;
 #[cfg(feature = "native")]
+mod sales_cadences;
+#[cfg(feature = "native")]
 mod sales_contract;
 #[cfg(feature = "native")]
 mod sales_deals;
@@ -2994,6 +2996,24 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
     ),
     (
         "/crm.sales.v2.LeadService/ListLeadEvents",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.SalesCadenceService/PublishCadenceVersion",
+        RpcPolicy {
+            permission: RpcPermission::Write,
+        },
+    ),
+    (
+        "/crm.sales.v2.SalesCadenceService/GetCadenceVersion",
+        RpcPolicy {
+            permission: RpcPermission::Read,
+        },
+    ),
+    (
+        "/crm.sales.v2.SalesCadenceService/ListCadenceVersions",
         RpcPolicy {
             permission: RpcPermission::Read,
         },

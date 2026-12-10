@@ -162,3 +162,35 @@ WHEN NEW.actor='service:crm-automation' AND NEW.id LIKE 'purpose-contact-%' BEGI
  SELECT tenant,id,party_id,NEW.id,NEW.request_id,unixepoch('now')
  FROM crm_purpose_contact_intents WHERE tenant=NEW.tenant AND task_id=NEW.id;
 END;
+
+-- Immutable Sales cadence editions: compare-and-append, never rewrite a version.
+CREATE TABLE crm_sales_cadence_versions (
+ tenant TEXT NOT NULL REFERENCES crm_tenants(id),
+ cadence_id TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version>0),
+ state TEXT NOT NULL CHECK(json_valid(state)),
+ actor_identity TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ idem_key TEXT NOT NULL,
+ command_digest TEXT NOT NULL,
+ PRIMARY KEY(tenant,cadence_id,version),
+ UNIQUE(tenant,idem_key)
+);
+CREATE TRIGGER crm_sales_cadence_publish_guard BEFORE INSERT ON crm_sales_cadence_versions BEGIN
+ SELECT CASE WHEN NEW.version<>COALESCE((SELECT MAX(version)+1 FROM crm_sales_cadence_versions
+ WHERE tenant=NEW.tenant AND cadence_id=NEW.cadence_id),1)
+ OR json_extract(NEW.state,'$.cadence_id') IS NOT NEW.cadence_id
+ OR json_extract(NEW.state,'$.version') IS NOT NEW.version
+ OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor_identity
+ AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+ THEN RAISE(ABORT,'SALES_CADENCE_PUBLISH_FENCE') END;
+END;
+CREATE TRIGGER crm_sales_cadence_no_update BEFORE UPDATE ON crm_sales_cadence_versions
+BEGIN SELECT RAISE(ABORT,'SALES_CADENCE_VERSION_IMMUTABLE'); END;
+CREATE TRIGGER crm_sales_cadence_no_delete BEFORE DELETE ON crm_sales_cadence_versions
+BEGIN SELECT RAISE(ABORT,'SALES_CADENCE_VERSION_RETAINED'); END;
+CREATE TRIGGER crm_sales_cadence_publish_audit AFTER INSERT ON crm_sales_cadence_versions BEGIN
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,'sales.cadence.publish',NEW.cadence_id,
+ datetime('now'),NEW.request_id,NEW.actor_identity);
+END;

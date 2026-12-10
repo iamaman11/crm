@@ -21,6 +21,21 @@ dependencies:
   conflicts: []
 provides:
   capabilities:
+    - id: sales.cadence.publish
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.SalesCadenceService.PublishCadenceVersion
+    - id: sales.cadence.get
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.SalesCadenceService.GetCadenceVersion
+    - id: sales.cadence.list
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.sales.v2.SalesCadenceService.ListCadenceVersions
     - id: sales.deal.create
       version: 1.0.0
       binding:
@@ -505,6 +520,7 @@ provides:
     - sales.account_assignment
     - sales.routing_rule
     - sales.quota
+    - sales.cadence_version
   ui_extensions:
     - id: sales.pipeline.navigation
       type: navigation.item
@@ -549,6 +565,7 @@ storage:
     - sales.account_assignment
     - sales.routing_rule
     - sales.quota
+    - sales.cadence_version
   private_state_namespaces:
     - crm.sales
 security:
@@ -579,3 +596,4 @@ lifecycle:
     - sales.account_assignment
     - sales.routing_rule
     - sales.quota
+    - sales.cadence_version

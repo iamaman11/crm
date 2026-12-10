@@ -80,6 +80,7 @@ mod purpose_contact_handlers;
 mod quality_handlers;
 mod quality_stewardship_handlers;
 mod relationship_handlers;
+mod cadence_handlers;
 mod sales_handlers;
 mod sales_quote_handlers;
 mod service_terms_wire;
@@ -2177,6 +2178,11 @@ pub(super) fn router(
         request_id: request_id.to_owned(),
     }))
     .add_service(Arc::new(super::catalog::CatalogV2Service {
+        env: Arc::clone(&env),
+        actor: verified.clone(),
+        request_id: request_id.to_owned(),
+    }))
+    .add_service(Arc::new(cadence_handlers::CadenceV2Service {
         env: Arc::clone(&env),
         actor: verified.clone(),
         request_id: request_id.to_owned(),

@@ -1,0 +1,84 @@
+syntax = "proto3";
+
+package crm.sales.v2;
+
+import "crm/core/v2/operation.proto";
+
+enum CadenceActionKind {
+  CADENCE_ACTION_KIND_UNSPECIFIED = 0;
+  CADENCE_ACTION_KIND_TASK = 1;
+  CADENCE_ACTION_KIND_CALL = 2;
+  CADENCE_ACTION_KIND_MEETING = 3;
+  CADENCE_ACTION_KIND_EMAIL_INTENT = 4;
+  CADENCE_ACTION_KIND_MANUAL = 5;
+  CADENCE_ACTION_KIND_WAIT = 6;
+}
+
+enum CadenceConditionKind {
+  CADENCE_CONDITION_KIND_UNSPECIFIED = 0;
+  CADENCE_CONDITION_KIND_ALWAYS = 1;
+  CADENCE_CONDITION_KIND_ACTIVITY_COMPLETED = 2;
+  CADENCE_CONDITION_KIND_STAGE_EQUALS = 3;
+  CADENCE_CONDITION_KIND_SCORE_AT_LEAST = 4;
+}
+
+message CadenceStepInput {
+  CadenceActionKind action = 1;
+  string subject = 2;
+  string template_id = 3;
+  int64 template_version = 4;
+  uint32 delay_seconds = 5;
+  CadenceConditionKind condition = 6;
+  string stage_id = 7;
+  optional int32 minimum_score = 8;
+  // Zero-based later step; absent means stop on a false condition.
+  optional uint32 otherwise_step = 9;
+}
+
+message CadenceDefinitionVersion {
+  string cadence_id = 1;
+  int64 version = 2;
+  string name = 3;
+  string purpose = 4;
+  repeated CadenceStepInput steps = 5;
+}
+
+message PublishCadenceVersionRequest {
+  string cadence_id = 1;
+  string name = 2;
+  string purpose = 3;
+  repeated CadenceStepInput steps = 4;
+  crm.core.v2.MutationPrecondition precondition = 5;
+}
+message PublishCadenceVersionResponse {
+  crm.core.v2.MutationReceipt receipt = 1;
+}
+message GetCadenceVersionRequest {
+  string cadence_id = 1;
+  optional int64 version = 2;
+  optional string receipt_idempotency_key = 3;
+}
+message GetCadenceVersionResponse {
+  CadenceDefinitionVersion definition = 1;
+  crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
+}
+message ListCadenceVersionsRequest {
+  // When absent, return latest version per cadence. Otherwise list all versions.
+  optional string cadence_id = 1;
+  crm.core.v2.PageRequest page = 2;
+}
+message ListCadenceVersionsResponse {
+  repeated CadenceDefinitionVersion definitions = 1;
+  crm.core.v2.PageInfo page_info = 2;
+}
+service SalesCadenceService {
+  rpc PublishCadenceVersion(PublishCadenceVersionRequest) returns (PublishCadenceVersionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  rpc GetCadenceVersion(GetCadenceVersionRequest) returns (GetCadenceVersionResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  rpc ListCadenceVersions(ListCadenceVersionsRequest) returns (ListCadenceVersionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+}
