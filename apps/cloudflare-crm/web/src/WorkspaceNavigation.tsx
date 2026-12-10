@@ -88,10 +88,12 @@ export function WorkspaceNavigation({route}:{route:Route}){
     <ul>{rows.map(row=><li key={recordKey(row.ref)}>
       <a href={row.href} onClick={event=>{event.preventDefault();openLink(row.href);}}>{row.title}</a>
       {" · "}<small>{navigationLabels[row.ref.kind]}</small>{" "}
-      <Button variant="secondary" aria-label={(pinned(row.ref)?"Убрать из избранного: ":"В избранное: ")+row.title}
+      <button type="button" className="crm-button crm-button-secondary"
+        aria-label={(pinned(row.ref)?"Убрать из избранного: ":"В избранное: ")+row.title}
+        aria-pressed={pinned(row.ref)}
         onClick={()=>toggle(row.ref)} disabled={!pinned(row.ref)&&(preferences?.favorites.length??0)>=NAVIGATION_LIMIT}>
         {pinned(row.ref)?"Убрать":"В избранное"}
-      </Button>
+      </button>
     </li>)}</ul>;
   const confirmed=(!saved.busy&&!saved.error&&!saved.stale)?saved.data?.records??[]:[];
   const byKey=new Map(confirmed.map(row=>[recordKey(row.ref),row]));
@@ -100,7 +102,8 @@ export function WorkspaceNavigation({route}:{route:Route}){
   });
   const valid=isDiscoveryQuery(term);
   return <>
-    <Button variant="secondary" onClick={show} aria-keyshortcuts="Control+k Meta+k">Быстрый переход</Button>
+    <button type="button" className="crm-button crm-button-secondary" onClick={show}
+      aria-keyshortcuts="Control+k Meta+k">Быстрый переход</button>
     <RecordPanel open={open} title="Быстрый переход" onClose={()=>setOpen(false)}>
       <QueryNotice query={membership}/>
       {!membership.busy&&!membership.error&&!scope&&<p role="status">Нет подтверждённого активного членства.</p>}

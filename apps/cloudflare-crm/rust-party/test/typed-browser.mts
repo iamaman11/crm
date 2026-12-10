@@ -2149,6 +2149,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    if(!adminIdentity.startsWith("service:")){
      await page.goto(base+"/#search?query="+encodeURIComponent(runId));
      await page.getByRole("heading",{name:"Поиск по CRM",exact:true}).waitFor();
+     await expect(page.getByRole("button",{name:"Быстрый переход",exact:true})).toHaveAttribute("aria-keyshortcuts","Control+k Meta+k");
      await page.keyboard.press("Control+k");
      const palette=page.getByRole("dialog",{name:"Быстрый переход",exact:true});
      const input=palette.getByLabel("Запрос быстрого поиска",{exact:true});
@@ -2156,8 +2157,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      await input.press("Enter");
      const found=palette.getByRole("region",{name:"Результаты быстрого поиска",exact:true});
      const taskName="Browser Task "+runId;
-     await found.getByRole("button",{name:"В избранное: "+taskName,exact:true}).click();
-     await expect(found.getByRole("button",{name:"Убрать из избранного: "+taskName,exact:true})).toBeVisible();
+     await expect(found.getByRole("link",{name:taskName,exact:true})).toBeVisible();
+     const pin=found.getByRole("button",{name:"В избранное: "+taskName,exact:true});
+     await expect(pin).toHaveAttribute("aria-pressed","false");
+     await pin.click();
+     const unpin=found.getByRole("button",{name:"Убрать из избранного: "+taskName,exact:true});
+     await expect(unpin).toBeVisible();
+     await expect(unpin).toHaveAttribute("aria-pressed","true");
      const taskLink=found.getByRole("link",{name:taskName,exact:true});
      await taskLink.focus();await page.keyboard.press("Enter");
      await page.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
