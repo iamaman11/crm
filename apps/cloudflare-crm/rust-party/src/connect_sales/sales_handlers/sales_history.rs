@@ -48,6 +48,8 @@ struct HistoricalRow {
     pipeline_id: Option<String>,
     stage_id: Option<String>,
     previous_stage_id: Option<String>,
+    previous_stage_ordinal: Option<String>,
+    stage_ordinal: Option<String>,
     status: Option<DomainDealStatus>,
     previous_status: Option<DomainDealStatus>,
     reason_code: Option<String>,
@@ -137,6 +139,7 @@ async fn scan_history(
             SELECT d.id deal_id,json_extract(d.state,'$.stage.pipeline_id') deal_pipeline,
                 CAST(d.version AS TEXT) record_version,CAST(json_extract(d.state,'$.created_at_unix_nanos') AS TEXT) record_created_at,
                 CAST(e.deal_version AS TEXT) event_version,e.action kind,e.pipeline_id,e.stage_id,e.previous_stage_id,
+                CAST(e.previous_stage_ordinal AS TEXT) previous_stage_ordinal,CAST(e.stage_ordinal AS TEXT) stage_ordinal,
                 e.status,e.previous_status,e.reason_code,CAST(e.occurred_at_unix_nanos AS TEXT) event_at,
                 CAST(e.catalog_version AS TEXT) catalog_version,COALESCE(e.deal_version,0) event_order
             FROM crm_sales_deal_records d LEFT JOIN crm_sales_deal_events e ON e.tenant=d.tenant AND e.deal_id=d.id
@@ -212,6 +215,8 @@ async fn scan_history(
                     pipeline_id: row.pipeline_id.ok_or_else(failure)?,
                     stage_id: row.stage_id.ok_or_else(failure)?,
                     previous_stage_id: row.previous_stage_id,
+                    previous_stage_ordinal: row.previous_stage_ordinal.map(|v| integer(Some(v))).transpose()?,
+                    stage_ordinal: integer(row.stage_ordinal)?,
                     status: row.status.ok_or_else(failure)?,
                     previous_status: row.previous_status,
                     reason_code: row.reason_code,

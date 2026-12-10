@@ -1622,6 +1622,20 @@ message SalesHistoryStage {
   string stage_id = 2;
   optional int64 catalog_version = 3;
   SalesHistoryDuration duration = 4;
+  // Entry cohort: each Created, Moved or Reopened visit beginning in the
+  // selected period is one denominator. Exits resolve that visit once.
+  uint64 entered_count = 5;
+  uint64 moved_out_count = 6;
+  uint64 advanced_count = 7;
+  uint64 returned_count = 8;
+  uint64 won_count = 9;
+  uint64 lost_count = 10;
+  uint64 open_at_cutoff_count = 11;
+  // Conversion = (forward moves + Won closes) / entered_count.
+  uint64 conversion_numerator = 12;
+  uint64 conversion_denominator = 13;
+  optional uint32 conversion_basis_points = 14;
+  optional uint32 loss_basis_points = 15;
 }
 message SalesHistoryVisit {
   string stage_id = 1;

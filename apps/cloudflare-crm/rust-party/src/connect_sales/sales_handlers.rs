@@ -3,13 +3,6 @@
 use super::*;
 use crate::diagnostics;
 
-// Internal capture inputs, not an Access identity or a synthetic RPC session.
-struct PerformanceCaptureScope<'a> {
-    db: &'a D1Database,
-    tenant: &'a str,
-    actor: &'a str,
-}
-
 fn metric_field_domain(
     field: &buffa::EnumValue<sale_wire::SalesReportMetricField>,
 ) -> std::result::Result<crm_sales::ReportMetricField, ConnectError> {
@@ -1148,37 +1141,6 @@ impl SalesV2Service {
         ),
         ConnectError,
     > {
-        let db = self.d1()?;
-        Self::capture_performance_from(
-            PerformanceCaptureScope {
-                db: &db,
-                tenant: &self.tenant,
-                actor: &self.actor,
-            },
-            quota_id,
-            quota_version,
-            report_id,
-            name,
-            keep,
-        )
-        .await
-    }
-
-    async fn capture_performance_from(
-        scope: PerformanceCaptureScope<'_>,
-        quota_id: &str,
-        quota_version: i64,
-        report_id: String,
-        name: String,
-        keep: Option<usize>,
-    ) -> std::result::Result<
-        (
-            crm_sales::PerformanceReport,
-            Vec<crm_sales::ForecastSource>,
-            Vec<crm_sales::ForecastSource>,
-        ),
-        ConnectError,
-    > {
         if quota_version <= 0 {
             return Err(ConnectError::invalid_argument(
                 "SALES_QUOTA_VERSION_INVALID",
@@ -1186,8 +1148,8 @@ impl SalesV2Service {
         }
         crm_sales::PerformanceReport::validate_name(&name)
             .map_err(|e| ConnectError::invalid_argument(e.code))?;
-        let PerformanceCaptureScope { db, tenant, actor } = scope;
-        let record = sales_territories::quota_revision(db, tenant, quota_id, quota_version)
+        let db = self.d1()?;
+        let record = sales_territories::quota_revision(&db, &self.tenant, quota_id, quota_version)
             .await
             .map_err(|_| ConnectError::internal("SALES_QUOTA_READ_FAILED"))?
             .ok_or_else(|| ConnectError::not_found("SALES_QUOTA_NOT_FOUND"))?;
@@ -1199,28 +1161,30 @@ impl SalesV2Service {
                 "SALES_PERFORMANCE_PUBLISHED_QUOTA_REQUIRED",
             ));
         }
-        let snapshot = sales_performance::snapshot(db, tenant, &quota, keep)
+        let snapshot = sales_performance::snapshot(&db, &self.tenant, &quota, keep)
             .await
             .map_err(sales_performance::CaptureFailure::connect)?;
-        let (_, actuals) = Self::quota_performance_from(
-            db,
-            tenant,
-            sale_wire::GetSalesQuotaPerformanceRequest {
+        let (_, actuals) = self
+            .quota_performance(sale_wire::GetSalesQuotaPerformanceRequest {
                 quota_id: quota_id.to_owned(),
                 quota_version: Some(quota_version),
                 as_of_unix_nanos: Some(snapshot.captured_at),
                 event_sequence: Some(snapshot.event_sequence),
                 page_size: 1,
                 ..Default::default()
-            },
-        )
-        .await?;
+            })
+            .await?;
         let captured_at = snapshot.captured_at.to_string();
         let event_sequence = snapshot.event_sequence.to_string();
-        let count =
-            sales_performance::membership_count(db, tenant, &quota, &captured_at, &event_sequence)
-                .await
-                .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_MEMBERSHIP_READ_FAILED"))?;
+        let count = sales_performance::membership_count(
+            &db,
+            &self.tenant,
+            &quota,
+            &captured_at,
+            &event_sequence,
+        )
+        .await
+        .map_err(|_| ConnectError::internal("SALES_PERFORMANCE_MEMBERSHIP_READ_FAILED"))?;
         if count != snapshot.actual_candidate_count {
             return Err(ConnectError::aborted("SALES_PERFORMANCE_HISTORY_CHANGED"));
         }
@@ -1234,7 +1198,7 @@ impl SalesV2Service {
                 name,
                 quota,
                 captured_at,
-                captured_by: actor.to_owned(),
+                captured_by: self.actor.clone(),
                 event_sequence,
                 formula_version: 1,
                 actuals,
@@ -1426,21 +1390,6 @@ impl SalesV2Service {
         ),
         ConnectError,
     > {
-        let db = self.d1()?;
-        Self::quota_performance_from(&db, &self.tenant, input).await
-    }
-
-    async fn quota_performance_from(
-        db: &D1Database,
-        tenant: &str,
-        input: sale_wire::GetSalesQuotaPerformanceRequest,
-    ) -> std::result::Result<
-        (
-            sale_wire::GetSalesQuotaPerformanceResponse,
-            crm_sales::PerformanceActuals,
-        ),
-        ConnectError,
-    > {
         let id = Self::id(&input.quota_id)?;
         let now = crate::now_nanos();
         let as_of = input.as_of_unix_nanos.unwrap_or(now);
@@ -1465,10 +1414,11 @@ impl SalesV2Service {
                 return Err(ConnectError::invalid_argument("SALES_QUOTA_CURSOR_INVALID"));
             }
         }
+        let db = self.d1()?;
         let record = if let Some(version) = input.quota_version {
-            sales_territories::quota_revision(db, tenant, &id, version).await
+            sales_territories::quota_revision(&db, &self.tenant, &id, version).await
         } else {
-            sales_territories::get(db, tenant, sales_territories::Kind::Quota, &id).await
+            sales_territories::get(&db, &self.tenant, sales_territories::Kind::Quota, &id).await
         }
         .map_err(|_| ConnectError::internal("SALES_QUOTA_READ_FAILED"))?
         .ok_or_else(|| ConnectError::not_found("SALES_QUOTA_NOT_FOUND"))?;
@@ -1489,9 +1439,9 @@ impl SalesV2Service {
         }
         let failure = || ConnectError::internal("SALES_QUOTA_FACTS_READ_FAILED");
         let maximum = crate::bind(
-            db,
+            &db,
             "SELECT CAST(COALESCE(MAX(sequence),0) AS TEXT) sequence FROM crm_sales_commercial_event_order WHERE tenant=?",
-            &[JsValue::from_str(tenant)],
+            &[JsValue::from_str(&self.tenant)],
         )
         .map_err(|_| failure())?
         .first::<Watermark>(None)
@@ -1539,7 +1489,7 @@ impl SalesV2Service {
              AND e.occurred_at_unix_nanos<=CAST(? AS INTEGER) AND o.sequence<=CAST(? AS INTEGER)"
         );
         let mut values = vec![
-            JsValue::from_str(tenant),
+            JsValue::from_str(&self.tenant),
             JsValue::from_str(&start.to_string()),
             JsValue::from_str(&end.to_string()),
             JsValue::from_str(&as_of.to_string()),
@@ -1561,7 +1511,7 @@ impl SalesV2Service {
             values.push(JsValue::from_str(id));
         }
         let aggregate_sql = commercial_group_sql(&candidates, &aggregate_filter, false);
-        let groups = crate::bind(db, &aggregate_sql, &values)
+        let groups = crate::bind(&db, &aggregate_sql, &values)
             .map_err(|_| failure())?
             .all()
             .await
@@ -1598,7 +1548,7 @@ impl SalesV2Service {
         }
         page_sql.push_str(" ORDER BY deal_id,deal_version LIMIT ?");
         values.push(JsValue::from_f64(f64::from(size + 1)));
-        let rows = crate::bind(db, &page_sql, &values)
+        let rows = crate::bind(&db, &page_sql, &values)
             .map_err(|_| failure())?
             .all()
             .await
@@ -1735,6 +1685,17 @@ fn history_window(value: crm_sales::HistoryWindow) -> sale_wire::SalesHistoryWin
                 stage_id: stage.stage_id,
                 catalog_version: stage.catalog_version,
                 duration: Some(history_duration(stage.duration)).into(),
+                entered_count: stage.entered,
+                moved_out_count: stage.moved_out,
+                advanced_count: stage.advanced,
+                returned_count: stage.returned,
+                won_count: stage.won,
+                lost_count: stage.lost,
+                open_at_cutoff_count: stage.open_at_cutoff,
+                conversion_numerator: stage.conversion_numerator,
+                conversion_denominator: stage.conversion_denominator,
+                conversion_basis_points: stage.conversion_basis_points,
+                loss_basis_points: stage.loss_basis_points,
                 ..Default::default()
             })
             .collect(),

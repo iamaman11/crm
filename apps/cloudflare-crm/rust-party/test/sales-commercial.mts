@@ -43,7 +43,7 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(await revision("tenant-a"),initialFence+2n);
    assert.equal((await fixtureRpc(dispatch,member.createTeam,admin,{teamId:team,name:"Routing QA "+suffix,roster:{memberEmails:[emailA,emailB]},precondition:pre("team")})).status,200);
    assert.equal(await revision("tenant-a"),initialFence+3n);
-   (await fixtureRpc(dispatch,sales.createPipeline,admin,{pipelineId:pipeline,name:"Routing "+suffix,stages:[{stageId:"lead",name:"Lead",probabilityBasisPoints:5000}],precondition:pre("pipeline")})).body;
+   (await fixtureRpc(dispatch,sales.createPipeline,admin,{pipelineId:pipeline,name:"Routing "+suffix,stages:[{stageId:"lead",name:"Lead",probabilityBasisPoints:5000},{stageId:"proposal",name:"Proposal",probabilityBasisPoints:8000}],precondition:pre("pipeline")})).body;
    (await fixtureRpc(dispatch,sales.createTerritory,admin,{territoryId,configuration:{name:"Routing territory "+suffix,defaultOwner:actor(emailB)},precondition:pre("territory")})).body;
    // The shared read fence now covers catalog membership as well.
    assert.equal(await revision("tenant-a"),initialFence+5n);
@@ -67,7 +67,7 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    (await fixtureRpc(dispatch,sales.createSalesRoutingRule,admin,{ruleId:secondId,configuration:fallback,precondition:pre("second")})).body;
    assert.equal(((await fixtureRpc(dispatch,sales.listSalesRoutingRules,viewer,{})).body).rules.length,2);
    assert.equal((await fixtureRpcError(dispatch,sales.updateTerritory,admin,{territoryId,configuration:{name:"Routing territory "+suffix,defaultOwner:actor(emailB),archived:true},precondition:pre("blocked-territory",1n)})).status,409);
-   assert.equal((await fixtureRpcError(dispatch,sales.updatePipeline,admin,{pipelineId:pipeline,name:"Routing "+suffix,archived:true,stages:[{stageId:"lead",name:"Lead",probabilityBasisPoints:5000}],precondition:pre("blocked-pipeline",1n)})).status,409);
+   assert.equal((await fixtureRpcError(dispatch,sales.updatePipeline,admin,{pipelineId:pipeline,name:"Routing "+suffix,archived:true,stages:[{stageId:"lead",name:"Lead",probabilityBasisPoints:5000},{stageId:"proposal",name:"Proposal",probabilityBasisPoints:8000}],precondition:pre("blocked-pipeline",1n)})).status,409);
    assert.equal((await fixtureRpcError(dispatch,member.updateTeam,admin,{teamId:team,active:false,precondition:pre("blocked-team",1n)})).status,409);
    const before=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n;
    const preview=(await fixtureRpc(dispatch,sales.previewSalesRouting,viewer,facts)).body;
@@ -207,6 +207,21 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    const storedCredit=await sql("SELECT commercial_close_fact FROM crm_sales_deal_events WHERE tenant=? AND deal_id=? AND deal_version IN (3,4) ORDER BY deal_version","tenant-a",one.dealId);
    assert.equal(storedCredit.length,2);
    assert.deepEqual(JSON.parse(string(required(storedCredit[0]).commercial_close_fact)),JSON.parse(string(required(storedCredit[1]).commercial_close_fact)));
+   // A real forward stage transition and Won close provide independent
+   // source evidence for stage-entry conversion, win/loss reasons and cycle.
+   const historyWonId="history-won-"+suffix;
+   const {amount:_historyAmount,...historyWonBase}=manualBase;
+   assert.ok(_historyAmount);
+   const historyWonInput={...historyWonBase,dealId:historyWonId,name:"History Won "+suffix,
+     owner:{owner:{case:"teamId" as const,value:team}},precondition:pre("history-won-create")};
+   assert.equal((await fixtureRpc(dispatch,sales.createDeal,admin,historyWonInput)).status,200);
+   const historyWonAdvanced=(await fixtureRpc(dispatch,sales.advanceStage,admin,{
+     dealId:historyWonId,targetStage:{pipelineId:pipeline,stageId:"proposal",ordinal:2},targetStatus:1,
+     precondition:pre("history-won-advance",1n)})).body;
+   assert.equal(required(historyWonAdvanced.deal).version,2n);
+   const historyWonClosed=(await fixtureRpc(dispatch,sales.closeDeal,admin,{
+     dealId:historyWonId,outcome:2,reasonCode:"qa.won",precondition:pre("history-won-close",2n)})).body;
+   assert.equal(required(historyWonClosed.deal).version,3n);
    // D3 quota publication, overlap, exact event net and historical revision.
    const quotaId="quota-"+suffix;
    const year=new Date().getUTCFullYear();
@@ -255,8 +270,57 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.deepEqual(required(historyDeal).reopenVersions,[4n]);
    assert.equal(required(historyDeal).visits.length,2);
    assert.equal(required(historyDeal).reasonCode,"qa.cleanup");
-   assert.equal(required(history.current.finalCloses).wonCount,0n);
+   const historyWonDetail=required(history.current.deals.find(d=>d.dealId===historyWonId));
+   assert.equal(historyWonDetail.status,2);
+   assert.equal(historyWonDetail.finalCloseVersion,3n);
+   assert.equal(historyWonDetail.reasonCode,"qa.won");
+   const winEvents=await sql("SELECT action,CAST(occurred_at_unix_nanos AS TEXT) event_at,stage_id,previous_stage_id,CAST(previous_stage_ordinal AS TEXT) previous_stage_ordinal,CAST(stage_ordinal AS TEXT) stage_ordinal,status,reason_code FROM crm_sales_deal_events WHERE tenant=? AND deal_id=? ORDER BY deal_version","tenant-a",historyWonId);
+   assert.equal(winEvents.length,3);
+   assert.equal(required(winEvents[0]).action,"created");
+   assert.equal(required(winEvents[1]).action,"moved");
+   assert.equal(required(winEvents[2]).action,"closed");
+   assert.equal(required(winEvents[1]).previous_stage_ordinal,1);
+   assert.equal(required(winEvents[1]).stage_ordinal,2);
+   assert.equal(required(winEvents[2]).status,"won");
+   assert.equal(required(winEvents[2]).reason_code,"qa.won");
+   const eventAt=(index:number)=>BigInt(string(required(winEvents[index]).event_at));
+   assert.equal(historyWonDetail.cycleSeconds,(eventAt(2)-eventAt(0))/1000000000n);
+   assert.deepEqual(historyWonDetail.visits.map(v=>[v.stageId,v.entryVersion,v.exitVersion,v.entryAtUnixNanos,v.exitAtUnixNanos,v.durationSeconds]),[
+     ["lead",1n,2n,eventAt(0),eventAt(1),(eventAt(1)-eventAt(0))/1000000000n],
+     ["proposal",2n,3n,eventAt(1),eventAt(2),(eventAt(2)-eventAt(1))/1000000000n]
+   ]);
+   const lostReason=history.current.reasons.find(r=>r.outcome===3&&r.reasonCode==="qa.cleanup");
+   const wonReason=history.current.reasons.find(r=>r.outcome===2&&r.reasonCode==="qa.won");
+   assert.equal(lostReason?.dealCount,4n);
+   assert.equal(wonReason?.dealCount,1n);
+   const leadFunnel=required(history.current.stages.find(s=>s.stageId==="lead"));
+   assert.equal(leadFunnel.enteredCount,6n);
+   assert.equal(leadFunnel.movedOutCount,1n);
+   assert.equal(leadFunnel.advancedCount,1n);
+   assert.equal(leadFunnel.returnedCount,0n);
+   assert.equal(leadFunnel.wonCount,1n);
+   assert.equal(leadFunnel.lostCount,4n);
+   assert.equal(leadFunnel.openAtCutoffCount,0n);
+   assert.equal(leadFunnel.conversionNumerator,2n);
+   assert.equal(leadFunnel.conversionDenominator,6n);
+   assert.equal(leadFunnel.conversionBasisPoints,3333);
+   assert.equal(leadFunnel.lossBasisPoints,6666);
+   assert.equal(leadFunnel.duration?.count,6n);
+   const proposalFunnel=required(history.current.stages.find(s=>s.stageId==="proposal"));
+   assert.equal(proposalFunnel.enteredCount,1n);
+   assert.equal(proposalFunnel.wonCount,1n);
+   assert.equal(proposalFunnel.conversionNumerator,1n);
+   assert.equal(proposalFunnel.conversionDenominator,1n);
+   assert.equal(proposalFunnel.conversionBasisPoints,10000);
+   assert.equal(proposalFunnel.duration?.count,1n);
    assert.equal(required(history.current.finalCloses).lostCount,4n);
+   assert.equal(required(history.current.finalCloses).denominator,5n);
+   assert.equal(required(history.current.finalCloses).winRateBasisPoints,2000);
+   assert.equal(required(history.current.creationCohort).totalCount,5n);
+   assert.equal(required(history.current.creationCohort).cohortConversionBasisPoints,2000);
+   assert.equal(required(history.current.cycle).count,5n);
+   assert.equal(history.current.closeEventCount,6n);
+   assert.equal(history.current.reopenEventCount,1n);
    const historyPaged=(await fixtureRpc(dispatch,sales.getSalesHistory,viewer,{...historyInput,pageSize:1})).body;
    assert.equal(required(historyPaged.current).totalDealCount,history.current.totalDealCount);
    assert.deepEqual(required(historyPaged.current).finalCloses,history.current.finalCloses);
@@ -278,6 +342,8 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(historyCsv.csvSha256Hex,createHash("sha256").update(historyCsv.csv).digest("hex"));
    assert.deepEqual(required(required(historyCsv.history).current).finalCloses,history.current.finalCloses);
    assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("history_window,current,total_deal_count,"));
+   assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("entered_count,6\\n"));
+   assert.ok(Buffer.from(historyCsv.csv).toString("utf8").includes("conversion_numerator,2\\n"));
    const historyDetailCsv=(await fixtureRpc(dispatch,sales.exportSalesAnalytics,admin,{kind:8,scope:{case:"history",value:{...historyExportScope,detail:{}}}})).body;
    assert.ok(Buffer.from(historyDetailCsv.csv).toString("utf8").includes("historical_deal,"+one.dealId+","));
    assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,viewer,{kind:7,scope:{case:"history",value:historyExportScope}})).status,403);

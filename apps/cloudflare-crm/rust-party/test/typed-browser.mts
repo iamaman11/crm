@@ -3706,6 +3706,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await historical.getByRole("button",{name:"Скачать историю CSV",exact:true}).click();
    assert.equal((await historySummaryDownload).suggestedFilename(),"crm-sales-history.csv");
    const historyCurrent=historical.getByRole("region",{name:"История выбранного периода",exact:true});
+   await historyCurrent.getByRole("heading",{name:"Воронка и время на этапах",exact:true}).waitFor();
+   await historyCurrent.getByRole("columnheader",{name:"Вошло",exact:true}).waitFor();
+   await historyCurrent.getByRole("columnheader",{name:"Конверсия",exact:true}).waitFor();
    await historyCurrent.locator("details > summary").first().click();
    const historyDetailDownload=page.waitForEvent("download");
    await historyCurrent.getByRole("button",{name:"Скачать детализацию истории CSV",exact:true}).click();

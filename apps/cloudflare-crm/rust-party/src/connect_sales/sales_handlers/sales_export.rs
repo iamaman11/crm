@@ -692,6 +692,17 @@ fn history_csv_window(
                 ("pipeline_id", t(&stage.pipeline_id)),
                 ("stage_id", t(&stage.stage_id)),
                 ("catalog_version", opt(stage.catalog_version)),
+                ("entered_count", n(stage.entered_count)),
+                ("moved_out_count", n(stage.moved_out_count)),
+                ("advanced_count", n(stage.advanced_count)),
+                ("returned_count", n(stage.returned_count)),
+                ("won_count", n(stage.won_count)),
+                ("lost_count", n(stage.lost_count)),
+                ("open_at_cutoff_count", n(stage.open_at_cutoff_count)),
+                ("conversion_numerator", n(stage.conversion_numerator)),
+                ("conversion_denominator", n(stage.conversion_denominator)),
+                ("conversion_basis_points", opt(stage.conversion_basis_points)),
+                ("loss_basis_points", opt(stage.loss_basis_points)),
             ],
         )?;
         history_csv_duration(
