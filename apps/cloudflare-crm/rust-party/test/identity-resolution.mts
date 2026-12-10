@@ -339,7 +339,7 @@ export async function verifyIdentityResolution(
    committedSnapshot);
  // Two different companies sharing a recorded switchboard remain distinct.
  const phoneSuffix=randomUUID();
- const phoneParties=["phone-company-a-"+phoneSuffix,"phone-company-b-"+phoneSuffix];
+ const phoneParties=["phone-company-a-"+phoneSuffix,"phone-company-b-"+phoneSuffix] as const;
  for(const [index,partyId] of phoneParties.entries()){
    await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,kind:PartyKind.ORGANIZATION,
      displayName:"Different company "+index,precondition:{idempotencyKey:"phone-party-"+partyId}});
@@ -360,7 +360,7 @@ export async function verifyIdentityResolution(
  assert.equal(phonePair.bothContactsVerified,false);
  const foreignPhone=(await fixtureRpc(dispatch,methods.findSharedEmailCandidates,tenantB,{
    contactKind:SharedContactKind.PHONE,page:{pageSize:100}})).body;
- assert.ok(!foreignPhone.candidates.some(c=>phoneParties.includes(c.firstParty?.partyId??"")||phoneParties.includes(c.secondParty?.partyId??"")));
+ assert.ok(!foreignPhone.candidates.some(c=>phoneParties.some(p=>p===c.firstParty?.partyId||p===c.secondParty?.partyId)));
  assert.equal(await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'"),phoneAudit);
  const phoneReview={leftPartyId:phonePair.firstParty.partyId,rightPartyId:phonePair.secondParty.partyId,
    leftPartyVersion:phonePair.firstParty.version,rightPartyVersion:phonePair.secondParty.version,
