@@ -7,7 +7,7 @@ import {MessageCompositionService,CompositionChannel} from "../../../../packages
 import {MarketingSegmentService} from "../../../../packages/client/gen/crm/sales/v2/marketing_segment_pb.js";
 import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
-import {ContactPointService} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import {ContactPointService,ContactPointKind} from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
 import {ConsentAuthorizationService} from "../../../../packages/client/gen/crm/consents/v2/consent_pb.js";
 import {fixtureRpc,fixtureRpcError} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -145,7 +145,8 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   // A real linked WebChat inbound observation after enrollment stops the
   // same Party before any Task. An earlier message is not a reply.
   const replyTarget=await create("Cadence web reply"),otherTarget=await create("Cadence other party");
-  const chat=WebChatService.method,sourceId="w9-web-chat-fixture",siteOrigin="https://web-chat-fixture.example.test",participantSourceId="cadence-visitor-"+randomUUID();
+  const chat=WebChatService.method,sourceId="cadence-webchat-"+randomUUID(),siteOrigin="https://cadence-reply.example.test",participantSourceId="cadence-visitor-"+randomUUID();
+  await fixtureRpc(dispatch,chat.registerWebChatSource,admin,{sourceId,siteOrigin,label:"Cadence reply fixture",adapterIdentity:"service:ci-fixture.access",precondition:key()});
   const providerThreadId="cadence-thread-"+randomUUID();
   const observation=(sequence:bigint,at:bigint,expectedVersion?:bigint)=>({
     sourceId,sourceVersion:1n,siteOrigin,providerThreadId,participantSourceId,
@@ -160,7 +161,7 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
     const value=Buffer.from(field),size=Buffer.alloc(8);size.writeBigUInt64BE(BigInt(value.length));hash.update(size);hash.update(value);
   }
   const messagingId="cadence-chat-contact-"+randomUUID();
-  await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{partyId:replyTarget.input.partyId,contactPointId:messagingId,kind:4,value:"webchat:participant-"+hash.digest("hex"),preferred:false,precondition:key()});
+  await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{partyId:replyTarget.input.partyId,contactPointId:messagingId,kind:ContactPointKind.MESSAGING,value:"webchat:participant-"+hash.digest("hex"),preferred:false,precondition:key()});
   // Existing signed fixture convention: no external verification provider
   // in this wave. Seed only the verified endpoint using original owner triggers.
   await sql("UPDATE crm_contact_point_records SET state=json_set(state,'$.verification',json_object('state','verified','evidence_ref','fixture:cadence-webchat-proof','verified_at_unix_nanos',json_extract(state,'$.updated_at_unix_nanos')),'$.version',2),version=2,idem_key=?,idem_digest=?,request_id=?,last_action='contact_points.verify' WHERE tenant='tenant-a' AND id=?",randomUUID(),randomUUID(),randomUUID(),messagingId);
@@ -177,6 +178,7 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.equal(replied?.status,Status.STOPPED);assert.equal(replied.outcomeCode,"REPLIED");assert.equal(replied.lastTaskId,undefined);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",replyTarget.input.enrollmentId),[{n:0}]);
   assert.equal((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:otherTarget.input.enrollmentId})).body.enrollment?.status,Status.COMPLETED);
+  await fixtureRpc(dispatch,chat.setWebChatSourceEnabled,admin,{sourceId,enabled:false,precondition:{...key(),expectedVersion:1n}});
   console.log(JSON.stringify({event:"crm.native.cadence-reply-stop",result:"PASS",source_sha:sourceSha,old_reply_ignored:true,original_linked_observation:true,zero_effects:true,independent_party:true}));
   const composition=MessageCompositionService.method,templateId="cadence-email-"+randomUUID();
   const template={templateId,channel:CompositionChannel.EMAIL,locale:"en",title:"Original email title",subject:"Original subject",body:"Original body",enabled:true,precondition:key()};
