@@ -750,7 +750,10 @@ mod tests {
         let delta = forecast_bridge_delta(Some(&source), Some(&changed), "EUR").unwrap();
         assert_eq!(delta.open, "1");
         assert_eq!(delta.amount_effect.as_deref(), Some("3333"));
-        assert_eq!(delta.probability_effect.as_deref(), Some("9007199254740994"));
+        assert_eq!(
+            delta.probability_effect.as_deref(),
+            Some("9007199254740994")
+        );
         assert_eq!(delta.weighted, "9007199254744327");
         let exit = forecast_bridge_delta(Some(&source), None, "EUR").unwrap();
         assert_eq!(exit.open, "-9007199254740993");

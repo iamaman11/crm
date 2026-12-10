@@ -615,7 +615,8 @@ impl SalesV2Service {
                             open_delta_minor_units: delta.open,
                             weighted_delta_minor_units_times_basis_points: delta.weighted,
                             amount_effect_minor_units_times_basis_points: delta.amount_effect,
-                            probability_effect_minor_units_times_basis_points: delta.probability_effect,
+                            probability_effect_minor_units_times_basis_points: delta
+                                .probability_effect,
                             ..Default::default()
                         })
                     })
