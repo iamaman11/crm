@@ -762,7 +762,8 @@ impl SalesV2Service {
         match input.scope.as_ref() {
             Some(Scope::Report(scope)) => {
                 let kind = input.kind;
-                let compare = kind == Kind::SALES_ANALYTICS_EXPORT_KIND_COMPARISON;
+                let bridge_export = kind == Kind::SALES_ANALYTICS_EXPORT_KIND_FORECAST_BRIDGE;
+                let compare = bridge_export || kind == Kind::SALES_ANALYTICS_EXPORT_KIND_COMPARISON;
                 let actual = kind == Kind::SALES_ANALYTICS_EXPORT_KIND_REPORT_ACTUALS;
                 let sources = kind == Kind::SALES_ANALYTICS_EXPORT_KIND_REPORT_FORECAST;
                 if (!compare
@@ -776,12 +777,17 @@ impl SalesV2Service {
                 let mut request = sale_wire::GetSalesPerformanceReportRequest {
                     report_id: scope.report_id.clone(),
                     baseline_report_id: scope.baseline_report_id.clone(),
-                    page_size: if actual || sources || compare { 100 } else { 1 },
+                    page_size: if actual || sources || bridge_export {
+                        100
+                    } else {
+                        1
+                    },
                     ..Default::default()
                 };
                 let mut page = self.read_performance_report(request.clone()).await?;
                 let r = page.report.as_option().ok_or_else(malformed)?;
                 report(&mut csv, "report", r)?;
+                let actual_candidate_count = r.actual_candidate_count;
                 csv.field(
                     "metadata",
                     "",
@@ -796,7 +802,7 @@ impl SalesV2Service {
                     )?;
                 }
                 let mut count = 0usize;
-                if compare {
+                if bridge_export {
                     let mut open = 0i128;
                     let mut weighted = 0i128;
                     let expected = page
@@ -805,12 +811,19 @@ impl SalesV2Service {
                         .and_then(|value| value.delta.as_option())
                         .map(|delta| {
                             Ok::<_, ConnectError>((
-                                delta.open_minor_units.parse::<i128>().map_err(|_| malformed())?,
-                                delta.weighted_minor_units_times_basis_points.parse::<i128>().map_err(|_| malformed())?,
+                                delta
+                                    .open_minor_units
+                                    .parse::<i128>()
+                                    .map_err(|_| malformed())?,
+                                delta
+                                    .weighted_minor_units_times_basis_points
+                                    .parse::<i128>()
+                                    .map_err(|_| malformed())?,
                             ))
                         })
                         .transpose()?;
-                    if let Some(expected) = expected {
+                    let expected = expected.ok_or_else(invalid)?;
+                    {
                         loop {
                             let bridge = page
                                 .comparison
@@ -822,8 +835,14 @@ impl SalesV2Service {
                                 return Err(capacity());
                             }
                             for row in &bridge.rows {
-                                let delta_open = row.open_delta_minor_units.parse::<i128>().map_err(|_| malformed())?;
-                                let delta_weighted = row.weighted_delta_minor_units_times_basis_points.parse::<i128>().map_err(|_| malformed())?;
+                                let delta_open = row
+                                    .open_delta_minor_units
+                                    .parse::<i128>()
+                                    .map_err(|_| malformed())?;
+                                let delta_weighted = row
+                                    .weighted_delta_minor_units_times_basis_points
+                                    .parse::<i128>()
+                                    .map_err(|_| malformed())?;
                                 open = open.checked_add(delta_open).ok_or_else(malformed)?;
                                 weighted = weighted.checked_add(delta_weighted).ok_or_else(malformed)?;
                                 bridge_row(&mut csv, row)?;
@@ -847,7 +866,7 @@ impl SalesV2Service {
                     if actual && !page.actual_history_available {
                         return Err(incomplete());
                     }
-                    if actual && r.actual_candidate_count > MAX_DETAIL as u64 {
+                    if actual && actual_candidate_count > MAX_DETAIL as u64 {
                         return Err(capacity());
                     }
                     loop {
@@ -896,7 +915,9 @@ impl SalesV2Service {
                     }
                     csv.field("metadata", "", "source_count", n(count))?;
                 }
-                let filename = if compare {
+                let filename = if bridge_export {
+                    "crm-sales-forecast-bridge.csv"
+                } else if compare {
                     "crm-sales-comparison.csv"
                 } else if actual {
                     "crm-sales-actuals.csv"

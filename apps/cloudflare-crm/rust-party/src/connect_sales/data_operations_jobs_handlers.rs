@@ -54,9 +54,23 @@ impl CustomerDataOperationsJobsV2Service {
         }
     }
 
+    fn sync_profile() -> csv_wire::SyncContractProfile {
+        use csv_wire::SyncContractOperation as Op;
+        csv_wire::SyncContractProfile {
+            schema_version: crm_customer_data_operations::sync_contract::SCHEMA_VERSION,
+            operations: vec![
+                Op::SYNC_CONTRACT_OPERATION_INBOUND_CHECKPOINT.into(),
+                Op::SYNC_CONTRACT_OPERATION_OUTBOUND_RECORD.into(),
+                Op::SYNC_CONTRACT_OPERATION_OUTBOUND_ACKNOWLEDGEMENT.into(),
+                Op::SYNC_CONTRACT_OPERATION_RECEIPT_RECOVERY.into(),
+            ],
+            external_delivery_authorized: false,
+            ..Default::default()
+        }
+    }
+
     fn contract_wire(item: owner::Contract) -> csv_wire::SyncContract {
         use crm_customer_data_operations::sync_contract::{SCHEMA_VERSION, SyncContractState};
-        use csv_wire::SyncContractOperation as Op;
         csv_wire::SyncContract {
             source_id: item.source_id,
             schema_version: SCHEMA_VERSION,
@@ -71,12 +85,7 @@ impl CustomerDataOperationsJobsV2Service {
             reason: item.reason,
             actor: item.actor,
             original_request_id: item.original_request_id,
-            operations: vec![
-                Op::SYNC_CONTRACT_OPERATION_INBOUND_CHECKPOINT.into(),
-                Op::SYNC_CONTRACT_OPERATION_OUTBOUND_RECORD.into(),
-                Op::SYNC_CONTRACT_OPERATION_OUTBOUND_ACKNOWLEDGEMENT.into(),
-                Op::SYNC_CONTRACT_OPERATION_RECEIPT_RECOVERY.into(),
-            ],
+            operations: Self::sync_profile().operations,
             external_delivery_authorized: false,
             ..Default::default()
         }
@@ -794,9 +803,22 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
             .await
             .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
             .ok_or_else(|| ConnectError::not_found("IMPORT_SOURCE_NOT_FOUND"))?;
+        let reconciliation = owner::reconcile(&db, &self.actor.tenant, source.as_str())
+            .await
+            .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?;
+        let invalid = || ConnectError::internal("CUSTOMER_DATA_SYNC_RECONCILIATION_INVALID");
         RpcResponse::ok(csv_wire::GetInboundSyncCheckpointResponse {
             checkpoint: Some(Self::sync_checkpoint(item)).into(),
             contract: Some(Self::contract_wire(contract)).into(),
+            reconciliation: Some(csv_wire::SyncReconciliation {
+                latest_inbound_sequence: reconciliation.latest_sequence.parse().map_err(|_| invalid())?,
+                latest_inbound_contract_revision: reconciliation.latest_revision.parse().map_err(|_| invalid())?,
+                local_outbound_acknowledgements: reconciliation.acknowledged.parse().map_err(|_| invalid())?,
+                current_unacknowledged_bindings: reconciliation.pending.parse().map_err(|_| invalid())?,
+                external_outcome: csv_wire::SyncExternalOutcome::SYNC_EXTERNAL_OUTCOME_UNKNOWN.into(),
+                ..Default::default()
+            }).into(),
+            supported_profile: Some(Self::sync_profile()).into(),
             ..Default::default()
         })
     }
@@ -823,6 +845,17 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
             ConnectError::invalid_argument("CUSTOMER_DATA_SYNC_CONTRACT_REVISION_REQUIRED")
         })?;
         Self::contract_pin(Some(input.schema_version), Some(expected))?;
+        if let Some(imported) = input.imported_profile.as_option() {
+            let supported = Self::sync_profile();
+            if imported.schema_version != supported.schema_version
+                || imported.operations != supported.operations
+                || imported.external_delivery_authorized
+            {
+                return Err(ConnectError::invalid_argument(
+                    "CUSTOMER_DATA_SYNC_CONTRACT_PROFILE_INCOMPATIBLE",
+                ));
+            }
+        }
         let desired = match input.state {
             buffa::EnumValue::Known(csv_wire::SyncContractState::SYNC_CONTRACT_STATE_ACTIVE) => {
                 SyncContractState::Active

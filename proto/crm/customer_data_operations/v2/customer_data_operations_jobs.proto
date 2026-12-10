@@ -440,9 +440,29 @@ message GetInboundSyncCheckpointRequest {
   string source_id = 1;
   optional int64 contract_revision = 2;
 }
+enum SyncExternalOutcome {
+  SYNC_EXTERNAL_OUTCOME_UNSPECIFIED = 0;
+  // No provider has confirmed delivery. Local acknowledgements are not delivery.
+  SYNC_EXTERNAL_OUTCOME_UNKNOWN = 1;
+}
+message SyncReconciliation {
+  int64 latest_inbound_sequence = 1;
+  int64 latest_inbound_contract_revision = 2;
+  uint64 local_outbound_acknowledgements = 3;
+  uint64 current_unacknowledged_bindings = 4;
+  SyncExternalOutcome external_outcome = 5;
+}
+message SyncContractProfile {
+  uint32 schema_version = 1;
+  repeated SyncContractOperation operations = 2;
+  bool external_delivery_authorized = 3;
+}
 message GetInboundSyncCheckpointResponse {
   InboundSyncCheckpoint checkpoint = 1;
   SyncContract contract = 2;
+  // Current local journal reconciliation, even when viewing an archived contract.
+  SyncReconciliation reconciliation = 3;
+  SyncContractProfile supported_profile = 4;
 }
 message ChangeSyncContractRequest {
   string source_id = 1;
@@ -450,6 +470,8 @@ message ChangeSyncContractRequest {
   SyncContractState state = 3;
   string reason = 4;
   crm.core.v2.MutationPrecondition precondition = 5;
+  // Optional portable typed profile; importing never imports authority or receipts.
+  SyncContractProfile imported_profile = 6;
 }
 message ChangeSyncContractResponse {
   SyncContract contract = 1;

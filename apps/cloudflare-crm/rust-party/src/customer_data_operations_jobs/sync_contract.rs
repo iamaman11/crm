@@ -149,6 +149,34 @@ async fn replay(
     }))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct Reconciliation {
+    pub latest_sequence: String,
+    pub latest_revision: String,
+    pub acknowledged: String,
+    pub pending: String,
+}
+
+pub(crate) async fn reconcile(
+    db: &D1Database,
+    tenant: &str,
+    source: &str,
+) -> Result<Reconciliation> {
+    bind(
+        db,
+        "SELECT CAST(COALESCE((SELECT sequence FROM crm_customer_data_sync_inbound WHERE tenant=?1 AND source_id=?2 ORDER BY sequence DESC LIMIT 1),0) AS TEXT) latest_sequence,
+         CAST(COALESCE((SELECT contract_revision FROM crm_customer_data_sync_inbound WHERE tenant=?1 AND source_id=?2 ORDER BY sequence DESC LIMIT 1),0) AS TEXT) latest_revision,
+         CAST((SELECT COUNT(*) FROM crm_customer_data_sync_outbound WHERE tenant=?1 AND source_id=?2) AS TEXT) acknowledged,
+         CAST((SELECT COUNT(*) FROM crm_party_source_identities b JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
+          WHERE b.tenant=?1 AND b.source_id=?2 AND NOT EXISTS(SELECT 1 FROM crm_customer_data_sync_outbound a
+            WHERE a.tenant=b.tenant AND a.source_id=b.source_id AND a.external_id_sha256=b.external_id_sha256 AND a.party_version=p.version)) AS TEXT) pending",
+        &[text(tenant), text(source)],
+    )?
+    .first::<Reconciliation>(None)
+    .await?
+    .ok_or_else(sync_invalid)
+}
+
 pub(crate) struct ChangeInput<'a> {
     pub source: &'a str,
     pub expected: i64,

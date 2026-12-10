@@ -4841,7 +4841,7 @@ pub(super) async fn privacy_scope_inventory(
 use super::d1_write::{Confirmation, OwnerFailure, Receipt};
 mod sync_contract;
 pub(super) use sync_contract::{
-    ChangeInput, Contract, change_contract, read_contract, require_contract,
+    ChangeInput, Contract, change_contract, read_contract, reconcile, require_contract,
 };
 
 #[derive(Clone, Debug, serde::Serialize, Deserialize)]

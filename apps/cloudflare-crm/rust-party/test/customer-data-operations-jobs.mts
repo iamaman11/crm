@@ -725,6 +725,11 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   const pinned=await fixtureRpc(dispatch,sync.changeSyncContract,admin,contractRequest);
   assert.equal(pinned.body.contract?.revision,1n);
   assert.equal(pinned.body.contract?.externalDeliveryAuthorized,false);
+  const localProfile=(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.supportedProfile!;
+  assert.equal(localProfile.schemaVersion,1);
+  assert.deepEqual(localProfile.operations,[1,2,3,4]);
+  assert.equal(localProfile.externalDeliveryAuthorized,false);
+  assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,{...contractRequest,state:2,importedProfile:{...localProfile,externalDeliveryAuthorized:true},precondition:{expectedVersion:1n,idempotencyKey:"sync-contract-invalid-profile"}})).body.code,"invalid_argument");
   assert.equal((await fixtureRpc(dispatch,sync.changeSyncContract,admin,contractRequest)).body.receipt?.replayed,true);
   const pinnedProof=(await fixtureRpc(dispatch,sync.getSyncMutationReceipt,admin,{sourceId,receiptIdempotencyKey:contractRequest.precondition.idempotencyKey})).body.confirmedMutation;
   assert.equal(pinnedProof?.originalRequestId,pinned.body.receipt?.originalRequestId);
@@ -744,8 +749,14 @@ export async function verifyCustomerDataOperationsJobs({dispatch,sql,admin,viewe
   assert.equal(recovery?.originalRequestId,managedReceipt?.originalRequestId);
   assert.deepEqual((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId,contractRevision:1n})).body.contract,pinned.body.contract);
   assert.equal((await fixtureRpcError(dispatch,sync.changeSyncContract,admin,{...suspend,precondition:{expectedVersion:1n,idempotencyKey:"sync-contract-stale-native"}})).body.code,"aborted");
-  assert.equal((await fixtureRpc(dispatch,sync.changeSyncContract,admin,{...contractRequest,reason:"Resume",precondition:{expectedVersion:2n,idempotencyKey:"sync-contract-native-resume"}})).body.contract?.revision,3n);
-  assert.equal((await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.contract?.revision,3n);
+  assert.equal((await fixtureRpc(dispatch,sync.changeSyncContract,admin,{...contractRequest,reason:"Resume",importedProfile:localProfile,precondition:{expectedVersion:2n,idempotencyKey:"sync-contract-native-resume"}})).body.contract?.revision,3n);
+  const reconciled=(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body;
+  assert.equal(reconciled.contract?.revision,3n);
+  assert.equal(reconciled.reconciliation?.latestInboundSequence,1n);
+  assert.equal(reconciled.reconciliation?.latestInboundContractRevision,0n);
+  assert.equal(reconciled.reconciliation?.localOutboundAcknowledgements,2n);
+  assert.equal(reconciled.reconciliation?.externalOutcome,1);
+  assert.equal((await fixtureRpcError(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId:"missing-source"})).body.code,"not_found");
   console.log(JSON.stringify({event:"crm.native-sync-contract-lifecycle",result:"PASS",version_pin:true,viewer_denied:true,audit_rollback:true,replay:true,archive:true,suspend_resume:true,provider_delivery:false}));
   console.log(JSON.stringify({event:"crm.native-w8-internal-sync",result:"PASS",inbound_complete_only:true,cursor_cas:true,replay:true,
     audit_atomic:true,viewer_denied:true,outbound_versioned:true,local_edit_reappears:true,provider_delivery:false}));

@@ -112,6 +112,9 @@ export function DataScreen() {
   const [syncCursorHash,setSyncCursorHash]=useState("");
   const [syncPage,setSyncPage]=useState("");
   const [contractReason,setContractReason]=useState("");
+  const [contractImport,setContractImport]=useState<{schemaVersion:number;operations:number[];externalDeliveryAuthorized:boolean}>();
+  const [contractImportError,setContractImportError]=useState("");
+  useEffect(()=>{setContractImport(undefined);setContractImportError("");setContractReason("");},[sourceId]);
   const syncState=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!isAdmin||!sourceId)return undefined;
     const inbound=await api.dataOperations.getInboundSyncCheckpoint({sourceId},{signal});
@@ -582,15 +585,40 @@ export function DataScreen() {
             return <>
               <p>Контракт синхронизации: схема v{contract.schemaVersion} · редакция {contract.revision.toString()} · {contract.state===SyncContractState.SUSPENDED?"Приостановлен":contract.revision===0n?"Совместимый исходный":"Активен"}</p>
               <p>Внешняя доставка не разрешена. {contract.reason}</p>
+              {syncState.data?.[0].reconciliation&&<p>
+                Входной checkpoint {syncState.data[0].reconciliation.latestInboundSequence.toString()} · редакция контракта {syncState.data[0].reconciliation.latestInboundContractRevision.toString()} · локальных подтверждений {syncState.data[0].reconciliation.localOutboundAcknowledgements.toString()} · текущих неподтверждённых версий {syncState.data[0].reconciliation.currentUnacknowledgedBindings.toString()} · внешний результат: неизвестно.
+              </p>}
+              {syncState.data?.[0].supportedProfile&&<Button variant="secondary" onClick={()=>{
+                const profile=syncState.data?.[0].supportedProfile;
+                if(profile)downloadCsv(new TextEncoder().encode(JSON.stringify({schemaVersion:profile.schemaVersion,operations:profile.operations,externalDeliveryAuthorized:profile.externalDeliveryAuthorized},null,2)),"crm-sync-contract-v"+profile.schemaVersion+".json","application/json");
+              }}>Скачать профиль контракта</Button>}
+              <TextField label="Импорт профиля контракта" type="file" accept=".json,application/json" onChange={async event=>{
+                const file=event.target.files?.[0];setContractImport(undefined);setContractImportError("");
+                if(!file)return;
+                try{
+                  if(file.size>4096)throw Error("Слишком большой профиль.");
+                  const raw:unknown=JSON.parse(await file.text());
+                  if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("Некорректный профиль.");
+                  const p=raw as Record<string,unknown>;
+                  if(Object.keys(p).sort().join(",")!=="externalDeliveryAuthorized,operations,schemaVersion"||
+                    typeof p.schemaVersion!=="number"||!Number.isInteger(p.schemaVersion)||
+                    !Array.isArray(p.operations)||p.operations.length>16||!p.operations.every(x=>typeof x==="number"&&Number.isInteger(x))||
+                    typeof p.externalDeliveryAuthorized!=="boolean")throw Error("Некорректный профиль.");
+                  setContractImport({schemaVersion:p.schemaVersion,operations:p.operations as number[],externalDeliveryAuthorized:p.externalDeliveryAuthorized});
+                }catch{setContractImportError("Не удалось прочитать профиль контракта.");}
+              }}/>
+              {contractImportError&&<FeedbackPanel tone="danger" title={contractImportError}/>}
+              {contractImport&&<p>Профиль v{contractImport.schemaVersion} прочитан. Совместимость проверит сервер при изменении контракта. <Button variant="secondary" onClick={()=>setContractImport(undefined)}>Сбросить импорт</Button></p>}
               <TextField label="Причина изменения контракта" value={contractReason} onChange={e=>setContractReason(e.target.value)}/>
               <Button variant="secondary" disabled={!contractReason.trim()||syncMutation.busy||syncMutation.pending||syncState.busy}
                 onClick={()=>void syncMutation.runIntent(()=>{
                   const prepared=prepareMutation(api.dataOperations.changeSyncContract,{
                     sourceId,schemaVersion:contract.schemaVersion,state:contract.state===SyncContractState.SUSPENDED?SyncContractState.ACTIVE:contract.revision===0n?SyncContractState.ACTIVE:SyncContractState.SUSPENDED,
-                    reason:contractReason.trim(),precondition:{idempotencyKey:syncMutation.key,expectedVersion:contract.revision}
+                    reason:contractReason.trim(),precondition:{idempotencyKey:syncMutation.key,expectedVersion:contract.revision},
+                    ...(contractImport?{importedProfile:contractImport}:{})
                   },sourceId);
                   return {...prepared,marker:{...prepared.marker,expectedVersion:contract.revision.toString()}};
-                },async()=>{setContractReason("");setSyncPage("");await syncState.reload();})}>
+                },async()=>{setContractReason("");setContractImport(undefined);setSyncPage("");await syncState.reload();})}>
                 {contract.state===SyncContractState.SUSPENDED?"Возобновить контракт":contract.revision===0n?"Закрепить версию контракта":"Приостановить контракт"}
               </Button>
             </>;

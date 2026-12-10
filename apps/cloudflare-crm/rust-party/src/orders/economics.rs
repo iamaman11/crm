@@ -7,7 +7,7 @@ use crm_orders::{
     financial_reconciliation::FinancialReconciliation, refund_intents::RefundIntent,
     settlement::Settlement,
 };
-use proto::crm::orders::v2 as wire;
+use crm_connect_contracts::proto::crm::orders::v2 as wire;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;

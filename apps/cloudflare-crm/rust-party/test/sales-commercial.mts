@@ -689,6 +689,14 @@ export async function verifySalesCommercial({dispatch,sql,statement,batch,accoun
    assert.equal(required(exitRow.selected).stageId,stage.stageId);
    assert.equal(exitRow.openDeltaMinorUnits,"-2000");
    assert.equal(exitRow.weightedDeltaMinorUnitsTimesBasisPoints,"-5000000");
+   const bridgeExportInput={kind:9,scope:{case:"report" as const,value:{reportId:movedReportId,baselineReportId:reportId}}};
+   const bridgeExport=(await fixtureRpc(dispatch,sales.exportSalesAnalytics,admin,bridgeExportInput)).body;
+   const bridgeCsv=Buffer.from(bridgeExport.csv).toString("utf8");
+   assert.equal(bridgeExport.csvSha256Hex,createHash("sha256").update(bridgeExport.csv).digest("hex"));
+   assert.ok(bridgeCsv.includes("bridge_selected_source,"+movedDeal+",disposition,outside_period"));
+   assert.ok(bridgeCsv.includes("forecast_bridge,"+movedDeal+",open_delta_minor_units,-2000"));
+   assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,viewer,bridgeExportInput)).status,403);
+   assert.equal((await fixtureRpcError(dispatch,sales.exportSalesAnalytics,tenantB,bridgeExportInput)).status,404);
    const changeRow=required(movedBridge.rows.find(row=>row.dealId===required(forecastInputs[0]).dealId));
    assert.equal(changeRow.openDeltaMinorUnits,"7999");
    assert.equal(changeRow.weightedDeltaMinorUnitsTimesBasisPoints,"39995000");

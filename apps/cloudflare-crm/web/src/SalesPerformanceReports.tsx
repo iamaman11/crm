@@ -176,7 +176,10 @@ export function SalesPerformanceReports({isAdmin,quota,reportId,currencies}:{isA
       {comparison?.baseline&&<section aria-label="Сравнение коммерческих отчётов">
         <h5>Базовый отчёт: {comparison.baseline.name}</h5>
         <Summary report={comparison.baseline} currencies={currencies}/>
-        {isAdmin&&<SalesExportButton key={report.reportId+":"+comparison.baseline.reportId} label="Скачать сравнение CSV" request={{kind:SalesAnalyticsExportKind.COMPARISON,scope:{case:"report",value:{reportId:report.reportId,baselineReportId:comparison.baseline.reportId}}}}/>}
+        {isAdmin&&<>
+          <SalesExportButton key={report.reportId+":"+comparison.baseline.reportId} label="Скачать сравнение CSV" request={{kind:SalesAnalyticsExportKind.COMPARISON,scope:{case:"report",value:{reportId:report.reportId,baselineReportId:comparison.baseline.reportId}}}}/>
+          {comparison.forecastBridge&&<SalesExportButton key={report.reportId+":"+comparison.baseline.reportId+":bridge"} label="Скачать вклад сделок CSV" request={{kind:SalesAnalyticsExportKind.FORECAST_BRIDGE,scope:{case:"report",value:{reportId:report.reportId,baselineReportId:comparison.baseline.reportId}}}}/>}
+        </>}
         {comparison.status!==SalesPerformanceComparisonStatus.COMPARABLE?<p role="status">Отчёты несопоставимы: {comparison.status===SalesPerformanceComparisonStatus.DIFFERENT_SERIES?"разные серии целей или условия расчёта":"разные формулы расчёта"}. Разница не вычисляется.</p>:delta&&<>
           <h5>Изменение: выбранный отчёт минус базовый</h5>
           <p>Разница цели показана отдельно от фактических результатов. Даты снимков не определяют направление сравнения.</p>
