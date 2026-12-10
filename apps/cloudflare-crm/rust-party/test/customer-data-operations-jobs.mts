@@ -1335,6 +1335,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   const oldExportOutcomes=await sql("SELECT * FROM crm_customer_data_export_outcomes WHERE tenant=? AND job_id=? ORDER BY manifest_position",tenant,exportId);
   const [ownExportRow]=await sql("SELECT s.manifest_position,json_extract(e.state,'$.stage_id') AS stage_id,json_extract(o.state,'$.artifact_chunk_index') AS chunk_index FROM crm_customer_data_export_selection s JOIN crm_customer_data_export_stages e ON e.tenant=s.tenant AND e.job_id=s.job_id AND e.manifest_position=s.manifest_position JOIN crm_customer_data_export_outcomes o ON o.tenant=s.tenant AND o.job_id=s.job_id AND o.manifest_position=s.manifest_position WHERE s.tenant=? AND s.job_id=? AND s.party_id=?",tenant,exportId,own.party_id);
   assert.ok(ownExportRow);
+  assert.ok(typeof ownExportRow.chunk_index==="number"&&Number.isSafeInteger(ownExportRow.chunk_index));
   const ownChunkRef="export-row-chunk-"+createHash("sha256").update(JSON.stringify([
     "customer-data-export-row-chunk/v1",tenant,exportId,ownExportRow.manifest_position,ownExportRow.chunk_index])).digest("hex");
   await assert.rejects(sql("DELETE FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=? AND chunk_index=?",tenant,exportId,ownExportRow.chunk_index),/CUSTOMER_DATA_EXPORT_CHUNK_IMMUTABLE/);
@@ -1539,6 +1540,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     exportJobId:boundExportId,chunkIndex:0})).body.code,"not_found");
   const boundHeader=boundChunks[0];
   assert.ok(boundHeader);
+  assert.ok(typeof boundHeader.chunk_sha256==="string"&&typeof boundHeader.chunk_hex==="string"&&typeof boundHeader.size_bytes==="number"&&Number.isSafeInteger(boundHeader.size_bytes));
   await assert.rejects(sql("INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
     tenant,boundExportId,0,boundHeader.chunk_sha256,boundHeader.chunk_hex,boundHeader.size_bytes),/EXPORT_ROW_PRIVACY_DISPOSED/);
   assert.ok(!String(dispositions[0]?.state).includes("Personal import name"));
@@ -1546,6 +1548,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   await assert.rejects(sql("DELETE FROM crm_privacy_export_row_dispositions WHERE tenant=? AND job_id=?",tenant,exportId),/EXPORT_ROW_PRIVACY_EVIDENCE_IMMUTABLE/);
   const oldChunk=oldExportBytes.find(row=>row.chunk_index===ownExportRow.chunk_index);
   assert.ok(oldChunk);
+  assert.ok(typeof oldChunk.chunk_index==="number"&&Number.isSafeInteger(oldChunk.chunk_index)&&typeof oldChunk.chunk_sha256==="string"&&typeof oldChunk.chunk_hex==="string"&&typeof oldChunk.size_bytes==="number"&&Number.isSafeInteger(oldChunk.size_bytes));
   await assert.rejects(sql("INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
     tenant,exportId,oldChunk.chunk_index,oldChunk.chunk_sha256,oldChunk.chunk_hex,oldChunk.size_bytes),/EXPORT_ROW_PRIVACY_DISPOSED|CUSTOMER_DATA_EXPORT_CHUNK_ORDER_CONFLICT/);
   assert.equal((await fixtureRpcError(dispatch,CustomerDataOperationsSourceService.method.validatePartyImportSourceBatch,admin,{
