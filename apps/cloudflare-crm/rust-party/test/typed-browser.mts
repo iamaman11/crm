@@ -4138,6 +4138,42 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      await reloadDocument();
      await reportDetail.getByRole("heading",{name:reportName,exact:true}).waitFor();
      assert.equal(record((await sql("SELECT COUNT(*) n FROM crm_sales_performance_reports WHERE tenant=? AND json_extract(state,'$.name')=?",tenantA,reportName))[0]).n,1);
+     const delivery=reportDetail.getByRole("region",{name:"Выдача отчёта по расписанию",exact:true});
+     const deliveryRecipient=delivery.getByLabel("Получатель отложенного отчёта",{exact:true});
+     await deliveryRecipient.locator('option[value="native-viewer@example.test"]').waitFor({state:"attached"});
+     await deliveryRecipient.selectOption("native-viewer@example.test");
+     // UTC browser context; keep this pending until the final isolated native
+     // Cron scenario, without advancing existing Automation fixture clocks.
+     const deliveryDue=new Date(Date.now()+300*86400000).toISOString().slice(0,16);
+     await delivery.getByLabel("Дата и время выдачи (местное время)",{exact:true}).fill(deliveryDue);
+     await mutation(delivery.getByRole("button",{name:"Запланировать выдачу отчёта",exact:true}),DealService.method.scheduleSalesReportDelivery);
+     await delivery.getByRole("cell",{name:"Ожидает срока",exact:true}).waitFor();
+     const reportHref=await reportDetail.getByRole("link",{name:"Постоянная ссылка на отчёт",exact:true}).getAttribute("href");
+     assert.ok(reportHref);
+     const deliveryRows=()=>sql("SELECT i.id,CAST(i.due_at AS TEXT) due_at,i.recipient_email FROM crm_sales_report_delivery_intents i JOIN crm_sales_performance_reports r ON r.tenant=i.tenant AND r.id=i.report_id WHERE i.tenant=? AND json_extract(r.state,'$.name')=?",tenantA,reportName);
+     const deliveryBefore=await deliveryRows();
+     assert.equal(deliveryBefore.length,1);
+     assert.equal(deliveryBefore[0]?.recipient_email,"native-viewer@example.test");
+     assert.equal(deliveryBefore[0]?.due_at,(BigInt(Date.parse(deliveryDue+"Z"))*1000000n).toString());
+     const deliveryAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='sales.report_delivery.schedule'",tenantA,String(deliveryBefore[0]?.id));
+     assert.equal(deliveryAudit[0]?.n,1);
+     await reloadDocument();
+     await delivery.getByRole("cell",{name:"Ожидает срока",exact:true}).waitFor();
+     await page.setViewportSize({width:390,height:844});
+     await expect(delivery.getByRole("cell",{name:"Ожидает срока",exact:true})).toBeVisible();
+     await page.setViewportSize({width:1280,height:720});
+     const deliveryViewer=await browser.newContext({extraHTTPHeaders:viewerHeaders,timezoneId:"UTC"});
+     watch(deliveryViewer);
+     try{
+       const vp=await deliveryViewer.newPage();
+       await vp.goto(new URL(reportHref,base).href);
+       const region=vp.getByRole("region",{name:"Выдача отчёта по расписанию",exact:true});
+       await region.getByText("Нет доступных записей выдачи.",{exact:true}).waitFor();
+       assert.equal(await region.getByRole("button",{name:"Запланировать выдачу отчёта",exact:true}).count(),0);
+     }finally{await deliveryViewer.close();}
+     assert.deepEqual(await deliveryRows(),deliveryBefore);
+     assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='sales.report_delivery.schedule'",tenantA,String(deliveryBefore[0]?.id)),deliveryAudit);
+     checkpoint("W10D scheduled report delivery typed UI, reload, mobile, viewer denial and D1");
      await quotaRegion.getByRole("row").filter({hasText:quotaName}).getByRole("button",{name:"План-факт",exact:true}).click();
      const secondReportName=reportName+" baseline";
      await reportRegion.getByLabel("Название отчёта",{exact:true}).fill(secondReportName);
