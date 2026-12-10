@@ -832,6 +832,18 @@ impl csv_wire::CustomerDataOperationsService for CustomerDataOperationsJobsV2Ser
                     .pending
                     .parse()
                     .map_err(|_| invalid())?,
+                indexed_privacy_blocked_bindings: reconciliation
+                    .privacy_blocked
+                    .parse()
+                    .map_err(|_| invalid())?,
+                indexed_lineage_blocked_bindings: reconciliation
+                    .lineage_blocked
+                    .parse()
+                    .map_err(|_| invalid())?,
+                bindings_without_indexed_block: reconciliation
+                    .without_indexed_block
+                    .parse()
+                    .map_err(|_| invalid())?,
                 external_outcome: csv_wire::SyncExternalOutcome::SYNC_EXTERNAL_OUTCOME_UNKNOWN
                     .into(),
                 ..Default::default()

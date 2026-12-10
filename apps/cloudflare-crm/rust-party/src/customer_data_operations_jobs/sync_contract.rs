@@ -155,6 +155,9 @@ pub(crate) struct Reconciliation {
     pub latest_revision: String,
     pub acknowledged: String,
     pub pending: String,
+    pub privacy_blocked: String,
+    pub lineage_blocked: String,
+    pub without_indexed_block: String,
 }
 
 pub(crate) async fn reconcile(
@@ -164,12 +167,24 @@ pub(crate) async fn reconcile(
 ) -> Result<Reconciliation> {
     bind(
         db,
-        "SELECT CAST(COALESCE((SELECT sequence FROM crm_customer_data_sync_inbound WHERE tenant=?1 AND source_id=?2 ORDER BY sequence DESC LIMIT 1),0) AS TEXT) latest_sequence,
+        "WITH pending_bindings AS (
+          SELECT CASE WHEN EXISTS(SELECT 1 FROM crm_privacy_communication_restrictions r
+             WHERE r.tenant=b.tenant AND r.party_id=b.party_id AND r.status='active'
+             AND json_extract(r.state,'$.scope')='processing_and_communication') THEN 'privacy'
+           WHEN EXISTS(SELECT 1 FROM crm_identity_merge_records m WHERE m.tenant=b.tenant AND m.status='active'
+             AND (m.source_party=b.party_id OR m.survivor_party=b.party_id)) THEN 'lineage'
+           ELSE 'none' END AS indexed_block
+          FROM crm_party_source_identities b JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
+          WHERE b.tenant=?1 AND b.source_id=?2 AND NOT EXISTS(SELECT 1 FROM crm_customer_data_sync_outbound a
+            WHERE a.tenant=b.tenant AND a.source_id=b.source_id AND a.external_id_sha256=b.external_id_sha256 AND a.party_version=p.version))
+         SELECT CAST(COALESCE((SELECT sequence FROM crm_customer_data_sync_inbound WHERE tenant=?1 AND source_id=?2 ORDER BY sequence DESC LIMIT 1),0) AS TEXT) latest_sequence,
          CAST(COALESCE((SELECT contract_revision FROM crm_customer_data_sync_inbound WHERE tenant=?1 AND source_id=?2 ORDER BY sequence DESC LIMIT 1),0) AS TEXT) latest_revision,
          CAST((SELECT COUNT(*) FROM crm_customer_data_sync_outbound WHERE tenant=?1 AND source_id=?2) AS TEXT) acknowledged,
-         CAST((SELECT COUNT(*) FROM crm_party_source_identities b JOIN crm_party_records p ON p.tenant=b.tenant AND p.id=b.party_id
-          WHERE b.tenant=?1 AND b.source_id=?2 AND NOT EXISTS(SELECT 1 FROM crm_customer_data_sync_outbound a
-            WHERE a.tenant=b.tenant AND a.source_id=b.source_id AND a.external_id_sha256=b.external_id_sha256 AND a.party_version=p.version)) AS TEXT) pending",
+         CAST(COUNT(*) AS TEXT) pending,
+         CAST(COUNT(CASE WHEN indexed_block='privacy' THEN 1 END) AS TEXT) privacy_blocked,
+         CAST(COUNT(CASE WHEN indexed_block='lineage' THEN 1 END) AS TEXT) lineage_blocked,
+         CAST(COUNT(CASE WHEN indexed_block='none' THEN 1 END) AS TEXT) without_indexed_block
+         FROM pending_bindings",
         &[text(tenant), text(source)],
     )?
     .first::<Reconciliation>(None)

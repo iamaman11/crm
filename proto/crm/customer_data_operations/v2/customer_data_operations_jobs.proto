@@ -451,6 +451,12 @@ message SyncReconciliation {
   uint64 local_outbound_acknowledgements = 3;
   uint64 current_unacknowledged_bindings = 4;
   SyncExternalOutcome external_outcome = 5;
+  // Mutually exclusive indexed diagnostics of current unacknowledged bindings.
+  // Privacy takes precedence over lineage, as in the original outbound owner.
+  uint64 indexed_privacy_blocked_bindings = 6;
+  uint64 indexed_lineage_blocked_bindings = 7;
+  // Not an authorization or deliverability assertion; owner checks still apply.
+  uint64 bindings_without_indexed_block = 8;
 }
 message SyncContractProfile {
   uint32 schema_version = 1;

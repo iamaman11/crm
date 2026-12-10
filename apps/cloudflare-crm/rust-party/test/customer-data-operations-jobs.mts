@@ -1101,6 +1101,13 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.equal(blockedSubject?.displayName,"");
   assert.equal(blockedSubject?.envelopeSha256,"");
   assert.equal(blockedSubject?.kind,0);
+  const blockedReconciliation=(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.reconciliation;
+  assert.ok(blockedReconciliation);
+  assert.equal(blockedReconciliation.currentUnacknowledgedBindings,BigInt(blocked.length));
+  assert.equal(blockedReconciliation.indexedPrivacyBlockedBindings,1n);
+  assert.equal(blockedReconciliation.indexedLineageBlockedBindings,0n);
+  assert.equal(blockedReconciliation.bindingsWithoutIndexedBlock,BigInt(blocked.length-1));
+  assert.equal(blockedReconciliation.externalOutcome,1);
   assert.deepEqual(blocked.find(row=>row.partyId===other.party_id),beforeRestriction.find(row=>row.partyId===other.party_id));
   assert.equal((await fixtureRpcError(dispatch,sync.acknowledgeOutboundSyncRecord,admin,{
     sourceId,externalIdSha256:originalEnvelope.externalIdSha256,partyId:ownParty,partyVersion:originalEnvelope.partyVersion,
@@ -1111,6 +1118,12 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   await fixtureRpc(dispatch,privacy.releaseCommunicationRestriction,admin,{
     restrictionId,precondition:{expectedVersion:1n,idempotencyKey:"release-"+restrictionId}});
   assert.deepEqual((await fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})).body.records,beforeRestriction);
+  const releasedReconciliation=(await fixtureRpc(dispatch,sync.getInboundSyncCheckpoint,admin,{sourceId})).body.reconciliation;
+  assert.ok(releasedReconciliation);
+  assert.equal(releasedReconciliation.indexedPrivacyBlockedBindings,0n);
+  assert.equal(releasedReconciliation.indexedLineageBlockedBindings,0n);
+  assert.equal(releasedReconciliation.bindingsWithoutIndexedBlock,BigInt(beforeRestriction.length));
+  assert.equal(releasedReconciliation.externalOutcome,1);
   assert.deepEqual((await fixtureRpc(dispatch,ordinaryExportMethods.getPartyExportArtifactChunk,admin,ordinaryDownload)).body.chunkBytes,
     priorExportChunk);
   console.log(JSON.stringify({event:"crm.native-w8-processing-restriction-outbound-sync",result:"PASS",subject_only:true,values_withheld:true,ack_denied:true,read_only:true,released:true,external_delivery:false}));

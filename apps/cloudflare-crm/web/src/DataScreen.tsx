@@ -589,6 +589,9 @@ export function DataScreen() {
               {syncState.data?.[0].reconciliation&&<p>
                 Входной checkpoint {syncState.data[0].reconciliation.latestInboundSequence.toString()} · редакция контракта {syncState.data[0].reconciliation.latestInboundContractRevision.toString()} · локальных подтверждений {syncState.data[0].reconciliation.localOutboundAcknowledgements.toString()} · текущих неподтверждённых версий {syncState.data[0].reconciliation.currentUnacknowledgedBindings.toString()} · внешний результат: неизвестно.
               </p>}
+              {syncState.data?.[0].reconciliation&&<p>
+                Из неподтверждённых: ограничение обработки {syncState.data[0].reconciliation.indexedPrivacyBlockedBindings.toString()} · требуется каноническая привязка {syncState.data[0].reconciliation.indexedLineageBlockedBindings.toString()} · без этих блокировок {syncState.data[0].reconciliation.bindingsWithoutIndexedBlock.toString()}. Диагностика по индексам, не разрешение на отправку; проверки владельца и состояние контракта обязательны.
+              </p>}
               {syncState.data?.[0].supportedProfile&&<Button variant="secondary" onClick={()=>{
                 const profile=syncState.data?.[0].supportedProfile;
                 if(profile)downloadCsv(new TextEncoder().encode(JSON.stringify({schemaVersion:profile.schemaVersion,operations:profile.operations,externalDeliveryAuthorized:profile.externalDeliveryAuthorized},null,2)),"crm-sync-contract-v"+profile.schemaVersion+".json","application/json");
