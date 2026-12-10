@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {createFixtureDeal,dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
 import {MarketingCampaignService,CampaignStatus as S,CampaignCohort as H,CampaignEventKind as E,CampaignLineageKind as L} from "../../../../packages/client/gen/crm/sales/v2/marketing_campaign_pb.js";
 import {SalesCadenceService,CadenceActionKind as A,CadenceConditionKind as C} from "../../../../packages/client/gen/crm/sales/v2/cadence_pb.js";
 import {CadenceEnrollmentService,CadenceEnrollmentStatus} from "../../../../packages/client/gen/crm/sales/v2/cadence_enrollment_pb.js";
@@ -46,7 +47,12 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   const input=(member:typeof a,id:string,version:bigint)=>({enrollmentId:prefix+"-member-"+randomUUID(),cadenceId,cadenceVersion:1n,campaignId:id,campaignVersion:version,partyId:member.partyId,accountId:member.accountId,contactPointId:member.contactPointId,assigneeIdentity:"native-a@example.test",timezone:"UTC",precondition:key()});
   assert.equal((await fixtureRpcError(dispatch,enrollment.enrollCadence,admin,input(b,campaignId,1n))).status,403);
   assert.equal((await fixtureRpcError(dispatch,enrollment.enrollCadence,admin,input(a,childId,1n))).status,403);
-  const member=input(b,childId,1n);
+  const dealId="campaign-deal-"+randomUUID();
+  await createFixtureDeal(dispatch,admin,{...dealCreationInput(dealId,b.accountId,b.contactPointId),precondition:key()});
+  const foreignDealId="campaign-deal-"+randomUUID();
+  await createFixtureDeal(dispatch,admin,{...dealCreationInput(foreignDealId,a.accountId,a.contactPointId),precondition:key()});
+  const member={...input(b,childId,1n),dealId};
+  assert.equal((await fixtureRpcError(dispatch,enrollment.enrollCadence,admin,{...member,dealId:foreignDealId,precondition:key()})).status,400);
   await fixtureRpc(dispatch,enrollment.enrollCadence,admin,member);
   const pausedChild={definition:{...child.definition,status:S.PAUSED},precondition:{...key(),expectedVersion:1n}};
   await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,pausedChild);
@@ -64,6 +70,8 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.equal(completed?.status,CadenceEnrollmentStatus.COMPLETED);
   assert.equal(completed.campaignVersion,1n);
   assert.ok(completed.lastTaskId);
+  assert.equal(completed.dealId,dealId);
+  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_activity_task_records t,json_each(t.state,'$.related_resources') link WHERE t.tenant=? AND t.id=? AND json_extract(link.value,'$.resource_type')='sales.deal' AND json_extract(link.value,'$.resource_id')=?","tenant-a",completed.lastTaskId,dealId),[{n:1}]);
   assert.equal((await fixtureRpc(dispatch,enrollment.listCadenceEnrollments,viewer,{campaignId:childId,page:{pageSize:10}})).body.enrollments.length,1);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_effects e ON e.tenant=i.tenant AND e.intent_id=i.id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",member.enrollmentId),[{n:1}]);
   const revision={definition:{...first.definition,status:S.PAUSED},precondition:{...key(),expectedVersion:1n}};
@@ -112,6 +120,7 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   assert.equal(facts.length,4);
   assert.deepEqual(new Set(facts.map(f=>f.kind)),new Set([L.REGISTERED,L.ATTENDED,L.ENROLLED,L.TASK_PREPARED]));
   assert.equal(facts.find(f=>f.kind===L.TASK_PREPARED)?.taskId,completed.lastTaskId);
+  assert.equal(facts.find(f=>f.kind===L.TASK_PREPARED)?.dealId,dealId);
   assert.equal(facts.find(f=>f.kind===L.TASK_PREPARED)?.originalRequestId,completed.lastTaskRequestId);
   const enrollmentFact=facts.find(f=>f.kind===L.ENROLLED),taskFact=facts.find(f=>f.kind===L.TASK_PREPARED);
   assert.ok(enrollmentFact&&taskFact&&taskFact.occurredAtUnixNanos>=enrollmentFact.occurredAtUnixNanos);

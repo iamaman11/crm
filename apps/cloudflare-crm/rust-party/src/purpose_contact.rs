@@ -254,6 +254,7 @@ pub(super) struct Row {
     pub party_id: String,
     pub contact_point_id: String,
     pub account_id: String,
+    pub deal_id: Option<String>,
     pub purpose: String,
     pub subject: String,
     pub assignee_identity: String,
@@ -284,7 +285,7 @@ impl Row {
         })
     }
 }
-const ROW: &str = "tenant,id,party_id,contact_point_id,account_id,purpose,subject,assignee_identity,CAST(due_at AS TEXT) due_at,state,CAST(version AS TEXT) version,outcome_code,task_id,task_request_id";
+const ROW: &str = "tenant,id,party_id,contact_point_id,account_id,purpose,subject,assignee_identity,CAST(due_at AS TEXT) due_at,state,CAST(version AS TEXT) version,outcome_code,task_id,task_request_id,(SELECT e.deal_id FROM crm_sales_cadence_enrollments e WHERE e.tenant=crm_purpose_contact_intents.tenant AND e.id=crm_purpose_contact_intents.cadence_enrollment_id) AS deal_id";
 pub(super) async fn get(db: &D1Database, tenant: &str, intent_id: &str) -> Result<Row> {
     id(intent_id)?;
     stmt(
@@ -544,7 +545,7 @@ async fn dispatch_one(db: &D1Database, row: Row, now: i64) -> Result<()> {
         subject: row.subject,
         description: None,
         account_id: row.account_id,
-        deal_id: None,
+        deal_id: row.deal_id,
         assignee_email: Some(row.assignee_identity),
         owner_team_id: None,
         priority: activity_tasks::Priority::Normal,

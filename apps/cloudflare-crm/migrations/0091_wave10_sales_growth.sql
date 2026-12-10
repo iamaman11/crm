@@ -170,7 +170,10 @@ WHEN NEW.id LIKE 'purpose-contact-%' BEGIN
  SELECT CASE WHEN NEW.actor<>'service:crm-automation' OR NEW.idem_key<>NEW.id OR NOT EXISTS(SELECT 1 FROM crm_purpose_contact_intents i
  JOIN crm_purpose_contact_policy p ON p.tenant=i.tenant AND p.id=i.id
  WHERE i.tenant=NEW.tenant AND i.task_id=NEW.id AND i.account_id=NEW.account_id
- AND i.state='claimed' AND p.authority=1 AND p.revision=i.policy_revision)
+ AND i.state='claimed' AND p.authority=1 AND p.revision=i.policy_revision
+ AND (SELECT json_extract(link.value,'$.resource_id') FROM json_each(NEW.state,'$.related_resources') link
+      WHERE json_extract(link.value,'$.resource_type')='sales.deal') IS
+     (SELECT e.deal_id FROM crm_sales_cadence_enrollments e WHERE e.tenant=i.tenant AND e.id=i.cadence_enrollment_id))
  THEN RAISE(ABORT,'PURPOSE_CONTACT_EFFECT_FENCE') END;
 END;
 CREATE TRIGGER crm_purpose_contact_task_effect AFTER INSERT ON crm_activity_task_records

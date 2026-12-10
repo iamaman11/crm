@@ -1,12 +1,12 @@
 import {useCallback,useState} from "react";
 import {Button,Card,FormGrid,TextField,SelectField} from "@ultimate-crm/ui";
-import {CadenceEnrollmentCommand as C,CadenceEnrollmentStatus as S,MemberRole} from "@ultimate-crm/client/cloudflare";
+import {CadenceEnrollmentCommand as C,CadenceEnrollmentStatus as S,DealStatus,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {CadenceDefinitionVersion,CadenceParticipation} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId} from "./api";
 import {AccountPicker,PartyPicker,ContactPointPicker,PartyName,AccountName} from "./Pickers";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {allMembers,humanMember} from "./memberCatalog";
-import {taskHref} from "./routes";
+import {dealHref,taskHref} from "./routes";
 
 const statuses:Record<number,string>={[S.ACTIVE]:"Активно",[S.PAUSED]:"Пауза",[S.CLAIMED]:"Ожидает подтверждения действия",[S.UNKNOWN]:"Результат уточняется",[S.COMPLETED]:"Завершено",[S.STOPPED]:"Остановлено"};
 function progress(v:CadenceParticipation){
@@ -15,10 +15,24 @@ function progress(v:CadenceParticipation){
     {v.outcomeCode&&<p>{v.outcomeCode}</p>}
     {v.lastTaskId&&<a href={taskHref(v.lastTaskId,v.accountId)}>Открыть подтверждённую задачу</a>}</>;
 }
+function CadenceDealPicker({accountId}:{accountId:string}){
+  const [cursor,setCursor]=useState("");
+  const [selected,setSelected]=useState("");
+  const query=useQuery(useCallback((signal:AbortSignal)=>accountId?api.deals.listDeals({accountId,status:DealStatus.OPEN,page:{pageSize:25,pageToken:cursor}},{signal}):Promise.resolve(undefined),[accountId,cursor]));
+  return <div>
+    <SelectField name="cadenceDeal" label="Открытая сделка (необязательно)" value={selected} disabled={!accountId||query.busy||!!query.error} onChange={event=>setSelected(event.target.value)}>
+      <option value="">Без сделки</option>{query.data?.deals.map(deal=><option key={deal.dealId} value={deal.dealId}>{deal.name}</option>)}
+    </SelectField>
+    <QueryNotice query={query}/>
+    {query.data?.pageInfo?.nextPageToken&&<Button type="button" variant="secondary" disabled={query.busy} onClick={()=>{setSelected("");setCursor(query.data?.pageInfo?.nextPageToken??"");}}>Другие сделки</Button>}
+    {cursor&&<Button type="button" variant="secondary" onClick={()=>{setSelected("");setCursor("");}}>В начало списка</Button>}
+  </div>;
+}
 export function CadenceEnrollmentPanel({definition,campaign}:{definition:CadenceDefinitionVersion;campaign?:{id:string;version:bigint}}){
   const [cursor,setCursor]=useState("");
   const [draft,setDraft]=useState<string>();
   const [party,setParty]=useState("");
+  const [account,setAccount]=useState("");
   const [reassign,setReassign]=useState<string>();
   const [historyId,setHistoryId]=useState("");
   const [historyCursor,setHistoryCursor]=useState("");
@@ -39,19 +53,21 @@ export function CadenceEnrollmentPanel({definition,campaign}:{definition:Cadence
     <h3>Участники сценария</h3>
     <p>Участие закрепляется за опубликованной редакцией. Задачи создаются штатным планировщиком после проверки действующего согласия; автоматической отправки нет.{campaign&&" Зачисляются только участники варианта из актуального состава кампании."}</p>
     <QueryNotice query={query}/><QueryNotice query={me}/>
-    {admin&&<Button disabled={blocked||!!draft} onClick={()=>{mutation.changed();setParty("");setDraft(newId());}}>Добавить участника</Button>}{" "}
+    {admin&&<Button disabled={blocked||!!draft} onClick={()=>{mutation.changed();setParty("");setAccount("");setDraft(newId());}}>Добавить участника</Button>}{" "}
     <Button variant="secondary" disabled={query.busy} onClick={()=>void refresh().catch(()=>{})}>Обновить участников</Button>
     {draft&&admin&&<form key={draft} onChange={mutation.changed} onSubmit={event=>{
       event.preventDefault();const data=new FormData(event.currentTarget);
+      const deal=data.get("cadenceDeal");
       void mutation.runIntent(()=>prepareMutation(api.cadenceEnrollments.enrollCadence,{
         enrollmentId:draft,cadenceId:definition.cadenceId,cadenceVersion:definition.version,partyId:field(data,"partyId"),contactPointId:field(data,"cadenceContact"),accountId:field(data,"accountId"),assigneeIdentity:field(data,"cadenceOwner"),timezone:field(data,"cadenceTimezone"),
-        ...(campaign?{campaignId:campaign.id,campaignVersion:campaign.version}:{}),precondition:{idempotencyKey:mutation.key}
+        ...(typeof deal==="string"&&deal?{dealId:deal}:{}),...(campaign?{campaignId:campaign.id,campaignVersion:campaign.version}:{}),precondition:{idempotencyKey:mutation.key}
       },draft),async()=>{setDraft(undefined);await refresh();});
     }}>
       <FormGrid>
         <PartyPicker onSelect={setParty}/>
         <ContactPointPicker key={party} partyId={party} name="cadenceContact" label="Подтверждённый email" emailOnly verifiedOnly required/>
-        <AccountPicker/>
+        <AccountPicker onSelect={setAccount}/>
+        <CadenceDealPicker key={account} accountId={account}/>
         <TextField name="cadenceTimezone" label="Часовой пояс (IANA)" defaultValue={Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC"} required/>
         <SelectField name="cadenceOwner" label="Ответственный" defaultValue={me.data?.email??""} required><option value="">Выберите сотрудника</option>{options}</SelectField>
       </FormGrid>
@@ -61,6 +77,7 @@ export function CadenceEnrollmentPanel({definition,campaign}:{definition:Cadence
     </form>}
     {query.data?.enrollments.map(v=><Card title="Участник" key={v.enrollmentId}>
       <p><PartyName partyId={v.partyId}/> · <AccountName accountId={v.accountId}/> · редакция {String(v.cadenceVersion)}{v.campaignId&&" · кампания "+v.campaignId+" v"+String(v.campaignVersion)}</p>
+      {v.dealId&&<p><a href={dealHref(v.dealId)}>Связанная сделка</a></p>}
       {progress(v)}
       {admin&&(v.status===S.ACTIVE||v.status===S.PAUSED)&&<>
         <Button variant="secondary" disabled={blocked} onClick={()=>{mutation.changed();change(v,v.status===S.ACTIVE?C.PAUSE:C.RESUME);}}>{v.status===S.ACTIVE?"Приостановить":"Продолжить"}</Button>{" "}
