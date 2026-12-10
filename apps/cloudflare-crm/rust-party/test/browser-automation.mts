@@ -121,6 +121,11 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await expect(page.getByLabel("Ожидание до выполнения (секунды, 0 — сразу)",{exact:true})).toHaveValue("60");
    await page.getByLabel("Ожидание до выполнения (секунды, 0 — сразу)",{exact:true}).fill("0");
    checkpoint("W10 automation palette adds and removes wait");
+   const structureBefore=await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId);
+   await page.getByRole("button",{name:"Проверить структуру и зависимости",exact:true}).click();
+   await expect(page.getByRole("status",{name:"Результат проверки структуры"})).toContainText("Проверено без записи: версия 2");
+   await expect(page.getByRole("status",{name:"Результат проверки структуры"})).toContainText(autoTitle+" v2");
+   assert.deepEqual(await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId),structureBefore);
    await page.getByRole("button",{name:"Подготовить тест черновика",exact:true}).click();
    const draftPreview=page.getByRole("region",{name:"Симуляция черновика"});
    await draftPreview.getByLabel("Взаимодействие для симуляции").fill(sourceId);

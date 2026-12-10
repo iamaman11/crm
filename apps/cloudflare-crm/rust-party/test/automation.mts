@@ -37,6 +37,19 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      taskSubject:"Unpublished "+suffix,assigneeEmail:"native-a@example.test",dueAfterSeconds:0n};
    const save={candidate,baseVersion:0n,precondition:{idempotencyKey:"draft-save-"+suffix}};
    const published=()=>sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?","tenant-a",ruleId);
+   const previewBefore=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+   const checked=await fixtureRpc(dispatch,automation.previewAutomationDraft,admin,{candidate,baseVersion:0n});
+   assert.equal(checked.status,200,formatRpcFailure(checked));
+   assert.equal(checked.body.candidate?.version,1n);assert.equal(checked.body.current,undefined);
+   assert.equal(checked.body.candidate?.taskSubject,candidate.taskSubject);
+   assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,viewer,{candidate,baseVersion:0n})).status,403);
+   assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate,baseVersion:1n})).status,409);
+   assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
+     candidate:{...candidate,enabled:true,assigneeEmail:"absent-"+suffix+"@example.test"},baseVersion:0n
+   })).status,400);
+   assert.deepEqual(await published(),[]);
+   assert.deepEqual(await sql("SELECT draft_version FROM crm_activity_automation_draft_versions WHERE tenant=? AND rule_id=?","tenant-a",ruleId),[]);
+   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),previewBefore);
    assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,viewer,save)).status,403);
    const v1=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,save);
    assert.equal(v1.status,200,formatRpcFailure(v1));assert.equal(v1.body.draft?.draftVersion,1n);

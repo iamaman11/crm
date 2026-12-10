@@ -124,6 +124,11 @@ provides:
       binding:
         kind: protobuf_rpc
         rpc: crm.activities.v2.AutomationService.PublishAutomationDraft
+    - id: activities.automation.draft.preview
+      version: 1.0.0
+      binding:
+        kind: protobuf_rpc
+        rpc: crm.activities.v2.AutomationService.PreviewAutomationDraft
     - id: activities.automation.rule.simulate
       version: 1.0.0
       binding:

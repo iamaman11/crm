@@ -1349,6 +1349,12 @@ const RPC_POLICIES: &[(&str, RpcPolicy)] = &[
         },
     ),
     (
+        "/crm.activities.v2.AutomationService/PreviewAutomationDraft",
+        RpcPolicy {
+            permission: RpcPermission::AdminRead,
+        },
+    ),
+    (
         "/crm.activities.v2.AutomationService/SimulateAutomationRule",
         RpcPolicy {
             permission: RpcPermission::Read,

@@ -1,4 +1,4 @@
-import {useCallback,useState} from "react";
+import {useCallback,useRef,useState} from "react";
 import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
   AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility} from "@ultimate-crm/client/cloudflare";
@@ -538,6 +538,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [runCursor,setRunCursor]=useState("");
   const [editing,setEditing]=useState<AutomationRule>();
   const [previewDraft,setPreviewDraft]=useState<{rule:SimulationRule;input:RuleDraftInput}>();
+  const [validation,setValidation]=useState<Awaited<ReturnType<typeof api.automations.previewAutomationDraft>>>();
+  const [validationError,setValidationError]=useState("");
+  const [validationBusy,setValidationBusy]=useState(false);
+  const validationGeneration=useRef(0);
   const [draftId,setDraftId]=useState<string>(newId);
   const [draftVersion,setDraftVersion]=useState<bigint>();
   const [draftCursor,setDraftCursor]=useState("");
@@ -688,7 +692,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setEscalationAfter(String(rule.approvalPolicy?.escalationAfterSeconds||3600n));
     changedRule();
   };
-  function changedRule(){setPreviewDraft(undefined);ruleMutation.changed();draftMutation.changed();}
+  function changedRule(){
+    validationGeneration.current+=1;setValidation(undefined);setValidationError("");setValidationBusy(false);
+    setPreviewDraft(undefined);ruleMutation.changed();draftMutation.changed();
+  }
   const pending=draftMutation.busy||draftMutation.pending||ruleMutation.busy||ruleMutation.pending||runMutation.busy||runMutation.pending||
     cancelMutation.busy||cancelMutation.pending||approvalMutation.busy||approvalMutation.pending;
   const decide=(run:AutomationRun,decision:AutomationApprovalDecision,delegateEmail="")=>{
@@ -877,6 +884,15 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               setDraftVersion((draftVersion??0n)+1n);
               if(draftCursor==="")await drafts.reload();else setDraftCursor("");
             });
+            return;
+          }
+          if(intent==="validate"){
+            const generation=++validationGeneration.current;
+            setValidationBusy(true);setValidation(undefined);setValidationError("");
+            void api.automations.previewAutomationDraft({candidate:input,baseVersion:editing?.version??0n})
+              .then(result=>{if(generation===validationGeneration.current)setValidation(result);})
+              .catch(error=>{if(generation===validationGeneration.current)setValidationError(api.describeError(error));})
+              .finally(()=>{if(generation===validationGeneration.current)setValidationBusy(false);});
             return;
           }
           if(intent==="simulate"){
@@ -1129,11 +1145,25 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <span data-automation-intent="save-draft"><Button type="submit" variant="secondary" disabled={pending||!subject.trim()||!assignee}>
             Сохранить черновик
           </Button></span>{" "}
+          <span data-automation-intent="validate"><Button type="submit" variant="secondary" disabled={pending||validationBusy||!subject.trim()||!assignee}>
+            Проверить структуру и зависимости
+          </Button></span>{" "}
           <span data-automation-intent="simulate"><Button type="submit" variant="secondary" disabled={pending||!subject.trim()||!assignee}>
             Подготовить тест черновика
           </Button></span>{" "}
           {editing&&<Button type="button" variant="secondary" disabled={pending}
             onClick={reset}>Отмена</Button>}
+          {validationError&&<p role="alert">{validationError}</p>}
+          {validation?.candidate&&<section aria-label="Результат проверки структуры" role="status">
+            <p>Проверено без записи: версия {validation.candidate.version.toString()}.</p>
+            <p>{validation.candidate.enabled?"Проверены зависимости активного правила.":"Правило будет отключено; права исполнителя и согласующих повторно проверяются при активации."}</p>
+            <p>Действие: создать задачу · {validation.candidate.taskSubject} · {validation.candidate.assigneeEmail}</p>
+            <p>Групп условий: {validation.candidate.conditions?.anyOf.length??0} · Ожидание: {validation.candidate.waitAfterSeconds.toString()} сек.</p>
+            {validation.current&&<dl>{revisionFields(validation.candidate).filter(([name,value])=>
+              new Map(revisionFields(validation.current!)).get(name)!==value).map(([name,value])=>
+              <div key={name}><dt>{name}</dt><dd>{new Map(revisionFields(validation.current!)).get(name)} → {value}</dd></div>)}</dl>}
+            <p>Публикация повторно проверит исходную версию и зависимости. Тест события выполняется отдельно.</p>
+          </section>}
         </form>
         {previewDraft&&<RuleSimulation key={previewDraft.rule.ruleId+":"+previewDraft.rule.version.toString()}
           rule={previewDraft.rule} draft={previewDraft.input} interactionId={interactionId}/>}

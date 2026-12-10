@@ -585,7 +585,21 @@ message SimulateAutomationRuleResponse {
   bool approvers_active = 17;
   bool draft = 18;
 }
+// Validate a prospective publication without a synthetic or real event.
+message PreviewAutomationDraftRequest {
+  PutAutomationRuleRequest candidate = 1;
+  int64 base_version = 2;
+}
+message PreviewAutomationDraftResponse {
+  AutomationRule candidate = 1;
+  // Zero for a new definition; otherwise the current publication.
+  AutomationRule current = 2;
+}
+
 service AutomationService {
+  rpc PreviewAutomationDraft(PreviewAutomationDraftRequest) returns (PreviewAutomationDraftResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   rpc SaveAutomationDraft(SaveAutomationDraftRequest) returns (SaveAutomationDraftResponse) {
     option idempotency_level = IDEMPOTENT;
   }

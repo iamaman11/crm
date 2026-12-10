@@ -11,6 +11,36 @@ use crm_activities::automation::{
 
 impl auto_wire::AutomationService for AutomationV2Service {
     #[worker::send]
+    async fn preview_automation_draft(
+        &self,
+        _ctx: RequestContext,
+        req: ServiceRequest<'_, auto_wire::PreviewAutomationDraftRequest>,
+    ) -> ServiceResult<auto_wire::PreviewAutomationDraftResponse> {
+        let input = req.to_owned_message();
+        let candidate = input
+            .candidate
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("AUTOMATION_DRAFT_REQUIRED"))?;
+        if candidate.precondition.as_option().is_some() {
+            return Err(ConnectError::invalid_argument(
+                "AUTOMATION_DRAFT_PRECONDITION_NOT_ALLOWED",
+            ));
+        }
+        let (candidate, current) = automation::preview_draft(
+            &self.d1()?,
+            &self.actor,
+            Self::rule_input(candidate.clone())?,
+            input.base_version,
+        )
+        .await?;
+        RpcResponse::ok(auto_wire::PreviewAutomationDraftResponse {
+            candidate: Some(Self::rule(&candidate)?).into(),
+            current: current.as_ref().map(Self::rule).transpose()?.into(),
+            ..Default::default()
+        })
+    }
+
+    #[worker::send]
     async fn save_automation_draft(
         &self,
         _ctx: RequestContext,

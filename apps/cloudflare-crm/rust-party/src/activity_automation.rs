@@ -820,6 +820,33 @@ impl DraftRow {
     }
 }
 
+pub(super) async fn preview_draft(
+    db: &D1Database,
+    principal: &access::Actor,
+    mut input: RuleInput,
+    base: i64,
+) -> Result<(RuleRow, Option<RuleRow>), ConnectError> {
+    if principal.role != "admin" || principal.scope_grant_id.is_some() {
+        return Err(ConnectError::permission_denied(
+            "AUTOMATION_DRAFT_ADMIN_REQUIRED",
+        ));
+    }
+    if !(0..9_007_199_254_740_991).contains(&base) {
+        return Err(invalid("AUTOMATION_DRAFT_VERSION_INVALID"));
+    }
+    let tenant = &principal.tenant;
+    let id = rule_id(&input.rule_id)?;
+    let current = get(db, tenant, id.as_str()).await?;
+    if current.as_ref().map_or(0, |row| row.version) != base {
+        return Err(ConnectError::aborted(
+            "ACTIVITIES_AUTOMATION_RULE_VERSION_CONFLICT",
+        ));
+    }
+    normalize_rule(&mut input, base + 1)?;
+    validate_dependencies(db, tenant, &input).await?;
+    Ok((draft_candidate(input, base + 1), current))
+}
+
 fn draft_candidate(input: RuleInput, version: i64) -> RuleRow {
     RuleRow {
         rule_id: input.rule_id,
