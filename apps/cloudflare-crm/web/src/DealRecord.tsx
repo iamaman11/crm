@@ -223,14 +223,17 @@ function DealPlaybook({deal,pipeline,catalogVersion}:{deal:Deal;pipeline:SalesPi
   const [cursor,setCursor]=useState("");
   const query=useQuery(useCallback((signal:AbortSignal)=>open?api.cadenceEnrollments.listCadenceEnrollments({dealId:deal.dealId,orderByDue:true,page:{pageSize:10,pageToken:cursor}},{signal}):Promise.resolve(undefined),[open,deal.dealId,cursor]));
   const stage=pipeline?.stages.find(s=>s.stageId===deal.stage?.stageId);
-  const exactCatalog=catalogVersion!==undefined&&pipeline?.version===catalogVersion;
+  // StageTiming is optional when no duration or SLA is configured.
+  // Checklist rules come from the original current pipeline catalog, not timing.
+  // When timing is present, reject a mismatched catalog rather than mix versions.
+  const exactCatalog=pipeline!==undefined&&(catalogVersion===undefined||pipeline.version===catalogVersion);
   return <details onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>План работы и следующие действия</summary>
     {open&&<>
       {deal.status===DealStatus.OPEN&&<section aria-label="Обязательные пункты текущего этапа">
         <h4>Чек-лист выхода из этапа</h4>
         {!exactCatalog||!stage?<p>Точная версия правил этапа не подтверждена. Обновите карточку.</p>:stage.rules?.exitChecklist.length?<>
-          <p>Воронка v{String(catalogVersion)} · {stage.name}. Подтверждение пунктов выполняется при штатном переходе этапа.</p>
+          <p>Воронка v{String(pipeline?.version)} · {stage.name}. Подтверждение пунктов выполняется при штатном переходе этапа.</p>
           <ul>{stage.rules.exitChecklist.map(item=><li key={item.itemId}>{item.label}</li>)}</ul>
         </>:<p>Для текущего этапа обязательный чек-лист не задан.</p>}
       </section>}

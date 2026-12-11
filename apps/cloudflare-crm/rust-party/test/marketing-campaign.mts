@@ -108,6 +108,18 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
   console.log(JSON.stringify({event:"crm.native.deal-cadence-guidance",result:"PASS",source_sha:sourceSha,exact_deal:true,viewer_parity:true,tenant:true,scope_cursor:true,original_task:true}));
   // Exercise the real Deal card using the very same signed fixture and
   // exact original Task receipt, not a mock client or a second owner.
+  // StageTiming is intentionally absent for checklist-only stages. Exercise
+  // a separate owner-created pipeline, leaving the shared catalog unchanged.
+  const checklistPipelineId=prefix+"-checklist",checklistDealId=prefix+"-checklist-deal";
+  const checklist=[{itemId:"budget",label:"Confirm campaign budget"},{itemId:"decision",label:"Confirm decision maker"}];
+  const checklistPipeline=(await fixtureRpc(dispatch,deals.createPipeline,admin,{
+    pipelineId:checklistPipelineId,name:"Campaign checklist fixture",stages:[{stageId:"review",name:"Review",probabilityBasisPoints:4500,rules:{exitChecklist:checklist}}],precondition:key()
+  })).body.pipeline;
+  assert.ok(checklistPipeline);
+  assert.deepEqual(checklistPipeline.stages[0]?.rules?.exitChecklist,checklist);
+  const checklistDeal=(await fixtureRpc(dispatch,deals.createDeal,admin,{...dealCreationInput(checklistDealId,b.accountId,b.contactPointId),stage:{pipelineId:checklistPipelineId,stageId:"review",ordinal:1},precondition:key()})).body.deal;
+  assert.equal(checklistDeal?.dealId,checklistDealId);
+  assert.equal((await fixtureRpc(dispatch,deals.getDeal,viewer,{dealId:checklistDealId})).body.stageTiming,undefined);
   const auditBeforePlan=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
   const taskId=completed.lastTaskId;
   const browser=await chromium.launch({headless:true});
@@ -151,11 +163,20 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
         await page.getByRole("heading",{name:"Prepare campaign contact",exact:true}).waitFor();
         await page.goBack();
         await page.getByRole("heading",{name:"Карточка сделки",exact:true}).waitFor();
+        await page.goto(base+"/#sales/"+encodeURIComponent(checklistDealId));
+        const checklistCard=page.getByRole("region",{name:"Подробности сделки "+checklistDealId,exact:true});
+        await checklistCard.getByText("План работы и следующие действия",{exact:true}).click();
+        const checklistRegion=checklistCard.getByRole("region",{name:"Обязательные пункты текущего этапа"});
+        await expect(checklistRegion.getByText("Воронка v"+String(checklistPipeline.version)+" · Review. Подтверждение пунктов выполняется при штатном переходе этапа.",{exact:true})).toBeVisible();
+        for(const item of checklist)
+          await expect(checklistRegion.getByText(item.label,{exact:true})).toBeVisible();
+        await expect(checklistCard.getByRole("region",{name:"Сроки текущего этапа"})).toHaveCount(0);
+        await expect(checklistRegion.getByText("Точная версия правил этапа не подтверждена. Обновите карточку.",{exact:true})).toHaveCount(0);
       }finally{await context.close();}
     }
   }finally{await browser.close();}
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),auditBeforePlan);
-  console.log(JSON.stringify({event:"crm.browser.deal-cadence-guidance",result:"PASS",source_sha:sourceSha,desktop:true,mobile:true,viewer_parity:true,exact_deal_rpc:true,exact_task:true,checklist:true,reload:true,back:true,no_read_mutation:true}));
+  console.log(JSON.stringify({event:"crm.browser.deal-cadence-guidance",result:"PASS",source_sha:sourceSha,desktop:true,mobile:true,viewer_parity:true,exact_deal_rpc:true,exact_task:true,checklist:true,checklist_without_timing:true,reload:true,back:true,no_read_mutation:true}));
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_effects e ON e.tenant=i.tenant AND e.intent_id=i.id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",member.enrollmentId),[{n:1}]);
   const revision={definition:{...first.definition,status:S.PAUSED},precondition:{...key(),expectedVersion:1n}};
   assert.equal((await fixtureRpc(dispatch,rpc.publishMarketingCampaign,admin,revision)).body.receipt?.resourceVersion,2n);
