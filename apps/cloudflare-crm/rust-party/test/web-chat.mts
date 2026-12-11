@@ -169,6 +169,9 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
   assert.notEqual(otherAttachments?.[0]?.attachmentId,observed?.attachments[0]?.attachmentId);
   const exactAttachmentRead=await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId,entryId:observed!.entryId,page:{pageSize:1}});
   assert.deepEqual(exactAttachmentRead.body.entries[0]?.attachments,observed?.attachments);
+  assert.equal((await fixtureRpcError(dispatch,rpc.listWebChatTimeline,tenantB,{threadId,entryId:observed!.entryId,page:{pageSize:1}})).status,404);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.listWebChatTimeline,viewer,{threadId:other.body.threadId,entryId:observed!.entryId,page:{pageSize:1}})).body.entries,[],
+    "An exact attachment source ID cannot be transplanted into another thread");
   assert.equal((await fixtureRpcError(dispatch,rpc.getWebChatThread,tenantB,{threadId})).status,404);
   assert.equal((await fixtureRpcError(dispatch,rpc.listWebChatTimeline,tenantB,{threadId,page:{pageSize:25}})).status,404);
   const inbox=TelegramInboxService.method.listChannelInbox;
@@ -196,7 +199,7 @@ export async function verifyWebChat({dispatch,sql,admin,viewer,tenantB,knownServ
     {provider_attachment_id:"document-1",media_type:"application/pdf",size_bytes:null},
     {provider_attachment_id:"image-1",media_type:"image/png",size_bytes:"1234"},
   ]);
-  console.log(JSON.stringify({event:"crm.native-web-chat-attachments",result:"PASS",atomic_ingress:true,canonical_replay:true,attachment_only:true,known_empty:true,unobserved:true,exact_source_scope:true,physical_file:false}));
+  console.log(JSON.stringify({event:"crm.native-web-chat-attachments",result:"PASS",atomic_ingress:true,canonical_replay:true,attachment_only:true,known_empty:true,unobserved:true,exact_source_scope:true,copied_link_tenant_denial:true,wrong_thread_denied:true,physical_file:false}));
 
   // Outbound intents are distinct from inbound observations and from actual
   // provider delivery. No test dispatches an external HTTP request.

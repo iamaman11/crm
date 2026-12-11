@@ -258,6 +258,8 @@ export async function verifyTerritoryBoundary({dispatch,sql,admin,viewer,tenantB
   assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,tenantB,westRole)).status,404);
   assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,admin,{...westRole,buyerChange:{...westRole.buyerChange,relationshipVersion:2n}})).status,400);
   assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,admin,{...westRole,dealId:firstEast.dealId,precondition:{...key(),expectedVersion:1n}})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,admin,{...westRole,buyerChange:{partyId:east.partyId,role:DealBuyerRole.CONTACT}})).status,400,"a direct buyer must belong to this Account");
+  assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,admin,{...westRole,buyerChange:{partyId:buyerParty,role:DealBuyerRole.CONTACT}})).status,400,"a related buyer requires exact relationship evidence");
   assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,admin,{...westRole,name:{operation:{case:"set",value:"Mixed"}}})).status,400);
   assert.deepEqual(await counters(),beforeDenied);
   const buyerSaved=(await fixtureRpc(dispatch,sales.updateDeal,admin,westRole)).body;

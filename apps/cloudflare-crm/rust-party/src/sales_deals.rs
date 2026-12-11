@@ -1036,7 +1036,7 @@ pub(super) async fn set_buyer(
     id: &str,
     context: DealMutationContext<'_>,
 ) -> Result<std::result::Result<SalesSaved, MutationFailure>> {
-    if !context.admin {
+    if !context.admin || context.actor.starts_with("service:") {
         return Ok(rejected(
             "SALES_DEAL_BUYER_ADMIN_REQUIRED",
             ErrorCategory::Authorization,
@@ -1080,7 +1080,9 @@ pub(super) async fn set_buyer(
         else {
             return Ok(invalid_buyer());
         };
-        if super::parties::privacy_minimized(db, tenant, &input.party_id).await? {
+        if super::accounts::privacy_minimized(db, tenant, &account_ref.resource_id).await?
+            || super::parties::privacy_minimized(db, tenant, &input.party_id).await?
+        {
             return Ok(invalid_buyer());
         }
         let associated = |party: &str| {
@@ -1149,8 +1151,11 @@ pub(super) async fn set_buyer(
         JsValue::from_str(id),
         JsValue::from_str(&input.expected_version.to_string()),
     ];
+    // A grant can change after the signed Access check, before D1 commits.
+    sql.push_str(" AND EXISTS (SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND role='admin' AND active=1)");
+    values.extend([JsValue::from_str(tenant), JsValue::from_str(context.actor)]);
     if let Some((account_id, version)) = account_fence {
-        sql.push_str(" AND EXISTS (SELECT 1 FROM crm_account_records WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER))");
+        sql.push_str(" AND EXISTS (SELECT 1 FROM crm_account_records a WHERE a.tenant=? AND a.id=? AND a.version=CAST(? AS INTEGER) AND NOT EXISTS (SELECT 1 FROM crm_privacy_account_minimizations p WHERE p.tenant=a.tenant AND p.account_id=a.id))");
         values.extend([
             JsValue::from_str(tenant),
             JsValue::from_str(&account_id),
@@ -1158,7 +1163,7 @@ pub(super) async fn set_buyer(
         ]);
     }
     if let Some(version) = party_fence {
-        sql.push_str(" AND EXISTS (SELECT 1 FROM crm_party_records WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER))");
+        sql.push_str(" AND EXISTS (SELECT 1 FROM crm_party_records p WHERE p.tenant=? AND p.id=? AND p.version=CAST(? AS INTEGER) AND NOT EXISTS (SELECT 1 FROM crm_privacy_case_completions m WHERE m.tenant=p.tenant AND json_extract(m.party_state,'$.party_id')=p.id AND CAST(json_extract(m.party_state,'$.result_version') AS INTEGER)>0))");
         values.extend([
             JsValue::from_str(tenant),
             JsValue::from_str(&input.party_id),
@@ -1166,7 +1171,7 @@ pub(super) async fn set_buyer(
         ]);
     }
     if let Some((link, version)) = relationship_fence {
-        sql.push_str(" AND EXISTS (SELECT 1 FROM crm_party_relationship_records WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER))");
+        sql.push_str(" AND EXISTS (SELECT 1 FROM crm_party_relationship_records r WHERE r.tenant=? AND r.id=? AND r.version=CAST(? AS INTEGER) AND NOT EXISTS (SELECT 1 FROM crm_privacy_relationship_minimizations m WHERE m.tenant=r.tenant AND m.relationship_id=r.id))");
         values.extend([
             JsValue::from_str(tenant),
             JsValue::from_str(&link),
