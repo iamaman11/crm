@@ -376,7 +376,9 @@ impl RunRow {
                         && (action.confirmed_request_id.is_none()
                             || action.confirmed_request_id == action.receipt_request_id)
                         && (self.status != "committed" || action.confirmed_request_id.is_some())
-                        && (serial || self.status == "committed" || action.confirmed_request_id.is_none())
+                        && (serial
+                            || self.status == "committed"
+                            || action.confirmed_request_id.is_none())
                         && (if index == 0 {
                             action.effect_key == self.task_id
                                 && action.intent_json == self.task_intent
@@ -2950,7 +2952,10 @@ async fn commit_serial(
         .await?
         .ok_or_else(storage)?;
     let actions = fresh.action_evidence()?;
-    if actions.iter().any(|action| action.confirmed_request_id.is_none()) {
+    if actions
+        .iter()
+        .any(|action| action.confirmed_request_id.is_none())
+    {
         return Err(ConnectError::unavailable(
             "AUTOMATION_ACTION_CONFIRMATION_UNCONFIRMED",
         ));
