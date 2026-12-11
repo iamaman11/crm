@@ -15,6 +15,14 @@ import {AccountPicker} from "./Pickers";
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Команда":["Team","Zespół"],
+  "Шаблон действия":["Action template","Szablon działania"],
+  "Повторно использовать действие":["Reuse action","Użyj ponownie działania"],
+  "ID правила-шаблона":["Template rule ID","ID reguły szablonu"],
+  "Версия правила-шаблона":["Template rule version","Wersja reguły szablonu"],
+  "Загрузить действие":["Load action","Wczytaj działanie"],
+  "Использовать действие":["Use action","Użyj działania"],
+  "Отвязать шаблон":["Detach template","Odłącz szablon"],
+  "Вложенные шаблоны не поддерживаются.":["Nested templates are not supported.","Szablony zagnieżdżone nie są obsługiwane."],
   "Поиск запуска":["Find run","Znajdź uruchomienie"],
   "ID записи, события, задачи или запроса":["Record, event, task or request ID","ID rekordu, zdarzenia, zadania lub żądania"],
   "Найти запуск":["Find run","Znajdź uruchomienie"],
@@ -654,6 +662,31 @@ function ImportConditionGroup({ruleId,trigger,pending,onImport}:{ruleId:string;t
   </details>;
 }
 
+type ActionSource={ruleId:string;version:bigint};
+function ImportActionTemplate({ruleId,pending,onImport,locale}:{ruleId:string;pending:boolean;locale:string;onImport:(rule:AutomationRule)=>void}){
+  const tr=(value:string)=>processText(locale,value);
+  const [id,setId]=useState(""),[version,setVersion]=useState("1");
+  const [lookup,setLookup]=useState<ActionSource>();
+  const valid=id.trim()!==""&&id.trim()!==ruleId&&/^[1-9][0-9]{0,15}$/.test(version)&&BigInt(version)<=9_007_199_254_740_991n;
+  const query=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!lookup)return undefined;
+    return (await api.automations.getAutomationRule(lookup,{signal})).rule;
+  },[lookup]));
+  const source=query.data?.ruleId===lookup?.ruleId&&query.data?.version===lookup?.version?query.data:undefined;
+  return <details>
+    <summary>{tr("Повторно использовать действие")}</summary>
+    <TextField label={tr("ID правила-шаблона")} value={id} onChange={event=>{setId(event.target.value);setLookup(undefined);}}/>
+    <TextField label={tr("Версия правила-шаблона")} type="number" value={version} onChange={event=>{setVersion(event.target.value);setLookup(undefined);}}/>
+    <Button type="button" variant="secondary" disabled={!valid||pending||query.busy}
+      onClick={()=>setLookup({ruleId:id.trim(),version:BigInt(version)})}>{tr("Загрузить действие")}</Button>
+    <QueryNotice query={query}/>
+    {source&&<>
+      <p>{source.ruleId} · v{source.version.toString()} · {source.taskSubject} · {source.ownerTeamId||source.assigneeEmail} · {tr(actionPriorityLabel(source.taskPriority))} · {source.dueAfterSeconds.toString()} / {source.reminderAfterSeconds.toString()}</p>
+      {source.actionSourceRuleId?<p>{tr("Вложенные шаблоны не поддерживаются.")}</p>:
+        <Button type="button" variant="secondary" disabled={pending||query.busy} onClick={()=>onImport(source)}>{tr("Использовать действие")}</Button>}
+    </>}
+  </details>;
+}
 function scheduleDescription(rule:AutomationRule) {
   const frequency=rule.scheduleCalendarFrequency;
   const repeat=frequency!==AutomationCalendarFrequency.UNSPECIFIED?
@@ -674,6 +707,7 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
     {rule&&<>
       <h3>Опубликованная версия {rule.version.toString()}</h3>
       <p>Название задачи: {rule.taskSubject}</p>
+      {rule.actionSourceRuleId&&<p>Шаблон действия: {rule.actionSourceRuleId} · v{rule.actionSourceVersion.toString()}</p>}
       <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail} ·
         {rule.retired?" Выведено из эксплуатации":rule.enabled?" Активно при публикации":" Отключено при публикации"}</p>
       <p>Срок задачи после начала создания: {rule.dueAfterSeconds.toString()} сек. · Ожидание: {rule.waitAfterSeconds.toString()} сек.</p>
@@ -713,6 +747,7 @@ function revisionFields(rule:AutomationRule):[string,string][] {
   return [
     ["Событие",triggerLabel(rule.trigger)],
     ["Название задачи",rule.taskSubject],
+    ["Шаблон действия",rule.actionSourceRuleId?rule.actionSourceRuleId+" v"+rule.actionSourceVersion.toString():"—"],
     ["Приоритет создаваемой задачи",actionPriorityLabel(rule.taskPriority)],
     ["Ответственный",rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail],
     ["Активность",rule.retired?"Выведено из эксплуатации":rule.enabled?"Активно":"Отключено"],
@@ -927,6 +962,7 @@ function lifecycleInput(rule:AutomationRule,key:string,retire=false):RuleDraftIn
   return {
     ruleId:rule.ruleId,trigger:rule.trigger,enabled:!retire&&!rule.enabled,retired:retire,
     taskSubject:rule.taskSubject,taskPriority:rule.taskPriority,assigneeEmail:rule.assigneeEmail,ownerTeamId:rule.ownerTeamId,dueAfterSeconds:rule.dueAfterSeconds,reminderAfterSeconds:rule.reminderAfterSeconds,
+    actionSourceRuleId:rule.actionSourceRuleId,actionSourceVersion:rule.actionSourceVersion,
     ...(rule.approvalPolicy?{approvalPolicy:rule.approvalPolicy}:{}),
     ...(rule.conditions?{conditions:rule.conditions}:{}),
     waitAfterSeconds:rule.waitAfterSeconds,retryAttemptLimit:rule.retryAttemptLimit,
@@ -1006,6 +1042,7 @@ function DefinitionDependencies({rule}:{rule:AutomationRule}){
     <dl>
       <div><dt>Событие</dt><dd>{triggerLabel(rule.trigger)}</dd></div>
       <div><dt>Разрешённое действие</dt><dd>Activities v2 · создание задачи штатным владельцем</dd></div>
+      {rule.actionSourceRuleId&&<div><dt>Шаблон действия</dt><dd>{rule.actionSourceRuleId} · v{rule.actionSourceVersion.toString()}</dd></div>}
       <div><dt>Исполнитель</dt><dd>{rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail} · {rule.enabled?"активность проверена":"проверка при активации"}</dd></div>
       {destination&&<div><dt>Клиент назначения</dt><dd>{destination} · наличие проверено</dd></div>}
       {rule.waitCalendarId&&<div><dt>Рабочий календарь</dt><dd>{rule.waitCalendarId} · v{rule.waitCalendarVersion.toString()}</dd></div>}
@@ -1178,6 +1215,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [draftVersion,setDraftVersion]=useState<bigint>();
   const [draftCursor,setDraftCursor]=useState("");
   const [subject,setSubject]=useState("");
+  const [actionSource,setActionSource]=useState<ActionSource>();
   const [taskPriority,setTaskPriority]=useState(TaskPriority.HIGH);
   const [assignee,setAssignee]=useState("");
   const [delay,setDelay]=useState("0");
@@ -1301,7 +1339,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setEscalationSlot("0");setEscalationApprover("");setEscalationAfter("3600");
   };
   const reset=()=>{
-    setEditing(undefined);setDraftId(newId());setDraftVersion(undefined);setSubject("");setTaskPriority(TaskPriority.HIGH);setAssignee("");
+    setActionSource(undefined);setEditing(undefined);setDraftId(newId());setDraftVersion(undefined);setSubject("");setTaskPriority(TaskPriority.HIGH);setAssignee("");
     setDelay("0");setReminderDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
     setScheduleAccount(initialScheduleAccountId);setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");setScheduleTimezone("");setScheduleLocalStart("");
     setConditions([]);resetApproval();changedRule();
@@ -1309,6 +1347,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const beginEdit=(rule:AutomationRule,mode:"edit"|"clone"|"restore"="edit",current:AutomationRule=rule)=>{
     setDraftVersion(undefined);
     setEditing(mode==="clone"?undefined:current);setDraftId(mode==="clone"?newId():current.ruleId);setSubject(rule.taskSubject);setTaskPriority(rule.taskPriority||TaskPriority.HIGH);
+    setActionSource(rule.actionSourceRuleId?{ruleId:rule.actionSourceRuleId,version:rule.actionSourceVersion}:undefined);
     setAssignee(rule.ownerTeamId?"team:"+rule.ownerTeamId:rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));setReminderDelay(String(rule.reminderAfterSeconds));
     setExecutionWait(String(rule.waitAfterSeconds));
     setWaitCalendar(rule.waitCalendarId?{id:rule.waitCalendarId,version:rule.waitCalendarVersion}:undefined);
@@ -1509,6 +1548,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           const input:RuleDraftInput={
             ruleId:id,trigger,enabled,
             taskSubject:subject.trim(),taskPriority,assigneeEmail:assignee.startsWith("team:")?"":assignee,ownerTeamId:assignee.startsWith("team:")?assignee.slice(5):"",
+            ...(actionSource?{actionSourceRuleId:actionSource.ruleId,actionSourceVersion:actionSource.version}:{}),
             ...(scheduled?{scheduleAccountId:scheduleAccount.trim(),scheduleStartMillis:BigInt(scheduleMillis),scheduleIntervalSeconds:BigInt(interval),
               ...(calendarSeries?{scheduleCalendarFrequency:calendarFrequency,scheduleCalendarInterval:BigInt(civilInterval),scheduleCalendarCount:BigInt(civilCount),
                 ...(localSeries?{scheduleTimezone:scheduleTimezone.trim(),scheduleLocalStart}:{})}:{})}:{}),
@@ -1615,14 +1655,20 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           </SelectField>
           </div>
           <div id="automation-edit-task" tabIndex={-1}>
-          <TextField label={tr("Название новой задачи")} value={subject} required
+          {actionSource?<><p>{tr("Шаблон действия")}: {actionSource.ruleId} · v{actionSource.version.toString()}</p>
+            <Button type="button" variant="secondary" disabled={pending} onClick={()=>{setActionSource(undefined);changedRule();}}>{tr("Отвязать шаблон")}</Button></>:
+            <ImportActionTemplate key={editing?.ruleId??draftId} ruleId={editing?.ruleId??draftId} pending={pending} locale={locale} onImport={rule=>{
+              setActionSource({ruleId:rule.ruleId,version:rule.version});setSubject(rule.taskSubject);setTaskPriority(rule.taskPriority||TaskPriority.HIGH);
+              setAssignee(rule.ownerTeamId?"team:"+rule.ownerTeamId:rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));setReminderDelay(String(rule.reminderAfterSeconds));changedRule();
+            }}/>}
+          <TextField label={tr("Название новой задачи")} value={subject} required disabled={!!actionSource}
             onChange={e=>{setSubject(e.target.value);changedRule();}}/>
-          <SelectField label={tr("Приоритет создаваемой задачи")} value={taskPriority}
+          <SelectField label={tr("Приоритет создаваемой задачи")} value={taskPriority} disabled={!!actionSource}
             onChange={e=>{setTaskPriority(Number(e.target.value) as TaskPriority);changedRule();}}>
             {[TaskPriority.LOW,TaskPriority.NORMAL,TaskPriority.HIGH,TaskPriority.URGENT].map(value=>
               <option key={value} value={value}>{tr(actionPriorityLabel(value))}</option>)}
           </SelectField>
-          <SelectField label={tr("Назначить сотруднику или команде")} value={assignee}
+          <SelectField label={tr("Назначить сотруднику или команде")} value={assignee} disabled={!!actionSource}
             onChange={e=>{setAssignee(e.target.value);changedRule();}}>
             <option value="">{tr("Выберите исполнителя")}</option>
             {eligible.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
@@ -1632,10 +1678,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <QueryNotice query={members}/>
           <QueryNotice query={teams}/>
           <TextField label={tr("Срок после начала создания задачи (секунды; 0 — без срока)")}
-            type="number" value={delay} required
+            type="number" value={delay} required disabled={!!actionSource}
             onChange={e=>{setDelay(e.target.value);changedRule();}}/>
           <TextField label={tr("Напоминание после начала создания задачи (секунды; 0 — без напоминания)")}
-            type="number" value={reminderDelay} required
+            type="number" value={reminderDelay} required disabled={!!actionSource}
             onChange={e=>{setReminderDelay(e.target.value);changedRule();}}/>
           </div>
           {trigger===AutomationTrigger.TASK_OVERDUE&&<p>{tr("Одна задача на каждый эпизод просрочки. Перенос срока создаёт новый эпизод; редактирование правила само по себе не повторяет запуск. Завершённые задачи не запускают правило.")}</p>}

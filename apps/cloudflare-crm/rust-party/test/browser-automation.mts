@@ -295,6 +295,17 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await expect(page.getByLabel("Приоритет создаваемой задачи",{exact:true})).toHaveValue(String(TaskPriority.URGENT));
    await expect(page.getByLabel("Назначить сотруднику или команде",{exact:true})).toHaveValue(automationOwner);
    await expect(page.getByLabel("Напоминание после начала создания задачи (секунды; 0 — без напоминания)",{exact:true})).toHaveValue("1800");
+   await page.getByText("Повторно использовать действие",{exact:true}).click();
+   await page.getByLabel("ID правила-шаблона",{exact:true}).fill(autoRuleId);
+   await page.getByLabel("Версия правила-шаблона",{exact:true}).fill("1");
+   await page.getByRole("button",{name:"Загрузить действие",exact:true}).click();
+   await page.getByRole("button",{name:"Использовать действие",exact:true}).click();
+   await expect(page.getByLabel("Название новой задачи",{exact:true})).toBeDisabled();
+   await expect(page.getByLabel("Название новой задачи",{exact:true})).toHaveValue(autoTitle);
+   await expect(page.getByLabel("Приоритет создаваемой задачи",{exact:true})).toHaveValue(String(TaskPriority.URGENT));
+   await expect(page.getByLabel("Назначить сотруднику или команде",{exact:true})).toHaveValue(automationOwner);
+   await page.getByRole("button",{name:"Отвязать шаблон",exact:true}).click();
+   await expect(page.getByLabel("Название новой задачи",{exact:true})).toBeEnabled();
    await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle+" clone");
    await page.getByText("Повторно использовать опубликованную группу",{exact:true}).click();
    await page.getByLabel("ID исходного правила",{exact:true}).fill(autoRuleId);

@@ -1579,7 +1579,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const baseRule={trigger:3,enabled:true,taskSubject:"W8 typed condition",assigneeEmail:person,dueAfterSeconds:0n};
    const predicate={field:1,operator:1,textOperand:accountId};
    const sourceRuleId="w10-reusable-"+suffix;
-   const sourceRule={...baseRule,ruleId:sourceRuleId,taskSubject:"W10 reusable source",enabled:false,conditions:{anyOf:[{allOf:[predicate]}]}};
+   const sourceRule={...baseRule,ruleId:sourceRuleId,taskSubject:"W10 reusable source",taskPriority:TaskPriority.URGENT,dueAfterSeconds:600n,reminderAfterSeconds:120n,enabled:false,conditions:{anyOf:[{allOf:[predicate]}]}};
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...sourceRule,precondition:key("source-v1")})).status,200);
    const pin={ruleId:sourceRuleId,version:1n,groupNumber:1};
    const badRuleId="w10-invalid-source-"+suffix;
@@ -1592,7 +1592,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      const ruleId="w8-condition-"+label+"-"+suffix;
      const conditions={anyOf:[{allOf:[{...predicate,textOperand}],...(label==="yes"?{source:pin}:{})},
        ...(label==="yes"?[{allOf:[{...predicate,textOperand:"different-account"},{...predicate,textOperand:accountId}]}]:[])]};
-     const put={...baseRule,ruleId,conditions,precondition:key(label)};
+     const put={...baseRule,ruleId,conditions,precondition:key(label),...(label==="yes"?{
+       actionSourceRuleId:sourceRuleId,actionSourceVersion:1n,taskSubject:sourceRule.taskSubject,taskPriority:sourceRule.taskPriority,
+       dueAfterSeconds:sourceRule.dueAfterSeconds,reminderAfterSeconds:sourceRule.reminderAfterSeconds
+     }:{})};
      const saved=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
      assert.equal(saved.status,200,formatRpcFailure(saved));
      const read=await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId});
@@ -1604,11 +1607,18 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(pinned.body.rule?.conditions?.anyOf[0]?.source?.ruleId,pin.ruleId);
    assert.equal(pinned.body.rule?.conditions?.anyOf[0]?.source?.version,pin.version);
    assert.equal(pinned.body.rule?.conditions?.anyOf[0]?.source?.groupNumber,pin.groupNumber);
+   assert.equal(pinned.body.rule?.actionSourceRuleId,sourceRuleId);assert.equal(pinned.body.rule?.actionSourceVersion,1n);
+   const actionCandidate={...sourceRule,ruleId:badRuleId,actionSourceRuleId:sourceRuleId,actionSourceVersion:1n};
+   for(const candidate of [{...actionCandidate,taskSubject:"Tampered action"},{...actionCandidate,actionSourceVersion:99n},
+     {...actionCandidate,actionSourceRuleId:badRuleId},{...actionCandidate,actionSourceRuleId:yes}]){
+     assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{baseVersion:0n,candidate})).status,400);
+   }
+   assert.ok([400,403].includes((await fixtureRpcError(dispatch,automation.previewAutomationDraft,tenantB,{baseVersion:0n,candidate:actionCandidate})).status));
    assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
      baseVersion:0n,candidate:{...baseRule,ruleId:badRuleId,conditions:{anyOf:[{source:{ruleId:yes,version:1n,groupNumber:1},allOf:[predicate]}]}}
    })).status,400);
    const changed=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
-     ...sourceRule,conditions:{anyOf:[{allOf:[{...predicate,textOperand:"different-account"}]}]},precondition:{...key("source-v2"),expectedVersion:1n}
+     ...sourceRule,taskSubject:"W10 changed reusable source",taskPriority:TaskPriority.LOW,dueAfterSeconds:0n,reminderAfterSeconds:0n,conditions:{anyOf:[{allOf:[{...predicate,textOperand:"different-account"}]}]},precondition:{...key("source-v2"),expectedVersion:1n}
    });
    assert.equal(changed.status,200,formatRpcFailure(changed));
    assert.equal(changed.body.rule?.version,2n);
@@ -1654,6 +1664,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(simulatedYes.body.actionPlanned,true);
    assert.equal(simulatedNo.body.actionPlanned,false);
    assert.equal(simulatedYes.body.conditionOutcome,1);
+   assert.equal(simulatedYes.body.taskSubject,sourceRule.taskSubject);
+   assert.equal(simulatedYes.body.taskPriority,TaskPriority.URGENT);
+   assert.equal(simulatedYes.body.dueAfterSeconds,600n);assert.equal(simulatedYes.body.reminderAfterSeconds,120n);
    assert.equal(simulatedNo.body.conditionOutcome,2);
    assert.deepEqual((await fixtureRpc(dispatch,automation.simulateAutomationRule,admin,{
      ruleId:yes,version:1n,deal:{dealId,accountId,sourceVersion:1n}
@@ -1677,6 +1690,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(simulatedYes.body.conditionEvidence,matched.conditionEvidence);
    assert.deepEqual(simulatedNo.body.conditionEvidence,skipped.conditionEvidence);
    assert.equal(matched.status,2);
+   const pinnedTask=(await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:matched.taskId})).body.task;
+   assert.equal(pinnedTask?.subject,sourceRule.taskSubject);assert.equal(pinnedTask?.priority,TaskPriority.URGENT);
+   assert.ok(pinnedTask?.dueAt&&pinnedTask.reminderAt);
+   assert.equal(pinnedTask.dueAt.seconds-pinnedTask.reminderAt.seconds,480n);
+   const actionSnapshot=await sql("SELECT json_extract(state,'$.action_source_rule_id') id,json_extract(state,'$.action_source_version') version FROM crm_activity_automation_rule_versions WHERE tenant=? AND rule_id=? AND version=1","tenant-a",yes);
+   assert.deepEqual(actionSnapshot.map(row=>[row.id,row.version]),[[sourceRuleId,1]]);
    const intentEvidence=await sql("SELECT run_request_digest,requested_by,original_request_id,created_at_unix_millis,completed_at_unix_millis FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",yes,dealId);
    assert.equal(intentEvidence.length,1);
    assert.match(matched.originalIntentDigest,/^[a-f0-9]{64}$/);
