@@ -155,6 +155,12 @@ message AutomationConditionGroup {
   // Optional exact published native condition group; all_of is its verified
   // immutable snapshot. No nested references or mutable-head execution.
   AutomationConditionGroupSource source = 2;
+  // First fully matched group wins; omitted fields inherit the base Task.
+  AutomationConditionTaskAction task_action = 3;
+}
+message AutomationConditionTaskAction {
+  string subject = 1;
+  TaskPriority priority = 2;
 }
 message AutomationConditions {
   // New definitions: at most 16 groups, 16 predicates per group, 64 total.

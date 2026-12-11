@@ -97,6 +97,36 @@ pub struct ConditionGroup {
     pub all_of: Vec<ConditionPredicate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ConditionGroupSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_action: Option<ConditionTaskAction>,
+}
+
+/// Bounded decision-table output. Missing fields inherit the rule's original
+/// action. All effects still use the same Task owner, lease and receipt.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ConditionTaskAction {
+    pub subject: String,
+    pub priority: Option<ConditionTaskPriority>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConditionTaskPriority {
+    Low,
+    Normal,
+    High,
+    Urgent,
+}
+
+impl From<ConditionTaskPriority> for TaskPriority {
+    fn from(value: ConditionTaskPriority) -> Self {
+        match value {
+            ConditionTaskPriority::Low => Self::Low,
+            ConditionTaskPriority::Normal => Self::Normal,
+            ConditionTaskPriority::High => Self::High,
+            ConditionTaskPriority::Urgent => Self::Urgent,
+        }
+    }
 }
 
 /// Exact published native group, with predicates materialized in the caller.
@@ -499,6 +529,14 @@ impl RuleConditions {
                     || source.group_number <= 0)
             {
                 return Err(invalid("ACTIVITIES_AUTOMATION_GROUP_SOURCE_INVALID"));
+            }
+            if let Some(action) = &group.task_action
+                && ((action.subject.is_empty() && action.priority.is_none())
+                    || action.subject.trim() != action.subject
+                    || action.subject.len() > 240
+                    || action.subject.chars().any(char::is_control))
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_BRANCH_ACTION_INVALID"));
             }
             for predicate in &group.all_of {
                 predicate.validate()?;
@@ -1016,6 +1054,15 @@ impl AutomationRule {
                 conditions.evaluate(&account_id, deal_id.as_deref(), source_version, change)
             },
         );
+        // First fully matched group in the published order wins. False and
+        // unknown groups never select an action; no second effect is planned.
+        let action = self.conditions.as_ref().and_then(|conditions| {
+            condition_evidence
+                .iter()
+                .position(|group| group.iter().all(|value| *value == ConditionOutcome::Matched))
+                .and_then(|index| conditions.any_of.get(index))
+                .and_then(|group| group.task_action.as_ref())
+        });
         Ok(Some(PlannedAutomationTask {
             idempotency_key: task_id.as_str().to_owned(),
             task_id,
@@ -1023,9 +1070,13 @@ impl AutomationRule {
             source_version,
             account_id,
             deal_id,
-            subject: self.task_subject.clone(),
+            subject: action
+                .filter(|value| !value.subject.is_empty())
+                .map_or_else(|| self.task_subject.clone(), |value| value.subject.clone()),
             target: self.target.clone(),
-            priority: self.priority,
+            priority: action
+                .and_then(|value| value.priority)
+                .map_or(self.priority, TaskPriority::from),
             due_after_seconds: self.due_after_seconds,
             condition_outcome,
             condition_evidence,
@@ -1172,6 +1223,7 @@ mod tests {
             rule.conditions = Some(RuleConditions {
                 any_of: vec![ConditionGroup {
                     source: None,
+                    task_action: None,
                     all_of: vec![ConditionPredicate {
                         field,
                         operator: ConditionOperator::Equal,
@@ -1191,6 +1243,54 @@ mod tests {
             }
         }
         rule.trigger = AutomationTrigger::DealCreated;
+        assert!(rule.validate().is_err());
+    }
+
+    #[test]
+    fn decision_table_selects_first_matched_action_and_inherits_default() {
+        let source = interaction();
+        let mut rule = rule(AutomationTrigger::InteractionCreated);
+        let group = |operand: &str, subject: &str, priority| ConditionGroup {
+            source: None,
+            task_action: Some(ConditionTaskAction {
+                subject: subject.into(),
+                priority,
+            }),
+            all_of: vec![ConditionPredicate {
+                field: ConditionField::InteractionKind,
+                operator: ConditionOperator::Equal,
+                text_operand: Some(operand.into()),
+                integer_operand: None,
+                negate: false,
+            }],
+        };
+        rule.conditions = Some(RuleConditions {
+            any_of: vec![
+                group("meeting", "Wrong branch", Some(ConditionTaskPriority::Low)),
+                group("call", "First call", Some(ConditionTaskPriority::Urgent)),
+                group("call", "Second call", Some(ConditionTaskPriority::Normal)),
+            ],
+        });
+        let plan = rule
+            .plan(AutomationSource::InteractionCreated(&source), 20)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.subject, "First call");
+        assert_eq!(plan.priority, TaskPriority::Urgent);
+        assert_eq!(plan.condition_outcome, ConditionOutcome::Matched);
+        let groups = &mut rule.conditions.as_mut().unwrap().any_of;
+        groups[1].task_action = None;
+        let inherited = rule
+            .plan(AutomationSource::InteractionCreated(&source), 20)
+            .unwrap()
+            .unwrap();
+        assert_eq!(inherited.subject, rule.task_subject);
+        assert_eq!(inherited.priority, rule.priority);
+        assert_eq!(inherited.task_id, plan.task_id);
+        rule.conditions.as_mut().unwrap().any_of[1].task_action = Some(ConditionTaskAction {
+            subject: String::new(),
+            priority: None,
+        });
         assert!(rule.validate().is_err());
     }
 
@@ -1326,6 +1426,7 @@ mod tests {
             any_of: vec![ConditionGroup {
                 all_of: predicates,
                 source: None,
+                task_action: None,
             }],
         };
         let evaluate = |rule: &AutomationRule| {
@@ -1434,6 +1535,7 @@ mod tests {
         let mut conditions = RuleConditions {
             any_of: vec![ConditionGroup {
                 source: None,
+                task_action: None,
                 all_of: vec![account.clone(), missing_deal.clone()],
             }],
         };
@@ -1448,6 +1550,7 @@ mod tests {
         );
         conditions.any_of.push(ConditionGroup {
             source: None,
+            task_action: None,
             all_of: vec![account, version],
         });
         assert_eq!(
@@ -1467,6 +1570,7 @@ mod tests {
         rule.conditions = Some(RuleConditions {
             any_of: vec![ConditionGroup {
                 source: None,
+                task_action: None,
                 all_of: vec![
                     ConditionPredicate {
                         field: ConditionField::PreviousHealthScore,
@@ -1615,6 +1719,7 @@ mod tests {
         rule.conditions = Some(RuleConditions {
             any_of: vec![ConditionGroup {
                 source: None,
+                task_action: None,
                 all_of: vec![ConditionPredicate {
                     field: ConditionField::PreviousQueueId,
                     operator: ConditionOperator::Equal,
@@ -1654,6 +1759,7 @@ mod tests {
         rule.conditions = Some(RuleConditions {
             any_of: vec![ConditionGroup {
                 source: None,
+                task_action: None,
                 all_of: vec![
                     ConditionPredicate {
                         field: ConditionField::PreviousStageId,

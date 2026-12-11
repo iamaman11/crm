@@ -6,7 +6,7 @@ use super::*;
 use crate::activity_automation as automation;
 use crm_activities::automation::{
     ConditionField, ConditionGroup, ConditionGroupSource, ConditionOperator, ConditionOutcome,
-    ConditionPredicate, RuleConditions,
+    ConditionPredicate, ConditionTaskAction, ConditionTaskPriority, RuleConditions,
 };
 
 impl auto_wire::AutomationService for AutomationV2Service {
@@ -1099,6 +1099,24 @@ impl AutomationV2Service {
             }
             groups.push(ConditionGroup {
                 all_of: predicates,
+                task_action: group
+                    .task_action
+                    .as_option()
+                    .map(|action| {
+                        let priority = match action.priority {
+                            buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_UNSPECIFIED) => None,
+                            buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_LOW) => Some(ConditionTaskPriority::Low),
+                            buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_NORMAL) => Some(ConditionTaskPriority::Normal),
+                            buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_HIGH) => Some(ConditionTaskPriority::High),
+                            buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_URGENT) => Some(ConditionTaskPriority::Urgent),
+                            _ => return Err(invalid()),
+                        };
+                        Ok(ConditionTaskAction {
+                            subject: action.subject.clone(),
+                            priority,
+                        })
+                    })
+                    .transpose()?,
                 source: group.source.as_option().map(|source| ConditionGroupSource {
                     rule_id: source.rule_id.clone(),
                     version: source.version,
@@ -1125,6 +1143,21 @@ impl AutomationV2Service {
                     .any_of
                     .into_iter()
                     .map(|group| auto_wire::AutomationConditionGroup {
+                        task_action: group
+                            .task_action
+                            .map(|action| auto_wire::AutomationConditionTaskAction {
+                                subject: action.subject,
+                                priority: match action.priority {
+                                    None => task_wire::TaskPriority::TASK_PRIORITY_UNSPECIFIED,
+                                    Some(ConditionTaskPriority::Low) => task_wire::TaskPriority::TASK_PRIORITY_LOW,
+                                    Some(ConditionTaskPriority::Normal) => task_wire::TaskPriority::TASK_PRIORITY_NORMAL,
+                                    Some(ConditionTaskPriority::High) => task_wire::TaskPriority::TASK_PRIORITY_HIGH,
+                                    Some(ConditionTaskPriority::Urgent) => task_wire::TaskPriority::TASK_PRIORITY_URGENT,
+                                }
+                                .into(),
+                                ..Default::default()
+                            })
+                            .into(),
                         source: group
                             .source
                             .map(|source| auto_wire::AutomationConditionGroupSource {

@@ -264,6 +264,10 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Источник":["Source","Źródło"],
   "Копировать ветвь":["Copy branch","Kopiuj gałąź"],
   "Удалить ветвь":["Remove branch","Usuń gałąź"],
+  "Название задачи ветви":["Branch task title","Tytuł zadania gałęzi"],
+  "Приоритет задачи ветви":["Branch task priority","Priorytet zadania gałęzi"],
+  "Как в правиле":["Inherit rule","Jak w regule"],
+  "Выполняется действие первой совпавшей ветви; пустые параметры наследуются из правила.":["The first matching branch selects the action; empty fields inherit from the rule.","Pierwsza pasująca gałąź wybiera działanie; puste pola są dziedziczone z reguły."],
   "Переместить ветвь":["Move branch","Przenieś gałąź"],
   "раньше":["earlier","wcześniej"],
   "позже":["later","później"],
@@ -595,11 +599,12 @@ function parseRunResource(resourceId:string) {
 
 type ConditionDraft={field:Field;operator:Op;value:string;negate:boolean};
 type GroupSource={ruleId:string;version:bigint;groupNumber:number};
-type GroupDraft={predicates:ConditionDraft[];source?:GroupSource};
+type GroupDraft={predicates:ConditionDraft[];source?:GroupSource;taskSubject?:string;taskPriority?:TaskPriority};
 const groupDraft=(group:NonNullable<AutomationRule["conditions"]>["anyOf"][number]):GroupDraft=>({
   predicates:group.allOf.map(predicate=>({field:predicate.field,operator:predicate.operator,
     value:predicate.textOperand??predicate.integerOperand?.toString()??"",negate:predicate.negate})),
-  ...(group.source?{source:{ruleId:group.source.ruleId,version:group.source.version,groupNumber:group.source.groupNumber}}:{})
+  ...(group.source?{source:{ruleId:group.source.ruleId,version:group.source.version,groupNumber:group.source.groupNumber}}:{}),
+  ...(group.taskAction?{taskSubject:group.taskAction.subject,taskPriority:group.taskAction.priority}:{})
 });
 const sourceLabel=(source:GroupSource,locale="ru-RU")=>source.ruleId+" · v"+source.version.toString()+" · "+processText(locale,"группа")+" "+source.groupNumber;
 const newPredicate=():ConditionDraft=>({field:Field.ACCOUNT_ID,operator:Op.EQUAL,value:"",negate:false});
@@ -727,7 +732,8 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
       <p>Повторы: {rule.retryAttemptLimit===0n?"5":rule.retryAttemptLimit.toString()} · Базовая задержка:
         {" "}{rule.retryDelaySeconds===0n?"5":rule.retryDelaySeconds.toString()} сек.</p>
       {rule.conditions?<ol>{rule.conditions.anyOf.map((group,index)=><li key={index}>
-        Группа ИЛИ {index+1}{group.source&&<p>Источник: {sourceLabel(group.source)}</p>}<ul>{group.allOf.map((predicate,position)=><li key={position}>
+        Группа ИЛИ {index+1}{group.source&&<p>Источник: {sourceLabel(group.source)}</p>}
+        {group.taskAction&&<p>Действие ветви: {group.taskAction.subject||"Как в правиле"} · {group.taskAction.priority?actionPriorityLabel(group.taskAction.priority):"Как в правиле"}</p>}<ul>{group.allOf.map((predicate,position)=><li key={position}>
           {conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate)}
         </li>)}</ul>
       </li>)}</ol>:<p>Без дополнительных условий.</p>}
@@ -759,7 +765,7 @@ function metadataDescription(rule:AutomationRule):string{
 function revisionFields(rule:AutomationRule):[string,string][] {
   const conditions=rule.conditions?.anyOf.map(group=>
     (group.source?"["+sourceLabel(group.source)+"] ":"")+group.allOf.map(predicate=>
-    conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate)).join(" И ")).join(" ИЛИ ")??"Без условий";
+    conditionDescription(predicate.field,predicate.operator,predicate.textOperand??predicate.integerOperand?.toString()??"",predicate.negate)).join(" И ")+(group.taskAction?" → "+(group.taskAction.subject||"Как в правиле")+" / "+(group.taskAction.priority?actionPriorityLabel(group.taskAction.priority):"Как в правиле"):"")).join(" ИЛИ ")??"Без условий";
   const approval=rule.approvalPolicy;
   return [
     ["Событие",triggerLabel(rule.trigger)],
@@ -914,6 +920,7 @@ function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,pending,locale}:{d
           onDrop={event=>{const from=dragged.current;dragged.current=undefined;if(from===undefined||pending)return;event.preventDefault();move(from,i);}}>
           <p>{tr("Ветвь ИЛИ")} {i+1}: {group.predicates.length} {tr("условий И")}</p>
           {group.source&&<p>{tr("Источник")}: {sourceLabel(group.source,locale)}</p>}
+          {(group.taskSubject||group.taskPriority)?<p>{tr("Название задачи ветви")}: {group.taskSubject||tr("Как в правиле")} · {group.taskPriority?tr(actionPriorityLabel(group.taskPriority)):tr("Как в правиле")}</p>:null}
           <ul aria-label={tr("Условия ветви")+" "+(i+1)}>{group.predicates.map((predicate,j)=><li key={j}>
             {conditionDescription(predicate.field,predicate.operator,predicate.value,predicate.negate,locale)}
           </li>)}</ul>
@@ -1592,7 +1599,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             dueAfterSeconds:BigInt(seconds),reminderAfterSeconds:BigInt(reminderSeconds),waitAfterSeconds:BigInt(executionSeconds),
             retryAttemptLimit:BigInt(attempts),retryDelaySeconds:BigInt(backoff),
             ...(executionSeconds>0&&waitCalendar?{waitCalendarId:waitCalendar.id,waitCalendarVersion:waitCalendar.version}:{}),
-            ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({...(group.source?{source:group.source}:{}),allOf:group.predicates.map(predicate=>({
+            ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({...(group.source?{source:group.source}:{}),...((group.taskSubject?.trim()||group.taskPriority)?{taskAction:{subject:group.taskSubject?.trim()??"",priority:group.taskPriority??TaskPriority.UNSPECIFIED}}:{}),allOf:group.predicates.map(predicate=>({
               field:predicate.field,operator:predicate.operator,negate:predicate.negate,
               ...(presence(predicate.operator)?{}:integerField(predicate.field)?
                 {integerOperand:BigInt(predicate.value)}:{textOperand:predicate.value.trim()})
@@ -1801,10 +1808,19 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               onImport={group=>{setConditions(old=>[...old,group]);changedRule();}}/>
             {conditions.map((group,groupIndex)=><fieldset key={groupIndex} style={{minInlineSize:0}}>
               <legend>{tr("Группа")} {groupIndex+1}</legend>
+              <p>{tr("Выполняется действие первой совпавшей ветви; пустые параметры наследуются из правила.")}</p>
+              <TextField label={tr("Название задачи ветви")} value={group.taskSubject??""}
+                onChange={event=>{setConditions(old=>old.map((g,i)=>i===groupIndex?{...g,taskSubject:event.target.value}:g));changedRule();}}/>
+              <SelectField label={tr("Приоритет задачи ветви")} value={group.taskPriority??TaskPriority.UNSPECIFIED}
+                onChange={event=>{setConditions(old=>old.map((g,i)=>i===groupIndex?{...g,taskPriority:Number(event.target.value) as TaskPriority}:g));changedRule();}}>
+                <option value={TaskPriority.UNSPECIFIED}>{tr("Как в правиле")}</option>
+                {[TaskPriority.LOW,TaskPriority.NORMAL,TaskPriority.HIGH,TaskPriority.URGENT].map(value=>
+                  <option key={value} value={value}>{tr(actionPriorityLabel(value))}</option>)}
+              </SelectField>
               {group.source?<><p>Закреплённый источник: {sourceLabel(group.source)}</p>
                 <ul>{group.predicates.map((predicate,index)=><li key={index}>{conditionDescription(predicate.field,predicate.operator,predicate.value,predicate.negate,locale)}</li>)}</ul>
                 <Button type="button" variant="secondary" disabled={pending} onClick={()=>{
-                  setConditions(old=>old.map((g,i)=>i===groupIndex?{predicates:g.predicates}:g));changedRule();
+                  setConditions(old=>old.map((g,i)=>i===groupIndex?{predicates:g.predicates,...(g.taskSubject!==undefined?{taskSubject:g.taskSubject}:{}),...(g.taskPriority!==undefined?{taskPriority:g.taskPriority}:{})}:g));changedRule();
                 }}>{tr("Отвязать и редактировать")}</Button>
               </>:<>{group.predicates.map((predicate,predicateIndex)=>{
                 const update=(patch:Partial<ConditionDraft>)=>{

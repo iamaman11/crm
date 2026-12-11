@@ -1820,6 +1820,40 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request)).body.receipt?.replayed,true);
    }
 
+   // First-match decision table must select the exact original Task effect in
+   // preview and execution, with stable replay and no effect from later matches.
+   const decisionId="w10-decision-table-"+suffix;
+   const branch=(textOperand:string,subject:string,priority:1|2|3|4)=>({
+     allOf:[{field:AutomationConditionField.INTERACTION_KIND,operator:AutomationConditionOperator.EQUAL,textOperand}],
+     taskAction:{subject,priority}
+   });
+   const decisionRule={...baseRule,ruleId:decisionId,trigger:AutomationTrigger.INTERACTION_CREATED,
+     conditions:{anyOf:[branch("meeting","Not selected",1),branch("call","First selected "+suffix,4),branch("call","Later match",2)]}};
+   const decisionWrite=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...decisionRule,precondition:key("decision-table-rule")
+   });
+   assert.equal(decisionWrite.status,200,formatRpcFailure(decisionWrite));
+   const decisionBefore=await simulationCounts();
+   const decisionPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:decisionId,version:1n,interactionId:sourceId});
+   assert.equal(decisionPreview.status,200,formatRpcFailure(decisionPreview));
+   assert.equal(decisionPreview.body.taskSubject,"First selected "+suffix);
+   assert.equal(decisionPreview.body.taskPriority,4);
+   assert.deepEqual(await simulationCounts(),decisionBefore);
+   const decisionRequest={ruleId:decisionId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("decision-table-run")};
+   const decisionRun=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,decisionRequest);
+   assert.equal(decisionRun.status,200,formatRpcFailure(decisionRun));
+   assert.equal(decisionRun.body.run?.status,2);
+   const decisionTaskId=decisionRun.body.run?.taskId;
+   assert.ok(decisionTaskId);
+   const decisionTasks=await sql("SELECT state FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",decisionTaskId);
+   assert.equal(decisionTasks.length,1);
+   const decisionState=JSON.parse(String(decisionTasks[0]?.state));
+   assert.equal(decisionState.subject,decisionPreview.body.taskSubject);
+   assert.equal(decisionState.priority,"urgent");
+   assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,decisionRequest)).body.receipt?.replayed,true);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",decisionTaskId))[0]?.n,1);
+   console.log(JSON.stringify({event:"crm.native-w10-decision-table",result:"PASS",first_match:true,preview_parity:true,one_effect:true,replay:true}));
+
    // Empty tenants must not delay a signed Deal/Task effect. Then turn
    // these local-only fixtures into active-rule tenants to cross a real page.
    const prefix="000-w8-cursor-"+suffix+"-";
