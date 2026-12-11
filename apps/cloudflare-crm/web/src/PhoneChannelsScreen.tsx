@@ -150,14 +150,19 @@ function ThreadDetail({sourceId,threadId,recordId,refresh,identity,admin}:{sourc
       <PhoneCaseLink thread={thread} admin={admin} refresh={reload}/>
       <PhoneReadMarker thread={thread} refresh={reload}/>
       <Button variant="secondary" onClick={()=>{void reload().catch(()=>{});}}>Обновить историю</Button>
-      {recordId&&<><h3>Найденное сообщение</h3><QueryNotice query={hit}/>
+      {recordId&&<section aria-label="Найденное сообщение"><h3>Найденное сообщение</h3><QueryNotice query={hit}/>
         {!hit.busy&&!hit.error&&!hit.stale&&hit.data?.entries.map(item=><TimelineItem key={item.entryId} entry={item} identity={identity} admin={admin} refresh={reload}/>)}
-        {!hit.busy&&!hit.error&&hit.data?.entries.length===0&&<p>Сообщение недоступно.</p>}</>}
-      <h3>Записи диалога</h3><p>По времени события или постановки ответа в очередь.</p><QueryNotice query={query}/>
-      {!query.busy&&!query.error&&!query.stale&&query.data?.entries.filter(item=>!hit.data?.entries.some(found=>found.entryId===item.entryId)).map(item=><TimelineItem key={item.entryId} entry={item} identity={identity} admin={admin} refresh={reload}/>)}
-      {!query.busy&&!query.error&&query.data?.entries.length===0&&<p>Нет наблюдаемых записей.</p>}
-      <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy} onFirst={()=>setCursor("")}
-        onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+        {!hit.busy&&!hit.error&&hit.data?.entries.length===0&&<p>Сообщение недоступно.</p>}</section>}
+      <section aria-label="Записи диалога" aria-busy={query.busy||!!recordId&&hit.busy}>
+        <h3>Записи диалога</h3><p>По времени события или постановки ответа в очередь.</p><QueryNotice query={query}/>
+        {/* The exact read resolves provider aliases to canonical entry IDs. Wait
+            before mounting history rows so a selected record cannot move between
+            two component instances while the user is opening its controls. */}
+        {(!recordId||!hit.busy)&&!query.busy&&!query.error&&!query.stale&&query.data?.entries.filter(item=>!hit.data?.entries.some(found=>found.entryId===item.entryId)).map(item=><TimelineItem key={item.entryId} entry={item} identity={identity} admin={admin} refresh={reload}/>)}
+        {!query.busy&&!query.error&&query.data?.entries.length===0&&<p>Нет наблюдаемых записей.</p>}
+        <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy||!!recordId&&hit.busy} onFirst={()=>setCursor("")}
+          onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+      </section>
       {thread.channel===C.SMS&&<SmsReplyComposer thread={thread} refresh={reload}/>}
     </>}
     {!detail.busy&&!thread&&<p>Диалог недоступен по текущим правам.</p>}
