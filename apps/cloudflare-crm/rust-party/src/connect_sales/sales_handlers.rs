@@ -3525,6 +3525,77 @@ impl sale_wire::DealService for SalesV2Service {
         let input = req.to_owned_message();
         let id = Self::id(&input.deal_id)?;
         let (key, version) = wire_precondition(input.precondition.as_option(), false)?;
+        if let Some(change) = input.buyer_change.as_option() {
+            if input.name.as_option().is_some()
+                || input.amount.as_option().is_some()
+                || input.probability_basis_points.is_some()
+                || input.primary_contact_id.as_option().is_some()
+                || input.expected_close_date.as_option().is_some()
+                || input.use_stage_probability
+                || input.forecast_category.is_some()
+                || input.owner.as_option().is_some()
+                || input.team_distribution.as_option().is_some()
+            {
+                return Err(ConnectError::invalid_argument(
+                    "buyer change must be standalone",
+                ));
+            }
+            use crm_sales::DealBuyerRole as Domain;
+            use sale_wire::DealBuyerRole as Wire;
+            let role = match change.role {
+                None => None,
+                Some(value) if value == Wire::DEAL_BUYER_ROLE_CONTACT => Some(Domain::Contact),
+                Some(value) if value == Wire::DEAL_BUYER_ROLE_DECISION_MAKER => {
+                    Some(Domain::DecisionMaker)
+                }
+                Some(value) if value == Wire::DEAL_BUYER_ROLE_INFLUENCER => {
+                    Some(Domain::Influencer)
+                }
+                Some(value) if value == Wire::DEAL_BUYER_ROLE_CHAMPION => Some(Domain::Champion),
+                Some(value) if value == Wire::DEAL_BUYER_ROLE_PROCUREMENT => {
+                    Some(Domain::Procurement)
+                }
+                _ => return Err(ConnectError::invalid_argument("invalid buyer role")),
+            };
+            let saved = sales_deals::set_buyer(
+                sales_deals::BuyerInput {
+                    expected_version: version.unwrap_or_default(),
+                    party_id: Self::id(&change.party_id)?,
+                    role,
+                    relationship_id: change.relationship_id.clone(),
+                    relationship_version: change.relationship_version,
+                },
+                &key,
+                &self.d1()?,
+                &self.tenant,
+                &id,
+                sales_deals::DealMutationContext {
+                    actor: &self.actor,
+                    trace: &self.request_id,
+                    admin: self.admin,
+                },
+            )
+            .await
+            .map_err(|_| {
+                diagnostics::mutation_preparation_failure("UpdateDeal", &self.request_id)
+            })?
+            .map_err(|failure| {
+                diagnostics::mutation_error("UpdateDeal", &self.request_id, failure)
+            })?;
+            return RpcResponse::ok(sale_wire::UpdateDealResponse {
+                deal: Some(Self::convert(&saved.deal)?).into(),
+                receipt: Some(diagnostics::receipt(
+                    "UpdateDeal",
+                    &self.request_id,
+                    saved.original_request_id.as_deref(),
+                    saved.deal.version(),
+                    saved.replayed,
+                    saved.d1_statement_changes,
+                ))
+                .into(),
+                ..Default::default()
+            });
+        }
         let (name, clear_name) = match input.name.as_option() {
             None => (None, None),
             Some(patch) => match patch.operation.as_ref() {

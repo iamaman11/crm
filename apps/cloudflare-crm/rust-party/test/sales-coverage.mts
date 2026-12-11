@@ -5,7 +5,10 @@ import { MemberRole, MemberService } from "../../../../packages/client/gen/crm/a
 import { AccountService, AccountPartyRole } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
-import { OpportunityTeamRole, SalesRoutingSource } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import { OpportunityTeamRole, SalesRoutingSource, DealBuyerRole } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {PartyRelationshipService,RelationshipStatus} from "../../../../packages/client/gen/crm/party_relationships/v2/relationship_pb.js";
+import {chromium} from "playwright";
+import {expect} from "playwright/test";
 import { decodeFixtureDetail, dispatchFixtureRpc, fixtureRpc, fixtureRpcError } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
@@ -141,8 +144,8 @@ export async function verifySalesCoverage({dispatch,sql,accountId,admin,viewer,t
 
 // Separate signed tenant and catalog: two explicitly classified business
 // territories, not inferred geographic coordinates or a geocoding service.
-export async function verifyTerritoryBoundary({dispatch,sql,admin,viewer,tenantB,tenant,adminEmail,viewerEmail,sourceSha}:
-  Omit<CoverageFixture,"accountId">&{tenant:string;adminEmail:string;viewerEmail:string;sourceSha:string}){
+export async function verifyTerritoryBoundary({dispatch,sql,admin,viewer,tenantB,tenant,adminEmail,viewerEmail,sourceSha,base}:
+  Omit<CoverageFixture,"accountId">&{tenant:string;adminEmail:string;viewerEmail:string;sourceSha:string;base:string}){
   const sales=DealService.method, accounts=AccountService.method;
   const key=()=>({idempotencyKey:randomUUID()});
   const owner=(email:string)=>({owner:{case:"assigneeIdentity",value:email}} as const);
@@ -240,7 +243,74 @@ export async function verifyTerritoryBoundary({dispatch,sql,admin,viewer,tenantB
   assert.equal((await fixtureRpcError(dispatch,sales.previewSalesRouting,viewer,{...facts(absentAccount),territoryId:absentTerritory})).status,409);
   assert.equal((await fixtureRpcError(dispatch,sales.createDeal,admin,{...deal(absentAccount,"boundary-deal-absent"),automaticRouting:{territoryId:absentTerritory}})).status,409);
   assert.deepEqual(await counters(),beforeAbsent);
+  // C58/P358: one real buyer linked to the Account, different roles on its two Deals.
+  const buyerParty="boundary-customer-buyer",relationshipId="boundary-customer-relationship",relationships=PartyRelationshipService.method;
+  await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId:buyerParty,kind:1,displayName:"Boundary buyer",precondition:key()});
+  const relation=(await fixtureRpc(dispatch,relationships.createPartyRelationship,admin,{
+    relationshipId,fromPartyId:west.partyId,toPartyId:buyerParty,type:{code:"buying_group",directionality:1,fromRole:"account",toRole:"buyer"},precondition:key()
+  })).body.relationship;
+  assert.ok(relation);
+  const buyerChange=(dealId:string,role:DealBuyerRole,version:bigint)=>({dealId,buyerChange:{partyId:buyerParty,role,relationshipId,relationshipVersion:relation.version},precondition:{...key(),expectedVersion:version}});
+  const westRole=buyerChange(firstWest.dealId,DealBuyerRole.DECISION_MAKER,2n);
+  const movedRole=buyerChange(next.dealId,DealBuyerRole.INFLUENCER,2n);
+  const beforeDenied=await counters();
+  assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,viewer,movedRole)).status,403,"employee Lead cannot manage customer roster");
+  assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,tenantB,westRole)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,admin,{...westRole,buyerChange:{...westRole.buyerChange,relationshipVersion:2n}})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,admin,{...westRole,dealId:firstEast.dealId,precondition:{...key(),expectedVersion:1n}})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,admin,{...westRole,name:{operation:{case:"set",value:"Mixed"}}})).status,400);
+  assert.deepEqual(await counters(),beforeDenied);
+  const buyerSaved=(await fixtureRpc(dispatch,sales.updateDeal,admin,westRole)).body;
+  assert.equal(buyerSaved.deal?.buyers[0]?.role,DealBuyerRole.DECISION_MAKER);
+  assert.equal(buyerSaved.deal?.buyers[0]?.relationshipVersion,relation.version);
+  assert.equal((await fixtureRpc(dispatch,sales.updateDeal,admin,westRole)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,admin,buyerChange(firstWest.dealId,DealBuyerRole.CHAMPION,2n))).status,409);
+  assert.equal((await sql("SELECT json_extract(state,'$.buyers[0].role') AS role FROM crm_sales_deal_receipts WHERE tenant=? AND key=?",tenant,westRole.precondition.idempotencyKey))[0]?.role,"decision_maker");
+  await fixtureRpc(dispatch,sales.updateDeal,admin,movedRole);
+  const buyerRead=(await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:next.dealId})).body.deal;
+  assert.equal(buyerRead?.buyers[0]?.role,DealBuyerRole.INFLUENCER);
+  assert.equal(buyerRead?.buyers[0]?.partyId,buyerParty);
+  assert.deepEqual((await fixtureRpc(dispatch,sales.getDeal,admin,{dealId:next.dealId})).body.deal,buyerRead);
+  assert.deepEqual((await fixtureRpc(dispatch,relationships.getPartyRelationship,viewer,{relationshipId})).body.relationship,relation);
+  assert.deepEqual((await fixtureRpc(dispatch,accounts.getAccount,viewer,{accountId:west.accountId})).body.account,westAccount);
+  const fault=buyerChange(firstWest.dealId,DealBuyerRole.CHAMPION,3n);
+  const beforeFault=await counters();
+  await sql("CREATE TRIGGER fixture_fail_buyer_audit BEFORE INSERT ON crm_audit WHEN NEW.tenant_id='tenant-territory-boundary' AND NEW.subject_id='boundary-deal-west' BEGIN SELECT RAISE(ABORT,'buyer rollback'); END");
+  try{
+    assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,admin,fault)).status,503);
+    assert.deepEqual(await counters(),beforeFault);
+    assert.deepEqual((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:firstWest.dealId})).body.deal,buyerSaved.deal);
+  }finally{await sql("DROP TRIGGER fixture_fail_buyer_audit");}
+  // Real mobile UI reads the independent roles and edits a direct Account member.
+  const browser=await chromium.launch({headless:true});
+  try{
+    const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":admin},viewport:{width:390,height:844},timezoneId:"UTC"});
+    try{
+      const page=await context.newPage();
+      await page.goto(base+"/#sales/"+encodeURIComponent(firstWest.dealId));
+      const group=page.getByRole("region",{name:"Покупательская группа сделки",exact:true});
+      await expect(group.getByText("Принимает решение",{exact:false}).first()).toBeVisible();
+      await group.getByRole("searchbox",{name:"Поиск: Покупатель сделки",exact:true}).fill(west.name);
+      await group.getByRole("button",{name:"Найти",exact:true}).click();
+      const picker=group.getByRole("combobox",{name:"Покупатель сделки",exact:true});
+      await expect(picker.getByRole("option",{name:west.name,exact:true})).toHaveCount(1);
+      await picker.selectOption(west.partyId);
+      await group.getByLabel("Роль покупателя",{exact:true}).selectOption(String(DealBuyerRole.PROCUREMENT));
+      await group.getByRole("button",{name:"Сохранить роль покупателя",exact:true}).click();
+      await expect(group.getByRole("button",{name:"Убрать роль Закупки",exact:true})).toBeVisible();
+      await page.reload();
+      await expect(group.getByRole("button",{name:"Убрать роль Закупки",exact:true})).toBeVisible();
+      await group.getByRole("button",{name:"Убрать роль Закупки",exact:true}).click();
+      await expect(group.getByRole("button",{name:"Убрать роль Закупки",exact:true})).toHaveCount(0);
+    }finally{await context.close();}
+  }finally{await browser.close();}
+  await fixtureRpc(dispatch,relationships.updatePartyRelationship,admin,{relationshipId,status:RelationshipStatus.INACTIVE,precondition:{...key(),expectedVersion:relation.version}});
+  assert.equal((await fixtureRpcError(dispatch,sales.updateDeal,admin,buyerChange(next.dealId,DealBuyerRole.CHAMPION,3n))).status,400);
+  const removed=(await fixtureRpc(dispatch,sales.updateDeal,admin,{dealId:next.dealId,buyerChange:{partyId:buyerParty},precondition:{...key(),expectedVersion:3n}})).body;
+  assert.deepEqual(removed.deal?.buyers,[]);
+  assert.equal((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:firstWest.dealId})).body.deal?.buyers[0]?.role,DealBuyerRole.DECISION_MAKER);
+  console.log(JSON.stringify({event:"crm.native.deal-buying-roles",result:"PASS",source_sha:sourceSha,independent_deal_roles:true,original_relationship:true,admin_only:true,tenant:true,replay:true,rollback:true,stale_link_denied:true,mobile_reload:true}));
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
   console.log(JSON.stringify({event:"crm.native.territory-boundary",result:"PASS",source_sha:sourceSha,explicit_account_classification:true,two_owners:true,independent_deals:true,reclassification:true,stale_preview_denied:true,original_route_preserved:true,unknown_territory_denied:true,role_tenant:true,receipt_replay:true,zero_rejected_effects:true}));
-  console.log(JSON.stringify({event:"crm.native.account-deal-role-independence",result:"PASS",source_sha:sourceSha,account_party_primary:true,deal_primary_contact_independent:true,employee_account_assignment_unchanged:true,deal_observer_vs_lead:true,customer_buying_roles_not_asserted:true}));
+  console.log(JSON.stringify({event:"crm.native.account-deal-role-independence",result:"PASS",source_sha:sourceSha,account_party_primary:true,deal_primary_contact_independent:true,employee_account_assignment_unchanged:true,deal_observer_vs_lead:true,customer_buying_roles:true}));
 }

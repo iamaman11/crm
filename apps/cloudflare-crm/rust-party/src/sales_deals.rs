@@ -1012,6 +1012,175 @@ pub(super) async fn set_participant(
     Ok(reconcile(db, tenant, key, &digest, count == Some(0)).await)
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BuyerInput {
+    pub expected_version: i64,
+    pub party_id: String,
+    pub role: Option<crm_sales::DealBuyerRole>,
+    pub relationship_id: Option<String>,
+    pub relationship_version: Option<i64>,
+}
+
+fn invalid_buyer<T>() -> std::result::Result<T, MutationFailure> {
+    rejected("SALES_DEAL_BUYER_NOT_LINKED", ErrorCategory::InvalidArgument)
+}
+
+/// Buyer roles use the original Deal CAS and its immutable receipts/audit.
+/// Only the original Account and Party Relationship owners supply evidence.
+pub(super) async fn set_buyer(
+    input: BuyerInput,
+    key: &str,
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    context: DealMutationContext<'_>,
+) -> Result<std::result::Result<SalesSaved, MutationFailure>> {
+    if !context.admin {
+        return Ok(rejected(
+            "SALES_DEAL_BUYER_ADMIN_REQUIRED",
+            ErrorCategory::Authorization,
+        ));
+    }
+    if !(8..=120).contains(&key.len()) {
+        return Ok(rejected(
+            "IDEMPOTENCY_KEY_REQUIRED",
+            ErrorCategory::InvalidArgument,
+        ));
+    }
+    let digest = hash("deal_buyer", id, &input)?;
+    match prior(db, tenant, key).await {
+        Ok(Some(receipt)) => return Ok(replay(receipt, &digest)),
+        Ok(None) => (),
+        Err(_) => return Ok(Err(unconfirmed(ReceiptUncertainty::ReadFailed))),
+    }
+    let Some(mut deal) = load(db, tenant, id).await? else {
+        return Ok(rejected("NOT_FOUND", ErrorCategory::NotFound));
+    };
+    let mut account_fence = None;
+    let mut party_fence = None;
+    let mut relationship_fence = None;
+    let at = now_nanos();
+    let buyer = if let Some(role) = input.role {
+        let Some(account_ref) = deal.account() else {
+            return Ok(rejected(
+                "SALES_ACCOUNT_NOT_FOUND",
+                ErrorCategory::InvalidArgument,
+            ));
+        };
+        let Some(account) = super::accounts::load(db, tenant, &account_ref.resource_id).await?
+        else {
+            return Ok(rejected(
+                "SALES_ACCOUNT_NOT_FOUND",
+                ErrorCategory::InvalidArgument,
+            ));
+        };
+        let Some((_, party_version)) =
+            super::parties::stored_versioned(db, tenant, &input.party_id).await?
+        else {
+            return Ok(invalid_buyer());
+        };
+        if super::parties::privacy_minimized(db, tenant, &input.party_id).await? {
+            return Ok(invalid_buyer());
+        }
+        let associated = |party: &str| {
+            account
+                .party_associations()
+                .iter()
+                .any(|assoc| assoc.party().as_str() == party)
+        };
+        match (&input.relationship_id, input.relationship_version) {
+            (None, None) if associated(&input.party_id) => {}
+            (Some(link), Some(version)) => {
+                let Some(relation) = super::party_relationships::load(db, tenant, link).await?
+                else {
+                    return Ok(invalid_buyer());
+                };
+                let typ = relation.relationship_type();
+                if relation.version() != version
+                    || !associated(relation.from_party_ref().as_str())
+                    || relation.to_party_ref().as_str() != input.party_id
+                    || typ.code() != "buying_group"
+                    || typ.from_role() != "account"
+                    || typ.to_role() != "buyer"
+                    || !relation.is_effective_at(at)
+                    || super::party_relationships::privacy_minimized(db, tenant, link).await?
+                {
+                    return Ok(invalid_buyer());
+                }
+                relationship_fence = Some((link.clone(), version));
+            }
+            _ => {
+                return Ok(invalid_buyer());
+            }
+        }
+        account_fence = Some((account_ref.resource_id.clone(), account.version()));
+        party_fence = Some(party_version);
+        Some(crm_sales::DealBuyer {
+            party_id: input.party_id.clone(),
+            role,
+            relationship_id: input.relationship_id.clone(),
+            relationship_version: input.relationship_version,
+        })
+    } else {
+        if input.relationship_id.is_some() || input.relationship_version.is_some() {
+            return Ok(rejected(
+                "SALES_DEAL_BUYER_REMOVAL_INVALID",
+                ErrorCategory::InvalidArgument,
+            ));
+        }
+        None
+    };
+    if let Err(error) = deal.set_buyer(input.expected_version, &input.party_id, buyer, at) {
+        return Ok(rejected_sdk(error));
+    }
+    let mut sql = String::from(
+        "UPDATE crm_sales_deal_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=?,last_action='sales_deals.update' WHERE tenant=? AND id=? AND version=?",
+    );
+    let saved = encode(&deal)?;
+    let mut values = vec![
+        JsValue::from_str(&saved),
+        JsValue::from_str(&deal.version().to_string()),
+        JsValue::from_str(key),
+        JsValue::from_str(&digest),
+        JsValue::from_str(context.trace),
+        JsValue::from_str(context.actor),
+        JsValue::from_str(tenant),
+        JsValue::from_str(id),
+        JsValue::from_str(&input.expected_version.to_string()),
+    ];
+    if let Some((account_id, version)) = account_fence {
+        sql.push_str(" AND EXISTS (SELECT 1 FROM crm_account_records WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER))");
+        values.extend([
+            JsValue::from_str(tenant),
+            JsValue::from_str(&account_id),
+            JsValue::from_str(&version.to_string()),
+        ]);
+    }
+    if let Some(version) = party_fence {
+        sql.push_str(" AND EXISTS (SELECT 1 FROM crm_party_records WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER))");
+        values.extend([
+            JsValue::from_str(tenant),
+            JsValue::from_str(&input.party_id),
+            JsValue::from_str(&version.to_string()),
+        ]);
+    }
+    if let Some((link, version)) = relationship_fence {
+        sql.push_str(" AND EXISTS (SELECT 1 FROM crm_party_relationship_records WHERE tenant=? AND id=? AND version=CAST(? AS INTEGER))");
+        values.extend([
+            JsValue::from_str(tenant),
+            JsValue::from_str(&link),
+            JsValue::from_str(&version.to_string()),
+        ]);
+    }
+    let result = bind(db, &sql, &values)?.run().await;
+    let count = result.as_ref().ok().and_then(changes);
+    if let Some(changed) = count.filter(|value| *value > 0) {
+        return Ok(Ok(acknowledged(deal, context.trace, changed)));
+    }
+    Ok(reconcile(db, tenant, key, &digest, count == Some(0)).await)
+}
+
 /// Request context from the verified Access identity, never the wire body.
 pub(super) struct DealMutationContext<'a> {
     pub(super) actor: &'a str,

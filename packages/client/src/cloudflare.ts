@@ -61,7 +61,7 @@ export { AutomationTrigger, AutomationCalendarFrequency, AutomationRunStatus, Au
 export type { Lead } from "../gen/crm/sales/v2/lead_pb.js";
 export { LeadStatus } from "../gen/crm/sales/v2/lead_pb.js";
 export type { Deal, DealCapabilities, OpportunityParticipant } from "../gen/crm/sales/v2/deal_pb.js";
-export { OpportunityTeamRole } from "../gen/crm/sales/v2/deal_pb.js";
+export { OpportunityTeamRole, DealBuyerRole } from "../gen/crm/sales/v2/deal_pb.js";
 export type { SalesQuota, SalesQuotaConfiguration, SalesQuotaScope, SalesQuotaFactCursor, GetSalesQuotaPerformanceResponse } from "../gen/crm/sales/v2/deal_pb.js";
 export { SalesForecastDecision, SalesForecastAction } from "../gen/crm/sales/v2/deal_pb.js";
 export type { SalesForecastRevision, SalesForecastAdjustment } from "../gen/crm/sales/v2/deal_pb.js";

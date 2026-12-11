@@ -2,12 +2,12 @@ import {DealPartners} from "./DealPartners";
 import {useCallback,useState} from "react";
 import {Button,SelectField} from "@ultimate-crm/ui";
 import type {ContactPoint,Deal,DealCapabilities,SalesPipeline,CommercialCloseFact} from "@ultimate-crm/client/cloudflare";
-import {DealEventKind,OpportunityTeamRole} from "@ultimate-crm/client/cloudflare";
+import {DealEventKind,OpportunityTeamRole,DealBuyerRole,RelationshipStatus} from "@ultimate-crm/client/cloudflare";
 import {ContactPointStatus,DealStatus,DealCloseClassification,ForecastCategory,ProbabilitySource} from "@ultimate-crm/client/cloudflare";
 import {api,dateText} from "./api";
 import {contactKindLabel} from "./contactLabels";
-import {AccountName} from "./Pickers";
-import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
+import {AccountName,PartyName,PartyPicker} from "./Pickers";
+import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {moneyText,percent} from "./money";
 import type {CurrencyCatalog} from "./money";
 import {inputDate} from "./calendarInput";
@@ -65,6 +65,68 @@ function OpportunityTeam({deal,canManage,choices,refresh}:{deal:Deal;canManage:b
       </SelectField>
       <Button type="submit" disabled={!email||mutation.busy||mutation.pending}>Назначить роль сделки</Button>
     </form>}
+    <MutationNotice state={mutation}/>
+  </section>;
+}
+
+const buyerRoles=[DealBuyerRole.CONTACT,DealBuyerRole.DECISION_MAKER,DealBuyerRole.INFLUENCER,DealBuyerRole.CHAMPION,DealBuyerRole.PROCUREMENT] as const;
+function buyerRoleText(role:DealBuyerRole):string {
+  switch(role){
+    case DealBuyerRole.CONTACT:return "Контакт";
+    case DealBuyerRole.DECISION_MAKER:return "Принимает решение";
+    case DealBuyerRole.INFLUENCER:return "Влияет на решение";
+    case DealBuyerRole.CHAMPION:return "Внутренний сторонник";
+    case DealBuyerRole.PROCUREMENT:return "Закупки";
+    default:return "Неизвестная роль";
+  }
+}
+function BuyerGroup({deal,canManage,refresh}:{deal:Deal;canManage:boolean;refresh:()=>Promise<unknown>}){
+  const [partyId,setPartyId]=useState("");
+  const [role,setRole]=useState<DealBuyerRole>(DealBuyerRole.CONTACT);
+  const [relationshipId,setRelationshipId]=useState("");
+  const [cursor,setCursor]=useState("");
+  const account=useQuery(useCallback(async(signal:AbortSignal)=>canManage?(await api.accounts.getAccount({accountId:deal.accountId},{signal})).account:undefined,[canManage,deal.accountId]));
+  const direct=!!account.data?.parties.some(p=>p.partyId===partyId);
+  const links=useQuery(useCallback((signal:AbortSignal)=>canManage&&partyId&&!direct?api.relationships.listPartyRelationships({
+    partyId,status:RelationshipStatus.ACTIVE,page:{pageSize:25,pageToken:cursor}
+  },{signal}):Promise.resolve(undefined),[canManage,partyId,direct,cursor]));
+  const related=links.data?.relationships.filter(link=>link.toPartyId===partyId&&
+    link.type?.code==="buying_group"&&link.type.fromRole==="account"&&link.type.toRole==="buyer"&&
+    account.data?.parties.some(p=>p.partyId===link.fromPartyId))??[];
+  const selected=!links.busy&&!links.error&&!links.stale?related.find(link=>link.relationshipId===relationshipId):undefined;
+  const mutation=useMutation({storageKey:"crm.deal.buyers.pending.v1:"+deal.dealId,
+    lookup:async({resourceId,key},signal)=>(await api.deals.getDeal({dealId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
+    refresh:async()=>{await refresh();}
+  });
+  const locked=mutation.busy||mutation.pending;
+  const change=(id:string,next?:DealBuyerRole)=>void mutation.runIntent(()=>prepareMutation(api.deals.updateDeal,{
+    dealId:deal.dealId,buyerChange:{partyId:id,...(next===undefined?{}:{role:next,...(!direct&&selected?{relationshipId:selected.relationshipId,relationshipVersion:selected.version}:{})})},
+    precondition:{idempotencyKey:mutation.key,expectedVersion:deal.version}
+  },deal.dealId),async()=>{await refresh();setPartyId("");setRelationshipId("");setCursor("");});
+  return <section aria-label="Покупательская группа сделки">
+    <h4>Покупательская группа сделки</h4>
+    <p>Роль покупателя относится к этой сделке и не изменяет его роль у клиента или права сотрудников. Сохранённая связь — доказательство на момент назначения.</p>
+    {!deal.buyers.length&&<p>Покупатели не назначены.</p>}
+    <ul>{deal.buyers.map(buyer=><li key={buyer.partyId}><PartyName partyId={buyer.partyId}/> — {buyerRoleText(buyer.role)}
+      {buyer.relationshipVersion!==undefined&&<small> · связь v{buyer.relationshipVersion.toString()}</small>}
+      {canManage&&<Button type="button" variant="secondary" disabled={locked} onClick={()=>change(buyer.partyId)}>Убрать роль {buyerRoleText(buyer.role)}</Button>}
+    </li>)}</ul>
+    {canManage&&deal.status===DealStatus.OPEN&&<>
+      <QueryNotice query={account}/>
+      <PartyPicker label="Покупатель сделки" value={partyId} onSelect={id=>{setPartyId(id);setRelationshipId("");setCursor("");mutation.changed();}}/>
+      {partyId&&!direct&&<>
+        <QueryNotice query={links}/>
+        <SelectField label="Связь покупателя с клиентом" value={relationshipId} disabled={locked||links.busy||links.stale} onChange={event=>{setRelationshipId(event.target.value);mutation.changed();}}>
+          <option value="">Выберите покупательскую связь</option>
+          {related.map(link=><option key={link.relationshipId} value={link.relationshipId}>Покупатель · v{link.version.toString()} · {link.relationshipId}</option>)}
+        </SelectField>
+        <Paging next={links.data?.pageInfo?.nextPageToken??""} busy={locked||links.busy} onFirst={()=>{setCursor("");setRelationshipId("");}} onNext={()=>{setCursor(links.data?.pageInfo?.nextPageToken??"");setRelationshipId("");}}/>
+      </>}
+      <SelectField label="Роль покупателя" value={role} disabled={locked} onChange={event=>{setRole(enumValue(event.target.value,buyerRoles,"Роль покупателя"));mutation.changed();}}>
+        {buyerRoles.map(value=><option key={value} value={value}>{buyerRoleText(value)}</option>)}
+      </SelectField>
+      <Button type="button" disabled={locked||!partyId||account.busy||account.stale||!!account.error||(!direct&&!selected)} onClick={()=>change(partyId,role)}>Сохранить роль покупателя</Button>
+    </>}
     <MutationNotice state={mutation}/>
   </section>;
 }
@@ -315,6 +377,7 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
       <MutationNotice state={distribution}/>
       <DealPartners key={deal.dealId} deal={deal} canManage={capabilities?.manageOpportunityTeam??false} choices={choices}/>
       <OpportunityTeam deal={deal} canManage={capabilities?.manageOpportunityTeam??false} choices={choices} refresh={details.reload}/>
+      <BuyerGroup key={deal.dealId} deal={deal} canManage={capabilities?.manageOpportunityTeam??false} refresh={details.reload}/>
       <DealHistory key={"history:"+deal.dealId+":"+deal.version} dealId={deal.dealId} accountId={deal.accountId} pipeline={pipeline} pipelines={pipelines} currencies={currencies} choices={choices}/>
       <InteractionTimeline accountId={deal.accountId} dealId={deal.dealId}/>
     </>}

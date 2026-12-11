@@ -1452,6 +1452,25 @@ impl SalesV2Service {
         }
     }
 
+    fn buyer_wire(value: &crm_sales::DealBuyer) -> sale_wire::DealBuyer {
+        use crm_sales::DealBuyerRole as Domain;
+        use sale_wire::DealBuyerRole as Wire;
+        sale_wire::DealBuyer {
+            party_id: value.party_id.clone(),
+            role: match value.role {
+                Domain::Contact => Wire::DEAL_BUYER_ROLE_CONTACT,
+                Domain::DecisionMaker => Wire::DEAL_BUYER_ROLE_DECISION_MAKER,
+                Domain::Influencer => Wire::DEAL_BUYER_ROLE_INFLUENCER,
+                Domain::Champion => Wire::DEAL_BUYER_ROLE_CHAMPION,
+                Domain::Procurement => Wire::DEAL_BUYER_ROLE_PROCUREMENT,
+            }
+            .into(),
+            relationship_id: value.relationship_id.clone(),
+            relationship_version: value.relationship_version,
+            ..Default::default()
+        }
+    }
+
     fn convert(deal: &DomainDeal) -> std::result::Result<sale_wire::Deal, ConnectError> {
         let stage = deal.stage();
         let status = match deal.status() {
@@ -1476,6 +1495,7 @@ impl SalesV2Service {
             .transpose()?;
         Ok(sale_wire::Deal {
             deal_id: deal.deal_id().as_str().to_owned(),
+            buyers: deal.buyers().iter().map(Self::buyer_wire).collect(),
             opportunity_team: deal
                 .opportunity_team()
                 .iter()

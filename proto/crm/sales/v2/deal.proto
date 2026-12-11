@@ -53,6 +53,32 @@ message OpportunityParticipant {
   int64 member_version = 3;
 }
 
+// Customer buying roles are business facts, never employee Access grants.
+enum DealBuyerRole {
+  DEAL_BUYER_ROLE_UNSPECIFIED = 0;
+  DEAL_BUYER_ROLE_CONTACT = 1;
+  DEAL_BUYER_ROLE_DECISION_MAKER = 2;
+  DEAL_BUYER_ROLE_INFLUENCER = 3;
+  DEAL_BUYER_ROLE_CHAMPION = 4;
+  DEAL_BUYER_ROLE_PROCUREMENT = 5;
+}
+
+message DealBuyer {
+  string party_id = 1;
+  DealBuyerRole role = 2;
+  optional string relationship_id = 3;
+  optional int64 relationship_version = 4;
+}
+
+message DealBuyerChange {
+  string party_id = 1;
+  // Absent removes the role. Present requires an Account association or an
+  // exact active buying-group relationship. This change is admin-only.
+  optional DealBuyerRole role = 2;
+  optional string relationship_id = 3;
+  optional int64 relationship_version = 4;
+}
+
 message OpportunityTeamSnapshot {
   repeated OpportunityParticipant participants = 1;
 }
@@ -92,6 +118,7 @@ message Deal {
   CommercialCloseFact commercial_close_fact = 19;
   repeated OpportunityParticipant opportunity_team = 20;
   DealCloseClassification close_classification = 21;
+  repeated DealBuyer buyers = 22;
 }
 
 message CommercialDimension {
@@ -151,6 +178,8 @@ message UpdateDealRequest {
   optional ForecastCategory forecast_category = 9;
   crm.core.v2.ActorOrTeamOwner owner = 10;
   crm.core.v2.TeamDistributionScope team_distribution = 11;
+  // A standalone change, not combined with other edits or distribution.
+  DealBuyerChange buyer_change = 12;
 }
 
 message UpdateDealResponse {

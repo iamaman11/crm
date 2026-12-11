@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const DEAL_STATE_SCHEMA_ID: &str = "crm.sales.deal.state";
-pub const DEAL_STATE_SCHEMA_VERSION: &str = "1.5.0";
+pub const DEAL_STATE_SCHEMA_VERSION: &str = "1.6.0";
 pub const DEAL_STATE_MAXIMUM_BYTES: u64 = 256 * 1024;
 pub const DEAL_STATE_RETENTION_POLICY_ID: &str = "crm.sales.business_record";
-const DEAL_STATE_DESCRIPTOR: &[u8] = b"crm.sales.deal.state/v1.5:deal_id,name,owner,account,primary_contact,stage,status,amount,expected_close_date,probability_basis_points,probability_source,forecast_category,close_outcome,created_at_unix_nanos,updated_at_unix_nanos,version,initial_routing,close_outcome.commercial_fact,opportunity_team,close_outcome.classification";
+const DEAL_STATE_DESCRIPTOR: &[u8] = b"crm.sales.deal.state/v1.6:deal_id,name,owner,account,primary_contact,stage,status,amount,expected_close_date,probability_basis_points,probability_source,forecast_category,close_outcome,created_at_unix_nanos,updated_at_unix_nanos,version,initial_routing,close_outcome.commercial_fact,opportunity_team,close_outcome.classification,buyers";
 
 pub fn deal_state_descriptor_hash() -> [u8; 32] {
     Sha256::digest(DEAL_STATE_DESCRIPTOR).into()
@@ -32,6 +32,10 @@ const DEAL_DIAGNOSTIC_FIELDS: &[&str] = &[
     "owner",
     "initial_routing",
     "opportunity_team",
+    "buyers",
+    "party_id",
+    "relationship_id",
+    "relationship_version",
     "email",
     "role",
     "member_version",
@@ -111,6 +115,8 @@ struct DealStateV1 {
     initial_routing: Option<crate::SalesRoutingDecision>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     opportunity_team: Vec<crate::OpportunityParticipant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    buyers: Vec<crate::DealBuyer>,
     account: Option<ResourceState>,
     primary_contact: Option<ResourceState>,
     stage: StageState,
@@ -195,6 +201,7 @@ impl From<DealSnapshot> for DealStateV1 {
             owner: value.owner.into(),
             initial_routing: value.initial_routing,
             opportunity_team: value.opportunity_team,
+            buyers: value.buyers,
             account: value.account.map(Into::into),
             primary_contact: value.primary_contact.map(Into::into),
             stage: value.stage.into(),
@@ -222,6 +229,7 @@ impl TryFrom<DealStateV1> for DealSnapshot {
             owner: value.owner.try_into()?,
             initial_routing: value.initial_routing,
             opportunity_team: value.opportunity_team,
+            buyers: value.buyers,
             account: value.account.map(Into::into),
             primary_contact: value.primary_contact.map(Into::into),
             stage: value.stage.try_into()?,
@@ -483,6 +491,31 @@ mod tests {
             9_999_999_999_999_999_999_i128
         );
         assert_ne!(deal_state_descriptor_hash(), [0; 32]);
+    }
+
+    #[test]
+    fn customer_buyers_round_trip_and_old_states_default_empty() {
+        let mut value = deal();
+        let original = encode_deal_state(&value).unwrap();
+        assert!(decode_deal_state(&original).unwrap().buyers().is_empty());
+        let buyer = crate::DealBuyer {
+            party_id: "buyer-1".into(),
+            role: crate::DealBuyerRole::DecisionMaker,
+            relationship_id: Some("relationship-1".into()),
+            relationship_version: Some(2),
+        };
+        value.set_buyer(1, "buyer-1", Some(buyer.clone()), 11).unwrap();
+        assert_eq!(value.buyers(), &[buyer]);
+        assert_eq!(
+            decode_deal_state(&encode_deal_state(&value).unwrap()).unwrap(),
+            value
+        );
+        let before = value.clone();
+        assert!(value.set_buyer(1, "buyer-1", None, 12).is_err());
+        assert_eq!(value, before);
+        value.set_buyer(2, "buyer-1", None, 12).unwrap();
+        assert!(value.buyers().is_empty());
+        assert_eq!(value.version(), 3);
     }
 
     #[test]

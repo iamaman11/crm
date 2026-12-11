@@ -112,6 +112,49 @@ pub fn validate_opportunity_team(team: &[OpportunityParticipant]) -> Result<(), 
     Ok(())
 }
 
+/// A customer-side role is independent of the employee opportunity team.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DealBuyerRole {
+    Contact,
+    DecisionMaker,
+    Influencer,
+    Champion,
+    Procurement,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DealBuyer {
+    pub party_id: String,
+    pub role: DealBuyerRole,
+    pub relationship_id: Option<String>,
+    pub relationship_version: Option<i64>,
+}
+
+pub fn validate_deal_buyers(buyers: &[DealBuyer]) -> Result<(), SdkError> {
+    let valid = buyers.len() <= 32
+        && buyers.iter().all(|buyer| {
+            crate::territories::check_id(&buyer.party_id).is_ok()
+                && match (&buyer.relationship_id, buyer.relationship_version) {
+                    (None, None) => true,
+                    (Some(id), Some(version)) => {
+                        version > 0 && crate::territories::check_id(id).is_ok()
+                    }
+                    _ => false,
+                }
+        })
+        && buyers.windows(2).all(|pair| pair[0].party_id < pair[1].party_id);
+    if !valid {
+        return Err(invalid(
+            "SALES_DEAL_BUYERS_INVALID",
+            "deal.buyers",
+            "a bounded unique roster with valid relationship evidence is required",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DealStage {
     pipeline_id: PipelineId,
@@ -253,6 +296,7 @@ pub struct Deal {
     owner: DealOwner,
     initial_routing: Option<crate::SalesRoutingDecision>,
     opportunity_team: Vec<OpportunityParticipant>,
+    buyers: Vec<DealBuyer>,
     account: Option<ResourceRef>,
     primary_contact: Option<ResourceRef>,
     stage: DealStage,
@@ -274,6 +318,7 @@ pub struct DealSnapshot {
     pub owner: DealOwner,
     pub initial_routing: Option<crate::SalesRoutingDecision>,
     pub opportunity_team: Vec<OpportunityParticipant>,
+    pub buyers: Vec<DealBuyer>,
     pub account: Option<ResourceRef>,
     pub primary_contact: Option<ResourceRef>,
     pub stage: DealStage,
@@ -456,6 +501,65 @@ impl Deal {
         Ok(())
     }
 
+    pub fn buyers(&self) -> &[DealBuyer] {
+        &self.buyers
+    }
+
+    pub fn set_buyer(
+        &mut self,
+        expected_version: i64,
+        party_id: &str,
+        buyer: Option<DealBuyer>,
+        occurred_at_unix_nanos: i64,
+    ) -> Result<(), SdkError> {
+        self.require_version(expected_version)?;
+        self.require_monotonic_time(occurred_at_unix_nanos)?;
+        crate::territories::check_id(party_id)?;
+        if self.status != DealStatus::Open && buyer.is_some() {
+            return Err(conflict(
+                "SALES_DEAL_ALREADY_CLOSED",
+                "a closed deal cannot add or change a buying role",
+            ));
+        }
+        if buyer
+            .as_ref()
+            .is_some_and(|value| value.party_id != party_id)
+        {
+            return Err(invalid(
+                "SALES_DEAL_BUYERS_INVALID",
+                "deal.buyers",
+                "buyer identity must match the command",
+            ));
+        }
+        let mut buyers = self.buyers.clone();
+        match buyers.binary_search_by(|value| value.party_id.as_str().cmp(party_id)) {
+            Ok(index) => {
+                if let Some(value) = buyer {
+                    buyers[index] = value;
+                } else {
+                    buyers.remove(index);
+                }
+            }
+            Err(index) => {
+                let value = buyer.ok_or_else(|| {
+                    conflict("SALES_DEAL_BUYER_NOT_FOUND", "buyer is not assigned")
+                })?;
+                buyers.insert(index, value);
+            }
+        }
+        validate_deal_buyers(&buyers)?;
+        if buyers == self.buyers {
+            return Err(conflict(
+                "SALES_DEAL_BUYERS_UNCHANGED",
+                "buying role is unchanged",
+            ));
+        }
+        self.buyers = buyers;
+        self.updated_at_unix_nanos = occurred_at_unix_nanos;
+        self.version += 1;
+        Ok(())
+    }
+
     pub fn initial_routing(&self) -> Option<&crate::SalesRoutingDecision> {
         self.initial_routing.as_ref()
     }
@@ -501,6 +605,7 @@ impl Deal {
 
     pub fn rehydrate(snapshot: DealSnapshot) -> Result<Self, SdkError> {
         validate_opportunity_team(&snapshot.opportunity_team)?;
+        validate_deal_buyers(&snapshot.buyers)?;
         validate_name(&snapshot.name)?;
         validate_optional_resource("deal.account", snapshot.account.as_ref())?;
         validate_optional_resource("deal.primary_contact", snapshot.primary_contact.as_ref())?;
@@ -600,6 +705,7 @@ impl Deal {
             owner: snapshot.owner,
             initial_routing: snapshot.initial_routing,
             opportunity_team: snapshot.opportunity_team,
+            buyers: snapshot.buyers,
             account: snapshot.account,
             primary_contact: snapshot.primary_contact,
             stage: snapshot.stage,
@@ -622,6 +728,7 @@ impl Deal {
             owner: self.owner.clone(),
             initial_routing: self.initial_routing.clone(),
             opportunity_team: self.opportunity_team.clone(),
+            buyers: self.buyers.clone(),
             account: self.account.clone(),
             primary_contact: self.primary_contact.clone(),
             stage: self.stage.clone(),
@@ -662,6 +769,7 @@ impl Deal {
             owner: command.owner,
             initial_routing: None,
             opportunity_team: Vec::new(),
+            buyers: Vec::new(),
             account: command.account,
             primary_contact: command.primary_contact,
             stage: command.stage,

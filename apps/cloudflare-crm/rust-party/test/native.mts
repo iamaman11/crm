@@ -539,6 +539,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
     territoryAdmin,territoryTenant,"admin",territoryViewer,territoryTenant,"viewer");
   await verifyTerritoryBoundary({dispatch:rpcFetch,sql,admin:jwt(territoryAdmin),viewer:jwt(territoryViewer),tenantB,
-    tenant:territoryTenant,adminEmail:territoryAdmin,viewerEmail:territoryViewer,sourceSha});
+    tenant:territoryTenant,adminEmail:territoryAdmin,viewerEmail:territoryViewer,sourceSha,base});
 
 });
