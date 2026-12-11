@@ -173,8 +173,15 @@ impl EnrichmentV2Service {
             suggestion_id: suggestion.suggestion_id().as_str().to_owned(),
             proposed_display_name: suggestion.proposed_value().to_owned(),
             privacy_minimized: suggestion.privacy_minimized(),
-            provider_profile_version_id: suggestion.provider_profile_version_id().as_str().to_owned(),
-            observed_at: Some(Self::timestamp(suggestion.observed_at_unix_ms())?).into(),
+            provider_profile_version_id: suggestion
+                .provider_profile_version_id()
+                .as_str()
+                .to_owned(),
+            observed_at: suggestion
+                .observed_at_unix_ms()
+                .map(Self::timestamp)
+                .transpose()?
+                .into(),
             purpose_code: suggestion.purpose_code().to_owned(),
             legal_basis_code: suggestion.legal_basis_code().to_owned(),
             permitted_use_class: suggestion.permitted_use_class().to_owned(),

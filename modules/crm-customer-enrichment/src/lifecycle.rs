@@ -1004,7 +1004,7 @@ impl Suggestion {
         &self.proposed_value
     }
 
-    pub const fn observed_at_unix_ms(&self) -> u64 {
+    pub const fn observed_at_unix_ms(&self) -> Option<u64> {
         self.observed_at_unix_ms
     }
 
