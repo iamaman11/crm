@@ -516,6 +516,10 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   const originalDeal=(await fixtureRpc(dispatch,DealService.method.getDeal,viewer,{dealId:order.dealId})).body.deal;
   const originalOrder=(await fixtureRpc(dispatch,OrderService.method.getOrder,viewer,{orderId:order.orderId})).body.order;
   const originalContract=(await fixtureRpc(dispatch,ContractService.method.getContract,viewer,{contractId})).body.contract;
+  assert.ok(originalDeal&&originalOrder&&originalContract?.asOf);
+  // GetContract projects effective state at asOf; compare the complete
+  // contract at the same owner-confirmed instant before and after unmerge.
+  const contractAsOf=originalContract.asOf;
   await fixtureRpc(dispatch,ir.mergeParty,admin,{operationId:mergeId,sourcePartyId:aliasId,survivorPartyId:primaryId,
     sourcePartyVersion:1n,survivorPartyVersion:primary.version,reason:"manual_identity_review",precondition:key()});
   const originalMerge=(await fixtureRpc(dispatch,ir.getMergeOperation,viewer,{operationId:mergeId})).body;
@@ -589,7 +593,7 @@ export async function verifyDocuments(f:Fixture,contractId:string,order:Order,pr
   assert.deepEqual((await fixtureRpc(dispatch,AccountService.method.getAccount,viewer,{accountId})).body.account,originalAccount);
   assert.deepEqual((await fixtureRpc(dispatch,DealService.method.getDeal,viewer,{dealId:order.dealId})).body.deal,originalDeal);
   assert.deepEqual((await fixtureRpc(dispatch,OrderService.method.getOrder,viewer,{orderId:order.orderId})).body.order,originalOrder);
-  assert.deepEqual((await fixtureRpc(dispatch,ContractService.method.getContract,viewer,{contractId})).body.contract,originalContract);
+  assert.deepEqual((await fixtureRpc(dispatch,ContractService.method.getContract,viewer,{contractId,asOf:contractAsOf})).body.contract,originalContract);
   assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:proposalId,version:oldProposal.version})).body.sha256,oldProposalFile.sha256);
   assert.equal((await fixtureRpc(dispatch,rpc.downloadDocument,viewer,{documentId:correctionId,version:corrected.version})).body.sha256,correctedFile.sha256);
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"))[0]?.n,Number(beforeUndoAudit[0]?.n)+1);
