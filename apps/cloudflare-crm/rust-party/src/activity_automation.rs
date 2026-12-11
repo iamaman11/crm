@@ -2348,8 +2348,11 @@ async fn execute_claimed(
     }
     if row.reminder_after_seconds > 0 {
         input.reminder_at_unix_nanos = Some(
-            crm_activities::automation::deadline_from_attempt(due_anchor, row.reminder_after_seconds)
-                .map_err(|error| invalid_code(error.code))?,
+            crm_activities::automation::deadline_from_attempt(
+                due_anchor,
+                row.reminder_after_seconds,
+            )
+            .map_err(|error| invalid_code(error.code))?,
         );
     }
     let result = if context.system_actor {

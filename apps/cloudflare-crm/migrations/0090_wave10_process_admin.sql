@@ -194,3 +194,12 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
  AND (a.task_due_anchor_millis<=0 OR json_extract(NEW.state,'$.reminder_at_unix_nanos') IS NOT
  (a.task_due_anchor_millis*1000000+json_extract(v.state,'$.reminder_after_seconds')*1000000000)))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_REMINDER_ANCHOR_MISMATCH'); END;
+
+-- A configured action priority is an immutable part of the Task intent.
+CREATE TRIGGER crm_activity_automation_priority_effect_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id
+ AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
+ AND json_extract(NEW.state,'$.priority') IS NOT json_extract(a.task_intent,'$.priority'))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_PRIORITY_MISMATCH'); END;

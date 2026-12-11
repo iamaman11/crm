@@ -56,6 +56,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await page.getByLabel("Приоритет создаваемой задачи",{exact:true}).selectOption(String(TaskPriority.URGENT));
    await page.getByLabel("Назначить активному сотруднику",{exact:true}).selectOption("native-viewer@example.test");
    await page.getByLabel("Срок после начала создания задачи (секунды; 0 — без срока)",{exact:true}).fill("3600");
+   await page.getByLabel("Напоминание после начала создания задачи (секунды; 0 — без напоминания)",{exact:true}).fill("1800");
    await page.getByLabel("Активировать правило",{exact:true}).check();
    await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
    const ruleRows=await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,autoTitle);
@@ -73,6 +74,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await preview.getByRole("button",{name:"Проверить без записи",exact:true}).click();
    await expect(preview.getByRole("status")).toContainText("Планируется создание задачи (не выполнено)");
    await expect(preview.getByRole("status")).toContainText("Срочный приоритет");
+   await expect(preview.getByRole("status")).toContainText("Напоминание 1800 сек.");
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?",tenantA,autoRuleId))[0]?.n,0);
    await mutation(executeButton,AutomationService.method.runInteractionAutomation);
    const autoRun=(await sql("SELECT task_id,status,task_request_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND interaction_id=?",tenantA,autoRuleId,sourceId))[0];
@@ -80,6 +82,9 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const autoTaskId=string(autoRun.task_id);
    assert.equal(autoRun.status,"committed");
    assert.equal((await sql("SELECT json_extract(state,'$.priority') AS priority FROM crm_activity_task_records WHERE tenant=? AND id=?",tenantA,autoTaskId))[0]?.priority,"urgent");
+   const reminderProof=(await sql("SELECT CAST(json_extract(state,'$.due_at_unix_nanos') AS TEXT) due,CAST(json_extract(state,'$.reminder_at_unix_nanos') AS TEXT) reminder FROM crm_activity_task_records WHERE tenant=? AND id=?",tenantA,autoTaskId))[0];
+   assert.ok(reminderProof);
+   assert.equal(BigInt(String(reminderProof.due))-BigInt(String(reminderProof.reminder)),1800_000_000_000n);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,autoTaskId))[0]?.n,1);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='activity_tasks.create'",tenantA,autoTaskId))[0]?.n,1);
    await page.getByRole("link",{name:"Открыть созданную задачу",exact:true}).waitFor();
@@ -248,6 +253,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await revisions.getByRole("button",{name:"Восстановить в редакторе",exact:true}).click();
    await expect(page.getByLabel("Название новой задачи",{exact:true})).toHaveValue(autoTitle);
    await expect(page.getByLabel("Приоритет создаваемой задачи",{exact:true})).toHaveValue(String(TaskPriority.URGENT));
+   await expect(page.getByLabel("Напоминание после начала создания задачи (секунды; 0 — без напоминания)",{exact:true})).toHaveValue("1800");
    await mutation(page.getByRole("button",{name:"Сохранить новую версию",exact:true}),AutomationService.method.putAutomationRule);
    await expect(publishedRule.getByRole("heading",{name:autoTitle,exact:true})).toBeVisible();
    await expect(publishedRule).toContainText("Версия: 3");
@@ -259,6 +265,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await revisions.getByRole("button",{name:"Клонировать версию",exact:true}).click();
    await expect(page.getByLabel("Активировать правило",{exact:true})).not.toBeChecked();
    await expect(page.getByLabel("Приоритет создаваемой задачи",{exact:true})).toHaveValue(String(TaskPriority.URGENT));
+   await expect(page.getByLabel("Напоминание после начала создания задачи (секунды; 0 — без напоминания)",{exact:true})).toHaveValue("1800");
    await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle+" clone");
    await page.getByText("Повторно использовать опубликованную группу",{exact:true}).click();
    await page.getByLabel("ID исходного правила",{exact:true}).fill(autoRuleId);
@@ -289,7 +296,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    // predicate and all non-status fields remain unchanged in D1.
    const cloneId=String(clone[0]?.id);
    const lifecycle=cloneRegion.getByRole("region",{name:"Управление активностью правила"});
-   const cloneDefinition=()=>sql("SELECT task_subject,assignee_email,due_after_seconds,conditions_json,task_priority FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,cloneId);
+   const cloneDefinition=()=>sql("SELECT task_subject,assignee_email,due_after_seconds,conditions_json,task_priority,reminder_after_seconds FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,cloneId);
    const beforeLifecycle=await cloneDefinition();
    await lifecycle.getByRole("button",{name:"Возобновить правило",exact:true}).click();
    await lifecycle.getByRole("button",{name:"Не изменять активность",exact:true}).click();
