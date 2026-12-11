@@ -1418,14 +1418,24 @@ pub(super) async fn put(
     .filter(|version| *version > 0)
     .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_RULE_VERSION_INVALID"))?;
     let _checked = normalize_rule(&mut input, next_version)?;
-    if !input.draft_actions_json.is_empty() {
-        return Err(invalid("AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED"));
-    }
     let hash = digest(&input, expected, draft_version)?;
     let schedule_occurrences_json =
         serde_json::to_string(&calendar_occurrences(&input)?).map_err(|_| storage())?;
     if let Some(prior) = receipt(db, tenant, key).await.map_err(|_| storage())? {
         return saved_receipt(prior, &hash, &input.rule_id, true);
+    }
+    // Preserve the original receipt/CAS contract for graph drafts. A stale
+    // draft is a version conflict even when its effects cannot be published.
+    // The graph gate is still before any mutation; the ordinary publication
+    // path retains its atomic D1 CAS.
+    if !input.draft_actions_json.is_empty() {
+        let current = get(db, tenant, &input.rule_id).await?;
+        if current.as_ref().map(|row| row.version) != expected {
+            return Err(ConnectError::aborted(
+                "ACTIVITIES_AUTOMATION_RULE_VERSION_CONFLICT",
+            ));
+        }
+        return Err(invalid("AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED"));
     }
     if input.retired && (expected.is_none() || draft_version.is_some()) {
         return Err(invalid("AUTOMATION_RETIRE_EXISTING_RULE_ONLY"));

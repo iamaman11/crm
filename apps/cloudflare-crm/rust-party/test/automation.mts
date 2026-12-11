@@ -121,6 +121,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ...candidate,taskSubject:"Second "+suffix,precondition:publish.precondition
    })).status,409);
    assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,admin,{...publish,draftVersion:1n,precondition:{idempotencyKey:"draft-stale-"+suffix}})).status,409);
+   assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,admin,{...publish,draftVersion:1n})).status,409);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...graphSave.candidate,precondition:{idempotencyKey:"graph-stale-direct-"+suffix}
+   })).status,409);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
+     ...graphSave.candidate,precondition:{idempotencyKey:"graph-current-deny-"+suffix,expectedVersion:1n}
+   })).status,400);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationDraft,admin,{ruleId})).body.draft?.currentPublishedVersion,1n);
    assert.equal((await published()).length,1);
    assert.deepEqual(await draftRows(),beforePublication);
