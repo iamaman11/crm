@@ -190,6 +190,14 @@ export async function verifyTasks({dispatch,sql,accountId,accountNextId,admin,vi
  assert.ok(completed.body.task.completedAt.seconds>0n);
  assert.equal(completed.body.task?.reminderAt,undefined);
  assert.equal(completed.body.receipt?.resourceVersion,2n);
+ const historySnapshot=await taskActorSnapshot();
+ const completedRead=(await fixtureRpc(dispatch,task.getTask,viewer,{taskId:taskMid})).body;
+ assert.equal(completedRead.task?.reminderAt,undefined);
+ assert.equal(completedRead.lastCompletedReminderAt?.seconds,1850000000n);
+ assert.equal(completedRead.lastCompletedReminderAt?.nanos,123456789);
+ assert.equal((await fixtureRpcError(dispatch,task.getTask,tenantB,{taskId:taskMid})).status,404);
+ assert.equal((await fixtureRpc(dispatch,task.getTask,viewer,{taskId:taskOther})).body.lastCompletedReminderAt,undefined);
+ assert.deepEqual(await taskActorSnapshot(),historySnapshot);
  const completedReplay=await fixtureRpc(dispatch,task.completeTask,admin,taskComplete);
  assert.equal(completedReplay.status,200,formatRpcFailure(completedReplay));
  assert.equal(completedReplay.body.receipt?.replayed,true);

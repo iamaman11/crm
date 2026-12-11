@@ -61,7 +61,7 @@ export function TaskScreen({initialAccountId="",focusedTaskId="",initialDealId="
     if(!task)throw Error("Задача не найдена");
     if(initialAccountId&&task.accountId!==initialAccountId)
       throw Error("Задача не принадлежит выбранному клиенту");
-    return {task,teamDistribution:response.teamDistribution};
+    return {task,teamDistribution:response.teamDistribution,lastCompletedReminderAt:response.lastCompletedReminderAt};
   },[focusedTaskId,initialAccountId]));
   // A Deal-scoped view verifies the real tenant-bound Deal and its Account
   // before giving the user a named relationship context.
@@ -142,7 +142,11 @@ export function TaskScreen({initialAccountId="",focusedTaskId="",initialDealId="
           Number(t.dueAt.seconds)*1000+Math.floor(t.dueAt.nanos/1000000)<Date.now()&&
           <> · <strong>Просрочена</strong></>}</p>
       <p>Напоминание: {dateText(t.reminderAt)}{t.status===TaskStatus.COMPLETED&&" · Активное напоминание сброшено"}</p>
-      {t.status===TaskStatus.COMPLETED&&<p>Завершена: {dateText(t.completedAt)}</p>}
+      {t.status===TaskStatus.COMPLETED&&<>
+        {focusedTaskId===t.taskId&&!focused.busy&&!focused.error&&!focused.stale&&focused.data?.task.taskId===t.taskId&&
+          <p>Последнее назначенное напоминание: {focused.data.lastCompletedReminderAt?dateText(focused.data.lastCompletedReminderAt):"не зафиксировано"}</p>}
+        <p>Завершена: {dateText(t.completedAt)}</p>
+      </>}
       <p>Ответственный: {t.owner?.owner.case==="assigneeIdentity"?
         (humanMember(t.owner.owner.value)?t.owner.owner.value:"Технический агент"):
         t.owner?.owner.case==="teamId"?"Команда: "+(teams.find(team=>team.teamId===t.owner?.owner.value)?.name??t.owner.owner.value):"неизвестен"}</p>

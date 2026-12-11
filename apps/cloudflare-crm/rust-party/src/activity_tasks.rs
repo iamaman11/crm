@@ -188,6 +188,41 @@ pub(super) async fn stored(db: &D1Database, tenant: &str, id: &str) -> Result<Op
     .map(|r| decode(&r.state))
     .transpose()
 }
+// Completion clears the active reminder. Read its last original open
+// version from immutable Task receipts, without introducing another store.
+pub(super) async fn last_completed_reminder(
+    db: &D1Database,
+    tenant: &str,
+    task: &Task,
+) -> Result<Option<i64>> {
+    if task.status() != TaskStatus::Completed {
+        return Ok(None);
+    }
+    let previous = bind(
+        db,
+        "SELECT state FROM crm_activity_task_receipts WHERE tenant = ? AND json_extract(state,'$.task_id') = ? AND json_extract(state,'$.status') = 'open' AND CAST(json_extract(state,'$.version') AS INTEGER) < CAST(? AS INTEGER) ORDER BY CAST(json_extract(state,'$.version') AS INTEGER) DESC LIMIT 1",
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(task.task_id().as_str()),
+            JsValue::from_str(&task.version().to_string()),
+        ],
+    )?
+    .first::<Row>(None)
+    .await?;
+    let Some(previous) = previous else {
+        return Ok(None);
+    };
+    let previous = decode(&previous.state)?;
+    if previous.task_id() != task.task_id()
+        || previous.status() != TaskStatus::Open
+        || previous.version() >= task.version()
+    {
+        return Err(worker::Error::RustError(
+            "ACTIVITIES_TASK_REMINDER_HISTORY_INVALID".to_owned(),
+        ));
+    }
+    Ok(previous.reminder_at_unix_nanos())
+}
 async fn account_exists(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {
     Ok(bind(
         db,

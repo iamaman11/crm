@@ -1135,8 +1135,9 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      const reply=await page.request.post(base+fixtureRpcPath(method),{headers:{"content-type":"application/proto","connect-protocol-version":"1"},
        data:Buffer.from(encodeFixtureRpcInput(method,{taskId}))});
      assert.equal(reply.status(),200);
-     const task=decodeFixtureRpcOutput(method,new Uint8Array(await reply.body())).task;
-     assert.ok(task&&task.taskId===taskId);return task;
+     const response=decodeFixtureRpcOutput(method,new Uint8Array(await reply.body()));
+     assert.ok(response.task&&response.task.taskId===taskId);
+     return {...response.task,lastCompletedReminderAt:response.lastCompletedReminderAt};
    };
    const lifecycleDateText=(seconds:bigint,nanos:number)=>page.evaluate(
      value=>new Date(Number(value.seconds)*1000+Math.floor(value.nanos/1000000)).toLocaleString(),
@@ -1148,6 +1149,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(beforeDone.dueAt?.nanos,0);
    assert.equal(beforeDone.reminderAt?.seconds,BigInt(Date.parse("2030-06-02T12:00:00Z")/1000));
    assert.equal(beforeDone.reminderAt?.nanos,0);
+   assert.equal(beforeDone.lastCompletedReminderAt,undefined);
    assert.ok(beforeDone.dueAt&&beforeDone.reminderAt);
    const lifecycleDueText=await lifecycleDateText(beforeDone.dueAt.seconds,beforeDone.dueAt.nanos);
    const lifecycleReminderText=await lifecycleDateText(beforeDone.reminderAt.seconds,beforeDone.reminderAt.nanos);
@@ -1165,15 +1167,17 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(afterDone.status,2);
    assert.deepEqual(afterDone.dueAt,beforeDone.dueAt);
    assert.equal(afterDone.reminderAt,undefined);
+   assert.deepEqual(afterDone.lastCompletedReminderAt,beforeDone.reminderAt);
    assert.ok(afterDone.completedAt&&afterDone.completedAt.seconds>0n);
    await taskCard.getByText("Срок: "+lifecycleDueText+" · Выполнена",{exact:true}).waitFor();
    await taskCard.getByText("Напоминание: — · Активное напоминание сброшено",{exact:true}).waitFor();
+   await taskCard.getByText("Последнее назначенное напоминание: "+lifecycleReminderText,{exact:true}).waitFor();
    await taskCard.getByText("Завершена: "+await lifecycleDateText(afterDone.completedAt.seconds,afterDone.completedAt.nanos),{exact:true}).waitFor();
    await expect(taskCard.getByRole("button",{name:"Выполнить задачу",exact:true})).toHaveCount(0);
    await page.goBack();
    await page.getByRole("heading",{name:"Задачи",exact:true}).waitFor();
    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),completedLifecycleAudit);
-   checkpoint("W10C F03-01 task deadline and last active reminder exact before completion; completed time, retained due, cleared reminder after reload");
+   checkpoint("W10C F03-01 exact original last reminder and deadline after completion and reload; active reminder cleared");
    await search("Поиск: Фильтр по клиенту","Browser Account "+runId,AccountService.method.listAccounts);
    await page.getByLabel("Фильтр по клиенту",{exact:true})
      .locator('option[value="'+accountId+'"]').waitFor({state:"attached"});

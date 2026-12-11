@@ -331,8 +331,14 @@ impl task_wire::TaskService for TaskV2Service {
             }
             _ => None,
         };
+        let last_completed_reminder_at =
+            activity_tasks::last_completed_reminder(&db, &self.actor.tenant, &item)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                .map(ContactPointV2Service::timestamp);
         RpcResponse::ok(task_wire::GetTaskResponse {
             task: Some(Self::convert(&item, &self.persisted_account(&id).await?)?).into(),
+            last_completed_reminder_at: last_completed_reminder_at.into(),
             team_distribution: distribution.map(member_handlers::distribution_wire).into(),
             confirmed_mutation: confirmed_mutation.into(),
             ..Default::default()

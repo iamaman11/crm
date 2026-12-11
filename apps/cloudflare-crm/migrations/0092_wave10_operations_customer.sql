@@ -828,3 +828,9 @@ CREATE TRIGGER crm_activity_note_collaboration_guard
     AND COALESCE(json_extract(p.state,'$.collaboration.reply_to_id'),'')=''))
  THEN RAISE(ABORT,'ACTIVITIES_NOTE_COLLABORATION_GUARD') END;
 END;
+
+-- F03-01: indexed read of the last committed open Task receipt. No new state.
+CREATE INDEX idx_crm_task_receipt_open_history
+ ON crm_activity_task_receipts(tenant,json_extract(state,'$.task_id'),
+  CAST(json_extract(state,'$.version') AS INTEGER) DESC)
+ WHERE json_extract(state,'$.status')='open';

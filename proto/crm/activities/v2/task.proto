@@ -136,6 +136,9 @@ message GetTaskResponse {
   // Present only for a proven original commit; legacy unknown is absent.
   crm.core.v2.MutationCommitEvidence confirmed_mutation = 2;
   crm.core.v2.TeamDistributionOptions team_distribution = 3;
+  // Last active reminder from the original committed open Task version.
+  // Completed tasks only; absent if no original reminder is recorded.
+  google.protobuf.Timestamp last_completed_reminder_at = 4;
 }
 
 message ListTasksRequest {
