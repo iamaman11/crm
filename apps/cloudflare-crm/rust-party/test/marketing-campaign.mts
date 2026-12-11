@@ -116,7 +116,7 @@ export async function verifyMarketingCampaign({dispatch,sql,admin,viewer,tenantB
     pipelineId:checklistPipelineId,name:"Campaign checklist fixture",stages:[{stageId:"review",name:"Review",probabilityBasisPoints:4500,rules:{exitChecklist:checklist}}],precondition:key()
   })).body.pipeline;
   assert.ok(checklistPipeline);
-  assert.deepEqual(checklistPipeline.stages[0]?.rules?.exitChecklist,checklist);
+  assert.deepEqual(checklistPipeline.stages[0]?.rules?.exitChecklist,checklist.map(item=>({$typeName:"crm.sales.v2.StageChecklistItem",...item})));
   const checklistDeal=(await fixtureRpc(dispatch,deals.createDeal,admin,{...dealCreationInput(checklistDealId,b.accountId,b.contactPointId),stage:{pipelineId:checklistPipelineId,stageId:"review",ordinal:1},precondition:key()})).body.deal;
   assert.equal(checklistDeal?.dealId,checklistDealId);
   assert.equal((await fixtureRpc(dispatch,deals.getDeal,viewer,{dealId:checklistDealId})).body.stageTiming,undefined);
