@@ -15,7 +15,7 @@ import {DealActions,DealContactPicker,DealDetails,dealStatusText,forecastCategor
 import {inputDate,parseDate} from "./calendarInput";
 import {dealHref,salesViewHref,salesPipelineHref,documentsHref} from "./routes";
 import {navigateTo} from "./navigation";
-import {minorUnits,decimalUnits,moneyText,basisPoints,percent,weightedMoneyText} from "./money";
+import {minorUnits,decimalUnits,decimalDisplay,moneyText,basisPoints,percent,percentText,weightedMoneyText} from "./money";
 import {allPipelines} from "./salesPipelineCatalog";
 import styles from "./App.module.css";
 import {allOwners,ownerValue,ownerWire,ownerLabel,type ownerChoices} from "./ownerCatalog";
@@ -606,7 +606,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
                 </div>}
                 {currencies.length===0?<p>Суммы не указаны</p>:currencies.map(total=>
                   <p key={total.currencyCode}>
-                    {decimalUnits(BigInt(total.totalMinorUnits),total.currencyCode,currencyDefinitions)} {total.currencyCode}
+                    {decimalDisplay(BigInt(total.totalMinorUnits),total.currencyCode,currencyDefinitions)} {total.currencyCode}
                     {" · взвешено: "}{weightedMoneyText(total.weightedMinorUnitsTimesBasisPoints,total.currencyCode,currencyDefinitions)}
                     {" · сделок с суммой: "}{total.amountDealCount.toString()}
                   </p>)}
@@ -670,7 +670,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
                 {" · по этапу: "}{(group?.stageDefaultCount??0n).toString()}
                 {" · вручную: "}{(group?.manualCount??0n).toString()}</p>
               {totals.length===0?<p>Суммы не указаны</p>:totals.map(total=><p key={total.currencyCode}>
-                {decimalUnits(BigInt(total.totalMinorUnits),total.currencyCode,currencyDefinitions)} {total.currencyCode}
+                {decimalDisplay(BigInt(total.totalMinorUnits),total.currencyCode,currencyDefinitions)} {total.currencyCode}
                 {" · взвешено: "}{weightedMoneyText(total.weightedMinorUnitsTimesBasisPoints,total.currencyCode,currencyDefinitions)}
                 {" · сделок с суммой: "}{total.amountDealCount.toString()}
               </p>)}
@@ -692,7 +692,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           {" · знаменатель: "}{metricsQuery.data.closedOutcomes.denominator.toString()}</p>
         <p>Конверсия: {metricsQuery.data.closedOutcomes.winRateBasisPoints===undefined
           ?"Нет закрытых сделок с подтверждённой датой"
-          :percent(metricsQuery.data.closedOutcomes.winRateBasisPoints)+"%"}</p>
+          :percentText(metricsQuery.data.closedOutcomes.winRateBasisPoints)+"%"}</p>
         <p>Закрытые без подтверждённой даты (вне знаменателя):
           {" "}{metricsQuery.data.closedOutcomes.unknownCloseCount.toString()}</p>
       </>:<p>Для расчёта конверсии выберите все статусы сделок.</p>}
@@ -714,7 +714,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           {pipeline&&<Button variant="secondary" onClick={()=>selectPipeline(pipeline.pipelineId)}>Открыть воронку</Button>}
           <p>Ответственный: {ownerLabel(deal.owner,ownerChoices)}</p>
           <p>Клиент: <AccountPageName accountId={deal.accountId} name={allDealsQuery.data?.accountNames[deal.accountId]}/></p>
-          <p>{moneyText(deal.amount,currencyDefinitions)} · {percent(deal.probabilityBasisPoints)}%</p>
+          <p>{moneyText(deal.amount,currencyDefinitions)} · {percentText(deal.probabilityBasisPoints)}%</p>
           {deal.status===DealStatus.OPEN&&<p>{probabilitySourceText(deal.probabilitySource)} · {forecastCategoryText(deal.forecastCategory)}</p>}
           <p>{dealStatusText(deal.status)} · версия {deal.version.toString()}</p>
           {expandedDeal!==deal.dealId&&<DealActions variant="list"
@@ -773,7 +773,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           </div>}
           {boardPage&&<div role="group" aria-label={"Итоги этапа "+stage.name}>
             {boardPage.currencyTotals.map(total=><p key={total.currencyCode}>
-              {decimalUnits(BigInt(total.totalMinorUnits),total.currencyCode,currencyDefinitions)} {total.currencyCode}
+              {decimalDisplay(BigInt(total.totalMinorUnits),total.currencyCode,currencyDefinitions)} {total.currencyCode}
               {" · сделок с суммой: "}{total.amountDealCount.toString()}
             </p>)}
             {boardPage.currencyTotals.length===0&&<p>Суммы не указаны</p>}
@@ -801,7 +801,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
                 Перетащить
               </span>}
             <p>Ответственный: {ownerLabel(d.owner,ownerChoices)}</p>
-            <p>{moneyText(d.amount,currencyDefinitions)} · {percent(d.probabilityBasisPoints)}%</p>
+            <p>{moneyText(d.amount,currencyDefinitions)} · {percentText(d.probabilityBasisPoints)}%</p>
             {d.status===DealStatus.OPEN&&<p>{probabilitySourceText(d.probabilitySource)} · {forecastCategoryText(d.forecastCategory)}</p>}
             <p>Клиент: <AccountPageName accountId={d.accountId} name={boardPage.accountNames[d.accountId]}/></p>
             <p>{dealStatusText(d.status)} · версия {d.version.toString()}</p>

@@ -105,7 +105,11 @@ pub(super) async fn create(
         // Preserve the exact digest of existing ordinary Interaction intents.
         intent
             .as_array_mut()
-            .ok_or_else(|| uncertain(worker::Error::RustError("Invalid Interaction intent".into())))?
+            .ok_or_else(|| {
+                uncertain(worker::Error::RustError(
+                    "Invalid Interaction intent".into(),
+                ))
+            })?
             .push(json!(value));
     }
     let digest = format!(

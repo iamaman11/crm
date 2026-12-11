@@ -96,7 +96,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
  mkdirSync(directory,{recursive:true});
  const browser=await chromium.launch({headless:true});
  closeBrowser=()=>browser.close();
- const context=await browser.newContext({extraHTTPHeaders:adminHeaders,timezoneId:"UTC"});
+ const context=await browser.newContext({extraHTTPHeaders:adminHeaders,timezoneId:"UTC",locale:"en-US"});
  watch(context);
  const page=await context.newPage();
  await installUiDiagnostics(page);
@@ -1381,6 +1381,29 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(sk05BackAuditBefore,boardAuditBefore+3,
      "three SK-05 interactions must have exactly three new audit records");
    checkpoint("SK-05 React Account+Deal typed interaction history, authored facts, reload, ordering and D1 receipts");
+   if(features.includes("native-ci")){
+     const beforeLocale=await sql("SELECT state,version FROM crm_sales_deal_records WHERE tenant=? AND id=?",tenantA,dealId);
+     const beforeLocaleAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+     const localeContext=await browser.newContext({extraHTTPHeaders:adminHeaders,timezoneId:"UTC",locale:"pl-PL",viewport:{width:390,height:844}});
+     try{
+       const localized=await localeContext.newPage();
+       await localized.goto(base+"/#sales/"+dealId);
+       await localized.getByText("90071992547409,93 USD · 37,45%",{exact:true}).waitFor();
+       const localizedHistory=localized.getByRole("region",{name:"История взаимодействий "+dealId});
+       const row=localizedHistory.getByRole("listitem").filter({hasText:laterCall});
+       const date=Date.parse("2026-05-19T12:30:00Z");
+       await expect(row).toContainText(new Date(date).toLocaleString("pl-PL",{timeZone:"UTC"}));
+       await localized.reload();
+       await localized.getByText("90071992547409,93 USD · 37,45%",{exact:true}).waitFor();
+       await expect(row).toContainText(new Date(date).toLocaleString("pl-PL",{timeZone:"UTC"}));
+       const originalRow=dealAfterAccountNote.getByRole("listitem").filter({hasText:laterCall});
+       await expect(originalRow).toContainText(new Date(date).toLocaleString("en-US",{timeZone:"UTC"}));
+       await page.getByText("90071992547409.93 USD · 37.45%",{exact:true}).waitFor();
+       assert.deepEqual(await sql("SELECT state,version FROM crm_sales_deal_records WHERE tenant=? AND id=?",tenantA,dealId),beforeLocale);
+       assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),beforeLocaleAudit);
+     }finally{await localeContext.close();}
+     checkpoint("W10C locale-aware date, exact amount and percent in en-US/pl-PL native Chromium, unchanged source and audit");
+   }
    const dealContactLink=detailsFromBoard.getByRole("link",{
      name:"browser-"+runId+"@example.org",exact:true
    });

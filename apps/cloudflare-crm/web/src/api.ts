@@ -13,7 +13,4 @@ export function timestamp(value:string) {
   const seconds=Math.floor(ms/1000);
   return {seconds:BigInt(seconds),nanos:(ms-seconds*1000)*1000000};
 }
-export function dateText(value:{seconds:bigint;nanos:number}|undefined):string {
-  if(!value)return "—";
-  return new Date(Number(value.seconds)*1000+Math.floor(value.nanos/1000000)).toLocaleString("ru");
-}
+export {dateText} from "./localeText";

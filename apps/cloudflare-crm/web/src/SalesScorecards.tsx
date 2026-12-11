@@ -4,7 +4,7 @@ import {SalesAnalyticsExportKind,SalesQuotaCadence,SalesScorecardAxis} from "@ul
 import type {GetSalesScorecardResponse,SalesQuota,SalesScorecardCell,SalesQuotaFactCursor} from "@ultimate-crm/client/cloudflare";
 import {api} from "./api";
 import {inputDate,parseDate} from "./calendarInput";
-import {decimalUnits} from "./money";
+import {decimalDisplay} from "./money";
 import {useQuery,QueryNotice} from "./hooks";
 import {dealHref,salesScorecardHref} from "./routes";
 import type {ScorecardFilters} from "./routes";
@@ -46,7 +46,7 @@ export function SalesScorecards({catalog,labels,onQuota,isAdmin,request}:{reques
   const bucket=data?.buckets[bucketIndex];
   const axis=data?.axis;
   const code=data?.currencyCode??"";
-  const money=(value:string|undefined)=>value===undefined?"—":catalog.currencies.has(code)?decimalUnits(BigInt(value),code,catalog.currencies)+" "+code:value+" minor units "+code;
+  const money=(value:string|undefined)=>value===undefined?"—":catalog.currencies.has(code)?decimalDisplay(BigInt(value),code,catalog.currencies)+" "+code:value+" minor units "+code;
   const label=(s:Selection)=>{
     if(s.organization)return "Вся организация";
     if(s.dimensionId===undefined)return "Без атрибуции";

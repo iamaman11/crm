@@ -1,7 +1,8 @@
 import {test} from "vitest";
 import {SalesQuotaCadence,SalesScorecardAxis} from "@ultimate-crm/client/cloudflare";
 import assert from "node:assert/strict";
-import {currencyCatalog,minorUnits,decimalUnits,basisPoints,weightedMoneyText} from "../web/src/money.ts";
+import {currencyCatalog,minorUnits,decimalUnits,basisPoints,weightedMoneyText,moneyText,percentText} from "../web/src/money.ts";
+import {dateText,numberText,exactDecimalText} from "../web/src/localeText.ts";
 import {inputDate,parseDate} from "../web/src/calendarInput.ts";
 import {panelFailureCode} from "../rust-party/test/ui-diagnostics.mts";
 import {parseRoute,serviceHref} from "../web/src/routes.ts";
@@ -110,7 +111,7 @@ test("calendar input preserves date-only wire values and delegates civil validit
 test("currency precision is an explicit server projection, never an Intl fallback",()=>{
   assert.equal(minorUnits("1.2345","CLF",currencies),12345n);
   assert.equal(decimalUnits(12345n,"CLF",currencies),"1.2345");
-  assert.equal(weightedMoneyText("90071992547409930000","USD",currencies),"90071992547409.930000 USD");
+  assert.equal(weightedMoneyText("90071992547409930000","USD",currencies,"en-US"),"90071992547409.930000 USD");
   assert.throws(()=>minorUnits("1.00","ZZZ",currencies),/Неизвестная точность/);
   assert.throws(()=>decimalUnits(1n,"EUR",currencies),/Неизвестная точность/);
   assert.throws(()=>currencyCatalog([]),/не получен/);
@@ -147,4 +148,26 @@ test("Service Cases routes preserve focused case and Party/Account scope",()=>{
     "#service?accountId=a&accountId=b", "#service?caseId=a%2Fb", "#service?unknown=1",
     "#parties?caseId=case-123",
   ]) assert.equal(route(invalid).kind,"not-found",invalid);
+});
+
+
+test("locale display never rounds or changes the original money, date or percent",()=>{
+  const units=9007199254740993n,value={minorUnits:units,currencyCode:"USD"};
+  const instant={seconds:1779193800n,nanos:123456789};
+  assert.equal(moneyText(value,currencies,"en-US"),"90071992547409.93 USD");
+  assert.equal(moneyText(value,currencies,"pl-PL"),"90071992547409,93 USD");
+  assert.equal(moneyText({minorUnits:-1n,currencyCode:"USD"},currencies,"pl-PL"),"-0,01 USD");
+  assert.equal(moneyText({minorUnits:123n,currencyCode:"JPY"},currencies,"pl-PL"),"123 JPY");
+  assert.equal(weightedMoneyText("90071992547409930000","USD",currencies,"pl-PL"),"90071992547409,930000 USD");
+  assert.equal(percentText(3745,"pl-PL"),"37,45");
+  assert.equal(percentText(-5,"pl-PL"),"-0,05");
+  assert.notEqual(numberText(1234567n,"en-US"),numberText(1234567n,"pl-PL"));
+  assert.equal(exactDecimalText("123.45","ar-EG"),"١٢٣٫٤٥");
+  assert.equal(exactDecimalText("0."+"0".repeat(254)+"1","pl-PL"),"0,"+"0".repeat(254)+"1");
+  assert.notEqual(dateText(instant,"en-US","UTC"),dateText(instant,"pl-PL","UTC"));
+  assert.equal(dateText(undefined,"pl-PL"),"—");
+  assert.equal(decimalUnits(units,"USD",currencies),"90071992547409.93");
+  assert.equal(minorUnits(decimalUnits(units,"USD",currencies),"USD",currencies),units);
+  assert.deepEqual(value,{minorUnits:units,currencyCode:"USD"});
+  assert.deepEqual(instant,{seconds:1779193800n,nanos:123456789});
 });

@@ -6,7 +6,7 @@ import {parseDate} from "./calendarInput";
 import {QueryNotice,useQuery,useReadAction} from "./hooks";
 import {dealHref,intelligenceHref} from "./routes";
 import {navigateTo,currentRouteHash} from "./navigation";
-import {percent} from "./money";
+import {percentText} from "./money";
 import {SalesExportButton} from "./SalesExportButton";
 
 type Response=Awaited<ReturnType<typeof api.deals.getSalesHistory>>;
@@ -16,7 +16,7 @@ type Detail=NonNullable<Response["detail"]>;
 type Props={start:string;end:string;pipelineId:string;compare:boolean;historyZone:string;includeArchived:boolean;owner:string};
 const count=(value:bigint|undefined)=>value?.toString()??"—";
 const duration=(value:bigint|undefined)=>value===undefined?"—":value.toString()+" с";
-const rate=(value:number|undefined)=>value===undefined?"—":percent(value)+"%";
+const rate=(value:number|undefined)=>value===undefined?"—":percentText(value)+"%";
 const instant=(value:bigint|undefined)=>value===undefined?"—":new Date(Number(value/1000000n)).toISOString();
 function status(value:DealStatus|undefined):string {
   if(value===DealStatus.OPEN)return "Открыта";
@@ -122,7 +122,7 @@ export function SalesHistory({start,end,pipelineId,compare,historyZone,includeAr
       <p>Срез {instant(data.asOfUnixNanos)}. Границы периода рассчитаны Rust в {historyZone}. Детализация и экспорт используют ту же ревизию; при изменении исходных данных рассчитайте новый срез.</p>
       {isAdmin&&<SalesExportButton key={data.snapshot.scopeSha256Hex} label="Скачать историю CSV" request={{kind:SalesAnalyticsExportKind.HISTORY,scope:{case:"history",value:{...scope,snapshot:data.snapshot}}}}/>}
       <HistoryWindow key={data.snapshot.scopeSha256Hex+":current"} window={data.current} title="История выбранного периода" request={scope} snapshot={data.snapshot} previous={false} isAdmin={isAdmin}/>
-      {data.previous&&<><p>{data.comparisonComparable?"Полные периоды без обнаруженных пропусков.":"Периоды не сопоставимы: незавершённый период или неполная история."} Изменение Win rate: {data.winRateDeltaBasisPoints===undefined?"—":percent(data.winRateDeltaBasisPoints)+" п.п."}</p><HistoryWindow key={data.snapshot.scopeSha256Hex+":previous"} window={data.previous} title="История предыдущего периода" request={scope} snapshot={data.snapshot} previous isAdmin={isAdmin}/></>}
+      {data.previous&&<><p>{data.comparisonComparable?"Полные периоды без обнаруженных пропусков.":"Периоды не сопоставимы: незавершённый период или неполная история."} Изменение Win rate: {data.winRateDeltaBasisPoints===undefined?"—":percentText(data.winRateDeltaBasisPoints)+" п.п."}</p><HistoryWindow key={data.snapshot.scopeSha256Hex+":previous"} window={data.previous} title="История предыдущего периода" request={scope} snapshot={data.snapshot} previous isAdmin={isAdmin}/></>}
     </>}
   </section>;
 }

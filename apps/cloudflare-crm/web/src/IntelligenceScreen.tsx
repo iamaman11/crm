@@ -5,7 +5,8 @@ import {DealStatus,ForecastCategory} from "@ultimate-crm/client/cloudflare";
 import {api} from "./api";
 import {useQuery,QueryNotice} from "./hooks";
 import {inputDate,parseDate} from "./calendarInput";
-import {currencyCatalog,decimalUnits,weightedMoneyText,percent} from "./money";
+import {currencyCatalog,decimalDisplay,weightedMoneyText,percentText} from "./money";
+import {numberText as n} from "./localeText";
 import type {CurrencyCatalog} from "./money";
 import {salesPipelineHref,intelligenceHref,workdayHref} from "./routes";
 import {navigateTo} from "./navigation";
@@ -17,7 +18,6 @@ type PortfolioResponse=Awaited<ReturnType<typeof api.deals.getSalesPortfolio>>;
 type Portfolio={result:PortfolioResponse;currencies:CurrencyCatalog};
 type CurrencyTotal=PortfolioResponse["forecastCurrencies"][number];
 type Inputs={start:string;end:string;pipelineId:string;includeArchived:boolean;compare:boolean;owner?:string;historyZone?:string};
-function n(value:bigint):string {return new Intl.NumberFormat("ru-RU").format(value);}
 function statusTitle(status:DealStatus):string {
   if(status===DealStatus.OPEN)return "Открыто";
   if(status===DealStatus.WON)return "Выиграно";
@@ -32,7 +32,7 @@ function categoryTitle(category:ForecastCategory):string {
   return "Не задано";
 }
 function winRate(value:NonNullable<PortfolioResponse["closedOutcomes"]>):string {
-  return value.winRateBasisPoints===undefined?"недостаточно закрытых сделок":percent(value.winRateBasisPoints)+"%";
+  return value.winRateBasisPoints===undefined?"недостаточно закрытых сделок":percentText(value.winRateBasisPoints)+"%";
 }
 
 function CurrencyTable({title,rows,catalog}:{title:string;rows:CurrencyTotal[];
@@ -44,7 +44,7 @@ function CurrencyTable({title,rows,catalog}:{title:string;rows:CurrencyTotal[];
         <th scope="col">Взвешено по вероятности</th><th scope="col">Сделок с суммой</th></tr></thead>
       <tbody>{rows.map(row=><tr key={row.currencyCode}>
         <th scope="row">{row.currencyCode}</th>
-        <td>{decimalUnits(BigInt(row.totalMinorUnits),row.currencyCode,catalog)}</td>
+        <td>{decimalDisplay(BigInt(row.totalMinorUnits),row.currencyCode,catalog)}</td>
         <td>{weightedMoneyText(row.weightedMinorUnitsTimesBasisPoints,row.currencyCode,catalog)}</td>
         <td>{n(row.amountDealCount)}</td>
       </tr>)}</tbody>

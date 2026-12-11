@@ -4,7 +4,7 @@ import {SalesAnalyticsExportKind,SalesForecastDisposition,SalesPerformanceCompar
 import type {SalesPerformanceReport,SalesQuota,SalesQuotaFactCursor,SalesForecastSource,PreviewSalesPerformanceReportResponse} from "@ultimate-crm/client/cloudflare";
 import {api,newId} from "./api";
 import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
-import {decimalUnits,weightedMoneyText,percent} from "./money";
+import {decimalDisplay,weightedMoneyText,percentText} from "./money";
 import type {CurrencyCatalog} from "./money";
 import {inputDate} from "./calendarInput";
 import {dealHref,salesPerformanceReportHref} from "./routes";
@@ -31,7 +31,7 @@ function disposition(value:SalesForecastDisposition):string {
   }
 }
 function money(value:string,code:string,currencies:CurrencyCatalog|undefined):string {
-  return currencies?decimalUnits(BigInt(value),code,currencies)+" "+code:value+" minor units "+code;
+  return currencies?decimalDisplay(BigInt(value),code,currencies)+" "+code:value+" minor units "+code;
 }
 function weighted(value:string,code:string,currencies:CurrencyCatalog|undefined):string {
   return currencies?weightedMoneyText(value,code,currencies):value+" × 1/10000 minor units "+code;
@@ -62,7 +62,7 @@ function SourceTable({sources,currencies}:{sources:SalesForecastSource[];currenc
       <tbody>{sources.map(s=><tr key={s.dealId}><th scope="row"><a href={dealHref(s.dealId)}>{s.dealId}</a> · v{s.dealVersion.toString()}</th>
         <td>{inputDate(s.expectedCloseDate)||"—"}</td>
         <td>{s.amount?money(s.amount.minorUnits.toString(),s.amount.currencyCode,currencies):"—"}</td>
-        <td>{forecastCategoryText(s.category)} · {percent(s.probabilityBasisPoints)}% · {probabilitySourceText(s.probabilitySource)}</td>
+        <td>{forecastCategoryText(s.category)} · {percentText(s.probabilityBasisPoints)}% · {probabilitySourceText(s.probabilitySource)}</td>
         <td>{s.creditedActor??"—"} · {s.creditedTeam?.name??"—"} · {s.creditedTerritory?.name??"—"}</td>
         <td>{disposition(s.disposition)}</td></tr>)}</tbody>
     </table>{sources.length===0&&<p>На этой странице нет исходных сделок.</p>}
