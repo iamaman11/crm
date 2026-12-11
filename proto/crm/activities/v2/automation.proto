@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package crm.activities.v2;
 
+import "crm/activities/v2/task.proto";
 import "crm/core/v2/operation.proto";
 
 // A bounded Activities-owned rule, not an arbitrary script/graph/ACL policy.
@@ -197,6 +198,8 @@ message AutomationRule {
   string import_account_id = 23;
   // Terminal disabled publication; a retired rule cannot be edited or reactivated.
   bool retired = 24;
+  // Unspecified preserves the historical high-priority Task action.
+  TaskPriority task_priority = 25;
 }
 
 message PutAutomationRuleRequest {
@@ -237,6 +240,8 @@ message PutAutomationRuleRequest {
   string import_account_id = 23;
   // Terminal disabled publication; a retired rule cannot be edited or reactivated.
   bool retired = 24;
+  // Unspecified preserves the historical high-priority Task action.
+  TaskPriority task_priority = 25;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;
@@ -629,6 +634,7 @@ message SimulateAutomationRuleResponse {
   bool assignee_active = 16;
   bool approvers_active = 17;
   bool draft = 18;
+  TaskPriority task_priority = 19;
 }
 // Validate a prospective publication without a synthetic or real event.
 message PreviewAutomationDraftRequest {

@@ -383,6 +383,13 @@ impl auto_wire::AutomationService for AutomationV2Service {
             response.task_id = plan.task_id.as_str().to_owned();
             if action_planned {
                 response.task_subject = plan.subject;
+                response.task_priority = match plan.priority {
+                    crm_activities::TaskPriority::Low => task_wire::TaskPriority::TASK_PRIORITY_LOW,
+                    crm_activities::TaskPriority::Normal => task_wire::TaskPriority::TASK_PRIORITY_NORMAL,
+                    crm_activities::TaskPriority::High => task_wire::TaskPriority::TASK_PRIORITY_HIGH,
+                    crm_activities::TaskPriority::Urgent => task_wire::TaskPriority::TASK_PRIORITY_URGENT,
+                }
+                .into();
                 response.assignee_email = preview.rule.assignee_email;
                 response.due_after_seconds = preview.rule.due_after_seconds;
                 response.wait_after_seconds = preview.rule.wait_after_seconds;
@@ -871,6 +878,13 @@ impl AutomationV2Service {
             trigger: trigger.into(),
             enabled: input.enabled,
             retired: input.retired,
+            task_priority: match input.task_priority {
+                buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_UNSPECIFIED | task_wire::TaskPriority::TASK_PRIORITY_HIGH) => 0,
+                buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_LOW) => 1,
+                buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_NORMAL) => 2,
+                buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_URGENT) => 4,
+                _ => return Err(ConnectError::invalid_argument("AUTOMATION_TASK_PRIORITY_INVALID")),
+            },
             task_subject: input.task_subject,
             assignee_email: input.assignee_email,
             due_after_seconds: input.due_after_seconds,
@@ -1376,6 +1390,14 @@ impl AutomationV2Service {
             trigger: trigger.into(),
             enabled: row.enabled == 1,
             retired: row.retired == 1,
+            task_priority: match row.task_priority {
+                0 => task_wire::TaskPriority::TASK_PRIORITY_HIGH,
+                1 => task_wire::TaskPriority::TASK_PRIORITY_LOW,
+                2 => task_wire::TaskPriority::TASK_PRIORITY_NORMAL,
+                4 => task_wire::TaskPriority::TASK_PRIORITY_URGENT,
+                _ => return Err(ConnectError::internal("AUTOMATION_TASK_PRIORITY_INVALID")),
+            }
+            .into(),
             task_subject: row.task_subject.clone(),
             assignee_email: row.assignee_email.clone(),
             due_after_seconds: row.due_after_seconds,

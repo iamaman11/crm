@@ -47,6 +47,8 @@ pub(super) struct RuleRow {
     pub enabled: i64,
     #[serde(default, skip_serializing_if = "zero")]
     pub retired: i64,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub task_priority: i64,
     pub task_subject: String,
     pub assignee_email: String,
     pub due_after_seconds: i64,
@@ -106,6 +108,8 @@ pub(super) struct RuleInput {
     pub enabled: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub retired: bool,
+    #[serde(skip_serializing_if = "zero")]
+    pub task_priority: i64,
     pub task_subject: String,
     pub assignee_email: String,
     pub due_after_seconds: i64,
@@ -514,6 +518,25 @@ fn calendar_occurrences(input: &RuleInput) -> Result<Vec<i64>, ConnectError> {
         .collect()
 }
 
+fn task_priority(code: i64) -> Result<TaskPriority, ConnectError> {
+    match code {
+        0 => Ok(TaskPriority::High),
+        1 => Ok(TaskPriority::Low),
+        2 => Ok(TaskPriority::Normal),
+        4 => Ok(TaskPriority::Urgent),
+        _ => Err(invalid("AUTOMATION_TASK_PRIORITY_INVALID")),
+    }
+}
+
+fn action_priority(priority: TaskPriority) -> activity_tasks::Priority {
+    match priority {
+        TaskPriority::Low => activity_tasks::Priority::Low,
+        TaskPriority::Normal => activity_tasks::Priority::Normal,
+        TaskPriority::High => activity_tasks::Priority::High,
+        TaskPriority::Urgent => activity_tasks::Priority::Urgent,
+    }
+}
+
 pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, ConnectError> {
     if input.retired && input.enabled {
         return Err(invalid("AUTOMATION_RETIRED_RULE_MUST_BE_DISABLED"));
@@ -594,7 +617,7 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
         trigger,
         task_subject: input.task_subject.clone(),
         target: owner,
-        priority: TaskPriority::High,
+        priority: task_priority(input.task_priority)?,
         due_after_seconds: (input.due_after_seconds > 0).then_some(input.due_after_seconds),
         enabled: input.enabled,
         conditions: RuleConditions::decode(&input.conditions_json)
@@ -613,6 +636,7 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         trigger: row.trigger.clone(),
         enabled: row.enabled == 1,
         retired: row.retired == 1,
+        task_priority: row.task_priority,
         task_subject: row.task_subject.clone(),
         assignee_email: row.assignee_email.clone(),
         due_after_seconds: row.due_after_seconds,
@@ -691,7 +715,7 @@ pub(super) async fn get(
     bind(
         db,
         concat!(
-            "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_subject,",
+            "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
@@ -923,6 +947,7 @@ fn draft_candidate(input: RuleInput, version: i64) -> RuleRow {
         trigger: input.trigger,
         enabled: i64::from(input.enabled),
         retired: i64::from(input.retired),
+        task_priority: input.task_priority,
         task_subject: input.task_subject,
         assignee_email: input.assignee_email,
         due_after_seconds: input.due_after_seconds,
@@ -1166,11 +1191,11 @@ pub(super) async fn put(
     let sql = if insert {
         concat!(
             "INSERT INTO crm_activity_automation_rules",
-            "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,is_task_assignment_changed,enabled,task_subject,assignee_email,",
+            "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,is_task_assignment_changed,enabled,task_priority,task_subject,assignee_email,",
             "due_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,schedule_occurrences_json,import_account_id,published_at_unix_nanos,published_after_deal_event_rowid,published_after_case_event_rowid,published_after_health_rowid,published_after_task_receipt_rowid,published_after_import_result_seq,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -1183,7 +1208,7 @@ pub(super) async fn put(
     } else {
         concat!(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
-            "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,retired=?,task_subject=?,assignee_email=?,",
+            "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,retired=?,task_priority=?,task_subject=?,assignee_email=?,",
             "due_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
             "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,approval_escalation_slot=?,approval_escalation_approver=?,approval_escalation_after_seconds=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,schedule_account_id=?,schedule_start_millis=?,schedule_interval_seconds=?,schedule_calendar_frequency=?,schedule_calendar_interval=?,schedule_calendar_count=?,schedule_timezone=?,schedule_local_start=?,schedule_occurrences_json=?,import_account_id=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
@@ -1211,6 +1236,7 @@ pub(super) async fn put(
             }),
             JsValue::from_f64(if is_task_assignment_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if input.enabled { 1.0 } else { 0.0 }),
+            JsValue::from_f64(input.task_priority as f64),
             JsValue::from_str(&input.task_subject),
             JsValue::from_str(&input.assignee_email),
             JsValue::from_f64(input.due_after_seconds as f64),
@@ -1262,6 +1288,7 @@ pub(super) async fn put(
             JsValue::from_f64(if is_task_assignment_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if input.enabled { 1.0 } else { 0.0 }),
             JsValue::from_f64(if input.retired { 1.0 } else { 0.0 }),
+            JsValue::from_f64(input.task_priority as f64),
             JsValue::from_str(&input.task_subject),
             JsValue::from_str(&input.assignee_email),
             JsValue::from_f64(input.due_after_seconds as f64),
@@ -1337,7 +1364,7 @@ pub(super) async fn list_rules(
     bind(
         db,
         concat!(
-            "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_subject,",
+            "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
@@ -1935,7 +1962,7 @@ pub(super) async fn execute_interaction(
             deal_id: plan.deal_id,
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
-            priority: activity_tasks::Priority::High,
+            priority: action_priority(plan.priority),
             due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
@@ -3072,7 +3099,7 @@ async fn dispatch_tenant(
             deal_id: None,
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
-            priority: activity_tasks::Priority::High,
+            priority: action_priority(plan.priority),
             due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
@@ -3200,7 +3227,7 @@ async fn dispatch_tenant(
             deal_id: plan.deal_id,
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
-            priority: activity_tasks::Priority::High,
+            priority: action_priority(plan.priority),
             due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
@@ -3326,7 +3353,7 @@ async fn dispatch_tenant(
             deal_id: None,
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
-            priority: activity_tasks::Priority::High,
+            priority: action_priority(plan.priority),
             due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
@@ -3452,7 +3479,7 @@ async fn dispatch_tenant(
             deal_id: None,
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
-            priority: activity_tasks::Priority::High,
+            priority: action_priority(plan.priority),
             due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
@@ -3575,7 +3602,7 @@ async fn dispatch_tenant(
             deal_id: None,
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
-            priority: activity_tasks::Priority::High,
+            priority: action_priority(plan.priority),
             due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
@@ -3708,7 +3735,7 @@ async fn dispatch_tenant(
             deal_id: None,
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
-            priority: activity_tasks::Priority::High,
+            priority: action_priority(plan.priority),
             due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };
@@ -3835,7 +3862,7 @@ async fn dispatch_tenant(
             deal_id: plan.deal_id,
             assignee_email: Some(rule.assignee_email.clone()),
             owner_team_id: None,
-            priority: activity_tasks::Priority::High,
+            priority: action_priority(plan.priority),
             due_at_unix_nanos: None,
             reminder_at_unix_nanos: None,
         };

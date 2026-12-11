@@ -73,6 +73,9 @@ CREATE TRIGGER crm_activity_automation_rule_retired_update_guard BEFORE UPDATE O
 WHEN OLD.retired=1 OR (NEW.retired=1 AND NEW.version<>OLD.version+1)
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_RULE_RETIRED'); END;
 
+-- Zero represents the historical High default and keeps old receipt digests.
+ALTER TABLE crm_activity_automation_rules ADD COLUMN task_priority INTEGER NOT NULL DEFAULT 0 CHECK(task_priority IN (0,1,2,4));
+
 -- Preserve the original publication transaction, now including retirement in
 -- both immutable revision and idempotency receipt. Existing rows are untouched.
 DROP TRIGGER crm_activity_automation_rule_update_receipt;
@@ -84,7 +87,7 @@ BEGIN
  INSERT INTO crm_activity_automation_rule_versions(tenant,rule_id,version,state,actor,request_id,publisher_member_version)
  VALUES(NEW.tenant,NEW.id,NEW.version,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
-   'enabled',NEW.enabled,'retired',NEW.retired,'task_subject',NEW.task_subject,
+   'enabled',NEW.enabled,'retired',NEW.retired,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
@@ -106,7 +109,7 @@ BEGIN
  INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
-   'enabled',NEW.enabled,'retired',NEW.retired,'task_subject',NEW.task_subject,
+   'enabled',NEW.enabled,'retired',NEW.retired,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
    'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
@@ -126,4 +129,55 @@ BEGIN
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  VALUES(lower(hex(randomblob(16))),NEW.tenant,
   'activities.automation.rule.update',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
+END;
+
+DROP TRIGGER crm_activity_automation_rule_insert_receipt;
+CREATE TRIGGER crm_activity_automation_rule_insert_receipt
+AFTER INSERT ON crm_activity_automation_rules
+BEGIN
+ INSERT INTO crm_activity_automation_rule_versions(tenant,rule_id,version,state,actor,request_id,publisher_member_version)
+ VALUES(NEW.tenant,NEW.id,NEW.version,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+   'enabled',NEW.enabled,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
+   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
+   'published_at_unix_nanos',NEW.published_at_unix_nanos,
+   'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
+   'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
+   'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
+   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_timezone',NEW.schedule_timezone,
+   'schedule_local_start',NEW.schedule_local_start,'schedule_occurrences_json',NEW.schedule_occurrences_json,
+    'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
+    'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
+    'published_after_health_rowid',NEW.published_after_health_rowid,
+    'published_after_task_receipt_rowid',NEW.published_after_task_receipt_rowid,
+   'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
+   'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,
+   'approval_escalation_slot',NEW.approval_escalation_slot,'approval_escalation_approver',NEW.approval_escalation_approver,
+   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),
+  NEW.actor,NEW.request_id,COALESCE((SELECT u.version FROM crm_users u
+   WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'),0));
+ INSERT INTO crm_activity_automation_rule_receipts(tenant,key,digest,state,original_request_id)
+ VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
+  json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
+   'enabled',NEW.enabled,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
+   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
+   'published_at_unix_nanos',NEW.published_at_unix_nanos,
+   'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
+   'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
+   'schedule_calendar_frequency',NEW.schedule_calendar_frequency,'schedule_calendar_interval',NEW.schedule_calendar_interval,
+   'schedule_calendar_count',NEW.schedule_calendar_count,'schedule_timezone',NEW.schedule_timezone,
+   'schedule_local_start',NEW.schedule_local_start,'schedule_occurrences_json',NEW.schedule_occurrences_json,
+    'published_after_deal_event_rowid',NEW.published_after_deal_event_rowid,
+    'published_after_case_event_rowid',NEW.published_after_case_event_rowid,
+    'published_after_health_rowid',NEW.published_after_health_rowid,
+    'published_after_task_receipt_rowid',NEW.published_after_task_receipt_rowid,
+   'approval_mode',NEW.approval_mode,'first_approver',NEW.first_approver,
+   'second_approver',NEW.second_approver,'approval_delay_seconds',NEW.approval_delay_seconds,
+   'approval_expiry_seconds',NEW.approval_expiry_seconds,'approval_join_any',NEW.approval_join_any,
+   'approval_escalation_slot',NEW.approval_escalation_slot,'approval_escalation_approver',NEW.approval_escalation_approver,
+   'approval_escalation_after_seconds',NEW.approval_escalation_after_seconds,'conditions_json',NEW.conditions_json,'wait_after_seconds',NEW.wait_after_seconds,'wait_calendar_id',NEW.wait_calendar_id,'wait_calendar_version',NEW.wait_calendar_version,'retry_attempt_limit',NEW.retry_attempt_limit,'retry_delay_seconds',NEW.retry_delay_seconds),NEW.request_id);
+ INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
+ VALUES(lower(hex(randomblob(16))),NEW.tenant,
+  'activities.automation.rule.create',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;

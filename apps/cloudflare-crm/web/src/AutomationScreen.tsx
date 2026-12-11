@@ -1,7 +1,7 @@
 import {useCallback,useRef,useState} from "react";
 import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
-  AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility} from "@ultimate-crm/client/cloudflare";
+  AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility,TaskPriority} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse} from "@ultimate-crm/client/cloudflare";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId,dateMillisText} from "./api";
@@ -13,6 +13,11 @@ import {AccountPicker} from "./Pickers";
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Приоритет создаваемой задачи":["Created task priority","Priorytet tworzonego zadania"],
+  "Низкий приоритет":["Low priority","Niski priorytet"],
+  "Обычный приоритет":["Normal priority","Zwykły priorytet"],
+  "Высокий приоритет":["High priority","Wysoki priorytet"],
+  "Срочный приоритет":["Urgent priority","Pilny priorytet"],
   "Симуляция черновика":["Draft simulation","Symulacja wersji roboczej"],
   "Симуляция правила":["Rule simulation","Symulacja reguły"],
   "Скрыть симуляцию":["Hide simulation","Ukryj symulację"],
@@ -673,6 +678,14 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
 }
 // Compare immutable revisions via the owner, and use the normal validated
 // publication form for cloning and restoring. Restoration never rewrites history.
+function actionPriorityLabel(priority:TaskPriority) {
+  switch(priority){
+    case TaskPriority.LOW:return "Низкий приоритет";
+    case TaskPriority.NORMAL:return "Обычный приоритет";
+    case TaskPriority.URGENT:return "Срочный приоритет";
+    default:return "Высокий приоритет";
+  }
+}
 function revisionFields(rule:AutomationRule):[string,string][] {
   const conditions=rule.conditions?.anyOf.map(group=>
     (group.source?"["+sourceLabel(group.source)+"] ":"")+group.allOf.map(predicate=>
@@ -681,6 +694,7 @@ function revisionFields(rule:AutomationRule):[string,string][] {
   return [
     ["Событие",triggerLabel(rule.trigger)],
     ["Название задачи",rule.taskSubject],
+    ["Приоритет создаваемой задачи",actionPriorityLabel(rule.taskPriority)],
     ["Ответственный",rule.assigneeEmail],
     ["Активность",rule.retired?"Выведено из эксплуатации":rule.enabled?"Активно":"Отключено"],
     ["Срок задачи",rule.dueAfterSeconds.toString()],
@@ -890,7 +904,7 @@ type RuleDraftInput=Parameters<typeof api.automations.putAutomationRule>[0];
 function lifecycleInput(rule:AutomationRule,key:string,retire=false):RuleDraftInput {
   return {
     ruleId:rule.ruleId,trigger:rule.trigger,enabled:!retire&&!rule.enabled,retired:retire,
-    taskSubject:rule.taskSubject,assigneeEmail:rule.assigneeEmail,dueAfterSeconds:rule.dueAfterSeconds,
+    taskSubject:rule.taskSubject,taskPriority:rule.taskPriority,assigneeEmail:rule.assigneeEmail,dueAfterSeconds:rule.dueAfterSeconds,
     ...(rule.approvalPolicy?{approvalPolicy:rule.approvalPolicy}:{}),
     ...(rule.conditions?{conditions:rule.conditions}:{}),
     waitAfterSeconds:rule.waitAfterSeconds,retryAttemptLimit:rule.retryAttemptLimit,
@@ -944,7 +958,7 @@ function SimulationTrace({result,rule,locale}:{result:SimulateAutomationRuleResp
       </li>)}</ol>
     })),
     {title:tr("План действия"),content:<>
-      <p>{result.actionPlanned?tr("Запланировано создание задачи:")+" "+result.taskSubject+" · "+result.assigneeEmail:tr("Действие не планируется.")}</p>
+      <p>{result.actionPlanned?tr("Запланировано создание задачи:")+" "+result.taskSubject+" · "+result.assigneeEmail+" · "+tr(actionPriorityLabel(result.taskPriority)):tr("Действие не планируется.")}</p>
       <p>{result.actionPlanned?tr("Ожидание:")+" "+result.waitAfterSeconds.toString()+" "+tr("сек.")+" · "+(result.approvalRequired?tr("нужно согласование"):tr("без согласования")):tr("Эффект отсутствует.")}</p>
       <p>{tr("Проверка полномочий и зависимостей приведена выше. Ни один шаг исполнения не выполнен.")}</p>
     </>}
@@ -1114,7 +1128,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
         <p>{tr(result.eligibility===AutomationSimulationEligibility.RULE_DISABLED?"Правило отключено":
           result.eligibility===AutomationSimulationEligibility.SOURCE_INELIGIBLE?"Источник не подходит":simulationOutcome(result.conditionOutcome))}</p>
         <p>{tr(result.actionPlanned?"Планируется создание задачи (не выполнено)":"Действие не планируется")}</p>
-        {result.actionPlanned&&<p>{result.taskSubject} · {result.assigneeEmail} · {tr("срок")} {result.dueAfterSeconds.toString()} {tr("сек.")}
+        {result.actionPlanned&&<p>{result.taskSubject} · {result.assigneeEmail} · {tr(actionPriorityLabel(result.taskPriority))} · {tr("срок")} {result.dueAfterSeconds.toString()} {tr("сек.")}
           · {tr("ожидание")} {result.waitAfterSeconds.toString()} {tr("сек.")} · {tr(result.approvalRequired?"нужно согласование":"без согласования")}</p>}
         {result.conditionEvidence.map((group,index)=><p key={index}>{tr("Группа")} {index+1}: {group.predicateOutcomes.map(outcome=>tr(simulationOutcome(outcome))).join(" / ")}</p>)}
         <p>{tr("Проверка зависимостей:")} {tr(result.draft?"неопубликованный черновик":result.currentRevision?"текущая версия":"историческая версия")} ·
@@ -1142,6 +1156,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [draftVersion,setDraftVersion]=useState<bigint>();
   const [draftCursor,setDraftCursor]=useState("");
   const [subject,setSubject]=useState("");
+  const [taskPriority,setTaskPriority]=useState(TaskPriority.HIGH);
   const [assignee,setAssignee]=useState("");
   const [delay,setDelay]=useState("0");
   const [executionWait,setExecutionWait]=useState("0");
@@ -1256,14 +1271,14 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setEscalationSlot("0");setEscalationApprover("");setEscalationAfter("3600");
   };
   const reset=()=>{
-    setEditing(undefined);setDraftId(newId());setDraftVersion(undefined);setSubject("");setAssignee("");
+    setEditing(undefined);setDraftId(newId());setDraftVersion(undefined);setSubject("");setTaskPriority(TaskPriority.HIGH);setAssignee("");
     setDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
     setScheduleAccount(initialScheduleAccountId);setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");setScheduleTimezone("");setScheduleLocalStart("");
     setConditions([]);resetApproval();changedRule();
   };
   const beginEdit=(rule:AutomationRule,mode:"edit"|"clone"|"restore"="edit",current:AutomationRule=rule)=>{
     setDraftVersion(undefined);
-    setEditing(mode==="clone"?undefined:current);setDraftId(mode==="clone"?newId():current.ruleId);setSubject(rule.taskSubject);
+    setEditing(mode==="clone"?undefined:current);setDraftId(mode==="clone"?newId():current.ruleId);setSubject(rule.taskSubject);setTaskPriority(rule.taskPriority||TaskPriority.HIGH);
     setAssignee(rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));
     setExecutionWait(String(rule.waitAfterSeconds));
     setWaitCalendar(rule.waitCalendarId?{id:rule.waitCalendarId,version:rule.waitCalendarVersion}:undefined);
@@ -1456,7 +1471,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           const id=editing?.ruleId??draftId;
           const input:RuleDraftInput={
             ruleId:id,trigger,enabled,
-            taskSubject:subject.trim(),assigneeEmail:assignee,
+            taskSubject:subject.trim(),taskPriority,assigneeEmail:assignee,
             ...(scheduled?{scheduleAccountId:scheduleAccount.trim(),scheduleStartMillis:BigInt(scheduleMillis),scheduleIntervalSeconds:BigInt(interval),
               ...(calendarSeries?{scheduleCalendarFrequency:calendarFrequency,scheduleCalendarInterval:BigInt(civilInterval),scheduleCalendarCount:BigInt(civilCount),
                 ...(localSeries?{scheduleTimezone:scheduleTimezone.trim(),scheduleLocalStart}:{})}:{})}:{}),
@@ -1565,6 +1580,11 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <div id="automation-edit-task" tabIndex={-1}>
           <TextField label={tr("Название новой задачи")} value={subject} required
             onChange={e=>{setSubject(e.target.value);changedRule();}}/>
+          <SelectField label={tr("Приоритет создаваемой задачи")} value={taskPriority}
+            onChange={e=>{setTaskPriority(Number(e.target.value) as TaskPriority);changedRule();}}>
+            {[TaskPriority.LOW,TaskPriority.NORMAL,TaskPriority.HIGH,TaskPriority.URGENT].map(value=>
+              <option key={value} value={value}>{tr(actionPriorityLabel(value))}</option>)}
+          </SelectField>
           <SelectField label={tr("Назначить активному сотруднику")} value={assignee}
             onChange={e=>{setAssignee(e.target.value);changedRule();}}>
             <option value="">{tr("Выберите сотрудника")}</option>

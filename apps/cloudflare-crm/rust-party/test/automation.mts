@@ -5,7 +5,7 @@ import {CustomerDataOperationsSourceService,CustomerDataOperationsService,Partia
 import type { ImportJob } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import { AutomationConditionField, AutomationConditionOperator, AutomationRunStatus, AutomationService, AutomationTrigger } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
-import { TaskService } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import { TaskService, TaskPriority } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import { CasePriority, CaseService, SlaService } from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
@@ -1071,12 +1071,17 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // P238: retirement of a currently active rule must use the same
    // physical execution fence, without destroying already committed receipts.
    const retireId="automation-retire-active-"+suffix;
-   const retirePut={...put,ruleId:retireId,precondition:rkey("retire-active-create")};
+   const retirePut={...put,ruleId:retireId,taskPriority:TaskPriority.URGENT,precondition:rkey("retire-active-create")};
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,retirePut)).status,200);
    const retirePending="automation-retire-pending-"+suffix,retireReceipt="automation-retire-receipt-"+suffix,retireNew="automation-retire-new-"+suffix;
    for(const [id,label] of [[retirePending,"retire-pending"],[retireReceipt,"retire-receipt"],[retireNew,"retire-new"]] as const){
      assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(id,label))).status,200);
    }
+   const previewPriority=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:retireId,version:1n,interactionId:retireReceipt});
+   assert.equal(previewPriority.status,200,formatRpcFailure(previewPriority));
+   assert.equal(previewPriority.body.actionPlanned,true);
+   assert.equal(previewPriority.body.taskPriority,TaskPriority.URGENT);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...retirePut,taskPriority:99 as TaskPriority,precondition:rkey("invalid-priority",1n)})).status,400);
    const pendingInput={...runInput(retirePending,"retire-pending-run"),ruleId:retireId};
    const receiptInput={...runInput(retireReceipt,"retire-receipt-run"),ruleId:retireId};
    await sql("CREATE TRIGGER fixture_retire_task_failure BEFORE INSERT ON crm_audit WHEN NEW.action='activity_tasks.create' BEGIN SELECT RAISE(ABORT,'fixture retirement pending'); END");
@@ -1102,6 +1107,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const receiptRecovery=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,receiptInput);
    assert.equal(receiptRecovery.status,200,formatRpcFailure(receiptRecovery));
    assert.equal(receiptRecovery.body.run?.taskId,retiredReceipt.taskId);
+   assert.equal((await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:retiredReceipt.taskId})).body.task?.priority,TaskPriority.URGENT);
    assert.equal(receiptRecovery.body.receipt?.replayed,true);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",retiredPending.taskId))[0]?.n,0);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",retiredReceipt.taskId))[0]?.n,1);
@@ -1823,7 +1829,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ...dealCreationInput(dealId,accountId,contactId),stage:{pipelineId,stageId:"lead",ordinal:1},
      precondition:key("deal")
    })).status,200);
-   const put={ruleId,trigger:4,enabled:true,taskSubject:"W8 immutable deal change",assigneeEmail:person,dueAfterSeconds:0n,
+   const put={ruleId,trigger:4,enabled:true,taskSubject:"W8 immutable deal change",taskPriority:TaskPriority.LOW,assigneeEmail:person,dueAfterSeconds:0n,
      conditions:{anyOf:[{allOf:[{field:4,operator:1,textOperand:"moved"},
        {field:5,operator:1,textOperand:"lead"},{field:6,operator:1,textOperand:"qualified"}]},
        {allOf:[{field:4,operator:1,textOperand:"closed"},{field:7,operator:1,textOperand:"open"},
@@ -1876,6 +1882,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    }
    assert.equal(first.status,2);assert.equal(first.sourceType,4);assert.equal(first.sourceRecordId,dealId);
    assert.equal(first.sourceDealAction,"moved");
+   assert.equal((await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:first.taskId})).body.task?.priority,TaskPriority.LOW);
    assert.equal(edit.disposition,13);assert.equal(edit.attemptCount,0n);
    assert.notEqual(first.sourceEventId,edit.sourceEventId);assert.notEqual(first.sourceId,edit.sourceId);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
