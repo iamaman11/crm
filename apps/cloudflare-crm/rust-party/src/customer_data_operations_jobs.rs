@@ -2834,7 +2834,7 @@ pub(super) async fn start_export_execution(
                 "",
                 maximum_resources + 1,
                 kind_filter,
-                "",
+                super::name_search::NameSearch::default(),
             )
             .await?
             .0
