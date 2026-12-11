@@ -220,18 +220,36 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
     const edit=await fixtureRpc(dispatch,deals.updateDeal,admin,{dealId:lateDealId,probabilityBasisPoints:7499,precondition:{...key(),expectedVersion:1n}});
     assert.equal(edit.body.deal?.probabilityBasisPoints,7499);
   }finally{await sql("DROP TRIGGER fixture_cadence_probability_late");}
-  // The intent is denied by the next real scheduler invocation. The
-  // Cadence owner may already have scheduled its reconciliation 5 minutes
-  // later, so cross that interval using the actual scheduled event clock.
-  await runScheduled();
-  assert.deepEqual(await sql("SELECT state FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",lateTarget.input.enrollmentId),[{state:"denied"}]);
-  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects e JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.id=e.intent_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateTarget.input.enrollmentId),[{n:0}]);
-  await runScheduled(300001);
-  const late=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:lateTarget.input.enrollmentId})).body.enrollment;
+  // The live D1 fence must close immediately after the actual Deal edit.
+  // A scheduler tick may lose a policy-revision CAS at a wall-clock second
+  // boundary (the revision includes the current frequency-window second).
+  // Reconciliation can also be deferred by one native five-minute interval.
+  // Permit bounded native retries, but never permit a prohibited Task/effect
+  // at ANY tick, including before the terminal denial is recorded.
+  const lateId=lateTarget.input.enrollmentId;
+  assert.deepEqual(await sql("SELECT s.deal_probability_basis_points probability,s.allowed,p.authority FROM crm_sales_cadence_safety s JOIN crm_purpose_contact_intents i ON i.tenant=s.tenant AND i.cadence_enrollment_id=s.id JOIN crm_purpose_contact_policy p ON p.tenant=i.tenant AND p.id=i.id WHERE s.tenant=? AND s.id=?","tenant-a",lateId),[{probability:7499,allowed:0,authority:0}]);
+  const assertNoLateEffect=async()=>{
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_effects e ON e.tenant=i.tenant AND e.intent_id=i.id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateId),[{n:0}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_activity_task_records t ON t.tenant=i.tenant AND t.id=i.task_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateId),[{n:0}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.task_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateId),[{n:0}]);
+  };
+  await assertNoLateEffect();
+  let late;
+  let lateTick=0;
+  for(;lateTick<6;lateTick++){
+    await runScheduled(lateTick*300001);
+    await assertNoLateEffect();
+    late=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:lateId})).body.enrollment;
+    if(late?.status===Status.STOPPED)break;
+  }
   assert.equal(late?.status,Status.STOPPED);assert.equal(late.lastTaskId,undefined);
-  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_effects e JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.id=e.intent_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateTarget.input.enrollmentId),[{n:0}]);
-  await runScheduled(600002);
-  assert.deepEqual((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:lateTarget.input.enrollmentId})).body.enrollment,late);
+  assert.deepEqual(await sql("SELECT state,outcome_code FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",lateId),[{state:"denied",outcome_code:"AUTHORITY_REVOKED"}]);
+  const lateDenial=()=>sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_events e ON e.tenant=i.tenant AND e.intent_id=i.id AND e.version=i.version AND e.state='denied' AND e.request_id=i.request_id JOIN crm_audit a ON a.tenant_id=i.tenant AND a.subject_id=i.id AND a.request_id=e.request_id AND a.action='communications.purpose_contact.denied' WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateId);
+  assert.deepEqual(await lateDenial(),[{n:1}]);
+  await runScheduled((lateTick+1)*300001);
+  await assertNoLateEffect();
+  assert.deepEqual(await lateDenial(),[{n:1}]);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:lateId})).body.enrollment,late);
   console.log(JSON.stringify({event:"crm.native.cadence-deal-probability",result:"PASS",source_sha:sourceSha,exact_threshold:true,unknown_wait:true,original_deal:true,late_change_zero_effects:true,replay:true}));
   // A real linked WebChat inbound observation after enrollment stops the
   // same Party before any Task. An earlier message is not a reply.
