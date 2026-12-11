@@ -1023,7 +1023,10 @@ pub(super) struct BuyerInput {
 }
 
 fn invalid_buyer<T>() -> std::result::Result<T, MutationFailure> {
-    rejected("SALES_DEAL_BUYER_NOT_LINKED", ErrorCategory::InvalidArgument)
+    rejected(
+        "SALES_DEAL_BUYER_NOT_LINKED",
+        ErrorCategory::InvalidArgument,
+    )
 }
 
 /// Buyer roles use the original Deal CAS and its immutable receipts/audit.
@@ -1153,10 +1156,7 @@ pub(super) async fn set_buyer(
     ];
     // A grant can change after the signed Access check, before D1 commits.
     sql.push_str(" AND EXISTS (SELECT 1 FROM crm_users WHERE tenant_id=? AND email=? AND role='admin' AND active=1)");
-    values.extend([
-        JsValue::from_str(tenant),
-        JsValue::from_str(context.actor),
-    ]);
+    values.extend([JsValue::from_str(tenant), JsValue::from_str(context.actor)]);
     if let Some((account_id, version)) = account_fence {
         sql.push_str(" AND EXISTS (SELECT 1 FROM crm_account_records a WHERE a.tenant=? AND a.id=? AND a.version=CAST(? AS INTEGER) AND NOT EXISTS (SELECT 1 FROM crm_privacy_account_minimizations p WHERE p.tenant=a.tenant AND p.account_id=a.id))");
         values.extend([

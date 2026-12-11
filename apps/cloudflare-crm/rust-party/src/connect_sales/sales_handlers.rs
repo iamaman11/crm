@@ -3576,9 +3576,7 @@ impl sale_wire::DealService for SalesV2Service {
                 },
             )
             .await
-            .map_err(|_| {
-                diagnostics::mutation_preparation_failure("UpdateDeal", &self.request_id)
-            })?
+            .map_err(|_| diagnostics::mutation_preparation_failure("UpdateDeal", &self.request_id))?
             .map_err(|failure| {
                 diagnostics::mutation_error("UpdateDeal", &self.request_id, failure)
             })?;
