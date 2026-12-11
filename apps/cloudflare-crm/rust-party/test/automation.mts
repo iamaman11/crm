@@ -137,6 +137,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate,baseVersion:2n})).status,400);
    assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,admin,{candidate,baseVersion:2n,precondition:{idempotencyKey:"draft-retired-"+suffix,expectedVersion:3n}})).status,400);
    assert.equal((await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,publish)).body.receipt?.replayed,true);
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationDraft,admin,{ruleId,draftVersion:1n})).body.draft?.currentRetired,true);
+   assert.equal((await fixtureRpc(dispatch,automation.listAutomationDrafts,admin,{page:{pageSize:100}})).body.drafts.find(item=>item.candidate?.ruleId===ruleId)?.currentRetired,true);
    assert.deepEqual(await draftRows(),beforePublication);
    assert.equal((await sql("SELECT retired FROM crm_activity_automation_rules WHERE tenant=? AND id=?","tenant-a",ruleId))[0]?.retired,1);
    await assert.rejects(()=>sql("UPDATE crm_activity_automation_rules SET retired=0,enabled=1,version=version+1 WHERE tenant=? AND id=?","tenant-a",ruleId),/AUTOMATION_RULE_RETIRED/);

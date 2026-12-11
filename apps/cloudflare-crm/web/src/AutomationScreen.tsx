@@ -371,6 +371,7 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Вывести правило из эксплуатации":["Retire rule","Wycofaj regułę"],
   "Подтвердить вывод из эксплуатации":["Confirm retirement","Potwierdź wycofanie"],
   "Выведено из эксплуатации":["Retired","Wycofana"],
+  "Архив черновиков выведенного правила":["Retired rule draft archive","Archiwum wersji roboczych wycofanej reguły"],
   "Правило нельзя снова активировать. История сохраняется; для новой работы создайте клон.":["This rule cannot be reactivated. History is preserved; clone it to start new work.","Nie można ponownie aktywować reguły. Historia pozostaje; utwórz klon, aby rozpocząć nową pracę."],
   "Подтверждение изменения активности":["Confirm activation change","Potwierdzenie zmiany aktywności"],
   "Новые запуски по этому правилу будут запрещены. Незавершённые запуски не получают новых прав; уже записанные квитанции доступны для восстановления.":["New runs will be blocked. Unfinished runs gain no new authority; existing receipts remain recoverable.","Nowe uruchomienia zostaną zablokowane. Niedokończone uruchomienia nie zyskają nowych uprawnień; istniejące potwierdzenia można odzyskać."],
@@ -785,9 +786,9 @@ function DraftHistoryPicker({latest,pending,onRestore,locale}:{latest:SavedDraft
       <p>{tr("Основа выбранного черновика: {old} · действующая публикация: {next}",{old:historical.baseVersion.toString(),next:latest.currentPublishedVersion.toString()})}</p>
       {changes.length===0?<p>{tr("Настройки черновиков совпадают.")}</p>:<dl>{changes.map(([name,value])=>
         <div key={name}><dt>{name}</dt><dd>{previous.get(name)} → {value}</dd></div>)}</dl>}
-      {historical.draftVersion!==latest.draftVersion&&<Button variant="secondary" disabled={pending||query.busy}
+      {!latest.currentRetired&&historical.draftVersion!==latest.draftVersion&&<Button variant="secondary" disabled={pending||query.busy}
         onClick={()=>onRestore(candidate)}>{tr("Восстановить черновик в редакторе")}</Button>}
-      <p>{tr("Просмотр не меняет историю. Восстановление подготавливает значения на текущей основе; сохранение создаёт новую ревизию с проверкой последней версии черновика.")}</p>
+      <p>{tr(latest.currentRetired?"Правило нельзя снова активировать. История сохраняется; для новой работы создайте клон.":"Просмотр не меняет историю. Восстановление подготавливает значения на текущей основе; сохранение создаёт новую ревизию с проверкой последней версии черновика.")}</p>
     </>}
   </>;
 }
@@ -1335,7 +1336,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         <p>ID: {rule.ruleId} · Версия: {rule.version.toString()} ·
           {rule.retired?" "+tr("Выведено из эксплуатации"):rule.enabled?" Активно":" Отключено"}</p>
         <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
-          Срок после начала создания задачи: {rule.dueAfterSeconds.toString()} сек.</p>
+          {tr(actionPriorityLabel(rule.taskPriority))} · Срок после начала создания задачи: {rule.dueAfterSeconds.toString()} сек.</p>
         {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>Клиент для задачи по импорту: {rule.importAccountId}</p>}
       {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
         {rule.waitAfterSeconds>0n&&<p>Ожидание до выполнения: {rule.waitAfterSeconds.toString()} сек.
@@ -1379,11 +1380,12 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             const stale=draft.baseVersion!==draft.currentPublishedVersion;
             return <section key={candidate.ruleId} aria-label={"Черновик правила "+candidate.ruleId}>
             <Card title={"Черновик: "+candidate.taskSubject}>
-              <p>Черновик {draft.draftVersion.toString()} · Основа {draft.baseVersion.toString()} · {stale?"Основа изменилась":"Готов к проверке"} · {draft.savedBy}</p>
+              <p>Черновик {draft.draftVersion.toString()} · Основа {draft.baseVersion.toString()} · {draft.currentRetired?tr("Архив черновиков выведенного правила"):stale?"Основа изменилась":"Готов к проверке"} · {draft.savedBy}</p>
               <DraftHistory locale={locale} key={draft.draftVersion.toString()} latest={draft} pending={pending} onRestore={historical=>{
                 beginEdit(historical,draft.currentPublishedVersion===0n?"clone":"edit",{...candidate,version:draft.currentPublishedVersion});
                 setDraftId(candidate.ruleId);setDraftVersion(draft.draftVersion);setEnabled(historical.enabled);
               }}/>
+              {!draft.currentRetired&&<>
               <Button variant="secondary" disabled={pending} onClick={()=>{
                 beginEdit(candidate,draft.baseVersion===0n?"clone":"edit",{...candidate,version:draft.baseVersion});
                 setDraftId(candidate.ruleId);setDraftVersion(draft.draftVersion);setEnabled(candidate.enabled);
@@ -1397,7 +1399,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                   precondition:{idempotencyKey:ruleMutation.key,...(draft.baseVersion>0n?{expectedVersion:draft.baseVersion}:{})}},
                 candidate.ruleId),async()=>{reset();await rules.reload();await drafts.reload();})}>
                 Опубликовать сохранённый черновик
-              </Button>
+              </Button></>}
             </Card></section>;
           })}
           <Paging next={drafts.data?.pageInfo?.nextPageToken??""} busy={drafts.busy}

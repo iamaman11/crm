@@ -385,9 +385,15 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 response.task_subject = plan.subject;
                 response.task_priority = match plan.priority {
                     crm_activities::TaskPriority::Low => task_wire::TaskPriority::TASK_PRIORITY_LOW,
-                    crm_activities::TaskPriority::Normal => task_wire::TaskPriority::TASK_PRIORITY_NORMAL,
-                    crm_activities::TaskPriority::High => task_wire::TaskPriority::TASK_PRIORITY_HIGH,
-                    crm_activities::TaskPriority::Urgent => task_wire::TaskPriority::TASK_PRIORITY_URGENT,
+                    crm_activities::TaskPriority::Normal => {
+                        task_wire::TaskPriority::TASK_PRIORITY_NORMAL
+                    }
+                    crm_activities::TaskPriority::High => {
+                        task_wire::TaskPriority::TASK_PRIORITY_HIGH
+                    }
+                    crm_activities::TaskPriority::Urgent => {
+                        task_wire::TaskPriority::TASK_PRIORITY_URGENT
+                    }
                 }
                 .into();
                 response.assignee_email = preview.rule.assignee_email;
@@ -1352,6 +1358,7 @@ impl AutomationV2Service {
             draft_version: row.draft_version,
             base_version: row.base_version,
             current_published_version: row.current_version,
+            current_retired: row.current_retired == 1,
             saved_by: row.actor.clone(),
             ..Default::default()
         })

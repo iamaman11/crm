@@ -256,6 +256,8 @@ message AutomationDraft {
   int64 base_version = 3;
   int64 current_published_version = 4;
   string saved_by = 5;
+  // Current published rule is terminal; historical drafts remain readable.
+  bool current_retired = 6;
 }
 message SaveAutomationDraftRequest {
   PutAutomationRuleRequest candidate = 1;

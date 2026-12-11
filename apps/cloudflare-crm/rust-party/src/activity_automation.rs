@@ -894,6 +894,7 @@ pub(super) struct DraftRow {
     pub draft_version: i64,
     pub base_version: i64,
     pub current_version: i64,
+    pub current_retired: i64,
     pub actor: String,
     pub request_id: String,
     state: String,
@@ -978,7 +979,7 @@ fn draft_candidate(input: RuleInput, version: i64) -> RuleRow {
     }
 }
 
-const DRAFT_SELECT: &str = "SELECT d.rule_id,d.draft_version,d.base_version,d.actor,d.request_id,d.state,d.digest,COALESCE(r.version,0) AS current_version FROM crm_activity_automation_draft_versions d LEFT JOIN crm_activity_automation_rules r ON r.tenant=d.tenant AND r.id=d.rule_id";
+const DRAFT_SELECT: &str = "SELECT d.rule_id,d.draft_version,d.base_version,d.actor,d.request_id,d.state,d.digest,COALESCE(r.version,0) AS current_version,COALESCE(r.retired,0) AS current_retired FROM crm_activity_automation_draft_versions d LEFT JOIN crm_activity_automation_rules r ON r.tenant=d.tenant AND r.id=d.rule_id";
 
 pub(super) async fn get_draft(
     db: &D1Database,
