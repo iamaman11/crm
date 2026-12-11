@@ -69,7 +69,7 @@ import {verifySalesLeads} from "./sales-leads.mts";
 import {verifySalesCreate} from "./sales-create.mts";
 import {verifySalesUpdate} from "./sales-update.mts";
 import {verifySalesPages} from "./sales-pages.mts";
-import {verifySalesCoverage} from "./sales-coverage.mts";
+import {verifySalesCoverage,verifyTerritoryBoundary} from "./sales-coverage.mts";
 import {verifySalesAdvance} from "./sales-advance.mts";
 import {verifySalesSearch} from "./sales-search.mts";
 import {verifySalesBoard} from "./sales-board.mts";
@@ -534,5 +534,11 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   // Preserve all preceding acceptance assertions and the final compiled RPC
   // coverage check; do not erase or hide any committed schedule evidence.
   await verifyProjectsFieldWork({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,base,sourceSha,runScheduled});
+  const territoryTenant="tenant-territory-boundary",territoryAdmin="territory-boundary-admin@example.test",territoryViewer="territory-boundary-viewer@example.test";
+  await sql("INSERT INTO crm_tenants(id,name) VALUES(?,?)",territoryTenant,"Territory boundary fixture");
+  await sql("INSERT INTO crm_users(email,tenant_id,role,active) VALUES(?,?,?,1),(?,?,?,1)",
+    territoryAdmin,territoryTenant,"admin",territoryViewer,territoryTenant,"viewer");
+  await verifyTerritoryBoundary({dispatch:rpcFetch,sql,admin:jwt(territoryAdmin),viewer:jwt(territoryViewer),tenantB,
+    tenant:territoryTenant,adminEmail:territoryAdmin,viewerEmail:territoryViewer,sourceSha});
 
 });

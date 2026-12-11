@@ -96,6 +96,15 @@ export async function verifyMessageComposition({dispatch,sql,admin,viewer,tenant
   assert.equal(fallback?.recipientNameUsed,false);
   assert.deepEqual((await preview(viewer,"w10-personalization-absent")).body.preview,fallback);
   assert.deepEqual((await preview(viewer,foreignPartyId)).body.preview,fallback);
+  // Reuse a real completed minimization from the preceding signed Privacy
+  // acceptance. The Party is retained under a replacement name, but a
+  // composition must use the authored fallback rather than that name.
+  const minimized=(await sql("SELECT json_extract(party_state,'$.party_id') AS party_id FROM crm_privacy_case_completions WHERE tenant=? AND party_state IS NOT NULL AND CAST(json_extract(party_state,'$.result_version') AS INTEGER)>0 ORDER BY case_id LIMIT 1","tenant-a"))[0]?.party_id;
+  assert.ok(typeof minimized==="string"&&minimized.length>0);
+  const minimizedParty=(await fixtureRpc(dispatch,PartyService.method.getParty,viewer,{partyId:minimized})).body.party;
+  assert.ok(minimizedParty?.displayName.startsWith("minimized "));
+  assert.deepEqual((await preview(viewer,minimized)).body.preview,fallback);
+  assert.deepEqual((await preview(admin,minimized)).body.preview,fallback);
   assert.equal((await fixtureRpcError(dispatch,rpc.getMessageTemplateVersion,tenantB,{...version,previewPartyId:personalizedPartyId})).status,404);
   assert.equal((await fixtureRpcError(dispatch,rpc.getMessageTemplateVersion,knownService,{...version,previewPartyId:personalizedPartyId})).status,403);
   assert.deepEqual(await counts(),beforePreview);
@@ -106,7 +115,7 @@ export async function verifyMessageComposition({dispatch,sql,admin,viewer,tenant
   assert.equal((await fixtureRpc(dispatch,rpc.getMessageTemplateVersion,viewer,{...mailVersion,previewPartyId:""})).body.preview?.subject,"For you");
   await fixtureRpc(dispatch,rpc.saveMessageTemplate,admin,{...mail,enabled:false,precondition:pre(1n)});
   assert.equal((await fixtureRpcError(dispatch,rpc.getMessageTemplateVersion,admin,{...mailVersion,previewPartyId:personalizedPartyId})).status,404);
-  console.log(JSON.stringify({event:"crm.native.composition-personalization",result:"PASS",exact_version:true,missing_fallback:true,foreign_fallback:true,subject:true,role_tenant:true,disabled_denied:true,read_no_mutation:true,physical_send:false}));
+  console.log(JSON.stringify({event:"crm.native.composition-personalization",result:"PASS",exact_version:true,missing_fallback:true,foreign_fallback:true,minimized_fallback:true,subject:true,role_tenant:true,disabled_denied:true,read_no_mutation:true,physical_send:false}));
 
   const getSig=(actor=viewer,channel=C.SMS,locale="ru")=>fixtureRpc(dispatch,rpc.getMySignature,actor,{channel,locale});
   const empty=await getSig();assert.ok(empty.body.signatureId);assert.equal(empty.body.signature,undefined);

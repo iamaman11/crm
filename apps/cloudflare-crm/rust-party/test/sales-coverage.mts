@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { DealService, SalesOverlayRole } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import { MemberRole, MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import { AccountService, AccountPartyRole } from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import { PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
+import { ContactPointService } from "../../../../packages/client/gen/crm/contact_points/v2/contact_point_pb.js";
+import { OpportunityTeamRole, SalesRoutingSource } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
 import { decodeFixtureDetail, dispatchFixtureRpc, fixtureRpc, fixtureRpcError } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
@@ -133,4 +137,110 @@ export async function verifySalesCoverage({dispatch,sql,accountId,admin,viewer,t
    }
    console.log(JSON.stringify({event:"crm.native-sk07d1-coverage",result:"PASS",
      typed_ownership:true,hierarchy:true,tenant_ab:true,archive_guard:true,overlay:true,cas_replay:true,atomic_audit_rollback:true}));
+}
+
+// Separate signed tenant and catalog: two explicitly classified business
+// territories, not inferred geographic coordinates or a geocoding service.
+export async function verifyTerritoryBoundary({dispatch,sql,admin,viewer,tenantB,tenant,adminEmail,viewerEmail,sourceSha}:
+  Omit<CoverageFixture,"accountId">&{tenant:string;adminEmail:string;viewerEmail:string;sourceSha:string}){
+  const sales=DealService.method, accounts=AccountService.method;
+  const key=()=>({idempotencyKey:randomUUID()});
+  const owner=(email:string)=>({owner:{case:"assigneeIdentity",value:email}} as const);
+  const pipelineId="territory-boundary-pipeline",stageId="new",stage={pipelineId,stageId,ordinal:1};
+  await fixtureRpc(dispatch,sales.createPipeline,admin,{pipelineId,name:"Territory boundary",stages:[{stageId,name:"New",probabilityBasisPoints:2000}],precondition:key()});
+  const west={territoryId:"boundary-west",accountId:"boundary-account-west",partyId:"boundary-party-west",contactId:"boundary-contact-west",name:"West area",email:adminEmail,priority:10};
+  const east={territoryId:"boundary-east",accountId:"boundary-account-east",partyId:"boundary-party-east",contactId:"boundary-contact-east",name:"East area",email:viewerEmail,priority:20};
+  for(const area of [west,east]){
+    await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId:area.partyId,kind:2,displayName:area.name,precondition:key()});
+    await fixtureRpc(dispatch,accounts.createAccount,admin,{accountId:area.accountId,primaryPartyId:area.partyId,name:area.name,precondition:key()});
+    await fixtureRpc(dispatch,ContactPointService.method.createContactPoint,admin,{partyId:area.partyId,contactPointId:area.contactId,kind:1,value:area.email,preferred:true,precondition:key()});
+    await fixtureRpc(dispatch,sales.createTerritory,admin,{territoryId:area.territoryId,configuration:{name:area.name,defaultOwner:owner(area.email)},precondition:key()});
+    await fixtureRpc(dispatch,sales.createSalesAccountAssignment,admin,{accountId:area.accountId,configuration:{territoryId:area.territoryId,primaryOwner:owner(area.email)},precondition:key()});
+    await fixtureRpc(dispatch,sales.createSalesRoutingRule,admin,{ruleId:"rule-"+area.territoryId,configuration:{name:area.name,priority:area.priority,criteria:{territoryId:area.territoryId,pipelineId},target:owner(area.email),dispatch:1,overflow:1},precondition:key()});
+  }
+  const facts=(accountId:string)=>({accountId,stage,amount:{currencyCode:"EUR",minorUnits:100n}});
+  const counters=()=>sql("SELECT (SELECT COUNT(*) FROM crm_sales_deal_records WHERE tenant=?1) deals,(SELECT COUNT(*) FROM crm_sales_deal_receipts WHERE tenant=?1) receipts,(SELECT COUNT(*) FROM crm_sales_deal_events WHERE tenant=?1) events,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id=?1) audits",tenant);
+  const before=await counters();
+  const previews=await Promise.all([west,east].map(area=>fixtureRpc(dispatch,sales.previewSalesRouting,viewer,facts(area.accountId))));
+  for(const [index,area] of [west,east].entries()){
+    const preview=previews[index]?.body;
+    assert.ok(preview?.decision);
+    assert.equal(preview.decision.source,SalesRoutingSource.RULE);
+    assert.equal(preview.decision.territoryId,area.territoryId);
+    assert.equal(preview.decision.territoryVersion,1n);
+    assert.equal(preview.decision.assignmentVersion,1n);
+    assert.deepEqual(preview.decision.selectedOwner?.owner,owner(area.email).owner);
+    assert.deepEqual((await fixtureRpc(dispatch,sales.previewSalesRouting,admin,facts(area.accountId))).body,preview);
+    assert.equal((await fixtureRpcError(dispatch,sales.previewSalesRouting,tenantB,facts(area.accountId))).status,409);
+  }
+  assert.notEqual(previews[0]?.body.expectedDecision,previews[1]?.body.expectedDecision);
+  assert.equal((await fixtureRpcError(dispatch,sales.previewSalesRouting,viewer,{...facts(west.accountId),territoryId:east.territoryId})).status,409);
+  assert.deepEqual(await counters(),before);
+  const deal=(accountId:string,dealId:string,expectedDecision?:string,primaryContactId?:string)=>({
+    ...facts(accountId),dealId,name:dealId,automaticRouting:{...(expectedDecision?{expectedDecision}:{})},
+    ...(primaryContactId?{primaryContactId}:{}),precondition:key()
+  });
+  const firstWest=deal(west.accountId,"boundary-deal-west",previews[0]?.body.expectedDecision,west.contactId);
+  const firstEast=deal(east.accountId,"boundary-deal-east",previews[1]?.body.expectedDecision,east.contactId);
+  for(const [index,input] of [firstWest,firstEast].entries()){
+    const saved=(await fixtureRpc(dispatch,sales.createDeal,admin,input)).body;
+    assert.deepEqual(saved.deal?.initialRouting,previews[index]?.body.decision);
+    assert.equal(saved.deal?.primaryContactId,input.primaryContactId);
+    assert.equal(saved.receipt?.replayed,false);
+    assert.deepEqual((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:input.dealId})).body.deal,saved.deal);
+    assert.equal((await fixtureRpcError(dispatch,sales.getDeal,tenantB,{dealId:input.dealId})).status,404);
+  }
+  // The account's original Party association is independent of the primary
+  // contact selected on any single Deal, and of employee opportunity grants.
+  const westAccount=(await fixtureRpc(dispatch,accounts.getAccount,viewer,{accountId:west.accountId})).body.account;
+  assert.equal(westAccount?.parties[0]?.partyId,west.partyId);
+  assert.equal(westAccount?.parties[0]?.role,AccountPartyRole.PRIMARY);
+  const wrongTerritory=deal(west.accountId,"boundary-deal-denied");
+  const noWrites=await counters();
+  assert.equal((await fixtureRpcError(dispatch,sales.createDeal,admin,{...wrongTerritory,automaticRouting:{territoryId:east.territoryId}})).status,409);
+  assert.deepEqual(await counters(),noWrites);
+  const revised=await fixtureRpc(dispatch,sales.updateSalesAccountAssignment,admin,{accountId:west.accountId,configuration:{territoryId:east.territoryId,primaryOwner:owner(east.email)},precondition:{...key(),expectedVersion:1n}});
+  assert.equal(revised.body.assignment?.version,2n);
+  const movedPreview=(await fixtureRpc(dispatch,sales.previewSalesRouting,viewer,facts(west.accountId))).body;
+  assert.equal(movedPreview.decision?.territoryId,east.territoryId);
+  assert.equal(movedPreview.decision?.assignmentVersion,2n);
+  assert.deepEqual(movedPreview.decision?.selectedOwner?.owner,owner(east.email).owner);
+  const stale=deal(west.accountId,"boundary-deal-stale",previews[0]?.body.expectedDecision);
+  const beforeStale=await counters();
+  assert.equal((await fixtureRpcError(dispatch,sales.createDeal,admin,stale)).status,409);
+  assert.deepEqual(await counters(),beforeStale);
+  const replay=(await fixtureRpc(dispatch,sales.createDeal,admin,firstWest)).body;
+  assert.equal(replay.receipt?.replayed,true);
+  assert.deepEqual(replay.deal?.initialRouting,previews[0]?.body.decision);
+  assert.deepEqual(await counters(),beforeStale);
+  const next=deal(west.accountId,"boundary-deal-moved",movedPreview.expectedDecision);
+  const moved=(await fixtureRpc(dispatch,sales.createDeal,admin,next)).body;
+  assert.equal(moved.deal?.primaryContactId,"");
+  assert.deepEqual(moved.deal?.initialRouting,movedPreview.decision);
+  assert.deepEqual((await fixtureRpc(dispatch,accounts.getAccount,viewer,{accountId:west.accountId})).body.account,westAccount);
+  const original=(await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:firstWest.dealId})).body.deal;
+  assert.equal(original?.primaryContactId,west.contactId);
+  assert.deepEqual(original?.initialRouting,previews[0]?.body.decision);
+  const currentAssignment=(await fixtureRpc(dispatch,sales.getSalesAccountAssignment,viewer,{accountId:west.accountId})).body.assignment;
+  assert.deepEqual(currentAssignment?.configuration?.primaryOwner?.owner,owner(viewerEmail).owner);
+  const observer=(await fixtureRpc(dispatch,sales.setOpportunityParticipant,admin,{dealId:firstWest.dealId,email:viewerEmail,role:OpportunityTeamRole.OBSERVER,precondition:{...key(),expectedVersion:1n}})).body;
+  const lead=(await fixtureRpc(dispatch,sales.setOpportunityParticipant,admin,{dealId:next.dealId,email:viewerEmail,role:OpportunityTeamRole.LEAD,precondition:{...key(),expectedVersion:1n}})).body;
+  assert.equal(observer.deal?.opportunityTeam[0]?.role,OpportunityTeamRole.OBSERVER);
+  assert.equal(lead.deal?.opportunityTeam[0]?.role,OpportunityTeamRole.LEAD);
+  assert.equal((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:firstWest.dealId})).body.capabilities?.close,false);
+  assert.equal((await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:next.dealId})).body.capabilities?.close,true);
+  assert.deepEqual((await fixtureRpc(dispatch,sales.getSalesAccountAssignment,viewer,{accountId:west.accountId})).body.assignment,currentAssignment);
+  // A genuinely unknown explicit territory without an account assignment is
+  // a typed routing conflict, not an internal/storage failure.
+  const absentAccount="boundary-account-unclassified";
+  await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId:"boundary-party-unclassified",kind:2,displayName:"Unclassified",precondition:key()});
+  await fixtureRpc(dispatch,accounts.createAccount,admin,{accountId:absentAccount,primaryPartyId:"boundary-party-unclassified",name:"Unclassified",precondition:key()});
+  const absentTerritory="boundary-territory-absent";
+  const beforeAbsent=await counters();
+  assert.equal((await fixtureRpcError(dispatch,sales.previewSalesRouting,viewer,{...facts(absentAccount),territoryId:absentTerritory})).status,409);
+  assert.equal((await fixtureRpcError(dispatch,sales.createDeal,admin,{...deal(absentAccount,"boundary-deal-absent"),automaticRouting:{territoryId:absentTerritory}})).status,409);
+  assert.deepEqual(await counters(),beforeAbsent);
+  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  console.log(JSON.stringify({event:"crm.native.territory-boundary",result:"PASS",source_sha:sourceSha,explicit_account_classification:true,two_owners:true,independent_deals:true,reclassification:true,stale_preview_denied:true,original_route_preserved:true,unknown_territory_denied:true,role_tenant:true,receipt_replay:true,zero_rejected_effects:true}));
+  console.log(JSON.stringify({event:"crm.native.account-deal-role-independence",result:"PASS",source_sha:sourceSha,account_party_primary:true,deal_primary_contact_independent:true,employee_account_assignment_unchanged:true,deal_observer_vs_lead:true,customer_buying_roles_not_asserted:true}));
 }
