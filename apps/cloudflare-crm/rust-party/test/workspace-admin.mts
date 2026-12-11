@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {AutomationService,AutomationTrigger} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {AdministrativeAuditScope,CompiledPermission,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {fixtureRpc,fixtureRpcError,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -180,5 +181,70 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.ok(foreign.status===400||foreign.status===403);
   assert.equal((await fixtureRpcError(dispatch,service.listAdministrativeAudit,admin,{page:{pageSize:101}})).status,400);
   assert.deepEqual(await audit(),beforeAuditRead);
+  // Actual typed values are persisted in the original rule owner; configuration
+  // changes do not rewrite published rules or prevent disabling them.
+  const schema={...defaultValues,processTextField:"Process code",processNumberField:"Estimated minutes"};
+  const schemaPreview=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:4n,values:schema});
+  assert.equal(schemaPreview.status,200,formatRpcFailure(schemaPreview));
+  assert.equal(schemaPreview.body.processFieldsChanged,true);
+  assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{
+    baseVersion:4n,values:{...schema,processNumberField:"Process code"}
+  })).status,400);
+  const schemaSaved=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,{
+    values:schema,precondition:{idempotencyKey:"workspace-process-schema-"+suffix,expectedVersion:4n}
+  });
+  assert.equal(schemaSaved.status,200,formatRpcFailure(schemaSaved));
+  assert.equal(schemaSaved.body.settings?.version,5n);
+  const auto=AutomationService.method,ruleId="w10-metadata-"+suffix;
+  const candidate={ruleId,trigger:AutomationTrigger.INTERACTION_CREATED,enabled:true,
+    taskSubject:"Process metadata fixture",assigneeEmail:"native-a@example.test"};
+  const metadata={workspaceVersion:5n,textLabel:schema.processTextField,textValue:"OPS-42",
+    numberLabel:schema.processNumberField,numberValue:0n};
+  const rows=()=>sql("SELECT version,state FROM crm_activity_automation_rule_versions WHERE tenant=? AND rule_id=? ORDER BY version","tenant-a",ruleId);
+  const metadataBefore=await rows();
+  for(const processMetadata of [undefined,{...metadata,textValue:""},{...metadata,numberValue:-1n},
+    {...metadata,numberValue:1000001n},{...metadata,workspaceVersion:4n},{...metadata,textLabel:"Unknown"}]){
+    const invalid={...candidate,...(processMetadata?{processMetadata}:{})};
+    assert.equal((await fixtureRpcError(dispatch,auto.previewAutomationDraft,admin,{baseVersion:0n,candidate:invalid})).status,400);
+    assert.equal((await fixtureRpcError(dispatch,auto.putAutomationRule,admin,{
+      ...invalid,precondition:{idempotencyKey:"invalid-metadata-"+suffix}
+    })).status,400);
+  }
+  assert.deepEqual(await rows(),metadataBefore);
+  const valid={...candidate,processMetadata:metadata};
+  const checked=await fixtureRpc(dispatch,auto.previewAutomationDraft,admin,{baseVersion:0n,candidate:valid});
+  assert.equal(checked.status,200,formatRpcFailure(checked));
+  assert.equal(checked.body.candidate?.processMetadata?.numberValue,0n);
+  assert.deepEqual(await rows(),metadataBefore);
+  const request={...valid,precondition:{idempotencyKey:"process-metadata-rule-"+suffix}};
+  assert.equal((await fixtureRpcError(dispatch,auto.putAutomationRule,viewer,request)).status,403);
+  const savedRule=await fixtureRpc(dispatch,auto.putAutomationRule,admin,request);
+  assert.equal(savedRule.status,200,formatRpcFailure(savedRule));
+  assert.equal(savedRule.body.rule?.processMetadata?.textValue,"OPS-42");
+  assert.equal(savedRule.body.rule?.processMetadata?.numberValue,0n);
+  assert.equal((await fixtureRpc(dispatch,auto.putAutomationRule,admin,request)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,auto.getAutomationRule,tenantB,{ruleId})).status,404);
+  assert.deepEqual((await fixtureRpc(dispatch,auto.getAutomationRule,viewer,{ruleId})).body.rule,savedRule.body.rule);
+  const physical=await rows();assert.equal(physical.length,1);
+  assert.equal(JSON.parse(JSON.parse(String(physical[0]?.state)).process_metadata_json).number_value,0);
+  const schemaRestore=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,{
+    values:defaultValues,precondition:{idempotencyKey:"workspace-process-restore-"+suffix,expectedVersion:5n}
+  });
+  assert.equal(schemaRestore.status,200,formatRpcFailure(schemaRestore));
+  assert.equal(schemaRestore.body.settings?.version,6n);
+  assert.deepEqual(await rows(),physical);
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:5n})).body.settings?.values?.processTextField,schema.processTextField);
+  assert.equal((await fixtureRpcError(dispatch,auto.previewAutomationDraft,admin,{baseVersion:1n,candidate:valid})).status,400);
+  assert.equal((await fixtureRpcError(dispatch,auto.putAutomationRule,admin,{
+    ...valid,precondition:{idempotencyKey:"stale-schema-"+suffix,expectedVersion:1n}
+  })).status,400);
+  const disabled=await fixtureRpc(dispatch,auto.putAutomationRule,admin,{
+    ...valid,enabled:false,precondition:{idempotencyKey:"disable-metadata-"+suffix,expectedVersion:1n}
+  });
+  assert.equal(disabled.status,200,formatRpcFailure(disabled));
+  assert.equal(disabled.body.rule?.processMetadata?.textValue,"OPS-42");
+  assert.deepEqual((await rows()).slice(0,1),physical);
+  assert.deepEqual((await fixtureRpc(dispatch,auto.getAutomationRule,viewer,{ruleId,version:1n})).body.rule,savedRule.body.rule);
+  console.log(JSON.stringify({event:"crm.native-w10-process-metadata",result:"PASS",typed_values:true,zero_integer:true,invalid_no_write:true,immutable_schema:true,tenant_isolation:true,viewer_denial:true,disable_old_schema:true}));
   console.log(JSON.stringify({event:"crm.native-w10-workspace",result:"PASS",preview_no_effects:true,tenant_isolation:true,immutable_restore:true,receipt_replay:true,viewer_denial:true,stable_history_pagination:true}));
 }

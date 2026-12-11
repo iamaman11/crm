@@ -134,7 +134,7 @@ message UpdateTeamResponse {
   crm.core.v2.MutationReceipt receipt = 2;
 }
 
-// Workspace settings are presentation configuration only. No security policy,
+// Workspace settings are presentation and bounded process-record configuration. No security policy,
 // arbitrary metadata scripts or tenant selector can be supplied here.
 message WorkspaceSettingsInput {
   string workspace_name = 1;
@@ -146,6 +146,10 @@ message WorkspaceSettingsInput {
   string display_timezone = 5;
   // Empty selects all runs. Other values select a typed tenant default view.
   string automation_history_view = 6;
+  // Empty disables the field. A nonempty label requires a typed value when
+  // an Automation rule is enabled in a new publication.
+  string process_text_field = 7;
+  string process_number_field = 8;
 }
 message WorkspaceSettings {
   int64 version = 1;
@@ -185,6 +189,7 @@ message PreviewWorkspaceSettingsResponse {
   bool navigation_changed = 6;
   bool display_timezone_changed = 7;
   bool automation_history_view_changed = 8;
+  bool process_fields_changed = 9;
 }
 message PublishWorkspaceSettingsRequest {
   WorkspaceSettingsInput values = 1;

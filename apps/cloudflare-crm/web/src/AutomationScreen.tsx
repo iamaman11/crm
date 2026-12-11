@@ -2,7 +2,7 @@ import {useCallback,useRef,useState} from "react";
 import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
   AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility,TaskPriority} from "@ultimate-crm/client/cloudflare";
-import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse} from "@ultimate-crm/client/cloudflare";
+import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {api,newId,dateMillisText} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
@@ -716,6 +716,7 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
     {rule&&<>
       <h3>Опубликованная версия {rule.version.toString()}</h3>
       <p>Название задачи: {rule.taskSubject}</p>
+      {rule.processMetadata&&<p>Поля процесса: {metadataDescription(rule)}</p>}
       {rule.actionSourceRuleId&&<p>Шаблон действия: {rule.actionSourceRuleId} · v{rule.actionSourceVersion.toString()}</p>}
       <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail} ·
         {rule.retired?" Выведено из эксплуатации":rule.enabled?" Активно при публикации":" Отключено при публикации"}</p>
@@ -748,6 +749,13 @@ function actionPriorityLabel(priority:TaskPriority) {
     default:return "Высокий приоритет";
   }
 }
+function metadataDescription(rule:AutomationRule):string{
+  const metadata=rule.processMetadata;
+  if(!metadata)return "—";
+  return [metadata.textLabel?metadata.textLabel+": "+metadata.textValue:"",
+    metadata.numberLabel?metadata.numberLabel+": "+(metadata.numberValue?.toString()??"—"):"",
+    "v"+metadata.workspaceVersion.toString()].filter(Boolean).join(" · ");
+}
 function revisionFields(rule:AutomationRule):[string,string][] {
   const conditions=rule.conditions?.anyOf.map(group=>
     (group.source?"["+sourceLabel(group.source)+"] ":"")+group.allOf.map(predicate=>
@@ -756,6 +764,7 @@ function revisionFields(rule:AutomationRule):[string,string][] {
   return [
     ["Событие",triggerLabel(rule.trigger)],
     ["Название задачи",rule.taskSubject],
+    ["Поля процесса",metadataDescription(rule)],
     ["Шаблон действия",rule.actionSourceRuleId?rule.actionSourceRuleId+" v"+rule.actionSourceVersion.toString():"—"],
     ["Приоритет создаваемой задачи",actionPriorityLabel(rule.taskPriority)],
     ["Ответственный",rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail],
@@ -972,6 +981,7 @@ function lifecycleInput(rule:AutomationRule,key:string,retire=false):RuleDraftIn
     ruleId:rule.ruleId,trigger:rule.trigger,enabled:!retire&&!rule.enabled,retired:retire,
     taskSubject:rule.taskSubject,taskPriority:rule.taskPriority,assigneeEmail:rule.assigneeEmail,ownerTeamId:rule.ownerTeamId,dueAfterSeconds:rule.dueAfterSeconds,reminderAfterSeconds:rule.reminderAfterSeconds,
     actionSourceRuleId:rule.actionSourceRuleId,actionSourceVersion:rule.actionSourceVersion,
+    ...(rule.processMetadata?{processMetadata:rule.processMetadata}:{}),
     ...(rule.approvalPolicy?{approvalPolicy:rule.approvalPolicy}:{}),
     ...(rule.conditions?{conditions:rule.conditions}:{}),
     waitAfterSeconds:rule.waitAfterSeconds,retryAttemptLimit:rule.retryAttemptLimit,
@@ -1210,7 +1220,9 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
   </section>;
 }
 
-export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView=""}:{initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string}) {
+export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView="",workspace}:{initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string;workspace?:WorkspaceSettings|undefined}) {
+  const processTextLabel=workspace?.values?.processTextField??"";
+  const processNumberLabel=workspace?.values?.processNumberField??"";
   const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const [ruleCursor,setRuleCursor]=useState("");
   const [runCursor,setRunCursor]=useState("");
@@ -1224,6 +1236,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [draftVersion,setDraftVersion]=useState<bigint>();
   const [draftCursor,setDraftCursor]=useState("");
   const [subject,setSubject]=useState("");
+  const [processText,setProcessText]=useState("");
+  const [processNumber,setProcessNumber]=useState("");
   const [actionSource,setActionSource]=useState<ActionSource>();
   const [taskPriority,setTaskPriority]=useState(TaskPriority.HIGH);
   const [assignee,setAssignee]=useState("");
@@ -1348,6 +1362,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setEscalationSlot("0");setEscalationApprover("");setEscalationAfter("3600");
   };
   const reset=()=>{
+    setProcessText("");setProcessNumber("");
     setActionSource(undefined);setEditing(undefined);setDraftId(newId());setDraftVersion(undefined);setSubject("");setTaskPriority(TaskPriority.HIGH);setAssignee("");
     setDelay("0");setReminderDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
     setScheduleAccount(initialScheduleAccountId);setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");setScheduleTimezone("");setScheduleLocalStart("");
@@ -1355,6 +1370,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   };
   const beginEdit=(rule:AutomationRule,mode:"edit"|"clone"|"restore"="edit",current:AutomationRule=rule)=>{
     setDraftVersion(undefined);
+    setProcessText(rule.processMetadata?.textLabel===processTextLabel?rule.processMetadata?.textValue??"":"");
+    setProcessNumber(rule.processMetadata?.numberLabel===processNumberLabel?rule.processMetadata?.numberValue?.toString()??"":"");
     setEditing(mode==="clone"?undefined:current);setDraftId(mode==="clone"?newId():current.ruleId);setSubject(rule.taskSubject);setTaskPriority(rule.taskPriority||TaskPriority.HIGH);
     setActionSource(rule.actionSourceRuleId?{ruleId:rule.actionSourceRuleId,version:rule.actionSourceVersion}:undefined);
     setAssignee(rule.ownerTeamId?"team:"+rule.ownerTeamId:rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));setReminderDelay(String(rule.reminderAfterSeconds));
@@ -1410,6 +1427,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
       <QueryNotice query={rules}/>
       {rules.data?.rules.map(rule=><section key={rule.ruleId} aria-label={"Правило "+rule.ruleId}>
       <Card title={rule.taskSubject}>
+        {rule.processMetadata&&<p>Поля процесса: {metadataDescription(rule)}</p>}
         <p>ID: {rule.ruleId} · Версия: {rule.version.toString()} ·
           {rule.retired?" "+tr("Выведено из эксплуатации"):rule.enabled?" Активно":" Отключено"}</p>
         <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail} ·
@@ -1553,9 +1571,18 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             void ruleMutation.reportError(new Error(tr("Календарный интервал: 1–120, количество дат: 1–256.")));
             return;
           }
+          if((processTextLabel&&(!processText.trim()||processText.trim().length>240))||
+            (processNumberLabel&&(!/^\d{1,7}$/.test(processNumber)||Number(processNumber)>1_000_000))){
+            void ruleMutation.reportError(new Error("Заполните допустимые дополнительные поля процесса."));
+            return;
+          }
           const id=editing?.ruleId??draftId;
           const input:RuleDraftInput={
             ruleId:id,trigger,enabled,
+            ...(workspace&&(processTextLabel||processNumberLabel)?{processMetadata:{
+              workspaceVersion:workspace.version,textLabel:processTextLabel,textValue:processTextLabel?processText.trim():"",
+              numberLabel:processNumberLabel,...(processNumberLabel?{numberValue:BigInt(processNumber)}:{})
+            }}:{}),
             taskSubject:subject.trim(),taskPriority,assigneeEmail:assignee.startsWith("team:")?"":assignee,ownerTeamId:assignee.startsWith("team:")?assignee.slice(5):"",
             ...(actionSource?{actionSourceRuleId:actionSource.ruleId,actionSourceVersion:actionSource.version}:{}),
             ...(scheduled?{scheduleAccountId:scheduleAccount.trim(),scheduleStartMillis:BigInt(scheduleMillis),scheduleIntervalSeconds:BigInt(interval),
@@ -1663,6 +1690,14 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             <option value={AutomationTrigger.TASK_OVERDUE}>{tr("Задача просрочена (автоматически)")}</option>
           </SelectField>
           </div>
+          {(processTextLabel||processNumberLabel)&&<fieldset style={{minInlineSize:0}}>
+            <legend>Дополнительные поля процесса</legend>
+            {processTextLabel&&<TextField label={processTextLabel} value={processText} required
+              onChange={event=>{setProcessText(event.target.value);changedRule();}}/>}
+            {processNumberLabel&&<TextField label={processNumberLabel} type="number" value={processNumber} required
+              onChange={event=>{setProcessNumber(event.target.value);changedRule();}}/>}
+            <p>Текст до 240 символов; целое число от 0 до 1 000 000.</p>
+          </fieldset>}
           <div id="automation-edit-task" tabIndex={-1}>
           {actionSource?<><p>{tr("Шаблон действия")}: {actionSource.ruleId} · v{actionSource.version.toString()}</p>
             <Button type="button" variant="secondary" disabled={pending} onClick={()=>{setActionSource(undefined);changedRule();}}>{tr("Отвязать шаблон")}</Button></>:

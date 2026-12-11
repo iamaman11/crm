@@ -5,11 +5,11 @@ import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate
 import {api,dateMillisText,workspaceDisplayTimezones} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 
-type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string};
-const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:""};
+type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string;automationHistoryView:string;processTextField:string;processNumberField:string};
+const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:"",automationHistoryView:"",processTextField:"",processNumberField:""};
 const homeLabels:Record<string,string>={accounts:"Клиенты",workday:"Рабочий день",sales:"Сделки",tasks:"Задачи",service:"Обращения",projects:"Проекты","customer-success":"Успех клиентов",insights:"Аналитика бизнеса"};
 const navigationLabels:Record<string,string>={standard:"Стандартный",sales:"Продажи",service:"Сервис",operations:"Операции"};
-const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??""}:defaults;
+const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??"",automationHistoryView:settings.values.automationHistoryView??"",processTextField:settings.values.processTextField??"",processNumberField:settings.values.processNumberField??""}:defaults;
 const historyViewLabels:Record<string,string>={"":"Все запуски",pending:"Незавершённые",errors:"С ошибками в истории",cancelled:"Отменённые"};
 const historyViewLabel=(value:string)=>historyViewLabels[value]??value;
 const timezoneLabel=(value:string)=>value||"Часовой пояс браузера";
@@ -18,6 +18,8 @@ const workspaceFields:ReadonlyArray<{key:keyof Values;label:string;display?:(val
   {key:"formatLocale",label:"Локаль"},
   {key:"displayTimezone",label:"Часовой пояс отображения",display:timezoneLabel},
   {key:"automationHistoryView",label:"Представление журнала процессов",display:historyViewLabel},
+  {key:"processTextField",label:"Текстовое поле процесса",display:value=>value||"Выключено"},
+  {key:"processNumberField",label:"Числовое поле процесса",display:value=>value||"Выключено"},
   {key:"homeSection",label:"Стартовый раздел",display:value=>homeLabels[value]??value},
   {key:"navigationProfile",label:"Профиль навигации",display:value=>navigationLabels[value]??value},
 ];
@@ -214,6 +216,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
     <p>Текущая версия: {current.version.toString()} · {original.workspaceName} · {original.formatLocale} · {homeLabels[original.homeSection]??original.homeSection} · {navigationLabels[original.navigationProfile]??original.navigationProfile}</p>
     <p>Часовой пояс отображения: {timezoneLabel(original.displayTimezone)}</p>
     <p>Представление журнала процессов: {historyViewLabel(original.automationHistoryView)}</p>
+    <p>Поля процесса: {original.processTextField||"Текстовое выключено"} · {original.processNumberField||"Числовое выключено"}</p>
     <p>Пример отображения: <time dateTime="2026-07-01T12:00:00Z" data-workspace-date-example>{dateMillisText(Date.UTC(2026,6,1,12))}</time></p>
     {current.publishedBy&&<p>Автор: {current.publishedBy} · ID публикации: {current.publicationRequestId}</p>}
     <p>Локаль определяет формат дат, язык схемы автоматизации, основных полей редактора, симуляции, управления версиями и активностью, фильтров и состояний запусков. Другие части интерфейса пока на русском. Стартовый раздел применяется при открытии CRM без явной ссылки.</p>
@@ -274,6 +277,15 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         {Object.entries(historyViewLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
       </SelectField>
       <p>При открытии автоматизации выбранный фильтр применяется к журналу. Сотрудник может изменить фильтр на экране; права доступа не меняются.</p>
+      <fieldset style={{minInlineSize:0}}>
+        <legend>Дополнительные поля процесса</legend>
+        <p>Пустое название отключает поле. При новой активной публикации значение включённого поля обязательно; прежние версии процессов сохраняются.</p>
+        <TextField label="Название текстового поля процесса" value={values.processTextField} disabled={pending||previewBusy}
+          onChange={event=>change({processTextField:event.target.value})}/>
+        <TextField label="Название числового поля процесса" value={values.processNumberField} disabled={pending||previewBusy}
+          onChange={event=>change({processNumberField:event.target.value})}/>
+        <p>Текст: до 240 символов. Целое число: от 0 до 1 000 000.</p>
+      </fieldset>
       <SelectField label="Стартовый раздел" value={values.homeSection} disabled={pending||previewBusy}
         onChange={event=>change({homeSection:event.target.value})}>
         {Object.entries(homeLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
@@ -292,6 +304,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         <p>Формат дат: {preview.dateFormatChanged?original.formatLocale+" → "+preview.candidate.formatLocale:"без изменений"}</p>
         <p>Часовой пояс: {preview.displayTimezoneChanged?timezoneLabel(original.displayTimezone)+" → "+timezoneLabel(preview.candidate.displayTimezone):"без изменений"}</p>
         <p>Представление журнала: {preview.automationHistoryViewChanged?historyViewLabel(original.automationHistoryView)+" → "+historyViewLabel(preview.candidate.automationHistoryView):"без изменений"}</p>
+        <p>Поля процесса: {preview.processFieldsChanged?"Изменены; будут проверяться при новых активных публикациях":"без изменений"}</p>
         <p>Стартовый раздел: {preview.homeChanged?original.homeSection+" → "+preview.candidate.homeSection:"без изменений"}</p>
         <p>Профиль навигации: {preview.navigationChanged?(navigationLabels[original.navigationProfile]??original.navigationProfile)+" → "+(navigationLabels[preview.candidate.navigationProfile]??preview.candidate.navigationProfile):"без изменений"}</p>
         <p>Роли, записи и активные процессы не изменяются.</p>

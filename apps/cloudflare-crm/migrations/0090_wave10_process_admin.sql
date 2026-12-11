@@ -9,6 +9,8 @@ CREATE TABLE crm_access_workspace_versions (
  navigation_profile TEXT NOT NULL DEFAULT 'standard' CHECK(navigation_profile IN ('standard','sales','service','operations')),
  display_timezone TEXT NOT NULL DEFAULT '' CHECK(display_timezone IN ('','UTC','Europe/Warsaw','Europe/Minsk','Europe/London','America/New_York','America/Los_Angeles','Asia/Dubai','Asia/Singapore')),
  automation_history_view TEXT NOT NULL DEFAULT '' CHECK(automation_history_view IN ('','pending','errors','cancelled')),
+ process_text_field TEXT NOT NULL DEFAULT '' CHECK(length(process_text_field)<=60 AND trim(process_text_field)=process_text_field),
+ process_number_field TEXT NOT NULL DEFAULT '' CHECK(length(process_number_field)<=60 AND trim(process_number_field)=process_number_field AND (process_number_field='' OR lower(process_number_field)<>lower(process_text_field))),
  actor TEXT NOT NULL,
  request_id TEXT NOT NULL,
  idem_key TEXT NOT NULL,
@@ -84,9 +86,50 @@ ALTER TABLE crm_activity_automation_rules ADD COLUMN reminder_after_seconds INTE
 -- a reserved internal discriminator for team-owned rules; never exposed as an email.
 ALTER TABLE crm_activity_automation_rules ADD COLUMN owner_team_id TEXT NOT NULL DEFAULT ''
  CHECK((owner_team_id='' AND assignee_email<>'team:') OR (owner_team_id<>'' AND assignee_email='team:'));
+-- Bounded tenant-defined metadata on the original Process record. Values are
+-- checked against the exact published Access schema, then pinned in the same
+-- immutable rule version and receipt.
+ALTER TABLE crm_activity_automation_rules ADD COLUMN process_metadata_json TEXT NOT NULL DEFAULT ''
+ CHECK(process_metadata_json='' OR (json_valid(process_metadata_json) AND COALESCE(
+ json_type(process_metadata_json,'$.workspace_version')='integer'
+ AND json_extract(process_metadata_json,'$.workspace_version') BETWEEN 1 AND 9007199254740991
+ AND json_type(process_metadata_json,'$.text_label')='text'
+ AND json_type(process_metadata_json,'$.text_value')='text'
+ AND json_type(process_metadata_json,'$.number_label')='text'
+ AND (json_extract(process_metadata_json,'$.text_label')<>'' OR json_extract(process_metadata_json,'$.number_label')<>'')
+ AND ((json_extract(process_metadata_json,'$.text_label')='' AND json_extract(process_metadata_json,'$.text_value')='')
+ OR (json_extract(process_metadata_json,'$.text_label')<>'' AND length(json_extract(process_metadata_json,'$.text_value')) BETWEEN 1 AND 240
+ AND trim(json_extract(process_metadata_json,'$.text_value'))=json_extract(process_metadata_json,'$.text_value')))
+ AND ((json_extract(process_metadata_json,'$.number_label')='' AND json_type(process_metadata_json,'$.number_value')='null')
+ OR (json_extract(process_metadata_json,'$.number_label')<>'' AND json_type(process_metadata_json,'$.number_value')='integer'
+ AND json_extract(process_metadata_json,'$.number_value') BETWEEN 0 AND 1000000)),0)));
 ALTER TABLE crm_activity_automation_rules ADD COLUMN action_source_rule_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE crm_activity_automation_rules ADD COLUMN action_source_version INTEGER NOT NULL DEFAULT 0
  CHECK(action_source_version BETWEEN 0 AND 9007199254740991 AND ((action_source_rule_id='' AND action_source_version=0) OR (action_source_rule_id<>'' AND action_source_version>0)));
+CREATE TRIGGER crm_activity_automation_metadata_insert BEFORE INSERT ON crm_activity_automation_rules
+WHEN (NEW.process_metadata_json<>'' AND NOT EXISTS(
+ SELECT 1 FROM crm_access_workspace_versions w WHERE w.tenant=NEW.tenant
+ AND w.version=json_extract(NULLIF(NEW.process_metadata_json,''),'$.workspace_version')
+ AND w.process_text_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.text_label')
+ AND w.process_number_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label')))
+ OR (NEW.enabled=1 AND (
+ COALESCE(json_extract(NULLIF(NEW.process_metadata_json,''),'$.text_label'),'')<>
+ COALESCE((SELECT process_text_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')
+ OR COALESCE(json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label'),'')<>
+ COALESCE((SELECT process_number_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_PROCESS_METADATA_SCHEMA_MISMATCH'); END;
+CREATE TRIGGER crm_activity_automation_metadata_update BEFORE UPDATE OF version ON crm_activity_automation_rules
+WHEN (NEW.process_metadata_json<>'' AND NOT EXISTS(
+ SELECT 1 FROM crm_access_workspace_versions w WHERE w.tenant=NEW.tenant
+ AND w.version=json_extract(NULLIF(NEW.process_metadata_json,''),'$.workspace_version')
+ AND w.process_text_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.text_label')
+ AND w.process_number_field=json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label')))
+ OR (NEW.enabled=1 AND (
+ COALESCE(json_extract(NULLIF(NEW.process_metadata_json,''),'$.text_label'),'')<>
+ COALESCE((SELECT process_text_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')
+ OR COALESCE(json_extract(NULLIF(NEW.process_metadata_json,''),'$.number_label'),'')<>
+ COALESCE((SELECT process_number_field FROM crm_access_workspace_versions WHERE tenant=NEW.tenant ORDER BY version DESC LIMIT 1),'')))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_PROCESS_METADATA_SCHEMA_MISMATCH'); END;
 DROP TRIGGER crm_activity_automation_rule_assignee_insert;
 DROP TRIGGER crm_activity_automation_rule_assignee_update;
 CREATE VIEW crm_activity_automation_eligible_team AS
@@ -138,7 +181,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.id,NEW.version,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'retired',NEW.retired,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
+   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'process_metadata_json',NEW.process_metadata_json,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -160,7 +203,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'retired',NEW.retired,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
+   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'process_metadata_json',NEW.process_metadata_json,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -189,7 +232,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.id,NEW.version,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
+   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'process_metadata_json',NEW.process_metadata_json,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -211,7 +254,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
+   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'action_source_rule_id',NEW.action_source_rule_id,'action_source_version',NEW.action_source_version,'process_metadata_json',NEW.process_metadata_json,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,

@@ -57,6 +57,8 @@ pub(super) struct RuleRow {
     pub action_source_rule_id: String,
     #[serde(default, skip_serializing_if = "zero")]
     pub action_source_version: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub process_metadata_json: String,
     pub due_after_seconds: i64,
     #[serde(default, skip_serializing_if = "zero")]
     pub reminder_after_seconds: i64,
@@ -126,6 +128,8 @@ pub(super) struct RuleInput {
     pub action_source_rule_id: String,
     #[serde(skip_serializing_if = "zero")]
     pub action_source_version: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub process_metadata_json: String,
     pub due_after_seconds: i64,
     #[serde(skip_serializing_if = "zero")]
     pub reminder_after_seconds: i64,
@@ -557,7 +561,47 @@ fn action_priority(priority: TaskPriority) -> activity_tasks::Priority {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProcessMetadata {
+    pub workspace_version: i64,
+    pub text_label: String,
+    pub text_value: String,
+    pub number_label: String,
+    pub number_value: Option<i64>,
+}
+
+impl ProcessMetadata {
+    pub(super) fn validate(&self) -> Result<(), ConnectError> {
+        if !(1..=9_007_199_254_740_991).contains(&self.workspace_version)
+            || (self.text_label.is_empty() && self.number_label.is_empty())
+            || self.text_label.is_empty() != self.text_value.is_empty()
+            || self.text_value.trim() != self.text_value
+            || self.text_value.chars().count() > 240
+            || self.text_value.chars().any(char::is_control)
+            || self.number_label.is_empty() != self.number_value.is_none()
+            || self
+                .number_value
+                .is_some_and(|number| !(0..=1_000_000).contains(&number))
+        {
+            return Err(invalid("AUTOMATION_PROCESS_METADATA_INVALID"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn decode(value: &str) -> Result<Option<Self>, ConnectError> {
+        if value.is_empty() {
+            return Ok(None);
+        }
+        let metadata: Self = serde_json::from_str(value)
+            .map_err(|_| invalid("AUTOMATION_PROCESS_METADATA_INVALID"))?;
+        metadata.validate()?;
+        Ok(Some(metadata))
+    }
+}
+
 pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, ConnectError> {
+    let _ = ProcessMetadata::decode(&input.process_metadata_json)?;
     if input.retired && input.enabled {
         return Err(invalid("AUTOMATION_RETIRED_RULE_MUST_BE_DISABLED"));
     }
@@ -674,6 +718,7 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         owner_team_id: row.owner_team_id.clone(),
         action_source_rule_id: row.action_source_rule_id.clone(),
         action_source_version: row.action_source_version,
+        process_metadata_json: row.process_metadata_json.clone(),
         due_after_seconds: row.due_after_seconds,
         reminder_after_seconds: row.reminder_after_seconds,
         approval_mode: row.approval_mode.clone(),
@@ -752,7 +797,7 @@ pub(super) async fn get(
         db,
         concat!(
             "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
-            "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
+            "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
         ),
@@ -841,6 +886,34 @@ async fn validate_dependencies(
     tenant: &str,
     input: &RuleInput,
 ) -> Result<(), ConnectError> {
+    let metadata = ProcessMetadata::decode(&input.process_metadata_json)?;
+    if let Some(metadata) = &metadata {
+        let schema = super::access_workspace::read(db, tenant, Some(metadata.workspace_version))
+            .await
+            .map_err(|_| storage())?
+            .ok_or_else(|| invalid("AUTOMATION_PROCESS_METADATA_SCHEMA_MISMATCH"))?;
+        if metadata.text_label != schema.values.process_text_field
+            || metadata.number_label != schema.values.process_number_field
+        {
+            return Err(invalid("AUTOMATION_PROCESS_METADATA_SCHEMA_MISMATCH"));
+        }
+    }
+    // Existing published rules keep their immutable schema. Only a new
+    // enabled publication must satisfy the current tenant configuration.
+    // Disabling or retiring an old rule must never be blocked by a new field.
+    if input.enabled {
+        let current = super::access_workspace::read(db, tenant, None)
+            .await
+            .map_err(|_| storage())?
+            .ok_or_else(storage)?;
+        if metadata.as_ref().map_or("", |m| m.text_label.as_str())
+            != current.values.process_text_field
+            || metadata.as_ref().map_or("", |m| m.number_label.as_str())
+                != current.values.process_number_field
+        {
+            return Err(invalid("AUTOMATION_PROCESS_METADATA_SCHEMA_MISMATCH"));
+        }
+    }
     if let Some(conditions) =
         RuleConditions::decode(&input.conditions_json).map_err(|error| invalid_code(error.code))?
     {
@@ -1030,6 +1103,7 @@ fn draft_candidate(input: RuleInput, version: i64) -> RuleRow {
         owner_team_id: input.owner_team_id,
         action_source_rule_id: input.action_source_rule_id,
         action_source_version: input.action_source_version,
+        process_metadata_json: input.process_metadata_json,
         due_after_seconds: input.due_after_seconds,
         reminder_after_seconds: input.reminder_after_seconds,
         approval_mode: input.approval_mode,
@@ -1272,11 +1346,11 @@ pub(super) async fn put(
     let sql = if insert {
         concat!(
             "INSERT INTO crm_activity_automation_rules",
-            "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,is_task_assignment_changed,enabled,task_priority,task_subject,assignee_email,owner_team_id,action_source_rule_id,action_source_version,",
+            "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,is_task_assignment_changed,enabled,task_priority,task_subject,assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,",
             "due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,schedule_occurrences_json,import_account_id,published_at_unix_nanos,published_after_deal_event_rowid,published_after_case_event_rowid,published_after_health_rowid,published_after_task_receipt_rowid,published_after_import_result_seq,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -1289,7 +1363,7 @@ pub(super) async fn put(
     } else {
         concat!(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
-            "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,retired=?,task_priority=?,task_subject=?,assignee_email=?,owner_team_id=?,action_source_rule_id=?,action_source_version=?,",
+            "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,retired=?,task_priority=?,task_subject=?,assignee_email=?,owner_team_id=?,action_source_rule_id=?,action_source_version=?,process_metadata_json=?,",
             "due_after_seconds=?,reminder_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
             "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,approval_escalation_slot=?,approval_escalation_approver=?,approval_escalation_after_seconds=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,schedule_account_id=?,schedule_start_millis=?,schedule_interval_seconds=?,schedule_calendar_frequency=?,schedule_calendar_interval=?,schedule_calendar_count=?,schedule_timezone=?,schedule_local_start=?,schedule_occurrences_json=?,import_account_id=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
@@ -1327,6 +1401,7 @@ pub(super) async fn put(
             JsValue::from_str(&input.owner_team_id),
             JsValue::from_str(&input.action_source_rule_id),
             JsValue::from_f64(input.action_source_version as f64),
+            JsValue::from_str(&input.process_metadata_json),
             JsValue::from_f64(input.due_after_seconds as f64),
             JsValue::from_f64(input.reminder_after_seconds as f64),
             JsValue::from_str(&input.approval_mode),
@@ -1387,6 +1462,7 @@ pub(super) async fn put(
             JsValue::from_str(&input.owner_team_id),
             JsValue::from_str(&input.action_source_rule_id),
             JsValue::from_f64(input.action_source_version as f64),
+            JsValue::from_str(&input.process_metadata_json),
             JsValue::from_f64(input.due_after_seconds as f64),
             JsValue::from_f64(input.reminder_after_seconds as f64),
             JsValue::from_str(&input.approval_mode),
@@ -1462,7 +1538,7 @@ pub(super) async fn list_rules(
         db,
         concat!(
             "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
-            "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
+            "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
         ),

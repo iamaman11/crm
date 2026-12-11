@@ -907,6 +907,21 @@ impl AutomationV2Service {
             owner_team_id: input.owner_team_id,
             action_source_rule_id: input.action_source_rule_id,
             action_source_version: input.action_source_version,
+            process_metadata_json: match input.process_metadata.as_option() {
+                Some(value) => {
+                    let metadata = automation::ProcessMetadata {
+                        workspace_version: value.workspace_version,
+                        text_label: value.text_label.clone(),
+                        text_value: value.text_value.clone(),
+                        number_label: value.number_label.clone(),
+                        number_value: value.number_value,
+                    };
+                    metadata.validate()?;
+                    serde_json::to_string(&metadata)
+                        .map_err(|_| ConnectError::internal("AUTOMATION_PROCESS_METADATA_INVALID"))?
+                }
+                None => String::new(),
+            },
             due_after_seconds: input.due_after_seconds,
             reminder_after_seconds: input.reminder_after_seconds,
             approval_mode: approval_mode.into(),
@@ -1453,6 +1468,16 @@ impl AutomationV2Service {
             owner_team_id: row.owner_team_id.clone(),
             action_source_rule_id: row.action_source_rule_id.clone(),
             action_source_version: row.action_source_version,
+            process_metadata: automation::ProcessMetadata::decode(&row.process_metadata_json)?
+                .map(|value| auto_wire::AutomationProcessMetadata {
+                    workspace_version: value.workspace_version,
+                    text_label: value.text_label,
+                    text_value: value.text_value,
+                    number_label: value.number_label,
+                    number_value: value.number_value,
+                    ..Default::default()
+                })
+                .into(),
             due_after_seconds: row.due_after_seconds,
             reminder_after_seconds: row.reminder_after_seconds,
             conditions: Self::conditions(&row.conditions_json)?.into(),
