@@ -749,6 +749,17 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
             .map_err(|error| invalid_code(error.code))?,
     };
     value.validate().map_err(|e| invalid_code(e.code))?;
+    if value.conditions.as_ref().is_some_and(|conditions| {
+        conditions.any_of.iter().any(|group| {
+            group.task_action.as_ref().is_some_and(|action| {
+                action
+                    .due_after_seconds
+                    .is_some_and(|seconds| seconds < input.reminder_after_seconds)
+            })
+        })
+    }) {
+        return Err(invalid("ACTIVITIES_AUTOMATION_BRANCH_DEADLINE_INVALID"));
+    }
     Ok(value)
 }
 fn invalid_code(code: String) -> ConnectError {
@@ -2217,7 +2228,7 @@ pub(super) async fn execute_interaction(
                 "task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
                 "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,manual_initiator_version,task_due_delay_seconds)",
                 " SELECT ?,r.id,r.version,s.event_id,'interaction_created',s.source_id,s.source_version,s.source_id,?,?,?,?,'pending',?,?,?,?,?,?,?,?,",
-                " CASE WHEN r.wait_after_seconds>0 OR r.approval_mode<>'none' THEN COALESCE(u.version,0) ELSE 0 END,r.due_after_seconds",
+                " CASE WHEN r.wait_after_seconds>0 OR r.approval_mode<>'none' THEN COALESCE(u.version,0) ELSE 0 END,?",
                 " FROM crm_activity_automation_rules r",
                 " JOIN crm_activity_automation_source_events s ON s.tenant=r.tenant",
                 " LEFT JOIN crm_users u ON u.tenant_id=r.tenant AND u.email=? AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'",
@@ -2245,6 +2256,7 @@ pub(super) async fn execute_interaction(
                 scheduling_error
                     .map(JsValue::from_str)
                     .unwrap_or(JsValue::NULL),
+                JsValue::from_f64(plan.due_after_seconds.unwrap_or_default() as f64),
                 JsValue::from_str(&principal.identity),
                 JsValue::from_str(tenant),
                 JsValue::from_str(rule_id.as_str()),
@@ -2762,6 +2774,7 @@ pub(super) struct ScheduledSource<'a> {
     checked_at_unix_nanos: i64,
     condition_outcome: ConditionOutcome,
     condition_evidence: &'a [Vec<ConditionOutcome>],
+    due_after_seconds: i64,
 }
 
 #[derive(Default, Debug)]
@@ -2875,6 +2888,7 @@ async fn claim_scheduled_run(
         checked_at_unix_nanos: now,
         condition_outcome,
         condition_evidence,
+        due_after_seconds,
     } = source;
     let tenant = principal.tenant();
     let event_id = scheduled_event_id(tenant, &rule.rule_id, rule.version, source_type, source_id)?;
@@ -2966,7 +2980,7 @@ async fn claim_scheduled_run(
             scheduling_error
                 .map(JsValue::from_str)
                 .unwrap_or(JsValue::NULL),
-            JsValue::from_f64(rule.due_after_seconds as f64),
+            JsValue::from_f64(due_after_seconds as f64),
             JsValue::from_str(tenant),
             JsValue::from_str(&rule.rule_id),
             JsValue::from_f64(rule.version as f64),
@@ -3367,6 +3381,7 @@ async fn dispatch_tenant(
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
                 condition_evidence: &plan.condition_evidence,
+                due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
                 ..Default::default()
             },
             input,
@@ -3504,6 +3519,7 @@ async fn dispatch_tenant(
                 checked_at_unix_nanos: now,
                 condition_outcome,
                 condition_evidence: &plan.condition_evidence,
+                due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
             },
             input,
         )
@@ -3630,6 +3646,7 @@ async fn dispatch_tenant(
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
                 condition_evidence: &plan.condition_evidence,
+                due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
             },
             input,
         )
@@ -3756,6 +3773,7 @@ async fn dispatch_tenant(
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
                 condition_evidence: &plan.condition_evidence,
+                due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
             },
             input,
         )
@@ -3879,6 +3897,7 @@ async fn dispatch_tenant(
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
                 condition_evidence: &plan.condition_evidence,
+                due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
             },
             input,
         )
@@ -4004,6 +4023,7 @@ async fn dispatch_tenant(
                 checked_at_unix_nanos: now,
                 condition_outcome: plan.condition_outcome,
                 condition_evidence: &plan.condition_evidence,
+                due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
                 ..Default::default()
             },
             input,
@@ -4139,6 +4159,7 @@ async fn dispatch_tenant(
                 checked_at_unix_nanos: now,
                 condition_outcome,
                 condition_evidence: &plan.condition_evidence,
+                due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
             },
             input,
         )

@@ -398,7 +398,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 .into();
                 response.assignee_email = preview.rule.assignee_email;
                 response.owner_team_id = preview.rule.owner_team_id;
-                response.due_after_seconds = preview.rule.due_after_seconds;
+                response.due_after_seconds = plan.due_after_seconds.unwrap_or_default();
                 response.reminder_after_seconds = preview.rule.reminder_after_seconds;
                 response.wait_after_seconds = preview.rule.wait_after_seconds;
                 response.approval_required = preview.rule.approval_mode != "none";
@@ -1122,6 +1122,8 @@ impl AutomationV2Service {
                         Ok(ConditionTaskAction {
                             subject: action.subject.clone(),
                             priority,
+                            due_after_seconds: (action.due_after_seconds != 0)
+                                .then_some(action.due_after_seconds),
                         })
                     })
                     .transpose()?,
@@ -1155,6 +1157,7 @@ impl AutomationV2Service {
                             .task_action
                             .map(|action| auto_wire::AutomationConditionTaskAction {
                                 subject: action.subject,
+                                due_after_seconds: action.due_after_seconds.unwrap_or_default(),
                                 priority: match action.priority {
                                     None => task_wire::TaskPriority::TASK_PRIORITY_UNSPECIFIED,
                                     Some(ConditionTaskPriority::Low) => {

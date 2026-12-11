@@ -428,3 +428,29 @@ CREATE VIEW crm_activity_automation_action_evidence AS
  JOIN crm_activity_automation_action_execution e
  ON e.tenant=i.tenant AND e.run_seq=i.run_seq AND e.action_number=i.action_number
  LEFT JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key;
+
+-- Resolve the deadline from the first matched branch in the immutable
+-- condition evidence, not from a later matching branch or a mutable rule.
+DROP TRIGGER crm_activity_automation_due_delay_guard;
+CREATE TRIGGER crm_activity_automation_due_delay_guard
+ AFTER INSERT ON crm_activity_automation_runs
+ WHEN (NEW.task_due_delay_seconds>0 OR EXISTS(
+ SELECT 1 FROM crm_activity_automation_rule_versions v,
+ json_each(CASE WHEN json_valid(json_extract(v.state,'$.conditions_json'))
+ THEN json_extract(v.state,'$.conditions_json') ELSE '{}' END,'$.any_of') g
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+ AND json_extract(g.value,'$.task_action.due_after_seconds')>0))
+ AND (json_extract(NEW.task_intent,'$.due_at_unix_nanos') IS NOT NULL OR NEW.task_due_anchor_millis<>0
+ OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=NEW.tenant AND v.rule_id=NEW.rule_id AND v.version=NEW.rule_version
+ AND NEW.task_due_delay_seconds=COALESCE(
+  (SELECT json_extract(CASE WHEN json_valid(json_extract(v.state,'$.conditions_json'))
+    THEN json_extract(v.state,'$.conditions_json') ELSE '{}' END,
+    '$.any_of['||CAST(g.key AS TEXT)||'].task_action.due_after_seconds')
+   FROM json_each(CASE WHEN json_valid(NEW.condition_evidence_json)
+    THEN NEW.condition_evidence_json ELSE '[]' END) g
+   WHERE json_array_length(g.value)>0 AND NOT EXISTS(
+    SELECT 1 FROM json_each(g.value) p WHERE p.value IS NOT 'matched')
+   ORDER BY CAST(g.key AS INTEGER) LIMIT 1),
+  json_extract(v.state,'$.due_after_seconds'))))
+ BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_DUE_POLICY_INVALID'); END;

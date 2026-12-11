@@ -230,13 +230,16 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    checkpoint("W10 automation draft simulation and exact step-through trace matches candidate");
    await groupOne.getByLabel("Название задачи ветви",{exact:true}).fill("Alternative branch task");
    await groupOne.getByLabel("Приоритет задачи ветви",{exact:true}).selectOption("4");
+   await groupOne.getByLabel("Срок задачи ветви (секунды)",{exact:true}).fill("7200");
    await expect(graph.getByRole("group",{name:"Ветвь ИЛИ 1",exact:true})).toContainText("Alternative branch task");
    await page.getByRole("button",{name:"Подготовить тест черновика",exact:true}).click();
    await draftPreview.getByLabel("Взаимодействие для симуляции").fill(sourceId);
    await draftPreview.getByRole("button",{name:"Проверить без записи",exact:true}).click();
    await expect(draftPreview.getByRole("status")).toContainText("Alternative branch task");
+   await expect(draftPreview.getByRole("status")).toContainText("7200");
    await groupOne.getByLabel("Название задачи ветви",{exact:true}).fill("");
    await groupOne.getByLabel("Приоритет задачи ветви",{exact:true}).selectOption("0");
+   await groupOne.getByLabel("Срок задачи ветви (секунды)",{exact:true}).fill("");
    checkpoint("W10 conditional Task action selected in read-only preview");
    // Exercise the new typed Interaction palette on the original real Call.
    await graph.getByRole("button",{name:"Добавить ветвь условий",exact:true}).click();

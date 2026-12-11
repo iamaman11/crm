@@ -107,6 +107,8 @@ pub struct ConditionGroup {
 pub struct ConditionTaskAction {
     pub subject: String,
     pub priority: Option<ConditionTaskPriority>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_after_seconds: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -531,7 +533,12 @@ impl RuleConditions {
                 return Err(invalid("ACTIVITIES_AUTOMATION_GROUP_SOURCE_INVALID"));
             }
             if let Some(action) = &group.task_action
-                && ((action.subject.is_empty() && action.priority.is_none())
+                && ((action.subject.is_empty()
+                    && action.priority.is_none()
+                    && action.due_after_seconds.is_none())
+                    || action
+                        .due_after_seconds
+                        .is_some_and(|seconds| !(1..=31_536_000).contains(&seconds))
                     || action.subject.trim() != action.subject
                     || action.subject.len() > 240
                     || action.subject.chars().any(char::is_control))
@@ -1081,7 +1088,9 @@ impl AutomationRule {
             priority: action
                 .and_then(|value| value.priority)
                 .map_or(self.priority, TaskPriority::from),
-            due_after_seconds: self.due_after_seconds,
+            due_after_seconds: action
+                .and_then(|value| value.due_after_seconds)
+                .or(self.due_after_seconds),
             condition_outcome,
             condition_evidence,
         }))
@@ -1259,6 +1268,7 @@ mod tests {
             task_action: Some(ConditionTaskAction {
                 subject: subject.into(),
                 priority,
+                due_after_seconds: Some(900),
             }),
             all_of: vec![ConditionPredicate {
                 field: ConditionField::InteractionKind,
@@ -1281,6 +1291,7 @@ mod tests {
             .unwrap();
         assert_eq!(plan.subject, "First call");
         assert_eq!(plan.priority, TaskPriority::Urgent);
+        assert_eq!(plan.due_after_seconds, Some(900));
         assert_eq!(plan.condition_outcome, ConditionOutcome::Matched);
         let groups = &mut rule.conditions.as_mut().unwrap().any_of;
         groups[1].task_action = None;
@@ -1290,10 +1301,12 @@ mod tests {
             .unwrap();
         assert_eq!(inherited.subject, rule.task_subject);
         assert_eq!(inherited.priority, rule.priority);
+        assert_eq!(inherited.due_after_seconds, rule.due_after_seconds);
         assert_eq!(inherited.task_id, plan.task_id);
         rule.conditions.as_mut().unwrap().any_of[1].task_action = Some(ConditionTaskAction {
             subject: String::new(),
             priority: None,
+            due_after_seconds: None,
         });
         assert!(rule.validate().is_err());
     }

@@ -1842,12 +1842,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // First-match decision table must select the exact original Task effect in
    // preview and execution, with stable replay and no effect from later matches.
    const decisionId="w10-decision-table-"+suffix;
-   const branch=(textOperand:string,subject:string,priority:1|2|3|4)=>({
+   const branch=(textOperand:string,subject:string,priority:1|2|3|4,dueAfterSeconds:bigint)=>({
      allOf:[{field:AutomationConditionField.INTERACTION_KIND,operator:AutomationConditionOperator.EQUAL,textOperand}],
-     taskAction:{subject,priority}
+     taskAction:{subject,priority,dueAfterSeconds}
    });
    const decisionRule={...baseRule,ruleId:decisionId,trigger:AutomationTrigger.INTERACTION_CREATED,
-     conditions:{anyOf:[branch("meeting","Not selected",1),branch("call","First selected "+suffix,4),branch("call","Later match",2)]}};
+     conditions:{anyOf:[branch("meeting","Not selected",1,100n),branch("call","First selected "+suffix,4,900n),branch("call","Later match",2,1800n)]}};
    const decisionWrite=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...decisionRule,precondition:key("decision-table-rule")
    });
@@ -1857,6 +1857,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(decisionPreview.status,200,formatRpcFailure(decisionPreview));
    assert.equal(decisionPreview.body.taskSubject,"First selected "+suffix);
    assert.equal(decisionPreview.body.taskPriority,4);
+   assert.equal(decisionPreview.body.dueAfterSeconds,900n);
    assert.deepEqual(await simulationCounts(),decisionBefore);
    const decisionRequest={ruleId:decisionId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("decision-table-run")};
    const decisionRun=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,decisionRequest);
@@ -1869,6 +1870,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const decisionState=JSON.parse(String(decisionTasks[0]?.state));
    assert.equal(decisionState.subject,decisionPreview.body.taskSubject);
    assert.equal(decisionState.priority,"urgent");
+   const deadline=(await sql("SELECT a.task_due_delay_seconds,a.task_due_anchor_millis,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) due FROM crm_activity_automation_runs a JOIN crm_activity_task_records t ON t.tenant=a.tenant AND t.id=a.task_id WHERE a.tenant=? AND a.task_id=?","tenant-a",decisionTaskId))[0];
+   assert.ok(deadline);assert.equal(deadline.task_due_delay_seconds,900);
+   assert.equal(BigInt(String(deadline.due)),BigInt(String(deadline.task_due_anchor_millis))*1_000_000n+900_000_000_000n);
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,decisionRequest)).body.receipt?.replayed,true);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",decisionTaskId))[0]?.n,1);
    const actionEvidence=()=>sql("SELECT e.action_number,e.action_kind,e.effect_key,e.intent_json,e.receipt_request_id,e.run_status,e.attempt_count FROM crm_activity_automation_action_evidence e WHERE e.tenant=? AND e.effect_key=?","tenant-a",decisionTaskId);

@@ -161,6 +161,8 @@ message AutomationConditionGroup {
 message AutomationConditionTaskAction {
   string subject = 1;
   TaskPriority priority = 2;
+  // Positive duration overrides the rule deadline; zero inherits it.
+  int64 due_after_seconds = 3;
 }
 message AutomationConditions {
   // New definitions: at most 16 groups, 16 predicates per group, 64 total.
