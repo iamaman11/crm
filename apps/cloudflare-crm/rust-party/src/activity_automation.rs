@@ -2873,6 +2873,8 @@ async fn dispatch_tenant(
     // Recover durable pending runs before discovering new sources. A Task
     // receipt takes priority over lease expiry so a lost acknowledgement is
     // reconciled immediately without incrementing attempts or making a Task.
+    // Skip temporarily saturated rules before taking the bounded batch; the
+    // acquire UPDATE still enforces the same quotas atomically after selection.
     let pending = bind(
         db,
         concat!(
@@ -2886,6 +2888,18 @@ async fn dispatch_tenant(
             " FROM crm_activity_automation_rule_versions v WHERE v.tenant=crm_activity_automation_runs.tenant",
             " AND v.rule_id=crm_activity_automation_runs.rule_id AND v.version=crm_activity_automation_runs.rule_version),5)",
             " AND lease_until_unix_millis<=unixepoch('now')*1000",
+            " AND (SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=crm_activity_automation_runs.tenant",
+            " AND q.status='pending' AND q.cancel_request_id IS NULL AND q.lease_until_unix_millis>unixepoch('now')*1000)<?",
+            " AND (SELECT COUNT(*) FROM crm_activity_automation_runs q WHERE q.tenant=crm_activity_automation_runs.tenant",
+            " AND q.rule_id=crm_activity_automation_runs.rule_id AND q.status='pending' AND q.cancel_request_id IS NULL",
+            " AND q.lease_until_unix_millis>unixepoch('now')*1000)<?",
+            " AND (SELECT COUNT(*) FROM crm_activity_automation_step_history h",
+            " WHERE h.tenant=crm_activity_automation_runs.tenant AND h.kind='started'",
+            " AND h.at_unix_millis>unixepoch('now')*1000-60000)<?",
+            " AND (SELECT COUNT(*) FROM crm_activity_automation_step_history h JOIN crm_activity_automation_runs q",
+            " ON q.tenant=h.tenant AND q.seq=h.run_seq WHERE h.tenant=crm_activity_automation_runs.tenant",
+            " AND q.rule_id=crm_activity_automation_runs.rule_id AND h.kind='started'",
+            " AND h.at_unix_millis>unixepoch('now')*1000-60000)<?",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g",
             " WHERE g.tenant=crm_activity_automation_runs.tenant AND g.run_seq=crm_activity_automation_runs.seq",
             " AND g.gate_status<>'ready')",
@@ -2905,6 +2919,10 @@ async fn dispatch_tenant(
         ),
         &[
             JsValue::from_str(tenant),
+            JsValue::from_f64(MAX_TENANT_ACTIVE_ATTEMPTS as f64),
+            JsValue::from_f64(MAX_RULE_ACTIVE_ATTEMPTS as f64),
+            JsValue::from_f64(MAX_TENANT_ATTEMPTS_PER_MINUTE as f64),
+            JsValue::from_f64(MAX_RULE_ATTEMPTS_PER_MINUTE as f64),
             JsValue::from_f64((now / 1_000_000) as f64),
             JsValue::from_f64(MAX_SCHEDULED_BATCH as f64),
         ],

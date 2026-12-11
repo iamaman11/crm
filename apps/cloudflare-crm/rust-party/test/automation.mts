@@ -883,23 +883,28 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=? AND interaction_id=?","tenant-a",holder.ruleId,holder.sourceId);
      assert.equal((await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,{ruleId:holder.ruleId,interactionId:holder.sourceId,expectedRuleVersion:1n,precondition:rkey("cancel-"+holder.keyLabel)})).status,200);
    }
-   // A separate rule has no active leases. Seed immutable history in local
-   // D1 to exercise both sides of the rolling window without waiting a minute.
+   // A separate rule has no active leases. Seed immutable historical starts
+   // in local D1. Test the rule limit independently, then the tenant limit.
    const rateRule=firstHolder.ruleId;
-   const seedRateHistory=async (ageSeconds:number,label:string)=>{
+   const seedRateHistory=async (holder:typeof firstHolder,atSeconds:number,label:string)=>{
      await sql("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<120) "+
        "INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis) "+
-       "SELECT a.tenant,a.seq,1,'started',?||n.i,(unixepoch('now')-?)*1000 FROM crm_activity_automation_runs a CROSS JOIN n "+
+       "SELECT a.tenant,a.seq,1,'started',?||n.i,?*1000 FROM crm_activity_automation_runs a CROSS JOIN n "+
        "WHERE a.tenant=? AND a.rule_id=? AND a.interaction_id=?",
-       "fixture-rate-"+label+"-"+suffix+"-",ageSeconds,"tenant-a",rateRule,firstHolder.sourceId);
+       "fixture-rate-"+label+"-"+suffix+"-",atSeconds,"tenant-a",holder.ruleId,holder.sourceId);
    };
-   await seedRateHistory(120,"old");
+   const d1Seconds=async()=>Number((await sql("SELECT unixepoch('now') AS seconds"))[0]?.seconds);
+   await seedRateHistory(firstHolder,(await d1Seconds())-120,"old");
    const rateOldSource="automation-rate-old-"+suffix;
    assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(rateOldSource,"rate-old"))).status,200);
    const rateOldInput={...runInput(rateOldSource,"rate-old"),ruleId:rateRule};
    const rateOld=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,rateOldInput);
    assert.equal(rateOld.status,200,formatRpcFailure(rateOld));
-   await seedRateHistory(0,"recent");
+   // Already-aged starts leave a bounded 25-second real-clock window.
+   // No production clock override or rewriting the immutable history.
+   const rateWindowStart=(await d1Seconds())-35;
+   assert.ok(Number.isSafeInteger(rateWindowStart));
+   await seedRateHistory(firstHolder,rateWindowStart,"recent");
    const rateSource="automation-rate-current-"+suffix;
    assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(rateSource,"rate-current"))).status,200);
    const rateInput={...runInput(rateSource,"rate-current"),ruleId:rateRule};
@@ -911,7 +916,47 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",rateBlocked.taskId))[0]?.n,0);
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,rateOldInput)).body.receipt?.replayed,true);
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,{ruleId:rateRule,interactionId:rateSource})).status,404);
-   assert.equal((await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,{ruleId:rateRule,interactionId:rateSource,expectedRuleVersion:1n,precondition:rkey("cancel-rate-current")})).status,200);
+   // Saturate the tenant using the other three distinct rules. The original
+   // target rule remains below its own limit and has no active leases.
+   for(const [i,id] of tenantQuotaRules.slice(1).entries()){
+     const holder=tenantQuotaHolders.find(item=>item.ruleId===id);
+     assert.ok(holder);
+     await seedRateHistory(holder,rateWindowStart,"tenant-"+i);
+   }
+   const rateCounts=(await sql("SELECT COUNT(*) AS tenant_count,COALESCE(SUM(a.rule_id=?),0) AS rule_count "+
+     "FROM crm_activity_automation_step_history h JOIN crm_activity_automation_runs a ON a.tenant=h.tenant AND a.seq=h.run_seq "+
+     "WHERE h.tenant=? AND h.kind='started' AND h.at_unix_millis>unixepoch('now')*1000-60000",
+     ruleId,"tenant-a"))[0];
+   assert.ok(Number(rateCounts?.tenant_count)>=480);
+   assert.ok(Number(rateCounts?.rule_count)<120);
+   const tenantRateSource="automation-tenant-rate-target-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(tenantRateSource,"tenant-rate-target"))).status,200);
+   const tenantRateInput=runInput(tenantRateSource,"tenant-rate-target");
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,tenantRateInput)).status,409);
+   const tenantRateBlocked=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:tenantRateSource})).body.run;
+   assert.ok(tenantRateBlocked);
+   assert.equal(tenantRateBlocked.disposition,18);
+   assert.equal(tenantRateBlocked.attemptCount,0n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",tenantRateBlocked.taskId))[0]?.n,0);
+   assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,firstRun)).body.receipt?.replayed,true);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,{ruleId,interactionId:tenantRateSource})).status,404);
+   const remainingSeconds=rateWindowStart+60-(await d1Seconds());
+   assert.ok(remainingSeconds<=25);
+   if(remainingSeconds>0) await new Promise(resolve=>setTimeout(resolve,remainingSeconds*1000+100));
+   assert.ok((await d1Seconds())>=rateWindowStart+60);
+   // Both originally blocked intents resume with their original keys and
+   // Task identities. Each acquires precisely one attempt and one receipt.
+   for(const [input,blockedRun] of [[rateInput,rateBlocked],[tenantRateInput,tenantRateBlocked]] as const){
+     const read={ruleId:input.ruleId,interactionId:input.interactionId};
+     assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read)).body.run?.disposition,2);
+     const resumed=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,input);
+     assert.equal(resumed.status,200,formatRpcFailure(resumed));
+     assert.equal(resumed.body.run?.taskId,blockedRun.taskId);
+     assert.equal(resumed.body.run?.attemptCount,1n);
+     assert.equal(resumed.body.run?.status,2);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",blockedRun.taskId))[0]?.n,1);
+     assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,input)).body.receipt?.replayed,true);
+   }
    for(const [i,id] of tenantQuotaRules.entries()){
      assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
        ...put,ruleId:id,enabled:false,precondition:rkey("disable-tenant-capacity-rule-"+i,1n)
