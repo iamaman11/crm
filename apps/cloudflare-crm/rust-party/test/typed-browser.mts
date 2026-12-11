@@ -3419,6 +3419,36 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByRole("button",{name:"Подтвердить импорт",exact:true})).toHaveCount(0);
    checkpoint("CSV source registry survives reload; changed-byte reimport reuses Party; known-ID conflict blocks writes; schema errors remain distinct");
 
+   const provenanceAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await navigate("review","Качество и совпадения");
+   const verifyNameProvenance=async()=>{
+     const pair=page.locator("section").filter({has:page.getByRole("heading",{name:"Сравнить участников",exact:true})});
+     await selectPagedPicker(pair,"Первый участник",s5aPartyId);
+     await selectPagedPicker(pair,"Второй участник",sourceOnePartyId);
+     const method=IdentityResolutionService.method.compareParties;
+     const reply=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(method))&&r.request().method()==="POST");
+     await pair.getByRole("button",{name:"Сравнить",exact:true}).click();
+     const response=await reply;
+     assert.equal(response.status(),200);
+     const read=decodeFixtureRpcOutput(method,new Uint8Array(await response.body()));
+     assert.equal(read.displayNameReview?.rule,"prefer_source_authorship_v1");
+     assert.equal(read.displayNameReview?.outcome,"preferred");
+     assert.equal(read.displayNameReview?.preferredPartyId,sourceOnePartyId);
+     assert.equal(read.secondParty?.displayName,"Browser Source Person "+runId);
+     assert.ok(read.sourceFieldObservations.some(row=>row.partyId===sourceOnePartyId&&row.sourceId===browserSourceId&&row.fieldPath==="display_name"&&row.currentValueCreatedFromSource));
+     const recommendation=page.getByText(/^Приоритет имени \(prefer_source_authorship_v1\):/);
+     await expect(recommendation.getByRole("link",{name:"Browser Source Person "+runId,exact:true})).toHaveAttribute("href","#parties?partyId="+encodeURIComponent(sourceOnePartyId));
+     await expect(recommendation).toContainText("источник авторства: "+browserSourceId);
+     await expect(recommendation).toContainText("Наблюдение не означает авторство или подтверждение личности.");
+   };
+   await verifyNameProvenance();
+   await reloadDocument();
+   await verifyNameProvenance();
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),provenanceAudit);
+   checkpoint("W10C F01-01/C39 actual preferred name, original source, Rust rule, reload and zero read audit");
+   await page.goBack();
+   await page.getByLabel("Источник CSV (необязательно)",{exact:true}).waitFor();
+
    // Wave 3 durable jobs: exercise the actual DataScreen projection through
    // generated Connect RPCs, then verify the persisted job, artifact and audit in D1.
    const durablePartyName="Browser Durable Organization "+runId;

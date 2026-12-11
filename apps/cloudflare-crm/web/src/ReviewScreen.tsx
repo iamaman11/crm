@@ -145,6 +145,11 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
     [mergeReview.leftPartyId,mergeReview.rightPartyId].includes(source.partyId)&&
     [mergeReview.leftPartyId,mergeReview.rightPartyId].includes(survivor.partyId)?mergeReview:undefined;
   const nameReview=comparison.data?.displayNameReview;
+  const preferredNameParty=nameReview?.outcome==="preferred"?
+    [comparison.data?.firstParty,comparison.data?.secondParty].find(p=>p?.partyId===nameReview.preferredPartyId):
+    undefined;
+  const preferredNameSources=(comparison.data?.sourceFieldObservations??[]).filter(row=>
+    row.partyId===preferredNameParty?.partyId&&row.fieldPath==="display_name"&&row.currentValueCreatedFromSource);
   const nameRuleAvailable=!!survivor&&nameReview?.outcome==="preferred"&&nameReview.preferredPartyId===survivor.partyId;
   const reviewFreshness=candidateReview.data?.reviewFreshness;
   const reviewAllowsMerge=matchingReview?reviewFreshness==="current":reviewFreshness==="absent";
@@ -217,7 +222,7 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
     </Card>
     <Card title="Сравнить участников"><form onSubmit={e=>{
       e.preventDefault();setSelectedCandidate("");const data=new FormData(e.currentTarget);
-      setMergeSource("");setConfirmedIdentity(false);void comparison.run(signal=>api.identityResolution.compareParties({firstPartyId:field(data,"first"),secondPartyId:field(data,"second")},{signal}));
+      setMergeSource("");setUseNameRule(false);setConfirmedIdentity(false);void comparison.run(signal=>api.identityResolution.compareParties({firstPartyId:field(data,"first"),secondPartyId:field(data,"second")},{signal}));
     }}><FormGrid><PartyPicker name="first" label="Первый участник"/><PartyPicker name="second" label="Второй участник"/></FormGrid>
       <Button type="submit" disabled={comparison.busy}>Сравнить</Button></form>
       {!selectedCandidate&&comparison.error&&<FeedbackPanel tone="danger" title={comparison.error}/>}
@@ -264,7 +269,11 @@ export function ReviewScreen({initialPartyId=""}:{initialPartyId?:string}) {
           p&&!comparison.data?.sourceFieldObservations.some(r=>r.partyId===p.partyId)&&
             <p key={p.partyId}><a href={partyHref(p.partyId)}>{p.displayName}</a>: происхождение имени и типа не установлено.</p>)}
         {nameReview&&<p>Приоритет имени ({nameReview.rule}): {nameReview.outcome==="preferred"?
-          <>предпочтение <a href={partyHref(nameReview.preferredPartyId??"")}>записи с подтверждённым происхождением</a>.</>:
+          <>предпочтение {preferredNameParty?
+            <><a href={partyHref(preferredNameParty.partyId)}>{preferredNameParty.displayName}</a>
+              {" · версия "+preferredNameParty.version.toString()}{preferredNameSources.length>0&&
+              <>{" · источник авторства: "+preferredNameSources.map(row=>row.sourceId).join(", ")}</>}</>:
+            "значение не подтверждено"}.</>:
           nameReview.outcome==="equal_values"?"Имена совпадают; приоритет не нужен.":
           nameReview.outcome==="incompatible_kinds"?"Несовместимые типы участников.":
           "Конфликт не разрешён источниками; нужен выбор оператора."}
