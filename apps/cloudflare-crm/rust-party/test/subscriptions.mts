@@ -6,6 +6,7 @@ import {ContractService,ContractState,ServiceEvidenceKind,WarrantyCoverageStatus
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
 import {CatalogService} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
+import {OrderService} from "../../../../packages/client/gen/crm/orders/v2/order_pb.js";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {CasePriority,CaseService,SlaService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import type {CreateCaseResponse} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
@@ -605,9 +606,36 @@ async function verifyContractualCase(f:Fixture,contractId:string){
     itemId:line.catalogItemId,versionId:line.catalogItemVersionId
   })).body.item;
   assert.ok(product&&product.versionId===line.catalogItemVersionId);
-  assert.equal((await fixtureRpcError(dispatch,CatalogService.method.getCatalogItem,tenantB,{
-    itemId:line.catalogItemId,versionId:line.catalogItemVersionId
-  })).status,404);
+  // Earlier portability fixtures deliberately import and publish the same
+  // item/version IDs in tenant B. A local copy is not access to tenant A.
+  const itemKey={itemId:line.catalogItemId,versionId:line.catalogItemVersionId};
+  const itemRows=await sql("SELECT tenant,version_number,name FROM crm_catalog_item_versions WHERE item_id=? AND version_id=? ORDER BY tenant",
+    itemKey.itemId,itemKey.versionId);
+  const ownRow=itemRows.find(row=>row.tenant==="tenant-a");
+  assert.ok(ownRow);
+  assert.equal(product.versionNumber.toString(),String(ownRow.version_number));
+  assert.equal(product.name,ownRow.name);
+  const foreignRow=itemRows.find(row=>row.tenant==="tenant-b");
+  if(foreignRow){
+    const foreignItem=(await fixtureRpc(dispatch,CatalogService.method.getCatalogItem,tenantB,itemKey)).body.item;
+    assert.ok(foreignItem);
+    assert.equal(foreignItem.versionId,itemKey.versionId);
+    assert.equal(foreignItem.versionNumber.toString(),String(foreignRow.version_number));
+    assert.equal(foreignItem.name,foreignRow.name);
+  }else{
+    assert.equal((await fixtureRpcError(dispatch,CatalogService.method.getCatalogItem,tenantB,itemKey)).status,404);
+  }
+  // An actual A-only version must still be denied, even when portable IDs
+  // collide. Assert the canonical Case, Contract, Order and Account fence too.
+  const exclusive=(await sql("SELECT a.item_id,a.version_id FROM crm_catalog_item_versions a WHERE a.tenant=? AND NOT EXISTS (SELECT 1 FROM crm_catalog_item_versions b WHERE b.tenant=? AND b.item_id=a.item_id AND b.version_id=a.version_id) ORDER BY a.item_id,a.version_id LIMIT 1","tenant-a","tenant-b"))[0];
+  assert.ok(typeof exclusive?.item_id==="string"&&typeof exclusive.version_id==="string");
+  const exclusiveKey={itemId:exclusive.item_id,versionId:exclusive.version_id};
+  assert.equal((await fixtureRpc(dispatch,CatalogService.method.getCatalogItem,viewer,exclusiveKey)).body.item?.versionId,exclusiveKey.versionId);
+  assert.equal((await fixtureRpcError(dispatch,CatalogService.method.getCatalogItem,tenantB,exclusiveKey)).status,404);
+  assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,k.getContract,tenantB,{contractId})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,OrderService.method.getOrder,tenantB,{orderId})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,AccountService.method.getAccount,tenantB,{accountId})).status,404);
   const beforeSourceRead=await sql("SELECT COUNT(*) AS n FROM crm_audit");
   const browser=await chromium.launch({headless:true});
   try{
@@ -639,7 +667,7 @@ async function verifyContractualCase(f:Fixture,contractId:string){
     }finally{await context.close();}
   }finally{await browser.close();}
   console.log(JSON.stringify({event:"crm.browser-w10c-service-source-links",result:"PASS",source_sha:f.sourceSha,
-    exact_catalog_version:true,original_order:true,account:true,viewer:true,tenant_denial:true,mobile_reload_back:true,no_read_audit:true}));
+    exact_catalog_version:true,original_order:true,account:true,viewer:true,tenant_denial:true,local_portable_copy:!!foreignRow,exclusive_version_denied:true,mobile_reload_back:true,no_read_audit:true}));
   console.log(JSON.stringify({event:"crm.service.contractual-sla",result:"PASS",source_sha:f.sourceSha,
     owner_line_precedence:true,immutable_case_scope:true,queue_move:true,priority_change:true,ordinary_fallback:true,
     historical_breach:true,instance_evidence:true,warranty_extension:true}));
