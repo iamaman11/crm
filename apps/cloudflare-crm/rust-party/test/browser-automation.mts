@@ -54,7 +54,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const autoTitle="Browser SK08A follow-up "+runId;
    await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle);
    await page.getByLabel("Приоритет создаваемой задачи",{exact:true}).selectOption(String(TaskPriority.URGENT));
-   await page.getByLabel("Назначить активному сотруднику",{exact:true}).selectOption("native-viewer@example.test");
+   await page.getByLabel("Назначить сотруднику или команде",{exact:true}).selectOption("native-viewer@example.test");
    await page.getByLabel("Срок после начала создания задачи (секунды; 0 — без срока)",{exact:true}).fill("3600");
    await page.getByLabel("Напоминание после начала создания задачи (секунды; 0 — без напоминания)",{exact:true}).fill("1800");
    await page.getByLabel("Активировать правило",{exact:true}).check();
@@ -340,7 +340,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const dealFollowupTitle="Browser Deal-created follow-up "+runId;
    await page.getByLabel("Событие запуска",{exact:true}).selectOption("3");
    await page.getByLabel("Название новой задачи",{exact:true}).fill(dealFollowupTitle);
-   await page.getByLabel("Назначить активному сотруднику",{exact:true})
+   await page.getByLabel("Назначить сотруднику или команде",{exact:true})
      .selectOption("native-viewer@example.test");
    await page.getByLabel("Срок после начала создания задачи (секунды; 0 — без срока)",{exact:true}).fill("3600");
    await page.getByLabel("Активировать правило",{exact:true}).check();
@@ -423,7 +423,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const overdueTitle="Browser overdue follow-up "+runId;
    await page.getByLabel("Событие запуска",{exact:true}).selectOption("2");
    await page.getByLabel("Название новой задачи",{exact:true}).fill(overdueTitle);
-   await page.getByLabel("Назначить активному сотруднику",{exact:true})
+   await page.getByLabel("Назначить сотруднику или команде",{exact:true})
      .selectOption("native-viewer@example.test");
    await page.getByLabel("Срок после начала создания задачи (секунды; 0 — без срока)",{exact:true}).fill("0");
    await page.getByLabel("Активировать правило",{exact:true}).check();
@@ -550,7 +550,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      const approvalTitle="Browser F2 approval "+runId;
      await page.getByLabel("Событие запуска",{exact:true}).selectOption("3");
      await page.getByLabel("Название новой задачи",{exact:true}).fill(approvalTitle);
-     await page.getByLabel("Назначить активному сотруднику",{exact:true}).selectOption("native-viewer@example.test");
+     await page.getByLabel("Назначить сотруднику или команде",{exact:true}).selectOption("native-viewer@example.test");
      await page.getByLabel("Режим согласования",{exact:true}).selectOption("1");
      await page.getByLabel("Первый согласующий",{exact:true}).selectOption(adminIdentity);
      await page.getByLabel("Ожидание до выполнения (секунды, 0 — сразу)",{exact:true}).fill("120");
@@ -630,7 +630,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      const stamp=new Date(start).toISOString();
      await page.getByLabel("Событие запуска",{exact:true}).selectOption("8");
      await page.getByLabel("Название новой задачи",{exact:true}).fill(timerTitle);
-     await page.getByLabel("Назначить активному сотруднику",{exact:true}).selectOption("native-viewer@example.test");
+     await page.getByLabel("Назначить сотруднику или команде",{exact:true}).selectOption("native-viewer@example.test");
      await page.getByLabel("Поиск: Клиент для расписания",{exact:true}).fill(accountName);
      await page.getByLabel("Поиск: Клиент для расписания",{exact:true}).press("Enter");
      await page.getByLabel("Клиент для расписания",{exact:true}).locator('option[value="'+accountId+'"]').waitFor({state:"attached"});
@@ -688,7 +688,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      const escalationStart=Date.now()+180_000;
      await page.getByLabel("Событие запуска",{exact:true}).selectOption("8");
      await page.getByLabel("Название новой задачи",{exact:true}).fill(escalationTitle);
-     await page.getByLabel("Назначить активному сотруднику",{exact:true}).selectOption("native-viewer@example.test");
+     await page.getByLabel("Назначить сотруднику или команде",{exact:true}).selectOption("native-viewer@example.test");
      await page.getByLabel("Поиск: Клиент для расписания",{exact:true}).fill(accountName);
      await page.getByLabel("Поиск: Клиент для расписания",{exact:true}).press("Enter");
      await page.getByLabel("Клиент для расписания",{exact:true}).locator('option[value="'+accountId+'"]').waitFor({state:"attached"});

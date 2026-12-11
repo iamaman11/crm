@@ -397,6 +397,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 }
                 .into();
                 response.assignee_email = preview.rule.assignee_email;
+                response.owner_team_id = preview.rule.owner_team_id;
                 response.due_after_seconds = preview.rule.due_after_seconds;
                 response.reminder_after_seconds = preview.rule.reminder_after_seconds;
                 response.wait_after_seconds = preview.rule.wait_after_seconds;
@@ -894,6 +895,7 @@ impl AutomationV2Service {
             },
             task_subject: input.task_subject,
             assignee_email: input.assignee_email,
+            owner_team_id: input.owner_team_id,
             due_after_seconds: input.due_after_seconds,
             reminder_after_seconds: input.reminder_after_seconds,
             approval_mode: approval_mode.into(),
@@ -1349,6 +1351,7 @@ impl AutomationV2Service {
             status: status.into(),
             pinned_subject: row.pinned_subject.clone(),
             pinned_assignee_email: row.pinned_assignee_email.clone(),
+            pinned_owner_team_id: row.pinned_owner_team_id.clone(),
             pinned_due_at_unix_nanos: row.pinned_due_at_unix_nanos,
             pinned_due_after_seconds: row.pinned_due_after_seconds,
             pinned_task_priority: match row.pinned_task_priority.as_str() {
@@ -1418,6 +1421,7 @@ impl AutomationV2Service {
             .into(),
             task_subject: row.task_subject.clone(),
             assignee_email: row.assignee_email.clone(),
+            owner_team_id: row.owner_team_id.clone(),
             due_after_seconds: row.due_after_seconds,
             reminder_after_seconds: row.reminder_after_seconds,
             conditions: Self::conditions(&row.conditions_json)?.into(),

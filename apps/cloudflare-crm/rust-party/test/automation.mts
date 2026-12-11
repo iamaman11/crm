@@ -1829,6 +1829,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
      email:person,role:1,precondition:key("person")
    })).status,200);
+   const teamId="w10-change-team-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,member.createTeam,admin,{
+     teamId,name:teamId,roster:{memberEmails:[person]},precondition:key("team")
+   })).status,200);
    const pipelineId="w8-change-pipeline-"+suffix;
    assert.equal((await fixtureRpc(dispatch,sales.createPipeline,admin,{
      pipelineId,name:"W8 changes",stages:[{stageId:"lead",name:"Lead",probabilityBasisPoints:1000},
@@ -1838,7 +1842,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ...dealCreationInput(dealId,accountId,contactId),stage:{pipelineId,stageId:"lead",ordinal:1},
      precondition:key("deal")
    })).status,200);
-   const put={ruleId,trigger:4,enabled:true,taskSubject:"W8 immutable deal change",taskPriority:TaskPriority.LOW,assigneeEmail:person,dueAfterSeconds:0n,
+   const put={ruleId,trigger:4,enabled:true,taskSubject:"W8 immutable deal change",taskPriority:TaskPriority.LOW,ownerTeamId:teamId,dueAfterSeconds:0n,
      conditions:{anyOf:[{allOf:[{field:4,operator:1,textOperand:"moved"},
        {field:5,operator:1,textOperand:"lead"},{field:6,operator:1,textOperand:"qualified"}]},
        {allOf:[{field:4,operator:1,textOperand:"closed"},{field:7,operator:1,textOperand:"open"},
@@ -1852,8 +1856,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
      ...put,conditions:{anyOf:[{allOf:[{field:4,operator:1,textOperand:"invented"}]}]},precondition:key("invalid-action")
    })).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...put,assigneeEmail:person,precondition:key("mixed-owner")})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...put,ownerTeamId:"missing-"+suffix,precondition:key("missing-team")})).status,400);
    const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
    assert.equal(published.status,200,formatRpcFailure(published));assert.equal(published.body.rule?.trigger,4);
+   assert.equal(published.body.rule?.ownerTeamId,teamId);assert.equal(published.body.rule?.assigneeEmail,"");
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,put)).body.receipt?.replayed,true);
    const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
    const list=async()=>(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId,page:{pageSize:25}})).body.runs;
    await tick();assert.deepEqual(await list(),[],"creation before publication must not be consumed");
@@ -1891,7 +1899,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    }
    assert.equal(first.status,2);assert.equal(first.sourceType,4);assert.equal(first.sourceRecordId,dealId);
    assert.equal(first.sourceDealAction,"moved");
-   assert.equal((await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:first.taskId})).body.task?.priority,TaskPriority.LOW);
+   const teamTask=(await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:first.taskId})).body.task;
+   assert.equal(teamTask?.priority,TaskPriority.LOW);
+   assert.deepEqual(teamTask?.owner?.owner,{case:"teamId",value:teamId});
+   assert.equal((await sql("SELECT json_extract(state,'$.owner.team_id') owner FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",first.taskId))[0]?.owner,teamId);
    assert.equal(edit.disposition,13);assert.equal(edit.attemptCount,0n);
    assert.notEqual(first.sourceEventId,edit.sourceEventId);assert.notEqual(first.sourceId,edit.sourceId);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{

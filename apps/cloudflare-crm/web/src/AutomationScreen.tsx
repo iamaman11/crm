@@ -8,11 +8,15 @@ import {api,newId,dateMillisText} from "./api";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {taskHref} from "./routes";
 import {allMembers,humanMember} from "./memberCatalog";
+import {allTeams} from "./teamCatalog";
 import {AccountPicker} from "./Pickers";
 
 // Localized presentation only. The server's typed values and persisted facts
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
+  "Команда":["Team","Zespół"],
+  "Назначить сотруднику или команде":["Assign to staff or team","Przypisz pracownikowi lub zespołowi"],
+  "Выберите исполнителя":["Select assignee","Wybierz wykonawcę"],
   "Приоритет создаваемой задачи":["Created task priority","Priorytet tworzonego zadania"],
   "Напоминание после начала создания задачи (секунды; 0 — без напоминания)":["Reminder after task creation starts (seconds; 0 — none)","Przypomnienie po rozpoczęciu tworzenia zadania (sekundy; 0 — brak)"],
   "Напоминание должно быть от 0 до срока задачи.":["Reminder must be between zero and the task deadline.","Przypomnienie musi mieścić się między zerem a terminem zadania."],
@@ -659,7 +663,7 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
     {rule&&<>
       <h3>Опубликованная версия {rule.version.toString()}</h3>
       <p>Название задачи: {rule.taskSubject}</p>
-      <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
+      <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail} ·
         {rule.retired?" Выведено из эксплуатации":rule.enabled?" Активно при публикации":" Отключено при публикации"}</p>
       <p>Срок задачи после начала создания: {rule.dueAfterSeconds.toString()} сек. · Ожидание: {rule.waitAfterSeconds.toString()} сек.</p>
       {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>Клиент для задачи по импорту: {rule.importAccountId}</p>}
@@ -699,7 +703,7 @@ function revisionFields(rule:AutomationRule):[string,string][] {
     ["Событие",triggerLabel(rule.trigger)],
     ["Название задачи",rule.taskSubject],
     ["Приоритет создаваемой задачи",actionPriorityLabel(rule.taskPriority)],
-    ["Ответственный",rule.assigneeEmail],
+    ["Ответственный",rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail],
     ["Активность",rule.retired?"Выведено из эксплуатации":rule.enabled?"Активно":"Отключено"],
     ["Срок задачи",rule.dueAfterSeconds.toString()],
     ["Напоминание",rule.reminderAfterSeconds.toString()],
@@ -909,7 +913,7 @@ type RuleDraftInput=Parameters<typeof api.automations.putAutomationRule>[0];
 function lifecycleInput(rule:AutomationRule,key:string,retire=false):RuleDraftInput {
   return {
     ruleId:rule.ruleId,trigger:rule.trigger,enabled:!retire&&!rule.enabled,retired:retire,
-    taskSubject:rule.taskSubject,taskPriority:rule.taskPriority,assigneeEmail:rule.assigneeEmail,dueAfterSeconds:rule.dueAfterSeconds,reminderAfterSeconds:rule.reminderAfterSeconds,
+    taskSubject:rule.taskSubject,taskPriority:rule.taskPriority,assigneeEmail:rule.assigneeEmail,ownerTeamId:rule.ownerTeamId,dueAfterSeconds:rule.dueAfterSeconds,reminderAfterSeconds:rule.reminderAfterSeconds,
     ...(rule.approvalPolicy?{approvalPolicy:rule.approvalPolicy}:{}),
     ...(rule.conditions?{conditions:rule.conditions}:{}),
     waitAfterSeconds:rule.waitAfterSeconds,retryAttemptLimit:rule.retryAttemptLimit,
@@ -963,7 +967,7 @@ function SimulationTrace({result,rule,locale}:{result:SimulateAutomationRuleResp
       </li>)}</ol>
     })),
     {title:tr("План действия"),content:<>
-      <p>{result.actionPlanned?tr("Запланировано создание задачи:")+" "+result.taskSubject+" · "+result.assigneeEmail+" · "+tr(actionPriorityLabel(result.taskPriority)):tr("Действие не планируется.")}</p>
+      <p>{result.actionPlanned?tr("Запланировано создание задачи:")+" "+result.taskSubject+" · "+(result.ownerTeamId?tr("Команда")+": "+result.ownerTeamId:result.assigneeEmail)+" · "+tr(actionPriorityLabel(result.taskPriority)):tr("Действие не планируется.")}</p>
       <p>{result.actionPlanned?tr("Ожидание:")+" "+result.waitAfterSeconds.toString()+" "+tr("сек.")+" · "+(result.approvalRequired?tr("нужно согласование"):tr("без согласования")):tr("Эффект отсутствует.")}</p>
       <p>{tr("Проверка полномочий и зависимостей приведена выше. Ни один шаг исполнения не выполнен.")}</p>
     </>}
@@ -989,7 +993,7 @@ function DefinitionDependencies({rule}:{rule:AutomationRule}){
     <dl>
       <div><dt>Событие</dt><dd>{triggerLabel(rule.trigger)}</dd></div>
       <div><dt>Разрешённое действие</dt><dd>Activities v2 · создание задачи штатным владельцем</dd></div>
-      <div><dt>Исполнитель</dt><dd>{rule.assigneeEmail} · {rule.enabled?"активность проверена":"проверка при активации"}</dd></div>
+      <div><dt>Исполнитель</dt><dd>{rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail} · {rule.enabled?"активность проверена":"проверка при активации"}</dd></div>
       {destination&&<div><dt>Клиент назначения</dt><dd>{destination} · наличие проверено</dd></div>}
       {rule.waitCalendarId&&<div><dt>Рабочий календарь</dt><dd>{rule.waitCalendarId} · v{rule.waitCalendarVersion.toString()}</dd></div>}
       {approval&&<div><dt>Согласующие</dt><dd>{[approval.firstApprover,approval.secondApprover,approval.escalationApprover].filter(Boolean).join(" · ")} · {rule.enabled?"полномочия проверены":"проверка при активации"}</dd></div>}
@@ -1133,7 +1137,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
         <p>{tr(result.eligibility===AutomationSimulationEligibility.RULE_DISABLED?"Правило отключено":
           result.eligibility===AutomationSimulationEligibility.SOURCE_INELIGIBLE?"Источник не подходит":simulationOutcome(result.conditionOutcome))}</p>
         <p>{tr(result.actionPlanned?"Планируется создание задачи (не выполнено)":"Действие не планируется")}</p>
-        {result.actionPlanned&&<p>{result.taskSubject} · {result.assigneeEmail} · {tr(actionPriorityLabel(result.taskPriority))} · {tr("срок")} {result.dueAfterSeconds.toString()} {tr("сек.")}
+        {result.actionPlanned&&<p>{result.taskSubject} · {result.ownerTeamId?tr("Команда")+": "+result.ownerTeamId:result.assigneeEmail} · {tr(actionPriorityLabel(result.taskPriority))} · {tr("срок")} {result.dueAfterSeconds.toString()} {tr("сек.")}
           · {tr("Напоминание")} {result.reminderAfterSeconds.toString()} {tr("сек.")} · {tr("ожидание")} {result.waitAfterSeconds.toString()} {tr("сек.")} · {tr(result.approvalRequired?"нужно согласование":"без согласования")}</p>}
         {result.conditionEvidence.map((group,index)=><p key={index}>{tr("Группа")} {index+1}: {group.predicateOutcomes.map(outcome=>tr(simulationOutcome(outcome))).join(" / ")}</p>)}
         <p>{tr("Проверка зависимостей:")} {tr(result.draft?"неопубликованный черновик":result.currentRevision?"текущая версия":"историческая версия")} ·
@@ -1203,6 +1207,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const members=useQuery(useCallback(allMembers,[]));
   const eligible=members.data?.filter(m=>m.active&&humanMember(m.email))??[];
   const approvers=eligible.filter(m=>m.role===MemberRole.ADMIN);
+  const teams=useQuery(useCallback(allTeams,[]));
+  const eligibleTeams=teams.data?.filter(team=>team.active&&team.memberEmails.some(email=>eligible.some(m=>m.email===email)))??[];
   const calendars=useQuery(useCallback(async(signal:AbortSignal)=>
     api.supportSla.listBusinessCalendars({page:{pageSize:25,pageToken:calendarCursor}},{signal}),[calendarCursor]));
   const calendarOptions=calendars.data?.calendars.filter(calendar=>calendar.active)??[];
@@ -1285,7 +1291,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const beginEdit=(rule:AutomationRule,mode:"edit"|"clone"|"restore"="edit",current:AutomationRule=rule)=>{
     setDraftVersion(undefined);
     setEditing(mode==="clone"?undefined:current);setDraftId(mode==="clone"?newId():current.ruleId);setSubject(rule.taskSubject);setTaskPriority(rule.taskPriority||TaskPriority.HIGH);
-    setAssignee(rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));setReminderDelay(String(rule.reminderAfterSeconds));
+    setAssignee(rule.ownerTeamId?"team:"+rule.ownerTeamId:rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));setReminderDelay(String(rule.reminderAfterSeconds));
     setExecutionWait(String(rule.waitAfterSeconds));
     setWaitCalendar(rule.waitCalendarId?{id:rule.waitCalendarId,version:rule.waitCalendarVersion}:undefined);
     setAttemptLimit(String(rule.retryAttemptLimit));setRetryDelay(String(rule.retryDelaySeconds));
@@ -1340,7 +1346,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
       <Card title={rule.taskSubject}>
         <p>ID: {rule.ruleId} · Версия: {rule.version.toString()} ·
           {rule.retired?" "+tr("Выведено из эксплуатации"):rule.enabled?" Активно":" Отключено"}</p>
-        <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
+        <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.ownerTeamId?"Команда: "+rule.ownerTeamId:rule.assigneeEmail} ·
           {tr(actionPriorityLabel(rule.taskPriority))} · Срок после начала создания задачи: {rule.dueAfterSeconds.toString()} сек.</p>
         {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>Клиент для задачи по импорту: {rule.importAccountId}</p>}
       {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
@@ -1484,7 +1490,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           const id=editing?.ruleId??draftId;
           const input:RuleDraftInput={
             ruleId:id,trigger,enabled,
-            taskSubject:subject.trim(),taskPriority,assigneeEmail:assignee,
+            taskSubject:subject.trim(),taskPriority,assigneeEmail:assignee.startsWith("team:")?"":assignee,ownerTeamId:assignee.startsWith("team:")?assignee.slice(5):"",
             ...(scheduled?{scheduleAccountId:scheduleAccount.trim(),scheduleStartMillis:BigInt(scheduleMillis),scheduleIntervalSeconds:BigInt(interval),
               ...(calendarSeries?{scheduleCalendarFrequency:calendarFrequency,scheduleCalendarInterval:BigInt(civilInterval),scheduleCalendarCount:BigInt(civilCount),
                 ...(localSeries?{scheduleTimezone:scheduleTimezone.trim(),scheduleLocalStart}:{})}:{})}:{}),
@@ -1598,12 +1604,14 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             {[TaskPriority.LOW,TaskPriority.NORMAL,TaskPriority.HIGH,TaskPriority.URGENT].map(value=>
               <option key={value} value={value}>{tr(actionPriorityLabel(value))}</option>)}
           </SelectField>
-          <SelectField label={tr("Назначить активному сотруднику")} value={assignee}
+          <SelectField label={tr("Назначить сотруднику или команде")} value={assignee}
             onChange={e=>{setAssignee(e.target.value);changedRule();}}>
-            <option value="">{tr("Выберите сотрудника")}</option>
+            <option value="">{tr("Выберите исполнителя")}</option>
             {eligible.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
+            {eligibleTeams.map(team=><option key={team.teamId} value={"team:"+team.teamId}>{tr("Команда")}: {team.name}</option>)}
           </SelectField>
           <QueryNotice query={members}/>
+          <QueryNotice query={teams}/>
           <TextField label={tr("Срок после начала создания задачи (секунды; 0 — без срока)")}
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);changedRule();}}/>
@@ -1820,7 +1828,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           {validation?.candidate&&<section aria-label={tr("Результат проверки структуры")} role="status">
             <p>Проверено без записи: версия {validation.candidate.version.toString()}.</p>
             <p>{tr(validation.candidate.enabled?"Проверены зависимости активного правила.":"Правило будет отключено; права исполнителя и согласующих повторно проверяются при активации.")}</p>
-            <p>Действие: создать задачу · {validation.candidate.taskSubject} · {validation.candidate.assigneeEmail}</p>
+            <p>Действие: создать задачу · {validation.candidate.taskSubject} · {validation.candidate.ownerTeamId?tr("Команда")+": "+validation.candidate.ownerTeamId:validation.candidate.assigneeEmail}</p>
             <p>Групп условий: {validation.candidate.conditions?.anyOf.length??0} · Ожидание: {validation.candidate.waitAfterSeconds.toString()} сек.</p>
             <DefinitionDependencies rule={validation.candidate}/>
             {validation.current&&<dl>{revisionFields(validation.candidate).filter(([name,value])=>
@@ -1926,7 +1934,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         </details>
         {gate&&<section aria-label="Согласование запуска">
           <h3>{approvalStatusLabel(gate.status)}</h3>
-          <p>Согласуемая задача: {gate.pinnedSubject} · Исполнитель: {gate.pinnedAssigneeEmail} · {tr(actionPriorityLabel(gate.pinnedTaskPriority))}</p>
+          <p>Согласуемая задача: {gate.pinnedSubject} · Исполнитель: {gate.pinnedOwnerTeamId?tr("Команда")+": "+gate.pinnedOwnerTeamId:gate.pinnedAssigneeEmail} · {tr(actionPriorityLabel(gate.pinnedTaskPriority))}</p>
           {gate.pinnedReminderAfterSeconds>0n&&<p>{tr("Напоминание")}: {gate.pinnedReminderAfterSeconds.toString()} {tr("сек.")}</p>}
           {gate.pinnedDueAfterSeconds>0n&&<p>Срок задачи после начала создания: {gate.pinnedDueAfterSeconds.toString()} сек.</p>}
           {gate.pinnedDueAtUnixNanos!==undefined&&<p>Срок задачи: {dateMillisText(Number(gate.pinnedDueAtUnixNanos/1_000_000n))}</p>}

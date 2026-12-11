@@ -91,6 +91,7 @@ message AutomationApprovalGate {
   // Immutable Task action parameters shown before an approval decision.
   TaskPriority pinned_task_priority = 20;
   int64 pinned_reminder_after_seconds = 21;
+  string pinned_owner_team_id = 22;
 }
 // Conditions use only frozen source facts. OR of AND groups with explicit
 // negation; incompatible operands and unknown enum values are rejected.
@@ -205,6 +206,8 @@ message AutomationRule {
   TaskPriority task_priority = 25;
   // Seconds after the first actual attempt; zero means no reminder, otherwise <= due.
   int64 reminder_after_seconds = 26;
+  // Exactly one owner: employee email or existing Access team.
+  string owner_team_id = 27;
 }
 
 message PutAutomationRuleRequest {
@@ -249,6 +252,8 @@ message PutAutomationRuleRequest {
   TaskPriority task_priority = 25;
   // Seconds after the first actual attempt; zero means no reminder, otherwise <= due.
   int64 reminder_after_seconds = 26;
+  // Exactly one owner: employee email or existing Access team.
+  string owner_team_id = 27;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;
@@ -645,6 +650,7 @@ message SimulateAutomationRuleResponse {
   bool draft = 18;
   TaskPriority task_priority = 19;
   int64 reminder_after_seconds = 20;
+  string owner_team_id = 21;
 }
 // Validate a prospective publication without a synthetic or real event.
 message PreviewAutomationDraftRequest {

@@ -78,6 +78,49 @@ ALTER TABLE crm_activity_automation_rules ADD COLUMN task_priority INTEGER NOT N
 
 ALTER TABLE crm_activity_automation_rules ADD COLUMN reminder_after_seconds INTEGER NOT NULL DEFAULT 0 CHECK(reminder_after_seconds BETWEEN 0 AND due_after_seconds);
 
+-- Exactly one typed owner. The historical NOT NULL employee column retains
+-- a reserved internal discriminator for team-owned rules; never exposed as an email.
+ALTER TABLE crm_activity_automation_rules ADD COLUMN owner_team_id TEXT NOT NULL DEFAULT ''
+ CHECK((owner_team_id='' AND assignee_email<>'team:') OR (owner_team_id<>'' AND assignee_email='team:'));
+DROP TRIGGER crm_activity_automation_rule_assignee_insert;
+DROP TRIGGER crm_activity_automation_rule_assignee_update;
+CREATE VIEW crm_activity_automation_eligible_team AS
+ SELECT DISTINCT tm.tenant,tm.id FROM crm_access_teams tm
+ JOIN json_each(tm.state,'$.member_emails') m
+ JOIN crm_users u ON u.tenant_id=tm.tenant AND u.email=m.value AND u.active=1
+ WHERE json_extract(tm.state,'$.active')=1 AND u.email NOT LIKE 'service:%';
+CREATE TRIGGER crm_activity_automation_rule_assignee_insert
+BEFORE INSERT ON crm_activity_automation_rules
+WHEN NEW.enabled=1 AND NOT (
+ (NEW.owner_team_id='' AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=NEW.tenant
+ AND email=NEW.assignee_email AND active=1 AND role IN ('admin','viewer') AND email NOT LIKE 'service:%'))
+ OR (NEW.owner_team_id<>'' AND EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team
+ WHERE tenant=NEW.tenant AND id=NEW.owner_team_id)))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ASSIGNEE_NOT_ACTIVE'); END;
+CREATE TRIGGER crm_activity_automation_rule_assignee_update
+BEFORE UPDATE ON crm_activity_automation_rules
+WHEN NEW.enabled=1 AND NOT (
+ (NEW.owner_team_id='' AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=NEW.tenant
+ AND email=NEW.assignee_email AND active=1 AND role IN ('admin','viewer') AND email NOT LIKE 'service:%'))
+ OR (NEW.owner_team_id<>'' AND EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team
+ WHERE tenant=NEW.tenant AND id=NEW.owner_team_id)))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ASSIGNEE_NOT_ACTIVE'); END;
+CREATE VIEW crm_activity_automation_eligible_owner AS
+ SELECT a.tenant,a.seq AS run_seq FROM crm_activity_automation_runs a
+ WHERE (json_extract(a.task_intent,'$.owner_team_id') IS NULL AND EXISTS(
+ SELECT 1 FROM crm_users u WHERE u.tenant_id=a.tenant
+ AND u.email=json_extract(a.task_intent,'$.assignee_email') AND u.active=1))
+ OR EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team e WHERE e.tenant=a.tenant
+ AND e.id=json_extract(a.task_intent,'$.owner_team_id'));
+CREATE TRIGGER crm_activity_automation_team_effect_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
+ AND json_extract(a.task_intent,'$.owner_team_id') IS NOT NULL
+ AND (json_extract(NEW.state,'$.owner.team_id') IS NOT json_extract(a.task_intent,'$.owner_team_id')
+ OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_eligible_owner e WHERE e.tenant=a.tenant AND e.run_seq=a.seq)))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_OWNER_MISMATCH'); END;
+
 -- Preserve the original publication transaction, now including retirement in
 -- both immutable revision and idempotency receipt. Existing rows are untouched.
 DROP TRIGGER crm_activity_automation_rule_update_receipt;
@@ -90,7 +133,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.id,NEW.version,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'retired',NEW.retired,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
+   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -112,7 +155,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'retired',NEW.retired,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
+   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -141,7 +184,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.id,NEW.version,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
+   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -163,7 +206,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
+   'assignee_email',CASE WHEN NEW.owner_team_id='' THEN NEW.assignee_email ELSE '' END,'owner_team_id',NEW.owner_team_id,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
