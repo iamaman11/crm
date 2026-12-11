@@ -397,7 +397,13 @@ impl ConditionPredicate {
                     }),
                     Field::TelegramDirection => interaction
                         .and_then(|item| item.telegram_source.as_ref())
-                        .map(|source| if source.inbound { "inbound" } else { "outbound" }),
+                        .map(|source| {
+                            if source.inbound {
+                                "inbound"
+                            } else {
+                                "outbound"
+                            }
+                        }),
                     Field::SourceTaskPriority => overdue.map(|task| match task.priority() {
                         TaskPriority::Low => "low",
                         TaskPriority::Normal => "normal",
