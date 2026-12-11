@@ -243,6 +243,8 @@ function RecurringTasks({project,admin,tasks,editable,busy,onLink}:{project:Proj
   </section>;
 }
 
+type CaseField=Pick<OperationalCaseField,"fieldId"|"label"|"kind"|"required">;
+const fieldKinds=[OperationalFieldKind.TEXT,OperationalFieldKind.FLAG] as const;
 function CaseFieldEditor({initial,onChanged}:{initial:readonly CaseField[];onChanged:()=>void}) {
   const [rows,setRows]=useState<CaseField[]>(()=>initial.map(f=>({...f})));
   return <section aria-label="Поля типа рабочего дела">
