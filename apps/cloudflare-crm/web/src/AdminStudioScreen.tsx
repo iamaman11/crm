@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useState} from "react";
+import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {AdministrativeAuditScope,CompiledPermission,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
@@ -10,6 +10,24 @@ const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"acc
 const homeLabels:Record<string,string>={accounts:"Клиенты",workday:"Рабочий день",sales:"Сделки",tasks:"Задачи",service:"Обращения",projects:"Проекты","customer-success":"Успех клиентов",insights:"Аналитика бизнеса"};
 const navigationLabels:Record<string,string>={standard:"Стандартный",sales:"Продажи",service:"Сервис",operations:"Операции"};
 const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard"}:defaults;
+const workspaceFields:ReadonlyArray<{key:keyof Values;label:string;display?:(value:string)=>string}>=[
+  {key:"workspaceName",label:"Название"},
+  {key:"formatLocale",label:"Локаль"},
+  {key:"homeSection",label:"Стартовый раздел",display:value=>homeLabels[value]??value},
+  {key:"navigationProfile",label:"Профиль навигации",display:value=>navigationLabels[value]??value},
+];
+function WorkspaceDiff({previous,current}:{previous:WorkspaceSettings;current:WorkspaceSettings}){
+  const before=readValues(previous),after=readValues(current);
+  const changed=workspaceFields.filter(field=>before[field.key]!==after[field.key]);
+  return <section aria-label="Сравнение версий настроек">
+    <h4>Версия {previous.version.toString()} → текущая {current.version.toString()}</h4>
+    {changed.length===0?<p>Настройки совпадают.</p>:<dl>{changed.map(field=>{
+      const display=field.display??((value:string)=>value);
+      return <div key={field.key}><dt>{field.label}</dt><dd>{display(before[field.key])} → {display(after[field.key])}</dd></div>;
+    })}</dl>}
+    <p>Сравнение не изменяет настройки и права.</p>
+  </section>;
+}
 const validVersion=(value:string)=>/^(0|[1-9][0-9]{0,15})$/.test(value)&&BigInt(value)<=9_007_199_254_740_991n;
 
 export function AdminStudioScreen({current,reload}:{current:WorkspaceSettings|undefined;reload:()=>Promise<unknown>}) {
@@ -144,6 +162,8 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
   const [historyError,setHistoryError]=useState("");
   const [historyBusy,setHistoryBusy]=useState(false);
   const [beforeVersion,setBeforeVersion]=useState<bigint>();
+  const previewGeneration=useRef(0);
+  const historyGeneration=useRef(0);
   const publications=useQuery(useCallback(async(signal:AbortSignal)=>{
     return api.members.listWorkspaceSettings({pageSize:10,beforeVersion},{signal});
   },[beforeVersion,current.version]));
@@ -154,25 +174,36 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
   });
   const pending=mutation.busy||mutation.pending;
   useEffect(()=>{
+    previewGeneration.current++;historyGeneration.current++;
+    setPreviewBusy(false);setHistoryBusy(false);
     setValues(readValues(current));setPreview(undefined);setPreviewError("");
     setHistoryVersion(current.version>0n?(current.version-1n).toString():"0");
     setHistory(undefined);setHistoryError("");setBeforeVersion(undefined);
   },[current]);
   const change=(patch:Partial<Values>)=>{
+    previewGeneration.current++;setPreviewBusy(false);
     setValues(old=>({...old,...patch}));setPreview(undefined);setPreviewError("");mutation.changed();
   };
   const validate=async()=>{
+    const generation=++previewGeneration.current;
     setPreviewBusy(true);setPreview(undefined);setPreviewError("");
-    try{setPreview(await api.members.previewWorkspaceSettings({baseVersion:current.version,values}));}
-    catch(error){setPreviewError(api.describeError(error));}
-    finally{setPreviewBusy(false);}
+    try{
+      const result=await api.members.previewWorkspaceSettings({baseVersion:current.version,values});
+      if(generation===previewGeneration.current)setPreview(result);
+    }
+    catch(error){if(generation===previewGeneration.current)setPreviewError(api.describeError(error));}
+    finally{if(generation===previewGeneration.current)setPreviewBusy(false);}
   };
   const loadHistory=async()=>{
     if(!validVersion(historyVersion)||BigInt(historyVersion)>current.version)return;
+    const generation=++historyGeneration.current;
     setHistoryBusy(true);setHistory(undefined);setHistoryError("");
-    try{setHistory((await api.members.getWorkspaceSettings({version:BigInt(historyVersion)})).settings);}
-    catch(error){setHistoryError(api.describeError(error));}
-    finally{setHistoryBusy(false);}
+    try{
+      const result=await api.members.getWorkspaceSettings({version:BigInt(historyVersion)});
+      if(generation===historyGeneration.current)setHistory(result.settings);
+    }
+    catch(error){if(generation===historyGeneration.current)setHistoryError(api.describeError(error));}
+    finally{if(generation===historyGeneration.current)setHistoryBusy(false);}
   };
   return <section aria-label="Настройки рабочей области" style={{minWidth:0,overflowWrap:"anywhere"}}>
     <p>Текущая версия: {current.version.toString()} · {original.workspaceName} · {original.formatLocale} · {homeLabels[original.homeSection]??original.homeSection} · {navigationLabels[original.navigationProfile]??original.navigationProfile}</p>
@@ -207,6 +238,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
       {historyError&&<p role="alert">{historyError}</p>}
       {history&&<><p>Версия {history.version.toString()}: {readValues(history).workspaceName} · {readValues(history).formatLocale} · {homeLabels[readValues(history).homeSection]??readValues(history).homeSection} · {navigationLabels[readValues(history).navigationProfile]??readValues(history).navigationProfile}</p>
         {history.publicationRequestId&&<p>ID публикации: {history.publicationRequestId}</p>}
+        <WorkspaceDiff previous={history} current={current}/>
         {isAdmin&&<Button variant="secondary" disabled={pending||previewBusy} onClick={()=>change(readValues(history))}>Восстановить в черновике</Button>}
       </>}
     </fieldset>
@@ -244,7 +276,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         <p>Профиль навигации: {preview.navigationChanged?(navigationLabels[original.navigationProfile]??original.navigationProfile)+" → "+(navigationLabels[preview.candidate.navigationProfile]??preview.candidate.navigationProfile):"без изменений"}</p>
         <p>Роли, записи и активные процессы не изменяются.</p>
       </div>}
-      <Button type="submit" disabled={pending||previewBusy||!preview?.candidate}>Опубликовать настройки</Button>
+      <Button type="submit" disabled={pending||previewBusy||!preview?.candidate||preview.current?.version!==current.version}>Опубликовать настройки</Button>
       <p>Восстановление прежней конфигурации создаёт новую версию. Предыдущие версии и квитанции сохраняются.</p>
     </form>}
     <MutationNotice state={mutation}/>

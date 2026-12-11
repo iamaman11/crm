@@ -4351,6 +4351,15 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        const publishedBeforeRead=await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA);
        await publishedList.getByRole("button").first().click();
        await expect(page.getByRole("button",{name:"Восстановить в черновике"})).toBeVisible();
+       const workspaceDiff=page.getByRole("region",{name:"Сравнение версий настроек",exact:true});
+       await expect(workspaceDiff).toContainText("Настройки совпадают.");
+       await page.getByLabel("Версия настроек",{exact:true}).fill("0");
+       await page.getByRole("button",{name:"Открыть версию",exact:true}).click();
+       await expect(workspaceDiff).toContainText("Версия 0 → текущая");
+       await expect(workspaceDiff).toContainText("CRM → CRM "+runId);
+       await expect(workspaceDiff).toContainText("ru-RU → pl-PL");
+       await expect(workspaceDiff).toContainText("Клиенты → Обращения");
+       await expect(workspaceDiff).toContainText("Стандартный → Сервис");
        assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA),publishedBeforeRead);
        const workspaceViewer=await emailViewer.newPage();
        await workspaceViewer.goto(base+"/");
@@ -4385,7 +4394,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await localizedEditor.getByRole("group",{name:"Grupa 1",exact:true}).getByRole("button",{name:"Usuń warunek",exact:true}).click();
        const localizedRuleTitle="W10 locale rule "+runId;
        await localizedEditor.getByLabel("Tytuł nowego zadania",{exact:true}).fill(localizedRuleTitle);
-       await localizedEditor.getByLabel("Przypisz aktywnemu pracownikowi",{exact:true}).selectOption("native-viewer@example.test");
+       await localizedEditor.getByLabel("Przypisz pracownikowi lub zespołowi",{exact:true}).selectOption("native-viewer@example.test");
        await expect(localizedEditor.getByLabel("Aktywuj regułę",{exact:true})).not.toBeChecked();
        await mutation(localizedEditor.getByRole("button",{name:"Opublikuj regułę",exact:true}),AutomationService.method.putAutomationRule);
        const localizedRuleRows=await sql("SELECT id,version,enabled FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,localizedRuleTitle);
