@@ -1835,6 +1835,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    // Closing is independent of stage movement: retain the real stage and do
    // not create a fictitious terminal stage or a second follow-up Task.
    const actualStage=record((await sql("SELECT json_extract(state,'$.stage.stage_id') AS stage FROM crm_sales_deal_records WHERE tenant='"+tenantSql+"' AND id='"+dealId+"'"))[0]).stage;
+   assert.equal(actualStage,ownStageIds[1],"Confirmed DnD must persist the exact target stage ID");
    const movedDealCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Browser Deal "+runId,exact:true})}).last();
    await movedDealCard.getByRole("button",{name:"Завершить сделку",exact:true}).click();
    await page.getByRole("heading",{name:"Завершить сделку: Browser Deal "+runId,exact:true}).waitFor();
@@ -2102,11 +2103,20 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      exact:true})).toHaveCount(0);
    assert.equal(await page.getByRole("region",{name:"Аналитика воронки"}).innerText(),
      metricsBeforeSearch,"search must not mutate the selected Kanban metrics");
+   const movedDealLink=searchResults.getByRole("link",{name:"Полная страница",exact:true});
+   await expect(movedDealLink).toHaveAttribute("href","#sales/"+dealId);
+   const stageListSnapshot=record((await sql("SELECT version,json_extract(state,'$.stage.stage_id') AS stage "+
+     "FROM crm_sales_deal_records WHERE tenant='"+tenantSql+"' AND id='"+dealId+"'"))[0]);
+   assert.deepEqual(stageListSnapshot,{version:5,stage:actualStage});
+   const stageListAudit=record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n;
    page.on("request",trackOwnerCatalog);
    try {
-      await searchResults.getByRole("link",{name:"Полная страница",exact:true}).click();
+      await movedDealLink.click();
       await page.getByRole("heading",{name:"Карточка сделки",exact:true}).waitFor();
       await page.getByRole("heading",{name:"Browser Deal "+runId,exact:true}).waitFor();
+      assert.equal(new URL(page.url()).hash,"#sales/"+dealId);
+      await namedDetails.getByText("Воронка: Browser Pipeline "+runId+" · этап: Квалификация",{exact:true}).waitFor();
+      await namedHistory.getByText("Этап: Первичный контакт → Квалификация",{exact:true}).waitFor();
       assert.deepEqual(ownerCatalogRequests,[],
         "Opening the full Deal route must retain the mounted Sales owner catalog");
       await page.goBack();
@@ -2124,6 +2134,11 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await searchResults.getByRole("heading",{name:"Browser Deal "+runId,exact:true}).waitFor();
    await page.getByLabel("Найти сделку",{exact:true}).fill("No matching Deal "+runId);
    await page.getByRole("button",{name:"Найти сделку по названию",exact:true}).click();
+   assert.deepEqual(record((await sql("SELECT version,json_extract(state,'$.stage.stage_id') AS stage "+
+     "FROM crm_sales_deal_records WHERE tenant='"+tenantSql+"' AND id='"+dealId+"'"))[0]),stageListSnapshot);
+   assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
+     stageListAudit,"List/detail/Back/reload must not mutate the moved Deal or audit");
+   checkpoint("W10C C62/P314 confirmed DnD target, same Deal from list, persisted stage/history, Back/reload and zero read audit");
    await searchResults.getByText("Сделки по запросу не найдены.",{exact:true}).waitFor();
    await page.getByRole("button",{name:"Сбросить поиск сделок",exact:true}).click();
    await expect(searchResults).toHaveCount(0);
