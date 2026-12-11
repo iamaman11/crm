@@ -5,7 +5,13 @@ import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.
 import {TaskService,TaskStatus} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import {Customer360Service} from "../../../../packages/client/gen/crm/customer_360/v2/customer_360_pb.js";
 import {fixtureRpc,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
-import {accountHref,dealHref,salesSearchHref,salesPipelineHref,searchHref,taskHref,workdayHref} from "../../web/src/routes.ts";
+
+// Independent expected public URL contract, as in typed-browser.mts.
+// Do not load the Vite frontend dependency graph into native Node ESM.
+const accountHref=(id:string)=>"#accounts/"+encodeURIComponent(id);
+const dealHref=(id:string)=>"#sales/"+encodeURIComponent(id);
+const taskHref=(taskId:string,accountId:string)=>"#tasks?"+new URLSearchParams({accountId,taskId});
+const route=(path:string,params:Record<string,string>)=>"#"+path+"?"+new URLSearchParams(params);
 
 // Predeclared in W10C #573 before this test ran. These are native CI regression
 // bounds, not production network SLOs. Every sample must satisfy its budget.
@@ -91,11 +97,11 @@ export async function verifyWorkspacePerformance({dispatch,sql,base,sourceSha,vi
      assert.ok(ms<=BUDGET.renderMs,scenario+" exceeded declared UI budget: "+ms+" ms");
    };
    for(let sample=1;sample<=BUDGET.samples;sample++){
-     await visit("long-deal-list",sample,salesSearchHref("",filter),async p=>{
+     await visit("long-deal-list",sample,route("sales",{search:filter}),async p=>{
        const region=p.getByRole("region",{name:"Результаты поиска сделок",exact:true});
        await links(region.getByRole("link",{name:"Полная страница",exact:true}),list.deals.map(value=>dealHref(value.dealId)));
      });
-     await visit("loaded-kanban",sample,salesPipelineHref("",pipelineId),async p=>{
+     await visit("loaded-kanban",sample,route("sales",{pipelineId}),async p=>{
        const column=p.getByRole("region",{name:"Kanban — этапы и сделки",exact:true})
          .getByRole("region",{name:"Этап "+stage.name,exact:true});
        await links(column.getByRole("link",{name:"Полная страница",exact:true}),expectedIds.slice(0,BUDGET.pageSize).map(id=>dealHref(id)));
@@ -112,16 +118,16 @@ export async function verifyWorkspacePerformance({dispatch,sql,base,sourceSha,vi
        await expect(history.getByRole("listitem")).toHaveCount(25,{timeout:BUDGET.renderMs});
        await expect(history.getByRole("button",{name:"Более ранние события",exact:true})).toBeVisible({timeout:BUDGET.renderMs});
      });
-     await visit("global-search",sample,searchHref(filter,"sales"),async p=>{
+     await visit("global-search",sample,route("search",{query:filter,source:"sales"}),async p=>{
        const region=p.getByRole("region",{name:"Найденные сделки",exact:true});
        await links(region.getByRole("listitem").getByRole("link"),search.deals.map(value=>dealHref(value.dealId)));
      });
-     await visit("workday",sample,workdayHref(day),async p=>{
+     await visit("workday",sample,route("workday",{date:day}),async p=>{
        const bucket=p.getByRole("region",{name:"На выбранную дату",exact:true});
        await links(bucket.locator('a[href^="#tasks?"]'),tasks.map(value=>taskHref(value.taskId,value.accountId)));
      });
    }
-   await navigate(salesPipelineHref("",pipelineId));
+   await navigate(route("sales",{pipelineId}));
    const column=page.getByRole("region",{name:"Kanban — этапы и сделки",exact:true})
      .getByRole("region",{name:"Этап "+stage.name,exact:true});
    const grouping=page.getByLabel("Группировка карточек",{exact:true});
@@ -161,6 +167,30 @@ export async function verifyWorkspacePerformance({dispatch,sql,base,sourceSha,vi
    await links(column.getByRole("link",{name:"Полная страница",exact:true}),secondPage.deals.map(d=>dealHref(d.dealId)));
    console.log(JSON.stringify({event:"crm.workspace.board-grouping",result:"PASS",source_sha:sourceSha,
      status:true,owner:true,next_page:true,exclusive_partition:true,server_total_unchanged:true}));
+   const preferences=page.getByRole("group",{name:"Поля карточек Kanban",exact:true});
+   const ownerField=preferences.getByRole("checkbox",{name:"Ответственный",exact:true});
+   const dateField=preferences.getByRole("checkbox",{name:"Ожидаемое закрытие",exact:true});
+   await expect(ownerField).toBeEnabled();
+   await expect(ownerField).toBeChecked();
+   await expect(dateField).not.toBeChecked();
+   await ownerField.uncheck();
+   await dateField.check();
+   await expect(column.getByText(/^Ответственный: /)).toHaveCount(0);
+   await expect(column.getByText(/^Ожидаемое закрытие: /)).toHaveCount(secondPage.deals.length);
+   await page.reload();
+   await expect(ownerField).toBeEnabled();
+   await expect(ownerField).not.toBeChecked();
+   await expect(dateField).toBeChecked();
+   await links(column.getByRole("link",{name:"Полная страница",exact:true}),firstPage.deals.map(d=>dealHref(d.dealId)));
+   await expect(column.getByText(/^Ответственный: /)).toHaveCount(0);
+   await expect(column.getByText(/^Ожидаемое закрытие: /)).toHaveCount(firstPage.deals.length);
+   await expect(column.getByRole("button",{name:"Изменить этап",exact:true})).toHaveCount(0);
+   await preferences.getByRole("button",{name:"Стандартные поля",exact:true}).click();
+   await expect(ownerField).toBeChecked();
+   await expect(dateField).not.toBeChecked();
+   await expect(column.getByText(/^Ответственный: /)).toHaveCount(firstPage.deals.length);
+   console.log(JSON.stringify({event:"crm.workspace.board-card-fields",result:"PASS",source_sha:sourceSha,
+     viewer:true,device_reload:true,mandatory_links:true,reset:true}));
    assert.deepEqual(errors,[],"No browser render errors during measured visits");
    assert.deepEqual(await audit(),before,"Performance reads must not write business audit");
    console.log(JSON.stringify({event:"crm.workspace.performance",result:"PASS",source_sha:sourceSha,

@@ -21,6 +21,8 @@ import styles from "./App.module.css";
 import {allOwners,ownerValue,ownerWire,ownerLabel,type ownerChoices} from "./ownerCatalog";
 import {allTerritories} from "./SalesCoverage";
 import {RoutingExplanation} from "./SalesRouting";
+import {boardFieldOptions,useBoardFields} from "./boardCardFields";
+import {calendarDateText} from "./localeText";
 
 type BoardGrouping="none"|"status"|"owner";
 function groupBoardPage(deals:readonly Deal[],grouping:BoardGrouping,choices:ReadonlyArray<{value:string;label:string}>) {
@@ -230,6 +232,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   const savedViewsQuery=useQuery(useCallback(allSalesViews,[]));
   const viewMember=useQuery(useCallback(async(signal:AbortSignal)=>
     focusedDealId?undefined:(await api.members.getMyMembership({},{signal})).member,[focusedDealId]));
+  const boardFields=useBoardFields(!viewMember.busy&&!viewMember.error&&!viewMember.stale&&viewMember.data?.active?viewMember.data.email:undefined);
   const canEditViews=!viewMember.busy&&!viewMember.error&&!viewMember.stale&&
     viewMember.data?.active===true&&viewMember.data.role===MemberRole.ADMIN;
   const viewsReady=!savedViewsQuery.busy&&!savedViewsQuery.error&&!savedViewsQuery.stale;
@@ -769,6 +772,17 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         <option value="owner">По ответственному</option>
       </SelectField>
       {boardGrouping!=="none"&&<p>Группы и их количество относятся только к текущей странице этапа. Общие итоги этапа не меняются.</p>}
+      <fieldset disabled={!boardFields.ready}>
+        <legend>Поля карточек Kanban</legend>
+        {boardFieldOptions.map(option=><label key={option.key}>
+          <input type="checkbox" checked={boardFields.fields[option.key]}
+            onChange={event=>boardFields.change(option.key,event.target.checked)}/> {option.label}{" "}
+        </label>)}
+        <Button variant="secondary" onClick={boardFields.reset}>Стандартные поля</Button>
+        <p>Личные настройки на этом устройстве. Статус, версия и доступные действия остаются видимыми.</p>
+      </fieldset>
+      {boardFields.error&&<p role="alert">{boardFields.error}{" "}
+        <Button variant="secondary" onClick={boardFields.retry}>Повторить чтение настроек</Button></p>}
       <div className={styles.board} role="region"
         aria-label="Kanban — этапы и сделки" tabIndex={0}>
       {columns.map(stage=>{
@@ -827,10 +841,11 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
                 onDragEnd={()=>setDraggingDeal(null)}>
                 Перетащить
               </span>}
-            <p>Ответственный: {ownerLabel(d.owner,ownerChoices)}</p>
-            <p>{moneyText(d.amount,currencyDefinitions)} · {percentText(d.probabilityBasisPoints)}%</p>
-            {d.status===DealStatus.OPEN&&<p>{probabilitySourceText(d.probabilitySource)} · {forecastCategoryText(d.forecastCategory)}</p>}
-            <p>Клиент: <AccountPageName accountId={d.accountId} name={boardPage.accountNames[d.accountId]}/></p>
+            {boardFields.fields.owner&&<p>Ответственный: {ownerLabel(d.owner,ownerChoices)}</p>}
+            {boardFields.fields.amount&&<p>{moneyText(d.amount,currencyDefinitions)} · {percentText(d.probabilityBasisPoints)}%</p>}
+            {boardFields.fields.forecast&&d.status===DealStatus.OPEN&&<p>{probabilitySourceText(d.probabilitySource)} · {forecastCategoryText(d.forecastCategory)}</p>}
+            {boardFields.fields.account&&<p>Клиент: <AccountPageName accountId={d.accountId} name={boardPage.accountNames[d.accountId]}/></p>}
+            {boardFields.fields.closeDate&&<p>Ожидаемое закрытие: {d.expectedCloseDate?calendarDateText(d.expectedCloseDate):"Не назначено"}</p>}
             <p>{dealStatusText(d.status)} · версия {d.version.toString()}</p>
             {expandedDeal!==d.dealId&&<DealActions variant="board"
               capabilities={boardPage.dealCapabilities.find(p=>p.dealId===d.dealId)?.capabilities}
