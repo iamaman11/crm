@@ -5,7 +5,7 @@ import {useQuery,QueryNotice} from "./hooks";
 import {navigateTo} from "./navigation";
 import {isDiscoveryQuery,searchHref} from "./routes";
 import type {Route} from "./routes";
-import {decodePreferences,navigationLabels,recordKey,rememberRecord,resolveReferences,routeReference,searchNavigation,NAVIGATION_LIMIT} from "./workspaceNavigationRecords";
+import {decodePreferences,exactRecordKey,navigationLabels,recordKey,rememberRecord,rememberSearchChoice,resolveReferences,routeReference,searchNavigation,NAVIGATION_LIMIT} from "./workspaceNavigationRecords";
 import type {NavigationPreferences,NavigationRecord,NavigationResults,NavigationRef} from "./workspaceNavigationRecords";
 
 type ScopedPreferences={scope:string;data:NavigationPreferences};
@@ -44,11 +44,11 @@ export function WorkspaceNavigation({route}:{route:Route}){
     if(stored?.scope===scope)data=stored.data;
     else{
       try{data=decodePreferences(localStorage.getItem(storageKey(scope)));setStorageError("");}
-      catch{data={recent:[],favorites:[]};setStorageError("Навигационные настройки не удалось прочитать.");}
+      catch{data={recent:[],favorites:[],popular:[]};setStorageError("Навигационные настройки не удалось прочитать.");}
     }
     const recent=current?rememberRecord(data.recent,current):data.recent;
     if(stored?.scope!==scope||recent!==data.recent)
-      setStored({scope,data:{recent,favorites:data.favorites}});
+      setStored({scope,data:{...data,recent}});
   },[scope,current,stored]);
   useEffect(()=>{
     if(!scope||stored?.scope!==scope)return;
@@ -58,7 +58,7 @@ export function WorkspaceNavigation({route}:{route:Route}){
   const preferences=stored?.scope===scope?stored.data:undefined;
   const showingSearch=!!submitted&&submitted===term.trim();
   const saved=useQuery(useCallback((signal:AbortSignal)=>open&&scope&&preferences&&!showingSearch?
-    resolveReferences([...preferences.recent,...preferences.favorites],signal):Promise.resolve(emptyResults()),[open,scope,preferences,showingSearch]));
+    resolveReferences([...preferences.recent,...preferences.favorites,...preferences.popular.map(item=>item.ref)],signal):Promise.resolve(emptyResults()),[open,scope,preferences,showingSearch]));
   const query=useQuery(useCallback((signal:AbortSignal)=>open&&scope&&submitted&&submitted===term.trim()?
     searchNavigation(submitted,signal):Promise.resolve(emptyResults()),[open,scope,submitted,term]));
   const show=useCallback(()=>{
@@ -84,9 +84,15 @@ export function WorkspaceNavigation({route}:{route:Route}){
       rememberRecord(preferences.favorites,ref);
     setStored({scope,data:{...preferences,favorites}});
   };
-  const display=(rows:NavigationRecord[])=>rows.length===0?<p>Нет доступных записей.</p>:
+  const choose=(row:NavigationRecord,fromSearch:boolean)=>{
+    if(!navigateTo(row.href))return;
+    if(fromSearch&&scope)setStored(previous=>previous?.scope===scope?
+      {scope,data:{...previous.data,popular:rememberSearchChoice(previous.data.popular,row.ref)}}:previous);
+    setOpen(false);
+  };
+  const display=(rows:NavigationRecord[],fromSearch=false)=>rows.length===0?<p>Нет доступных записей.</p>:
     <ul>{rows.map(row=><li key={recordKey(row.ref)}>
-      <a href={row.href} onClick={event=>{event.preventDefault();openLink(row.href);}}>{row.title}</a>
+      <a href={row.href} onClick={event=>{event.preventDefault();choose(row,fromSearch);}}>{row.title}</a>
       {" · "}<small>{navigationLabels[row.ref.kind]}</small>{" "}
       <button type="button" className="crm-button crm-button-secondary"
         aria-label={(pinned(row.ref)?"Убрать из избранного: ":"В избранное: ")+row.title}
@@ -96,9 +102,9 @@ export function WorkspaceNavigation({route}:{route:Route}){
       </button>
     </li>)}</ul>;
   const confirmed=(!saved.busy&&!saved.error&&!saved.stale)?saved.data?.records??[]:[];
-  const byKey=new Map(confirmed.map(row=>[recordKey(row.ref),row]));
+  const byKey=new Map(confirmed.map(row=>[exactRecordKey(row.ref),row]));
   const selectedRows=(refs:NavigationRef[])=>refs.flatMap(ref=>{
-    const row=byKey.get(recordKey(ref));return row?[row]:[];
+    const row=byKey.get(exactRecordKey(ref));return row?[row]:[];
   });
   const valid=isDiscoveryQuery(term);
   return <>
@@ -126,7 +132,7 @@ export function WorkspaceNavigation({route}:{route:Route}){
           <h3>Результаты</h3><QueryNotice query={query}/>
           {!query.busy&&!query.error&&!query.stale&&query.data&&<>
             {query.data.unconfirmed>0&&<p role="status">Некоторые разделы не ответили; показаны только подтверждённые результаты.</p>}
-            {display(query.data.records)}
+            {display(query.data.records,true)}
           </>}
           <a href={searchHref(submitted)} onClick={event=>{event.preventDefault();openLink(searchHref(submitted));}}>Все результаты и фильтры</a>
         </section>:<>
@@ -140,6 +146,12 @@ export function WorkspaceNavigation({route}:{route:Route}){
             <section aria-label="Недавние записи">
               <h3>Недавние записи</h3>{display(selectedRows(preferences.recent.filter(ref=>!pinned(ref))))}
               {preferences.recent.length>0&&<Button variant="secondary" onClick={()=>setStored({scope,data:{...preferences,recent:[]}})}>Очистить недавние</Button>}
+            </section>
+            <section aria-label="Популярные в вашем поиске">
+              <h3>Популярные в вашем поиске</h3>
+              <p>Записи, которые вы чаще выбирали в быстром поиске на этом устройстве.</p>
+              {display(selectedRows(preferences.popular.map(item=>item.ref)))}
+              {preferences.popular.length>0&&<Button variant="secondary" onClick={()=>setStored({scope,data:{...preferences,popular:[]}})}>Очистить популярные</Button>}
             </section>
             <small>До {NAVIGATION_LIMIT} записей в каждом списке. Настройки сохраняются только в этом браузере для текущей учётной записи; названия и права перечитываются при открытии.</small>
           </>}

@@ -9,17 +9,26 @@ export type NavigationRef=
   | {kind:"knowledge";id:string;locale:string;revisionId:string}
   | {kind:"documents";id:string;version:string};
 export type NavigationRecord={ref:NavigationRef;title:string;href:string};
-export type NavigationPreferences={recent:NavigationRef[];favorites:NavigationRef[]};
+export type PopularRecord={ref:NavigationRef;count:number};
+export type NavigationPreferences={recent:NavigationRef[];favorites:NavigationRef[];popular:PopularRecord[]};
 export type NavigationResults={records:NavigationRecord[];unconfirmed:number};
 export const NAVIGATION_LIMIT=8;
 export const navigationLabels:Record<NavigationRef["kind"],string>={
   parties:"Участники",accounts:"Клиенты",sales:"Сделки",tasks:"Задачи",knowledge:"База знаний",documents:"Документы"
 };
 export const recordKey=(ref:NavigationRef)=>JSON.stringify([ref.kind,ref.id,ref.kind==="knowledge"?ref.locale:""]);
-const refEqual=(a:NavigationRef,b:NavigationRef)=>JSON.stringify(a)===JSON.stringify(b);
+export const exactRecordKey=(ref:NavigationRef)=>JSON.stringify(ref);
+const refEqual=(a:NavigationRef,b:NavigationRef)=>exactRecordKey(a)===exactRecordKey(b);
 export function rememberRecord(list:NavigationRef[],ref:NavigationRef):NavigationRef[]{
   if(list[0]&&refEqual(list[0],ref))return list;
   return [ref,...list.filter(item=>recordKey(item)!==recordKey(ref))].slice(0,NAVIGATION_LIMIT);
+}
+// Rank only explicitly selected search results, never raw search terms.
+export function rememberSearchChoice(list:PopularRecord[],ref:NavigationRef):PopularRecord[]{
+  const key=recordKey(ref);
+  const count=Math.min(100,(list.find(item=>recordKey(item.ref)===key)?.count??0)+1);
+  return [{ref,count},...list.filter(item=>recordKey(item.ref)!==key)]
+    .sort((a,b)=>b.count-a.count).slice(0,NAVIGATION_LIMIT);
 }
 const safeId=(value:unknown):value is string=>typeof value==="string"&&value.length>0&&value.length<=180&&
   value===value.trim()&&value!=="."&&value!==".."&&!/[/%\\\p{Cc}]/u.test(value);
@@ -43,12 +52,25 @@ function decodeList(value:unknown):NavigationRef[]{
   }
   return result;
 }
+function decodePopular(value:unknown):PopularRecord[]{
+  if(!Array.isArray(value))return [];
+  const result:PopularRecord[]=[];
+  for(const entry of value.slice(0,NAVIGATION_LIMIT)){
+    if(typeof entry!=="object"||entry===null||!("ref" in entry)||!("count" in entry))continue;
+    const count:unknown=entry.count;
+    const ref=decodeRef(entry.ref);
+    if(ref&&typeof count==="number"&&Number.isInteger(count)&&count>=1&&count<=100&&
+      !result.some(item=>recordKey(item.ref)===recordKey(ref)))result.push({ref,count});
+  }
+  return result.sort((a,b)=>b.count-a.count);
+}
 export function decodePreferences(raw:string|null):NavigationPreferences{
-  if(!raw)return {recent:[],favorites:[]};
+  if(!raw)return {recent:[],favorites:[],popular:[]};
   const value:unknown=JSON.parse(raw);
   if(typeof value!=="object"||value===null||!("recent" in value)||!("favorites" in value))
     throw Error("Неверный формат навигационных настроек.");
-  return {recent:decodeList(value.recent),favorites:decodeList(value.favorites)};
+  return {recent:decodeList(value.recent),favorites:decodeList(value.favorites),
+    popular:decodePopular("popular" in value?value.popular:undefined)};
 }
 export function routeReference(route:Route):NavigationRef|undefined{
   if(route.kind==="account")return decodeRef({kind:"accounts",id:route.accountId});
@@ -105,7 +127,7 @@ async function readRecord(ref:NavigationRef,signal:AbortSignal):Promise<Navigati
   }
 }
 export async function resolveReferences(refs:NavigationRef[],signal:AbortSignal):Promise<NavigationResults>{
-  const unique=new Map(refs.map(ref=>[recordKey(ref),ref]));
+  const unique=new Map(refs.map(ref=>[exactRecordKey(ref),ref]));
   const results=await Promise.allSettled([...unique.values()].map(ref=>readRecord(ref,signal)));
   signal.throwIfAborted();
   const records=results.flatMap(result=>result.status==="fulfilled"&&result.value?[result.value]:[]);

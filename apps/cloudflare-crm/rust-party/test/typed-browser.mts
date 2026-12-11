@@ -2317,6 +2317,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      await page.getByRole("button",{name:"Быстрый переход",exact:true}).click();
      const favorite=palette.getByRole("region",{name:"Избранное",exact:true});
      await expect(favorite.getByRole("link",{name:taskName,exact:true})).toBeVisible();
+     const popular=palette.getByRole("region",{name:"Популярные в вашем поиске",exact:true});
+     await expect(popular.getByRole("link",{name:taskName,exact:true})).toBeVisible();
      await expect(palette.getByRole("region",{name:"Недавние записи",exact:true}).getByRole("link",{name:taskName,exact:true})).toHaveCount(0);
      await page.keyboard.press("Escape");
      await expect(palette).toHaveCount(0);
@@ -2331,18 +2333,21 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        if(!key)throw Error("Missing navigation preferences");
        const state=JSON.parse(localStorage.getItem(key)??"{}");
        state.recent=[{kind:"accounts",id,title},...(Array.isArray(state.recent)?state.recent:[])];
+       state.popular=[{ref:{kind:"accounts",id,title},count:100},...(Array.isArray(state.popular)?state.popular:[])];
        localStorage.setItem(key,JSON.stringify(state));
      },{id:foreignAccount?.id??"navigation-unavailable-"+runId,title:"Untrusted cached account label"});
      await reloadDocument();
      await page.getByRole("button",{name:"Быстрый переход",exact:true}).click();
      await expect(palette.getByText(/^Некоторые сохранённые ссылки не подтверждены/)).toBeVisible();
      await expect(palette.getByText("Untrusted cached account label",{exact:true})).toHaveCount(0);
+     await expect(popular.getByRole("link",{name:taskName,exact:true})).toBeVisible();
+     if(foreignAccount)await expect(popular.getByRole("link",{name:foreignAccount.name,exact:true})).toHaveCount(0);
      if(foreignAccount)await expect(palette.getByRole("link",{name:foreignAccount.name,exact:true})).toHaveCount(0);
      await expect(favorite.getByRole("link",{name:taskName,exact:true})).toBeVisible();
      await page.keyboard.press("Escape");
      assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
        unifiedAuditBefore,"Navigation, original readback and browser bookmarks must not mutate D1");
-     checkpoint("W10C C276/C277/C278/C295/P501 keyboard navigation, Back/reload, browser favorites, no cached labels, unavailable owner coordinates hidden");
+     checkpoint("W10C C276/C277/C278/C295/P501 keyboard navigation, Back/reload, browser favorites and personal popular search choices, no cached labels, unavailable owner coordinates hidden");
    }
    await page.goto(base+"/#sales");
    await page.getByRole("heading",{name:"Сделки",exact:true}).waitFor();
@@ -5084,6 +5089,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      const viewerFavorites=viewerPalette.getByRole("region",{name:"Избранное",exact:true});
      await expect(viewerFavorites.getByText("Нет доступных записей.",{exact:true})).toBeVisible();
      await expect(viewerFavorites.getByRole("link",{name:"Browser Task "+runId,exact:true})).toHaveCount(0);
+     await expect(viewerPalette.getByRole("region",{name:"Популярные в вашем поиске",exact:true}).getByText("Нет доступных записей.",{exact:true})).toBeVisible();
      await deniedPage.keyboard.press("Escape");
      checkpoint("W10C C277 signed Viewer does not load another member's browser bookmarks even with shared origin storage");
    }
