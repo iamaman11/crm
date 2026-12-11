@@ -343,6 +343,10 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 }
                 hypothetical_actions = saved;
             }
+            hypothetical_actions = automation::normalize_task_nodes(
+                &hypothetical_actions,
+                candidate.reminder_after_seconds,
+            )?;
         }
         let preview = automation::simulate(
             &self.d1()?,
@@ -889,7 +893,8 @@ impl AutomationV2Service {
     fn task_nodes(
         nodes: &[auto_wire::AutomationSimulationTaskNode],
     ) -> Result<Vec<crm_activities::automation::TaskActionNode>, ConnectError> {
-        nodes.iter()
+        nodes
+            .iter()
             .map(|node| {
                 use buffa::EnumValue::Known;
                 use crm_activities::automation::ConditionTaskPriority as TaskPriority;

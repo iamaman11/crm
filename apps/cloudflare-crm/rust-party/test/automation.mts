@@ -1878,6 +1878,14 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(graph.map(effect=>effect.key),["primary","left","right","join"]);
    assert.deepEqual(graph[3]?.dependsOnTaskIds,[graph[1]?.taskId,graph[2]?.taskId]);
    assert.deepEqual((await fixtureRpc(dispatch,automation.simulateAutomationRule,admin,{...graphInput,hypotheticalActions:[...hypotheticalActions].reverse()})).body.hypotheticalEffects,graph);
+   const savedGraphInput={...graphInput,draft:{...decisionRule,draftActions:hypotheticalActions},hypotheticalActions:[]};
+   const savedGraphPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,admin,savedGraphInput);
+   assert.equal(savedGraphPreview.status,200,formatRpcFailure(savedGraphPreview));
+   assert.deepEqual(savedGraphPreview.body.hypotheticalEffects,graph);
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,admin,{...savedGraphInput,hypotheticalActions})).status,400);
+   const cyclicNodes=[{key:"a",dependsOn:["b"],subject:"A"},{key:"b",dependsOn:["a"],subject:"B"}];
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,admin,{...graphInput,draft:{...decisionRule,enabled:false},hypotheticalActions:cyclicNodes})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,admin,{...graphInput,draft:{...decisionRule,dueAfterSeconds:600n,reminderAfterSeconds:120n},hypotheticalActions:[{key:"short",dependsOn:["primary"],subject:"Too short",dueAfterSeconds:60n}]})).status,400);
    assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,viewer,graphInput)).status,403);
    assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,admin,{ruleId:decisionId,version:1n,interactionId:sourceId,hypotheticalActions})).status,400);
    assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,admin,{...graphInput,hypotheticalActions:[{key:"a",dependsOn:["b"],subject:"A"},{key:"b",dependsOn:["a"],subject:"B"}]})).status,400);

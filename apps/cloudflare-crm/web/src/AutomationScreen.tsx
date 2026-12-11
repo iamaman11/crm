@@ -16,6 +16,12 @@ import {AccountPicker} from "./Pickers";
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Команда":["Team","Zespół"],
   "Граф черновика":["Draft graph","Graf wersji roboczej"],
+  "В графе есть циклическая зависимость.":["The graph contains a dependency cycle.","Graf zawiera cykl zależności."],
+  "Ключ действия повторяется.":["An action key is duplicated.","Klucz działania się powtarza."],
+  "Зависимость отсутствует, повторяется или указывает на само действие.":["A dependency is missing, duplicated or self-referential.","Brak zależności, zależność powtórzona lub wskazuje na to samo działanie."],
+  "В графе допускается до 16 действий вместе с primary.":["The graph supports up to 16 actions including primary.","Graf obsługuje maksymalnie 16 działań wraz z primary."],
+  "Проверьте ключ, название, приоритет и срок действия.":["Check the action key, title, priority and deadline.","Sprawdź klucz, tytuł, priorytet i termin działania."],
+  "Не совмещайте сохранённый и пробный графы.":["Do not combine a saved and trial graph.","Nie łącz zapisanego i próbnego grafu."],
   "Дополнительные действия сохраняются только в черновике. Публикация пока недоступна.":["Additional actions are saved only in the draft. Publication is not yet available.","Dodatkowe działania są zapisywane tylko w wersji roboczej. Publikacja nie jest jeszcze dostępna."],
   "Добавить действие черновика":["Add draft action","Dodaj działanie robocze"],
   "Пробный граф действий (только симуляция)":["Trial action graph (simulation only)","Próbny graf działań (tylko symulacja)"],
@@ -565,6 +571,22 @@ function triggerLabel(trigger:AutomationTrigger) {
 }
 function automationErrorLabel(code:string) {
   switch(code) {
+    case "ACTIVITIES_AUTOMATION_ACTION_CYCLE":
+      return "В графе есть циклическая зависимость.";
+    case "ACTIVITIES_AUTOMATION_ACTION_DUPLICATE":
+      return "Ключ действия повторяется.";
+    case "ACTIVITIES_AUTOMATION_ACTION_DEPENDENCY_INVALID":
+      return "Зависимость отсутствует, повторяется или указывает на само действие.";
+    case "ACTIVITIES_AUTOMATION_ACTION_LIMIT":
+      return "В графе допускается до 16 действий вместе с primary.";
+    case "ACTIVITIES_AUTOMATION_ACTION_INVALID":
+      return "Проверьте ключ, название, приоритет и срок действия.";
+    case "ACTIVITIES_AUTOMATION_BRANCH_DEADLINE_INVALID":
+      return "Срок ветви: положительное число до 31536000 и не меньше напоминания.";
+    case "AUTOMATION_HYPOTHETICAL_GRAPH_CONFLICT":
+      return "Не совмещайте сохранённый и пробный графы.";
+    case "AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED":
+      return "Дополнительные действия сохраняются только в черновике. Публикация пока недоступна.";
     case "ACTIVITIES_AUTOMATION_GROUP_SOURCE_INVALID":
       return "Исходная группа недоступна, несовместима или отличается от закреплённой версии.";
     case "ACTIVITIES_AUTOMATION_CONDITION_BUDGET_EXCEEDED":
@@ -804,6 +826,10 @@ function revisionFields(rule:AutomationRule):[string,string][] {
     ["Расписание",rule.trigger===AutomationTrigger.SCHEDULE_DUE?scheduleDescription(rule):"—"],
     ["Клиент импорта",rule.importAccountId||"—"],
     ["Условия",conditions],
+    ["Граф черновика",rule.draftActions.map(node=>
+      node.key+" ["+node.dependsOn.join(", ")+"] "+JSON.stringify(node.subject)+" · "+
+      (node.priority?actionPriorityLabel(node.priority):"Как в правиле")+" · "+
+      (node.dueAfterSeconds>0n?node.dueAfterSeconds.toString()+" сек.":"Как в правиле")).join("; ")||"—"],
     ["Согласование",approval?[approvalModeLabel(approval.mode),approval.firstApprover,approval.secondApprover,
       approval.joinAny?"Любой":"Все",approval.delaySeconds.toString(),approval.expirySeconds.toString(),
       approval.escalationSlot.toString(),approval.escalationApprover,approval.escalationAfterSeconds.toString()].join(" · "):"Без согласования"]
@@ -1145,7 +1171,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
     try {
       const response=await api.automations.simulateAutomationRule({
         ruleId:rule.ruleId,version:rule.version,
-        ...(draft?{draft,hypotheticalActions:trialNodes.map(node=>({
+        ...(draft?{draft,hypotheticalActions:draft.draftActions?.length?[]:trialNodes.map(node=>({
           key:node.key.trim(),dependsOn:node.dependencies.split(",").map(key=>key.trim()).filter(Boolean),subject:node.subject.trim()
         }))}:{}),
         ...(interaction?{interactionId:sourceId.trim()}:overdue?{overdueTaskId:sourceId.trim()}:

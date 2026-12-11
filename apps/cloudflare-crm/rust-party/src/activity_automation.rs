@@ -917,30 +917,42 @@ pub(super) async fn get_receipt(
 ) -> Result<Option<d1_write::Receipt>, ConnectError> {
     receipt(db, tenant, key).await.map_err(|_| storage())
 }
-pub(super) fn draft_actions(value: &str) -> Result<Vec<crm_activities::automation::TaskActionNode>, ConnectError> {
+pub(super) fn draft_actions(
+    value: &str,
+) -> Result<Vec<crm_activities::automation::TaskActionNode>, ConnectError> {
     if value.is_empty() {
         return Ok(Vec::new());
     }
     serde_json::from_str(value).map_err(|_| invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"))
 }
 
+/// Both a saved graph and a transient simulation must pass the same checks,
+/// even if the representative source does not produce an executable plan.
+pub(super) fn normalize_task_nodes(
+    actions: &[crm_activities::automation::TaskActionNode],
+    reminder_after_seconds: i64,
+) -> Result<Vec<crm_activities::automation::TaskActionNode>, ConnectError> {
+    let mut ordered = crm_activities::automation::ordered_task_nodes(actions)
+        .map_err(|error| invalid_code(error.code))?
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    for node in &mut ordered {
+        node.depends_on.sort_unstable();
+        if node
+            .due_after_seconds
+            .is_some_and(|seconds| seconds < reminder_after_seconds)
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_BRANCH_DEADLINE_INVALID"));
+        }
+    }
+    Ok(ordered)
+}
+
 fn normalize_rule(input: &mut RuleInput, version: i64) -> Result<AutomationRule, ConnectError> {
     if !input.draft_actions_json.is_empty() {
         let actions = draft_actions(&input.draft_actions_json)?;
-        let mut ordered = crm_activities::automation::ordered_task_nodes(&actions)
-            .map_err(|error| invalid_code(error.code))?
-            .into_iter()
-            .cloned()
-            .collect::<Vec<_>>();
-        for node in &mut ordered {
-            node.depends_on.sort_unstable();
-            if node
-                .due_after_seconds
-                .is_some_and(|seconds| seconds < input.reminder_after_seconds)
-            {
-                return Err(invalid("ACTIVITIES_AUTOMATION_BRANCH_DEADLINE_INVALID"));
-            }
-        }
+        let ordered = normalize_task_nodes(&actions, input.reminder_after_seconds)?;
         input.draft_actions_json = if ordered.is_empty() {
             String::new()
         } else {
