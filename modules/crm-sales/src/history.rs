@@ -588,8 +588,8 @@ impl HistoryAccumulator {
                     (u128::from(stats.lost) * 10_000 / u128::from(conversion_denominator)) as u32
                 });
                 let retention_basis_points = (conversion_denominator > 0).then(|| {
-                    (u128::from(stats.open_at_cutoff) * 10_000
-                        / u128::from(conversion_denominator)) as u32
+                    (u128::from(stats.open_at_cutoff) * 10_000 / u128::from(conversion_denominator))
+                        as u32
                 });
                 HistoryStage {
                     pipeline_id,
@@ -820,8 +820,24 @@ mod tests {
             created_at: lo,
             events: vec![
                 event(1, Created, lo, Open, None, "lead", None),
-                event(2, Moved, lo + second, Open, Some(Open), "offer", Some("lead")),
-                event(3, Moved, lo + 2 * second, Open, Some(Open), "lead", Some("offer")),
+                event(
+                    2,
+                    Moved,
+                    lo + second,
+                    Open,
+                    Some(Open),
+                    "offer",
+                    Some("lead"),
+                ),
+                event(
+                    3,
+                    Moved,
+                    lo + 2 * second,
+                    Open,
+                    Some(Open),
+                    "lead",
+                    Some("offer"),
+                ),
             ],
         };
         let mut accumulator = HistoryAccumulator::new(&period, lo + 3 * second, 10).unwrap();
