@@ -17,7 +17,9 @@ export async function verifyNoteCollaboration({dispatch,sql,jwt,admin,viewer,ten
  const members=MemberService.method,interactions=InteractionService.method;
  const email="collaboration-"+randomUUID()+"@example.test",recipient=jwt(email);
  await fixtureRpc(dispatch,members.provisionMember,admin,{email,role:MemberRole.VIEWER,precondition:pre()});
- const accountId=randomUUID(),partyId=randomUUID(),title="Collaboration "+accountId;
+ // The Protobuf account identifier is a string, not a UUID-template type.
+ const accountId:string=randomUUID();
+ const partyId=randomUUID(),title="Collaboration "+accountId;
  await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,kind:PartyKind.ORGANIZATION,displayName:title,precondition:pre()});
  await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId,primaryPartyId:partyId,name:title,precondition:pre()});
  const noteText="W10C note "+randomUUID(),replyText="W10C reply "+randomUUID();
