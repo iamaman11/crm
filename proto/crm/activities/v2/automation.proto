@@ -88,6 +88,9 @@ message AutomationApprovalGate {
   int64 escalated_at_unix_millis = 18;
   // Relative deadline for new runs, anchored once at the first effect attempt.
   int64 pinned_due_after_seconds = 19;
+  // Immutable Task action parameters shown before an approval decision.
+  TaskPriority pinned_task_priority = 20;
+  int64 pinned_reminder_after_seconds = 21;
 }
 // Conditions use only frozen source facts. OR of AND groups with explicit
 // negation; incompatible operands and unknown enum values are rejected.

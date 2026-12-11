@@ -1351,6 +1351,15 @@ impl AutomationV2Service {
             pinned_assignee_email: row.pinned_assignee_email.clone(),
             pinned_due_at_unix_nanos: row.pinned_due_at_unix_nanos,
             pinned_due_after_seconds: row.pinned_due_after_seconds,
+            pinned_task_priority: match row.pinned_task_priority.as_str() {
+                "low" => task_wire::TaskPriority::TASK_PRIORITY_LOW,
+                "normal" => task_wire::TaskPriority::TASK_PRIORITY_NORMAL,
+                "high" => task_wire::TaskPriority::TASK_PRIORITY_HIGH,
+                "urgent" => task_wire::TaskPriority::TASK_PRIORITY_URGENT,
+                _ => return Err(ConnectError::internal("AUTOMATION_TASK_PRIORITY_INVALID")),
+            }
+            .into(),
+            pinned_reminder_after_seconds: row.pinned_reminder_after_seconds,
             ..Default::default()
         })
     }

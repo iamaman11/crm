@@ -199,6 +199,8 @@ pub(super) struct ApprovalGateRow {
     pub pinned_assignee_email: String,
     pub pinned_due_at_unix_nanos: Option<i64>,
     pub pinned_due_after_seconds: i64,
+    pub pinned_task_priority: String,
+    pub pinned_reminder_after_seconds: i64,
 }
 
 #[derive(Clone, Deserialize)]
@@ -1475,7 +1477,11 @@ const RUN_SELECT: &str = concat!(
     "'gate_status',g.gate_status,'pinned_subject',json_extract(a.task_intent,'$.subject'),",
     "'pinned_assignee_email',json_extract(a.task_intent,'$.assignee_email'),",
     "'pinned_due_at_unix_nanos',json_extract(a.task_intent,'$.due_at_unix_nanos'),",
-    "'pinned_due_after_seconds',a.task_due_delay_seconds) END AS approval_gate_json",
+    "'pinned_due_after_seconds',a.task_due_delay_seconds,",
+    "'pinned_task_priority',json_extract(a.task_intent,'$.priority'),",
+    "'pinned_reminder_after_seconds',COALESCE((SELECT json_extract(v.state,'$.reminder_after_seconds')",
+    " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id",
+    " AND v.version=a.rule_version),0)) END AS approval_gate_json",
     " FROM crm_activity_automation_runs a LEFT JOIN crm_activity_automation_approval_state g",
     " ON g.tenant=a.tenant AND g.run_seq=a.seq"
 );

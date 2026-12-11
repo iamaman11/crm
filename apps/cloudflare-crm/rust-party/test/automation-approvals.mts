@@ -3,6 +3,7 @@ import {randomUUID} from "node:crypto";
 import {AutomationService,AutomationApprovalMode as Mode,AutomationApprovalDecision as Decision,
   AutomationApprovalGateStatus as Gate,AutomationTrigger,AutomationCalendarFrequency,AutomationStepKind} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {DealService} from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
+import {TaskPriority} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import {InteractionService} from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import {MemberService,MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {dealCreationInput} from "../../../../packages/client/test/cloudflare-deal-fixture.ts";
@@ -651,10 +652,11 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
   {
     const ruleId="w8-old-approval-"+suffix,sourceId="w8-old-approval-deal-"+suffix;
     const put={ruleId,trigger:AutomationTrigger.DEAL_CREATED,enabled:true,taskSubject:"Original approval before edit",assigneeEmail:first,dueAfterSeconds:60n,
+      taskPriority:TaskPriority.URGENT,reminderAfterSeconds:30n,
       approvalPolicy:{mode:Mode.SINGLE,firstApprover:first,delaySeconds:0n,expirySeconds:3600n}};
     assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{...put,precondition:key("old-approval-v1")})).status,200);
     assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{...dealCreationInput(sourceId,accountId,contactId),name:"Approval event before edit",precondition:key("old-approval-deal")})).status,200);
-    const next={ruleId,trigger:AutomationTrigger.DEAL_CREATED,enabled:true,taskSubject:"No approval in new version",assigneeEmail:first,dueAfterSeconds:0n};
+    const next={ruleId,trigger:AutomationTrigger.DEAL_CREATED,enabled:true,taskSubject:"No approval in new version",assigneeEmail:first,dueAfterSeconds:0n,taskPriority:TaskPriority.LOW};
     assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{...next,precondition:key("old-approval-v2",1n)})).status,200);
     await reloadAutomationWorker();await tick();
     const read={ruleId,sourceId,sourceType:AutomationTrigger.DEAL_CREATED,expectedRuleVersion:1n};
@@ -662,6 +664,8 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
     const old=await get();assert.ok(old?.approvalGate);
     assert.equal(old.approvalGate.pinnedSubject,put.taskSubject);
     assert.equal(old.approvalGate.pinnedDueAfterSeconds,60n);
+    assert.equal(old.approvalGate.pinnedTaskPriority,TaskPriority.URGENT);
+    assert.equal(old.approvalGate.pinnedReminderAfterSeconds,30n);
     assert.equal(old.approvalGate.pinnedDueAtUnixNanos,undefined);
     assert.equal(old.approvalGate.status,Gate.WAITING_APPROVAL);
     assert.equal(await count(old.taskId),0);
@@ -675,7 +679,13 @@ export async function verifyAutomationApprovals({dispatch,sql,accountId,contactI
     const deadline=(await sql("SELECT a.task_due_anchor_millis,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) AS due_nanos FROM crm_activity_automation_runs a JOIN crm_activity_task_records t ON t.tenant=a.tenant AND t.id=a.task_id WHERE a.tenant=? AND a.task_id=?","tenant-a",old.taskId))[0];
     assert.ok(Number(deadline?.task_due_anchor_millis)>0);
     assert.equal(BigInt(String(deadline?.due_nanos)),BigInt(String(deadline?.task_due_anchor_millis))*1_000_000n+60_000_000_000n);
+    const pinnedAction=(await sql("SELECT json_extract(state,'$.priority') priority,CAST(json_extract(state,'$.reminder_at_unix_nanos') AS TEXT) reminder FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",old.taskId))[0];
+    assert.equal(pinnedAction?.priority,"urgent");
+    assert.equal(BigInt(String(pinnedAction?.reminder)),BigInt(String(deadline?.task_due_anchor_millis))*1_000_000n+30_000_000_000n);
     await reloadAutomationWorker();await tick();assert.equal(await count(old.taskId),1);
+    const reloadedGate=(await get())?.approvalGate;
+    assert.equal(reloadedGate?.pinnedTaskPriority,TaskPriority.URGENT);
+    assert.equal(reloadedGate?.pinnedReminderAfterSeconds,30n);
     assert.equal((await fixtureRpc(dispatch,methods.putAutomationRule,admin,{...next,enabled:false,precondition:key("old-approval-disable",2n)})).status,200);
     console.log(JSON.stringify({event:"crm.native-w8-unclaimed-approval-revision",result:"PASS",old_policy_preserved:true,new_policy_not_used:true,relative_deadline_pinned:true,signed_vote:true,one_receipt:true,reload:true}));
   }

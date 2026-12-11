@@ -1926,7 +1926,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
         </details>
         {gate&&<section aria-label="Согласование запуска">
           <h3>{approvalStatusLabel(gate.status)}</h3>
-          <p>Согласуемая задача: {gate.pinnedSubject} · Исполнитель: {gate.pinnedAssigneeEmail}</p>
+          <p>Согласуемая задача: {gate.pinnedSubject} · Исполнитель: {gate.pinnedAssigneeEmail} · {tr(actionPriorityLabel(gate.pinnedTaskPriority))}</p>
+          {gate.pinnedReminderAfterSeconds>0n&&<p>{tr("Напоминание")}: {gate.pinnedReminderAfterSeconds.toString()} {tr("сек.")}</p>}
           {gate.pinnedDueAfterSeconds>0n&&<p>Срок задачи после начала создания: {gate.pinnedDueAfterSeconds.toString()} сек.</p>}
           {gate.pinnedDueAtUnixNanos!==undefined&&<p>Срок задачи: {dateMillisText(Number(gate.pinnedDueAtUnixNanos/1_000_000n))}</p>}
           {gate.mode===AutomationApprovalMode.PARALLEL&&<p>Объединение: {gate.joinAny?"достаточно одного одобрения":"требуются оба одобрения"}</p>}
