@@ -380,15 +380,13 @@ impl ConditionPredicate {
                     Field::PreviousAssigneeId => {
                         case_queue.or(task_owner).and_then(|f| f.previous_assignee)
                     }
-                    Field::CurrentAssigneeId => {
-                        case_queue
-                            .or(task_owner)
-                            .and_then(|f| f.current_assignee)
-                            .or_else(|| match overdue?.owner() {
-                                TaskOwner::Actor(actor) => Some(actor.as_str()),
-                                TaskOwner::Team(_) => None,
-                            })
-                    }
+                    Field::CurrentAssigneeId => case_queue
+                        .or(task_owner)
+                        .and_then(|f| f.current_assignee)
+                        .or_else(|| match overdue?.owner() {
+                            TaskOwner::Actor(actor) => Some(actor.as_str()),
+                            TaskOwner::Team(_) => None,
+                        }),
                     Field::PreviousTeamId => {
                         case_queue.or(task_owner).and_then(|f| f.previous_team)
                     }

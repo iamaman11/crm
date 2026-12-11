@@ -440,6 +440,11 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await navigate("automation","Автоматизация");
    const overdueTitle="Browser overdue follow-up "+runId;
    await page.getByLabel("Событие запуска",{exact:true}).selectOption("2");
+   await page.getByRole("button",{name:"Добавить группу ИЛИ",exact:true}).click();
+   const overdueCondition=page.getByRole("group",{name:"Группа 1",exact:true});
+   await overdueCondition.getByLabel("Факт",{exact:true}).selectOption({label:"Приоритет исходной задачи"});
+   await overdueCondition.getByLabel("Значение условия",{exact:true}).selectOption("normal");
+   await expect(page.getByRole("region",{name:"Схема процесса"})).toContainText("Приоритет исходной задачи · Равно · normal");
    await page.getByLabel("Название новой задачи",{exact:true}).fill(overdueTitle);
    await page.getByLabel("Назначить сотруднику или команде",{exact:true})
      .selectOption("native-viewer@example.test");
@@ -463,6 +468,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const overdueForm=page.getByRole("dialog");
    const sourceTitle="Browser overdue source "+runId;
    await overdueForm.getByLabel("Тема задачи",{exact:true}).fill(sourceTitle);
+   await overdueForm.getByLabel("Приоритет",{exact:true}).selectOption(String(TaskPriority.NORMAL));
    const past=new Date(Date.now()-120_000);
    const dueLocal=new Date(past.getTime()-past.getTimezoneOffset()*60_000).toISOString().slice(0,16);
    await overdueForm.getByLabel("Срок",{exact:true}).fill(dueLocal);
@@ -474,6 +480,14 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    assert.ok(sourceRow);
    const sourceTaskId=string(sourceRow.id);
    assert.equal(sourceRow.version,1);
+   await navigate("automation","Автоматизация");
+   const overdueCard=page.getByRole("region",{name:"Правило "+overdueRuleId,exact:true});
+   const overduePreview=overdueCard.getByRole("region",{name:"Симуляция правила",exact:true});
+   await overduePreview.getByRole("button",{name:"Симуляция правила",exact:true}).click();
+   await overduePreview.getByLabel("ID задачи",{exact:true}).fill(sourceTaskId);
+   await overduePreview.getByRole("button",{name:"Проверить без записи",exact:true}).click();
+   await expect(overduePreview.getByRole("status")).toContainText("Планируется создание задачи (не выполнено)");
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?",tenantA,overdueRuleId,sourceTaskId))[0]?.n,0);
 
    const returnUrl=new URL(page.url());
    returnUrl.hash="#automation";
@@ -511,6 +525,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await page.getByRole("button",{name:"Новая задача сделки",exact:true}).click();
    const cancelForm=page.getByRole("dialog");
    await cancelForm.getByLabel("Тема задачи",{exact:true}).fill(cancelSourceTitle);
+   await cancelForm.getByLabel("Приоритет",{exact:true}).selectOption(String(TaskPriority.NORMAL));
    await cancelForm.getByLabel("Срок",{exact:true}).fill(dueLocal);
    await mutation(cancelForm.getByRole("button",{name:"Создать задачу",exact:true}),
      TaskService.method.createTask);
