@@ -195,6 +195,8 @@ message AutomationRule {
   string schedule_local_start = 22;
   // Explicit Account destination for a tenant-wide terminal import event.
   string import_account_id = 23;
+  // Terminal disabled publication; a retired rule cannot be edited or reactivated.
+  bool retired = 24;
 }
 
 message PutAutomationRuleRequest {
@@ -233,6 +235,8 @@ message PutAutomationRuleRequest {
   string schedule_local_start = 22;
   // Explicit Account destination for a tenant-wide terminal import event.
   string import_account_id = 23;
+  // Terminal disabled publication; a retired rule cannot be edited or reactivated.
+  bool retired = 24;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;

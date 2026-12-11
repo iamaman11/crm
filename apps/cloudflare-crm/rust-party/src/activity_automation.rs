@@ -45,6 +45,8 @@ pub(super) struct RuleRow {
     pub version: i64,
     pub trigger: String,
     pub enabled: i64,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub retired: i64,
     pub task_subject: String,
     pub assignee_email: String,
     pub due_after_seconds: i64,
@@ -102,6 +104,8 @@ pub(super) struct RuleInput {
     pub rule_id: String,
     pub trigger: String,
     pub enabled: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub retired: bool,
     pub task_subject: String,
     pub assignee_email: String,
     pub due_after_seconds: i64,
@@ -511,6 +515,9 @@ fn calendar_occurrences(input: &RuleInput) -> Result<Vec<i64>, ConnectError> {
 }
 
 pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, ConnectError> {
+    if input.retired && input.enabled {
+        return Err(invalid("AUTOMATION_RETIRED_RULE_MUST_BE_DISABLED"));
+    }
     let trigger = match input.trigger.as_str() {
         "interaction_created" => AutomationTrigger::InteractionCreated,
         "deal_created" => AutomationTrigger::DealCreated,
@@ -605,6 +612,7 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         rule_id: row.rule_id.clone(),
         trigger: row.trigger.clone(),
         enabled: row.enabled == 1,
+        retired: row.retired == 1,
         task_subject: row.task_subject.clone(),
         assignee_email: row.assignee_email.clone(),
         due_after_seconds: row.due_after_seconds,
@@ -683,7 +691,7 @@ pub(super) async fn get(
     bind(
         db,
         concat!(
-            "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,task_subject,",
+            "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
@@ -895,6 +903,9 @@ pub(super) async fn preview_draft(
     let tenant = &principal.tenant;
     let id = rule_id(&input.rule_id)?;
     let current = get(db, tenant, id.as_str()).await?;
+    if input.retired || current.as_ref().is_some_and(|row| row.retired == 1) {
+        return Err(invalid("AUTOMATION_RULE_RETIRED"));
+    }
     if current.as_ref().map_or(0, |row| row.version) != base {
         return Err(ConnectError::aborted(
             "ACTIVITIES_AUTOMATION_RULE_VERSION_CONFLICT",
@@ -911,6 +922,7 @@ fn draft_candidate(input: RuleInput, version: i64) -> RuleRow {
         version,
         trigger: input.trigger,
         enabled: i64::from(input.enabled),
+        retired: i64::from(input.retired),
         task_subject: input.task_subject,
         assignee_email: input.assignee_email,
         due_after_seconds: input.due_after_seconds,
@@ -1048,6 +1060,11 @@ pub(super) async fn save_draft(
     {
         return Ok((checked_draft_receipt(prior, &hash, &rule)?, true));
     }
+    if candidate.retired == 1
+        || get(db, tenant, &rule).await?.is_some_and(|row| row.retired == 1)
+    {
+        return Err(invalid("AUTOMATION_RULE_RETIRED"));
+    }
     validate_dependencies(db, tenant, &wire_input(&candidate)).await?;
     let write = bind(
         db,
@@ -1056,6 +1073,7 @@ pub(super) async fn save_draft(
             " SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9",
             " WHERE COALESCE((SELECT MAX(draft_version) FROM crm_activity_automation_draft_versions WHERE tenant=?1 AND rule_id=?2),0)=?3-1",
             " AND COALESCE((SELECT version FROM crm_activity_automation_rules WHERE tenant=?1 AND id=?2),0)=?4",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_rules WHERE tenant=?1 AND id=?2 AND retired=1)",
             " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?6 AND active=1 AND role='admin')",
             " ON CONFLICT DO NOTHING"
         ),
@@ -1117,6 +1135,12 @@ pub(super) async fn put(
     if let Some(prior) = receipt(db, tenant, key).await.map_err(|_| storage())? {
         return saved_receipt(prior, &hash, &input.rule_id, true);
     }
+    if input.retired && (expected.is_none() || draft_version.is_some()) {
+        return Err(invalid("AUTOMATION_RETIRE_EXISTING_RULE_ONLY"));
+    }
+    if get(db, tenant, &input.rule_id).await?.is_some_and(|row| row.retired == 1) {
+        return Err(invalid("AUTOMATION_RULE_RETIRED"));
+    }
     validate_dependencies(db, tenant, &input).await?;
     let insert = expected.is_none();
     let is_deal_changed = input.trigger == "deal_changed";
@@ -1154,7 +1178,7 @@ pub(super) async fn put(
     } else {
         concat!(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
-            "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,task_subject=?,assignee_email=?,",
+            "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,retired=?,task_subject=?,assignee_email=?,",
             "due_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
             "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,approval_escalation_slot=?,approval_escalation_approver=?,approval_escalation_after_seconds=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,schedule_account_id=?,schedule_start_millis=?,schedule_interval_seconds=?,schedule_calendar_frequency=?,schedule_calendar_interval=?,schedule_calendar_count=?,schedule_timezone=?,schedule_local_start=?,schedule_occurrences_json=?,import_account_id=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
@@ -1165,7 +1189,7 @@ pub(super) async fn put(
             "published_after_task_receipt_rowid=COALESCE((SELECT MAX(rowid) FROM crm_activity_task_receipts WHERE tenant=?),0),",
             "published_after_import_result_seq=COALESCE((SELECT MAX(seq) FROM crm_activity_automation_import_results WHERE tenant=?),0),",
             "idem_key=?,idem_digest=?,request_id=?,actor=?",
-            " WHERE tenant=? AND id=? AND version=?"
+            " WHERE tenant=? AND id=? AND version=? AND retired=0"
         )
     };
     let fields = if insert {
@@ -1232,6 +1256,7 @@ pub(super) async fn put(
             }),
             JsValue::from_f64(if is_task_assignment_changed { 1.0 } else { 0.0 }),
             JsValue::from_f64(if input.enabled { 1.0 } else { 0.0 }),
+            JsValue::from_f64(if input.retired { 1.0 } else { 0.0 }),
             JsValue::from_str(&input.task_subject),
             JsValue::from_str(&input.assignee_email),
             JsValue::from_f64(input.due_after_seconds as f64),
@@ -1307,7 +1332,7 @@ pub(super) async fn list_rules(
     bind(
         db,
         concat!(
-            "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,task_subject,",
+            "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_subject,",
             "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
@@ -1645,6 +1670,9 @@ pub(super) async fn simulate(
             return Err(invalid("ACTIVITIES_AUTOMATION_RULE_INVALID"));
         }
         let current = get(db, tenant, id.as_str()).await?;
+        if input.retired || current.as_ref().is_some_and(|row| row.retired == 1) {
+            return Err(invalid("AUTOMATION_RULE_RETIRED"));
+        }
         if current.as_ref().map_or(0, |row| row.version) != version {
             return Err(ConnectError::aborted(
                 "ACTIVITIES_AUTOMATION_RULE_VERSION_CONFLICT",

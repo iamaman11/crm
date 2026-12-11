@@ -117,6 +117,30 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await published()).length,1);
    assert.deepEqual(await draftRows(),beforePublication);
    assert.deepEqual(await auditCount(),auditBeforePublication);
+   // P238: terminal retirement preserves historical versions, draft receipts and CAS.
+   const retire={...candidate,taskSubject:"Second "+suffix,retired:true,precondition:{idempotencyKey:"retire-"+suffix,expectedVersion:1n}};
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,retire)).status,403);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...retire,enabled:true})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...retire,ruleId:"new-"+suffix,precondition:{idempotencyKey:"retire-new-"+suffix}})).status,400);
+   const savedRetired=await fixtureRpc(dispatch,automation.putAutomationRule,admin,retire);
+   assert.equal(savedRetired.status,200,formatRpcFailure(savedRetired));
+   assert.equal(savedRetired.body.rule?.retired,true);
+   assert.equal(savedRetired.body.rule?.enabled,false);
+   assert.equal(savedRetired.body.rule?.version,2n);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,retire)).body.receipt?.replayed,true);
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId})).body.rule?.retired,true);
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId,version:1n})).body.rule?.retired,false);
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId,version:2n})).body.rule?.retired,true);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRule,tenantB,{ruleId})).status,404);
+   const resume={...candidate,enabled:true,precondition:{idempotencyKey:"resume-retired-"+suffix,expectedVersion:2n}};
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,resume)).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate,baseVersion:2n})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,admin,{candidate,baseVersion:2n,precondition:{idempotencyKey:"draft-retired-"+suffix,expectedVersion:3n}})).status,400);
+   assert.equal((await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,publish)).body.receipt?.replayed,true);
+   assert.deepEqual(await draftRows(),beforePublication);
+   assert.equal((await sql("SELECT retired FROM crm_activity_automation_rules WHERE tenant=? AND id=?","tenant-a",ruleId))[0]?.retired,1);
+   await assert.rejects(()=>sql("UPDATE crm_activity_automation_rules SET retired=0,enabled=1,version=version+1 WHERE tenant=? AND id=?","tenant-a",ruleId),/AUTOMATION_RULE_RETIRED/);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...candidate,ruleId:"clone-"+suffix,precondition:{idempotencyKey:"clone-retired-"+suffix}})).status,200);
  }
  // P185 bounded: exact assignment events for account-linked Support Cases.
  {

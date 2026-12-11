@@ -363,6 +363,10 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Управление активностью правила":["Rule activation controls","Zarządzanie aktywnością reguły"],
   "Приостановить правило":["Suspend rule","Wstrzymaj regułę"],
   "Возобновить правило":["Resume rule","Wznów regułę"],
+  "Вывести правило из эксплуатации":["Retire rule","Wycofaj regułę"],
+  "Подтвердить вывод из эксплуатации":["Confirm retirement","Potwierdź wycofanie"],
+  "Выведено из эксплуатации":["Retired","Wycofana"],
+  "Правило нельзя снова активировать. История сохраняется; для новой работы создайте клон.":["This rule cannot be reactivated. History is preserved; clone it to start new work.","Nie można ponownie aktywować reguły. Historia pozostaje; utwórz klon, aby rozpocząć nową pracę."],
   "Подтверждение изменения активности":["Confirm activation change","Potwierdzenie zmiany aktywności"],
   "Новые запуски по этому правилу будут запрещены. Незавершённые запуски не получают новых прав; уже записанные квитанции доступны для восстановления.":["New runs will be blocked. Unfinished runs gain no new authority; existing receipts remain recoverable.","Nowe uruchomienia zostaną zablokowane. Niedokończone uruchomienia nie zyskają nowych uprawnień; istniejące potwierdzenia można odzyskać."],
   "Новая версия будет активна после проверки полномочий и зависимостей.":["The new revision will be active after authority and dependency checks.","Nowa wersja będzie aktywna po sprawdzeniu uprawnień i zależności."],
@@ -647,7 +651,7 @@ function PublishedRuleDetails({ruleId,version}:{ruleId:string;version:bigint}) {
       <h3>Опубликованная версия {rule.version.toString()}</h3>
       <p>Название задачи: {rule.taskSubject}</p>
       <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
-        {rule.enabled?" Активно при публикации":" Отключено при публикации"}</p>
+        {rule.retired?" Выведено из эксплуатации":rule.enabled?" Активно при публикации":" Отключено при публикации"}</p>
       <p>Срок задачи после начала создания: {rule.dueAfterSeconds.toString()} сек. · Ожидание: {rule.waitAfterSeconds.toString()} сек.</p>
       {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>Клиент для задачи по импорту: {rule.importAccountId}</p>}
       {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
@@ -678,7 +682,7 @@ function revisionFields(rule:AutomationRule):[string,string][] {
     ["Событие",triggerLabel(rule.trigger)],
     ["Название задачи",rule.taskSubject],
     ["Ответственный",rule.assigneeEmail],
-    ["Активность",rule.enabled?"Активно":"Отключено"],
+    ["Активность",rule.retired?"Выведено из эксплуатации":rule.enabled?"Активно":"Отключено"],
     ["Срок задачи",rule.dueAfterSeconds.toString()],
     ["Ожидание",rule.waitAfterSeconds.toString()],
     ["Календарь ожидания",rule.waitCalendarId?rule.waitCalendarId+" v"+rule.waitCalendarVersion.toString():"UTC"],
@@ -728,7 +732,7 @@ function RuleRevisionPicker({current,canWrite,pending,onRestore,onClone,locale}:
       {canWrite&&<>
         <Button variant="secondary" disabled={pending||query.busy}
           onClick={()=>onClone(comparable)}>{tr("Клонировать версию")}</Button>{" "}
-        {comparable.version!==current.version&&<Button variant="secondary" disabled={pending||query.busy}
+        {!current.retired&&comparable.version!==current.version&&<Button variant="secondary" disabled={pending||query.busy}
           onClick={()=>onRestore(comparable)}>{tr("Восстановить в редакторе")}</Button>}
         <p>{tr("Клон отключён до явной активации. Восстановление создаёт новую версию после проверки и публикации.")}</p>
       </>}
@@ -883,9 +887,9 @@ type RuleDraftInput=Parameters<typeof api.automations.putAutomationRule>[0];
 // Publish a status-only revision from the exact readback, not from editor
 // state or reconstructed condition labels. The original owner validates CAS,
 // authority, references and receipts as for any other publication.
-function lifecycleInput(rule:AutomationRule,key:string):RuleDraftInput {
+function lifecycleInput(rule:AutomationRule,key:string,retire=false):RuleDraftInput {
   return {
-    ruleId:rule.ruleId,trigger:rule.trigger,enabled:!rule.enabled,
+    ruleId:rule.ruleId,trigger:rule.trigger,enabled:!retire&&!rule.enabled,retired:retire,
     taskSubject:rule.taskSubject,assigneeEmail:rule.assigneeEmail,dueAfterSeconds:rule.dueAfterSeconds,
     ...(rule.approvalPolicy?{approvalPolicy:rule.approvalPolicy}:{}),
     ...(rule.conditions?{conditions:rule.conditions}:{}),
@@ -900,22 +904,24 @@ function lifecycleInput(rule:AutomationRule,key:string):RuleDraftInput {
   };
 }
 
-function RuleLifecycle({rule,pending,onPublish,locale}:{rule:AutomationRule;pending:boolean;onPublish:()=>void;locale:string}) {
-  const [confirm,setConfirm]=useState(false);
+function RuleLifecycle({rule,pending,onPublish,locale}:{rule:AutomationRule;pending:boolean;onPublish:(retire:boolean)=>void;locale:string}) {
+  const [confirm,setConfirm]=useState<"toggle"|"retire"|undefined>();
   const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
+  if(rule.retired)return <p>{tr("Правило нельзя снова активировать. История сохраняется; для новой работы создайте клон.")}</p>;
   return <section lang={locale} aria-label={tr("Управление активностью правила")}>
-    <Button variant="secondary" disabled={pending} onClick={()=>setConfirm(!confirm)}>
+    <Button variant="secondary" disabled={pending} onClick={()=>setConfirm(confirm==="toggle"?undefined:"toggle")}>
       {tr(rule.enabled?"Приостановить правило":"Возобновить правило")}
     </Button>
+    <Button variant="secondary" disabled={pending} onClick={()=>setConfirm(confirm==="retire"?undefined:"retire")}>{tr("Вывести правило из эксплуатации")}</Button>
     {confirm&&<div role="group" aria-label={tr("Подтверждение изменения активности")}>
-      <p>{tr(rule.enabled?
+      <p>{tr(confirm==="retire"?"Правило нельзя снова активировать. История сохраняется; для новой работы создайте клон.":rule.enabled?
         "Новые запуски по этому правилу будут запрещены. Незавершённые запуски не получают новых прав; уже записанные квитанции доступны для восстановления.":
         "Новая версия будет активна после проверки полномочий и зависимостей.")}</p>
       <p>{tr("Будет опубликована новая версия на основе версии {n} без изменения остальных настроек. Сохранённые черновики могут потребовать переноса на новую основу.",{n:rule.version.toString()})}</p>
-      <Button disabled={pending} onClick={()=>{setConfirm(false);onPublish();}}>
-        {tr(rule.enabled?"Подтвердить приостановку":"Подтвердить возобновление")}
+      <Button disabled={pending} onClick={()=>{setConfirm(undefined);onPublish(confirm==="retire");}}>
+        {tr(confirm==="retire"?"Подтвердить вывод из эксплуатации":rule.enabled?"Подтвердить приостановку":"Подтвердить возобновление")}
       </Button>{" "}
-      <Button variant="secondary" disabled={pending} onClick={()=>setConfirm(false)}>{tr("Не изменять активность")}</Button>
+      <Button variant="secondary" disabled={pending} onClick={()=>setConfirm(undefined)}>{tr("Не изменять активность")}</Button>
     </div>}
   </section>;
 }
@@ -1312,7 +1318,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
       {rules.data?.rules.map(rule=><section key={rule.ruleId} aria-label={"Правило "+rule.ruleId}>
       <Card title={rule.taskSubject}>
         <p>ID: {rule.ruleId} · Версия: {rule.version.toString()} ·
-          {rule.enabled?" Активно":" Отключено"}</p>
+          {rule.retired?" "+tr("Выведено из эксплуатации"):rule.enabled?" Активно":" Отключено"}</p>
         <p>Событие: {triggerLabel(rule.trigger)} · Ответственный: {rule.assigneeEmail} ·
           Срок после начала создания задачи: {rule.dueAfterSeconds.toString()} сек.</p>
         {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>Клиент для задачи по импорту: {rule.importAccountId}</p>}
@@ -1326,11 +1332,11 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           срок согласования {rule.approvalPolicy.expirySeconds.toString()} сек.</p>}
         {rule.approvalPolicy&&rule.approvalPolicy.escalationSlot>0n&&<p>Эскалация шага {rule.approvalPolicy.escalationSlot.toString()} через {rule.approvalPolicy.escalationAfterSeconds.toString()} сек. → {rule.approvalPolicy.escalationApprover}</p>}
         {isAdmin&&<>
-          <Button variant="secondary" disabled={pending}
-            onClick={()=>beginEdit(rule)}>Редактировать</Button>{" "}
+          {!rule.retired&&<Button variant="secondary" disabled={pending}
+            onClick={()=>beginEdit(rule)}>Редактировать</Button>}{" "}
           <RuleLifecycle key={rule.ruleId+":"+rule.version.toString()} rule={rule} locale={locale} pending={pending||rules.busy}
-            onPublish={()=>void ruleMutation.runIntent(()=>prepareMutation(
-              api.automations.putAutomationRule,lifecycleInput(rule,ruleMutation.key),rule.ruleId
+            onPublish={retire=>void ruleMutation.runIntent(()=>prepareMutation(
+              api.automations.putAutomationRule,lifecycleInput(rule,ruleMutation.key,retire),rule.ruleId
             ),async()=>{await rules.reload();await drafts.reload();await runs.reload();})}/>
           {rule.trigger===AutomationTrigger.INTERACTION_CREATED&&
             <Button disabled={pending||!rule.enabled||!interactionId.trim()}
