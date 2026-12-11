@@ -4,8 +4,8 @@ package crm.communications.v2;
 
 import "crm/core/v2/operation.proto";
 
-// Reusable employee-authored text only. Never an executable template,
-// campaign, transport instruction, or an authorization to contact a Party.
+// Reusable employee-authored text and a literal recipient-name preview.
+// Never an executable template, transport instruction, or contact authorization.
 enum CompositionChannel {
   COMPOSITION_CHANNEL_UNSPECIFIED = 0;
   COMPOSITION_CHANNEL_TELEGRAM = 1;
@@ -40,9 +40,17 @@ message GetMessageTemplateVersionRequest {
   string template_id = 1;
   CompositionChannel channel = 2;
   int64 version = 3;
+  // Presence requests a read-only preview; empty means no selected Party.
+  optional string preview_party_id = 4;
+}
+message MessageTemplatePreview {
+  optional string subject = 1;
+  string body = 2;
+  bool recipient_name_used = 3;
 }
 message GetMessageTemplateVersionResponse {
   MessageTemplate template = 1;
+  MessageTemplatePreview preview = 2;
 }
 message ListMessageTemplatesRequest {
   CompositionChannel channel = 1;

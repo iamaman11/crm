@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {MessageCompositionService,CompositionChannel as C} from "../../../../packages/client/gen/crm/communications/v2/message_composition_pb.js";
+import {PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {dispatchFixtureRpc,fixtureRpc,fixtureRpcError,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 export const smsTemplateBody="W9D browser isolated reply";
 export const smsSignatureBody="W9D SMS signature";
+export const personalizedPartyName="W10 Personalization Recipient";
+export const personalizedPartyId="w10-personalization-party";
+export const personalizedFallback="Hello, colleague!";
 type Fixture={dispatch:RpcDispatch;sql:(query:string,...params:string[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
   admin:string;viewer:string;tenantB:string;knownService:string;unknownService:string};
 const pre=(expectedVersion?:bigint)=>({idempotencyKey:randomUUID(),...(expectedVersion===undefined?{}:{expectedVersion})});
@@ -71,6 +75,38 @@ export async function verifyMessageComposition({dispatch,sql,admin,viewer,tenant
   const token=firstPage.body.pageInfo.nextPageToken;
   assert.equal((await fixtureRpc(dispatch,rpc.listMessageTemplates,admin,{channel:C.SMS,locale:"ru",includeDisabled:true,page:{pageSize:1,pageToken:token}})).body.templates.length,1);
   assert.equal((await fixtureRpcError(dispatch,rpc.listMessageTemplates,admin,{channel:C.EMAIL,locale:"ru",includeDisabled:true,page:{pageSize:1,pageToken:token}})).status,400);
+
+  const foreignPartyId="w10-personalization-foreign";
+  await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId:personalizedPartyId,kind:1,displayName:personalizedPartyName,precondition:pre()});
+  await fixtureRpc(dispatch,PartyService.method.createParty,tenantB,{partyId:foreignPartyId,kind:1,displayName:"Foreign name must never be rendered",precondition:pre()});
+  const personal={...template,templateId:"w10-personalized-sms",title:"W10 personalized SMS",body:"Hello, {{recipient_name|colleague}}!",precondition:pre()};
+  await fixtureRpc(dispatch,rpc.saveMessageTemplate,admin,personal);
+  const version={templateId:personal.templateId,channel:C.SMS,version:1n};
+  const preview=(actor:string,partyId:string)=>fixtureRpc(dispatch,rpc.getMessageTemplateVersion,actor,{...version,previewPartyId:partyId});
+  const counts=()=>sql("SELECT (SELECT COUNT(*) FROM crm_message_composition_receipts) receipts,(SELECT COUNT(*) FROM crm_audit) audits,(SELECT COUNT(*) FROM crm_sms_replies) replies");
+  const beforePreview=await counts();
+  assert.equal((await fixtureRpc(dispatch,rpc.getMessageTemplateVersion,viewer,version)).body.preview,undefined);
+  const own=(await preview(viewer,personalizedPartyId)).body;
+  assert.equal(own.template?.body,personal.body);
+  assert.equal(own.preview?.body,"Hello, "+personalizedPartyName+"!");
+  assert.equal(own.preview?.recipientNameUsed,true);
+  assert.deepEqual((await preview(admin,personalizedPartyId)).body.preview,own.preview);
+  const fallback=(await preview(viewer,"")).body.preview;
+  assert.equal(fallback?.body,personalizedFallback);
+  assert.equal(fallback?.recipientNameUsed,false);
+  assert.deepEqual((await preview(viewer,"w10-personalization-absent")).body.preview,fallback);
+  assert.deepEqual((await preview(viewer,foreignPartyId)).body.preview,fallback);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getMessageTemplateVersion,tenantB,{...version,previewPartyId:personalizedPartyId})).status,404);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getMessageTemplateVersion,knownService,{...version,previewPartyId:personalizedPartyId})).status,403);
+  assert.deepEqual(await counts(),beforePreview);
+  const mail={...personal,templateId:"w10-personalized-email",channel:C.EMAIL,subject:"For {{recipient_name|you}}",precondition:pre()};
+  await fixtureRpc(dispatch,rpc.saveMessageTemplate,admin,mail);
+  const mailVersion={templateId:mail.templateId,channel:C.EMAIL,version:1n};
+  assert.equal((await fixtureRpc(dispatch,rpc.getMessageTemplateVersion,viewer,{...mailVersion,previewPartyId:personalizedPartyId})).body.preview?.subject,"For "+personalizedPartyName);
+  assert.equal((await fixtureRpc(dispatch,rpc.getMessageTemplateVersion,viewer,{...mailVersion,previewPartyId:""})).body.preview?.subject,"For you");
+  await fixtureRpc(dispatch,rpc.saveMessageTemplate,admin,{...mail,enabled:false,precondition:pre(1n)});
+  assert.equal((await fixtureRpcError(dispatch,rpc.getMessageTemplateVersion,admin,{...mailVersion,previewPartyId:personalizedPartyId})).status,404);
+  console.log(JSON.stringify({event:"crm.native.composition-personalization",result:"PASS",exact_version:true,missing_fallback:true,foreign_fallback:true,subject:true,role_tenant:true,disabled_denied:true,read_no_mutation:true,physical_send:false}));
 
   const getSig=(actor=viewer,channel=C.SMS,locale="ru")=>fixtureRpc(dispatch,rpc.getMySignature,actor,{channel,locale});
   const empty=await getSig();assert.ok(empty.body.signatureId);assert.equal(empty.body.signature,undefined);

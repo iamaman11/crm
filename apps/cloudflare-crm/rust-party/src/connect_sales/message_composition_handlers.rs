@@ -102,18 +102,33 @@ impl wire::MessageCompositionService for MessageCompositionV2Service {
         req: ServiceRequest<'_, wire::GetMessageTemplateVersionRequest>,
     ) -> ServiceResult<wire::GetMessageTemplateVersionResponse> {
         let input = req.to_owned_message();
+        let ch = channel(input.channel)?;
         let row = owner::get_template_revision(
             &self.env,
             &self.actor,
             &input.template_id,
-            channel(input.channel)?,
+            ch,
             input.version,
+            input.preview_party_id.is_some(),
         )
         .await
         .map_err(error)?
         .ok_or_else(|| ConnectError::not_found("COMMUNICATIONS_TEMPLATE_VERSION_NOT_FOUND"))?;
         let version = row.version().map_err(error)?;
         let enabled = row.enabled();
+        let preview = if let Some(party_id) = input.preview_party_id.as_deref() {
+            let rendered = owner::preview_template(&self.env, &self.actor, ch, &row, party_id)
+                .await
+                .map_err(error)?;
+            Some(wire::MessageTemplatePreview {
+                subject: rendered.subject,
+                body: rendered.body,
+                recipient_name_used: rendered.recipient_name_used,
+                ..Default::default()
+            })
+        } else {
+            None
+        };
         RpcResponse::ok(wire::GetMessageTemplateVersionResponse {
             template: Some(wire::MessageTemplate {
                 template_id: row.template_id,
@@ -127,6 +142,7 @@ impl wire::MessageCompositionService for MessageCompositionV2Service {
                 ..Default::default()
             })
             .into(),
+            preview: preview.into(),
             ..Default::default()
         })
     }
