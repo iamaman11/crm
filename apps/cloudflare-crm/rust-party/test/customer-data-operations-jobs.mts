@@ -929,10 +929,43 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
     caseId:restrictionCase,planId:restrictionPlan.privacyCase?.actionPlanId??"",planDigest:restrictionPlan.planDigest,
     precondition:{expectedVersion:6n,idempotencyKey:"approve-"+restrictionCase}});
   const restrictionId=restrictionCase+"-effect";
-  await fixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,{
+  // C298: the first actual owner requests after the confirmed restriction
+  // must already enforce it, without a cache refresh, retry or sleep.
+  // This is a proposed native fixture budget, not a production latency SLO.
+  const nativeObservationBudgetMs=2000;
+  const restrictionStarted=performance.now();
+  const placed=await fixtureRpc(dispatch,privacy.placeCommunicationRestriction,admin,{
     restrictionId,privacyCaseId:restrictionCase,expectedPrivacyCaseVersion:7n,
     approvedPlanId:restrictionPlan.privacyCase?.actionPlanId??"",approvedPlanDigest:restrictionPlan.planDigest,
     scope:PrivacyRestrictionScope.PROCESSING_AND_COMMUNICATION,precondition:{idempotencyKey:"place-"+restrictionId}});
+  const restrictionConfirmed=performance.now();
+  assert.equal(placed.body.restriction?.status,"active");
+  assert.ok(placed.body.receipt);
+  const [firstOutbound,firstDownload]=await Promise.all([
+    fixtureRpc(dispatch,sync.listOutboundSyncRecords,admin,{sourceId,page:{pageSize:25}})
+      .then(response=>({response,observedAt:performance.now()})),
+    fixtureRpcError(dispatch,ordinaryExportMethods.getPartyExportArtifactChunk,admin,ordinaryDownload)
+      .then(response=>({response,observedAt:performance.now()})),
+  ]);
+  const firstRecords=firstOutbound.response.body.records;
+  const firstBlocked=firstRecords.find(row=>row.partyId===ownParty);
+  assert.equal(firstBlocked?.blockedReason,"PRIVACY_PROCESSING_RESTRICTED");
+  assert.equal(firstBlocked?.displayName,"");
+  assert.equal(firstBlocked?.envelopeSha256,"");
+  assert.equal(firstBlocked?.kind,0);
+  assert.deepEqual(firstRecords.find(row=>row.partyId===other.party_id),beforeRestriction.find(row=>row.partyId===other.party_id));
+  assert.equal(firstDownload.response.body.code,"not_found");
+  const outboundObservedMs=firstOutbound.observedAt-restrictionConfirmed;
+  const downloadObservedMs=firstDownload.observedAt-restrictionConfirmed;
+  const maximumObservedMs=Math.max(outboundObservedMs,downloadObservedMs);
+  const metric={event:"crm.native-w10c-privacy-restriction-freshness",
+    result:maximumObservedMs<=nativeObservationBudgetMs?"PASS":"FAIL",
+    native_budget_ms:nativeObservationBudgetMs,placement_ms:Math.ceil(restrictionConfirmed-restrictionStarted),
+    outbound_after_confirmation_ms:Math.ceil(outboundObservedMs),download_after_confirmation_ms:Math.ceil(downloadObservedMs),
+    end_to_end_ms:Math.ceil(Math.max(firstOutbound.observedAt,firstDownload.observedAt)-restrictionStarted),
+    first_read_enforced:true,other_subject_unchanged:true,external_delivery:false};
+  console.log(JSON.stringify(metric));
+  assert.ok(maximumObservedMs<=nativeObservationBudgetMs,"First signed restriction observation exceeded the native fixture budget");
   // A second validation-only job has the same authoritative source identity
   // for two existing subjects and a third as-yet-unresolved identifier.
   const secondBytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+
