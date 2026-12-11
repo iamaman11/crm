@@ -66,7 +66,7 @@ function ConnectionNotice({mutation}:{mutation:Mutation}) {
     return ()=>{window.removeEventListener("online",update);window.removeEventListener("offline",update);};
   },[]);
   return <><p role="status">{online?"Сеть доступна.":"Нет сети. Операция в открытой вкладке может ожидать подтверждения; повтор использует исходный ключ."}
-    {" "}После перезагрузки доступна проверка квитанции, не автономное завершение наряда.</p>
+    {" "}При конфликте обновите наряд и перейдите к сверке квитанции без новой записи. После перезагрузки доступна проверка квитанции, не автономное завершение наряда.</p>
     <MutationNotice state={mutation}/></>;
 }
 export function FieldWorkScreen({selection=defaultSelection}:{selection?:FieldSelection}) {
@@ -104,7 +104,7 @@ export function FieldWorkScreen({selection=defaultSelection}:{selection?:FieldSe
   const linkedWork=useQuery(useCallback(async(signal:AbortSignal)=>linkedWorkId?
     (await api.fieldWork.getWorkOrder({workOrderId:linkedWorkId},{signal})).workOrder:undefined,[linkedWorkId]));
   const refresh=async()=>{await Promise.all([orderList.reload(),schedule.reload(),order.reload(),appointment.reload(),profiles.reload(),activeAppointment.reload(),linkedWork.reload()]);};
-  const mutation=useMutation({storageKey:"crm.field-work.pending.v1",lookup:async({resourceId,key},signal)=>{
+  const mutation=useMutation({storageKey:"crm.field-work.pending.v1",allowLiveReceiptReview:true,lookup:async({resourceId,key},signal)=>{
     const [kind="",id=""]=resourceId.split("/");
     if(kind==="order")return (await api.fieldWork.getWorkOrder({workOrderId:id,receiptIdempotencyKey:key},{signal})).confirmedMutation;
     if(kind==="appointment")return (await api.fieldWork.getAppointment({appointmentId:id,receiptIdempotencyKey:key},{signal})).confirmedMutation;
@@ -327,7 +327,7 @@ function WorkDetail({work:w,appointments,current,admin,identity,profiles,skills,
     <p>Навыки: {w.requiredSkills.map(s=>(skills.find(k=>k.skillId===s.skillId)?.name??s.skillId)+" v"+s.skillVersion.toString()).join(", ")||"не требуются"}</p>
   </Card>
   <Card title="Диспетчеризация"><QueryNotice query={{...appointments,stale:false}}/>
-    <Button variant="secondary" disabled={busy||appointments.busy} onClick={()=>void refresh().catch(()=>{})}>Обновить назначение и наряд</Button>
+    <Button variant="secondary" disabled={mutation.busy||appointments.busy} onClick={()=>void refresh().catch(()=>{})}>Обновить назначение и наряд</Button>
     {appointment?<AppointmentCard appointment={appointment}/>:assignmentConfirmed&&<p>Нет действующего назначения.</p>}
     {current&&admin&&w.status===WorkStatus.READY&&assignmentConfirmed&&!appointment&&<>
       <AppointmentEditor profiles={profiles} skills={skills} work={w} mutation={mutation} refresh={refresh}/>

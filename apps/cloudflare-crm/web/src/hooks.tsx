@@ -67,6 +67,8 @@ type Pending={kind:"live";intent:MutationIntent}|
 type RecoveryOptions={
   storageKey:string;
   readOnlyRecovery?:boolean;
+  // Opt-in: a user may stop live replay and retain only the original receipt marker.
+  allowLiveReceiptReview?:boolean;
   // Personal projections can commit without advancing the shared resource.
   // All other operations retain the exact next-version requirement.
   receiptVersionDelta?:0|1;
@@ -282,6 +284,16 @@ export function useMutation(recovery?:RecoveryOptions) {
     if(value?.kind==="live")await perform(value.intent);
     else if(value?.kind==="stored")await checkStored(value.marker);
   };
+  const reviewLiveReceipt=async()=>{
+    const current=pendingRef.current;
+    if(!recovery?.allowLiveReceiptReview||inFlight.current||current?.kind!=="live")return;
+    if(!window.confirm("Прекратить повтор исходной операции и проверить только её квитанцию? Результат записи может оставаться неизвестным."))return;
+    const marker=current.intent.marker;
+    // The original opaque marker is already persisted. Drop only the live
+    // write closure, not the evidence or its idempotency key.
+    changePending({kind:"stored",marker});
+    await checkStored(marker);
+  };
   const acknowledgeUnknown=()=>{
     if(inFlight.current||!pendingRef.current||pendingRef.current.kind==="live")return;
     if(!window.confirm("Результат прежней записи остаётся неизвестным. Вы сверили данные и понимаете риск повторной записи?"))return;
@@ -303,13 +315,16 @@ export function useMutation(recovery?:RecoveryOptions) {
     };
   },[pending,recoveryOnly,busy]);
   return {key,busy,notice,pending,recoveryOnly,canCheck:pendingState?.kind!=="unreadable",
-    changed,reportError,runIntent,retryPending,acknowledgeUnknown};
+    canReviewLive:recovery?.allowLiveReceiptReview===true&&pendingState?.kind==="live",
+    changed,reportError,runIntent,retryPending,reviewLiveReceipt,acknowledgeUnknown};
 }
 export function MutationNotice({state}:{state:ReturnType<typeof useMutation>}) {
   return state.notice?<div className="crm-mutation-notice">
     <FeedbackPanel tone={state.notice.tone} title={state.notice.text}
       action={state.pending?<>{state.canCheck?<Button disabled={state.busy} onClick={()=>void state.retryPending()}>
         {state.recoveryOnly?"Проверить результат записи":"Повторить исходную операцию"}</Button>:null}
+        {state.canReviewLive?<Button variant="secondary" disabled={state.busy} onClick={()=>void state.reviewLiveReceipt()}>
+          Перейти к сверке квитанции</Button>:null}
         {state.recoveryOnly?<Button variant="secondary" disabled={state.busy} onClick={state.acknowledgeUnknown}>
           Прекратить восстановление</Button>:null}</>:undefined}>
       {state.notice.fields?.length?<ul>{state.notice.fields.map((field,index)=>

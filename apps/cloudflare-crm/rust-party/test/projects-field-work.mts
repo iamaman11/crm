@@ -266,6 +266,68 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    assert.ok(originalRequestId);
    assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE request_id=? AND action='projects.work_order.check'",originalRequestId))[0]?.n),1);
    console.log(JSON.stringify({event:"crm.projects.mobile-recovery",result:"PASS",source_sha:sourceSha,original_key_retry:true,opaque_marker:true,receipt_recovery:true,one_audit:true}));
+
+   // Separate real offline conflict: the open mobile tab retains exactly
+   // one intent while a second signed request advances the owner version.
+   const conflictOrderId=randomUUID(),conflictAppointmentId=randomUUID();
+   await fixtureRpc(dispatch,f.createWorkOrder,admin,{workOrderId:conflictOrderId,source:{accountId,accountVersion:account.version},
+     title:"W10C offline conflict",instructions:"Offline fixture",territory:"north",
+     checklist:[{itemId:"offline",title:"Offline step"},{itemId:"concurrent",title:"Concurrent step"}],precondition:pre()});
+   await fixtureRpc(dispatch,f.reserveAppointment,admin,{...appoint(conflictAppointmentId,tech),reservation:reservation(tech,"10:00:00","11:00:00"),workOrderId:conflictOrderId});
+   await fixtureRpc(dispatch,f.performWorkOrder,viewer,{workOrderId:conflictOrderId,expectedAppointmentVersion:1n,action:{case:"start",value:true},precondition:pre(1n)});
+   await page.unroute(routePath);
+   await page.goto(base+"/#field-service?workOrderId="+conflictOrderId);
+   const offline=page.getByRole("checkbox",{name:"Offline step",exact:true});
+   const concurrent=page.getByRole("checkbox",{name:"Concurrent step",exact:true});
+   await expect(offline).toBeEnabled();
+   const beforeConflict=await sql("SELECT count(*) AS n FROM crm_audit WHERE action='projects.work_order.check'");
+   await context.setOffline(true);
+   try{
+     await offline.click();
+     await expect(retry).toBeEnabled();
+     await expect(offline).not.toBeChecked();
+     await expect(page.getByText(/Нет сети\. Операция/)).toBeVisible();
+   }finally{await context.setOffline(false);}
+   const offlineMarker=await page.evaluate(()=>JSON.parse(sessionStorage.getItem("crm.field-work.pending.v1")??"null") as {resourceId:string;key:string;expectedVersion:string}|null);
+   assert.ok(offlineMarker);assert.equal(offlineMarker.resourceId,"order/"+conflictOrderId);assert.equal(offlineMarker.expectedVersion,"2");
+   assert.deepEqual(Object.keys(offlineMarker).sort(),["expectedVersion","key","resourceId"]);
+   await fixtureRpc(dispatch,f.performWorkOrder,viewer,{workOrderId:conflictOrderId,expectedAppointmentVersion:1n,
+     action:{case:"check",value:{itemId:"concurrent",completed:true}},precondition:pre(2n)});
+   const staleResponse=page.waitForResponse(r=>r.url().endsWith(fixtureRpcPath(f.performWorkOrder)));
+   await retry.click();
+   assert.equal((await staleResponse).status(),409);
+   await expect(retry).toBeEnabled();
+   await page.getByRole("button",{name:"Обновить назначение и наряд",exact:true}).click();
+   await expect(concurrent).toBeChecked();
+   await expect(offline).not.toBeChecked();
+   await expect(offline).toBeDisabled();
+   const acceptReview=(dialog:import("playwright").Dialog)=>void dialog.accept();
+   page.on("dialog",acceptReview);
+   try{
+     await page.getByRole("button",{name:"Перейти к сверке квитанции",exact:true}).click();
+     await expect(page.getByText(/Совпадающее подтверждение отсутствует\. Это не доказывает откат записи/)).toBeVisible();
+     await expect(retry).toHaveCount(0);
+     await expect(offline).toBeDisabled();
+     const rejected=(await fixtureRpc(dispatch,f.getWorkOrder,viewer,{workOrderId:conflictOrderId,receiptIdempotencyKey:offlineMarker.key})).body;
+     assert.equal(rejected.confirmedMutation,undefined);assert.equal(rejected.workOrder?.version,3n);
+     assert.equal((await fixtureRpcError(dispatch,f.getWorkOrder,tenantB,{workOrderId:conflictOrderId,receiptIdempotencyKey:offlineMarker.key})).status,404);
+     await page.getByRole("button",{name:"Прекратить восстановление",exact:true}).click();
+   }finally{page.off("dialog",acceptReview);}
+   await expect(offline).toBeEnabled();
+   assert.equal(await page.evaluate(()=>sessionStorage.getItem("crm.field-work.pending.v1")),null);
+   const acceptedResponse=page.waitForResponse(r=>r.url().endsWith(fixtureRpcPath(f.performWorkOrder)));
+   await offline.click();
+   assert.equal((await acceptedResponse).status(),200);
+   await expect(offline).toBeChecked();
+   const finalConflict=(await fixtureRpc(dispatch,f.getWorkOrder,viewer,{workOrderId:conflictOrderId})).body.workOrder;
+   assert.equal(finalConflict?.version,4n);
+   assert.ok(finalConflict?.checklist.every(c=>c.completed));
+   const afterConflict=await sql("SELECT count(*) AS n FROM crm_audit WHERE action='projects.work_order.check'");
+   assert.equal(Number(afterConflict[0]?.n)-Number(beforeConflict[0]?.n),2);
+   await fixtureRpc(dispatch,f.performWorkOrder,viewer,{workOrderId:conflictOrderId,expectedAppointmentVersion:1n,
+     action:{case:"complete",value:{summary:"Conflict resolved",evidenceReference:"offline-fixture"}},precondition:pre(4n)});
+   await fixtureRpc(dispatch,f.changeAppointment,admin,{appointmentId:conflictAppointmentId,change:{case:"finish",value:AppointmentStatus.FINISHED},precondition:pre(1n)});
+   console.log(JSON.stringify({event:"crm.native-w10c-offline-conflict",result:"PASS",source_sha:sourceSha,real_offline:true,cas_conflict:true,receipt_unknown:true,tenant_isolation:true,explicit_review:true,two_commits:true}));
  }finally{await recoveryBrowser.close();}
 
  await perform({case:"complete",value:{summary:"Equipment inspected",evidenceReference:"report-W9C"}},5n);
