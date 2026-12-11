@@ -1499,6 +1499,9 @@ impl AutomationV2Service {
             RunDisposition::WaitingCapacity => {
                 WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_CAPACITY
             }
+            RunDisposition::WaitingRateLimit => {
+                WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_RATE_LIMIT
+            }
             RunDisposition::WaitingTime => WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_TIME,
             RunDisposition::Executing => WireDisposition::AUTOMATION_RUN_DISPOSITION_EXECUTING,
             RunDisposition::Backoff => WireDisposition::AUTOMATION_RUN_DISPOSITION_BACKOFF,

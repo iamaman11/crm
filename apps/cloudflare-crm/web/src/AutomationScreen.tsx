@@ -339,6 +339,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Требуется сверка подтверждения":["Receipt reconciliation required","Wymagane uzgodnienie potwierdzenia"],
   "Найдено возможное подтверждение Task. Rust сверит исходное намерение без новой задачи.":["A possible Task receipt was found. The server will reconcile the original intent without creating a new task.","Znaleziono możliwe potwierdzenie zadania. Serwer uzgodni pierwotne żądanie bez tworzenia nowego zadania."],
   "Выполняется":["Executing","W trakcie wykonywania"],
+  "Ожидает лимита частоты":["Waiting for rate limit","Oczekuje na limit częstotliwości"],
+  "Лимит частоты достигнут (120 попыток на правило, 480 на рабочую область за минуту). Запуск сохранён, попытка не израсходована. Обновите историю позже.":["Rate limit reached (120 attempts per rule, 480 per workspace per minute). The run is stored; no attempt is consumed. Refresh history later.","Osiągnięto limit częstotliwości (120 prób na regułę, 480 na obszar roboczy na minutę). Uruchomienie zapisano; próba nie została wykorzystana. Odśwież historię później."],
   "Ожидает свободной ёмкости":["Waiting for execution capacity","Oczekuje na wolne miejsce wykonania"],
   "Лимит одновременных попыток достигнут (4 на правило, 16 на рабочую область). Запуск сохранён, попытка не израсходована. После освобождения места обновите историю.":["Concurrent attempt limit reached (4 per rule, 16 per workspace). The run is stored; no attempt is consumed. Refresh history when capacity is available.","Osiągnięto limit równoczesnych prób (4 na regułę, 16 na obszar roboczy). Uruchomienie zapisano; próba nie została wykorzystana. Odśwież historię po zwolnieniu miejsca."],
   "Другой запрос владеет временным правом исполнения.":["Another request holds the execution lease.","Inne żądanie ma tymczasowe prawo wykonania."],
@@ -426,6 +428,8 @@ function runDisposition(value:AutomationRunDisposition) {
       return {title:"Требуется сверка подтверждения",detail:"Найдено возможное подтверждение Task. Rust сверит исходное намерение без новой задачи.",retry:true};
     case AutomationRunDisposition.WAITING_CAPACITY:
       return {title:"Ожидает свободной ёмкости",detail:"Лимит одновременных попыток достигнут (4 на правило, 16 на рабочую область). Запуск сохранён, попытка не израсходована. После освобождения места обновите историю.",retry:false};
+    case AutomationRunDisposition.WAITING_RATE_LIMIT:
+      return {title:"Ожидает лимита частоты",detail:"Лимит частоты достигнут (120 попыток на правило, 480 на рабочую область за минуту). Запуск сохранён, попытка не израсходована. Обновите историю позже.",retry:false};
     case AutomationRunDisposition.EXECUTING:
       return {title:"Выполняется",detail:"Другой запрос владеет временным правом исполнения.",retry:false};
     case AutomationRunDisposition.WAITING_TIME:

@@ -347,6 +347,8 @@ enum AutomationRunDisposition {
   AUTOMATION_RUN_DISPOSITION_FAILED = 16;
   // Pending intent, no attempt consumed; an active lease quota is full.
   AUTOMATION_RUN_DISPOSITION_WAITING_CAPACITY = 17;
+  // Pending intent, no attempt consumed; the rolling minute quota is full.
+  AUTOMATION_RUN_DISPOSITION_WAITING_RATE_LIMIT = 18;
 }
 enum AutomationStepKind {
   AUTOMATION_STEP_KIND_UNSPECIFIED = 0;
