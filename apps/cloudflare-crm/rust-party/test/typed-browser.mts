@@ -5020,7 +5020,47 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      }
      await group.getByRole("button",{name:"Закрыть результаты перемещения",exact:true}).click();
      const board=page.getByRole("region",{name:"Kanban — этапы и сделки"});
-     await board.getByRole("region",{name:"Этап Bulk target",exact:true}).getByRole("heading",{name:confirmed.name,exact:true}).waitFor();
+     const sourceRegion=board.getByRole("region",{name:"Этап Bulk source",exact:true});
+     const targetRegion=board.getByRole("region",{name:"Этап Bulk target",exact:true});
+     await targetRegion.getByRole("heading",{name:confirmed.name,exact:true}).waitFor();
+     // P315/C405/C282/P324: real single-card server rejection, not a
+     // synthetic browser response. Retain the native keyboard action and
+     // original server-owned card while another signed request advances CAS.
+     const staleCard=sourceRegion.locator("section").filter({has:page.getByRole("heading",{name:stale.name,exact:true})});
+     const stageButton=staleCard.getByRole("button",{name:"Изменить этап",exact:true});
+     await stageButton.press("Enter");
+     const stageDialog=page.getByRole("dialog",{name:"Этап сделки: "+stale.name,exact:true});
+     await expect(stageDialog).toBeVisible();
+     await expect(stageDialog.getByLabel("Следующий этап",{exact:true})).toHaveValue(targetId);
+     await stageDialog.getByRole("checkbox",{name:"Проверено клиентом",exact:true}).press("Space");
+     const externalUpdate=await page.request.post(base+fixtureRpcPath(update),{headers:rpcHeaders,
+       data:Buffer.from(encodeFixtureRpcInput(update,{dealId:stale.dealId,probabilityBasisPoints:2000,
+         precondition:{expectedVersion:2n,idempotencyKey:crypto.randomUUID()}}))});
+     await assertMutation(externalUpdate,update.name);
+     const rejectionSnapshot=()=>sql("SELECT "+
+       "(SELECT state FROM crm_sales_deal_records WHERE tenant=? AND id=?) AS state,"+
+       "(SELECT COUNT(*) FROM crm_audit WHERE tenant_id=?) AS audits,"+
+       "(SELECT COUNT(*) FROM crm_sales_deal_events WHERE tenant=? AND deal_id=?) AS events",
+       tenantA,stale.dealId,tenantA,tenantA,stale.dealId);
+     const beforeReject=await rejectionSnapshot();
+     const rejectedResponse=page.waitForResponse(response=>
+       matchesRpcPath(response,fixtureRpcPath(DealService.method.advanceStage))&&response.request().method()==="POST");
+     await stageDialog.getByRole("button",{name:"Сохранить этап",exact:true}).press("Enter");
+     assert.equal((await rejectedResponse).status(),409);
+     await expect(stageDialog.locator(".crm-mutation-notice")).toBeVisible();
+     await expect(stageDialog.getByRole("button",{name:"Сохранить этап",exact:true})).toBeEnabled();
+     await expect(stageDialog.getByRole("button",{name:"Повторить исходную операцию",exact:true})).toHaveCount(0);
+     assert.deepEqual(await rejectionSnapshot(),beforeReject);
+     await page.keyboard.press("Escape");
+     await expect(stageDialog).toHaveCount(0);
+     await expect(stageButton).toBeFocused();
+     await expect(sourceRegion.getByRole("heading",{name:stale.name,exact:true})).toBeVisible();
+     await expect(targetRegion.getByRole("heading",{name:stale.name,exact:true})).toHaveCount(0);
+     await page.getByRole("button",{name:"Обновить доску",exact:true}).click();
+     await expect(staleCard.getByText(/версия 3$/)).toBeVisible();
+     await expect(targetRegion.getByRole("heading",{name:stale.name,exact:true})).toHaveCount(0);
+     assert.deepEqual(await rejectionSnapshot(),beforeReject);
+     checkpoint("W10C P315/C405/C282/P324 keyboard single Deal CAS rejection, original stage, focus return, confirmed refresh, no write");
      await page.setViewportSize({width:1280,height:720});
      checkpoint("W10C P319/P322 mobile Sales: ascending/descending page order, original ID selection retained, per-deal checklist, mixed CAS, lost committed response, exact recovery, immutable audit and board readback");
    }
