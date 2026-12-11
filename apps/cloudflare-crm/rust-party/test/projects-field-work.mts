@@ -10,6 +10,7 @@ import {ProjectService,FieldWorkService,ProjectKind,ProjectStatus,ProjectRecordK
 import type {ChangeProjectRequestSchema,ChangeProjectResponseSchema,PerformWorkOrderRequestSchema,PerformWorkOrderResponseSchema} from "../../../../packages/client/gen/crm/projects/v2/project_pb.js";
 import {PartyService,PartyKind} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import {AccountTimelineSource,Customer360Service} from "../../../../packages/client/gen/crm/customer_360/v2/customer_360_pb.js";
 import {TaskService} from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import {AutomationService,AutomationTrigger,AutomationRunStatus} from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import {MemberService,MemberRole} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
@@ -74,8 +75,13 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  await change({case:"setChecklist",value:{milestoneId:"first",itemId:"check",completed:true}});
  assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,{projectId,change:{case:"completeMilestoneId",value:"first"},precondition:pre(v)})).status,409);
  await fixtureRpc(dispatch,TaskService.method.completeTask,admin,{taskId,precondition:pre(1n)});
- await change({case:"completeMilestoneId",value:"first"});
+ const completeFirst={projectId,change:{case:"completeMilestoneId" as const,value:"first"},precondition:pre(v)};
+ const firstCompletion=await fixtureRpc(dispatch,p.changeProject,admin,completeFirst);
+ v++;assert.equal(firstCompletion.body.project?.version,v);
+ const firstCompletionVersion=v;
+ assert.equal((await fixtureRpc(dispatch,p.changeProject,admin,completeFirst)).body.receipt?.replayed,true);
  await change({case:"completeMilestoneId",value:"second"});
+ const secondCompletionVersion=v;
  await change({case:"recordRiskIssueDecision",value:{recordId:"risk",kind:ProjectRecordKind.RISK,title:"Risk",description:"Internal",owner}});
  await change({case:"resolveRecord",value:{recordId:"risk",resolution:"Mitigated"}});
  await change({case:"recordObservation",value:{observationId:"observation1",milestoneId:"first",sourceReference:"report-1",elapsedSeconds:120n,cost:{currencyCode:"EUR",minorUnits:12345n}}});
@@ -347,6 +353,21 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  try {
    const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:390,height:844},isMobile:true});
    const page=await context.newPage();
+   // Customer360 contains immutable Project owner coordinates, not synthetic UI events.
+   const beforeTimeline=await sql("SELECT count(*) AS n FROM crm_audit");
+   await page.goto(base+"/#accounts/"+accountId);
+   const timeline=page.getByRole("region",{name:"Междоменная история клиента",exact:true});
+   const milestoneEvents=timeline.getByRole("listitem").filter({hasText:"Этап проекта завершён"});
+   await expect(milestoneEvents).toHaveCount(2);
+   await expect(milestoneEvents.filter({hasText:"версия "+firstCompletionVersion.toString()})).toHaveCount(1);
+   await expect(milestoneEvents.filter({hasText:"версия "+secondCompletionVersion.toString()})).toHaveCount(1);
+   await milestoneEvents.first().getByRole("link",{name:"Проект "+projectId,exact:true}).click();
+   await expect(page.getByRole("heading",{name:title+" revised",exact:true})).toBeVisible();
+   await page.goBack();
+   await expect(milestoneEvents).toHaveCount(2);
+   await page.reload();
+   await expect(milestoneEvents).toHaveCount(2);
+   assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),beforeTimeline);
    await page.goto(base+"/#projects?projectId="+projectId);
    await expect(page.getByRole("heading",{name:title+" revised",exact:true})).toBeVisible();
    await expect(page.getByRole("button",{name:"Добавить направление",exact:true})).toHaveCount(0);
@@ -524,6 +545,56 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  }finally{await browser.close();}
  await fixtureRpc(dispatch,schedule.putAutomationRule,admin,{...recurringRule,enabled:false,precondition:pre(1n)});
  console.log(JSON.stringify({event:"crm.projects.activities-recurrence",result:"PASS",source_sha:sourceSha,closed_ui:true,distinct_tasks:2,original_task_receipt:true,account_schedule_route:true,all_project_views:true,filters_reload_back:true}));
+ // Complete a separate project through the original owner, then compare the
+ // whole keyset projection to committed versions (including replay).
+ const completedId=randomUUID();
+ await fixtureRpc(dispatch,p.createProject,admin,{...create,projectId:completedId,precondition:pre()});
+ const terminalChange=async(change:NonNullable<Parameters<typeof fixtureRpc<typeof ChangeProjectRequestSchema,typeof ChangeProjectResponseSchema>>[3]["change"]>,expectedVersion:bigint)=>{
+   const input={projectId:completedId,change,precondition:pre(expectedVersion)};
+   const result=await fixtureRpc(dispatch,p.changeProject,admin,input);
+   assert.equal(result.body.project?.version,expectedVersion+1n);
+   return input;
+ };
+ await terminalChange({case:"addWorkstream",value:{workstreamId:"delivery",title:"Delivery"}},1n);
+ await terminalChange({case:"saveMilestone",value:{...milestone,checklist:[]}},2n);
+ await terminalChange({case:"transition",value:ProjectStatus.ACTIVE},3n);
+ await terminalChange({case:"completeMilestoneId",value:"first"},4n);
+ const finishProject=await terminalChange({case:"transition",value:ProjectStatus.COMPLETED},5n);
+ assert.equal((await fixtureRpc(dispatch,p.changeProject,admin,finishProject)).body.receipt?.replayed,true);
+ const overview=Customer360Service.method.getAccountOverview;
+ const readProjectTimeline=async(actor:string)=>{
+   const events=[];
+   let pageToken="";
+   const cursors=new Set<string>();
+   do{
+     const {body}=await fixtureRpc(dispatch,overview,actor,{accountId,page:{pageSize:1,pageToken}});
+     assert.ok(body.timeline&&body.pageInfo);
+     assert.ok(body.timeline.events.length<=1);
+     events.push(...body.timeline.events);
+     pageToken=body.pageInfo.nextPageToken;
+     if(pageToken){assert.ok(!cursors.has(pageToken));cursors.add(pageToken);}
+   }while(pageToken);
+   return events.filter(event=>event.source===AccountTimelineSource.PROJECT);
+ };
+ const timelineAudit=await sql("SELECT count(*) AS n FROM crm_audit");
+ const projectEvents=await readProjectTimeline(viewer);
+ assert.deepEqual(await readProjectTimeline(admin),projectEvents);
+ const expectedEvents=await sql("SELECT id,version,action,occurred_at FROM crm_projects_project_versions WHERE tenant=(SELECT tenant FROM crm_projects_project_versions WHERE id=? LIMIT 1) AND json_extract(state,'$.account_id')=? AND (action IN ('create','complete_milestone') OR (action='transition' AND json_extract(state,'$.status')='completed')) ORDER BY occurred_at DESC,id DESC,version DESC",projectId,accountId);
+ assert.equal(projectEvents.length,expectedEvents.length);
+ for(const [index,row] of expectedEvents.entries()){
+   const event=projectEvents[index];
+   assert.ok(event?.occurredAt);
+   assert.equal(event.resourceId,row.id);
+   assert.equal(event.resourceVersion,BigInt(String(row.version)));
+   assert.equal(event.occurredAt.seconds,BigInt(String(row.occurred_at)));
+   assert.equal(event.occurredAt.nanos,0);
+   assert.equal(event.actionCode,row.action==="create"?"project_created":row.action==="complete_milestone"?"project_milestone_completed":"project_completed");
+ }
+ assert.equal(projectEvents.filter(event=>event.resourceId===completedId&&event.actionCode==="project_completed").length,1);
+ assert.equal(projectEvents.filter(event=>event.resourceId===projectId&&event.actionCode==="project_milestone_completed").length,2);
+ assert.equal((await fixtureRpcError(dispatch,overview,tenantB,{accountId,page:{pageSize:1}})).status,404);
+ assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),timelineAudit);
+ console.log(JSON.stringify({event:"crm.projects.customer360-completion-timeline",result:"PASS",source_sha:sourceSha,original_versions:true,replay:true,role_parity:true,tenant_isolation:true,keyset:true,mobile_reload_back:true,read_only:true}));
  const proof=await sql("SELECT count(*) AS n FROM crm_projects_receipts r LEFT JOIN crm_audit a ON a.tenant_id=r.tenant AND a.request_id=r.original_request_id WHERE a.id IS NULL");
  assert.equal(Number(proof[0]?.n),0);
  assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);

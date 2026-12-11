@@ -109,7 +109,7 @@ pub(super) async fn timeline(
     after: &(String, String, String, i64),
     size: usize,
 ) -> Result<Vec<TimelineRow>> {
-    // All three original read capabilities use the same signed Read policy.
+    // All four original read capabilities use the same signed Read policy.
     // Telegram visibility is an additional per-interaction owner predicate.
     // Filter account and visibility before global keyset/limit, not after.
     let interaction_access = super::activity_interactions::interaction_access().replace('?', "?3");
@@ -128,6 +128,15 @@ pub(super) async fn timeline(
           FROM crm_support_case_events e JOIN crm_support_cases c
            ON c.tenant=e.tenant AND c.id=e.case_id
           WHERE c.tenant=?1 AND c.account_id=?2
+          UNION ALL
+          SELECT printf('%020lld',p.occurred_at*1000000000),'project',p.id,p.version,
+           CASE p.action WHEN 'create' THEN 'project_created'
+            WHEN 'complete_milestone' THEN 'project_milestone_completed'
+            ELSE 'project_completed' END
+          FROM crm_projects_project_versions p
+          WHERE p.tenant=?1 AND json_extract(p.state,'$.account_id')=?2
+           AND (p.action IN ('create','complete_milestone')
+            OR (p.action='transition' AND json_extract(p.state,'$.status')='completed'))
          )
          SELECT occurred_key,source,resource_id,resource_version,action_code FROM events
          WHERE (?4='' OR (occurred_key,source,resource_id,resource_version)<(?4,?5,?6,CAST(?7 AS INTEGER)))
