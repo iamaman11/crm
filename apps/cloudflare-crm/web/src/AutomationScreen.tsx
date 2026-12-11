@@ -16,6 +16,7 @@ import {AccountPicker} from "./Pickers";
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Команда":["Team","Zespół"],
   "Граф черновика":["Draft graph","Graf wersji roboczej"],
+  "Публикация поддерживает две последовательные задачи без согласования с общими приоритетом и сроком.":["Publication supports two sequential tasks without approval, sharing priority and deadline.","Publikacja obsługuje dwa kolejne zadania bez zatwierdzenia, ze wspólnym priorytetem i terminem."],
   "В графе есть циклическая зависимость.":["The graph contains a dependency cycle.","Graf zawiera cykl zależności."],
   "Ключ действия повторяется.":["An action key is duplicated.","Klucz działania się powtarza."],
   "Зависимость отсутствует, повторяется или указывает на само действие.":["A dependency is missing, duplicated or self-referential.","Brak zależności, zależność powtórzona lub wskazuje na to samo działanie."],
@@ -586,7 +587,7 @@ function automationErrorLabel(code:string) {
     case "AUTOMATION_HYPOTHETICAL_GRAPH_CONFLICT":
       return "Не совмещайте сохранённый и пробный графы.";
     case "AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED":
-      return "Дополнительные действия сохраняются только в черновике. Публикация пока недоступна.";
+      return "Публикация поддерживает две последовательные задачи без согласования с общими приоритетом и сроком.";
     case "ACTIVITIES_AUTOMATION_GROUP_SOURCE_INVALID":
       return "Исходная группа недоступна, несовместима или отличается от закреплённой версии.";
     case "ACTIVITIES_AUTOMATION_CONDITION_BUDGET_EXCEEDED":
@@ -1034,7 +1035,7 @@ function lifecycleInput(rule:AutomationRule,key:string,retire=false):RuleDraftIn
   return {
     ruleId:rule.ruleId,trigger:rule.trigger,enabled:!retire&&!rule.enabled,retired:retire,
     taskSubject:rule.taskSubject,taskPriority:rule.taskPriority,assigneeEmail:rule.assigneeEmail,ownerTeamId:rule.ownerTeamId,dueAfterSeconds:rule.dueAfterSeconds,reminderAfterSeconds:rule.reminderAfterSeconds,
-    actionSourceRuleId:rule.actionSourceRuleId,actionSourceVersion:rule.actionSourceVersion,
+    actionSourceRuleId:rule.actionSourceRuleId,actionSourceVersion:rule.actionSourceVersion,draftActions:rule.draftActions,
     ...(rule.processMetadata?{processMetadata:rule.processMetadata}:{}),
     ...(rule.approvalPolicy?{approvalPolicy:rule.approvalPolicy}:{}),
     ...(rule.conditions?{conditions:rule.conditions}:{}),
@@ -1571,8 +1572,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 beginEdit(candidate,"edit",{...candidate,version:draft.currentPublishedVersion});
                 setDraftVersion(draft.draftVersion);
               }}>Перенести на текущую версию</Button>}{" "}
-              {candidate.draftActions.length>0&&<p>{tr("Дополнительные действия сохраняются только в черновике. Публикация пока недоступна.")}</p>}
-              <Button disabled={pending||stale||candidate.draftActions.length>0} onClick={()=>void ruleMutation.runIntent(()=>prepareMutation(
+              {candidate.draftActions.length>0&&<p>{tr("Публикация поддерживает две последовательные задачи без согласования с общими приоритетом и сроком.")}</p>}
+              <Button disabled={pending||stale||(candidate.draftActions.length>0&&!(candidate.trigger===AutomationTrigger.INTERACTION_CREATED&&!candidate.approvalPolicy?.mode&&candidate.draftActions.length===1&&candidate.draftActions[0]?.dependsOn.length===1&&candidate.draftActions[0]?.dependsOn[0]==="primary"&&!candidate.draftActions[0]?.priority&&candidate.draftActions[0]?.dueAfterSeconds===0n))} onClick={()=>void ruleMutation.runIntent(()=>prepareMutation(
                 api.automations.publishAutomationDraft,{ruleId:candidate.ruleId,draftVersion:draft.draftVersion,
                   precondition:{idempotencyKey:ruleMutation.key,...(draft.baseVersion>0n?{expectedVersion:draft.baseVersion}:{})}},
                 candidate.ruleId),async()=>{reset();await rules.reload();await drafts.reload();})}>
@@ -1719,7 +1720,6 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               conditionLabels:conditions.map(group=>group.predicates.map(predicate=>conditionDescription(predicate.field,predicate.operator,predicate.value.trim(),predicate.negate,locale)))},input});
             return;
           }
-          if(draftActions.length>0){void ruleMutation.reportError(new Error(tr("Дополнительные действия сохраняются только в черновике. Публикация пока недоступна.")));return;}
           setPreviewDraft(undefined);
           void ruleMutation.runIntent(()=>prepareMutation(api.automations.putAutomationRule,{
             ...input,precondition:{idempotencyKey:ruleMutation.key,
@@ -1800,7 +1800,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             onChange={e=>{setSubject(e.target.value);changedRule();}}/>
           <fieldset>
             <legend>{tr("Граф черновика")}</legend>
-            <p>{tr("Дополнительные действия сохраняются только в черновике. Публикация пока недоступна.")}</p>
+            <p>{tr("Публикация поддерживает две последовательные задачи без согласования с общими приоритетом и сроком.")}</p>
             {draftActions.map((node,index)=><fieldset key={index}>
               <legend>{index+1}</legend>
               <TextField label={tr("Ключ действия")} value={node.key} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n));changedRule();}}/>

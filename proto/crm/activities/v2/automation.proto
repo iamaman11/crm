@@ -232,7 +232,7 @@ message AutomationRule {
   string action_source_rule_id = 28;
   int64 action_source_version = 29;
   AutomationProcessMetadata process_metadata = 30;
-  // Saved draft only; publication is rejected until the graph executor is ready.
+  // Typed graph; publication currently supports a primary and one inherited follow-up Task.
   repeated AutomationSimulationTaskNode draft_actions = 31;
 }
 
@@ -284,7 +284,7 @@ message PutAutomationRuleRequest {
   string action_source_rule_id = 28;
   int64 action_source_version = 29;
   AutomationProcessMetadata process_metadata = 30;
-  // Saved draft only; publication is rejected until the graph executor is ready.
+  // Typed graph; publication currently supports a primary and one inherited follow-up Task.
   repeated AutomationSimulationTaskNode draft_actions = 31;
 }
 message PutAutomationRuleResponse {

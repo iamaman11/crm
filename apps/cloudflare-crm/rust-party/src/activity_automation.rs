@@ -272,6 +272,8 @@ pub(super) struct RunRow {
     pub last_error_code: Option<String>,
     pub task_id: String,
     pub task_intent: String,
+    additional_task_id: String,
+    additional_task_intent: String,
     task_due_delay_seconds: i64,
     task_due_anchor_millis: i64,
     reminder_after_seconds: i64,
@@ -283,6 +285,7 @@ pub(super) struct RunRow {
     pub created_at_unix_millis: i64,
     pub completed_at_unix_millis: Option<i64>,
     receipt_exists: i64,
+    reconcile_ready: i64,
     rule_current: i64,
     publisher_authorized: i64,
     assignee_active: i64,
@@ -355,37 +358,42 @@ impl RunRow {
     pub(super) fn action_evidence(&self) -> Result<Vec<ActionEvidenceRow>, ConnectError> {
         let actions: Vec<ActionEvidenceRow> =
             serde_json::from_str(&self.action_evidence_json).map_err(|_| storage())?;
-        // Until multiple effects are supported, the original single Task intent
-        // and the new durable action slot must agree exactly.
-        match actions.as_slice() {
-            [] if self.condition_outcome != "matched" => Ok(actions),
-            [action]
-                if self.condition_outcome == "matched"
-                    && action.action_number == 1
-                    && action.action_kind == "create_task"
-                    && action.effect_key == self.task_id
-                    && action.intent_json == self.task_intent
-                    && action.attempt_count == self.attempt_count
-                    && action.lease_request_id == self.lease_request_id
-                    && action.lease_until_unix_millis == self.lease_until_unix_millis
-                    && action.next_attempt_at_unix_millis == self.next_attempt_at_unix_millis
-                    && action.due_anchor_millis == self.task_due_anchor_millis
-                    && action.failure_kind == self.failure_kind
-                    && action.last_error_code == self.last_error_code
-                    && (if self.status == "committed" {
-                        action.confirmed_request_id.is_some()
-                            && action.confirmed_request_id == action.receipt_request_id
-                            && action.confirmed_request_id == self.task_request_id
-                    } else {
-                        action.confirmed_request_id.is_none()
-                    }) =>
-            {
-                Ok(actions)
-            }
-            _ => Err(ConnectError::unavailable(
+        let serial = !self.additional_task_id.is_empty();
+        let valid = if self.condition_outcome != "matched" {
+            actions.is_empty() && !serial
+        } else {
+            actions.len() == (if serial { 2 } else { 1 })
+                && actions.iter().enumerate().all(|(index, action)| {
+                    action.action_number as usize == index + 1
+                        && action.action_kind == "create_task"
+                        && action.attempt_count == self.attempt_count
+                        && action.lease_request_id == self.lease_request_id
+                        && action.lease_until_unix_millis == self.lease_until_unix_millis
+                        && action.next_attempt_at_unix_millis == self.next_attempt_at_unix_millis
+                        && action.due_anchor_millis == self.task_due_anchor_millis
+                        && action.failure_kind == self.failure_kind
+                        && action.last_error_code == self.last_error_code
+                        && (action.confirmed_request_id.is_none()
+                            || action.confirmed_request_id == action.receipt_request_id)
+                        && (self.status != "committed" || action.confirmed_request_id.is_some())
+                        && (serial || self.status == "committed" || action.confirmed_request_id.is_none())
+                        && (if index == 0 {
+                            action.effect_key == self.task_id
+                                && action.intent_json == self.task_intent
+                                && (self.status != "committed"
+                                    || action.confirmed_request_id == self.task_request_id)
+                        } else {
+                            action.effect_key == self.additional_task_id
+                                && action.intent_json == self.additional_task_intent
+                        })
+                })
+        };
+        if !valid {
+            return Err(ConnectError::unavailable(
                 "ACTIVITIES_AUTOMATION_ACTION_EVIDENCE_MISMATCH",
-            )),
+            ));
         }
+        Ok(actions)
     }
 
     pub(super) fn condition_evidence(
@@ -434,7 +442,7 @@ impl RunRow {
             "pending" if self.condition_outcome == "unknown" => {
                 Ok(RunDisposition::ConditionUnknown)
             }
-            "pending" if self.receipt_exists == 1 => Ok(RunDisposition::ReconcileReceipt),
+            "pending" if self.reconcile_ready == 1 => Ok(RunDisposition::ReconcileReceipt),
             "pending" if self.failure_kind == "rejected" => Ok(RunDisposition::Failed),
             "pending" if self.source_stale == 1 => Ok(RunDisposition::SourceStale),
             "pending" if self.rule_current != 1 => Ok(RunDisposition::RuleSuperseded),
@@ -867,7 +875,7 @@ pub(super) async fn get(
         db,
         concat!(
             "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
-            "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
+            "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
         ),
@@ -1440,7 +1448,17 @@ pub(super) async fn put(
                 "ACTIVITIES_AUTOMATION_RULE_VERSION_CONFLICT",
             ));
         }
-        return Err(invalid("AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED"));
+        let nodes = draft_actions(&input.draft_actions_json)?;
+        let supported = input.trigger == "interaction_created"
+            && input.approval_mode == "none"
+            && nodes.len() == 1
+            && nodes[0].depends_on.len() == 1
+            && nodes[0].depends_on[0] == "primary"
+            && nodes[0].priority.is_none()
+            && nodes[0].due_after_seconds.is_none();
+        if !supported {
+            return Err(invalid("AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED"));
+        }
     }
     if input.retired && (expected.is_none() || draft_version.is_some()) {
         return Err(invalid("AUTOMATION_RETIRE_EXISTING_RULE_ONLY"));
@@ -1471,11 +1489,11 @@ pub(super) async fn put(
     let sql = if insert {
         concat!(
             "INSERT INTO crm_activity_automation_rules",
-            "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,is_task_assignment_changed,enabled,task_priority,task_subject,assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,",
+            "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,is_task_assignment_changed,enabled,task_priority,task_subject,assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,",
             "due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,schedule_occurrences_json,import_account_id,published_at_unix_nanos,published_after_deal_event_rowid,published_after_case_event_rowid,published_after_health_rowid,published_after_task_receipt_rowid,published_after_import_result_seq,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -1488,7 +1506,7 @@ pub(super) async fn put(
     } else {
         concat!(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
-            "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,retired=?,task_priority=?,task_subject=?,assignee_email=?,owner_team_id=?,action_source_rule_id=?,action_source_version=?,process_metadata_json=?,",
+            "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,retired=?,task_priority=?,task_subject=?,assignee_email=?,owner_team_id=?,action_source_rule_id=?,action_source_version=?,process_metadata_json=?,draft_actions_json=?,",
             "due_after_seconds=?,reminder_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
             "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,approval_escalation_slot=?,approval_escalation_approver=?,approval_escalation_after_seconds=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,schedule_account_id=?,schedule_start_millis=?,schedule_interval_seconds=?,schedule_calendar_frequency=?,schedule_calendar_interval=?,schedule_calendar_count=?,schedule_timezone=?,schedule_local_start=?,schedule_occurrences_json=?,import_account_id=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
@@ -1527,6 +1545,7 @@ pub(super) async fn put(
             JsValue::from_str(&input.action_source_rule_id),
             JsValue::from_f64(input.action_source_version as f64),
             JsValue::from_str(&input.process_metadata_json),
+            JsValue::from_str(&input.draft_actions_json),
             JsValue::from_f64(input.due_after_seconds as f64),
             JsValue::from_f64(input.reminder_after_seconds as f64),
             JsValue::from_str(&input.approval_mode),
@@ -1588,6 +1607,7 @@ pub(super) async fn put(
             JsValue::from_str(&input.action_source_rule_id),
             JsValue::from_f64(input.action_source_version as f64),
             JsValue::from_str(&input.process_metadata_json),
+            JsValue::from_str(&input.draft_actions_json),
             JsValue::from_f64(input.due_after_seconds as f64),
             JsValue::from_f64(input.reminder_after_seconds as f64),
             JsValue::from_str(&input.approval_mode),
@@ -1663,7 +1683,7 @@ pub(super) async fn list_rules(
         db,
         concat!(
             "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
-            "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
+            "CASE WHEN owner_team_id='' THEN assignee_email ELSE '' END AS assignee_email,owner_team_id,action_source_rule_id,action_source_version,process_metadata_json,draft_actions_json,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
         ),
@@ -1709,7 +1729,7 @@ const RUN_SELECT: &str = concat!(
     "a.source_id,a.source_deal_id,a.source_deal_action,a.source_case_id,a.source_health_id,a.source_health_previous_id,a.source_task_assignment_id,a.source_import_job_id,",
     "(SELECT json_object('outcome',e.outcome,'total_rows',e.total_rows,'succeeded_rows',e.succeeded_rows,'invalid_rows',e.invalid_rows,'checkpoint',e.checkpoint) FROM crm_activity_automation_import_results e WHERE e.tenant=a.tenant AND e.job_id=a.source_import_job_id AND e.version=a.source_version) AS import_result_json,",
     "a.source_overdue_task_id,a.source_overdue_episode,a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.manual_initiator_version,a.condition_evidence_json,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
-    "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.task_due_delay_seconds,a.task_due_anchor_millis,a.status,a.requested_by,",
+    "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.additional_task_id,a.additional_task_intent,a.task_due_delay_seconds,a.task_due_anchor_millis,a.status,a.requested_by,",
     "COALESCE((SELECT json_extract(v.state,'$.reminder_after_seconds') FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) AS reminder_after_seconds,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_id') FROM crm_activity_automation_rule_versions v",
@@ -1736,6 +1756,7 @@ const RUN_SELECT: &str = concat!(
     "a.created_at_unix_millis,a.completed_at_unix_millis,",
     "EXISTS(SELECT 1 FROM crm_activity_task_receipts t WHERE t.tenant=a.tenant",
     " AND t.key=a.task_id) AS receipt_exists,",
+    "EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r WHERE r.tenant=a.tenant AND r.run_seq=a.seq) AS reconcile_ready,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r WHERE r.tenant=a.tenant",
     " AND r.rule_id=a.rule_id AND r.version=a.rule_version) AS rule_current,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v WHERE v.tenant=a.tenant",
@@ -2265,6 +2286,12 @@ pub(super) async fn execute_interaction(
             .ok_or_else(|| {
                 ConnectError::failed_precondition("ACTIVITIES_AUTOMATION_NOT_ELIGIBLE")
             })?;
+        let graph = draft_actions(&rule.draft_actions_json)?;
+        let additional = plan
+            .plan_effects(&graph)
+            .map_err(|error| invalid_code(error.code))?
+            .into_iter()
+            .nth(1);
         let condition_outcome = plan.condition_outcome;
         let (wait_until, scheduling_error) =
             scheduled_wait(db, tenant, &rule, now, condition_outcome).await?;
@@ -2285,6 +2312,18 @@ pub(super) async fn execute_interaction(
             reminder_at_unix_nanos: None,
         };
         let snapshot = serde_json::to_string(&input).map_err(|_| storage())?;
+        let (additional_id, additional_intent) = match additional {
+            Some(effect) => {
+                let mut value = serde_json::to_value(&input).map_err(|_| storage())?;
+                value["id"] = json!(effect.task_id.as_str());
+                value["subject"] = json!(effect.subject);
+                (
+                    effect.task_id.as_str().to_owned(),
+                    serde_json::to_string(&value).map_err(|_| storage())?,
+                )
+            }
+            None => (String::new(), String::new()),
+        };
         let evidence = serde_json::to_string(&plan.condition_evidence).map_err(|_| storage())?;
         let write = bind(
             db,
@@ -2292,9 +2331,9 @@ pub(super) async fn execute_interaction(
                 "INSERT INTO crm_activity_automation_runs",
                 "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,interaction_id,task_id,",
                 "task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
-                "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,manual_initiator_version,task_due_delay_seconds)",
+                "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,manual_initiator_version,task_due_delay_seconds,additional_task_id,additional_task_intent)",
                 " SELECT ?,r.id,r.version,s.event_id,'interaction_created',s.source_id,s.source_version,s.source_id,?,?,?,?,'pending',?,?,?,?,?,?,?,?,",
-                " CASE WHEN r.wait_after_seconds>0 OR r.approval_mode<>'none' THEN COALESCE(u.version,0) ELSE 0 END,?",
+                " CASE WHEN r.wait_after_seconds>0 OR r.approval_mode<>'none' OR r.draft_actions_json<>'' THEN COALESCE(u.version,0) ELSE 0 END,?,?,?",
                 " FROM crm_activity_automation_rules r",
                 " JOIN crm_activity_automation_source_events s ON s.tenant=r.tenant",
                 " LEFT JOIN crm_users u ON u.tenant_id=r.tenant AND u.email=? AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'",
@@ -2323,6 +2362,8 @@ pub(super) async fn execute_interaction(
                     .map(JsValue::from_str)
                     .unwrap_or(JsValue::NULL),
                 JsValue::from_f64(plan.due_after_seconds.unwrap_or_default() as f64),
+                JsValue::from_str(&additional_id),
+                JsValue::from_str(&additional_intent),
                 JsValue::from_str(&principal.identity),
                 JsValue::from_str(tenant),
                 JsValue::from_str(rule_id.as_str()),
@@ -2429,9 +2470,28 @@ struct ExecutionContext<'a> {
 // The only difference is the trusted actor supplied to the original Task owner.
 async fn execute_claimed(
     db: &D1Database,
-    row: RunRow,
+    mut row: RunRow,
     context: ExecutionContext<'_>,
 ) -> Result<RunSaved, ConnectError> {
+    if !row.additional_task_id.is_empty() && row.status == "pending" {
+        // Reconcile observed receipts before attempting any new effect.
+        for action in row.action_evidence()? {
+            if action.confirmed_request_id.is_none() && action.receipt_request_id.is_some() {
+                execute_serial_action(db, &row, &action, &context, row.task_due_anchor_millis)
+                    .await?;
+            }
+        }
+        row = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
+            .await?
+            .ok_or_else(storage)?;
+        if row
+            .action_evidence()?
+            .iter()
+            .all(|action| action.confirmed_request_id.is_some())
+        {
+            return commit_serial(db, &row, &context, true).await;
+        }
+    }
     match row.disposition()? {
         RunDisposition::Committed => {
             return Ok(RunSaved {
@@ -2509,6 +2569,23 @@ async fn execute_claimed(
             });
         }
         RunDisposition::RetryReady | RunDisposition::ReconcileReceipt => {}
+    }
+    if !row.additional_task_id.is_empty() {
+        let anchor = acquire_attempt(
+            db,
+            context.tenant,
+            &row,
+            context.actor,
+            context.request_id,
+            context.now,
+        )
+        .await?;
+        for action in row.action_evidence()? {
+            if action.confirmed_request_id.is_none() {
+                execute_serial_action(db, &row, &action, &context, anchor).await?;
+            }
+        }
+        return commit_serial(db, &row, &context, false).await;
     }
     let actions = row.action_evidence()?;
     let action = actions.first().ok_or_else(storage)?;
@@ -2753,6 +2830,168 @@ async fn execute_claimed(
         run: completed,
         replayed: outcome.replayed,
         original_request_id: task_trace,
+    })
+}
+
+/// The bounded serial graph uses the original Task owner and a shared run
+/// lease. Each effect is independently confirmed before advancing.
+async fn execute_serial_action(
+    db: &D1Database,
+    row: &RunRow,
+    action: &ActionEvidenceRow,
+    context: &ExecutionContext<'_>,
+    anchor: i64,
+) -> Result<(), ConnectError> {
+    let mut input: activity_tasks::CreateInput =
+        serde_json::from_str(&action.intent_json).map_err(|_| storage())?;
+    if input.id != action.effect_key {
+        return Err(storage());
+    }
+    if row.task_due_delay_seconds > 0 {
+        input.due_at_unix_nanos = Some(
+            crm_activities::automation::deadline_from_attempt(anchor, row.task_due_delay_seconds)
+                .map_err(|error| invalid_code(error.code))?,
+        );
+    }
+    if row.reminder_after_seconds > 0 {
+        input.reminder_at_unix_nanos = Some(
+            crm_activities::automation::deadline_from_attempt(anchor, row.reminder_after_seconds)
+                .map_err(|error| invalid_code(error.code))?,
+        );
+    }
+    let result = if context.system_actor {
+        activity_tasks::create_automation_typed(
+            input,
+            &action.effect_key,
+            db,
+            context.tenant,
+            context.actor,
+            context.request_id,
+        )
+        .await
+    } else {
+        activity_tasks::create_typed(
+            input,
+            &action.effect_key,
+            db,
+            context.tenant,
+            context.actor,
+            context.request_id,
+        )
+        .await
+    };
+    let outcome = match result {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(error)) => {
+            if action.receipt_request_id.is_none() {
+                let code = task_failure_code(&error);
+                let kind = task_failure_kind(&error);
+                release_attempt(db, context.tenant, row, context.request_id, &code, kind).await?;
+            }
+            return Err(error.connect(context.rpc_method, context.request_id));
+        }
+        Err(_) => {
+            if action.receipt_request_id.is_none() {
+                release_attempt(
+                    db,
+                    context.tenant,
+                    row,
+                    context.request_id,
+                    "AUTOMATION_TASK_OWNER_UNAVAILABLE",
+                    "unknown",
+                )
+                .await?;
+            }
+            return Err(storage());
+        }
+    };
+    if outcome.task.task_id().as_str() != action.effect_key {
+        return Err(storage());
+    }
+    let trace = outcome.original_request_id.ok_or_else(storage)?;
+    let _write = bind(
+        db,
+        concat!(
+            "INSERT INTO crm_activity_automation_action_confirmations",
+            "(tenant,run_seq,action_number,receipt_request_id,confirmed_at_unix_millis)",
+            " VALUES(?,?,?,?,unixepoch('now')*1000) ON CONFLICT DO NOTHING"
+        ),
+        &[
+            JsValue::from_str(context.tenant),
+            JsValue::from_f64(row.seq as f64),
+            JsValue::from_f64(action.action_number as f64),
+            JsValue::from_str(&trace),
+        ],
+    )
+    .map_err(|_| storage())?
+    .run()
+    .await;
+    let fresh = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
+        .await?
+        .ok_or_else(storage)?;
+    if !fresh.action_evidence()?.iter().any(|saved| {
+        saved.action_number == action.action_number
+            && saved.confirmed_request_id.as_deref() == Some(trace.as_str())
+    }) {
+        return Err(ConnectError::unavailable(
+            "AUTOMATION_ACTION_CONFIRMATION_UNCONFIRMED",
+        ));
+    }
+    Ok(())
+}
+
+async fn commit_serial(
+    db: &D1Database,
+    row: &RunRow,
+    context: &ExecutionContext<'_>,
+    replayed: bool,
+) -> Result<RunSaved, ConnectError> {
+    let fresh = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
+        .await?
+        .ok_or_else(storage)?;
+    let actions = fresh.action_evidence()?;
+    if actions.iter().any(|action| action.confirmed_request_id.is_none()) {
+        return Err(ConnectError::unavailable(
+            "AUTOMATION_ACTION_CONFIRMATION_UNCONFIRMED",
+        ));
+    }
+    let trace = actions
+        .first()
+        .and_then(|action| action.confirmed_request_id.clone())
+        .ok_or_else(storage)?;
+    if fresh.status != "committed" {
+        let _write = bind(
+            db,
+            concat!(
+                "UPDATE crm_activity_automation_runs SET status='committed',task_request_id=?,",
+                "completed_at_unix_millis=?,lease_until_unix_millis=0,next_attempt_at_unix_millis=0,",
+                "last_error_code=NULL,failure_kind='' WHERE tenant=? AND seq=? AND status='pending'",
+                " AND cancel_request_id IS NULL AND source_stale=0"
+            ),
+            &[
+                JsValue::from_str(&trace),
+                JsValue::from_f64(js_sys::Date::now()),
+                JsValue::from_str(context.tenant),
+                JsValue::from_f64(row.seq as f64),
+            ],
+        )
+        .map_err(|_| storage())?
+        .run()
+        .await;
+    }
+    let completed = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
+        .await?
+        .ok_or_else(storage)?;
+    if completed.status != "committed" {
+        return Err(ConnectError::unavailable(
+            "AUTOMATION_RUN_RECEIPT_NOT_CONFIRMED",
+        ));
+    }
+    completed.action_evidence()?;
+    Ok(RunSaved {
+        run: completed,
+        replayed,
+        original_request_id: Some(trace),
     })
 }
 
@@ -3273,9 +3512,8 @@ async fn dispatch_tenant(
             "SELECT rule_id,source_event_id FROM crm_activity_automation_runs",
             " WHERE tenant=? AND (source_type IN ('deal_created','task_overdue') OR manual_initiator_version>0)",
             " AND status='pending' AND source_stale=0 AND cancel_request_id IS NULL AND condition_outcome='matched' AND (",
-            " EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
-            "  WHERE t.tenant=crm_activity_automation_runs.tenant",
-            "   AND t.key=crm_activity_automation_runs.task_id)",
+            " EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r",
+            "  WHERE r.tenant=crm_activity_automation_runs.tenant AND r.run_seq=crm_activity_automation_runs.seq)",
             " OR (failure_kind<>'rejected' AND attempt_count<COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_attempt_limit'),0)",
             " FROM crm_activity_automation_rule_versions v WHERE v.tenant=crm_activity_automation_runs.tenant",
             " AND v.rule_id=crm_activity_automation_runs.rule_id AND v.version=crm_activity_automation_runs.rule_version),5)",
@@ -4308,9 +4546,9 @@ async fn acquire_attempt(
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g",
             " WHERE g.tenant=crm_activity_automation_runs.tenant AND g.run_seq=crm_activity_automation_runs.seq",
             " AND g.gate_status<>'ready')",
-            " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
+            " AND (additional_task_id<>'' OR NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
             " WHERE t.tenant=crm_activity_automation_runs.tenant",
-            " AND t.key=crm_activity_automation_runs.task_id)"
+            " AND t.key=crm_activity_automation_runs.task_id))"
         ),
         &[
             JsValue::from_f64((now / 1_000_000) as f64),
@@ -4367,9 +4605,9 @@ async fn release_attempt(
             "last_error_code=?,failure_kind=?,next_attempt_at_unix_millis=unixepoch('now')*1000+(?<<(attempt_count-1))",
             " WHERE tenant=? AND rule_id=? AND source_event_id=? AND status='pending'",
             " AND lease_request_id=? AND cancel_request_id IS NULL",
-            " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
+            " AND (additional_task_id<>'' OR NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
             " WHERE t.tenant=crm_activity_automation_runs.tenant",
-            " AND t.key=crm_activity_automation_runs.task_id)"
+            " AND t.key=crm_activity_automation_runs.task_id))"
         ),
         &[
             JsValue::from_str(error_code),

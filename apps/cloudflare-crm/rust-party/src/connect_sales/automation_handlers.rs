@@ -357,6 +357,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
             draft,
         )
         .await?;
+        if !preview.draft {
+            hypothetical_actions = automation::draft_actions(&preview.rule.draft_actions_json)?;
+        }
         use auto_wire::AutomationSimulationEligibility as Eligibility;
         let eligibility = if !preview.rule.enabled {
             Eligibility::AUTOMATION_SIMULATION_ELIGIBILITY_RULE_DISABLED
