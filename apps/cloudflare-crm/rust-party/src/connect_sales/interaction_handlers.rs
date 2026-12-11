@@ -187,7 +187,10 @@ impl interaction_wire::InteractionService for InteractionV2Service {
             if root.kind != crm_activities::interactions::InteractionKind::Note
                 || root.account_id != input.account_id
                 || root.deal_id.as_deref().unwrap_or_default() != input.deal_id
-                || root.collaboration.as_ref().is_some_and(|value| !value.reply_to_id.is_empty())
+                || root
+                    .collaboration
+                    .as_ref()
+                    .is_some_and(|value| !value.reply_to_id.is_empty())
             {
                 return Err(ConnectError::invalid_argument(
                     "ACTIVITIES_NOTE_ROOT_SCOPE_INVALID",

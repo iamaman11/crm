@@ -192,11 +192,16 @@ pub(super) async fn create(
             let root = get_visible(db, actor, &value.reply_to_id)
                 .await
                 .map_err(uncertain)?
-                .ok_or_else(|| rejected("ACTIVITIES_NOTE_ROOT_NOT_FOUND", ErrorCategory::NotFound))?;
+                .ok_or_else(|| {
+                    rejected("ACTIVITIES_NOTE_ROOT_NOT_FOUND", ErrorCategory::NotFound)
+                })?;
             if root.kind != InteractionKind::Note
                 || root.account_id != item.account_id
                 || root.deal_id != item.deal_id
-                || root.collaboration.as_ref().is_some_and(|c| !c.reply_to_id.is_empty())
+                || root
+                    .collaboration
+                    .as_ref()
+                    .is_some_and(|c| !c.reply_to_id.is_empty())
             {
                 return Err(rejected(
                     "ACTIVITIES_NOTE_ROOT_SCOPE_INVALID",
@@ -313,7 +318,7 @@ pub(super) async fn list(
             "FROM crm_activity_interactions AS i ",
             "WHERE i.tenant=? AND {} AND (?='' OR i.account_id=?) AND (?='' OR i.deal_id=?) ",
             "AND (?=0 OR json_extract(i.state,'$.collaboration.mentioned_member')=?) ",
-            "AND (?='' OR i.id=? OR json_extract(i.state,'$.collaboration.reply_to_id')=?) ",
+            "AND (?='' OR (COALESCE(i.deal_id,'')=? AND (i.id=? OR json_extract(i.state,'$.collaboration.reply_to_id')=?))) ",
             "AND (?='' OR i.occurred_at_key<? OR (i.occurred_at_key=? AND i.id<?)) ",
             "ORDER BY i.occurred_at_key DESC,i.id DESC LIMIT ?"
         ),
@@ -332,6 +337,7 @@ pub(super) async fn list(
             JsValue::from_f64(if mentioned_to_me { 1.0 } else { 0.0 }),
             JsValue::from_str(&actor.identity),
             JsValue::from_str(thread_root_id),
+            JsValue::from_str(deal_id),
             JsValue::from_str(thread_root_id),
             JsValue::from_str(thread_root_id),
             JsValue::from_str(&after_time),

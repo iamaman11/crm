@@ -38,6 +38,7 @@ import {verifyServiceDepthUpgrade} from "./service-depth-upgrade.mts";
 import {verifyServiceRoutingUpgrade} from "./service-routing-upgrade.mts";
 import {verifyRecentInteractions} from "./interaction-recent.mts";
 import {verifyInteractions} from "./interactions.mts";
+import {verifyNoteCollaboration} from "./note-collaboration.mts";
 import {verifyAutomation} from "./automation.mts";
 import {verifyAutomationApprovals} from "./automation-approvals.mts";
 import {verifyEnrichment} from "./enrichment.mts";
@@ -515,5 +516,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   // Preserve all preceding acceptance assertions and the final compiled RPC
   // coverage check; do not erase or hide any committed schedule evidence.
   await verifyProjectsFieldWork({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,base,sourceSha,runScheduled});
+  await verifyNoteCollaboration({dispatch:rpcFetch,sql,jwt,admin,viewer,tenantB,base,sourceSha});
 
 });
