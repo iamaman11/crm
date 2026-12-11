@@ -34,11 +34,7 @@ impl<'a> NameSearch<'a> {
         })
     }
 
-    pub(super) fn append_filter(
-        &self,
-        query: &mut String,
-        params: &mut Vec<JsValue>,
-    ) -> Result<()> {
+    pub(super) fn append_filter(&self, query: &mut String, params: &mut Vec<JsValue>) -> Result<()> {
         if self.literal.is_empty() {
             return Ok(());
         }
