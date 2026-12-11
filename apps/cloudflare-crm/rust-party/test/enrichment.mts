@@ -881,7 +881,23 @@ export async function verifyEnrichment({dispatch,sql,admin,viewer,tenantB,knownS
    enrichmentRequestId:applicationRequestId,applicationReceiptIdempotencyKey:applyInput.precondition.idempotencyKey})).body;
  assert.equal(recoveredApplication.confirmedApplication?.attemptId,applicationResult.application.attemptId);
  assert.equal(recoveredApplication.confirmedApplicationMutation?.originalRequestId,applicationResult.receipt?.originalRequestId);
- assert.equal(recoveredApplication.responseEvidence?.suggestions[0]?.application?.resultingPartyVersion,2n);
+ const appliedEvidence=recoveredApplication.responseEvidence;
+ const appliedSuggestion=appliedEvidence?.suggestions[0];
+ assert.equal(appliedSuggestion?.application?.resultingPartyVersion,2n);
+ assert.equal(appliedEvidence?.providerReceiptId,applicationReceiptId);
+ assert.equal(appliedSuggestion?.suggestionId,applicationSuggestionId);
+ assert.equal(appliedSuggestion?.proposedDisplayName,appliedOwner?.displayName);
+ assert.equal(appliedSuggestion?.providerProfileVersionId,applicationDraft.providerProfileVersionId);
+ assert.equal(appliedSuggestion?.purposeCode,applicationPolicy.purpose_code);
+ assert.equal(appliedSuggestion?.legalBasisCode,applicationPolicy.legal_basis_code);
+ assert.equal(appliedSuggestion?.legalBasisCode,"consent.affirmative");
+ assert.equal(appliedSuggestion?.permittedUseClass,applicationSuggestion.permitted_use_class);
+ assert.equal(appliedSuggestion?.licenseId,applicationSuggestion.license_id);
+ assert.ok(appliedSuggestion?.observedAt&&appliedEvidence?.retrievedAt);
+ assert.equal(Number(appliedSuggestion.observedAt.seconds)*1000+appliedSuggestion.observedAt.nanos/1000000,applicationAt);
+ assert.equal(Number(appliedEvidence.retrievedAt.seconds)*1000+appliedEvidence.retrievedAt.nanos/1000000,applicationAt);
+ console.log(JSON.stringify({event:"crm.native-w10c-enrichment-applied-provenance",result:"PASS",original_source:true,
+   observation_time:true,recorded_purpose_and_basis:true,permitted_use:true,applied_owner_version:true,external_provider:false}));
  assert.deepEqual(await applicationCounts(),afterApplication);
  await sendFixtureRpc(dispatch,methods.getEnrichmentDraft,tenantB,{
    enrichmentRequestId:applicationRequestId,applicationReceiptIdempotencyKey:applyInput.precondition.idempotencyKey},404);

@@ -1004,6 +1004,22 @@ impl Suggestion {
         &self.proposed_value
     }
 
+    pub const fn observed_at_unix_ms(&self) -> u64 {
+        self.observed_at_unix_ms
+    }
+
+    pub fn purpose_code(&self) -> &str {
+        &self.purpose_code
+    }
+
+    pub fn legal_basis_code(&self) -> &str {
+        &self.legal_basis_code
+    }
+
+    pub fn permitted_use_class(&self) -> &str {
+        &self.permitted_use_class
+    }
+
     /// The original value has been removed by the Privacy owner. The
     /// immutable identity and digest still bind previous reviews and effects.
     pub fn privacy_minimized(&self) -> bool {

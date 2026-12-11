@@ -3136,6 +3136,12 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await appliedFixture.getByRole("button",{name:"Перепроверить исходные данные",exact:true}).click();
    await expect(appliedFixture).toContainText("Текущее имя: Verified fixture name");
    await expect(appliedFixture).toContainText("Применено к участнику · версия 2");
+   await expect(appliedFixture).toContainText("Источник: профиль провайдера");
+   await expect(appliedFixture).toContainText("наблюдение:");
+   await expect(appliedFixture).toContainText("Зафиксированная цель: customer_profile_enrichment");
+   await expect(appliedFixture).toContainText("основание: consent.affirmative");
+   await expect(appliedFixture).toContainText("разрешённое использование:");
+   await expect(appliedFixture).toContainText("Исторические сведения о разрешении не означают разрешение на новую обработку.");
    await expect(appliedFixture.getByRole("button",{name:"Применить к участнику",exact:true})).toHaveCount(0);
    assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),beforeApplicationRead);
    checkpoint("W8 Enrichment actual Party application evidence after browser reload");

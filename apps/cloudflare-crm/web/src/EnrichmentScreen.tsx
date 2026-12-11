@@ -242,6 +242,11 @@ export function EnrichmentScreen({initialPartyId=""}:{initialPartyId?:string}={}
             {!evidence.targetVersionMatches&&<p>Исходная версия изменилась. Автоматическое применение невозможно.</p>}
             {evidence.suggestions.map(s=><div key={s.suggestionId}>
               <p>Предложение: {s.privacyMinimized?"Значение удалено по обращению о данных":s.proposedDisplayName}</p>
+              {!s.privacyMinimized&&<>
+                <p>Источник: профиль провайдера {s.providerProfileVersionId||"Не установлен"} · наблюдение: {dateText(s.observedAt)}</p>
+                <p>Зафиксированная цель: {s.purposeCode||"Не установлена"} · основание: {s.legalBasisCode||"Не установлено"} · разрешённое использование: {s.permittedUseClass||"Не установлено"}</p>
+                <p>Исторические сведения о разрешении не означают разрешение на новую обработку.</p>
+              </>}
               <p>Лицензия: {s.licenseId}{s.confidenceBasisPoints!==undefined&&` · уверенность ${s.confidenceBasisPoints/100}%`}</p>
               <p>{s.fresh?"Актуально":"Не актуально"} · срок актуальности: {dateText(s.freshUntil)}</p>
               {s.review&&<p>{s.review.kind===EnrichmentReviewKind.ACCEPTED?"Принято сотрудником":"Отклонено"} · версия решения {s.review.version.toString()} · {dateText(s.review.decidedAt)}{!s.review.effective?" · срок решения истёк":""}</p>}

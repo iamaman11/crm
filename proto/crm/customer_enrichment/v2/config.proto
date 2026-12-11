@@ -296,6 +296,12 @@ message EnrichmentSuggestionComparison {
   EnrichmentReviewEvidence review = 8;
   EnrichmentApplicationEvidence application = 9;
   bool privacy_minimized = 10;
+  // Immutable provenance of this suggestion, not a current grant to execute again.
+  string provider_profile_version_id = 11;
+  google.protobuf.Timestamp observed_at = 12;
+  string purpose_code = 13;
+  string legal_basis_code = 14;
+  string permitted_use_class = 15;
 }
 
 message EnrichmentResponseEvidence {
