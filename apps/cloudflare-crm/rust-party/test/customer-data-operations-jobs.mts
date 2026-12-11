@@ -1427,6 +1427,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   const headerOnlyArtifact="cdo-export-artifact-"+createHash("sha256").update(headerOnlyId).digest("hex");
   const headerRecord=boundChunks[0];assert.ok(headerRecord);
   assert.ok(typeof headerRecord.chunk_sha256==="string"&&typeof headerRecord.chunk_hex==="string"&&typeof headerRecord.size_bytes==="number");
+  assert.ok(Number.isSafeInteger(headerRecord.size_bytes)&&headerRecord.size_bytes>0);
   const [selected]=await sql("SELECT party_resource_version FROM crm_customer_data_export_selection WHERE tenant=? AND job_id=?",tenant,boundExportId);
   assert.ok(selected&&typeof selected.party_resource_version==="number"&&Number.isSafeInteger(selected.party_resource_version));
   const u64=(value:bigint)=>{const bytes=Buffer.alloc(8);bytes.writeBigUInt64BE(value);return bytes;};
@@ -1442,7 +1443,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   const manifest=domainDigest("crm.customer-data-operations.party-export-selection-manifest/v1",
     idBytes,u64(1n),u32(1),Buffer.from(own.party_id),u64(BigInt(selected.party_resource_version)));
   await sql("INSERT INTO crm_customer_data_export_jobs(tenant,id,state,status,version,actor,idem_key,idem_digest,request_id) "+
-    "SELECT tenant,?,json_set(state,'$.job_id',?,'$.selection.manifest_sha256',?,'$.artifact.file_id',?,'$.artifact.content_sha256',?,'$.artifact.size_bytes',?,'$.reconciliation.emitted_rows',0,'$.reconciliation.excluded_version_changed',1),status,version,actor,?,?,? FROM crm_customer_data_export_jobs WHERE tenant=? AND id=?",
+    "SELECT tenant,?,json_set(state,'$.job_id',?,'$.selection.manifest_sha256',?,'$.artifact.file_id',?,'$.artifact.content_sha256',?,'$.artifact.size_bytes',CAST(? AS INTEGER),'$.reconciliation.emitted_rows',0,'$.reconciliation.excluded_version_changed',1,'$.reconciliation.redacted_fields',0),status,version,actor,?,?,? FROM crm_customer_data_export_jobs WHERE tenant=? AND id=?",
     headerOnlyId,headerOnlyId,manifest,headerOnlyArtifact,headerRecord.chunk_sha256,headerRecord.size_bytes,
     headerOnlyId+"-historical",createHash("sha256").update(headerOnlyId+"-historical").digest("hex"),headerOnlyId+"-historical",tenant,boundExportId);
   await sql("INSERT INTO crm_customer_data_export_selection(tenant,job_id,manifest_position,party_id,party_resource_version,state) "+
@@ -1453,6 +1454,17 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     headerOnlyId,outcomeId,headerOnlyId,tenant,boundExportId);
   await sql("INSERT INTO crm_customer_data_export_chunks(tenant,job_id,chunk_index,chunk_sha256,chunk_hex,size_bytes) VALUES(?,?,?,?,?,?)",
     tenant,headerOnlyId,0,headerRecord.chunk_sha256,headerRecord.chunk_hex,headerRecord.size_bytes);
+  // D1 binds JavaScript numbers as numeric values; JSON persistence requires
+  // a canonical integer token, not a REAL such as 42.0. Keep nanosecond
+  // timestamps in SQL, avoiding a lossy JS JSON parse/stringify round trip.
+  const [headerState]=await sql("SELECT json_type(state,'$.artifact.size_bytes') AS size_type,"+
+    "json_extract(state,'$.artifact.size_bytes') AS size_bytes,"+
+    "json_extract(state,'$.reconciliation.emitted_rows') AS emitted,"+
+    "json_extract(state,'$.reconciliation.excluded_version_changed') AS excluded,"+
+    "json_extract(state,'$.reconciliation.redacted_fields') AS redacted "+
+    "FROM crm_customer_data_export_jobs WHERE tenant=? AND id=?",tenant,headerOnlyId);
+  assert.deepEqual(headerState,{size_type:"integer",size_bytes:headerRecord.size_bytes,emitted:0,excluded:1,redacted:0});
+  console.log(JSON.stringify({event:"crm.native-w10c-header-only-fixture",canonical_integer:true,reconciled:true}));
   const headerJob=(await fixtureRpc(dispatch,exportMethods.getPartyExportJob,admin,{exportJobId:headerOnlyId})).body.exportJob;
   assert.ok(headerJob);assert.equal(headerJob.artifactId,headerOnlyArtifact);assert.equal(headerJob.chunkCount,1);
   assert.equal(await readCsv(headerOnlyId,1),Buffer.from(headerRecord.chunk_hex,"hex").toString("utf8"));
