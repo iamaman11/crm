@@ -143,6 +143,11 @@ enum Event<'a> {
         d1_rows_read: Option<usize>,
         d1_duration_ms: Option<f64>,
     },
+    #[serde(rename = "crm.native.privacy.completion.write_failure")]
+    PrivacyCompletionWriteFailure {
+        request_id: &'a str,
+        reason: &'static str,
+    },
     #[serde(rename = "crm.native.mutation.outcome")]
     Mutation {
         operation: &'static str,
@@ -169,6 +174,63 @@ fn emit(event: Event<'_>) {
     // Closed event shapes: no SQL, request payload, identity, credentials or
     // raw provider error are accepted by this production logging boundary.
     worker::console_log!("{}", serde_json::json!(event));
+}
+
+// Only fixed guard codes cross the diagnostic boundary. Never emit the
+// raw SQLite/Worker error (it may contain tenant data or SQL bindings).
+fn privacy_completion_failure_reason(message: &str) -> &'static str {
+    const GUARDS: &[&str] = &[
+        "EXPORT_ROW_PRIVACY_CASE_INVALID",
+        "EXPORT_ROW_PRIVACY_EVIDENCE_INVALID",
+        "EXPORT_ROW_PRIVACY_COMPLETION_REQUIRED",
+        "EXPORT_ROW_PRIVACY_EVIDENCE_UNCONFIRMED",
+        "EXPORT_ROW_PRIVACY_STAGE_UNCONFIRMED",
+        "EXPORT_ROW_PRIVACY_CHUNK_UNCONFIRMED",
+        "EXPORT_ROW_PRIVACY_ARTIFACT_UNCONFIRMED",
+        "CUSTOMER_DATA_EXPORT_STAGE_IMMUTABLE",
+        "CUSTOMER_DATA_EXPORT_CHUNK_IMMUTABLE",
+        "SOURCE_PRIVACY_CASE_INVALID",
+        "SOURCE_PRIVACY_CONTENT_CHANGED",
+        "SOURCE_PRIVACY_JOB_EVIDENCE_INVALID",
+        "SOURCE_PRIVACY_ALIAS_EVIDENCE_INVALID",
+        "SOURCE_PRIVACY_COMPLETION_REQUIRED",
+        "SOURCE_PRIVACY_EVIDENCE_UNCONFIRMED",
+        "SOURCE_PRIVACY_ROWS_UNCONFIRMED",
+        "SOURCE_PRIVACY_CHUNKS_UNCONFIRMED",
+        "CUSTOMER_DATA_SOURCE_CHUNK_IMMUTABLE",
+        "CUSTOMER_DATA_SOURCE_PRIVACY_STALE",
+        "CUSTOMER_DATA_EXPORT_PRIVACY_STALE",
+        "FIXTURE_IMPORT_MINIMIZE_ABORT",
+        "FIXTURE_SOURCE_MINIMIZE_ABORT",
+        "FIXTURE_HEADER_DISPOSE_ABORT",
+    ];
+    for &code in GUARDS {
+        if message.contains(code) {
+            return code;
+        }
+    }
+    if message.contains("FOREIGN KEY constraint failed") {
+        "D1_FOREIGN_KEY_CONSTRAINT"
+    } else if message.contains("CHECK constraint failed") {
+        "D1_CHECK_CONSTRAINT"
+    } else if message.contains("UNIQUE constraint failed") {
+        "D1_UNIQUE_CONSTRAINT"
+    } else if message.contains("NOT NULL constraint failed") {
+        "D1_NOT_NULL_CONSTRAINT"
+    } else if message.contains("no such column") {
+        "D1_COLUMN_NOT_FOUND"
+    } else if message.contains("too large") || message.contains("too complex") {
+        "D1_STATEMENT_LIMIT"
+    } else {
+        "D1_WRITE_FAILURE_UNCLASSIFIED"
+    }
+}
+
+pub(super) fn privacy_completion_write_failure(request_id: &str, error: &worker::Error) {
+    emit(Event::PrivacyCompletionWriteFailure {
+        request_id,
+        reason: privacy_completion_failure_reason(&error.to_string()),
+    });
 }
 
 pub(super) fn request(
@@ -548,6 +610,34 @@ mod tests {
             assert_eq!(error.code, expected);
             assert_eq!(error.message.as_deref(), Some("TYPED_CODE"));
         }
+    }
+
+    #[test]
+    fn privacy_completion_failure_diagnostic_is_closed_and_correlated() {
+        let reason = privacy_completion_failure_reason(
+            "D1_ERROR: SOURCE_PRIVACY_ALIAS_EVIDENCE_INVALID: private-fixture",
+        );
+        let value = serde_json::to_value(Event::PrivacyCompletionWriteFailure {
+            request_id: "request-1",
+            reason,
+        })
+        .unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "event": "crm.native.privacy.completion.write_failure",
+                "request_id": "request-1",
+                "reason": "SOURCE_PRIVACY_ALIAS_EVIDENCE_INVALID"
+            })
+        );
+        assert_eq!(
+            privacy_completion_failure_reason("CHECK constraint failed: private-fixture"),
+            "D1_CHECK_CONSTRAINT"
+        );
+        assert_eq!(
+            privacy_completion_failure_reason("private-fixture"),
+            "D1_WRITE_FAILURE_UNCLASSIFIED"
+        );
     }
 
     #[test]

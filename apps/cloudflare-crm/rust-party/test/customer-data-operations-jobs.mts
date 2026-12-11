@@ -1498,7 +1498,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   const originalSourceRef="import-source-row-"+createHash("sha256").update(JSON.stringify([
     "customer-data-import-source-row/v1",tenant,job.importJobId,1])).digest("hex");
   const receiptsBefore=await sql("SELECT * FROM crm_customer_data_operation_receipts WHERE tenant=? ORDER BY key",tenant);
-  await sql("CREATE TRIGGER fixture_fail_import_minimize BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.import.row.privacy.minimize' BEGIN SELECT RAISE(ABORT,'fixture atomic failure'); END");
+  await sql("CREATE TRIGGER fixture_fail_import_minimize BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.import.row.privacy.minimize' BEGIN SELECT RAISE(ABORT,'FIXTURE_IMPORT_MINIMIZE_ABORT'); END");
   try{
     assert.ok((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,finish)).status>=400);
     assert.deepEqual(await rows(),before);
@@ -1512,7 +1512,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   assert.deepEqual(await sourceRows(),sourceBefore);
   assert.deepEqual(await sql("SELECT * FROM crm_privacy_source_dispositions WHERE tenant=?",tenant),[]);
   // Fault at the new original source owner audit must roll back *all* effects.
-  await sql("CREATE TRIGGER fixture_fail_source_minimize BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.import.source_row.privacy.minimize' BEGIN SELECT RAISE(ABORT,'fixture atomic failure'); END");
+  await sql("CREATE TRIGGER fixture_fail_source_minimize BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.import.source_row.privacy.minimize' BEGIN SELECT RAISE(ABORT,'FIXTURE_SOURCE_MINIMIZE_ABORT'); END");
   try{
     assert.ok((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,finish)).status>=400);
     assert.deepEqual(await sourceRows(),sourceBefore);
@@ -1521,7 +1521,7 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
     assert.deepEqual(await sql("SELECT * FROM crm_privacy_source_row_dispositions WHERE tenant=?",tenant),[]);
     assert.deepEqual(await sql("SELECT * FROM crm_privacy_export_row_dispositions WHERE tenant=?",tenant),[]);
   }finally{await sql("DROP TRIGGER fixture_fail_source_minimize");}
-  await sql("CREATE TRIGGER fixture_fail_header_dispose BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.export.header.privacy.dispose' BEGIN SELECT RAISE(ABORT,'fixture atomic failure'); END");
+  await sql("CREATE TRIGGER fixture_fail_header_dispose BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.export.header.privacy.dispose' BEGIN SELECT RAISE(ABORT,'FIXTURE_HEADER_DISPOSE_ABORT'); END");
   try{
     assert.ok((await fixtureRpcError(dispatch,privacy.finishPrivacyCase,admin,finish)).status>=400);
     assert.deepEqual(await sql("SELECT * FROM crm_customer_data_export_chunks WHERE tenant=? AND job_id=?",tenant,headerOnlyId),headerChunks);

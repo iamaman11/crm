@@ -4436,6 +4436,9 @@ pub(super) async fn finish_privacy_case(
     )?
     .run()
     .await;
+    if let Err(error) = &write {
+        super::diagnostics::privacy_completion_write_failure(input.trace, error);
+    }
     let lookup = || finish_replay(db, tenant, &input, &hash);
     match super::d1_write::confirm(
         write,
