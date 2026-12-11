@@ -3982,6 +3982,39 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByLabel("Дата рабочего дня",{exact:true})).toHaveValue("2026-11-23");
    await reloadDocument();
    await workdayRecent.getByText(accountNote,{exact:true}).waitFor();
+   const recentMethod=InteractionService.method.listInteractions;
+   const recentReply=await page.request.post(base+fixtureRpcPath(recentMethod),{
+     headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+     data:Buffer.from(encodeFixtureRpcInput(recentMethod,{accountId,page:{pageSize:25}}))});
+   assert.equal(recentReply.status(),200);
+   const originalInteractions=decodeFixtureRpcOutput(recentMethod,new Uint8Array(await recentReply.body())).interactions;
+   const originalNote=originalInteractions.find(item=>item.text===accountNote);
+   const originalCall=originalInteractions.find(item=>item.text===laterCall);
+   assert.ok(originalNote&&originalCall&&originalNote.accountId===accountId&&originalCall.dealId===dealId);
+   for(const original of [originalNote,originalCall]){
+     const row=workdayRecent.getByRole("listitem").filter({has:page.getByText(original.text,{exact:true})});
+     const link=row.getByRole("link",{name:"Открыть исходное взаимодействие",exact:true});
+     await expect(link).toHaveAttribute("href","#accounts/"+accountId+"?interactionId="+encodeURIComponent(original.interactionId));
+     await link.click();
+     const detail=page.getByRole("region",{name:original===originalNote?"Выбранная заметка":"Исходное взаимодействие",exact:true});
+     await expect(detail.getByText("ID: "+original.interactionId,{exact:true})).toBeVisible();
+     await expect(detail.getByText(original.text,{exact:true})).toBeVisible();
+     await reloadDocument();
+     await expect(detail.getByText("ID: "+original.interactionId,{exact:true})).toBeVisible();
+     if(original===originalCall){
+       const originalDealLink=detail.getByRole("link",{name:"Связанная сделка",exact:true});
+       await expect(originalDealLink).toHaveAttribute("href","#sales/"+dealId);
+       await originalDealLink.click();
+       await page.getByRole("heading",{name:"Карточка сделки",exact:true}).waitFor();
+       await page.goBack();
+       await expect(detail.getByText("ID: "+original.interactionId,{exact:true})).toBeVisible();
+     }
+     await page.goBack();
+     await page.getByRole("heading",{name:"Рабочий день",exact:true}).waitFor();
+     await expect(page.getByLabel("Дата рабочего дня",{exact:true})).toHaveValue("2026-11-23");
+     await workdayRecent.getByText(accountNote,{exact:true}).waitFor();
+   }
+   checkpoint("W10C F03-05 exact original note and call from Workday, linked Deal, Back/reload");
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
      workdayReadAudit,"SK-06 workday Task/Interaction reads and Back/reload must not write audit");
    await page.screenshot({path:resolve(directory,"crm-workday.png"),fullPage:true});

@@ -113,18 +113,31 @@ export function InteractionTimeline({accountId,dealId="",threadRootId=""}:{accou
   </section>;
 }
 
-/** Direct link always re-reads the exact original note and then its root. */
+/** Direct link re-reads the exact original interaction; only notes have a discussion. */
 export function InteractionThread({accountId,interactionId}:{accountId:string;interactionId:string}){
   const query=useQuery(useCallback((signal:AbortSignal)=>api.interactions.getInteraction({interactionId},{signal}),[interactionId]));
   const item=!query.busy&&!query.error&&!query.stale?query.data?.interaction:undefined;
-  const note=item?.accountId===accountId&&item.kind===InteractionKind.NOTE?item:undefined;
+  const selected=item?.accountId===accountId?item:undefined;
+  const note=selected?.kind===InteractionKind.NOTE?selected:undefined;
+  const other=selected&&selected.kind!==InteractionKind.NOTE?selected:undefined;
   return <>
-    <PageHeader title="Обсуждение заметки" description="Исходная заметка и ответы из истории клиента."/>
+    <PageHeader title={other?"Карточка взаимодействия":"Обсуждение заметки"}
+      description={other?"Исходная запись из истории клиента.":"Исходная заметка и ответы из истории клиента."}/>
     <p><a href={accountHref(accountId)}>К карточке клиента</a></p>
-    <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload().catch(()=>{})}>Обновить обсуждение</Button>
+    <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload().catch(()=>{})}>{other?"Обновить взаимодействие":"Обновить обсуждение"}</Button>
     <QueryNotice query={{...query,stale:false}}/>
-    {item&&!note&&<p role="alert">Заметка не относится к этой карточке или недоступна для обсуждения.</p>}
+    {item&&!selected&&<p role="alert">Заметка не относится к этой карточке или недоступна для обсуждения.</p>}
+    {other&&<section aria-label="Исходное взаимодействие">
+      <h3>{label(other.kind)}</h3>
+      <p>ID: {other.interactionId}</p>
+      <p>Время события: {dateText(other.occurredAt)}</p>
+      {other.telegramSource?<p>{other.telegramSource.inbound?"Входящее сообщение":"Ответ принят Telegram"} · <a href={telegramHref({conversationId:other.telegramSource.conversationId})}>Открыть переписку</a></p>:<p>{other.text}</p>}
+      <p>Автор: {other.author} · записано: {dateText(other.recordedAt)}</p>
+      {other.dealId&&<p><a href={dealHref(other.dealId)}>Связанная сделка</a></p>}
+    </section>}
     {note&&<><section aria-label="Выбранная заметка"><h3>Выбранная заметка</h3><p>{note.text}</p>
+      <p>ID: {note.interactionId}</p>
+      <p>Время события: {dateText(note.occurredAt)}</p>
       <p>Автор: {note.author} · {dateText(note.recordedAt)}</p>
       {note.collaboration?.mentionedMember&&<p>Упомянут: {note.collaboration.mentionedMember}</p>}
       {note.dealId&&<p><a href={dealHref(note.dealId)}>Связанная сделка</a></p>}</section>

@@ -4,7 +4,7 @@ import {InteractionKind,TaskStatus,AppointmentStatus,MemberRole} from "@ultimate
 import type {Task} from "@ultimate-crm/client/cloudflare";
 import {api,dateText,timestamp} from "./api";
 import {useQuery,QueryNotice} from "./hooks";
-import {accountHref,dealHref,taskHref,workdayHref,fieldWorkHref} from "./routes";
+import {accountHref,dealHref,taskHref,workdayHref,fieldWorkHref,interactionHref} from "./routes";
 import {navigateTo} from "./navigation";
 import {allTeams} from "./teamCatalog";
 import {ownerWire,ownerValue,ownerChoices} from "./ownerCatalog";
@@ -81,6 +81,7 @@ function RecentInteractions() {
     <ul>{items.map(item=><li key={item.interactionId}>
       <strong>{interactionKind(item.kind)}</strong>{" · "}{dateText(item.occurredAt)}
       <p>{item.text}</p>
+      <p><a href={interactionHref(item.accountId,item.interactionId)}>Открыть исходное взаимодействие</a></p>
       <p>Клиент: <a href={accountHref(item.accountId)}>
         {current?.accountNames[item.accountId]||"Открыть клиента"}
       </a>{item.dealId?<> · <a href={dealHref(item.dealId)}>Связанная сделка</a></>:null}
