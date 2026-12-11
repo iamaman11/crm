@@ -1236,7 +1236,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [draftVersion,setDraftVersion]=useState<bigint>();
   const [draftCursor,setDraftCursor]=useState("");
   const [subject,setSubject]=useState("");
-  const [processText,setProcessText]=useState("");
+  const [processTextValue,setProcessTextValue]=useState("");
   const [processNumber,setProcessNumber]=useState("");
   const [actionSource,setActionSource]=useState<ActionSource>();
   const [taskPriority,setTaskPriority]=useState(TaskPriority.HIGH);
@@ -1362,7 +1362,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setEscalationSlot("0");setEscalationApprover("");setEscalationAfter("3600");
   };
   const reset=()=>{
-    setProcessText("");setProcessNumber("");
+    setProcessTextValue("");setProcessNumber("");
     setActionSource(undefined);setEditing(undefined);setDraftId(newId());setDraftVersion(undefined);setSubject("");setTaskPriority(TaskPriority.HIGH);setAssignee("");
     setDelay("0");setReminderDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
     setScheduleAccount(initialScheduleAccountId);setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");setScheduleTimezone("");setScheduleLocalStart("");
@@ -1370,7 +1370,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   };
   const beginEdit=(rule:AutomationRule,mode:"edit"|"clone"|"restore"="edit",current:AutomationRule=rule)=>{
     setDraftVersion(undefined);
-    setProcessText(rule.processMetadata?.textLabel===processTextLabel?rule.processMetadata?.textValue??"":"");
+    setProcessTextValue(rule.processMetadata?.textLabel===processTextLabel?rule.processMetadata?.textValue??"":"");
     setProcessNumber(rule.processMetadata?.numberLabel===processNumberLabel?rule.processMetadata?.numberValue?.toString()??"":"");
     setEditing(mode==="clone"?undefined:current);setDraftId(mode==="clone"?newId():current.ruleId);setSubject(rule.taskSubject);setTaskPriority(rule.taskPriority||TaskPriority.HIGH);
     setActionSource(rule.actionSourceRuleId?{ruleId:rule.actionSourceRuleId,version:rule.actionSourceVersion}:undefined);
@@ -1571,7 +1571,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             void ruleMutation.reportError(new Error(tr("Календарный интервал: 1–120, количество дат: 1–256.")));
             return;
           }
-          if((processTextLabel&&(!processText.trim()||processText.trim().length>240))||
+          if((processTextLabel&&(!processTextValue.trim()||processTextValue.trim().length>240))||
             (processNumberLabel&&(!/^\d{1,7}$/.test(processNumber)||Number(processNumber)>1_000_000))){
             void ruleMutation.reportError(new Error("Заполните допустимые дополнительные поля процесса."));
             return;
@@ -1580,7 +1580,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           const input:RuleDraftInput={
             ruleId:id,trigger,enabled,
             ...(workspace&&(processTextLabel||processNumberLabel)?{processMetadata:{
-              workspaceVersion:workspace.version,textLabel:processTextLabel,textValue:processTextLabel?processText.trim():"",
+              workspaceVersion:workspace.version,textLabel:processTextLabel,textValue:processTextLabel?processTextValue.trim():"",
               numberLabel:processNumberLabel,...(processNumberLabel?{numberValue:BigInt(processNumber)}:{})
             }}:{}),
             taskSubject:subject.trim(),taskPriority,assigneeEmail:assignee.startsWith("team:")?"":assignee,ownerTeamId:assignee.startsWith("team:")?assignee.slice(5):"",
@@ -1692,8 +1692,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           </div>
           {(processTextLabel||processNumberLabel)&&<fieldset style={{minInlineSize:0}}>
             <legend>Дополнительные поля процесса</legend>
-            {processTextLabel&&<TextField label={processTextLabel} value={processText} required
-              onChange={event=>{setProcessText(event.target.value);changedRule();}}/>}
+            {processTextLabel&&<TextField label={processTextLabel} value={processTextValue} required
+              onChange={event=>{setProcessTextValue(event.target.value);changedRule();}}/>}
             {processNumberLabel&&<TextField label={processNumberLabel} type="number" value={processNumber} required
               onChange={event=>{setProcessNumber(event.target.value);changedRule();}}/>}
             <p>Текст до 240 символов; целое число от 0 до 1 000 000.</p>
