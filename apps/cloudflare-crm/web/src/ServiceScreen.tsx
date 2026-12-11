@@ -23,6 +23,7 @@ import {allTeams} from "./teamCatalog";
 import {allPages} from "./projectFields";
 import {ownerChoices,ownerLabel} from "./ownerCatalog";
 import {taskHref} from "./routes";
+import {CaseCommercialSource} from "./CaseCommercialSource";
 
 const statuses=[CaseStatus.OPEN,CaseStatus.IN_PROGRESS,CaseStatus.RESOLVED] as const;
 const priorities=[CasePriority.LOW,CasePriority.NORMAL,CasePriority.HIGH,CasePriority.URGENT] as const;
@@ -199,6 +200,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
           <p>{record.commercialScope.sla?"Применяются договорные политики SLA":"Договорной SLA не применяется: обычная политика очереди, если настроена."} · на {dateText(record.commercialScope.asOf)}</p>
           <p>Источник SLA: {commercialSourceLabel(record.commercialScope.slaSource)} · источник гарантийных условий: {commercialSourceLabel(record.commercialScope.warrantySource)}</p>
           <p>Версия каталога: {record.commercialScope.line?.catalogItemVersionId??"—"} · версия прайс-листа: {record.commercialScope.line?.priceBookVersionId??"—"}</p>
+          <CaseCommercialSource key={record.caseId+":"+record.version.toString()} scope={record.commercialScope}/>
           {record.commercialScope.agreedPlan&&<p>Согласованный тариф {record.commercialScope.agreedPlan.planId} · версия {record.commercialScope.agreedPlan.version.toString()}</p>}
           {record.commercialScope.instanceWarranty?<section aria-label="Гарантийное покрытие">
             <h4>Гарантия на дату проверки привязки</h4>

@@ -18,6 +18,7 @@ import {IntelligenceScreen} from "./IntelligenceScreen";
 import {LeadScreen} from "./LeadScreen";
 import {SalesScreen} from "./SalesScreen";
 import {CatalogScreen} from "./CatalogScreen";
+import {CatalogSourceRecord} from "./CaseCommercialSource";
 import {OrdersScreen} from "./OrdersScreen";
 import {ContractsScreen} from "./ContractsScreen";
 import {DocumentsScreen} from "./DocumentsScreen";
@@ -83,7 +84,7 @@ function App() {
       initialAssigneeEmail={route.assigneeEmail??""} initialMine={route.mine??false} initialTeamId={route.teamId??""}/>:
     route.screen==="team"?<MemberScreen key={route.reportId??""} reportId={route.reportId??""} scorecard={route.scorecard}/>:
     route.screen==="quality"?<QualityScreen initialPartyId={route.partyId} dataQuality={api.dataQualityGovernance}/>:
-    route.screen==="catalog"?<CatalogScreen/>:
+    route.screen==="catalog"?(route.catalogSelection?<CatalogSourceRecord key={hash} selection={route.catalogSelection}/>:<CatalogScreen/>):
     route.screen==="orders"?<OrdersScreen key={route.accountId+"/"+(route.orderId??"")} initialAccountId={route.accountId} initialOrderId={route.orderId??""}/>:
     route.screen==="contracts"?<ContractsScreen key={route.accountId+"/"+(route.contractId??"")} initialAccountId={route.accountId} initialContractId={route.contractId??""}/>:
     route.screen==="documents"?<DocumentsScreen key={route.accountId+"/"+(route.documentSource?.kind??"")+"/"+(route.documentSource?.id??"")+"/"+(route.documentSelection?.documentId??"")+"/"+String(route.documentSelection?.version??"")} initialAccountId={route.accountId} initialSource={route.documentSource} initialDocument={route.documentSelection}/>:

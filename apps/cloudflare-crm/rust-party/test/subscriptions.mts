@@ -5,6 +5,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {ContractService,ContractState,ServiceEvidenceKind,WarrantyCoverageStatus,WarrantyStartKind,WarrantyDurationUnit} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
+import {CatalogService} from "../../../../packages/client/gen/crm/catalog/v2/catalog_pb.js";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {CasePriority,CaseService,SlaService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import type {CreateCaseResponse} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
@@ -493,6 +494,36 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   assert.equal((await fixtureRpc(dispatch,c.createCase,admin,request)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId})).status,404);
   assert.deepEqual((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.commercialScope,created.case?.commercialScope);
+  // C107: same customer/agreement, a unit with historical installation
+  // evidence outside its original 12-month warranty. No artificial clock.
+  const expiredInstanceId=randomUUID();
+  await fixtureRpc(dispatch,k.registerServiceInstance,admin,{...register,instanceId:expiredInstanceId,
+    serial:"expired-fixture-"+randomUUID(),precondition:key()});
+  const oldInstallation=ts(Date.now()-800*86400000);
+  const oldEvidence=(await fixtureRpc(dispatch,k.recordServiceInstanceEvidence,admin,{
+    instanceId:expiredInstanceId,kind:ServiceEvidenceKind.INSTALLATION,occurredAt:oldInstallation,
+    reference:"historical-installation-"+randomUUID(),precondition:pre(1n)
+  })).body.instance;
+  assert.equal(oldEvidence?.version,2n);
+  const expiredCaseId=randomUUID();
+  const expiredRequest={...request,caseId:expiredCaseId,subject:"Expired warranty "+expiredCaseId,
+    commercialScope:{...scope,instance:{instanceId:expiredInstanceId,version:2n}},precondition:key()};
+  const expiredCase=(await fixtureRpc(dispatch,c.createCase,admin,expiredRequest)).body.case;
+  assert.equal(expiredCase?.accountId,accountId);
+  assert.equal(expiredCase?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.EXPIRED);
+  assertTimestamp(expiredCase?.commercialScope?.instanceWarranty?.startsAt,oldInstallation);
+  assert.ok(expiredCase?.commercialScope?.instanceWarranty?.expiresAt&&expiredCase.commercialScope.asOf);
+  assert.ok(expiredCase.commercialScope.instanceWarranty.expiresAt.seconds<expiredCase.commercialScope.asOf.seconds);
+  assert.equal((await fixtureRpc(dispatch,c.createCase,admin,expiredRequest)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId:expiredCaseId})).status,404);
+  await fixtureRpc(dispatch,c.startCase,admin,{caseId:expiredCaseId,precondition:pre(1n)});
+  await fixtureRpc(dispatch,c.resolveCase,admin,{caseId:expiredCaseId,resolutionReason:"Handled outside warranty",precondition:pre(2n)});
+  const expiredRead=(await fixtureRpc(dispatch,c.getCase,viewer,{caseId:expiredCaseId})).body.case;
+  assert.equal(expiredRead?.version,3n);
+  assert.deepEqual(expiredRead?.commercialScope,expiredCase?.commercialScope);
+  assert.deepEqual((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.commercialScope,created.case?.commercialScope);
+  console.log(JSON.stringify({event:"crm.native-w10c-warranty-expired-service",result:"PASS",same_account:true,
+    active_and_expired_instances:true,expired_service_processed:true,immutable_decisions:true,tenant_denial:true}));
   const read=async()=>(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId})).body.snapshot;
   const initial=await read();
   assert.ok(initial?.policy?.contractualOnly);
@@ -582,6 +613,50 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_service_instance_events WHERE tenant=? AND instance_id=?","tenant-a",instanceId),[{n:5}]);
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_service_instance_receipts WHERE tenant=? AND instance_id=?","tenant-a",instanceId),[{n:5}]);
   assert.deepEqual(await sql("PRAGMA foreign_key_check"),[]);
+  // C109: navigate from the original support scope to its exact catalog
+  // version, source order and Account using signed Viewer reads.
+  const orderId=current.source?.orderId;
+  assert.ok(orderId&&line.catalogItemId&&line.catalogItemVersionId);
+  const product=(await fixtureRpc(dispatch,CatalogService.method.getCatalogItem,viewer,{
+    itemId:line.catalogItemId,versionId:line.catalogItemVersionId
+  })).body.item;
+  assert.ok(product&&product.versionId===line.catalogItemVersionId);
+  assert.equal((await fixtureRpcError(dispatch,CatalogService.method.getCatalogItem,tenantB,{
+    itemId:line.catalogItemId,versionId:line.catalogItemVersionId
+  })).status,404);
+  const beforeSourceRead=await sql("SELECT COUNT(*) AS n FROM crm_audit");
+  const browser=await chromium.launch({headless:true});
+  try{
+    const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:390,height:844},isMobile:true});
+    try{
+      const page=await context.newPage();
+      const caseRoute=f.base+"/#service?caseId="+encodeURIComponent(caseId);
+      await page.goto(caseRoute);
+      const sources=page.getByRole("region",{name:"Исходные записи обслуживания",exact:true});
+      const productLink=sources.getByRole("link",{name:"Открыть версию продукта или услуги",exact:true});
+      await productLink.waitFor();
+      await productLink.click();
+      await page.getByRole("heading",{name:product.name,exact:true}).waitFor();
+      await page.getByText("Версия: "+product.versionId,{exact:true}).waitFor();
+      await page.reload();
+      await page.getByText("Версия: "+product.versionId,{exact:true}).waitFor();
+      await page.goBack();
+      await sources.getByRole("link",{name:"Открыть исходный заказ",exact:true}).click();
+      await page.getByRole("heading",{name:"Заказ "+orderId,exact:true}).waitFor();
+      await page.goBack();
+      const account=(await fixtureRpc(dispatch,AccountService.method.getAccount,viewer,{accountId})).body.account;
+      assert.ok(account);
+      await sources.getByRole("link",{name:"Открыть клиента",exact:true}).click();
+      await page.getByRole("heading",{name:account.name,exact:true}).waitFor();
+      await page.goBack();
+      await productLink.waitFor();
+      assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),beforeSourceRead);
+      await page.goto(f.base+"/#service?caseId="+encodeURIComponent(expiredCaseId));
+      await page.getByRole("region",{name:"Гарантийное покрытие",exact:true}).getByText(/Гарантия истекла/).waitFor();
+    }finally{await context.close();}
+  }finally{await browser.close();}
+  console.log(JSON.stringify({event:"crm.browser-w10c-service-source-links",result:"PASS",source_sha:f.sourceSha,
+    exact_catalog_version:true,original_order:true,account:true,viewer:true,tenant_denial:true,mobile_reload_back:true,no_read_audit:true}));
   console.log(JSON.stringify({event:"crm.service.contractual-sla",result:"PASS",source_sha:f.sourceSha,
     owner_line_precedence:true,immutable_case_scope:true,queue_move:true,priority_change:true,ordinary_fallback:true,
     historical_breach:true,instance_evidence:true,warranty_extension:true}));

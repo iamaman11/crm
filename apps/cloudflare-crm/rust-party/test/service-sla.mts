@@ -88,6 +88,31 @@ export async function verifyServiceSla({dispatch,sql,admin,viewer,tenantB}:Fixtu
   assert.equal(initial.snapshot?.policy?.contractualOnly,false);
   assert.equal(initial.snapshot?.calendar?.version,1n);
   assert.ok(initial.snapshot?.firstResponse?.dueAt&&initial.snapshot?.resolution?.dueAt);
+  // Independent minute-boundary reference using the fixture calendar,
+  // not the Rust SLA algorithm or its stored result.
+  const localClock=new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Warsaw",weekday:"short",year:"numeric",
+    month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  const controlDeadline=(start:bigint,target:bigint)=>{
+    let second=Number(start),left=Number(target);
+    const stop=second+14*86400;
+    while(left>0&&second<stop){
+      const parts=Object.fromEntries(localClock.formatToParts(new Date(second*1000)).map(p=>[p.type,p.value]));
+      const localMinute=Number(parts.hour)*60+Number(parts.minute);
+      const holiday=parts.year+"-"+parts.month+"-"+parts.day==="2030-01-01";
+      const open=!holiday&&["Mon","Tue","Wed","Thu","Fri"].includes(parts.weekday??"")&&localMinute>=540&&localMinute<1020;
+      const span=60-second%60;
+      const elapsed=open?Math.min(span,left):span;
+      second+=elapsed;if(open)left-=elapsed;
+    }
+    assert.equal(left,0,"control calendar bound");
+    return BigInt(second);
+  };
+  for(const clock of [initial.snapshot.firstResponse,initial.snapshot.resolution]){
+    assert.ok(clock.runningSince&&clock.dueAt);
+    assert.equal(clock.dueAt.seconds,controlDeadline(clock.runningSince.seconds,clock.targetSeconds));
+  }
+  console.log(JSON.stringify({event:"crm.native-w10c-sla-control-calendar",result:"PASS",independent_reference:true,
+    actual_case_start:true,policy_version:true,calendar_version:true}));
   const physicalInitial=(await sql("SELECT policy_version,calendar_version,first_response_due,resolution_due,first_response_remaining,resolution_remaining,first_response_state,resolution_state FROM crm_support_case_sla_current WHERE tenant=? AND case_id=?",tenant,caseId))[0];
   assert.deepEqual(physicalInitial,{policy_version:1,calendar_version:1,
     first_response_due:Number(initial.snapshot.firstResponse.dueAt.seconds),

@@ -44,6 +44,7 @@ export type ExternalCalendarSelection={sourceId:string;eventId:string};
 export type EmailSelection={accountId:string;draftId:string;manage:boolean;observationId?:string};
 export type KnowledgeSelection={articleId:string;locale:string;revisionId:string};
 export type DocumentSelection={documentId:string;version:bigint};
+export type CatalogSelection={itemId:string;versionId:string};
 export function isSearchSource(value:string):value is SearchSource {return searchSources.some(source=>source===value);}
 export function isDiscoveryQuery(value:string):boolean {return [...value].length<=200&&!/\p{Cc}/u.test(value);}
 export function supportsTypoSearch(query:string,source:SearchSource):boolean {
@@ -67,7 +68,7 @@ export type Route =
   | {kind:"buyer-document";deliveryId:string;documentVersion:bigint}
   | {kind:"partner-portal";grantId:string;grantVersion:bigint}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string;typos?:boolean}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;automationSelection?:AutomationRunSelection;renewalId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;automationSelection?:AutomationRunSelection;renewalId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;catalogSelection?:CatalogSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
   | {kind:"service-portal";grantId:string;caseId:string}
   | {kind:"not-found";path:string};
 
@@ -287,6 +288,13 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       return {kind:"not-found",path:source};
     return {kind:"section",screen:"automation",partyId:"",accountId,
       ...(id?{interactionId:id}:{})};
+  }
+  if(path==="catalog"&&question>=0){
+    const itemId=params.get("itemId")??"",versionId=params.get("versionId")??"";
+    if([...params.keys()].some(key=>key!=="itemId"&&key!=="versionId")||
+      params.getAll("itemId").length!==1||params.getAll("versionId").length!==1||
+      !validTeamId(itemId)||!validTeamId(versionId))return {kind:"not-found",path:source};
+    return {kind:"section",screen:"catalog",partyId:"",accountId:"",catalogSelection:{itemId,versionId}};
   }
   if(path==="orders"||path==="contracts"){
     const key=path==="orders"?"orderId":"contractId";
@@ -672,6 +680,9 @@ export function emailHref({accountId="",draftId="",manage=false,observationId=""
 }
 
 /** Account-scoped owner registers and exact source drill-down. */
+export function catalogVersionHref(itemId:string,versionId:string):string {
+  return "#catalog?"+new URLSearchParams({itemId,versionId}).toString();
+}
 export function ordersHref(accountId:string,orderId=""):string {
   const params=new URLSearchParams();
   if(accountId)params.set("accountId",accountId);
