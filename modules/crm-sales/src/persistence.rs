@@ -504,7 +504,9 @@ mod tests {
             relationship_id: Some("relationship-1".into()),
             relationship_version: Some(2),
         };
-        value.set_buyer(1, "buyer-1", Some(buyer.clone()), 11).unwrap();
+        value
+            .set_buyer(1, "buyer-1", Some(buyer.clone()), 11)
+            .unwrap();
         assert_eq!(value.buyers(), &[buyer]);
         assert_eq!(
             decode_deal_state(&encode_deal_state(&value).unwrap()).unwrap(),

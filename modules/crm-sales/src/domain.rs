@@ -144,7 +144,9 @@ pub fn validate_deal_buyers(buyers: &[DealBuyer]) -> Result<(), SdkError> {
                     _ => false,
                 }
         })
-        && buyers.windows(2).all(|pair| pair[0].party_id < pair[1].party_id);
+        && buyers
+            .windows(2)
+            .all(|pair| pair[0].party_id < pair[1].party_id);
     if !valid {
         return Err(invalid(
             "SALES_DEAL_BUYERS_INVALID",
