@@ -68,7 +68,7 @@ function App() {
     route.kind==="account"?(route.interactionId?<InteractionThread key={route.accountId+"/"+route.interactionId} accountId={route.accountId} interactionId={route.interactionId}/>:<AccountPage registerBlocker={registerNavigationBlocker} accountId={route.accountId}/>):
     route.kind==="account-create"?<AccountCreatePage key={route.partyId} registerBlocker={registerNavigationBlocker} partyId={route.partyId}/>:
     route.kind==="deal"?<SalesScreen focusedDealId={route.dealId} focusedQuoteId={route.quoteId??""}/>:
-    route.kind==="search"?<SearchScreen query={route.query} source={route.source??"all"} cursor={route.cursor??""}/>:
+    route.kind==="search"?<SearchScreen query={route.query} source={route.source??"all"} cursor={route.cursor??""} typos={route.typos??false}/>:
     route.kind==="not-found"?<><PageHeader title="Страница не найдена"/><a href="#accounts">К списку клиентов</a></>:
     route.screen==="parties"?<PartyScreen key={route.partyId} initialPartyId={route.partyId}/>:
     route.screen==="contacts"?<ContactScreen key={route.partyId+"/"+(route.contactPointId??"")}

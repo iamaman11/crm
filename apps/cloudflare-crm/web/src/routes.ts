@@ -46,6 +46,10 @@ export type KnowledgeSelection={articleId:string;locale:string;revisionId:string
 export type DocumentSelection={documentId:string;version:bigint};
 export function isSearchSource(value:string):value is SearchSource {return searchSources.some(source=>source===value);}
 export function isDiscoveryQuery(value:string):boolean {return [...value].length<=200&&!/\p{Cc}/u.test(value);}
+export function supportsTypoSearch(query:string,source:SearchSource):boolean {
+  const count=[...query.trim().normalize("NFC")].length;
+  return (source==="all"||source==="parties"||source==="accounts")&&count>=4&&count<=32&&isDiscoveryQuery(query);
+}
 export type AccountFilterStatus = AccountStatus.ACTIVE | AccountStatus.INACTIVE;
 export type AccountFilters = {search:string;status:AccountFilterStatus|null;cursor:string};
 export type ProjectView = "list"|"kanban"|"calendar"|"timeline";
@@ -62,7 +66,7 @@ export type Route =
   | {kind:"buyer-quote";grantId:string;grantVersion:bigint}
   | {kind:"buyer-document";deliveryId:string;documentVersion:bigint}
   | {kind:"partner-portal";grantId:string;grantVersion:bigint}
-  | {kind:"search";query:string;source?:SearchSource;cursor?:string}
+  | {kind:"search";query:string;source?:SearchSource;cursor?:string;typos?:boolean}
   | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;automationSelection?:AutomationRunSelection;renewalId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
   | {kind:"service-portal";grantId:string;caseId:string}
   | {kind:"not-found";path:string};
@@ -184,14 +188,16 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const query=queries[0]??"";
     const sources=params.getAll("source"),cursors=params.getAll("cursor");
     const selected=sources[0]??"all",cursor=cursors[0]??"";
+    const typoFlags=params.getAll("typos"),typos=typoFlags.length===1&&typoFlags[0]==="1";
     let unknownParameter=false;
-    params.forEach((_,key)=>{if(!["query","source","cursor"].includes(key))unknownParameter=true;});
+    params.forEach((_,key)=>{if(!["query","source","cursor","typos"].includes(key))unknownParameter=true;});
     if(queries.length>1||sources.length>1||cursors.length>1||unknownParameter||!isDiscoveryQuery(query)||
-       !isSearchSource(selected)||(cursors.length>0&&(!query.trim()||!cursor||
+       !isSearchSource(selected)||(typoFlags.length>0&&(!typos||!supportsTypoSearch(query,selected)))||
+       (cursors.length>0&&(!query.trim()||!cursor||
        selected==="all"||
        !/^[A-Za-z0-9_.:-]{1,180}$/.test(cursor))))
       return {kind:"not-found",path:source};
-    return {kind:"search",query,...(selected!=="all"?{source:selected}:{}),...(cursor?{cursor}:{})};
+    return {kind:"search",query,...(selected!=="all"?{source:selected}:{}),...(cursor?{cursor}:{}),...(typos?{typos:true}:{})};
   }
   if(path==="accounts"){
     try {
@@ -624,11 +630,12 @@ export function dealHref(dealId:string,quoteId?:string):string {
 }
 
 /** The one URL-owned query survives Back and reload; no browser-side result cache. */
-export function searchHref(query:string,source:SearchSource="all",cursor=""):string {
+export function searchHref(query:string,source:SearchSource="all",cursor="",typos=false):string {
   const params=new URLSearchParams();
   if(query.trim())params.set("query",query.trim());
   if(source!=="all")params.set("source",source);
   if(cursor)params.set("cursor",cursor);
+  if(typos&&supportsTypoSearch(query,source))params.set("typos","1");
   return "#search"+(params.size?"?"+params.toString():"");
 }
 

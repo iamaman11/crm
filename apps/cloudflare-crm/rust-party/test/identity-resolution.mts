@@ -365,11 +365,13 @@ export async function verifyIdentityResolution(
      precondition:{idempotencyKey:"phone-contact-"+partyId}});
  }
  const phoneAudit=await count("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='tenant-a'");
- const phoneMatches=await collectFixturePages(async pageToken=>{
+ const readPhoneMatches=()=>collectFixturePages(async pageToken=>{
    const {body}=await fixtureRpc(dispatch,methods.findSharedEmailCandidates,viewer,{
      contactKind:SharedContactKind.PHONE,page:{pageSize:1,pageToken}});
    return {items:body.candidates,nextPageToken:body.pageInfo?.nextPageToken};
  });
+ const phoneMatches=await readPhoneMatches();
+ assert.deepEqual(await readPhoneMatches(),phoneMatches,"Repeated discovery must preserve the complete ordered candidate evidence");
  const phonePair=phoneMatches.find(c=>c.firstParty?.partyId===phoneParties[0]&&c.secondParty?.partyId===phoneParties[1]);
  assert.ok(phonePair?.firstParty&&phonePair.secondParty);
  assert.equal(phonePair.contactKind,SharedContactKind.PHONE);
@@ -402,7 +404,7 @@ export async function verifyIdentityResolution(
    sourcePartyVersion:1n,survivorPartyVersion:1n,reason:"manual_identity_review",
    precondition:{idempotencyKey:"phone-invalid-merge-"+phoneSuffix}},409);
  console.log(JSON.stringify({event:"crm.native-w10c-shared-phone-review",result:"PASS",distinct_companies:true,
-   original_candidate_owner:true,unverified_confirmation_denied:true,dismissed_merge_denied:true,tenant_isolation:true,read_only_discovery:true,replay:true}));
+   original_candidate_owner:true,unverified_confirmation_denied:true,dismissed_merge_denied:true,tenant_isolation:true,read_only_discovery:true,replay:true,repeat_order_and_evidence:true}));
  console.log(JSON.stringify({event:"crm.native-l03-merge-lineage",result:"PASS",
    generated_binary:true,role_policy:true,tenant_isolation:true,stale_party_guard:true,
    replay_receipt:true,immutable_history:true,canonical_resolve:true,

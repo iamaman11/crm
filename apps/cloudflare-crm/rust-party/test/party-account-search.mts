@@ -21,11 +21,11 @@ export async function verifyPartyAccountSearch({
  dispatch,sql,partySnapshot,cwd,base,sourceSha,id,admin,viewer,tenantB,
 }: SearchFixture) {
  const parties=PartyService.method,accounts=AccountService.method;
- const allParties=(input: {search?: string; kind?: PartyKind})=>collectFixturePages(async pageToken=>{
+ const allParties=(input: {search?: string; kind?: PartyKind; tolerateTypos?: boolean})=>collectFixturePages(async pageToken=>{
    const {body}=await fixtureRpc(dispatch,parties.listParties,viewer,{...input,page:{pageSize:1,pageToken}});
    return {items:body.parties,nextPageToken:body.pageInfo?.nextPageToken};
  });
- const allAccounts=(input: {search?: string; status?: AccountStatus})=>collectFixturePages(async pageToken=>{
+ const allAccounts=(input: {search?: string; status?: AccountStatus; tolerateTypos?: boolean})=>collectFixturePages(async pageToken=>{
    const {body}=await fixtureRpc(dispatch,accounts.listAccounts,viewer,{...input,page:{pageSize:1,pageToken}});
    return {items:body.accounts,nextPageToken:body.pageInfo?.nextPageToken};
  });
@@ -116,6 +116,15 @@ export async function verifyPartyAccountSearch({
  assert.equal(importedNfc.length,1);
  assert.equal(importedNfc[0]?.partyId,nfcImportedPartyId);
  assert.equal(importedNfc[0]?.displayName,"Imported Cafe\u0301");
+ const typoIds=["zzz-typo-a","zzz-typo-b"] as const;
+ const typoName="Журавлиный";
+ for(const [index,typoId] of typoIds.entries()){
+   const name=typoName+" "+index;
+   await fixtureRpc(dispatch,parties.createParty,admin,{partyId:typoId,kind:PartyKind.PERSON,displayName:name,
+     precondition:{idempotencyKey:"typo-party-"+typoId}});
+   await fixtureRpc(dispatch,accounts.createAccount,admin,{accountId:typoId,name,primaryPartyId:typoId,
+     precondition:{idempotencyKey:"typo-account-"+typoId}});
+ }
  const searchSnapshot=async()=>({party:(await partySnapshot()),
    accounts:(await sql("SELECT id,state,version FROM crm_account_records ORDER BY tenant,id")),
    accountReceipts:(await sql("SELECT COUNT(*) AS n FROM crm_account_receipts"))});
@@ -164,7 +173,27 @@ export async function verifyPartyAccountSearch({
    assert.equal(tooLong.body.code,"invalid_argument");
    await scenario.reject(null,{search:"Поиск"},401);
  }
+ // Fixed Unicode typo set: swap, replace, missing and additional letter.
+ for(const needle of ["Журвалиный","Журавлзный","Журавлиый","Журавллиный"]){
+   assert.deepEqual((await allParties({search:needle})).map(row=>row.partyId),[]);
+   assert.deepEqual((await allAccounts({search:needle})).map(row=>row.accountId),[]);
+   assert.deepEqual((await allParties({search:needle,tolerateTypos:true})).map(row=>row.partyId),[...typoIds]);
+   assert.deepEqual((await allAccounts({search:needle,tolerateTypos:true})).map(row=>row.accountId),[...typoIds]);
+ }
+ const typoInput={search:"Журвалиный",tolerateTypos:true,page:{pageSize:1}};
+ assert.deepEqual((await fixtureRpc(dispatch,parties.listParties,tenantB,typoInput)).body.parties,[]);
+ assert.deepEqual((await fixtureRpc(dispatch,accounts.listAccounts,tenantB,typoInput)).body.accounts,[]);
+ assert.equal((await fixtureRpcError(dispatch,parties.listParties,null,typoInput)).status,401);
+ assert.equal((await fixtureRpcError(dispatch,accounts.listAccounts,null,typoInput)).status,401);
+ for(const search of ["abc","x".repeat(33)]){
+   assert.equal((await fixtureRpcError(dispatch,parties.listParties,viewer,{search,tolerateTypos:true})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,accounts.listAccounts,viewer,{search,tolerateTypos:true})).status,400);
+ }
+ assert.deepEqual((await allParties({search:"[*?]zzzz",tolerateTypos:true})).map(row=>row.partyId),[]);
+ assert.deepEqual((await allAccounts({search:"[*?]zzzz",tolerateTypos:true})).map(row=>row.accountId),[]);
  assert.deepEqual((await searchSnapshot()),searchBefore,"Search cannot mutate state, receipts or audit");
+ console.log(JSON.stringify({event:"crm.native-w10c-typo-search",result:"PASS",unicode:true,
+   four_edit_kinds:true,literal_preserved:true,stable_pages:true,tenant_isolation:true,read_only:true}));
  console.log(JSON.stringify({event:"crm.native-party-account-search",result:"PASS",
    before_limit:true,unicode_literal:true,tenant_ab:true,read_only:true,existing_rpcs:true}));
  // Actual React search and both pickers find a target beyond 100 existing rows.
@@ -231,6 +260,20 @@ export async function verifyPartyAccountSearch({
      await region.getByRole("link",{name:"Search padding 000",exact:true}).waitFor();
      assert.deepEqual(await region.getByRole("list").getByRole("link").allTextContents(),first);
    }
+   // Real global Search route retains the opt-in across navigation and reload.
+   await page.goto(base+"/#search?"+new URLSearchParams({query:"Журвалиный",source:"parties"}).toString());
+   const typoRegion=page.getByRole("region",{name:"Найденные участники",exact:true});
+   await typoRegion.getByText("Участники не найдены.",{exact:true}).waitFor();
+   await page.getByRole("link",{name:"Искать с учётом опечаток",exact:true}).click();
+   await typoRegion.getByRole("link",{name:typoName+" 0",exact:true}).waitFor();
+   assert.ok(page.url().includes("typos=1"));
+   await page.reload();
+   await typoRegion.getByRole("link",{name:typoName+" 1",exact:true}).waitFor();
+   await page.getByRole("link",{name:"Вернуться к точному поиску",exact:true}).click();
+   await typoRegion.getByText("Участники не найдены.",{exact:true}).waitFor();
+   await page.goBack();
+   await typoRegion.getByRole("link",{name:typoName+" 0",exact:true}).waitFor();
+   console.log(JSON.stringify({event:"crm.browser-w10c-typo-search",result:"PASS",opt_in:true,reload:true,back:true,literal_restore:true}));
    await page.goto(base+"/#search?query=Search+padding&cursor=zz-search-padding-014");
    await page.getByRole("heading",{name:"Страница не найдена",exact:true}).waitFor();
    // Searchable pickers are inside the shared create panel, not the list.

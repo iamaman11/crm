@@ -1307,7 +1307,7 @@ pub(super) async fn list_page_typed(
     after: &str,
     page_size: usize,
     kind: Option<PartyKind>,
-    search: &str,
+    search: super::name_search::NameSearch<'_>,
 ) -> Result<(Vec<Party>, Option<String>)> {
     // The original codec stores kind as top-level snake_case JSON.
     // Filter before LIMIT so a page cursor never skips matching records.
@@ -1318,13 +1318,7 @@ pub(super) async fn list_page_typed(
         query.push_str(" AND json_extract(state,'$.kind')=?");
         params.push(JsValue::from_str(value));
     }
-    if !search.is_empty() {
-        query.push_str(" AND (instr(search_name,?)>0 OR instr(id,?)>0)");
-        params.extend([
-            JsValue::from_str(&crm_core_contracts::nfc_text_key(search)),
-            JsValue::from_str(search),
-        ]);
-    }
+    search.append_filter(&mut query, &mut params)?;
     query.push_str(" ORDER BY id LIMIT ?");
     params.push(JsValue::from_f64((page_size + 1) as f64));
     let rows = bind(db, &query, &params)?

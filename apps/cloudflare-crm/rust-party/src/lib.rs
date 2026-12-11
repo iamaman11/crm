@@ -19,6 +19,8 @@ mod account_overview;
 #[cfg(feature = "native")]
 mod accounts;
 #[cfg(feature = "native")]
+mod name_search;
+#[cfg(feature = "native")]
 mod activity_automation;
 #[cfg(feature = "native")]
 mod activity_interactions;

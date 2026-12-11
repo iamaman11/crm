@@ -60,6 +60,8 @@ message ListPartiesRequest {
   // Literal, case-sensitive substring of display_name or party_id, before paging.
   // Surrounding whitespace is trimmed; empty means no search; max 200 characters.
   string search = 3;
+  // Opt in to one typo in the NFC display name, 4–32 characters; ID remains literal.
+  bool tolerate_typos = 4;
 }
 
 message ListPartiesResponse {

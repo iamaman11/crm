@@ -6,7 +6,7 @@ import {api} from "./api";
 import {useQuery,QueryNotice} from "./hooks";
 import {SearchField} from "./SearchField";
 import {navigateTo} from "./navigation";
-import {accountHref,dealHref,partyHref,searchHref,taskHref,knowledgeRevisionHref,documentRevisionHref,isSearchSource,searchSources} from "./routes";
+import {accountHref,dealHref,partyHref,searchHref,taskHref,knowledgeRevisionHref,documentRevisionHref,isSearchSource,searchSources,supportsTypoSearch} from "./routes";
 import type {SearchSource} from "./routes";
 
 const sourceLabels:Record<SearchSource,string>={all:"Все разделы",parties:"Люди и организации",accounts:"Клиенты",sales:"Сделки",tasks:"Задачи",knowledge:"База знаний",documents:"Документы"};
@@ -16,7 +16,7 @@ const documentSources:Partial<Record<DocumentSourceKind,string>>={
 
 /** Bounded cross-domain discovery, not a second query engine or index.
  * Each original owner authorizes its own signed tenant and viewer reads. */
-export function SearchScreen({query,source="all",cursor=""}:{query:string;source?:SearchSource;cursor?:string}) {
+export function SearchScreen({query,source="all",cursor="",typos=false}:{query:string;source?:SearchSource;cursor?:string;typos?:boolean}) {
   const term=query.trim();
   const showParties=source==="all"||source==="parties";
   const showAccounts=source==="all"||source==="accounts";
@@ -28,12 +28,12 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
   // Each request, retry and pagination cursor remains local to its source.
   const parties=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!term||!showParties)return undefined;
-    return api.partyRecords.listParties({page:{pageSize:15,pageToken:source==="parties"?cursor:""},search:term},{signal});
-  },[term,showParties,source,cursor]));
+    return api.partyRecords.listParties({page:{pageSize:15,pageToken:source==="parties"?cursor:""},search:term,tolerateTypos:typos},{signal});
+  },[term,showParties,source,cursor,typos]));
   const accounts=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!term||!showAccounts)return undefined;
-    return api.accounts.listAccounts({page:{pageSize:15,pageToken:source==="accounts"?cursor:""},search:term},{signal});
-  },[term,showAccounts,source,cursor]));
+    return api.accounts.listAccounts({page:{pageSize:15,pageToken:source==="accounts"?cursor:""},search:term,tolerateTypos:typos},{signal});
+  },[term,showAccounts,source,cursor,typos]));
   const deals=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!term||!showDeals)return undefined;
     return api.deals.listDeals({page:{pageSize:15,pageToken:source==="sales"?cursor:""},search:term},{signal});
@@ -54,10 +54,14 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
     <PageHeader title="Поиск по CRM"
       description="Найдите участника, клиента, сделку, задачу, публикацию или коммерческий документ."/>
     <SearchField label="Поиск по CRM" submitted={query} globalQuery
-      onSearch={value=>navigateTo(searchHref(value,source))} caseHint="Поиск зависит от правил исходного раздела."/>
+      onSearch={value=>navigateTo(searchHref(value,source,"",typos))} caseHint="Поиск зависит от правил исходного раздела."/>
     <SelectField label="Источник поиска" value={source} onChange={event=>{
-      const value=event.target.value;if(isSearchSource(value))navigateTo(searchHref(query,value));
+      const value=event.target.value;if(isSearchSource(value))navigateTo(searchHref(query,value,"",typos));
     }}>{searchSources.map(value=><option key={value} value={value}>{sourceLabels[value]}</option>)}</SelectField>
+    {supportsTypoSearch(term,source)&&<p>
+      <a href={searchHref(term,source,"",!typos)}>{typos?"Вернуться к точному поиску":"Искать с учётом опечаток"}</a>
+      {typos&&<small> · Одна опечатка в имени участника или названии клиента. Остальные разделы и ID — точный поиск.</small>}
+    </p>}
     <p><small>Результаты читаются напрямую из исходных разделов CRM с текущими правами доступа.
       Участники, клиенты, сделки и задачи учитывают регистр; знания и документы используют правила своего раздела.
       Не более 15 результатов каждого раздела за страницу.</small></p>
@@ -70,8 +74,8 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
             <ul>{parties.data.parties.map(party=>
               <li key={party.partyId}><a href={partyHref(party.partyId)}>{party.displayName}</a></li>
             )}</ul>}
-          {cursor&&source==="parties"&&<p><a href={searchHref(term,"parties")}>В начало результатов</a></p>}
-          {parties.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"parties",parties.data.pageInfo.nextPageToken)}>Следующая страница</a></p>}
+          {cursor&&source==="parties"&&<p><a href={searchHref(term,"parties","",typos)}>В начало результатов</a></p>}
+          {parties.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"parties",parties.data.pageInfo.nextPageToken,typos)}>Следующая страница</a></p>}
           </>}
         </section>}
         {showAccounts&&<section aria-label="Найденные клиенты">
@@ -82,8 +86,8 @@ export function SearchScreen({query,source="all",cursor=""}:{query:string;source
             <ul>{accounts.data.accounts.map(account=>
               <li key={account.accountId}><a href={accountHref(account.accountId)}>{account.name}</a></li>
             )}</ul>}
-          {cursor&&source==="accounts"&&<p><a href={searchHref(term,"accounts")}>В начало результатов</a></p>}
-          {accounts.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"accounts",accounts.data.pageInfo.nextPageToken)}>Следующая страница</a></p>}
+          {cursor&&source==="accounts"&&<p><a href={searchHref(term,"accounts","",typos)}>В начало результатов</a></p>}
+          {accounts.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"accounts",accounts.data.pageInfo.nextPageToken,typos)}>Следующая страница</a></p>}
           </>}
         </section>}
         {showDeals&&<section aria-label="Найденные сделки">

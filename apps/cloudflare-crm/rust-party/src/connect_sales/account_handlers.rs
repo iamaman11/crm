@@ -148,7 +148,8 @@ impl account_wire::AccountService for AccountV2Service {
             after,
             size as usize,
             status,
-            wire_search(req.search)?,
+            crate::name_search::NameSearch::new(wire_search(req.search)?, req.tolerate_typos)
+                .map_err(ConnectError::invalid_argument)?,
             req.party_id,
         )
         .await

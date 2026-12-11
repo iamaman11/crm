@@ -75,6 +75,8 @@ message ListAccountsRequest {
   string search = 3;
   // Any original association to this Party, filtered before pagination.
   optional string party_id = 4;
+  // Opt in to one typo in the NFC name, 4–32 characters; ID remains literal.
+  bool tolerate_typos = 5;
 }
 
 message ListAccountsResponse {

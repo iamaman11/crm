@@ -459,7 +459,7 @@ pub(super) async fn list_page_typed(
     after: &str,
     size: usize,
     status: Option<AccountStatus>,
-    search: &str,
+    search: super::name_search::NameSearch<'_>,
     party_id: Option<&str>,
 ) -> Result<(Vec<Account>, Option<String>)> {
     // Original Account persisted state has top-level snake_case status.
@@ -480,13 +480,7 @@ pub(super) async fn list_page_typed(
         );
         params.extend([JsValue::from_str(party), JsValue::from_str(party)]);
     }
-    if !search.is_empty() {
-        query.push_str(" AND (instr(search_name,?)>0 OR instr(id,?)>0)");
-        params.extend([
-            JsValue::from_str(&crm_core_contracts::nfc_text_key(search)),
-            JsValue::from_str(search),
-        ]);
-    }
+    search.append_filter(&mut query, &mut params)?;
     query.push_str(" ORDER BY id LIMIT ?");
     params.push(JsValue::from_f64((size + 1) as f64));
     let rows = bind(db, &query, &params)?.all().await?.results::<Row>()?;
@@ -527,5 +521,14 @@ pub(super) async fn list_by_party_typed(
     after: &str,
     size: usize,
 ) -> Result<(Vec<Account>, Option<String>)> {
-    list_page_typed(db, tenant, after, size, None, "", Some(party_id)).await
+    list_page_typed(
+        db,
+        tenant,
+        after,
+        size,
+        None,
+        super::name_search::NameSearch::default(),
+        Some(party_id),
+    )
+    .await
 }
