@@ -50,5 +50,5 @@ export function useBoardFields(identity:string|undefined){
   };
   return {fields,ready:!!current,error:current?.error||query.error,
     change:(field:Field,visible:boolean)=>save({...fields,[field]:visible}),
-    reset:()=>save(defaults),retry:()=>void query.reload().catch(()=>{})};
+    reset:()=>save(defaults),retry:()=>{setOverride(undefined);void query.reload().catch(()=>{});}};
 }
