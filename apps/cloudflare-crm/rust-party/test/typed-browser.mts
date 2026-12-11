@@ -360,6 +360,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    // blindly POST another CreateParty with a newly generated key.
    await page.getByRole("button",{name:"Создать участника",exact:true}).click();
    const s5aPartyName="S5a Recovery "+runId;
+   await page.getByLabel("Тип",{exact:true}).selectOption("1");
    await page.getByLabel("Имя или название",{exact:true}).fill(s5aPartyName);
    const s5aRoute=createPartyRoute;
    let s5aOriginalRequestId, s5aCreateCalls=0;
@@ -457,6 +458,28 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(new URL(await page.url()).hash,"#accounts/"+linkedAccountId,
      "accepted CreateAccount must replace draft URL with a permalink");
    checkpoint("Party -> shared CreateAccount: selected Party, dirty Cancel/Back and permalink");
+   const identityReadAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   const primaryPartyLink=page.getByText("Основной участник: Browser Updated "+runId,{exact:true})
+     .getByRole("link",{name:"Browser Updated "+runId,exact:true});
+   await expect(primaryPartyLink).toHaveAttribute("href","#parties?partyId="+encodeURIComponent(partyId));
+   await primaryPartyLink.click();
+   const organizationCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Browser Updated "+runId,exact:true})});
+   await organizationCard.getByText("Организация · версия 2",{exact:true}).waitFor();
+   await organizationCard.getByText("ID: "+partyId,{exact:true}).waitFor();
+   await reloadDocument();
+   await organizationCard.getByText("Организация · версия 2",{exact:true}).waitFor();
+   await page.goBack();
+   await page.getByRole("heading",{name:"Карточка клиента",exact:true}).waitFor();
+   await expect(page).toHaveURL(base+"/#accounts/"+linkedAccountId);
+   await navigate("parties?partyId="+encodeURIComponent(s5aPartyId),"Люди и организации");
+   const personCard=page.locator("section").filter({has:page.getByRole("heading",{name:s5aPartyName,exact:true})});
+   await personCard.getByText("Человек · версия 1",{exact:true}).waitFor();
+   await personCard.getByText("ID: "+s5aPartyId,{exact:true}).waitFor();
+   await reloadDocument();
+   await personCard.getByText("Человек · версия 1",{exact:true}).waitFor();
+   await personCard.getByText("ID: "+s5aPartyId,{exact:true}).waitFor();
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),identityReadAudit);
+   checkpoint("W10C C32/C33 original Organization from Account and original Person permalink, reload and zero read audit");
    await navigate("relationships","Связи");
    await page.getByRole("button",{name:"Создать связь",exact:true}).click();
    await selectPagedPicker(page,"Первый участник",partyId);
@@ -2527,10 +2550,23 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await unverifiedEmail.selectOption(consentVerifiedContactId);
    const n06GrantPurpose="n06.newsletter."+runId;
    await grantPickerPanel.getByLabel("Цель согласия",{exact:true}).fill(n06GrantPurpose);
+   const consentGrantMethod=ConsentAuthorizationService.method.grantVerifiedEmailConsent;
+   const consentGrantReply=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(consentGrantMethod))&&r.request().method()==="POST");
    await mutation(grantPickerPanel.getByRole("button",{
      name:"Выдать согласие на email-коммуникацию",exact:true
-   }),ConsentAuthorizationService.method.grantVerifiedEmailConsent);
+   }),consentGrantMethod);
+   const consentGranted=decodeFixtureRpcOutput(consentGrantMethod,new Uint8Array(await (await consentGrantReply).body())).authorization;
+   assert.ok(consentGranted);
+   assert.equal(consentGranted.purpose,n06GrantPurpose);
+   assert.equal(consentGranted.channel,1);
+   assert.equal(consentGranted.legalBasisCode,adminIdentity.startsWith("service:")?"consent.test.agent":"consent.affirmative");
+   assert.ok(consentGranted.effectiveFromUnixNanos>0n);
+   const consentTime=(nanos:bigint)=>page.evaluate(value=>new Date(Number(BigInt(value)/1000000n)).toLocaleString("ru-RU"),nanos.toString());
+   const effectiveConsentTime=await consentTime(consentGranted.effectiveFromUnixNanos);
    const grantCard=page.locator("section").filter({hasText:n06GrantPurpose});
+   await grantCard.getByText("Канал: Email · Область: "+consentVerifiedContactId,{exact:true}).waitFor();
+   await expect(grantCard.getByText(/Основание:/)).toContainText("Основание: "+consentGranted.legalBasisCode);
+   await grantCard.getByText("Действует с: "+effectiveConsentTime,{exact:true}).waitFor();
    await grantCard.getByRole("button",{name:"Проверить разрешение",exact:true}).click();
    await grantCard.getByRole("heading",{name:"Контакт разрешён",exact:true}).waitFor();
    // W8 restriction uses the actual original Consent evaluator, not a
@@ -2568,7 +2604,26 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await grantCard.getByRole("button",{name:"Проверить разрешение",exact:true}).click();
    await grantCard.getByRole("heading",{name:"Контакт разрешён",exact:true}).waitFor();
    checkpoint("W8 Privacy communication restriction overrides existing Consent, release restores grant, Chromium reload and physical D1 audit");
-   await mutation(grantCard.getByRole("button",{name:"Отозвать согласие",exact:true}),ConsentAuthorizationService.method.withdrawConsentAuthorization);
+   const consentWithdrawMethod=ConsentAuthorizationService.method.withdrawConsentAuthorization;
+   const consentWithdrawReply=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(consentWithdrawMethod))&&r.request().method()==="POST");
+   await mutation(grantCard.getByRole("button",{name:"Отозвать согласие",exact:true}),consentWithdrawMethod);
+   const consentWithdrawn=decodeFixtureRpcOutput(consentWithdrawMethod,new Uint8Array(await (await consentWithdrawReply).body())).authorization;
+   assert.ok(consentWithdrawn&&consentWithdrawn.withdrawnAtUnixNanos!==undefined);
+   assert.equal(consentWithdrawn.authorizationId,consentGranted.authorizationId);
+   assert.equal(consentWithdrawn.purpose,n06GrantPurpose);
+   assert.equal(consentWithdrawn.channel,consentGranted.channel);
+   assert.equal(consentWithdrawn.legalBasisCode,consentGranted.legalBasisCode);
+   assert.equal(consentWithdrawn.effectiveFromUnixNanos,consentGranted.effectiveFromUnixNanos);
+   assert.ok(consentWithdrawn.withdrawnAtUnixNanos>=consentGranted.effectiveFromUnixNanos);
+   const withdrawnConsentTime=await consentTime(consentWithdrawn.withdrawnAtUnixNanos);
+   const consentMetadataAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await reloadDocument();
+   await selectPagedPicker(page,"Фильтр по участнику",partyId);
+   await grantCard.getByText("Канал: Email · Область: "+consentVerifiedContactId,{exact:true}).waitFor();
+   await expect(grantCard.getByText(/Основание:/)).toContainText("Основание: "+consentGranted.legalBasisCode);
+   await grantCard.getByText("Действует с: "+effectiveConsentTime+" · Отозвано: "+withdrawnConsentTime,{exact:true}).waitFor();
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),consentMetadataAudit);
+   checkpoint("W10C C42 original signed consent purpose/channel/basis and exact grant/withdraw times after reload");
    await grantCard.getByRole("button",{name:"Проверить разрешение",exact:true}).click();
    await grantCard.getByRole("heading",{name:"Контакт не разрешён",exact:true}).waitFor();
    await grantCard.getByText("Согласие отозвано",{exact:true}).waitFor();
