@@ -263,7 +263,8 @@ impl member_wire::MemberService for MemberV2Service {
             current.values.display_timezone != candidate.display_timezone;
         let automation_history_view_changed =
             current.values.automation_history_view != candidate.automation_history_view;
-        let process_fields_changed = current.values.process_text_field != candidate.process_text_field
+        let process_fields_changed = current.values.process_text_field
+            != candidate.process_text_field
             || current.values.process_number_field != candidate.process_number_field;
         RpcResponse::ok(member_wire::PreviewWorkspaceSettingsResponse {
             current: Some(workspace_wire(current)).into(),
