@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
-import { TaskPriority, TaskService } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
+import { TaskPriority, TaskService, TaskStatus } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
-import { decodeFixtureDetail, fixtureRpc, fixtureRpcError, fixtureRpcRace } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcError, fixtureRpcRace } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { record, records } from "../../scripts/json-boundary.mts";
 import { formatRpcFailure } from "../../scripts/rpc-error-response.mts";
@@ -182,6 +182,48 @@ export async function verifyWorkforce({dispatch,sql,jwt,accountId,admin,viewer,t
    page:{pageSize:100}})).body.tasks.some(t=>t.taskId===delegatedTask),true);
  assert.equal((await fixtureRpc(dispatch,task.listTasks,invitedJwt,{assignedToMe:true,
    page:{pageSize:100}})).body.tasks.some(t=>t.taskId===delegatedTask),false);
+
+ // C275: filter by the signed owner and OPEN before LIMIT, across all pages.
+ const minePrefix="SK07 personal pages "+randomUUID();
+ const ownIds=[randomUUID(),randomUUID(),randomUUID()];
+ const otherId=randomUUID(),closedId=randomUUID();
+ const due={seconds:BigInt(Date.parse("2030-01-03T12:00:00Z")/1000),nanos:0};
+ for(const taskId of [...ownIds,otherId,closedId]){
+   await fixtureRpc(dispatch,task.createTask,admin,{taskId,accountId,subject:minePrefix+" "+taskId,
+     priority:TaskPriority.NORMAL,assigneeEmail:taskId===otherId?"native-a@example.test":"native-viewer@example.test",
+     dueAt:due,precondition:{idempotencyKey:"mine-create-"+taskId}});
+ }
+ await fixtureRpc(dispatch,task.completeTask,viewer,{taskId:closedId,
+   precondition:{expectedVersion:1n,idempotencyKey:"mine-close-"+closedId}});
+ const readMine=async(token:string)=>collectFixturePages(async pageToken=>{
+   const response=await fixtureRpc(dispatch,task.listTasks,token,{assignedToMe:true,status:TaskStatus.OPEN,
+     search:minePrefix,page:{pageSize:1,pageToken}});
+   return {items:response.body.tasks,nextPageToken:response.body.pageInfo?.nextPageToken};
+ });
+ const beforeMine=await readMine(viewer);
+ assert.deepEqual(beforeMine.map(t=>t.taskId),[...ownIds].sort());
+ assert.ok(beforeMine.every(t=>t.status===TaskStatus.OPEN&&t.owner?.owner.case==="assigneeIdentity"&&
+   t.owner.owner.value==="native-viewer@example.test"));
+ const changedId=ownIds[1]!;
+ const newDue={seconds:due.seconds+3600n,nanos:0};
+ await fixtureRpc(dispatch,task.updateTask,admin,{taskId:changedId,dueAt:{operation:{case:"set",value:newDue}},
+   precondition:{expectedVersion:1n,idempotencyKey:"mine-reschedule-"+changedId}});
+ const auditMine=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a");
+ const fresh=await readMine(jwt("native-viewer@example.test"));
+ assert.deepEqual(fresh.map(t=>t.taskId),[...ownIds].sort());
+ assert.equal(fresh.find(t=>t.taskId===changedId)?.dueAt?.seconds,newDue.seconds);
+ assert.equal(fresh.find(t=>t.taskId===changedId)?.dueAt?.nanos,0);
+ assert.equal(fresh.find(t=>t.taskId===changedId)?.version,2n);
+ assert.deepEqual((await readMine(admin)).map(t=>t.taskId),[otherId]);
+ assert.deepEqual(await readMine(tenantB),[]);
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),auditMine);
+ console.log(JSON.stringify({event:"crm.native-w10c-personal-open-tasks",result:"PASS",pages:3,
+   signed_owner:true,closed_and_other_owner_excluded:true,reschedule_readback:true,tenant_denial:true,no_read_audit:true}));
+ // Close only these isolated fixture tasks so later workload scenarios retain their original scope.
+ for(const taskId of ownIds)await fixtureRpc(dispatch,task.completeTask,viewer,{taskId,
+   precondition:{expectedVersion:taskId===changedId?2n:1n,idempotencyKey:"mine-clean-"+taskId}});
+ await fixtureRpc(dispatch,task.completeTask,admin,{taskId:otherId,
+   precondition:{expectedVersion:1n,idempotencyKey:"mine-clean-"+otherId}});
 
  // Personal writes use the signed viewer, not administrator impersonation.
  const personalReminder={taskId:delegatedTask,reminderAt:{seconds:1860000000n,nanos:0},

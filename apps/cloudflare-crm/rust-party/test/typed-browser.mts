@@ -4092,6 +4092,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByLabel("Тема задачи",{exact:true}).fill(delegatedTitle);
    await selectPagedPicker(page,"Клиент",accountId,"account");
    await page.getByLabel("Назначить сотруднику",{exact:true}).selectOption(browserStaff);
+   await page.getByLabel("Срок",{exact:true}).fill("2030-01-04T11:00:00");
    await mutation(page.getByRole("button",{name:"Создать задачу",exact:true}),TaskService.method.createTask);
    const delegatedId=await firstId("crm_activity_task_records","subject",delegatedTitle);
    assert.ok(delegatedId);
@@ -4108,10 +4109,36 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await expect(page.getByLabel("Ответственный: фильтр",{exact:true})).toHaveValue(browserStaff);
    await delegatedCard.getByRole("button",{name:"Редактировать задачу",exact:true}).click();
    await page.getByLabel("Переназначить задачу",{exact:true}).selectOption("native-viewer@example.test");
+   await page.getByLabel("Срок задачи: изменение",{exact:true}).selectOption("set");
+   const newPersonalDue="2030-01-04T13:00:00";
+   await page.getByLabel("Срок задачи",{exact:true}).fill(newPersonalDue);
    await mutation(page.getByRole("button",{name:"Сохранить изменения задачи",exact:true}),TaskService.method.updateTask);
    const delegatedState=record((await sql("SELECT version,json_extract(state,'$.owner.actor_id') AS owner "+
      "FROM crm_activity_task_records WHERE tenant='"+tenantSql+"' AND id='"+delegatedId+"'"))[0]);
    assert.deepEqual(delegatedState,{version:2,owner:"native-viewer@example.test"});
+   if(features.includes("native-ci")){
+     const readAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+     const personalContext=await browser.newContext({extraHTTPHeaders:viewerHeaders,timezoneId:"UTC",locale:"en-US"});
+     watch(personalContext);
+     try{
+       const personalPage=await personalContext.newPage();
+       await personalPage.goto(base+"/#workday?date=2030-01-04&scope=mine");
+       const today=personalPage.getByRole("region",{name:"На выбранную дату",exact:true});
+       const ownRow=today.getByRole("listitem").filter({has:today.getByRole("link",{name:delegatedTitle,exact:true})});
+       const formattedDue=new Date(newPersonalDue+"Z").toLocaleString("en-US",{timeZone:"UTC"});
+       await expect(ownRow).toContainText(formattedDue);
+       await ownRow.getByRole("link",{name:delegatedTitle,exact:true}).click();
+       await personalPage.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
+       await expect(personalPage.getByText("ID: "+delegatedId+" · версия 2",{exact:true})).toBeVisible();
+       await expect(personalPage.getByText("Ответственный: native-viewer@example.test",{exact:true})).toBeVisible();
+       await personalPage.goBack();
+       await expect(ownRow).toContainText(formattedDue);
+       await personalPage.reload();
+       await expect(ownRow).toContainText(formattedDue);
+       assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),readAudit);
+       checkpoint("W10C personal Workday fresh signed browser, revised deadline, exact task, Back/reload");
+     }finally{await flushHeaderReads();await personalContext.close();}
+   }
    assert.deepEqual((await sql("SELECT action FROM crm_audit WHERE tenant_id='"+tenantSql+
      "' AND subject_id='"+delegatedId+"' ORDER BY rowid")).map(x=>x.action),
      ["activity_tasks.create","activity_tasks.update"]);
