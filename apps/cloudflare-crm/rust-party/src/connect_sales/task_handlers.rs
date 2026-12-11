@@ -446,6 +446,11 @@ impl task_wire::TaskService for TaskV2Service {
         if let Some(team) = owner_team_id.as_deref() {
             access_teams::id(team).map_err(|e| e.connect("ListTasks", &self.request_id))?;
         }
+        if req.reminder_due_only && !req.assigned_to_me {
+            return Err(ConnectError::invalid_argument(
+                "PERSONAL_TASK_REMINDER_FILTER_REQUIRED",
+            ));
+        }
         let owner = if req.assigned_to_me {
             Some(self.actor.identity.clone())
         } else {
@@ -468,6 +473,7 @@ impl task_wire::TaskService for TaskV2Service {
                 deal_id: deal,
                 search,
                 overdue_only: req.overdue_only,
+                reminder_due_only: req.reminder_due_only,
                 due_from,
                 due_before,
                 sort_by_due: req.sort_by_due,

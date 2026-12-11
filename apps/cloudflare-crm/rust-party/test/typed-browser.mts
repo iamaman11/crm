@@ -6,6 +6,7 @@ import type {BrowserFailurePhase, BrowserSql} from "./browser-boundaries.mts";
 import {number, record, records, string} from "../../scripts/json-boundary.mts";
 import {expect} from "playwright/test";
 import assert from "node:assert/strict";
+import {fromBinary} from "@bufbuild/protobuf";
 import {mkdirSync,writeFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {readFile} from "node:fs/promises";
@@ -4885,6 +4886,104 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      assert.equal(record((await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND actor=? AND action=?",
        tenantA,delegatedId,"native-viewer@example.test","activity_tasks.complete"))[0]).n,1);
      checkpoint("SK-07.B signed viewer completes only own Task, no admin controls, reload and D1 audit");
+     // Deterministic historical fixtures: the production owner rejects new
+     // reminders in the past. Seed valid persisted v1 states in test D1 only;
+     // do not sleep, fake the production clock or bypass its mutation policy.
+     const reminderId=crypto.randomUUID(),viewerReminderId=crypto.randomUUID();
+     const reminderTitle="W10C due reminder "+runId,viewerReminderTitle="W10C viewer reminder "+runId;
+     const seedReminder=async(id:string,subject:string,owner:string,at:string)=>{
+       await sql("INSERT INTO crm_activity_task_records(tenant,id,account_id,state,version,idem_key,idem_digest,request_id,actor) "+
+         "SELECT tenant,?,account_id,json_set(state,'$.task_id',?,'$.subject',?,'$.owner',json_object('kind','actor','actor_id',?),"+
+         "'$.status','open','$.completed_at_unix_nanos',NULL,'$.created_at_unix_nanos',1600000000000000000,"+
+         "'$.updated_at_unix_nanos',1600000000000000000,'$.due_at_unix_nanos',1900000000000000000,"+
+         "'$.reminder_at_unix_nanos',CAST(? AS INTEGER),'$.version',1),1,?,lower(hex(randomblob(32))),?,? "+
+         "FROM crm_activity_task_records WHERE tenant=? AND id=?",
+         id,id,subject,owner,at,crypto.randomUUID(),crypto.randomUUID(),adminIdentity,tenantA,delegatedId);
+     };
+     await seedReminder(reminderId,reminderTitle,adminIdentity,"1700000000000000000");
+     await seedReminder(viewerReminderId,viewerReminderTitle,"native-viewer@example.test","1700000000000000000");
+     const futureReminderId=crypto.randomUUID(),futureReminderTitle="W10C future reminder "+runId;
+     await seedReminder(futureReminderId,futureReminderTitle,adminIdentity,"1890000000000000000");
+     const notificationAudit=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
+     const list=TaskService.method.listTasks;
+     const reminderRequest={assignedToMe:true,reminderDueOnly:true,page:{pageSize:1,pageToken:""}};
+     const readReminders=async(context:BrowserContext)=>{
+       const found:string[]=[];const seen=new Set<string>();let pageToken="";
+       do{
+         const reply=await context.request.post(base+fixtureRpcPath(list),{headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+           data:Buffer.from(encodeFixtureRpcInput(list,{...reminderRequest,page:{pageSize:1,pageToken}}))});
+         assert.equal(reply.status(),200);
+         const result=decodeFixtureRpcOutput(list,new Uint8Array(await reply.body()));
+         assert.ok(result.tasks.length<=1);
+         found.push(...result.tasks.map(t=>t.taskId));pageToken=result.pageInfo?.nextPageToken??"";
+         if(pageToken){assert.ok(!seen.has(pageToken));seen.add(pageToken);}
+       }while(pageToken);
+       assert.equal(new Set(found).size,found.length);return found;
+     };
+     const adminReminders=await readReminders(page.context());
+     assert.ok(adminReminders.includes(reminderId));
+     assert.ok(!adminReminders.includes(viewerReminderId)&&!adminReminders.includes(futureReminderId)&&!adminReminders.includes(delegatedId));
+     const viewerReminders=await readReminders(deniedPage.context());
+     assert.ok(viewerReminders.includes(viewerReminderId)&&!viewerReminders.includes(reminderId));
+     const rejected=await page.request.post(base+fixtureRpcPath(list),{headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+       data:Buffer.from(encodeFixtureRpcInput(list,{...reminderRequest,assignedToMe:false}))});
+     assert.equal(rejected.status(),400);
+     await page.goto(base+"/#workday");
+     const notifications=page.getByRole("region",{name:"Личные уведомления"});
+     const openNotifications=()=>notifications.getByRole("button",{name:"Открыть уведомления",exact:true}).click();
+     await openNotifications();
+     const reminderRegion=notifications.getByRole("region",{name:"Наступившие напоминания"});
+     const overdueRegion=notifications.getByRole("region",{name:"Просроченные задачи"});
+     const reminderLink=reminderRegion.getByRole("link",{name:reminderTitle,exact:true});
+     await reminderLink.waitFor();
+     await expect(reminderRegion.getByRole("link",{name:viewerReminderTitle,exact:true})).toHaveCount(0);
+     await expect(reminderRegion.getByRole("link",{name:futureReminderTitle,exact:true})).toHaveCount(0);
+     await overdueRegion.getByRole("link",{name:"Native overdue Z",exact:true}).waitFor();
+     await notifications.getByLabel("Показывать напоминания задач",{exact:true}).uncheck();
+     await expect(reminderRegion).toHaveCount(0);
+     // A disabled type is not even requested after reload. Decode the actual
+     // generated request instead of counting unrelated Workday Task list calls.
+     let disabledReminderReads=0;
+     const observeReminderRead=(request:Request)=>{
+       if(request.method()==="POST"&&new URL(request.url()).pathname===fixtureRpcPath(list)){
+         const input=fromBinary(list.input,new Uint8Array(request.postDataBuffer()??[]));
+         if(input.reminderDueOnly)disabledReminderReads++;
+       }
+     };
+     page.on("request",observeReminderRead);
+     await page.reload();await openNotifications();
+     await expect(notifications.getByLabel("Показывать напоминания задач",{exact:true})).not.toBeChecked();
+     await overdueRegion.getByRole("link",{name:"Native overdue Z",exact:true}).waitFor();
+     assert.equal(disabledReminderReads,0);
+     page.off("request",observeReminderRead);
+     await notifications.getByLabel("Показывать просроченные задачи",{exact:true}).uncheck();
+     await expect(overdueRegion).toHaveCount(0);
+     await expect(notifications.getByText("Все виды уведомлений отключены.",{exact:true})).toBeVisible();
+     const savedNotificationPrefs=await page.evaluate(()=>Object.fromEntries(Object.keys(localStorage)
+       .filter(key=>key.startsWith("crm.task-notifications.v1.")).map(key=>[key,localStorage.getItem(key)??""])));
+     assert.equal(Object.keys(savedNotificationPrefs).length,1);
+     assert.deepEqual(JSON.parse(Object.values(savedNotificationPrefs)[0]??""),{reminders:false,overdue:false});
+     await notifications.getByLabel("Показывать напоминания задач",{exact:true}).check();
+     await reminderLink.waitFor();await reminderLink.click();
+     await page.getByRole("heading",{name:reminderTitle,exact:true}).waitFor();
+     await page.goBack();await openNotifications();await reminderLink.waitFor();
+     await deniedPage.goto(base+"/#workday");
+     await deniedPage.evaluate(values=>{for(const [key,value] of Object.entries(values))localStorage.setItem(key,value);},savedNotificationPrefs);
+     const viewerNotifications=deniedPage.getByRole("region",{name:"Личные уведомления"});
+     await viewerNotifications.getByRole("button",{name:"Открыть уведомления",exact:true}).click();
+     await viewerNotifications.getByRole("link",{name:viewerReminderTitle,exact:true}).waitFor();
+     await expect(viewerNotifications.getByRole("link",{name:reminderTitle,exact:true})).toHaveCount(0);
+     const foreign=await browser.newContext({extraHTTPHeaders:tenantBHeaders});
+     try{
+       assert.ok(!(await readReminders(foreign)).includes(reminderId));
+       const get=TaskService.method.getTask;
+       const deniedRead=await foreign.request.post(base+fixtureRpcPath(get),{headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+         data:Buffer.from(encodeFixtureRpcInput(get,{taskId:reminderId}))});
+       assert.equal(deniedRead.status(),404);
+     }finally{await foreign.close();}
+     assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),notificationAudit);
+     checkpoint("W10C personal Task notification types, server clock, signed recipient, disabled read suppression, reload, original deep link and no read audit");
+
    }
    await flushHeaderReads();
    await denied.close();

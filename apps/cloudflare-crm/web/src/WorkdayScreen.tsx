@@ -10,6 +10,7 @@ import {allTeams} from "./teamCatalog";
 import {ownerWire,ownerValue,ownerChoices} from "./ownerCatalog";
 import {humanMember,allMembers} from "./memberCatalog";
 import {MAX_WORKDAY_SELECTION,useWorkdayBulk,WorkdayBulkPanel} from "./WorkdayBulkCompletion";
+import {TaskNotifications} from "./TaskNotifications";
 
 function localToday():string {
   const now=new Date();
@@ -188,7 +189,8 @@ export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boole
       идентичность Cloudflare Access, не строку email из браузера.</p>
     <QueryNotice query={me}/>{canAdmin&&<QueryNotice query={members}/>}
     {!me.busy&&!me.error&&!me.stale&&me.data?.active&&humanMember(me.data.email)&&
-      <WorkdayGuide canAdmin={canAdmin} day={day} teamId={teamId}/>}
+      <><TaskNotifications key={me.data.email} identity={me.data.email}/>
+        <WorkdayGuide canAdmin={canAdmin} day={day} teamId={teamId}/></>}
     {!me.busy&&!me.error&&me.data?.active&&humanMember(me.data.email)&&<WorkdayBulkPanel batch={batch} canAdmin={canAdmin} choices={choices}/>}
     <TaskBucket key={chosen+"/before/"+revision} title="До выбранной даты" kind="before"
       start={bounds.start} before={bounds.before} mine={mine} teamId={teamId} batch={batch} canComplete={canComplete}/>

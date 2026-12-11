@@ -170,6 +170,10 @@ message ListTasksRequest {
   // Same owner dimension as Sales; mutually exclusive with assigned_to_me
   // and the historical input aliases.
   crm.core.v2.ActorOrTeamOwner owner_filter = 15;
+  // Personal notifications: only open Tasks assigned to the signed actor with
+  // a scheduled reminder at or before the original owner's current clock.
+  // Requires assigned_to_me; applied before pagination, never a delivery write.
+  bool reminder_due_only = 16;
 }
 
 message ListTasksResponse {

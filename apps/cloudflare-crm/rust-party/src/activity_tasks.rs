@@ -1045,6 +1045,7 @@ pub(super) struct TaskListFilters<'a> {
     pub(super) deal_id: Option<&'a str>,
     pub(super) search: &'a str,
     pub(super) overdue_only: bool,
+    pub(super) reminder_due_only: bool,
     pub(super) due_from: Option<i64>,
     pub(super) due_before: Option<i64>,
     pub(super) sort_by_due: bool,
@@ -1066,6 +1067,7 @@ pub(super) async fn list_page_typed(
         deal_id,
         search,
         overdue_only,
+        reminder_due_only,
         due_from,
         due_before,
         sort_by_due,
@@ -1137,6 +1139,12 @@ pub(super) async fn list_page_typed(
     if overdue_only {
         query.push_str(
             " AND json_extract(state,'$.status')='open' AND json_extract(state,'$.due_at_unix_nanos') IS NOT NULL AND CAST(json_extract(state,'$.due_at_unix_nanos') AS INTEGER) < CAST(? AS INTEGER)",
+        );
+        params.push(JsValue::from_str(&now_nanos().to_string()));
+    }
+    if reminder_due_only {
+        query.push_str(
+            " AND json_extract(state,'$.status')='open' AND json_extract(state,'$.reminder_at_unix_nanos') IS NOT NULL AND CAST(json_extract(state,'$.reminder_at_unix_nanos') AS INTEGER) <= CAST(? AS INTEGER)",
         );
         params.push(JsValue::from_str(&now_nanos().to_string()));
     }

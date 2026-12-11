@@ -1,0 +1,100 @@
+import {useCallback,useState} from "react";
+import {Button} from "@ultimate-crm/ui";
+import {TaskStatus} from "@ultimate-crm/client/cloudflare";
+import {api,dateText} from "./api";
+import {QueryNotice,useQuery} from "./hooks";
+import {taskHref} from "./routes";
+
+type Preferences={reminders:boolean;overdue:boolean};
+const defaults:Preferences={reminders:true,overdue:true};
+
+function readPreferences(key:string):Preferences {
+  const raw=localStorage.getItem(key);
+  if(raw===null)return defaults;
+  const value:unknown=JSON.parse(raw);
+  if(value!==null&&typeof value==="object"&&"reminders" in value&&typeof value.reminders==="boolean"&&
+      "overdue" in value&&typeof value.overdue==="boolean")
+    return {reminders:value.reminders,overdue:value.overdue};
+  throw Error("Настройки уведомлений не удалось прочитать.");
+}
+
+// Only device preferences (two booleans) are stored; authorization and
+// notification contents always come from the original signed Task owner.
+async function preferenceKey(identity:string,signal:AbortSignal):Promise<string>{
+  const bytes=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(identity)));
+  signal.throwIfAborted();
+  return "crm.task-notifications.v1."+Array.from(bytes,value=>value.toString(16).padStart(2,"0")).join("");
+}
+
+function NotificationList({kind}:{kind:"reminders"|"overdue"}){
+  const [cursor,setCursor]=useState("");
+  const reminder=kind==="reminders";
+  const title=reminder?"Наступившие напоминания":"Просроченные задачи";
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.tasks.listTasks({
+    assignedToMe:true,status:TaskStatus.OPEN,page:{pageSize:12,pageToken:cursor},
+    ...(reminder?{reminderDueOnly:true}:{overdueOnly:true,sortByDue:true}),
+  },{signal}),[cursor,reminder]));
+  const data=!query.busy&&!query.stale&&!query.error?query.data:undefined;
+  const next=data?.pageInfo?.nextPageToken??"";
+  return <section aria-label={title}>
+    <h3>{title}</h3>
+    <QueryNotice query={{...query,stale:false}}/>
+    {data?.tasks.length===0&&<p>Нет уведомлений этого вида.</p>}
+    <ul>{data?.tasks.map(task=><li key={task.taskId}>
+      <a href={taskHref(task.taskId,task.accountId)}>{task.subject}</a>
+      {" · "}{dateText(reminder?task.reminderAt:task.dueAt)}
+    </li>)}</ul>
+    <Button variant="secondary" disabled={query.busy} onClick={()=>{
+      if(cursor)setCursor("");else void query.reload().catch(()=>{});
+    }}>Обновить: {title}</Button>
+    {next&&<Button variant="secondary" onClick={()=>setCursor(next)}>Следующие: {title}</Button>}
+    {cursor&&<Button variant="secondary" disabled={query.busy} onClick={()=>setCursor("")}>В начало: {title}</Button>}
+  </section>;
+}
+
+function NotificationPreferences({storageKey}:{storageKey:string}){
+  const [state,setState]=useState<{preferences?:Preferences;error:string}>(()=>{
+    try{return {preferences:readPreferences(storageKey),error:""};}
+    catch{return {error:"Настройки не прочитаны. Уведомления скрыты до восстановления настроек."};}
+  });
+  const save=(preferences:Preferences)=>{
+    try{
+      localStorage.setItem(storageKey,JSON.stringify(preferences));
+      setState({preferences,error:""});
+    }catch{
+      setState({error:"Настройки не сохранены. Уведомления скрыты."});
+    }
+  };
+  const prefs=state.preferences;
+  return <>
+    <p>Личные напоминания и просроченные задачи, назначенные вам. Состояние проверяется сервером при чтении.
+      Настройки показа действуют только на этом устройстве; внешние сообщения и фоновая отправка не выполняются.</p>
+    {state.error&&<p role="alert">{state.error}</p>}
+    {!prefs?<Button variant="secondary" onClick={()=>save({reminders:false,overdue:false})}>Восстановить настройки с отключёнными уведомлениями</Button>:<>
+      <label><input type="checkbox" checked={prefs.reminders} onChange={event=>save({...prefs,reminders:event.target.checked})}/> Показывать напоминания задач</label>
+      {" "}<label><input type="checkbox" checked={prefs.overdue} onChange={event=>save({...prefs,overdue:event.target.checked})}/> Показывать просроченные задачи</label>
+      {!prefs.reminders&&!prefs.overdue&&<p>Все виды уведомлений отключены.</p>}
+      {prefs.reminders&&<NotificationList kind="reminders"/>}
+      {prefs.overdue&&<NotificationList kind="overdue"/>}
+    </>}
+  </>;
+}
+
+function ConfirmedPreferences({identity}:{identity:string}){
+  const scope=useQuery(useCallback((signal:AbortSignal)=>preferenceKey(identity,signal),[identity]));
+  return <><QueryNotice query={scope}/>
+    {!scope.busy&&!scope.stale&&!scope.error&&scope.data&&
+      <NotificationPreferences key={scope.data} storageKey={scope.data}/>}
+  </>;
+}
+
+// Mounted only after Workday has confirmed a live human membership.
+// Closing or disabling a type unmounts and cancels its original-owner read.
+export function TaskNotifications({identity}:{identity:string}){
+  const [open,setOpen]=useState(false);
+  return <section aria-label="Личные уведомления">
+    <h2>Личные уведомления</h2>
+    <Button variant="secondary" onClick={()=>setOpen(!open)}>{open?"Закрыть уведомления":"Открыть уведомления"}</Button>
+    {open&&<ConfirmedPreferences identity={identity}/>}
+  </section>;
+}
