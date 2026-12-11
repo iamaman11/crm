@@ -126,10 +126,13 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
       ...(selection.search?{search:selection.search}:{}),...(bounds.start?{deadlineAfter:bounds.start}:{}),
       ...(bounds.end?{deadlineBefore:bounds.end}:{})},{signal});
   },[selection.projectId,selection.accountId,selection.owner,selection.status,selection.search,selection.day,cursor]));
+  const selectedId=selection.projectId||selection.selectedProjectId||"";
   const detail=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!selection.projectId)return undefined;
-    return (await api.projects.getProject({projectId:selection.projectId},{signal})).project;
-  },[selection.projectId]));
+    if(!selectedId)return undefined;
+    return (await api.projects.getProject({projectId:selectedId},{signal})).project;
+  },[selectedId]));
+  const selectedProject=!detail.busy&&!detail.error&&!detail.stale&&detail.data?.projectId===selectedId?detail.data:undefined;
+  const openedProject=!detail.error&&detail.data?.projectId===selection.projectId?detail.data:undefined;
   const refresh=async()=>{await Promise.all([list.reload(),detail.reload()]);setPortfolioRevision(v=>v+1);};
   const mutation=useMutation({storageKey:"crm.projects.pending.v1",lookup:async({resourceId,key},signal)=>{
     const [kind="",id=""]=resourceId.split("/");
@@ -143,10 +146,10 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
   const confirmedList=!list.busy&&!list.error&&!list.stale?list.data:undefined;
   const rows=confirmedList?.projects??[];
   return <>
-    <PageHeader title={detail.data?.details?.title??"Проекты"} description="Проекты, этапы, ответственность, задачи, сроки и результат."/>
+    <PageHeader title={openedProject?.details?.title??"Проекты"} description="Проекты, этапы, ответственность, задачи, сроки и результат."/>
     <QueryNotice query={me}/><QueryNotice query={owners}/><MutationNotice state={mutation}/>
-    {selection.projectId?<><p><a href={projectHref({...selection,projectId:""})}>К портфелю</a></p><QueryNotice query={detail}/>
-      {detail.data&&<ProjectDetail project={detail.data} choices={choices} admin={admin} current={!detail.busy&&!detail.error&&!detail.stale&&!me.busy&&!me.error&&!me.stale} mutation={mutation} refresh={refresh}/>}</>:<>
+    {selection.projectId?<><p><a href={projectHref({...selection,projectId:"",selectedProjectId:selection.projectId})}>К портфелю</a></p><QueryNotice query={detail}/>
+      {openedProject&&<ProjectDetail key={openedProject.projectId} project={openedProject} choices={choices} admin={admin} current={!detail.busy&&!detail.error&&!detail.stale&&!me.busy&&!me.error&&!me.stale} mutation={mutation} refresh={refresh}/>}</>:<>
       <Portfolio key={portfolioRevision} accountId={selection.accountId}/>
       <AccountPicker label="Клиент: фильтр" required={false} value={selection.accountId} onSelect={accountId=>setFilter({accountId})}/>
       <FormGrid>
@@ -156,6 +159,16 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
       </FormGrid>
       <SearchField label="Поиск проектов" submitted={selection.search} onSearch={search=>setFilter({search})}/>
       <p>{views.map(v=><span key={v.value}><a aria-current={v.value===selection.view?"page":undefined} href={projectHref({...selection,view:v.value})}>{v.label}</a>{" · "}</span>)}</p>
+      {selection.selectedProjectId&&<section aria-label="Выбранный проект">
+        <h2>Выбранный проект</h2>
+        <p>Выбор сохраняется при смене представления. Это отдельное чтение исходного проекта, независимо от текущей страницы и фильтров.</p>
+        <QueryNotice query={{...detail,stale:false}}/>
+        {selectedProject&&<><p>{selectedProject.details?.title??"Проект"}</p>
+          <p>ID: {selectedProject.projectId}</p><p>Срок: {dateText(selectedProject.details?.deadline)}</p>
+          <p><a href={projectHref({...selection,projectId:selectedProject.projectId})}>Открыть выбранный проект</a></p>
+        </>}
+        <p><a href={projectHref({...selection,selectedProjectId:""})}>Снять выбор проекта</a></p>
+      </section>}
       {admin&&<Button disabled={busy} onClick={()=>{setCreating(!creating);mutation.changed();}}>Новый проект</Button>}
       {creating&&admin&&<Card title="Новый проект"><form key={draftId} onChange={mutation.changed} onSubmit={event=>{
         const data=form(event);void mutation.runIntent(()=>prepareMutation(api.projects.createProject,{
@@ -166,7 +179,7 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
         <SelectField label="Вид проекта" name="kind">{kinds.map(k=><option key={k} value={k}>{kindLabel(k)}</option>)}</SelectField>
         <DetailFields choices={choices}/><Button type="submit">Создать проект</Button>
       </fieldset></form></Card>}
-      <Button variant="secondary" disabled={busy||list.busy} onClick={()=>{setPortfolioRevision(v=>v+1);void list.reload().catch(()=>{});}}>Обновить проекты</Button>
+      <Button variant="secondary" disabled={busy||list.busy} onClick={()=>{setPortfolioRevision(v=>v+1);void list.reload().catch(()=>{});if(selection.selectedProjectId)void detail.reload().catch(()=>{});}}>Обновить проекты</Button>
       <QueryNotice query={list}/>
       {confirmedList&&rows.length===0&&<p>Проектов не найдено.</p>}
       {confirmedList&&(selection.view==="kanban"?<FormGrid>{statuses.map(status=><section key={status}><h2>{statusLabel(status)}</h2>
@@ -301,7 +314,7 @@ function OperationalCaseSummary({instance}:{instance:OperationalCase}){
 
 function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{project:Project;choices:Choices;admin:boolean;current:boolean;mutation:Mutation;refresh:()=>Promise<unknown>}) {
   const busy=mutation.busy||mutation.pending;
-  const editable=admin&&p.status!==ProjectStatus.COMPLETED&&p.status!==ProjectStatus.CANCELLED;
+  const editable=admin&&current&&p.status!==ProjectStatus.COMPLETED&&p.status!==ProjectStatus.CANCELLED;
   const [milestoneId,setMilestoneId]=useState("");
   const [historyCursor,setHistoryCursor]=useState("");
   const [templateId,setTemplateId]=useState("");
@@ -346,7 +359,7 @@ function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{proje
     return prepareMutation(api.projects.changeProjectGrant,{grantId,change:{case:"issue",value:{projectId:p.projectId,subject:field(data,"subject"),expiresAt}},precondition:{idempotencyKey:mutation.key}},"grant/"+grantId);
   },async()=>{setGrantId(newId());await grants.reload();});
   return <>
-    <Card title="Состояние и ответственность"><p>{kindLabel(p.kind)} · {statusLabel(p.status)} · версия {p.version.toString()}</p>
+    <Card title="Состояние и ответственность"><p>ID: {p.projectId}</p><p>{kindLabel(p.kind)} · {statusLabel(p.status)} · версия {p.version.toString()}</p>
       <p>Клиент: <AccountName accountId={p.accountId}/> · {ownerLabel(p.details?.owner,choices)} · срок {dateText(p.details?.deadline)}</p>
       <p>{p.details?.description}</p>
       {editable&&<>{transitions.map(status=><Button key={status} disabled={busy} variant="secondary" onClick={()=>submit(()=>({case:"transition",value:status}))}>{statusLabel(status)}</Button>)}

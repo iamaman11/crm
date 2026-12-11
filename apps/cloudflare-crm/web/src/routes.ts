@@ -54,7 +54,7 @@ export function supportsTypoSearch(query:string,source:SearchSource):boolean {
 export type AccountFilterStatus = AccountStatus.ACTIVE | AccountStatus.INACTIVE;
 export type AccountFilters = {search:string;status:AccountFilterStatus|null;cursor:string};
 export type ProjectView = "list"|"kanban"|"calendar"|"timeline";
-export type ProjectSelection = {projectId:string;view:ProjectView;accountId:string;owner:string;search:string;day:string;status:string};
+export type ProjectSelection = {projectId:string;selectedProjectId?:string;view:ProjectView;accountId:string;owner:string;search:string;day:string;status:string};
 export type FieldSelection = {workOrderId:string;appointmentId:string;tab:"orders"|"schedule"|"resources";accountId:string;day:string;mine:boolean};
 export type Route =
   | {kind:"customer-project";grantId:string}
@@ -399,15 +399,15 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     return {kind:"customer-project",grantId:id};
   }
   if(path==="projects"){
-    const allowed=["projectId","view","accountId","owner","search","day","status"];
-    const projectId=params.get("projectId")??"",accountId=params.get("accountId")??"";
+    const allowed=["projectId","selectedProjectId","view","accountId","owner","search","day","status"];
+    const projectId=params.get("projectId")??"",selectedProjectId=params.get("selectedProjectId")??"",accountId=params.get("accountId")??"";
     const view=([ "list","kanban","calendar","timeline"] as const).find(v=>v===(params.get("view")??"list"));
     const owner=params.get("owner")??"",search=params.get("search")??"",day=params.get("day")??"",status=params.get("status")??"";
     if([...params.keys()].some(k=>!allowed.includes(k)||params.getAll(k).length!==1)||
-       !view||(projectId&&!validTeamId(projectId))||(accountId&&!validTeamId(accountId))||
+       !view||(projectId&&!validTeamId(projectId))||(selectedProjectId&&!validTeamId(selectedProjectId))||(accountId&&!validTeamId(accountId))||
        !validSalesOwner(owner)||!isDiscoveryQuery(search)||!validProjectDay(day)||
        !["","1","2","3","4","5"].includes(status))return {kind:"not-found",path:source};
-    return {kind:"section",screen:"projects",partyId:"",accountId,projectSelection:{projectId,view,accountId,owner,search,day,status}};
+    return {kind:"section",screen:"projects",partyId:"",accountId,projectSelection:{projectId,...(selectedProjectId?{selectedProjectId}:{}),view,accountId,owner,search,day,status}};
   }
   if(path==="field-service"){
     const allowed=["workOrderId","appointmentId","tab","accountId","day","mine"];
