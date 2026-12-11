@@ -259,6 +259,13 @@ export async function verifyWorkforce({dispatch,sql,jwt,accountId,admin,viewer,t
    precondition:{idempotencyKey:"sk07-race-assign-"+raceCreateId}};
  const raceUpdate={taskId:raceUpdateId,assigneeEmail:assignee,
    precondition:{expectedVersion:1n,idempotencyKey:"sk07-race-assign-"+raceUpdateId}};
+ // C293: the same signed member discovers the exact original Task before
+ // the committed access revocation; an old discovery result is not a grant.
+ const discovered=(await fixtureRpc(dispatch,task.listTasks,invitedJwt,{
+   search:raceUpdateId,page:{pageSize:1}
+ })).body.tasks;
+ assert.equal(discovered.length,1);
+ assert.equal(discovered[0]?.taskId,raceUpdateId);
  const [createRace,updateRace,deactivate]=await Promise.all([
    fixtureRpcRace(dispatch,task.createTask,admin,raceCreate),
    fixtureRpcRace(dispatch,task.updateTask,admin,raceUpdate),
@@ -291,6 +298,15 @@ export async function verifyWorkforce({dispatch,sql,jwt,accountId,admin,viewer,t
  }
  assert.equal(deactivate.body.member?.active,false);
  assert.equal((await fixtureRpcError(dispatch,member.getMyMembership,invitedJwt,{})).status,401);
+ const revokedReadAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a");
+ assert.equal((await fixtureRpcError(dispatch,task.getTask,invitedJwt,{taskId:raceUpdateId})).status,401);
+ assert.equal((await fixtureRpcError(dispatch,task.listTasks,invitedJwt,{
+   search:raceUpdateId,page:{pageSize:1}
+ })).status,401);
+ assert.equal((await fixtureRpc(dispatch,task.getTask,admin,{taskId:raceUpdateId})).body.task?.taskId,raceUpdateId);
+ assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),revokedReadAudit);
+ console.log(JSON.stringify({event:"crm.native-w10c-search-revoked-member",result:"PASS",
+   original_discovery:true,committed_revocation:true,source_read_denied:true,search_denied:true,source_retained:true,no_read_audit:true}));
  assert.equal((await fixtureRpcError(dispatch,task.createTask,admin,{
    ...delegatedCreate,taskId:"sk07-task-inactive",assigneeEmail:assignee,
    precondition:{idempotencyKey:"sk07-task-inactive"}
