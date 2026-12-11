@@ -2,7 +2,7 @@ import {useCallback,useState} from "react";
 import type {FormEvent} from "react";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {MemberRole,ProjectKind,ProjectStatus,ProjectRecordKind,AutomationTrigger,AutomationRunStatus,AutomationCalendarFrequency,TaskStatus,OperationalFieldKind} from "@ultimate-crm/client/cloudflare";
-import type {Project,Milestone,OperationalCaseField,OperationalCase} from "@ultimate-crm/client/cloudflare";
+import type {Project,Milestone,OperationalCaseField,OperationalCase,Task} from "@ultimate-crm/client/cloudflare";
 import {api,newId,field,dateText,timestamp} from "./api";
 import {useMutation,useQuery,prepareMutation,MutationNotice,QueryNotice,Paging} from "./hooks";
 import {AccountPicker,AccountName} from "./Pickers";
@@ -146,7 +146,7 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
     <PageHeader title={detail.data?.details?.title??"Проекты"} description="Проекты, этапы, ответственность, задачи, сроки и результат."/>
     <QueryNotice query={me}/><QueryNotice query={owners}/><MutationNotice state={mutation}/>
     {selection.projectId?<><p><a href={projectHref({...selection,projectId:""})}>К портфелю</a></p><QueryNotice query={detail}/>
-      {detail.data&&<ProjectDetail project={detail.data} choices={choices} admin={admin} mutation={mutation} refresh={refresh}/>}</>:<>
+      {detail.data&&<ProjectDetail project={detail.data} choices={choices} admin={admin} current={!detail.busy&&!detail.error&&!detail.stale&&!me.busy&&!me.error&&!me.stale} mutation={mutation} refresh={refresh}/>}</>:<>
       <Portfolio key={portfolioRevision} accountId={selection.accountId}/>
       <AccountPicker label="Клиент: фильтр" required={false} value={selection.accountId} onSelect={accountId=>setFilter({accountId})}/>
       <FormGrid>
@@ -178,7 +178,44 @@ export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSel
   </>;
 }
 
-function RecurringTasks({accountId,admin}:{accountId:string;admin:boolean}) {
+type RecurringLink=(task:Task,milestoneId:string)=>void;
+function RecurringRuns({project,ruleId,version,tasks,editable,busy,onLink}:{project:Project;ruleId:string;version:bigint;tasks:Task[]|undefined;editable:boolean;busy:boolean;onLink:RecurringLink}){
+  const [cursor,setCursor]=useState("");
+  const runs=useQuery(useCallback((signal:AbortSignal)=>api.automations.listAutomationRuns({ruleId,page:{pageSize:25,pageToken:cursor}},{signal}),[ruleId,cursor]));
+  const confirmed=!runs.busy&&!runs.error&&!runs.stale?runs.data:undefined;
+  const rows=confirmed?.runs.filter(run=>run.ruleVersion===version)??[];
+  const next=confirmed?.pageInfo?.nextPageToken??"";
+  const milestones=project.milestones.filter(m=>!m.completedAt);
+  return <section aria-label="Запуски расписания">
+    <QueryNotice query={{...runs,stale:false}}/>
+    <Button variant="secondary" disabled={runs.busy} onClick={()=>void runs.reload().catch(()=>{})}>Обновить запуски</Button>
+    <p>Запуски версии {version.toString()}. История разделена на страницы; прежние версии не смешиваются с текущей.</p>
+    {confirmed&&rows.length===0&&<p>{cursor||next?"На этой странице нет запусков текущей версии.":"Запусков текущей версии пока нет."}</p>}
+    {confirmed&&<ul>{rows.map(run=>{
+      const committed=run.status===AutomationRunStatus.COMMITTED&&!!run.taskId&&!!run.taskRequestId;
+      const task=committed?tasks?.find(t=>t.taskId===run.taskId&&t.accountId===project.accountId):undefined;
+      const linked=project.tasks.find(t=>t.taskId===run.taskId);
+      return <li key={run.sourceEventId+"/"+run.ruleVersion.toString()}>
+        {new Date(Number(run.createdAtUnixMillis)).toLocaleString("ru")} · {committed?
+          <a href={taskHref(run.taskId,project.accountId)}>Открыть созданную задачу</a>:
+          run.status===AutomationRunStatus.CANCELLED?"Отменён":run.status===AutomationRunStatus.NO_ACTION?"Без действия":"Ожидает подтверждения"}
+        {committed&&linked&&<p>Связана с этапом: {project.milestones.find(m=>m.milestoneId===linked.milestoneId)?.title??"Этап проекта"}</p>}
+        {committed&&!linked&&!task&&<p>Актуальная задача не подтверждена. Обновите связанные задачи.</p>}
+        {task&&<p>{task.subject} · версия {task.version.toString()} · срок {dateText(task.dueAt)}</p>}
+        {editable&&task&&!linked&&milestones.length>0&&<form onSubmit={event=>{
+          const data=form(event),milestoneId=field(data,"milestone");
+          if(!busy&&milestones.some(m=>m.milestoneId===milestoneId))onLink(task,milestoneId);
+        }}><fieldset disabled={busy}>
+          <SelectField label="Этап для периодической задачи" name="milestone" required><option value="">Выберите</option>{milestones.map(m=><option key={m.milestoneId} value={m.milestoneId}>{m.title}</option>)}</SelectField>
+          <Button type="submit">Связать периодическую задачу</Button>
+        </fieldset></form>}
+      </li>;
+    })}</ul>}
+    {confirmed&&<Paging busy={false} next={next} onFirst={()=>setCursor("")} onNext={()=>setCursor(next)}/>}
+  </section>;
+}
+function RecurringTasks({project,admin,tasks,editable,busy,onLink}:{project:Project;admin:boolean;tasks:Task[]|undefined;editable:boolean;busy:boolean;onLink:RecurringLink}) {
+  const accountId=project.accountId;
   const [ruleId,setRuleId]=useState("");
   const rules=useQuery(useCallback(async(signal:AbortSignal)=>{
     const rows=await allPages(async(pageToken)=>{
@@ -187,36 +224,25 @@ function RecurringTasks({accountId,admin}:{accountId:string;admin:boolean}) {
     });
     return rows.filter(r=>r.trigger===AutomationTrigger.SCHEDULE_DUE&&r.scheduleAccountId===accountId);
   },[accountId]));
-  const selected=rules.data?.find(r=>r.ruleId===ruleId);
-  const runs=useQuery(useCallback(async(signal:AbortSignal)=>{
-    if(!selected)return undefined;
-    const r=await api.automations.listAutomationRuns({ruleId:selected.ruleId,page:{pageSize:25,pageToken:""}},{signal});
-    // A previous rule version may have scheduled work for a different Account.
-    // Only the pinned current revision is represented here.
-    return r.runs.filter(run=>run.ruleVersion===selected.version);
-  },[selected]));
+  const confirmed=!rules.busy&&!rules.error&&!rules.stale?rules.data:undefined;
+  const selected=confirmed?.find(r=>r.ruleId===ruleId);
   return <section aria-label="Расписание задач клиента">
     <h3>Расписание задач клиента</h3>
-    <p>Повторяющиеся задачи создаёт штатный планировщик Activities. Созданные задачи можно связать с этапом проекта выше. Шаблон проекта применяется отдельно.</p>
+    <p>Повторяющиеся задачи создаёт штатный планировщик Activities. Подтверждённую задачу можно связать с открытым этапом проекта. Шаблон проекта применяется отдельно.</p>
     {admin&&<p><a href={scheduledTasksHref(accountId)}>Настроить повторяющуюся задачу</a></p>}
-    <QueryNotice query={rules}/>
-    {rules.data?.length===0&&<p>Нет расписаний для этого клиента.</p>}
-    <ul>{rules.data?.map(r=><li key={r.ruleId}>
+    <QueryNotice query={{...rules,stale:false}}/>
+    <Button variant="secondary" disabled={rules.busy} onClick={()=>void rules.reload().catch(()=>{})}>Обновить расписания</Button>
+    {confirmed?.length===0&&<p>Нет расписаний для этого клиента.</p>}
+    <ul>{confirmed?.map(r=><li key={r.ruleId}>
       {r.taskSubject} · {r.enabled?"активно":"отключено"} · {r.assigneeEmail} · {r.scheduleCalendarFrequency===AutomationCalendarFrequency.UNSPECIFIED?
         (r.scheduleIntervalSeconds===0n?"однократно":"каждые "+r.scheduleIntervalSeconds.toString()+" с"):
         ({[AutomationCalendarFrequency.DAILY]:"дни",[AutomationCalendarFrequency.WEEKLY]:"недели",[AutomationCalendarFrequency.MONTHLY]:"месяцы"}[r.scheduleCalendarFrequency])+" · интервал "+r.scheduleCalendarInterval.toString()+" · повторов "+r.scheduleCalendarCount.toString()}
       {" "}<Button variant="secondary" onClick={()=>setRuleId(r.ruleId===ruleId?"":r.ruleId)}>{r.ruleId===ruleId?"Скрыть запуски":"Показать запуски"}</Button>
     </li>)}</ul>
-    {selected&&<><QueryNotice query={runs}/><p>Запуски текущей версии среди последних 25 записей. Полная история — в автоматизации.</p>
-      {runs.data?.length===0&&<p>Запусков текущей версии пока нет.</p>}
-      <ul>{runs.data?.map(r=><li key={r.sourceEventId+"/"+r.ruleVersion.toString()}>{new Date(Number(r.createdAtUnixMillis)).toLocaleString("ru")} · {
-        r.status===AutomationRunStatus.COMMITTED&&r.taskRequestId?<a href={taskHref(r.taskId,accountId)}>Открыть созданную задачу</a>:
-        r.status===AutomationRunStatus.CANCELLED?"Отменён":r.status===AutomationRunStatus.NO_ACTION?"Без действия":"Ожидает подтверждения"}
-      </li>)}</ul></>}
+    {selected&&<RecurringRuns key={selected.ruleId+"/"+selected.version.toString()} project={project} ruleId={selected.ruleId} version={selected.version} tasks={tasks} editable={editable} busy={busy} onLink={onLink}/>}
   </section>;
 }
-type CaseField=Pick<OperationalCaseField,"fieldId"|"label"|"kind"|"required">;
-const fieldKinds=[OperationalFieldKind.TEXT,OperationalFieldKind.FLAG] as const;
+
 function CaseFieldEditor({initial,onChanged}:{initial:readonly CaseField[];onChanged:()=>void}) {
   const [rows,setRows]=useState<CaseField[]>(()=>initial.map(f=>({...f})));
   return <section aria-label="Поля типа рабочего дела">
@@ -271,7 +297,7 @@ function OperationalCaseSummary({instance}:{instance:OperationalCase}){
   </Card>;
 }
 
-function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Project;choices:Choices;admin:boolean;mutation:Mutation;refresh:()=>Promise<unknown>}) {
+function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{project:Project;choices:Choices;admin:boolean;current:boolean;mutation:Mutation;refresh:()=>Promise<unknown>}) {
   const busy=mutation.busy||mutation.pending;
   const editable=admin&&p.status!==ProjectStatus.COMPLETED&&p.status!==ProjectStatus.CANCELLED;
   const [milestoneId,setMilestoneId]=useState("");
@@ -399,7 +425,7 @@ function ProjectDetail({project:p,choices,admin,mutation,refresh}:{project:Proje
         <TextField label="Валюта ISO 4217" name="currency" maxLength={3}/>
       </FormGrid><Button type="submit">Записать наблюдение</Button></fieldset></form>}
     </Card>
-    <Card title="Повторяемые работы и шаблоны"><RecurringTasks accountId={p.accountId} admin={admin}/><QueryNotice query={templates}/>
+    <Card title="Повторяемые работы и шаблоны"><RecurringTasks project={p} admin={admin&&current} tasks={!tasks.busy&&!tasks.error&&!tasks.stale?tasks.data:undefined} editable={editable&&current} busy={busy} onLink={(task,milestoneId)=>submit(()=>({case:"linkTask",value:{milestoneId,taskId:task.taskId,expectedTaskVersion:task.version}}))}/><QueryNotice query={templates}/>
       {p.applications.map(a=><p key={a.applicationId}>{templates.data?.find(t=>t.templateId===a.templateId)?.title??"Шаблон"} · версия {a.templateVersion.toString()} · период {a.periodKey}</p>)}
       {admin&&<SelectField label="Шаблон" value={templateId} onChange={e=>{setTemplateId(e.target.value);mutation.changed();}}><option value="">Новый шаблон</option>{templates.data?.map(t=><option key={t.templateId} value={t.templateId}>{t.title} · v{t.version.toString()}{t.caseFields.length?" · тип рабочего дела":""}</option>)}</SelectField>}
       {admin&&<form key={(template?.templateId??draftTemplate)+"/"+(template?.version.toString()??"0")} onChange={mutation.changed} onSubmit={event=>saveTemplate(form(event))}><fieldset disabled={busy||templates.busy||!!templates.error||p.milestones.length===0}>
