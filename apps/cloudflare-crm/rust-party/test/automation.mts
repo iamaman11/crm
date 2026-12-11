@@ -1068,6 +1068,45 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,viewer,{
      ruleId,interactionId:third
    })).status,404);
+   // P238: retirement of a currently active rule must use the same
+   // physical execution fence, without destroying already committed receipts.
+   const retireId="automation-retire-active-"+suffix;
+   const retirePut={...put,ruleId:retireId,precondition:rkey("retire-active-create")};
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,retirePut)).status,200);
+   const retirePending="automation-retire-pending-"+suffix,retireReceipt="automation-retire-receipt-"+suffix,retireNew="automation-retire-new-"+suffix;
+   for(const [id,label] of [[retirePending,"retire-pending"],[retireReceipt,"retire-receipt"],[retireNew,"retire-new"]] as const){
+     assert.equal((await fixtureRpc(dispatch,interaction.createInteraction,admin,interactionInput(id,label))).status,200);
+   }
+   const pendingInput={...runInput(retirePending,"retire-pending-run"),ruleId:retireId};
+   const receiptInput={...runInput(retireReceipt,"retire-receipt-run"),ruleId:retireId};
+   await sql("CREATE TRIGGER fixture_retire_task_failure BEFORE INSERT ON crm_audit WHEN NEW.action='activity_tasks.create' BEGIN SELECT RAISE(ABORT,'fixture retirement pending'); END");
+   try{assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,pendingInput)).status,503);}
+   finally{await sql("DROP TRIGGER fixture_retire_task_failure");}
+   await sql("CREATE TRIGGER fixture_retire_finalize_failure BEFORE INSERT ON crm_audit WHEN NEW.action='activities.automation.run.committed' BEGIN SELECT RAISE(ABORT,'fixture retirement receipt'); END");
+   try{assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,receiptInput)).status,503);}
+   finally{await sql("DROP TRIGGER fixture_retire_finalize_failure");}
+   const retiredPending=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:retireId,interactionId:retirePending})).body.run;
+   const retiredReceipt=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:retireId,interactionId:retireReceipt})).body.run;
+   assert.ok(retiredPending);assert.ok(retiredReceipt);
+   assert.equal(retiredPending.attemptCount,1n);assert.equal(retiredReceipt.disposition,5);
+   const retirePublication={...retirePut,enabled:false,retired:true,precondition:rkey("retire-active",1n)};
+   const retired=await fixtureRpc(dispatch,automation.putAutomationRule,admin,retirePublication);
+   assert.equal(retired.status,200,formatRpcFailure(retired));assert.equal(retired.body.rule?.retired,true);
+   await reloadAutomationWorker();
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId:retireId})).body.rule?.retired,true);
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationRule,viewer,{ruleId:retireId,version:1n})).body.rule?.enabled,true);
+   assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:retireId,interactionId:retirePending})).body.run?.disposition,4);
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,pendingInput)).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,{...runInput(retireNew,"retire-new-run"),ruleId:retireId,expectedRuleVersion:2n})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,viewer,{ruleId:retireId,interactionId:retireNew})).status,404);
+   const receiptRecovery=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,receiptInput);
+   assert.equal(receiptRecovery.status,200,formatRpcFailure(receiptRecovery));
+   assert.equal(receiptRecovery.body.run?.taskId,retiredReceipt.taskId);
+   assert.equal(receiptRecovery.body.receipt?.replayed,true);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",retiredPending.taskId))[0]?.n,0);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",retiredReceipt.taskId))[0]?.n,1);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,retirePublication)).body.receipt?.replayed,true);
+   console.log(JSON.stringify({event:"crm.native-w10-retired-active-rule",result:"PASS",pending_fenced:true,new_source_denied:true,original_receipt_recovered:true,old_revision_readable:true,reload:true}));
    console.log(JSON.stringify({event:"crm.native-sk08a-rule-run",result:"PASS",
      generated_connect:true,signed_access:true,original_task_owner:true,
      exact_source_receipt:true,tenant_ab:true,viewer_write_denied:true,

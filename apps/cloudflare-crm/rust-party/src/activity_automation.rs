@@ -1061,7 +1061,9 @@ pub(super) async fn save_draft(
         return Ok((checked_draft_receipt(prior, &hash, &rule)?, true));
     }
     if candidate.retired == 1
-        || get(db, tenant, &rule).await?.is_some_and(|row| row.retired == 1)
+        || get(db, tenant, &rule)
+            .await?
+            .is_some_and(|row| row.retired == 1)
     {
         return Err(invalid("AUTOMATION_RULE_RETIRED"));
     }
@@ -1138,7 +1140,10 @@ pub(super) async fn put(
     if input.retired && (expected.is_none() || draft_version.is_some()) {
         return Err(invalid("AUTOMATION_RETIRE_EXISTING_RULE_ONLY"));
     }
-    if get(db, tenant, &input.rule_id).await?.is_some_and(|row| row.retired == 1) {
+    if get(db, tenant, &input.rule_id)
+        .await?
+        .is_some_and(|row| row.retired == 1)
+    {
         return Err(invalid("AUTOMATION_RULE_RETIRED"));
     }
     validate_dependencies(db, tenant, &input).await?;
