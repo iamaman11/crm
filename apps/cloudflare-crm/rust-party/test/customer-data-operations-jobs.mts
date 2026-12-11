@@ -1182,13 +1182,32 @@ export async function verifyPrivacyDataOperations({dispatch,sql,admin,viewer}:Jo
   assert.deepEqual({...repeated,holdEvaluatedAtUnixNanos:preview.holdEvaluatedAtUnixNanos},preview);
   assert.equal((await fixtureRpcError(dispatch,privacy.previewOwnPrivacyScope,viewer,{caseId})).body.code,"permission_denied");
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),before);
-  // An unbound upload is not attributed from a display name or leaked as a
-  // subject artifact. It keeps discovery incomplete until classified.
-  const unboundArtifact=await uploadArtifact(dispatch,admin,bytes,"privacy-data-unbound");
+  // A byte-verified copy of a bound source must be discovered through
+  // opaque evidence, even before a new import job exists. It is not a new
+  // row attribution and must not expose the shared artifact ID.
+  const aliasArtifact=await uploadArtifact(dispatch,admin,bytes,"privacy-data-known-alias");
+  const withAlias=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
+  const aliasRef=sharedRef(ownParty,"source-artifact-reference",aliasArtifact);
+  const aliasEvidence=withAlias.resources.filter(row=>row.resourceId===aliasRef);
+  assert.equal(aliasEvidence.length,1);
+  assert.equal(aliasEvidence[0]?.evidenceClass,"immutable_required_evidence");
+  assert.ok(!withAlias.resources.some(row=>row.resourceId===aliasArtifact||
+    row.resourceId===sharedRef(String(other.party_id),"source-artifact-reference",aliasArtifact)));
+  assert.deepEqual(withAlias.resources.filter(row=>row.resourceType==="crm.customer-data-operations.import-source-row"),rawRows);
+  // Different content, even with the same display name, cannot establish
+  // subject identity without an original mapping; discovery stays partial.
+  const unknownBytes=new TextEncoder().encode("party_id,kind,display_name\r\n"+
+    "unclassified-person,person,Privacy Person One\r\n");
+  const unboundArtifact=await uploadArtifact(dispatch,admin,unknownBytes,"privacy-data-unbound");
+  const beforeUnboundRead=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant);
   const withUnbound=(await fixtureRpc(dispatch,privacy.previewOwnPrivacyScope,admin,{caseId})).body;
   assert.equal(withUnbound.owners.find(o=>o.ownerModuleId==="crm.customer-data-operations")?.partial,true);
   assert.ok(!withUnbound.resources.some(row=>row.resourceId===unboundArtifact||
     row.resourceId===sharedRef(ownParty,"source-artifact-reference",unboundArtifact)));
+  assert.deepEqual(withUnbound.resources,withAlias.resources);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenant),beforeUnboundRead);
+  console.log(JSON.stringify({event:"crm.native-w10c-privacy-alias-classification",result:"PASS",
+    verified_alias_opaque:true,unknown_content_excluded:true,no_duplicate_rows:true,read_only:true}));
   const partialCaptureId="privacy-data-partial-capture";
   const partialCapture=await fixtureRpc(dispatch,privacy.captureOwnPrivacyScope,admin,{
     captureId:partialCaptureId,caseId,expectedCaseVersion:3n,
