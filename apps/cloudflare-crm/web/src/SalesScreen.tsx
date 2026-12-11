@@ -24,6 +24,7 @@ import {RoutingExplanation} from "./SalesRouting";
 import {boardFieldOptions,useBoardFields} from "./boardCardFields";
 import {calendarDateText} from "./localeText";
 
+const BOARD_REFRESH_MS=30_000;
 type BoardGrouping="none"|"status"|"owner";
 function groupBoardPage(deals:readonly Deal[],grouping:BoardGrouping,choices:ReadonlyArray<{value:string;label:string}>) {
   if(grouping==="none")return [{key:"all",label:"",deals}];
@@ -386,6 +387,24 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   const bulk=useSalesBulk(activePipeline,bulkBlocked,async()=>{
     setDetailRevision(value=>value+1);setStageCursors(EMPTY_STAGE_CURSORS);setAllDealsCursor("");await refreshSales();
   });
+  // Refresh only a visible, idle board. Do not interrupt a draft, an
+  // expanded record editor, a drag or a versioned bulk selection.
+  const automaticRefresh=!!activePipeline&&!focusedDealId&&!bulkBlocked&&!bulk.busy&&!bulk.locked&&
+    bulk.selected.length===0&&!expandedDeal&&!draggingDeal&&!editorRead.busy&&
+    !query.busy&&!metricsQuery.busy&&!allDealsQuery.busy;
+  useEffect(()=>{
+    if(!automaticRefresh)return;
+    const refresh=()=>{
+      if(document.visibilityState!=="visible"||document.querySelector("dialog[open]"))return;
+      void Promise.all([query.reload(),metricsQuery.reload(),allDealsQuery.reload()]).catch(()=>{});
+    };
+    const timer=window.setInterval(refresh,BOARD_REFRESH_MS);
+    document.addEventListener("visibilitychange",refresh);
+    return ()=>{
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange",refresh);
+    };
+  },[automaticRefresh,query.reload,metricsQuery.reload,allDealsQuery.reload]);
   const open=async(dealId:string,mode:"edit"|"advance"|"close"|"reopen",droppedOn="")=>{
     if(mutation.busy||mutation.pending||bulk.busy)return;
     const value=await editorRead.run(async signal=>{
@@ -765,7 +784,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       <p>Перетащите открытую сделку в следующий этап. Для клавиатуры или сенсорного экрана используйте «Изменить этап» и подтвердите переход в единой форме. Суммы по валютам рассчитаны сервером по всем подходящим сделкам этапа, независимо от страницы карточек.</p>
       <Button variant="secondary" disabled={query.busy||bulkBlocked}
         onClick={()=>{setDetailRevision(value=>value+1);void refreshSales().catch(()=>{});}}>Обновить доску</Button>
-      <p>Сроки рассчитаны сервером на момент подтверждённого чтения. Для актуализации используйте обновление доски.</p>
+      <p>Сроки рассчитаны сервером на момент подтверждённого чтения. Открытая доска обновляется каждые 30 секунд без активного редактирования или выбора сделок. Можно обновить вручную.</p>
       <SelectField label="Группировка карточек" value={boardGrouping} onChange={event=>{
         const next=event.target.value;
         if(next==="none"||next==="status"||next==="owner")setBoardGrouping(next);

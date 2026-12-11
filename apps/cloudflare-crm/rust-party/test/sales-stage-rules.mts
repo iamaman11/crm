@@ -113,6 +113,7 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
     const context=await boardBrowser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:1280,height:900}});
     try{
       const page=await context.newPage();
+      await page.clock.install();
       await page.goto(browserBase+"/#sales?"+new URLSearchParams({pipelineId}));
       const column=page.getByRole("region",{name:"Этап Qualified",exact:true});
       const risk=column.getByRole("group",{name:"Сроки этапа: "+base.name,exact:true});
@@ -127,18 +128,20 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
       assert.equal(delegated.body.deal?.version,5n);
       const afterWrite=await audit();
       // The independent admin command committed after this Viewer read.
-      // Refresh must display version 5 without navigating or issuing a write.
-      const reload=page.getByRole("button",{name:"Обновить доску",exact:true});
+      // Exercise the configured client timer deterministically, while the
+      // signed Worker's D1 reads and clock remain real. No sleep/poll fixture.
       const refreshed=page.waitForResponse(response=>response.url().endsWith("/crm.sales.v2.DealService/ListStageDeals")&&response.status()===200);
-      await reload.click();
+      await page.clock.fastForward(30_000);
       await refreshed;
       await column.getByText(/ · версия 5$/).waitFor();
+      const reload=page.getByRole("button",{name:"Обновить доску",exact:true});
+      await reload.click();
       await risk.getByText(/^SLA: не нарушен/).waitFor();
       assert.equal(new URL(page.url()).hash,"#sales?"+new URLSearchParams({pipelineId}));
       assert.deepEqual(await audit(),afterWrite);
     }finally{await context.close();}
   }finally{await boardBrowser.close();}
-  console.log(JSON.stringify({event:"crm.workspace.stage-timing",result:"PASS",source_sha:sourceSha,original_entry:true,board_detail_parity:true,tenant_denial:true,moved_card:true,browser_refresh:true,cross_session_version:true,read_only:true}));
+  console.log(JSON.stringify({event:"crm.workspace.stage-timing",result:"PASS",source_sha:sourceSha,original_entry:true,board_detail_parity:true,tenant_denial:true,moved_card:true,browser_refresh:true,cross_session_version:true,configured_client_interval_ms:30000,virtual_client_clock:true,read_only:true}));
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_deal_receipts WHERE tenant=? AND key IN ('w8d-stage-exit-denied','w8d-stage-entry-denied','w8d-stage-skip-denied','w8d-stage-close-denied','w8d-stage-direct-denied')","tenant-a"))[0]?.n,0);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_link_delivery_records WHERE tenant=? AND deal_id=?","tenant-a",dealId))[0]?.n,1);
 
@@ -357,5 +360,62 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
     }finally{await context.close();}
   }finally{await browser.close();}
   console.log(JSON.stringify({event:"crm.browser.sales-cancellation-reopen",result:"PASS",source_sha:sourceSha,mobile:true,reload:true,immutable_reason:true,original_owner:true}));
+  // Independent disposable original-owner fixture. The existing INSERT
+  // trigger writes the historical created event; no event row is rewritten.
+  const riskPipeline="w10c-risk-threshold";
+  const freshId="w10c-risk-fresh",lateId="w10c-risk-late";
+  const riskCatalog=await fixtureRpc(dispatch,sales.createPipeline,admin,{
+    pipelineId:riskPipeline,name:"W10C risk thresholds",
+    stages:[
+      {stageId:"initial",name:"Risk",probabilityBasisPoints:1000,rules:{targetDurationSeconds:3600,slaDurationSeconds:7200}},
+      {stageId:"final",name:"Done",probabilityBasisPoints:9000}
+    ],precondition:{idempotencyKey:"w10c-risk-pipeline"}
+  });
+  assert.equal(riskCatalog.status,200,formatRpcFailure(riskCatalog));
+  const fresh=await fixtureRpc(dispatch,sales.createDeal,admin,{
+    dealId:freshId,name:"Fresh risk fixture",accountId,
+    stage:{pipelineId:riskPipeline,stageId:"initial",ordinal:1},
+    precondition:{idempotencyKey:"w10c-risk-create-fresh"}
+  });
+  assert.equal(fresh.status,200,formatRpcFailure(fresh));
+  const historicalNanos=(BigInt(Date.now())*1000000n-86400n*1000000000n).toString();
+  const inserted=await sql(
+    "INSERT INTO crm_sales_deal_records(tenant,id,account_id,state,version,idem_key,idem_digest,request_id,actor,last_action) "+
+    "SELECT tenant,?,account_id,json_set(replace(state,?,?),'$.name','Late risk fixture','$.created_at_unix_nanos',CAST(? AS INTEGER),'$.updated_at_unix_nanos',CAST(? AS INTEGER)),version,?,'w10c-risk-fixture',lower(hex(randomblob(16))),actor,'sales_deals.create' "+
+    "FROM crm_sales_deal_records WHERE tenant=? AND id=? RETURNING id",
+    lateId,JSON.stringify(freshId),JSON.stringify(lateId),historicalNanos,historicalNanos,"w10c-risk-create-late","tenant-a",freshId);
+  assert.equal(inserted[0]?.id,lateId);
+  const oldEvent=await sql("SELECT CAST(occurred_at_unix_nanos AS TEXT) AS entered FROM crm_sales_deal_events WHERE tenant=? AND deal_id=? AND action='created'","tenant-a",lateId);
+  assert.equal(oldEvent[0]?.entered,historicalNanos);
+  const thresholdAudit=await audit();
+  const both=await fixtureRpc(dispatch,sales.listStageDeals,viewer,{pipelineId:riskPipeline,stageId:"initial"});
+  assert.equal(both.status,200,formatRpcFailure(both));
+  assert.equal(both.body.totalCount,2n);
+  const freshTiming=both.body.stageTimings.find(entry=>entry.dealId===freshId)?.timing;
+  const lateTiming=both.body.stageTimings.find(entry=>entry.dealId===lateId)?.timing;
+  assert.ok(freshTiming?.enteredAt&&lateTiming?.enteredAt);
+  assert.equal(freshTiming.targetExceeded,false);
+  assert.equal(freshTiming.slaBreached,false);
+  assert.equal(lateTiming.targetExceeded,true);
+  assert.equal(lateTiming.slaBreached,true);
+  const lateDetail=(await fixtureRpc(dispatch,sales.getDeal,viewer,{dealId:lateId})).body.stageTiming;
+  assert.deepEqual(lateDetail?.enteredAt,lateTiming.enteredAt);
+  assert.deepEqual(lateDetail?.slaDueAt,lateTiming.slaDueAt);
+  const riskBrowser=await chromium.launch({headless:true});
+  try {
+    const context=await riskBrowser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:1280,height:900}});
+    try{
+      const page=await context.newPage();
+      await page.goto(browserBase+"/#sales?"+new URLSearchParams({pipelineId:riskPipeline}));
+      const newRisk=page.getByRole("group",{name:"Сроки этапа: Fresh risk fixture",exact:true});
+      const oldRisk=page.getByRole("group",{name:"Сроки этапа: Late risk fixture",exact:true});
+      await newRisk.getByText(/^Целевой срок: не превышен/).waitFor();
+      await newRisk.getByText(/^SLA: не нарушен/).waitFor();
+      await oldRisk.getByText(/^Целевой срок: превышен/).waitFor();
+      await oldRisk.getByText(/^SLA: нарушен/).waitFor();
+    }finally{await context.close();}
+  }finally{await riskBrowser.close();}
+  assert.deepEqual(await audit(),thresholdAudit);
+  console.log(JSON.stringify({event:"crm.workspace.stage-timing-threshold",result:"PASS",source_sha:sourceSha,opposite_sides:true,original_event_trigger:true,board_detail_parity:true,browser:true,no_read_audit:true}));
   console.log(JSON.stringify({event:"crm.native-sales-stage-rules",result:"PASS",entry:true,exit:true,skip:true,replay:true,tenant:true,delegated_role:true,clone:true,regression_reason:true,transfer:true,archive_after_move:true,stage_timing:true,checklist:true,catalog_migration:true,migration_multi_deal_atomic_rollback:true}));
 }
