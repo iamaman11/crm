@@ -1858,6 +1858,21 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(decisionPreview.body.taskSubject,"First selected "+suffix);
    assert.equal(decisionPreview.body.taskPriority,4);
    assert.equal(decisionPreview.body.dueAfterSeconds,900n);
+   const hypotheticalActions=[
+     {key:"join",dependsOn:["left","right"],subject:"Join"},
+     {key:"right",dependsOn:["primary"],subject:"Right"},
+     {key:"left",dependsOn:["primary"],subject:"Left"}
+   ];
+   const graphInput={ruleId:decisionId,version:1n,interactionId:sourceId,draft:decisionRule,hypotheticalActions};
+   const graphPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,admin,graphInput);
+   assert.equal(graphPreview.status,200,formatRpcFailure(graphPreview));
+   const graph=graphPreview.body.hypotheticalEffects;
+   assert.deepEqual(graph.map(effect=>effect.key),["primary","left","right","join"]);
+   assert.deepEqual(graph[3]?.dependsOnTaskIds,[graph[1]?.taskId,graph[2]?.taskId]);
+   assert.deepEqual((await fixtureRpc(dispatch,automation.simulateAutomationRule,admin,{...graphInput,hypotheticalActions:[...hypotheticalActions].reverse()})).body.hypotheticalEffects,graph);
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,viewer,graphInput)).status,403);
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,admin,{ruleId:decisionId,version:1n,interactionId:sourceId,hypotheticalActions})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,admin,{...graphInput,hypotheticalActions:[{key:"a",dependsOn:["b"],subject:"A"},{key:"b",dependsOn:["a"],subject:"B"}]})).status,400);
    assert.deepEqual(await simulationCounts(),decisionBefore);
    const decisionRequest={ruleId:decisionId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("decision-table-run")};
    const decisionRun=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,decisionRequest);

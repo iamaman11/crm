@@ -327,6 +327,40 @@ impl auto_wire::AutomationService for AutomationV2Service {
         } else {
             None
         };
+        if !input.hypothetical_actions.is_empty() && draft.is_none() {
+            return Err(ConnectError::invalid_argument(
+                "AUTOMATION_HYPOTHETICAL_GRAPH_DRAFT_REQUIRED",
+            ));
+        }
+        let hypothetical_actions = input
+            .hypothetical_actions
+            .iter()
+            .map(|node| {
+                use buffa::EnumValue::Known;
+                use crm_activities::TaskPriority;
+                use task_wire::TaskPriority as Wire;
+                let priority = match node.priority {
+                    Known(Wire::TASK_PRIORITY_UNSPECIFIED) => None,
+                    Known(Wire::TASK_PRIORITY_LOW) => Some(TaskPriority::Low),
+                    Known(Wire::TASK_PRIORITY_NORMAL) => Some(TaskPriority::Normal),
+                    Known(Wire::TASK_PRIORITY_HIGH) => Some(TaskPriority::High),
+                    Known(Wire::TASK_PRIORITY_URGENT) => Some(TaskPriority::Urgent),
+                    _ => {
+                        return Err(ConnectError::invalid_argument(
+                            "ACTIVITIES_AUTOMATION_ACTION_INVALID",
+                        ));
+                    }
+                };
+                Ok(crm_activities::automation::TaskActionNode {
+                    key: node.key.clone(),
+                    depends_on: node.depends_on.clone(),
+                    subject: node.subject.clone(),
+                    priority,
+                    due_after_seconds: (node.due_after_seconds != 0)
+                        .then_some(node.due_after_seconds),
+                })
+            })
+            .collect::<Result<Vec<_>, ConnectError>>()?;
         let preview = automation::simulate(
             &self.d1()?,
             &self.actor,
@@ -368,6 +402,37 @@ impl auto_wire::AutomationService for AutomationV2Service {
             ..Default::default()
         };
         if let Some(plan) = preview.plan {
+            if !hypothetical_actions.is_empty() {
+                let effects = plan
+                    .plan_effects(&hypothetical_actions)
+                    .map_err(|error| ConnectError::invalid_argument(error.code))?;
+                response.hypothetical_effects = effects
+                    .into_iter()
+                    .map(|effect| {
+                        use crm_activities::TaskPriority;
+                        use task_wire::TaskPriority as Wire;
+                        auto_wire::AutomationSimulationTaskEffect {
+                            key: effect.key,
+                            task_id: effect.task_id.as_str().to_owned(),
+                            depends_on_task_ids: effect
+                                .depends_on
+                                .iter()
+                                .map(|id| id.as_str().to_owned())
+                                .collect(),
+                            subject: effect.subject,
+                            priority: match effect.priority {
+                                TaskPriority::Low => Wire::TASK_PRIORITY_LOW,
+                                TaskPriority::Normal => Wire::TASK_PRIORITY_NORMAL,
+                                TaskPriority::High => Wire::TASK_PRIORITY_HIGH,
+                                TaskPriority::Urgent => Wire::TASK_PRIORITY_URGENT,
+                            }
+                            .into(),
+                            due_after_seconds: effect.due_after_seconds.unwrap_or_default(),
+                            ..Default::default()
+                        }
+                    })
+                    .collect();
+            }
             response.condition_outcome = outcome(plan.condition_outcome).into();
             response.condition_evidence = plan
                 .condition_evidence

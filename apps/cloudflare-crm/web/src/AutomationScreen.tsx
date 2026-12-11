@@ -15,6 +15,15 @@ import {AccountPicker} from "./Pickers";
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Команда":["Team","Zespół"],
+  "Пробный граф действий (только симуляция)":["Trial action graph (simulation only)","Próbny graf działań (tylko symulacja)"],
+  "Граф не сохраняется и не публикуется.":["The graph is not saved or published.","Graf nie jest zapisywany ani publikowany."],
+  "Добавить пробное действие":["Add trial action","Dodaj działanie próbne"],
+  "Ключ действия":["Action key","Klucz działania"],
+  "Зависимости (ключи через запятую)":["Dependencies (comma-separated keys)","Zależności (klucze rozdzielone przecinkami)"],
+  "Название пробной задачи":["Trial task title","Tytuł próbnego zadania"],
+  "Удалить пробное действие":["Remove trial action","Usuń działanie próbne"],
+  "План пробного графа":["Trial graph plan","Plan próbnego grafu"],
+  "Нет зависимостей":["No dependencies","Brak zależności"],
   "Действия запуска":["Run actions","Działania uruchomienia"],
   "Создать задачу":["Create task","Utwórz zadanie"],
   "Неизвестный тип действия":["Unknown action type","Nieznany typ działania"],
@@ -1123,6 +1132,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
   const [stage,setStage]=useState("");
   const [previousStatus,setPreviousStatus]=useState("");
   const [status,setStatus]=useState("");
+  const [trialNodes,setTrialNodes]=useState<{key:string;dependencies:string;subject:string}[]>([]);
   const [result,setResult]=useState<SimulateAutomationRuleResponse>();
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
@@ -1132,7 +1142,9 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
     try {
       const response=await api.automations.simulateAutomationRule({
         ruleId:rule.ruleId,version:rule.version,
-        ...(draft?{draft}:{}),
+        ...(draft?{draft,hypotheticalActions:trialNodes.map(node=>({
+          key:node.key.trim(),dependsOn:node.dependencies.split(",").map(key=>key.trim()).filter(Boolean),subject:node.subject.trim()
+        }))}:{}),
         ...(interaction?{interactionId:sourceId.trim()}:overdue?{overdueTaskId:sourceId.trim()}:
           schedule?{scheduleOccurrenceMillis:BigInt(occurrence)}:health?{health:{
             snapshotId:sourceId.trim(),accountId:accountId.trim(),previousBand,currentBand,
@@ -1216,6 +1228,21 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
           onChange={event=>setPreviousStatus(event.target.value)}/>
         <TextField label={tr("Текущий статус")} value={status} required disabled={busy} onChange={event=>setStatus(event.target.value)}/>
       </>}
+      {draft&&<fieldset>
+        <legend>{tr("Пробный граф действий (только симуляция)")}</legend>
+        <p>{tr("Граф не сохраняется и не публикуется.")} primary</p>
+        {trialNodes.map((node,index)=><fieldset key={index}>
+          <legend>{index+1}</legend>
+          <TextField label={tr("Ключ действия")} value={node.key} disabled={busy} required
+            onChange={event=>setTrialNodes(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n))}/>
+          <TextField label={tr("Зависимости (ключи через запятую)")} value={node.dependencies} disabled={busy}
+            onChange={event=>setTrialNodes(old=>old.map((n,i)=>i===index?{...n,dependencies:event.target.value}:n))}/>
+          <TextField label={tr("Название пробной задачи")} value={node.subject} disabled={busy} required
+            onChange={event=>setTrialNodes(old=>old.map((n,i)=>i===index?{...n,subject:event.target.value}:n))}/>
+          <Button type="button" variant="secondary" disabled={busy} onClick={()=>{setTrialNodes(old=>old.filter((_,i)=>i!==index));setResult(undefined);}}>{tr("Удалить пробное действие")}</Button>
+        </fieldset>)}
+        <Button type="button" variant="secondary" disabled={busy||trialNodes.length>=15} onClick={()=>{setTrialNodes(old=>[...old,{key:"",dependencies:"primary",subject:""}]);setResult(undefined);}}>{tr("Добавить пробное действие")}</Button>
+      </fieldset>}
       <Button type="submit" disabled={busy||(!schedule&&!sourceId.trim())||(schedule&&!occurrence.trim())||(needsAccount&&!accountId.trim())}>{tr("Проверить без записи")}</Button>
       {error&&<p role="alert">{error}</p>}
       {result&&<div role="status">
@@ -1230,6 +1257,13 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
           {tr(result.assigneeActive?"исполнитель активен":"исполнитель недоступен")} ·
           {tr(result.approversActive?"согласующие доступны":"согласующий недоступен")}.</p>
         <p>{tr("Результат не является разрешением на исполнение. Реальный запуск заново проверит права и источник.")}</p>
+        {result.hypotheticalEffects.length>0&&<section aria-label={tr("План пробного графа")}>
+          <h4>{tr("План пробного графа")}</h4>
+          <ol>{result.hypotheticalEffects.map(effect=><li key={effect.key}>
+            <strong>{effect.key}</strong> · {effect.subject} · {tr(actionPriorityLabel(effect.priority))} · {effect.dueAfterSeconds.toString()} {tr("сек.")}
+            <p>{effect.dependsOnTaskIds.map(id=>result.hypotheticalEffects.find(node=>node.taskId===id)?.key??id).join(", ")||tr("Нет зависимостей")}</p>
+          </li>)}</ol>
+        </section>}
         <SimulationTrace result={result} rule={rule} locale={locale}/>
       </div>}
     </form>}

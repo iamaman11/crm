@@ -237,6 +237,12 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await draftPreview.getByRole("button",{name:"Проверить без записи",exact:true}).click();
    await expect(draftPreview.getByRole("status")).toContainText("Alternative branch task");
    await expect(draftPreview.getByRole("status")).toContainText("7200");
+   await draftPreview.getByRole("button",{name:"Добавить пробное действие",exact:true}).click();
+   await draftPreview.getByLabel("Ключ действия",{exact:true}).fill("follow-up");
+   await draftPreview.getByLabel("Название пробной задачи",{exact:true}).fill("Follow-up graph task");
+   await draftPreview.getByRole("button",{name:"Проверить без записи",exact:true}).click();
+   await expect(draftPreview.getByRole("region",{name:"План пробного графа",exact:true})).toContainText("Follow-up graph task");
+   await draftPreview.getByRole("button",{name:"Удалить пробное действие",exact:true}).click();
    await groupOne.getByLabel("Название задачи ветви",{exact:true}).fill("");
    await groupOne.getByLabel("Приоритет задачи ветви",{exact:true}).selectOption("0");
    await groupOne.getByLabel("Срок задачи ветви (секунды)",{exact:true}).fill("");

@@ -648,6 +648,22 @@ message AutomationSimulationImport {
   int64 invalid_rows = 6;
   int64 checkpoint = 7;
 }
+// Hypothetical graph nodes are accepted only in admin draft simulation.
+message AutomationSimulationTaskNode {
+  string key = 1;
+  repeated string depends_on = 2;
+  string subject = 3;
+  TaskPriority priority = 4;
+  int64 due_after_seconds = 5;
+}
+message AutomationSimulationTaskEffect {
+  string key = 1;
+  string task_id = 2;
+  repeated string depends_on_task_ids = 3;
+  string subject = 4;
+  TaskPriority priority = 5;
+  int64 due_after_seconds = 6;
+}
 message SimulateAutomationRuleRequest {
   string rule_id = 1;
   int64 version = 2;
@@ -665,6 +681,7 @@ message SimulateAutomationRuleRequest {
   // Admin-only uncommitted authoring input. No mutation precondition.
   // version is the current head (zero for a new rule); result is prospective.
   PutAutomationRuleRequest draft = 11;
+  repeated AutomationSimulationTaskNode hypothetical_actions = 12;
 }
 enum AutomationSimulationEligibility {
   AUTOMATION_SIMULATION_ELIGIBILITY_UNSPECIFIED = 0;
@@ -696,6 +713,7 @@ message SimulateAutomationRuleResponse {
   TaskPriority task_priority = 19;
   int64 reminder_after_seconds = 20;
   string owner_team_id = 21;
+  repeated AutomationSimulationTaskEffect hypothetical_effects = 22;
 }
 // Validate a prospective publication without a synthetic or real event.
 message PreviewAutomationDraftRequest {
