@@ -513,6 +513,8 @@ message ListAutomationRunsRequest {
   // Only runs with a persisted rejected, retryable or unknown execution event.
   // Includes recovered runs and applies before pagination and aggregation.
   bool with_history_errors = 6;
+  // Exact visible source record/event, Task or original request identity.
+  string lookup_id = 7;
 }
 message AutomationRunSummary {
   int64 total = 1;

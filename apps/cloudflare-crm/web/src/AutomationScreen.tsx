@@ -15,6 +15,11 @@ import {AccountPicker} from "./Pickers";
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Команда":["Team","Zespół"],
+  "Поиск запуска":["Find run","Znajdź uruchomienie"],
+  "ID записи, события, задачи или запроса":["Record, event, task or request ID","ID rekordu, zdarzenia, zadania lub żądania"],
+  "Найти запуск":["Find run","Znajdź uruchomienie"],
+  "Сбросить поиск запуска":["Clear run search","Wyczyść wyszukiwanie uruchomienia"],
+  "Поиск по точному ID:":["Exact ID search:","Wyszukiwanie według dokładnego ID:"],
   "Приоритет исходной задачи":["Source task priority","Priorytet zadania źródłowego"],
   "Текущий тип владельца":["Current owner type","Bieżący typ właściciela"],
   "Текущий сотрудник (ID)":["Current staff member (ID)","Bieżący pracownik (ID)"],
@@ -1207,6 +1212,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [runFilter,setRunFilter]=useState("");
   const [runStatus,setRunStatus]=useState(AutomationRunStatus.UNSPECIFIED);
   const [historyErrorsOnly,setHistoryErrorsOnly]=useState(false);
+  const [lookupDraft,setLookupDraft]=useState("");
+  const [lookupId,setLookupId]=useState("");
   const [runVersion,setRunVersion]=useState("");
   const validRunVersion=runVersion===""||(/^[1-9][0-9]{0,15}$/.test(runVersion)&&BigInt(runVersion)<=9_007_199_254_740_991n);
   const me=useQuery(useCallback(async(signal:AbortSignal)=>
@@ -1239,9 +1246,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   });
   const runs=useQuery(useCallback(async(signal:AbortSignal)=>
     validRunVersion?api.automations.listAutomationRuns({
-      ruleId:runFilter,status:runStatus,withHistoryErrors:historyErrorsOnly,includeSummary:!!runFilter,...(runFilter&&runVersion?{ruleVersion:BigInt(runVersion)}:{}),
+      ruleId:runFilter,status:runStatus,withHistoryErrors:historyErrorsOnly,lookupId,includeSummary:!!runFilter,...(runFilter&&runVersion?{ruleVersion:BigInt(runVersion)}:{}),
       page:{pageSize:25,pageToken:runCursor}
-    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion,historyErrorsOnly]));
+    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion,historyErrorsOnly,lookupId]));
   const ruleMutation=useMutation({
     storageKey:"crm.automation.rule.pending.v1",
     lookup:async({resourceId,key},signal)=>
@@ -1264,7 +1271,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     refresh:async(marker)=>{
       const {ruleId}=parseRunResource(marker.resourceId);
       if(runFilter===ruleId&&runCursor==="")await runs.reload();
-      else {setRunFilter(ruleId);setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");}
+      else {setRunFilter(ruleId);setLookupDraft("");setLookupId("");setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");}
     }
   });
   const cancelMutation=useMutation({
@@ -1343,7 +1350,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
       precondition:{idempotencyKey:runMutation.key}
     },runResource(ruleId,AutomationTrigger.INTERACTION_CREATED,sourceId,version)),async()=>{
       if(runFilter===ruleId&&runCursor==="")await runs.reload();
-      else {setRunFilter(ruleId);setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");}
+      else {setRunFilter(ruleId);setLookupDraft("");setLookupId("");setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");}
     });
   return <div style={{minWidth:0,overflowWrap:"anywhere"}}>
     <PageHeader title="Автоматизация"
@@ -1387,7 +1394,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           onRestore={revision=>beginEdit(revision,"restore",rule)} onClone={revision=>beginEdit(revision,"clone")}/>
         <RuleSimulation key={"simulation:"+rule.ruleId+":"+rule.version.toString()} rule={rule} interactionId={interactionId} locale={locale}/>
         <p><Button variant="secondary" disabled={runs.busy} onClick={()=>{
-          setRunFilter(rule.ruleId);setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");
+          setRunFilter(rule.ruleId);setLookupDraft("");setLookupId("");setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");
         }}>История этого правила</Button></p>
       </Card></section>)}
       <Paging next={rules.data?.pageInfo?.nextPageToken??""} busy={rules.busy}
@@ -1877,6 +1884,15 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     </section>}
     <section aria-label={tr("История автоматизации")}>
       <h2>{tr("Запуски")}</h2>
+      <form aria-label={tr("Поиск запуска")} onSubmit={event=>{
+        event.preventDefault();setLookupId(lookupDraft.trim());setRunCursor("");
+      }}>
+        <TextField label={tr("ID записи, события, задачи или запроса")} value={lookupDraft}
+          onChange={event=>setLookupDraft(event.target.value)}/>
+        <Button type="submit" variant="secondary" disabled={lookupDraft.trim().length>200}>{tr("Найти запуск")}</Button>{" "}
+        <Button type="button" variant="secondary" onClick={()=>{setLookupDraft("");setLookupId("");setRunCursor("");}}>{tr("Сбросить поиск запуска")}</Button>
+      </form>
+      {lookupId&&<p>{tr("Поиск по точному ID:")} {lookupId}</p>}
       {runFilter&&<p>{tr("Фильтр по правилу:")} {runFilter}{" "}
         <Button variant="secondary" onClick={()=>{setRunFilter("");setRunVersion("");setRunCursor("");}}>{tr("Сбросить")}</Button></p>}
       <SelectField label={tr("Статус запуска")} value={String(runStatus)} onChange={event=>{

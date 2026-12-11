@@ -1558,7 +1558,10 @@ fn run_filter() -> String {
          AND (?='' OR CASE WHEN a.status='pending' AND a.condition_outcome<>'matched' THEN 'no_action' \
            WHEN a.status='pending' AND a.cancel_request_id IS NOT NULL THEN 'cancelled' ELSE a.status END=?) \
          AND (?=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_step_history h WHERE h.tenant=a.tenant \
-           AND h.run_seq=a.seq AND h.kind IN ('rejected','retryable','unknown')))"
+           AND h.run_seq=a.seq AND h.kind IN ('rejected','retryable','unknown'))) \
+         AND (?='' OR ? IN (a.source_id,a.source_event_id,a.source_deal_id,a.source_case_id, \
+           a.source_health_id,a.source_task_assignment_id,a.source_import_job_id,a.source_overdue_task_id, \
+           a.task_id,a.original_request_id))"
     )
 }
 
@@ -1567,6 +1570,7 @@ pub(super) struct RunFilter<'a> {
     pub rule_version: Option<i64>,
     pub status: &'a str,
     pub with_history_errors: bool,
+    pub lookup_id: &'a str,
 }
 
 fn run_filter_bindings(principal: &access::Actor, filter: &RunFilter<'_>) -> Vec<JsValue> {
@@ -1584,6 +1588,8 @@ fn run_filter_bindings(principal: &access::Actor, filter: &RunFilter<'_>) -> Vec
         JsValue::from_str(filter.status),
         JsValue::from_str(filter.status),
         JsValue::from_f64(if filter.with_history_errors { 1.0 } else { 0.0 }),
+        JsValue::from_str(filter.lookup_id),
+        JsValue::from_str(filter.lookup_id),
     ]
 }
 

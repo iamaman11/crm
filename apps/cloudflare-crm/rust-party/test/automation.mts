@@ -773,6 +773,23 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const foreignFailures=await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,failuresQuery);
    assert.equal(foreignFailures.body.summary?.total,0n);
    assert.deepEqual(foreignFailures.body.runs,[]);
+   const targetRun=[...failures.body.runs,...failuresNext.body.runs].find(run=>run.taskId===failed.taskId);
+   assert.ok(targetRun);
+   for(const lookupId of [targetRun.sourceId,targetRun.sourceEventId,targetRun.taskId,targetRun.originalRequestId]){
+     assert.ok(lookupId);
+     const exact=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{...failuresQuery,lookupId});
+     assert.equal(exact.status,200,formatRpcFailure(exact));
+     assert.deepEqual(exact.body.runs.map(run=>run.taskId),[failed.taskId]);
+     assert.equal(exact.body.summary?.total,1n);
+     assert.equal(exact.body.pageInfo?.nextPageToken??"","");
+     const foreign=await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,{...failuresQuery,lookupId});
+     assert.deepEqual(foreign.body.runs,[]);
+     assert.equal(foreign.body.summary?.total,0n);
+   }
+   const missing=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{...failuresQuery,lookupId:targetRun.taskId+"-absent"});
+   assert.deepEqual(missing.body.runs,[]);assert.equal(missing.body.summary?.total,0n);
+   assert.equal((await fixtureRpcError(dispatch,automation.listAutomationRuns,viewer,{...failuresQuery,lookupId:" "+targetRun.taskId})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.listAutomationRuns,viewer,{...failuresQuery,lookupId:"x".repeat(201)})).status,400);
    assert.equal((await fixtureRpc(dispatch,automation.cancelAutomationRun,admin,cancelInput)).body.receipt?.replayed,true);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
      ruleId,interactionId:exhausted,receiptIdempotencyKey:cancelInput.precondition.idempotencyKey

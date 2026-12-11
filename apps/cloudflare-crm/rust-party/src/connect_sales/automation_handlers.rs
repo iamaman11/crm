@@ -770,6 +770,14 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 ));
             }
         };
+        if input.lookup_id.len() > 200
+            || input.lookup_id.trim() != input.lookup_id
+            || input.lookup_id.chars().any(char::is_control)
+        {
+            return Err(ConnectError::invalid_argument(
+                "AUTOMATION_RUN_LOOKUP_ID_INVALID",
+            ));
+        }
         if input.include_summary && input.rule_id.is_empty() {
             return Err(ConnectError::invalid_argument(
                 "AUTOMATION_SUMMARY_RULE_REQUIRED",
@@ -781,6 +789,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
             rule_version: input.rule_version,
             status,
             with_history_errors: input.with_history_errors,
+            lookup_id: &input.lookup_id,
         };
         let mut rows = automation::list_runs(&db, &self.actor, &criteria, after, size + 1).await?;
         let next = if rows.len() > size as usize {
