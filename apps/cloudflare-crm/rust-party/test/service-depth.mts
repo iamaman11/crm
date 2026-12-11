@@ -8,7 +8,7 @@ import {TaskPriority,TaskService} from "../../../../packages/client/gen/crm/acti
 import {MemberRole,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {CasePriority,CaseService,CaseDepthService} from "../../../../packages/client/gen/crm/support/v2/case_pb.js";
 import {KnowledgeService,ArticleRevisionStatus} from "../../../../packages/client/gen/crm/knowledge/v2/article_pb.js";
-import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import {fixtureRpc,fixtureRpcError,fixtureRpcPath,fixtureRpcRace,decodeFixtureRpcOutput} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type {BrowserSql} from "./browser-boundaries.mts";
 
@@ -221,7 +221,29 @@ export async function verifyBrowserServiceDepth({page,sql,tenantA,caseId,adminId
   await panel.getByLabel("Поиск по контексту обращения",{exact:true}).fill("Depth KB");
   await panel.getByLabel("Язык статьи",{exact:true}).fill("en");
   await panel.getByRole("button",{name:"Найти статьи",exact:true}).click();
+  const suggestionReply=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(d.recordKnowledgeSuggestion)&&response.request().method()==="POST");
   await mutate(panel.getByRole("button",{name:"Записать рекомендацию",exact:true}).first(),d.recordKnowledgeSuggestion);
+  const original=decodeFixtureRpcOutput(d.recordKnowledgeSuggestion,new Uint8Array(await (await suggestionReply).body())).record;
+  assert.ok(original&&original.caseId===caseId);
+  const originalHref="#knowledge?"+new URLSearchParams({articleId:original.articleId,locale:original.locale,revisionId:original.revisionId}).toString();
+  const recommendation=panel.getByRole("link",{name:"Открыть рекомендованную редакцию",exact:true}).and(panel.locator("a[href="+JSON.stringify(originalHref)+"]"));
+  await expect(recommendation).toBeVisible();
+  const readAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+  const articleRead=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(k.getArticleRevision)&&response.request().method()==="POST");
+  await recommendation.click();
+  const articleResponse=await articleRead;
+  assert.equal(articleResponse.status(),200);
+  const article=decodeFixtureRpcOutput(k.getArticleRevision,new Uint8Array(await articleResponse.body())).revision;
+  assert.ok(article?.content&&article.revisionId===original.revisionId&&article.articleId===original.articleId&&article.locale===original.locale);
+  assert.equal(article.status,ArticleRevisionStatus.PUBLISHED);
+  await expect(page.getByText("ID редакции: "+original.revisionId,{exact:true})).toBeVisible();
+  await expect(page.getByText(article.content.body,{exact:true})).toBeVisible();
+  await reloadDocument();
+  await expect(page.getByText("ID редакции: "+original.revisionId,{exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(recommendation).toBeVisible();
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),readAudit);
+  checkpoint("W10C P383 saved suggestion opens exact published revision, reload and Back, no read audit");
   await expect(panel.getByRole("button",{name:"Сохранить результат статьи",exact:true})).toBeVisible();
   await panel.getByLabel(/^Результат Depth KB/).selectOption("solved");
   await mutate(panel.getByRole("button",{name:"Сохранить результат статьи",exact:true}),d.recordKnowledgeOutcome);

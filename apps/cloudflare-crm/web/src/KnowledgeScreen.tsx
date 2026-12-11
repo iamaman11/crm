@@ -109,6 +109,7 @@ export function KnowledgeScreen({initialRevision}:{initialRevision?:KnowledgeSel
     <RecordPanel open={!!selected&&!editing} title={selected?.content?.title??"Статья"} onClose={()=>{if(!busy)setSelected(undefined);}}>
       {selected&&<>
         <p>{selected.locale} · редакция {selected.revisionNumber.toString()} · {statuses[selected.status]}</p>
+        <p>ID редакции: {selected.revisionId}</p>
         <p>{selected.content?.summary}</p>
         <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{selected.content?.body}</pre>
         <p>Категория: {selected.content?.category} · Теги: {selected.content?.tags.join(", ")}</p>

@@ -22,7 +22,7 @@ import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
 import {allPages} from "./projectFields";
 import {ownerChoices,ownerLabel} from "./ownerCatalog";
-import {taskHref} from "./routes";
+import {taskHref,knowledgeRevisionHref} from "./routes";
 import {CaseCommercialSource} from "./CaseCommercialSource";
 
 const statuses=[CaseStatus.OPEN,CaseStatus.IN_PROGRESS,CaseStatus.RESOLVED] as const;
@@ -958,9 +958,9 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
       <Button type="submit" disabled={found.busy}>Найти статьи</Button>
     </form>
     <QueryNotice query={found}/>
-    {found.data?.revisions.map(r=><div key={r.revisionId}>
+    {!found.busy&&!found.error&&!found.stale&&found.data?.revisions.map(r=><div key={r.revisionId}>
       <strong>{r.content?.title}</strong><p>{r.content?.summary}</p><p>{r.locale} · ревизия {r.revisionId}</p>
-      <details><summary>Читать статью</summary><p>{r.content?.body}</p></details>
+      <p><a href={knowledgeRevisionHref(r)}>Читать статью</a></p>
       {canWrite&&<Button disabled={locked||found.stale||suggestions.some(s=>s.revisionId===r.revisionId&&s.locale===r.locale)} onClick={()=>{
         mutation.changed();
         void mutation.runIntent(()=>prepareMutation(api.supportDepth.recordKnowledgeSuggestion,{
@@ -974,6 +974,7 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
       onFirst={()=>setSearch(s=>({...s,pageToken:""}))}
       onNext={()=>setSearch(s=>({...s,pageToken:found.data?.pageInfo?.nextPageToken??""}))}/>
     {suggestions.map(s=><div key={s.suggestionId}><p>{s.title} · {s.revisionId} · {outcomeLabels[s.outcome]??s.outcome}</p>
+      {!query.busy&&!query.error&&!query.stale&&<p><a href={knowledgeRevisionHref(s)}>Открыть рекомендованную редакцию</a></p>}
       {canWrite&&s.outcome!=="solved"&&s.outcome!=="case_needed"&&<form onChange={mutation.changed} onSubmit={event=>{
         event.preventDefault();const data=new FormData(event.currentTarget);
         void mutation.runIntent(()=>prepareMutation(api.supportDepth.recordKnowledgeOutcome,{
