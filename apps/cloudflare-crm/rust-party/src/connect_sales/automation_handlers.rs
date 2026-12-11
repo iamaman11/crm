@@ -1921,11 +1921,7 @@ impl AutomationV2Service {
                     task_id: action.effect_key,
                     attempt_count: action.attempt_count,
                     receipt_observed: action.receipt_request_id.is_some(),
-                    confirmed_request_id: if row.status == "committed" {
-                        action.receipt_request_id.unwrap_or_default()
-                    } else {
-                        String::new()
-                    },
+                    confirmed_request_id: action.confirmed_request_id.unwrap_or_default(),
                     ..Default::default()
                 })
                 .collect(),

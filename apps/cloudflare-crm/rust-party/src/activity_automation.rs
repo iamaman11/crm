@@ -348,6 +348,7 @@ pub(super) struct ActionEvidenceRow {
     failure_kind: String,
     last_error_code: Option<String>,
     pub receipt_request_id: Option<String>,
+    pub confirmed_request_id: Option<String>,
 }
 
 impl RunRow {
@@ -371,9 +372,13 @@ impl RunRow {
                     && action.due_anchor_millis == self.task_due_anchor_millis
                     && action.failure_kind == self.failure_kind
                     && action.last_error_code == self.last_error_code
-                    && (self.status != "committed"
-                        || (action.receipt_request_id.is_some()
-                            && action.receipt_request_id == self.task_request_id)) =>
+                    && (if self.status == "committed" {
+                        action.confirmed_request_id.is_some()
+                            && action.confirmed_request_id == action.receipt_request_id
+                            && action.confirmed_request_id == self.task_request_id
+                    } else {
+                        action.confirmed_request_id.is_none()
+                    }) =>
             {
                 Ok(actions)
             }
@@ -1724,7 +1729,8 @@ const RUN_SELECT: &str = concat!(
     "'lease_request_id',e.lease_request_id,'lease_until_unix_millis',e.lease_until_unix_millis,",
     "'next_attempt_at_unix_millis',e.next_attempt_at_unix_millis,'due_anchor_millis',e.due_anchor_millis,",
     "'failure_kind',e.failure_kind,'last_error_code',e.last_error_code,",
-    "'receipt_request_id',e.receipt_request_id)) FROM (SELECT * FROM crm_activity_automation_action_evidence",
+    "'receipt_request_id',e.receipt_request_id,'confirmed_request_id',e.confirmed_request_id))",
+    " FROM (SELECT * FROM crm_activity_automation_action_evidence",
     " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY action_number) e) AS action_evidence_json,",
     "a.original_request_id,COALESCE(a.run_request_digest,'') AS run_request_digest,a.task_request_id,",
     "a.created_at_unix_millis,a.completed_at_unix_millis,",

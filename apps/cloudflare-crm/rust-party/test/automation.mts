@@ -1059,6 +1059,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.ok(unreconciled.body.run);
    const reconcileTask=unreconciled.body.run.taskId;
    const reconcileDeadline=()=>sql("SELECT a.task_due_anchor_millis,a.task_due_delay_seconds,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) AS due_nanos FROM crm_activity_automation_runs a JOIN crm_activity_task_records t ON t.tenant=a.tenant AND t.id=a.task_id WHERE a.tenant=? AND a.task_id=?","tenant-a",reconcileTask);
+   const confirmationRows=()=>sql("SELECT c.receipt_request_id,c.confirmed_at_unix_millis FROM crm_activity_automation_action_confirmations c JOIN crm_activity_automation_action_intents i ON i.tenant=c.tenant AND i.run_seq=c.run_seq AND i.action_number=c.action_number WHERE i.tenant=? AND i.effect_key=?","tenant-a",reconcileTask);
+   assert.deepEqual(await confirmationRows(),[]);
+   await assert.rejects(()=>sql("INSERT INTO crm_activity_automation_action_confirmations(tenant,run_seq,action_number,receipt_request_id,confirmed_at_unix_millis) SELECT i.tenant,i.run_seq,i.action_number,r.original_request_id,0 FROM crm_activity_automation_action_intents i JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key WHERE i.tenant=? AND i.effect_key=?","tenant-a",reconcileTask),/AUTOMATION_ACTION_CONFIRMATION_INVALID/);
+   assert.deepEqual(await confirmationRows(),[]);
    const originalDeadline=await reconcileDeadline();
    assert.ok(Number(originalDeadline[0]?.task_due_anchor_millis)>0);
    assert.equal(BigInt(String(originalDeadline[0]?.due_nanos)),BigInt(String(originalDeadline[0]?.task_due_anchor_millis))*1_000_000n+BigInt(String(originalDeadline[0]?.task_due_delay_seconds))*1_000_000_000n);
@@ -1082,6 +1086,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(reconciled.body.run?.actionEvidence[0]?.receiptObserved,true);
    assert.equal(reconciled.body.run?.actionEvidence[0]?.confirmedRequestId,reconciled.body.run?.taskRequestId);
    assert.equal(reconciled.body.run?.actionEvidence[0]?.attemptCount,unreconciled.body.run?.actionEvidence[0]?.attemptCount);
+   const confirmedAction=await confirmationRows();
+   assert.equal(confirmedAction.length,1);
+   assert.equal(confirmedAction[0]?.receipt_request_id,reconciled.body.run?.taskRequestId);
+   assert.ok(Number(confirmedAction[0]?.confirmed_at_unix_millis)>0);
    assert.equal(reconciled.body.receipt?.replayed,true);
    assert.deepEqual(await reconcileDeadline(),originalDeadline,"receipt-only recovery preserves the exact first-attempt deadline");
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
@@ -1663,7 +1671,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
      ...dealCreationInput(dealId,accountId,contactId),name:"W8 condition source",precondition:key("deal")
    })).status,200);
-   const simulationCounts=()=>sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_runs WHERE tenant='tenant-a') runs,(SELECT COUNT(*) FROM crm_activity_automation_run_requests WHERE tenant='tenant-a') requests,(SELECT COUNT(*) FROM crm_activity_automation_action_intents WHERE tenant='tenant-a') actions,(SELECT COUNT(*) FROM crm_activity_task_records WHERE tenant='tenant-a') tasks,(SELECT COUNT(*) FROM crm_activity_task_receipts WHERE tenant='tenant-a') receipts,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id='tenant-a') audit");
+   const simulationCounts=()=>sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_runs WHERE tenant='tenant-a') runs,(SELECT COUNT(*) FROM crm_activity_automation_run_requests WHERE tenant='tenant-a') requests,(SELECT COUNT(*) FROM crm_activity_automation_action_intents WHERE tenant='tenant-a') actions,(SELECT COUNT(*) FROM crm_activity_automation_action_confirmations WHERE tenant='tenant-a') action_confirmations,(SELECT COUNT(*) FROM crm_activity_task_records WHERE tenant='tenant-a') tasks,(SELECT COUNT(*) FROM crm_activity_task_receipts WHERE tenant='tenant-a') receipts,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id='tenant-a') audit");
    const beforeSimulation=await simulationCounts();
    const draftRuleId="w10-unpublished-"+suffix;
    const draftRequest={ruleId:draftRuleId,version:0n,
@@ -1913,7 +1921,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(BigInt(String(deadline.due)),BigInt(String(deadline.task_due_anchor_millis))*1_000_000n+900_000_000_000n);
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,decisionRequest)).body.receipt?.replayed,true);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",decisionTaskId))[0]?.n,1);
-   const actionEvidence=()=>sql("SELECT e.action_number,e.action_kind,e.effect_key,e.intent_json,e.receipt_request_id,e.run_status,e.attempt_count FROM crm_activity_automation_action_evidence e WHERE e.tenant=? AND e.effect_key=?","tenant-a",decisionTaskId);
+   const actionEvidence=()=>sql("SELECT e.action_number,e.action_kind,e.effect_key,e.intent_json,e.receipt_request_id,e.confirmed_request_id,e.run_status,e.attempt_count FROM crm_activity_automation_action_evidence e WHERE e.tenant=? AND e.effect_key=?","tenant-a",decisionTaskId);
    const actions=await actionEvidence();
    assert.equal(actions.length,1);
    const action=actions[0];assert.ok(action);
@@ -1925,6 +1933,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(action.intent_json,originalRun[0]?.task_intent);
    assert.equal(action.receipt_request_id,originalRun[0]?.task_request_id);
    assert.ok(action.receipt_request_id);
+   assert.equal(action.confirmed_request_id,action.receipt_request_id);
+   await assert.rejects(()=>sql("UPDATE crm_activity_automation_action_confirmations SET receipt_request_id='forged' WHERE tenant=? AND run_seq=?","tenant-a",Number(originalRun[0]?.seq)),/AUTOMATION_ACTION_CONFIRMATION_IMMUTABLE/);
+   await assert.rejects(()=>sql("DELETE FROM crm_activity_automation_action_confirmations WHERE tenant=? AND run_seq=?","tenant-a",Number(originalRun[0]?.seq)),/AUTOMATION_ACTION_CONFIRMATION_RETAINED/);
    const typedActions=decisionRun.body.run?.actionEvidence;assert.ok(typedActions);
    assert.equal(typedActions.length,1);
    const typedAction=typedActions[0];assert.ok(typedAction);

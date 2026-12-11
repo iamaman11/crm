@@ -414,6 +414,61 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
  AND e.attempt_count=a.attempt_count AND e.due_anchor_millis=a.task_due_anchor_millis))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_EFFECT_FENCE'); END;
 
+-- A confirmation references an original owner receipt; it is not another
+-- Task receipt. Keep it separate from an observed receipt (lost acknowledgement).
+-- In the single-effect path the parent commit and confirmation are atomic.
+CREATE TABLE crm_activity_automation_action_confirmations (
+ tenant TEXT NOT NULL,
+ run_seq INTEGER NOT NULL,
+ action_number INTEGER NOT NULL,
+ receipt_request_id TEXT NOT NULL,
+ confirmed_at_unix_millis INTEGER NOT NULL CHECK(confirmed_at_unix_millis>=0),
+ PRIMARY KEY(tenant,run_seq,action_number),
+ FOREIGN KEY(tenant,run_seq,action_number)
+  REFERENCES crm_activity_automation_action_intents(tenant,run_seq,action_number)
+);
+CREATE TRIGGER crm_activity_automation_action_confirmation_guard
+BEFORE INSERT ON crm_activity_automation_action_confirmations
+WHEN NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key
+ WHERE i.tenant=NEW.tenant AND i.run_seq=NEW.run_seq AND i.action_number=NEW.action_number
+ AND a.status='committed' AND a.task_request_id=NEW.receipt_request_id
+ AND r.original_request_id=NEW.receipt_request_id
+ AND a.completed_at_unix_millis=NEW.confirmed_at_unix_millis)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_CONFIRMATION_INVALID'); END;
+-- Historical committed rows are copied only through the same receipt fence.
+-- An inconsistent historical commit fails the migration instead of inventing proof.
+INSERT INTO crm_activity_automation_action_confirmations
+ SELECT i.tenant,i.run_seq,i.action_number,a.task_request_id,a.completed_at_unix_millis
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ WHERE a.status='committed';
+CREATE TRIGGER crm_activity_automation_action_confirmation_immutable
+BEFORE UPDATE ON crm_activity_automation_action_confirmations
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_CONFIRMATION_IMMUTABLE'); END;
+CREATE TRIGGER crm_activity_automation_action_confirmation_retained
+BEFORE DELETE ON crm_activity_automation_action_confirmations
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_CONFIRMATION_RETAINED'); END;
+CREATE TRIGGER crm_activity_automation_action_confirm_commit
+AFTER UPDATE OF status ON crm_activity_automation_runs
+WHEN OLD.status='pending' AND NEW.status='committed'
+BEGIN
+ INSERT INTO crm_activity_automation_action_confirmations
+ (tenant,run_seq,action_number,receipt_request_id,confirmed_at_unix_millis)
+ VALUES(NEW.tenant,NEW.seq,1,NEW.task_request_id,NEW.completed_at_unix_millis);
+ SELECT CASE WHEN NOT EXISTS(
+  SELECT 1 FROM crm_activity_automation_action_intents i
+  WHERE i.tenant=NEW.tenant AND i.run_seq=NEW.seq)
+ OR EXISTS(
+  SELECT 1 FROM crm_activity_automation_action_intents i
+  LEFT JOIN crm_activity_automation_action_confirmations c
+   ON c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=i.action_number
+  WHERE i.tenant=NEW.tenant AND i.run_seq=NEW.seq AND c.action_number IS NULL)
+ THEN RAISE(ABORT,'AUTOMATION_ACTION_CONFIRMATIONS_REQUIRED') END;
+END;
+
 -- No copied receipt or fabricated historical success. The original Task
 -- owner remains authoritative, even if a Worker stopped before reconciling
 -- the parent run. This view performs no writes.
@@ -422,12 +477,15 @@ CREATE VIEW crm_activity_automation_action_evidence AS
  a.status AS run_status,a.cancel_request_id,e.attempt_count,
  e.lease_request_id,e.lease_until_unix_millis,e.next_attempt_at_unix_millis,
  e.due_anchor_millis,e.failure_kind,e.last_error_code,
- r.original_request_id AS receipt_request_id
+ r.original_request_id AS receipt_request_id,
+ c.receipt_request_id AS confirmed_request_id
  FROM crm_activity_automation_action_intents i
  JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
  JOIN crm_activity_automation_action_execution e
  ON e.tenant=i.tenant AND e.run_seq=i.run_seq AND e.action_number=i.action_number
- LEFT JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key;
+ LEFT JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key
+ LEFT JOIN crm_activity_automation_action_confirmations c
+ ON c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=i.action_number;
 
 -- Resolve the deadline from the first matched branch in the immutable
 -- condition evidence, not from a later matching branch or a mutable rule.
