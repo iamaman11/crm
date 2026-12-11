@@ -402,6 +402,17 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    const linkedTask=page.getByRole("listitem").filter({has:page.getByRole("link",{name:"W9C linked original",exact:true})});
    await expect(linkedTask.getByText(/Задача выполнена.*Ответственный:.*срок/)).toBeVisible();
    await expect(linkedTask.getByText("Исходная версия связи: 1",{exact:true})).toBeVisible();
+   const projectTaskAudit=await sql("SELECT count(*) AS n FROM crm_audit");
+   const projectTaskRpc="**"+fixtureRpcPath(TaskService.method.listTasks);
+   await page.route(projectTaskRpc,route=>route.abort("failed"));
+   try{
+     await page.getByRole("button",{name:"Обновить связанные задачи",exact:true}).click();
+     await expect(page.getByText("Актуальное состояние задачи не подтверждено.",{exact:true}).first()).toBeVisible();
+     await expect(page.getByRole("link",{name:"W9C linked original",exact:true})).toHaveCount(0);
+   }finally{await page.unroute(projectTaskRpc);}
+   await page.getByRole("button",{name:"Обновить связанные задачи",exact:true}).click();
+   await expect(linkedTask.getByRole("link",{name:"W9C linked original",exact:true})).toBeVisible();
+   assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),projectTaskAudit);
    const taskRead=(await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId})).body.task;
    assert.deepEqual(taskRead?.owner?.owner,owner.owner);
    assert.equal(taskRead?.dueAt?.seconds,taskCreate.dueAt.seconds);
@@ -416,8 +427,14 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    const decisionSection=page.locator("section").filter({has:page.getByRole("heading",{name:/Risk follow-up/,exact:false})}).last();
    await expect(decisionSection).toContainText("источник Risk");
    await expect(decisionSection).toContainText(tech);
+   await expect(decisionSection.getByText("ID: risk-decision",{exact:true})).toBeVisible();
+   await decisionSection.getByRole("button",{name:"Перейти к источнику: Risk",exact:true}).press("Enter");
+   const riskHeading=page.getByRole("heading",{name:"Риск: Risk",exact:true});
+   await expect(riskHeading).toBeFocused();
+   await expect(riskHeading.locator("..")).toContainText("Mitigated");
+   assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),projectTaskAudit);
    console.log(JSON.stringify({event:"crm.browser-w10c-project-task-risk",result:"PASS",source_sha:sourceSha,
-     original_task_link:true,owner_and_due:true,back:true,decision_source_and_owner:true}));
+     original_task_link:true,owner_and_due:true,back:true,decision_source_and_owner:true,source_focus:true,task_failure_hides_stale:true,no_read_audit:true}));
    await page.reload();await expect(page.getByRole("heading",{name:title+" revised",exact:true})).toBeVisible();
    const recurringSection=page.getByRole("region",{name:"Расписание задач клиента"});
    await expect(recurringSection.getByText(recurringSubject,{exact:false})).toBeVisible();
