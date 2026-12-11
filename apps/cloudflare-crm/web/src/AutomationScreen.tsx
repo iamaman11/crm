@@ -1,5 +1,5 @@
 import {useCallback,useRef,useState} from "react";
-import {AutomationRunDisposition,AutomationRunStatus,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
+import {AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
   AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility,TaskPriority} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
@@ -15,6 +15,13 @@ import {AccountPicker} from "./Pickers";
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Команда":["Team","Zespół"],
+  "Действия запуска":["Run actions","Działania uruchomienia"],
+  "Создать задачу":["Create task","Utwórz zadanie"],
+  "Неизвестный тип действия":["Unknown action type","Nieznany typ działania"],
+  "Квитанция подтверждена":["Receipt confirmed","Potwierdzenie zweryfikowane"],
+  "Квитанция обнаружена, требуется сверка":["Receipt observed, reconciliation required","Znaleziono potwierdzenie, wymagane uzgodnienie"],
+  "Квитанция ещё не получена":["No receipt yet","Brak potwierdzenia"],
+  "Исполняемые действия отсутствуют":["No executable actions","Brak działań do wykonania"],
   "Шаблон действия":["Action template","Szablon działania"],
   "Повторно использовать действие":["Reuse action","Użyj ponownie działania"],
   "ID правила-шаблона":["Template rule ID","ID reguły szablonu"],
@@ -2120,6 +2127,15 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             </>}
           </>}
         </section>}
+        <section aria-label={tr("Действия запуска")}>
+          <h3>{tr("Действия запуска")}</h3>
+          {run.actionEvidence.length===0?<p>{tr("Исполняемые действия отсутствуют")}</p>:
+            <ol>{run.actionEvidence.map(action=><li key={action.actionNumber}>
+              {action.kind===AutomationActionKind.CREATE_TASK?tr("Создать задачу"):tr("Неизвестный тип действия")} · {action.taskId} · {tr("Попыток исполнения")}: {action.attemptCount.toString()}
+              <p>{action.confirmedRequestId?tr("Квитанция подтверждена")+": "+action.confirmedRequestId:
+                action.receiptObserved?tr("Квитанция обнаружена, требуется сверка"):tr("Квитанция ещё не получена")}</p>
+            </li>)}</ol>}
+        </section>
         <p>Попыток исполнения: {run.attemptCount.toString()} из {run.attemptLimit.toString()}</p>
         {run.waitCalendarId&&<p>Рабочий календарь ожидания: {run.waitCalendarId} · Версия {run.waitCalendarVersion.toString()}</p>}
         {run.waitUntilUnixMillis>0n&&<p>Не ранее: {new Date(Number(run.waitUntilUnixMillis)).toISOString()}

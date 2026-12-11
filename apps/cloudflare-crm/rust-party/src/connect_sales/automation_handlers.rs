@@ -1796,6 +1796,24 @@ impl AutomationV2Service {
                 .iter()
                 .map(Self::step_event)
                 .collect::<std::result::Result<Vec<_>, _>>()?,
+            action_evidence: row
+                .action_evidence()?
+                .into_iter()
+                .map(|action| auto_wire::AutomationActionEvidence {
+                    action_number: action.action_number,
+                    kind: auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK
+                        .into(),
+                    task_id: action.effect_key,
+                    attempt_count: action.attempt_count,
+                    receipt_observed: action.receipt_request_id.is_some(),
+                    confirmed_request_id: if row.status == "committed" {
+                        action.receipt_request_id.unwrap_or_default()
+                    } else {
+                        String::new()
+                    },
+                    ..Default::default()
+                })
+                .collect(),
             attempt_limit: row.attempt_limit,
             next_attempt_at_unix_millis: row.next_attempt_at_unix_millis,
             lease_until_unix_millis: row.lease_until_unix_millis,

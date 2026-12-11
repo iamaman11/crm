@@ -1814,6 +1814,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(executed.status,200,formatRpcFailure(executed));
      const run=executed.body.run;assert.ok(run);
      assert.equal(run.status,status);assert.equal(run.attemptCount,BigInt(attempts));
+     assert.equal(run.actionEvidence.length,outcome===1?1:0);
      assert.equal(run.taskId,preview.body.taskId);
      assert.deepEqual(run.conditionEvidence,preview.body.conditionEvidence);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",run.taskId))[0]?.n,attempts);
@@ -1865,6 +1866,20 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(action.intent_json,originalRun[0]?.task_intent);
    assert.equal(action.receipt_request_id,originalRun[0]?.task_request_id);
    assert.ok(action.receipt_request_id);
+   const typedActions=decisionRun.body.run?.actionEvidence;assert.ok(typedActions);
+   assert.equal(typedActions.length,1);
+   const typedAction=typedActions[0];assert.ok(typedAction);
+   assert.equal(typedAction.actionNumber,1);assert.equal(typedAction.kind,1);
+   assert.equal(typedAction.taskId,decisionTaskId);assert.equal(typedAction.attemptCount,1n);
+   assert.equal(typedAction.receiptObserved,true);
+   assert.equal(typedAction.confirmedRequestId,action.receipt_request_id);
+   const actionRead={ruleId:decisionId,interactionId:sourceId};
+   const readBefore=await simulationCounts();
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,actionRead)).body.run?.actionEvidence,typedActions);
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,actionRead)).status,404);
+   const listed=(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:decisionId,page:{pageSize:10}})).body.runs;
+   assert.equal(listed.length,1);assert.deepEqual(listed[0]?.actionEvidence,typedActions);
+   assert.deepEqual(await simulationCounts(),readBefore);
    await assert.rejects(()=>sql("UPDATE crm_activity_automation_action_intents SET intent_json='{}' WHERE tenant=? AND effect_key=?","tenant-a",decisionTaskId),/AUTOMATION_ACTION_INTENT_IMMUTABLE/);
    await assert.rejects(()=>sql("DELETE FROM crm_activity_automation_action_intents WHERE tenant=? AND effect_key=?","tenant-a",decisionTaskId),/AUTOMATION_ACTION_INTENT_RETAINED/);
    await assert.rejects(()=>sql("INSERT INTO crm_activity_automation_action_intents(tenant,run_seq,action_number,action_kind,effect_key,intent_json) VALUES(?,?,2,'create_task',?,'{}')","tenant-a",Number(originalRun[0]?.seq),decisionTaskId+"-forged"),/AUTOMATION_ACTION_INTENT_MISMATCH/);

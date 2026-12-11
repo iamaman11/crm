@@ -444,6 +444,20 @@ message AutomationImportResult {
   int64 invalid_rows = 4;
   int64 checkpoint = 5;
 }
+enum AutomationActionKind {
+  AUTOMATION_ACTION_KIND_UNSPECIFIED = 0;
+  AUTOMATION_ACTION_KIND_CREATE_TASK = 1;
+}
+message AutomationActionEvidence {
+  int32 action_number = 1;
+  AutomationActionKind kind = 2;
+  string task_id = 3;
+  int64 attempt_count = 4;
+  // A candidate receipt can exist before original-owner reconciliation.
+  bool receipt_observed = 5;
+  // Populated only after the parent run confirms the original owner receipt.
+  string confirmed_request_id = 6;
+}
 message AutomationRun {
   string rule_id = 1;
   int64 rule_version = 2;
@@ -490,6 +504,7 @@ message AutomationRun {
   // Original persisted request identity digest, not a digest of every source
   // fact or the final Task receipt. Empty when historical evidence is unavailable.
   string original_intent_digest = 37;
+  repeated AutomationActionEvidence action_evidence = 38;
 }
 message RunInteractionAutomationResponse {
   AutomationRun run = 1;

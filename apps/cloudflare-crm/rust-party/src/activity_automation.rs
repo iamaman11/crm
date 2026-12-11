@@ -264,6 +264,7 @@ pub(super) struct RunRow {
     retry_delay_seconds: i64,
     pub failure_kind: String,
     step_history_json: String,
+    action_evidence_json: String,
     pub last_error_code: Option<String>,
     pub task_id: String,
     pub task_intent: String,
@@ -329,7 +330,42 @@ pub(super) struct StepEventRow {
     pub error_code: String,
 }
 
+#[derive(Deserialize)]
+pub(super) struct ActionEvidenceRow {
+    pub action_number: i32,
+    pub action_kind: String,
+    pub effect_key: String,
+    intent_json: String,
+    pub attempt_count: i64,
+    pub receipt_request_id: Option<String>,
+}
+
 impl RunRow {
+    pub(super) fn action_evidence(&self) -> Result<Vec<ActionEvidenceRow>, ConnectError> {
+        let actions: Vec<ActionEvidenceRow> =
+            serde_json::from_str(&self.action_evidence_json).map_err(|_| storage())?;
+        // Until multiple effects are supported, the original single Task intent
+        // and the new durable action slot must agree exactly.
+        match actions.as_slice() {
+            [] if self.condition_outcome != "matched" => Ok(actions),
+            [action]
+                if self.condition_outcome == "matched"
+                    && action.action_number == 1
+                    && action.action_kind == "create_task"
+                    && action.effect_key == self.task_id
+                    && action.intent_json == self.task_intent
+                    && (self.status != "committed"
+                        || (action.receipt_request_id.is_some()
+                            && action.receipt_request_id == self.task_request_id)) =>
+            {
+                Ok(actions)
+            }
+            _ => Err(ConnectError::unavailable(
+                "ACTIVITIES_AUTOMATION_ACTION_EVIDENCE_MISMATCH",
+            )),
+        }
+    }
+
     pub(super) fn condition_evidence(
         &self,
     ) -> Result<Option<Vec<Vec<ConditionOutcome>>>, ConnectError> {
@@ -1599,6 +1635,10 @@ const RUN_SELECT: &str = concat!(
     "'at_unix_millis',h.at_unix_millis,'error_code',h.error_code)) FROM (",
     " SELECT kind,attempt,request_id,at_unix_millis,error_code FROM crm_activity_automation_step_history",
     " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY seq) h) AS step_history_json,",
+    "(SELECT json_group_array(json_object('action_number',e.action_number,'action_kind',e.action_kind,",
+    "'effect_key',e.effect_key,'intent_json',e.intent_json,'attempt_count',e.attempt_count,",
+    "'receipt_request_id',e.receipt_request_id)) FROM (SELECT * FROM crm_activity_automation_action_evidence",
+    " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY action_number) e) AS action_evidence_json,",
     "a.original_request_id,COALESCE(a.run_request_digest,'') AS run_request_digest,a.task_request_id,",
     "a.created_at_unix_millis,a.completed_at_unix_millis,",
     "EXISTS(SELECT 1 FROM crm_activity_task_receipts t WHERE t.tenant=a.tenant",
@@ -2376,8 +2416,10 @@ async fn execute_claimed(
         }
         RunDisposition::RetryReady | RunDisposition::ReconcileReceipt => {}
     }
+    let actions = row.action_evidence()?;
+    let action = actions.first().ok_or_else(storage)?;
     let mut input: activity_tasks::CreateInput =
-        serde_json::from_str(&row.task_intent).map_err(|_| storage())?;
+        serde_json::from_str(&action.intent_json).map_err(|_| storage())?;
     if input.id != row.task_id {
         return Err(ConnectError::unavailable(
             "ACTIVITIES_AUTOMATION_INTENT_MISMATCH",
