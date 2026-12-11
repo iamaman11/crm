@@ -14,6 +14,9 @@ import {AccountPicker} from "./Pickers";
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Приоритет создаваемой задачи":["Created task priority","Priorytet tworzonego zadania"],
+  "Напоминание после начала создания задачи (секунды; 0 — без напоминания)":["Reminder after task creation starts (seconds; 0 — none)","Przypomnienie po rozpoczęciu tworzenia zadania (sekundy; 0 — brak)"],
+  "Напоминание должно быть от 0 до срока задачи.":["Reminder must be between zero and the task deadline.","Przypomnienie musi mieścić się między zerem a terminem zadania."],
+  "Напоминание":["Reminder","Przypomnienie"],
   "Низкий приоритет":["Low priority","Niski priorytet"],
   "Обычный приоритет":["Normal priority","Zwykły priorytet"],
   "Высокий приоритет":["High priority","Wysoki priorytet"],
@@ -699,6 +702,7 @@ function revisionFields(rule:AutomationRule):[string,string][] {
     ["Ответственный",rule.assigneeEmail],
     ["Активность",rule.retired?"Выведено из эксплуатации":rule.enabled?"Активно":"Отключено"],
     ["Срок задачи",rule.dueAfterSeconds.toString()],
+    ["Напоминание",rule.reminderAfterSeconds.toString()],
     ["Ожидание",rule.waitAfterSeconds.toString()],
     ["Календарь ожидания",rule.waitCalendarId?rule.waitCalendarId+" v"+rule.waitCalendarVersion.toString():"UTC"],
     ["Повторы",rule.retryAttemptLimit.toString()+" / "+rule.retryDelaySeconds.toString()],
@@ -905,7 +909,7 @@ type RuleDraftInput=Parameters<typeof api.automations.putAutomationRule>[0];
 function lifecycleInput(rule:AutomationRule,key:string,retire=false):RuleDraftInput {
   return {
     ruleId:rule.ruleId,trigger:rule.trigger,enabled:!retire&&!rule.enabled,retired:retire,
-    taskSubject:rule.taskSubject,taskPriority:rule.taskPriority,assigneeEmail:rule.assigneeEmail,dueAfterSeconds:rule.dueAfterSeconds,
+    taskSubject:rule.taskSubject,taskPriority:rule.taskPriority,assigneeEmail:rule.assigneeEmail,dueAfterSeconds:rule.dueAfterSeconds,reminderAfterSeconds:rule.reminderAfterSeconds,
     ...(rule.approvalPolicy?{approvalPolicy:rule.approvalPolicy}:{}),
     ...(rule.conditions?{conditions:rule.conditions}:{}),
     waitAfterSeconds:rule.waitAfterSeconds,retryAttemptLimit:rule.retryAttemptLimit,
@@ -1130,7 +1134,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
           result.eligibility===AutomationSimulationEligibility.SOURCE_INELIGIBLE?"Источник не подходит":simulationOutcome(result.conditionOutcome))}</p>
         <p>{tr(result.actionPlanned?"Планируется создание задачи (не выполнено)":"Действие не планируется")}</p>
         {result.actionPlanned&&<p>{result.taskSubject} · {result.assigneeEmail} · {tr(actionPriorityLabel(result.taskPriority))} · {tr("срок")} {result.dueAfterSeconds.toString()} {tr("сек.")}
-          · {tr("ожидание")} {result.waitAfterSeconds.toString()} {tr("сек.")} · {tr(result.approvalRequired?"нужно согласование":"без согласования")}</p>}
+          · {tr("Напоминание")} {result.reminderAfterSeconds.toString()} {tr("сек.")} · {tr("ожидание")} {result.waitAfterSeconds.toString()} {tr("сек.")} · {tr(result.approvalRequired?"нужно согласование":"без согласования")}</p>}
         {result.conditionEvidence.map((group,index)=><p key={index}>{tr("Группа")} {index+1}: {group.predicateOutcomes.map(outcome=>tr(simulationOutcome(outcome))).join(" / ")}</p>)}
         <p>{tr("Проверка зависимостей:")} {tr(result.draft?"неопубликованный черновик":result.currentRevision?"текущая версия":"историческая версия")} ·
           {tr(result.draft?"права будущего автора проверены":result.publisherAuthorized?"полномочия автора действуют":"полномочия автора не подтверждены")} ·
@@ -1160,6 +1164,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [taskPriority,setTaskPriority]=useState(TaskPriority.HIGH);
   const [assignee,setAssignee]=useState("");
   const [delay,setDelay]=useState("0");
+  const [reminderDelay,setReminderDelay]=useState("0");
   const [executionWait,setExecutionWait]=useState("0");
   const [waitCalendar,setWaitCalendar]=useState<{id:string;version:bigint}>();
   const [calendarCursor,setCalendarCursor]=useState("");
@@ -1273,14 +1278,14 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   };
   const reset=()=>{
     setEditing(undefined);setDraftId(newId());setDraftVersion(undefined);setSubject("");setTaskPriority(TaskPriority.HIGH);setAssignee("");
-    setDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
+    setDelay("0");setReminderDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
     setScheduleAccount(initialScheduleAccountId);setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");setScheduleTimezone("");setScheduleLocalStart("");
     setConditions([]);resetApproval();changedRule();
   };
   const beginEdit=(rule:AutomationRule,mode:"edit"|"clone"|"restore"="edit",current:AutomationRule=rule)=>{
     setDraftVersion(undefined);
     setEditing(mode==="clone"?undefined:current);setDraftId(mode==="clone"?newId():current.ruleId);setSubject(rule.taskSubject);setTaskPriority(rule.taskPriority||TaskPriority.HIGH);
-    setAssignee(rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));
+    setAssignee(rule.assigneeEmail);setDelay(String(rule.dueAfterSeconds));setReminderDelay(String(rule.reminderAfterSeconds));
     setExecutionWait(String(rule.waitAfterSeconds));
     setWaitCalendar(rule.waitCalendarId?{id:rule.waitCalendarId,version:rule.waitCalendarVersion}:undefined);
     setAttemptLimit(String(rule.retryAttemptLimit));setRetryDelay(String(rule.retryDelaySeconds));
@@ -1339,6 +1344,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           {tr(actionPriorityLabel(rule.taskPriority))} · Срок после начала создания задачи: {rule.dueAfterSeconds.toString()} сек.</p>
         {rule.trigger===AutomationTrigger.IMPORT_FINISHED&&<p>Клиент для задачи по импорту: {rule.importAccountId}</p>}
       {rule.trigger===AutomationTrigger.SCHEDULE_DUE&&<p>{scheduleDescription(rule)}</p>}
+        {rule.reminderAfterSeconds>0n&&<p>{tr("Напоминание")}: {rule.reminderAfterSeconds.toString()} {tr("сек.")}</p>}
         {rule.waitAfterSeconds>0n&&<p>Ожидание до выполнения: {rule.waitAfterSeconds.toString()} сек.
           {rule.waitCalendarId?" · Рабочий календарь "+rule.waitCalendarId+" · Версия "+rule.waitCalendarVersion.toString():" · UTC"}</p>}
         {rule.conditions&&<p>Условия: {rule.conditions.anyOf.length} групп (ИЛИ), внутри каждой — И.</p>}
@@ -1413,6 +1419,11 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             void ruleMutation.reportError(new Error(tr("Срок должен быть от 0 до 31536000 секунд")));
             return;
           }
+          const reminderSeconds=Number(reminderDelay);
+          if(!Number.isSafeInteger(reminderSeconds)||reminderSeconds<0||reminderSeconds>seconds){
+            void ruleMutation.reportError(new Error(tr("Напоминание должно быть от 0 до срока задачи.")));
+            return;
+          }
           const executionSeconds=Number(executionWait);
           if(!Number.isSafeInteger(executionSeconds)||executionSeconds<0||executionSeconds>31_536_000){
             void ruleMutation.reportError(new Error(tr("Ожидание должно быть от 0 до 31536000 секунд")));
@@ -1478,7 +1489,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               ...(calendarSeries?{scheduleCalendarFrequency:calendarFrequency,scheduleCalendarInterval:BigInt(civilInterval),scheduleCalendarCount:BigInt(civilCount),
                 ...(localSeries?{scheduleTimezone:scheduleTimezone.trim(),scheduleLocalStart}:{})}:{})}:{}),
             ...(importFinished?{importAccountId:scheduleAccount.trim()}:{}),
-            dueAfterSeconds:BigInt(seconds),waitAfterSeconds:BigInt(executionSeconds),
+            dueAfterSeconds:BigInt(seconds),reminderAfterSeconds:BigInt(reminderSeconds),waitAfterSeconds:BigInt(executionSeconds),
             retryAttemptLimit:BigInt(attempts),retryDelaySeconds:BigInt(backoff),
             ...(executionSeconds>0&&waitCalendar?{waitCalendarId:waitCalendar.id,waitCalendarVersion:waitCalendar.version}:{}),
             ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({...(group.source?{source:group.source}:{}),allOf:group.predicates.map(predicate=>({
@@ -1596,6 +1607,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <TextField label={tr("Срок после начала создания задачи (секунды; 0 — без срока)")}
             type="number" value={delay} required
             onChange={e=>{setDelay(e.target.value);changedRule();}}/>
+          <TextField label={tr("Напоминание после начала создания задачи (секунды; 0 — без напоминания)")}
+            type="number" value={reminderDelay} required
+            onChange={e=>{setReminderDelay(e.target.value);changedRule();}}/>
           </div>
           {trigger===AutomationTrigger.TASK_OVERDUE&&<p>{tr("Одна задача на каждый эпизод просрочки. Перенос срока создаёт новый эпизод; редактирование правила само по себе не повторяет запуск. Завершённые задачи не запускают правило.")}</p>}
           {trigger===AutomationTrigger.IMPORT_FINISHED&&<>

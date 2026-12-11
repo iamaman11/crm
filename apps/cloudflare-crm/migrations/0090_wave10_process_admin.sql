@@ -76,6 +76,8 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_RULE_RETIRED'); END;
 -- Zero represents the historical High default and keeps old receipt digests.
 ALTER TABLE crm_activity_automation_rules ADD COLUMN task_priority INTEGER NOT NULL DEFAULT 0 CHECK(task_priority IN (0,1,2,4));
 
+ALTER TABLE crm_activity_automation_rules ADD COLUMN reminder_after_seconds INTEGER NOT NULL DEFAULT 0 CHECK(reminder_after_seconds BETWEEN 0 AND due_after_seconds);
+
 -- Preserve the original publication transaction, now including retirement in
 -- both immutable revision and idempotency receipt. Existing rows are untouched.
 DROP TRIGGER crm_activity_automation_rule_update_receipt;
@@ -88,7 +90,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.id,NEW.version,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'retired',NEW.retired,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
+   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -110,7 +112,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'retired',NEW.retired,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
+   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -139,7 +141,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.id,NEW.version,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
+   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -161,7 +163,7 @@ BEGIN
  VALUES(NEW.tenant,NEW.idem_key,NEW.idem_digest,
   json_object('rule_id',NEW.id,'version',NEW.version,'trigger',CASE WHEN NEW.import_account_id<>'' THEN 'import_finished' WHEN NEW.schedule_start_millis>0 THEN 'schedule_due' WHEN NEW.is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN NEW.is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN NEW.is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN NEW.is_deal_changed=1 THEN 'deal_changed' ELSE NEW.trigger_kind END,
    'enabled',NEW.enabled,'task_priority',NEW.task_priority,'task_subject',NEW.task_subject,
-   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,
+   'assignee_email',NEW.assignee_email,'due_after_seconds',NEW.due_after_seconds,'reminder_after_seconds',NEW.reminder_after_seconds,
    'published_at_unix_nanos',NEW.published_at_unix_nanos,
    'import_account_id',NEW.import_account_id,'published_after_import_result_seq',NEW.published_after_import_result_seq,
    'schedule_account_id',NEW.schedule_account_id,'schedule_start_millis',NEW.schedule_start_millis,'schedule_interval_seconds',NEW.schedule_interval_seconds,
@@ -181,3 +183,14 @@ BEGIN
  VALUES(lower(hex(randomblob(16))),NEW.tenant,
   'activities.automation.rule.create',NEW.id,datetime('now'),NEW.request_id,NEW.actor);
 END;
+
+-- The same immutable first-attempt anchor controls the Task reminder.
+CREATE TRIGGER crm_activity_automation_reminder_effect_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
+ AND COALESCE(json_extract(v.state,'$.reminder_after_seconds'),0)>0
+ AND (a.task_due_anchor_millis<=0 OR json_extract(NEW.state,'$.reminder_at_unix_nanos') IS NOT
+ (a.task_due_anchor_millis*1000000+json_extract(v.state,'$.reminder_after_seconds')*1000000000)))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_REMINDER_ANCHOR_MISMATCH'); END;

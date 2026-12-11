@@ -200,6 +200,8 @@ message AutomationRule {
   bool retired = 24;
   // Unspecified preserves the historical high-priority Task action.
   TaskPriority task_priority = 25;
+  // Seconds after the first actual attempt; zero means no reminder, otherwise <= due.
+  int64 reminder_after_seconds = 26;
 }
 
 message PutAutomationRuleRequest {
@@ -242,6 +244,8 @@ message PutAutomationRuleRequest {
   bool retired = 24;
   // Unspecified preserves the historical high-priority Task action.
   TaskPriority task_priority = 25;
+  // Seconds after the first actual attempt; zero means no reminder, otherwise <= due.
+  int64 reminder_after_seconds = 26;
 }
 message PutAutomationRuleResponse {
   AutomationRule rule = 1;
@@ -637,6 +641,7 @@ message SimulateAutomationRuleResponse {
   bool approvers_active = 17;
   bool draft = 18;
   TaskPriority task_priority = 19;
+  int64 reminder_after_seconds = 20;
 }
 // Validate a prospective publication without a synthetic or real event.
 message PreviewAutomationDraftRequest {

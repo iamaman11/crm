@@ -1073,7 +1073,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // P238: retirement of a currently active rule must use the same
    // physical execution fence, without destroying already committed receipts.
    const retireId="automation-retire-active-"+suffix;
-   const retirePut={...put,ruleId:retireId,taskPriority:TaskPriority.URGENT,precondition:rkey("retire-active-create")};
+   const retirePut={...put,ruleId:retireId,taskPriority:TaskPriority.URGENT,reminderAfterSeconds:1800n,precondition:rkey("retire-active-create")};
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,retirePut)).status,200);
    const retirePending="automation-retire-pending-"+suffix,retireReceipt="automation-retire-receipt-"+suffix,retireNew="automation-retire-new-"+suffix;
    for(const [id,label] of [[retirePending,"retire-pending"],[retireReceipt,"retire-receipt"],[retireNew,"retire-new"]] as const){
@@ -1083,6 +1083,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(previewPriority.status,200,formatRpcFailure(previewPriority));
    assert.equal(previewPriority.body.actionPlanned,true);
    assert.equal(previewPriority.body.taskPriority,TaskPriority.URGENT);
+   assert.equal(previewPriority.body.reminderAfterSeconds,1800n);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...retirePut,reminderAfterSeconds:3601n,precondition:rkey("invalid-reminder",1n)})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...retirePut,dueAfterSeconds:0n,precondition:rkey("reminder-without-due",1n)})).status,400);
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...retirePut,taskPriority:99 as TaskPriority,precondition:rkey("invalid-priority",1n)})).status,400);
    const pendingInput={...runInput(retirePending,"retire-pending-run"),ruleId:retireId};
    const receiptInput={...runInput(retireReceipt,"retire-receipt-run"),ruleId:retireId};
@@ -1109,7 +1112,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const receiptRecovery=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,receiptInput);
    assert.equal(receiptRecovery.status,200,formatRpcFailure(receiptRecovery));
    assert.equal(receiptRecovery.body.run?.taskId,retiredReceipt.taskId);
-   assert.equal((await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:retiredReceipt.taskId})).body.task?.priority,TaskPriority.URGENT);
+   const reminderTask=(await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:retiredReceipt.taskId})).body.task;
+   assert.equal(reminderTask?.priority,TaskPriority.URGENT);
+   assert.ok(reminderTask?.reminderAt&&reminderTask.dueAt);
+   assert.equal(reminderTask.dueAt.seconds-reminderTask.reminderAt.seconds,1800n);
+   assert.equal(reminderTask.dueAt.nanos,reminderTask.reminderAt.nanos);
    assert.equal(receiptRecovery.body.receipt?.replayed,true);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",retiredPending.taskId))[0]?.n,0);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",retiredReceipt.taskId))[0]?.n,1);

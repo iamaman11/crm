@@ -398,6 +398,7 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 .into();
                 response.assignee_email = preview.rule.assignee_email;
                 response.due_after_seconds = preview.rule.due_after_seconds;
+                response.reminder_after_seconds = preview.rule.reminder_after_seconds;
                 response.wait_after_seconds = preview.rule.wait_after_seconds;
                 response.approval_required = preview.rule.approval_mode != "none";
             }
@@ -894,6 +895,7 @@ impl AutomationV2Service {
             task_subject: input.task_subject,
             assignee_email: input.assignee_email,
             due_after_seconds: input.due_after_seconds,
+            reminder_after_seconds: input.reminder_after_seconds,
             approval_mode: approval_mode.into(),
             first_approver: policy
                 .map(|value| value.first_approver.clone())
@@ -1408,6 +1410,7 @@ impl AutomationV2Service {
             task_subject: row.task_subject.clone(),
             assignee_email: row.assignee_email.clone(),
             due_after_seconds: row.due_after_seconds,
+            reminder_after_seconds: row.reminder_after_seconds,
             conditions: Self::conditions(&row.conditions_json)?.into(),
             wait_after_seconds: row.wait_after_seconds,
             retry_attempt_limit: row.retry_attempt_limit,

@@ -52,6 +52,8 @@ pub(super) struct RuleRow {
     pub task_subject: String,
     pub assignee_email: String,
     pub due_after_seconds: i64,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub reminder_after_seconds: i64,
     #[serde(default = "default_approval_mode")]
     pub approval_mode: String,
     #[serde(default)]
@@ -113,6 +115,8 @@ pub(super) struct RuleInput {
     pub task_subject: String,
     pub assignee_email: String,
     pub due_after_seconds: i64,
+    #[serde(skip_serializing_if = "zero")]
+    pub reminder_after_seconds: i64,
     // Default omission preserves the exact pre-F2 digest for historical retries.
     #[serde(skip_serializing_if = "no_approval")]
     pub approval_mode: String,
@@ -246,6 +250,7 @@ pub(super) struct RunRow {
     pub task_intent: String,
     task_due_delay_seconds: i64,
     task_due_anchor_millis: i64,
+    reminder_after_seconds: i64,
     pub status: String,
     pub requested_by: String,
     pub original_request_id: String,
@@ -556,6 +561,7 @@ pub(super) fn check(input: &RuleInput, version: i64) -> Result<AutomationRule, C
     if version <= 0
         || input.due_after_seconds < 0
         || input.due_after_seconds > 31_536_000
+        || !(0..=input.due_after_seconds).contains(&input.reminder_after_seconds)
         || !(0..=31_536_000).contains(&input.wait_after_seconds)
         || !(0..=MAX_ATTEMPTS).contains(&input.retry_attempt_limit)
         || !(0..=1).contains(&input.approval_join_any)
@@ -640,6 +646,7 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         task_subject: row.task_subject.clone(),
         assignee_email: row.assignee_email.clone(),
         due_after_seconds: row.due_after_seconds,
+        reminder_after_seconds: row.reminder_after_seconds,
         approval_mode: row.approval_mode.clone(),
         first_approver: row.first_approver.clone(),
         second_approver: row.second_approver.clone(),
@@ -716,7 +723,7 @@ pub(super) async fn get(
         db,
         concat!(
             "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
-            "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
+            "assignee_email,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id=?"
         ),
@@ -952,6 +959,7 @@ fn draft_candidate(input: RuleInput, version: i64) -> RuleRow {
         task_subject: input.task_subject,
         assignee_email: input.assignee_email,
         due_after_seconds: input.due_after_seconds,
+        reminder_after_seconds: input.reminder_after_seconds,
         approval_mode: input.approval_mode,
         first_approver: input.first_approver,
         second_approver: input.second_approver,
@@ -1193,10 +1201,10 @@ pub(super) async fn put(
         concat!(
             "INSERT INTO crm_activity_automation_rules",
             "(tenant,id,version,trigger,trigger_kind,is_deal_changed,is_case_assignment_changed,is_health_threshold_crossed,is_task_assignment_changed,enabled,task_priority,task_subject,assignee_email,",
-            "due_after_seconds,approval_mode,first_approver,second_approver,",
+            "due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,schedule_occurrences_json,import_account_id,published_at_unix_nanos,published_after_deal_event_rowid,published_after_case_event_rowid,published_after_health_rowid,published_after_task_receipt_rowid,published_after_import_result_seq,",
             "idem_key,idem_digest,request_id,actor)",
-            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
+            " VALUES(?,?,1,'interaction_created',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,",
             " CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             " CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
             " COALESCE((SELECT MAX(rowid) FROM crm_sales_deal_events WHERE tenant=?),0),",
@@ -1210,7 +1218,7 @@ pub(super) async fn put(
         concat!(
             "UPDATE crm_activity_automation_rules SET version=version+1,",
             "trigger='interaction_created',trigger_kind=?,is_deal_changed=?,is_case_assignment_changed=?,is_health_threshold_crossed=?,is_task_assignment_changed=?,enabled=?,retired=?,task_priority=?,task_subject=?,assignee_email=?,",
-            "due_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
+            "due_after_seconds=?,reminder_after_seconds=?,approval_mode=?,first_approver=?,second_approver=?,",
             "approval_delay_seconds=?,approval_expiry_seconds=?,approval_join_any=?,approval_escalation_slot=?,approval_escalation_approver=?,approval_escalation_after_seconds=?,conditions_json=?,wait_after_seconds=?,retry_attempt_limit=?,retry_delay_seconds=?,wait_calendar_id=?,wait_calendar_version=?,schedule_account_id=?,schedule_start_millis=?,schedule_interval_seconds=?,schedule_calendar_frequency=?,schedule_calendar_interval=?,schedule_calendar_count=?,schedule_timezone=?,schedule_local_start=?,schedule_occurrences_json=?,import_account_id=?,published_at_unix_nanos=",
             "CAST(strftime('%s','now') AS INTEGER)*1000000000+",
             "CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000,",
@@ -1241,6 +1249,7 @@ pub(super) async fn put(
             JsValue::from_str(&input.task_subject),
             JsValue::from_str(&input.assignee_email),
             JsValue::from_f64(input.due_after_seconds as f64),
+            JsValue::from_f64(input.reminder_after_seconds as f64),
             JsValue::from_str(&input.approval_mode),
             JsValue::from_str(&input.first_approver),
             JsValue::from_str(&input.second_approver),
@@ -1293,6 +1302,7 @@ pub(super) async fn put(
             JsValue::from_str(&input.task_subject),
             JsValue::from_str(&input.assignee_email),
             JsValue::from_f64(input.due_after_seconds as f64),
+            JsValue::from_f64(input.reminder_after_seconds as f64),
             JsValue::from_str(&input.approval_mode),
             JsValue::from_str(&input.first_approver),
             JsValue::from_str(&input.second_approver),
@@ -1366,7 +1376,7 @@ pub(super) async fn list_rules(
         db,
         concat!(
             "SELECT id AS rule_id,version,CASE WHEN import_account_id<>'' THEN 'import_finished' WHEN schedule_start_millis>0 THEN 'schedule_due' WHEN is_task_assignment_changed=1 THEN 'task_assignment_changed' WHEN is_health_threshold_crossed=1 THEN 'health_threshold_crossed' WHEN is_case_assignment_changed=1 THEN 'case_assignment_changed' WHEN is_deal_changed=1 THEN 'deal_changed' ELSE trigger_kind END AS trigger,enabled,retired,task_priority,task_subject,",
-            "assignee_email,due_after_seconds,approval_mode,first_approver,second_approver,",
+            "assignee_email,due_after_seconds,reminder_after_seconds,approval_mode,first_approver,second_approver,",
             "approval_delay_seconds,approval_expiry_seconds,approval_join_any,approval_escalation_slot,approval_escalation_approver,approval_escalation_after_seconds,conditions_json,wait_after_seconds,retry_attempt_limit,retry_delay_seconds,wait_calendar_id,wait_calendar_version,schedule_account_id,schedule_start_millis,schedule_interval_seconds,schedule_calendar_frequency,schedule_calendar_interval,schedule_calendar_count,schedule_timezone,schedule_local_start,import_account_id FROM crm_activity_automation_rules",
             " WHERE tenant=? AND id>? ORDER BY id LIMIT ?"
         ),
@@ -1413,6 +1423,8 @@ const RUN_SELECT: &str = concat!(
     "(SELECT json_object('outcome',e.outcome,'total_rows',e.total_rows,'succeeded_rows',e.succeeded_rows,'invalid_rows',e.invalid_rows,'checkpoint',e.checkpoint) FROM crm_activity_automation_import_results e WHERE e.tenant=a.tenant AND e.job_id=a.source_import_job_id AND e.version=a.source_version) AS import_result_json,",
     "a.source_overdue_task_id,a.source_overdue_episode,a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.manual_initiator_version,a.condition_evidence_json,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
     "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.task_due_delay_seconds,a.task_due_anchor_millis,a.status,a.requested_by,",
+    "COALESCE((SELECT json_extract(v.state,'$.reminder_after_seconds') FROM crm_activity_automation_rule_versions v",
+    " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) AS reminder_after_seconds,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_id') FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),'') AS wait_calendar_id,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_version') FROM crm_activity_automation_rule_versions v",
@@ -2332,6 +2344,12 @@ async fn execute_claimed(
                 row.task_due_delay_seconds,
             )
             .map_err(|error| invalid_code(error.code))?,
+        );
+    }
+    if row.reminder_after_seconds > 0 {
+        input.reminder_at_unix_nanos = Some(
+            crm_activities::automation::deadline_from_attempt(due_anchor, row.reminder_after_seconds)
+                .map_err(|error| invalid_code(error.code))?,
         );
     }
     let result = if context.system_actor {
