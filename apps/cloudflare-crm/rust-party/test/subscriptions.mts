@@ -462,7 +462,9 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   const pending=(await fixtureRpc(dispatch,c.createCase,admin,{caseId:pendingId,accountId,subject:"Pending warranty "+pendingId,
     description:"No installation evidence",priority:CasePriority.NORMAL,queueId,commercialScope:pendingScope,precondition:key()})).body.case;
   assert.equal(pending?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.AWAITING_EVIDENCE);
-  const at=Date.now()-60_000;
+  // This contract line permits exactly one unit. Record historical evidence
+  // for that original unit: 12 months expired, a later 24-month extension active.
+  const at=Date.now()-400*86400000;
   const delivery={instanceId,kind:ServiceEvidenceKind.DELIVERY,occurredAt:ts(at),reference:"delivery-"+randomUUID(),precondition:pre(1n)};
   assert.equal((await fixtureRpcError(dispatch,k.recordServiceInstanceEvidence,viewer,delivery)).status,403);
   assert.equal((await fixtureRpc(dispatch,k.recordServiceInstanceEvidence,admin,delivery)).body.instance?.version,2n);
@@ -488,42 +490,14 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   assert.equal(created.case?.commercialScope?.contractRevision,amended.revisions.at(-1)?.version);
   assert.equal(created.case?.commercialScope?.sla?.normal?.policyId,specific.normal.policyId);
   assert.equal(created.case?.commercialScope?.contractState,ContractState.ACTIVE);
-  assert.equal(created.case?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.ACTIVE);
+  assert.equal(created.case?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.EXPIRED);
   assertTimestamp(created.case?.commercialScope?.instanceWarranty?.startsAt,installation.occurredAt);
+  assert.ok(created.case?.commercialScope?.instanceWarranty?.expiresAt&&created.case.commercialScope.asOf);
+  assert.ok(created.case.commercialScope.instanceWarranty.expiresAt.seconds<created.case.commercialScope.asOf.seconds);
   assert.equal((await fixtureRpcError(dispatch,c.createCase,admin,{...request,caseId:randomUUID(),commercialScope:pendingScope,precondition:key()})).status,409);
   assert.equal((await fixtureRpc(dispatch,c.createCase,admin,request)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId})).status,404);
   assert.deepEqual((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.commercialScope,created.case?.commercialScope);
-  // C107: same customer/agreement, a unit with historical installation
-  // evidence outside its original 12-month warranty. No artificial clock.
-  const expiredInstanceId=randomUUID();
-  await fixtureRpc(dispatch,k.registerServiceInstance,admin,{...register,instanceId:expiredInstanceId,
-    serial:"expired-fixture-"+randomUUID(),precondition:key()});
-  const oldInstallation=ts(Date.now()-800*86400000);
-  const oldEvidence=(await fixtureRpc(dispatch,k.recordServiceInstanceEvidence,admin,{
-    instanceId:expiredInstanceId,kind:ServiceEvidenceKind.INSTALLATION,occurredAt:oldInstallation,
-    reference:"historical-installation-"+randomUUID(),precondition:pre(1n)
-  })).body.instance;
-  assert.equal(oldEvidence?.version,2n);
-  const expiredCaseId=randomUUID();
-  const expiredRequest={...request,caseId:expiredCaseId,subject:"Expired warranty "+expiredCaseId,
-    commercialScope:{...scope,instance:{instanceId:expiredInstanceId,version:2n}},precondition:key()};
-  const expiredCase=(await fixtureRpc(dispatch,c.createCase,admin,expiredRequest)).body.case;
-  assert.equal(expiredCase?.accountId,accountId);
-  assert.equal(expiredCase?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.EXPIRED);
-  assertTimestamp(expiredCase?.commercialScope?.instanceWarranty?.startsAt,oldInstallation);
-  assert.ok(expiredCase?.commercialScope?.instanceWarranty?.expiresAt&&expiredCase.commercialScope.asOf);
-  assert.ok(expiredCase.commercialScope.instanceWarranty.expiresAt.seconds<expiredCase.commercialScope.asOf.seconds);
-  assert.equal((await fixtureRpc(dispatch,c.createCase,admin,expiredRequest)).body.receipt?.replayed,true);
-  assert.equal((await fixtureRpcError(dispatch,c.getCase,tenantB,{caseId:expiredCaseId})).status,404);
-  await fixtureRpc(dispatch,c.startCase,admin,{caseId:expiredCaseId,precondition:pre(1n)});
-  await fixtureRpc(dispatch,c.resolveCase,admin,{caseId:expiredCaseId,resolutionReason:"Handled outside warranty",precondition:pre(2n)});
-  const expiredRead=(await fixtureRpc(dispatch,c.getCase,viewer,{caseId:expiredCaseId})).body.case;
-  assert.equal(expiredRead?.version,3n);
-  assert.deepEqual(expiredRead?.commercialScope,expiredCase?.commercialScope);
-  assert.deepEqual((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.commercialScope,created.case?.commercialScope);
-  console.log(JSON.stringify({event:"crm.native-w10c-warranty-expired-service",result:"PASS",same_account:true,
-    active_and_expired_instances:true,expired_service_processed:true,immutable_decisions:true,tenant_denial:true}));
   const read=async()=>(await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId})).body.snapshot;
   const initial=await read();
   assert.ok(initial?.policy?.contractualOnly);
@@ -574,6 +548,9 @@ async function verifyContractualCase(f:Fixture,contractId:string){
   await fixtureRpc(dispatch,c.startCase,admin,{caseId,precondition:pre(3n)});
   await fixtureRpc(dispatch,c.resolveCase,admin,{caseId,resolutionReason:"Contract service delivered",precondition:pre(4n)});
   assert.ok((await read())?.resolution?.completedAt);
+  const expiredRead=(await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case;
+  assert.equal(expiredRead?.version,5n);
+  assert.deepEqual(expiredRead?.commercialScope,created.case?.commercialScope);
   const history=(await fixtureRpc(dispatch,c.listCaseEvents,viewer,{caseId,page:{pageSize:25}})).body.events;
   assert.equal(history.length,5);
   for(const event of history)assert.deepEqual(event.snapshot?.commercialScope,created.case?.commercialScope);
@@ -608,7 +585,14 @@ async function verifyContractualCase(f:Fixture,contractId:string){
     commercialScope:{...scope,contractVersion:extendedContract.version,instance:{instanceId,version:5n}},precondition:key()})).body.case;
   assert.equal(extendedCase?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.ACTIVE);
   assert.equal(extendedCase?.commercialScope?.instanceWarranty?.extension?.terms?.duration,24);
-  assert.deepEqual((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.commercialScope?.instanceWarranty,created.case?.commercialScope?.instanceWarranty);
+  assert.equal(extendedCase?.accountId,accountId);
+  assertTimestamp(extendedCase?.commercialScope?.instanceWarranty?.startsAt,installation.occurredAt);
+  assert.ok(extendedCase?.commercialScope?.instanceWarranty?.expiresAt&&extendedCase.commercialScope.asOf);
+  assert.ok(extendedCase.commercialScope.instanceWarranty.expiresAt.seconds>extendedCase.commercialScope.asOf.seconds);
+  assert.deepEqual((await fixtureRpc(dispatch,c.getCase,viewer,{caseId})).body.case?.commercialScope,created.case?.commercialScope);
+  assert.equal((await fixtureRpc(dispatch,k.listServiceInstances,viewer,{contractId,lineIndex:0,page:{pageSize:25}})).body.instances.length,1);
+  console.log(JSON.stringify({event:"crm.native-w10c-warranty-expired-service",result:"PASS",same_account:true,
+    same_instance:true,expired_original_active_extension:true,expired_service_processed:true,immutable_decisions:true,tenant_denial:true,capacity_preserved:true}));
   assert.equal((await fixtureRpc(dispatch,c.getCase,viewer,{caseId:pendingId})).body.case?.commercialScope?.instanceWarranty?.status,WarrantyCoverageStatus.AWAITING_EVIDENCE);
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_service_instance_events WHERE tenant=? AND instance_id=?","tenant-a",instanceId),[{n:5}]);
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_service_instance_receipts WHERE tenant=? AND instance_id=?","tenant-a",instanceId),[{n:5}]);
@@ -651,7 +635,6 @@ async function verifyContractualCase(f:Fixture,contractId:string){
       await page.goBack();
       await productLink.waitFor();
       assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),beforeSourceRead);
-      await page.goto(f.base+"/#service?caseId="+encodeURIComponent(expiredCaseId));
       await page.getByRole("region",{name:"Гарантийное покрытие",exact:true}).getByText(/Гарантия истекла/).waitFor();
     }finally{await context.close();}
   }finally{await browser.close();}
