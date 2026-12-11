@@ -309,8 +309,9 @@ function WorkDetail({work:w,appointments,current,admin,identity,profiles,skills,
   const [partProduct,setPartProduct]=useState("");
   const history=useQuery(useCallback((signal:AbortSignal)=>api.fieldWork.listWorkOrderHistory({workOrderId:w.workOrderId,page:{pageSize:25,pageToken:cursor}},{signal}),[w.workOrderId,w.version,cursor]));
   const products=useQuery(useCallback(loadProducts,[]));
-  const appointment=appointments.data;
-  const canWork=current&&!appointments.busy&&!appointments.error&&!!identity&&appointment?.reservation?.memberIdentity===identity&&w.status!==WorkStatus.CANCELLED&&w.status!==WorkStatus.COMPLETED;
+  const assignmentConfirmed=!appointments.busy&&!appointments.error&&!appointments.stale;
+  const appointment=assignmentConfirmed?appointments.data:undefined;
+  const canWork=current&&assignmentConfirmed&&!!identity&&appointment?.reservation?.memberIdentity===identity&&w.status!==WorkStatus.CANCELLED&&w.status!==WorkStatus.COMPLETED;
   const busy=mutation.busy||mutation.pending;
   const submit=(make:()=>WorkAction,personal=true,after?:()=>void)=>void mutation.runIntent(()=>prepareMutation(api.fieldWork.performWorkOrder,{
     workOrderId:w.workOrderId,action:make(),precondition:{expectedVersion:w.version,idempotencyKey:mutation.key},
@@ -325,10 +326,10 @@ function WorkDetail({work:w,appointments,current,admin,identity,profiles,skills,
       {source.productRevisionId&&<p><a href="#catalog">Продукт в каталоге</a> · {products.data?.find(p=>p.versionId===source.productRevisionId)?.name??source.productRevisionId}</p>}</>}
     <p>Навыки: {w.requiredSkills.map(s=>(skills.find(k=>k.skillId===s.skillId)?.name??s.skillId)+" v"+s.skillVersion.toString()).join(", ")||"не требуются"}</p>
   </Card>
-  <Card title="Диспетчеризация"><QueryNotice query={appointments}/>
+  <Card title="Диспетчеризация"><QueryNotice query={{...appointments,stale:false}}/>
     <Button variant="secondary" disabled={busy||appointments.busy} onClick={()=>void refresh().catch(()=>{})}>Обновить назначение и наряд</Button>
-    {appointment?<AppointmentCard appointment={appointment}/>:!appointments.busy&&!appointments.error&&<p>Нет действующего назначения.</p>}
-    {current&&admin&&w.status===WorkStatus.READY&&!appointments.busy&&!appointments.error&&!appointment&&<>
+    {appointment?<AppointmentCard appointment={appointment}/>:assignmentConfirmed&&<p>Нет действующего назначения.</p>}
+    {current&&admin&&w.status===WorkStatus.READY&&assignmentConfirmed&&!appointment&&<>
       <AppointmentEditor profiles={profiles} skills={skills} work={w} mutation={mutation} refresh={refresh}/>
       <Button disabled={busy} onClick={()=>submit(()=>({case:"cancel",value:true}),false)}>Отменить наряд</Button>
     </>}

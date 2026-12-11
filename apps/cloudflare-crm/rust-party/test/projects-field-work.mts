@@ -209,6 +209,24 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await page.goto(base+"/#field-service?workOrderId="+workOrderId);
    const check=page.getByRole("checkbox",{name:"Inspection",exact:true});
    await expect(check).toBeEnabled();
+   const assignmentLink=page.getByRole("link",{name:"Открыть назначение",exact:true});
+   await expect(assignmentLink).toBeVisible();
+   const assignmentRpc="**"+fixtureRpcPath(f.listAppointments);
+   const assignmentAudit=await sql("SELECT count(*) AS n FROM crm_audit");
+   const assignmentRoute=page.url();
+   await page.route(assignmentRpc,route=>route.abort());
+   await page.getByRole("button",{name:"Обновить назначение и наряд",exact:true}).click();
+   await expect(page.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+   await expect(assignmentLink).toHaveCount(0);
+   await expect(page.getByText("Нет действующего назначения.",{exact:true})).toHaveCount(0);
+   await expect(check).toBeDisabled();
+   await page.unroute(assignmentRpc);
+   await page.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+   await expect(assignmentLink).toBeVisible();
+   await expect(check).toBeEnabled();
+   assert.equal(page.url(),assignmentRoute);
+   assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),assignmentAudit);
+   console.log(JSON.stringify({event:"crm.native-w10c-assignment-confirmed-read",result:"PASS",source_sha:sourceSha,stale_hidden:true,no_false_empty:true,action_blocked:true,retry:true,no_read_audit:true}));
    const routePath="**/crm.projects.v2.FieldWorkService/PerformWorkOrder";
    let calls=0,originalBody:Buffer|null=null,originalRequestId:string|undefined;
    const lose=async(route:Route)=>{
