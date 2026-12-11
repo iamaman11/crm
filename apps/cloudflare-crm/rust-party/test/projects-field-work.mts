@@ -554,6 +554,37 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await ap.reload();
    await expect(ap.getByRole("link",{name:"Открыть назначение",exact:true})).toBeVisible();
    await ap.getByRole("link",{name:"Открыть назначение",exact:true}).click();
+   // P385: move the same confirmed appointment to another eligible
+   // technician and window. The original slot must become reservable.
+   const occupiedOld={...appoint(randomUUID(),tech),reservation:reservation(tech,"14:00:00","15:00:00")};
+   assert.equal((await fixtureRpcError(dispatch,f.reserveAppointment,admin,occupiedOld)).status,409);
+   await ap.getByLabel("Сотрудник / техник",{exact:true}).selectOption(identity);
+   await ap.getByLabel("Начало, местное время",{exact:true}).fill("2030-01-10T15:00:00");
+   await ap.getByLabel("Конец, местное время",{exact:true}).fill("2030-01-10T16:00:00");
+   await ap.getByRole("button",{name:"Перенести",exact:true}).click();
+   await expect(ap.getByText(/^v2 · Зарезервировано/)).toBeVisible();
+   const moved=(await fixtureRpc(dispatch,f.getAppointment,viewer,{appointmentId:savedAppointment.appointmentId})).body.appointment;
+   assert.equal(moved?.appointmentId,savedAppointment.appointmentId);
+   assert.equal(moved?.workOrderId,uiOrderId);
+   assert.equal(moved?.version,2n);
+   assert.equal(moved?.reservation?.memberIdentity,identity);
+   assert.equal(moved?.reservation?.window?.start?.seconds,at("2030-01-10T15:00:00Z").seconds);
+   assert.equal(moved?.reservation?.window?.end?.seconds,at("2030-01-10T16:00:00Z").seconds);
+   const historical=(await fixtureRpc(dispatch,f.listAppointmentHistory,viewer,{appointmentId:savedAppointment.appointmentId})).body.appointments;
+   assert.equal(historical.length,2);
+   assert.equal(historical.find(v=>v.version===1n)?.reservation?.memberIdentity,tech);
+   assert.equal(historical.find(v=>v.version===1n)?.reservation?.window?.start?.seconds,at("2030-01-10T14:00:00Z").seconds);
+   const reassigned=(await fixtureRpc(dispatch,f.listAppointments,viewer,{workOrderId:uiOrderId,status:AppointmentStatus.RESERVED,assignedToMe:true})).body.appointments;
+   assert.equal(reassigned.length,0);
+   const reused={...occupiedOld,precondition:pre()};
+   assert.equal((await fixtureRpc(dispatch,f.reserveAppointment,admin,reused)).status,200);
+   await fixtureRpc(dispatch,f.changeAppointment,admin,{appointmentId:reused.appointmentId,change:{case:"finish",value:AppointmentStatus.CANCELLED},precondition:pre(1n)});
+   const movedAudit=await sql("SELECT id,action FROM crm_audit WHERE subject_id=? ORDER BY id",savedAppointment.appointmentId);
+   await ap.reload();
+   await expect(ap.getByText(/^v2 · Зарезервировано/)).toBeVisible();
+   await expect(ap.getByText(/^v1 · Зарезервировано/)).toBeVisible();
+   assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE subject_id=? ORDER BY id",savedAppointment.appointmentId),movedAudit);
+   console.log(JSON.stringify({event:"crm.browser-w10c-appointment-transfer",result:"PASS",source_sha:sourceSha,original_id:true,technician_changed:true,old_slot_reused:true,old_assignment_removed:true,history:true,reload:true,no_read_audit:true}));
    await ap.getByRole("button",{name:"Отменить назначение",exact:true}).click();
    await expect(ap.getByText(/^Отменено · /)).toBeVisible();
    await ap.goBack();
