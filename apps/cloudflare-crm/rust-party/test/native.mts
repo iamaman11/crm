@@ -516,6 +516,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   // Preserve all preceding acceptance assertions and the final compiled RPC
   // coverage check; do not erase or hide any committed schedule evidence.
   await verifyProjectsFieldWork({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,base,sourceSha,runScheduled});
-  await verifyNoteCollaboration({dispatch:rpcFetch,sql,jwt,admin,viewer,tenantB,base,sourceSha});
+  await verifyNoteCollaboration({dispatch:rpcFetch,sql,jwt,admin,viewer,tenantB,otherAccountId:accountNextId,base,sourceSha});
 
 });

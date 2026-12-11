@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {expect} from "playwright/test";
+import type {Request} from "playwright";
+import {fromBinary} from "@bufbuild/protobuf";
 import {MemberRole,MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {PartyKind,PartyService} from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import {AccountService} from "../../../../packages/client/gen/crm/accounts/v2/account_pb.js";
@@ -9,9 +11,9 @@ import {InteractionKind,InteractionService} from "../../../../packages/client/ge
 import {collectFixturePages,fixtureRpc,fixtureRpcError,fixtureRpcPath,type RpcDispatch} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 
 type Fixture={dispatch:RpcDispatch;sql:(statement:string,...bindings:(string|number)[])=>Promise<ReadonlyArray<Record<string,unknown>>>;
-  jwt:(email:string)=>string;admin:string;viewer:string;tenantB:string;base:string;sourceSha:string};
+  jwt:(email:string)=>string;admin:string;viewer:string;tenantB:string;otherAccountId:string;base:string;sourceSha:string};
 const pre=(expectedVersion?:bigint)=>({idempotencyKey:randomUUID(),...(expectedVersion===undefined?{}:{expectedVersion})});
-export async function verifyNoteCollaboration({dispatch,sql,jwt,admin,viewer,tenantB,base,sourceSha}:Fixture){
+export async function verifyNoteCollaboration({dispatch,sql,jwt,admin,viewer,tenantB,otherAccountId,base,sourceSha}:Fixture){
  const members=MemberService.method,interactions=InteractionService.method;
  const email="collaboration-"+randomUUID()+"@example.test",recipient=jwt(email);
  await fixtureRpc(dispatch,members.provisionMember,admin,{email,role:MemberRole.VIEWER,precondition:pre()});
@@ -65,10 +67,19 @@ export async function verifyNoteCollaboration({dispatch,sql,jwt,admin,viewer,ten
      assert.equal(result.status,status);
    };
    await rejected({kind:InteractionKind.CALL},400);
+   await rejected({accountId:otherAccountId},400);
    await rejected({collaboration:{replyToId:replyId,mentionedMember:email}},400);
    await rejected({collaboration:{replyToId:rootId,mentionedMember:"native-b@example.test"}},400);
    await rejected({collaboration:{replyToId:"missing-root",mentionedMember:email}},404);
    assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,recipient,{...input,interactionId:randomUUID(),precondition:pre()})).status,403);
+   const failedId=randomUUID(),failedInput={...input,interactionId:failedId,precondition:pre()};
+   await sql("CREATE TRIGGER fixture_fail_note_collaboration BEFORE INSERT ON crm_audit WHEN NEW.subject_id='"+failedId+"' BEGIN SELECT RAISE(ABORT,'FIXTURE_NOTE_COLLABORATION_ROLLBACK'); END");
+   try{
+     assert.equal((await fixtureRpcError(dispatch,interactions.createInteraction,admin,failedInput)).status,503);
+     assert.equal((await sql("SELECT count(*) n FROM crm_activity_interactions WHERE tenant=? AND id=?","tenant-a",failedId))[0]?.n,0);
+     assert.equal((await sql("SELECT count(*) n FROM crm_activity_interaction_receipts WHERE tenant=? AND key=?","tenant-a",failedInput.precondition.idempotencyKey))[0]?.n,0);
+     assert.equal((await sql("SELECT count(*) n FROM crm_activity_automation_source_events WHERE tenant=? AND source_id=?","tenant-a",failedId))[0]?.n,0);
+   }finally{await sql("DROP TRIGGER fixture_fail_note_collaboration");}
    assert.deepEqual(await audit(),beforeRejected);
    const collect=(actor:string,filter:{accountId:string;threadRootId?:string;recentAcrossAccounts?:boolean;mentionedToMe?:boolean})=>collectFixturePages(async pageToken=>{
      const response=await fixtureRpc(dispatch,interactions.listInteractions,actor,{...filter,page:{pageSize:1,pageToken}});
@@ -94,9 +105,18 @@ export async function verifyNoteCollaboration({dispatch,sql,jwt,admin,viewer,ten
    await expect(link).toBeVisible();
    await notifications.getByLabel("Показывать упоминания",{exact:true}).uncheck();
    await expect(mentions).toHaveCount(0);
+   let disabledMentionReads=0;
+   const observeMention=(request:Request)=>{
+     if(request.method()==="POST"&&new URL(request.url()).pathname===fixtureRpcPath(interactions.listInteractions)){
+       if(fromBinary(interactions.listInteractions.input,new Uint8Array(request.postDataBuffer()??[])).mentionedToMe)disabledMentionReads++;
+     }
+   };
+   recipientPage.on("request",observeMention);
    await recipientPage.reload();await open();
    await expect(notifications.getByLabel("Показывать упоминания",{exact:true})).not.toBeChecked();
    await expect(mentions).toHaveCount(0);
+   await expect(notifications.getByRole("region",{name:"Наступившие напоминания"}).getByText("Нет уведомлений этого вида.",{exact:true})).toBeVisible();
+   assert.equal(disabledMentionReads,0);recipientPage.off("request",observeMention);
    await notifications.getByLabel("Показывать упоминания",{exact:true}).check();
    await expect(link).toBeVisible();await link.click();
    const received=recipientPage.getByRole("region",{name:"Выбранная заметка",exact:true});
@@ -118,6 +138,6 @@ export async function verifyNoteCollaboration({dispatch,sql,jwt,admin,viewer,ten
    assert.equal((await read(admin,rootId)).body.interaction?.text,noteText);
    console.log(JSON.stringify({event:"crm.notes.collaboration",result:"PASS",source_sha:sourceSha,
      native_browser:true,original_note:true,thread_scope:true,mentions:true,preferences_reload:true,
-     replay:true,tenant_isolation:true,revoked_access:true,read_only:true}));
+     replay:true,atomic_rollback:true,tenant_isolation:true,revoked_access:true,read_only:true}));
  }finally{await browser.close();}
 }

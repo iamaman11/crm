@@ -811,6 +811,7 @@ CREATE TRIGGER crm_activity_note_collaboration_guard
  BEFORE INSERT ON crm_activity_interactions
  WHEN json_extract(NEW.state,'$.collaboration') IS NOT NULL BEGIN
  SELECT CASE WHEN json_extract(NEW.state,'$.kind') IS NOT 'note'
+  OR json_extract(NEW.state,'$.author') IS NOT NEW.actor
   OR json_extract(NEW.state,'$.telegram_source') IS NOT NULL
   OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
    AND u.email=NEW.actor AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
