@@ -4,7 +4,7 @@ import {expect} from "playwright/test";
 import type {APIResponse,Dialog,Page,Response,Route} from "playwright";
 import type {BrowserSql} from "./browser-boundaries.mts";
 import {matchesRpcPath} from "./browser-boundaries.mts";
-import {PhoneChannelsService,CallMediaState} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
+import {PhoneChannelsService,CallMediaState,PhoneObservationDisposition} from "../../../../packages/client/gen/crm/communications/v2/phone_channels_pb.js";
 import {fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import {phoneSmsSource,phoneCallSource,phoneSmsLabel,phoneBody,phoneReplySource,phoneReplyBrowserThread} from "./phone-channels.mts";
 type Options={
@@ -23,9 +23,20 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   await expect(page.getByText("Прочитано",{exact:true})).toBeVisible();
   await expect(page.getByText("Есть противоречивые события источника — требуется сверка.",{exact:true})).toBeVisible();
   await expect(page.getByText("Приём событий остановлен. История сохранена.",{exact:true})).toBeVisible();
-  await page.getByRole("button",{name:"История статусов",exact:true}).first().click();
-  await expect(page.getByText("Запоздалое событие",{exact:true})).toBeVisible();
-  await expect(page.getByText("Конфликт",{exact:true}).first()).toBeVisible();
+  // Open the history of the exact SMS under test, not the first record
+  // in the thread: another SMS has independent status evidence.
+  const smsRecord=page.getByText(phoneBody,{exact:true}).locator("..");
+  const historyMethod=PhoneChannelsService.method.listPhoneEventEvidence;
+  const historyResponse=page.waitForResponse(r=>matchesRpcPath(r,fixtureRpcPath(historyMethod))&&r.request().method()==="POST");
+  await smsRecord.getByRole("button",{name:"История статусов",exact:true}).click();
+  const history=await historyResponse;
+  assert.equal(history.status(),200);
+  const historyBody=fromBinary(historyMethod.output,new Uint8Array(await history.body()));
+  assert.ok(historyBody.events.some(e=>e.providerEventId==="sms-2"&&e.disposition===PhoneObservationDisposition.OLDER));
+  assert.ok(historyBody.events.some(e=>e.providerEventId==="sms-conflict"&&e.disposition===PhoneObservationDisposition.CONFLICT));
+  checkpoint("W9D SMS exact record typed history");
+  await expect(smsRecord.getByText("Запоздалое событие",{exact:true})).toBeVisible();
+  await expect(smsRecord.getByText("Конфликт",{exact:true}).first()).toBeVisible();
   await reloadDocument();
   await expect(page.getByText(phoneBody,{exact:true})).toHaveCount(1);
   checkpoint("W9D SMS observed status history and reload");
