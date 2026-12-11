@@ -333,13 +333,98 @@ CREATE TRIGGER crm_activity_automation_action_intent_retained
 BEFORE DELETE ON crm_activity_automation_action_intents
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_INTENT_RETAINED'); END;
 
+-- One execution state per durable action. For the existing single-action
+-- runtime, the parent transition and its action state are one D1 statement.
+-- A future multi-action executor must acquire the individual action directly.
+CREATE TABLE crm_activity_automation_action_execution (
+ tenant TEXT NOT NULL,
+ run_seq INTEGER NOT NULL,
+ action_number INTEGER NOT NULL,
+ attempt_count INTEGER NOT NULL CHECK(attempt_count>=0),
+ lease_request_id TEXT,
+ lease_actor TEXT,
+ lease_until_unix_millis INTEGER NOT NULL CHECK(lease_until_unix_millis>=0),
+ next_attempt_at_unix_millis INTEGER NOT NULL CHECK(next_attempt_at_unix_millis>=0),
+ due_anchor_millis INTEGER NOT NULL CHECK(due_anchor_millis>=0),
+ failure_kind TEXT NOT NULL,
+ last_error_code TEXT,
+ PRIMARY KEY(tenant,run_seq,action_number),
+ FOREIGN KEY(tenant,run_seq,action_number)
+  REFERENCES crm_activity_automation_action_intents(tenant,run_seq,action_number)
+);
+-- The old run remains authoritative until the multi-action executor is ready.
+-- Do not create a second independently mutable lease for the same effect.
+CREATE VIEW crm_activity_automation_action_execution_source AS
+ SELECT i.tenant,i.run_seq,i.action_number,a.attempt_count,a.lease_request_id,
+ a.lease_actor,a.lease_until_unix_millis,a.next_attempt_at_unix_millis,
+ a.task_due_anchor_millis AS due_anchor_millis,a.failure_kind,a.last_error_code
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq;
+INSERT INTO crm_activity_automation_action_execution
+ SELECT * FROM crm_activity_automation_action_execution_source;
+CREATE TRIGGER crm_activity_automation_action_execution_claim
+AFTER INSERT ON crm_activity_automation_action_intents
+BEGIN
+ INSERT INTO crm_activity_automation_action_execution
+ SELECT * FROM crm_activity_automation_action_execution_source
+ WHERE tenant=NEW.tenant AND run_seq=NEW.run_seq AND action_number=NEW.action_number;
+END;
+CREATE TRIGGER crm_activity_automation_action_execution_sync
+AFTER UPDATE ON crm_activity_automation_runs WHEN NEW.condition_outcome='matched'
+BEGIN
+ UPDATE crm_activity_automation_action_execution SET attempt_count=NEW.attempt_count,
+ lease_request_id=NEW.lease_request_id,lease_actor=NEW.lease_actor,
+ lease_until_unix_millis=NEW.lease_until_unix_millis,
+ next_attempt_at_unix_millis=NEW.next_attempt_at_unix_millis,
+ due_anchor_millis=NEW.task_due_anchor_millis,failure_kind=NEW.failure_kind,
+ last_error_code=NEW.last_error_code
+ WHERE tenant=NEW.tenant AND run_seq=NEW.seq AND action_number=1;
+END;
+CREATE TRIGGER crm_activity_automation_action_execution_update_guard
+BEFORE UPDATE ON crm_activity_automation_action_execution
+WHEN NEW.tenant IS NOT OLD.tenant OR NEW.run_seq IS NOT OLD.run_seq
+ OR NEW.action_number IS NOT OLD.action_number OR NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_execution_source s
+ WHERE s.tenant=NEW.tenant AND s.run_seq=NEW.run_seq AND s.action_number=NEW.action_number
+ AND s.attempt_count=NEW.attempt_count AND s.lease_request_id IS NEW.lease_request_id
+ AND s.lease_actor IS NEW.lease_actor AND s.lease_until_unix_millis=NEW.lease_until_unix_millis
+ AND s.next_attempt_at_unix_millis=NEW.next_attempt_at_unix_millis
+ AND s.due_anchor_millis=NEW.due_anchor_millis AND s.failure_kind=NEW.failure_kind
+ AND s.last_error_code IS NEW.last_error_code)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_EXECUTION_FENCE'); END;
+CREATE TRIGGER crm_activity_automation_action_execution_retained
+BEFORE DELETE ON crm_activity_automation_action_execution
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_EXECUTION_RETAINED'); END;
+
+-- Additional physical fence only for an otherwise acquired parent lease.
+-- Existing authority, stale-source, approval and lease errors retain their
+-- original guards; a normal Task has no automation run and is unaffected.
+CREATE TRIGGER crm_activity_automation_action_effect_fence
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.task_id=NEW.id
+ AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
+ AND a.lease_until_unix_millis>unixepoch('now')*1000
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_action_execution e
+ ON e.tenant=i.tenant AND e.run_seq=i.run_seq AND e.action_number=i.action_number
+ WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.effect_key=NEW.id
+ AND e.lease_request_id=NEW.request_id AND e.lease_actor=NEW.actor
+ AND e.lease_until_unix_millis=a.lease_until_unix_millis
+ AND e.attempt_count=a.attempt_count AND e.due_anchor_millis=a.task_due_anchor_millis))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_EFFECT_FENCE'); END;
+
 -- No copied receipt or fabricated historical success. The original Task
 -- owner remains authoritative, even if a Worker stopped before reconciling
 -- the parent run. This view performs no writes.
 CREATE VIEW crm_activity_automation_action_evidence AS
  SELECT i.tenant,i.run_seq,i.action_number,i.action_kind,i.effect_key,i.intent_json,
- a.status AS run_status,a.cancel_request_id,a.attempt_count,
+ a.status AS run_status,a.cancel_request_id,e.attempt_count,
+ e.lease_request_id,e.lease_until_unix_millis,e.next_attempt_at_unix_millis,
+ e.due_anchor_millis,e.failure_kind,e.last_error_code,
  r.original_request_id AS receipt_request_id
  FROM crm_activity_automation_action_intents i
  JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_action_execution e
+ ON e.tenant=i.tenant AND e.run_seq=i.run_seq AND e.action_number=i.action_number
  LEFT JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key;

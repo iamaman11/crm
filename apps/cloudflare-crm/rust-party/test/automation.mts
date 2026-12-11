@@ -860,6 +860,14 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // as if its worker stopped; verify the live API and physical write fence.
    await sql("UPDATE crm_activity_automation_runs SET attempt_count=1,lease_request_id=?,lease_actor=?,lease_until_unix_millis=unixepoch('now')*1000+60000,next_attempt_at_unix_millis=unixepoch('now')*1000+65000 WHERE tenant=? AND task_id=?",
      "fixture-lease-"+suffix,person,"tenant-a",blockedRun.taskId);
+   const actionExecution=()=>sql("SELECT e.attempt_count,e.lease_request_id,e.lease_actor,e.lease_until_unix_millis,e.next_attempt_at_unix_millis,e.due_anchor_millis FROM crm_activity_automation_action_execution e JOIN crm_activity_automation_action_intents i ON i.tenant=e.tenant AND i.run_seq=e.run_seq AND i.action_number=e.action_number WHERE i.tenant=? AND i.effect_key=?","tenant-a",blockedRun.taskId);
+   const leasedAction=(await actionExecution())[0];assert.ok(leasedAction);
+   assert.equal(leasedAction.attempt_count,1);
+   assert.equal(leasedAction.lease_request_id,"fixture-lease-"+suffix);
+   assert.equal(leasedAction.lease_actor,person);
+   assert.ok(Number(leasedAction.lease_until_unix_millis)>0);
+   await assert.rejects(()=>sql("UPDATE crm_activity_automation_action_execution SET lease_request_id='forged' WHERE tenant=? AND run_seq=(SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?)","tenant-a","tenant-a",blockedRun.taskId),/AUTOMATION_ACTION_EXECUTION_FENCE/);
+   assert.deepEqual((await actionExecution())[0],leasedAction);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:blocked})).body.run?.disposition,6);
    assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,blockedInput)).status,409);
    await assert.rejects(()=>sql(
@@ -868,6 +876,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      blockedRun.taskId,blockedRun.taskId,"tenant-a",taskId),/AUTOMATION_TASK_LEASE_REQUIRED/);
    await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND task_id=?",
      "tenant-a",blockedRun.taskId);
+   assert.equal((await actionExecution())[0]?.lease_until_unix_millis,0);
+   assert.equal((await actionExecution())[0]?.next_attempt_at_unix_millis,0);
+   assert.equal((await actionExecution())[0]?.attempt_count,1);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId,interactionId:blocked})).body.run?.disposition,2);
    // Seed four previously acquired leases at the actual D1 boundary. The
    // fifth durable run must wait without consuming an attempt or a receipt.
@@ -1023,6 +1034,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(unreconciled.body.run?.status,1);
    assert.equal(unreconciled.body.run?.disposition,5);
    assert.equal(unreconciled.body.run?.canCancel,false);
+   assert.equal(unreconciled.body.run?.actionEvidence.length,1);
+   assert.equal(unreconciled.body.run?.actionEvidence[0]?.receiptObserved,true);
+   assert.equal(unreconciled.body.run?.actionEvidence[0]?.confirmedRequestId,"");
    assert.equal((await fixtureRpcError(dispatch,automation.cancelAutomationRun,admin,{
      ruleId,interactionId:reconcileSource,expectedRuleVersion:1n,precondition:rkey("cancel-receipt")
    })).status,400);
@@ -1050,6 +1064,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const reconciled=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,reconcileInput);
    assert.equal(reconciled.status,200,formatRpcFailure(reconciled));
    assert.equal(reconciled.body.run?.disposition,1);
+   assert.equal(reconciled.body.run?.actionEvidence[0]?.receiptObserved,true);
+   assert.equal(reconciled.body.run?.actionEvidence[0]?.confirmedRequestId,reconciled.body.run?.taskRequestId);
+   assert.equal(reconciled.body.run?.actionEvidence[0]?.attemptCount,unreconciled.body.run?.actionEvidence[0]?.attemptCount);
    assert.equal(reconciled.body.receipt?.replayed,true);
    assert.deepEqual(await reconcileDeadline(),originalDeadline,"receipt-only recovery preserves the exact first-attempt deadline");
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
