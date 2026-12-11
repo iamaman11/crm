@@ -141,7 +141,8 @@ export function TaskScreen({initialAccountId="",focusedTaskId="",initialDealId="
         {t.status===TaskStatus.OPEN&&t.dueAt&&
           Number(t.dueAt.seconds)*1000+Math.floor(t.dueAt.nanos/1000000)<Date.now()&&
           <> · <strong>Просрочена</strong></>}</p>
-      <p>Напоминание: {dateText(t.reminderAt)}</p>
+      <p>Напоминание: {dateText(t.reminderAt)}{t.status===TaskStatus.COMPLETED&&" · Активное напоминание сброшено"}</p>
+      {t.status===TaskStatus.COMPLETED&&<p>Завершена: {dateText(t.completedAt)}</p>}
       <p>Ответственный: {t.owner?.owner.case==="assigneeIdentity"?
         (humanMember(t.owner.owner.value)?t.owner.owner.value:"Технический агент"):
         t.owner?.owner.case==="teamId"?"Команда: "+(teams.find(team=>team.teamId===t.owner?.owner.value)?.name??t.owner.owner.value):"неизвестен"}</p>

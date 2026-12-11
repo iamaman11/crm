@@ -1084,6 +1084,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await page.getByRole("button",{name:"Новая задача",exact:true}).click();
    await page.getByLabel("Тема задачи",{exact:true}).fill("Browser Task "+runId);
    await selectPagedPicker(page,"Клиент",accountId,"account");
+   const lifecycleDue="2030-06-03T12:00:00";
+   await page.getByLabel("Срок",{exact:true}).fill(lifecycleDue);
    await recoverOwnerWrite({
      owner:"task",method:TaskService.method.createTask,
      readMethod:TaskService.method.getTask,storageKey:"crm.task.pending.v1",
@@ -1128,10 +1130,50 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(await scheduledAudits(),2,"same-time no-op has no D1 audit or receipt");
    await reloadDocument();
    await page.getByRole("heading",{name:"Browser Task "+runId,exact:true}).waitFor();
-   await taskCard.getByText(/Напоминание:.*2030/).waitFor();
+   const lifecycleRead=async()=>{
+     const method=TaskService.method.getTask;
+     const reply=await page.request.post(base+fixtureRpcPath(method),{headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+       data:Buffer.from(encodeFixtureRpcInput(method,{taskId}))});
+     assert.equal(reply.status(),200);
+     const task=decodeFixtureRpcOutput(method,new Uint8Array(await reply.body())).task;
+     assert.ok(task&&task.taskId===taskId);return task;
+   };
+   const lifecycleDateText=(seconds:bigint,nanos:number)=>page.evaluate(
+     value=>new Date(Number(value.seconds)*1000+Math.floor(value.nanos/1000000)).toLocaleString(),
+     {seconds:seconds.toString(),nanos});
+   const beforeDone=await lifecycleRead();
+   assert.equal(beforeDone.status,1);
+   assert.equal(beforeDone.version,3n);
+   assert.equal(beforeDone.dueAt?.seconds,BigInt(Date.parse(lifecycleDue+"Z")/1000));
+   assert.equal(beforeDone.dueAt?.nanos,0);
+   assert.equal(beforeDone.reminderAt?.seconds,BigInt(Date.parse("2030-06-02T12:00:00Z")/1000));
+   assert.equal(beforeDone.reminderAt?.nanos,0);
+   assert.ok(beforeDone.dueAt&&beforeDone.reminderAt);
+   const lifecycleDueText=await lifecycleDateText(beforeDone.dueAt.seconds,beforeDone.dueAt.nanos);
+   const lifecycleReminderText=await lifecycleDateText(beforeDone.reminderAt.seconds,beforeDone.reminderAt.nanos);
+   await taskCard.getByText("Напоминание: "+lifecycleReminderText,{exact:true}).waitFor();
+   await taskCard.getByText("Срок: "+lifecycleDueText+" · Открыта",{exact:true}).waitFor();
    checkpoint("M1-08 original Task ScheduleReminder set/reschedule/no-op/reload and D1 audit");
    await mutation(taskCard.getByRole("button",{name:"Выполнить задачу",exact:true}),TaskService.method.completeTask);
    assert.equal(record((await sql("SELECT json_extract(state,'$.status') AS status FROM crm_activity_task_records WHERE tenant='"+tenantSql+"' AND id='"+taskId+"'"))[0]).status,"completed");
+   const completedLifecycleAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await taskCard.getByRole("link",{name:"Открыть карточку задачи",exact:true}).click();
+   await page.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
+   await reloadDocument();
+   const afterDone=await lifecycleRead();
+   assert.equal(afterDone.version,4n);
+   assert.equal(afterDone.status,2);
+   assert.deepEqual(afterDone.dueAt,beforeDone.dueAt);
+   assert.equal(afterDone.reminderAt,undefined);
+   assert.ok(afterDone.completedAt&&afterDone.completedAt.seconds>0n);
+   await taskCard.getByText("Срок: "+lifecycleDueText+" · Выполнена",{exact:true}).waitFor();
+   await taskCard.getByText("Напоминание: — · Активное напоминание сброшено",{exact:true}).waitFor();
+   await taskCard.getByText("Завершена: "+await lifecycleDateText(afterDone.completedAt.seconds,afterDone.completedAt.nanos),{exact:true}).waitFor();
+   await expect(taskCard.getByRole("button",{name:"Выполнить задачу",exact:true})).toHaveCount(0);
+   await page.goBack();
+   await page.getByRole("heading",{name:"Задачи",exact:true}).waitFor();
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),completedLifecycleAudit);
+   checkpoint("W10C F03-01 task deadline and last active reminder exact before completion; completed time, retained due, cleared reminder after reload");
    await search("Поиск: Фильтр по клиенту","Browser Account "+runId,AccountService.method.listAccounts);
    await page.getByLabel("Фильтр по клиенту",{exact:true})
      .locator('option[value="'+accountId+'"]').waitFor({state:"attached"});
@@ -4223,18 +4265,38 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      try{
        const personalPage=await personalContext.newPage();
        await personalPage.goto(base+"/#workday?date=2030-01-04&scope=mine");
+       const get=TaskService.method.getTask;
+       const reply=await personalPage.request.post(base+fixtureRpcPath(get),{headers:{"content-type":"application/proto","connect-protocol-version":"1"},
+         data:Buffer.from(encodeFixtureRpcInput(get,{taskId:delegatedId}))});
+       assert.equal(reply.status(),200);
+       const task=decodeFixtureRpcOutput(get,new Uint8Array(await reply.body())).task;
+       assert.ok(task&&task.version===2n&&task.status===1);
+       assert.equal(task.assigneeIdentity,"native-viewer@example.test");
+       assert.equal(task.dueAt?.seconds,BigInt(Date.parse(newPersonalDue+"Z")/1000));
+       assert.equal(task.dueAt?.nanos,0);
        const today=personalPage.getByRole("region",{name:"На выбранную дату",exact:true});
-       const ownRow=today.getByRole("listitem").filter({has:today.getByRole("link",{name:delegatedTitle,exact:true})});
-       const formattedDue=new Date(newPersonalDue+"Z").toLocaleString("en-US",{timeZone:"UTC"});
-       await expect(ownRow).toContainText(formattedDue);
+       const ownRow=today.getByRole("listitem").filter({has:personalPage.getByRole("link",{name:delegatedTitle,exact:true})});
+       const formattedDue=await personalPage.evaluate(value=>new Date(value).toLocaleString(),newPersonalDue+"Z");
+       const findOwnRow=async()=>{
+         const next=today.getByRole("button",{name:"Следующие задачи: На выбранную дату",exact:true});
+         for(let index=0;index<20;index++){
+           await expect(ownRow.or(next).first()).toBeVisible();
+           if(await ownRow.count()){
+             await expect(ownRow).toContainText(formattedDue);return;
+           }
+           await next.click();
+         }
+         throw Error("Personal Workday fixture not found within 20 original pages");
+       };
+       await findOwnRow();
        await ownRow.getByRole("link",{name:delegatedTitle,exact:true}).click();
        await personalPage.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
        await expect(personalPage.getByText("ID: "+delegatedId+" · версия 2",{exact:true})).toBeVisible();
        await expect(personalPage.getByText("Ответственный: native-viewer@example.test",{exact:true})).toBeVisible();
        await personalPage.goBack();
-       await expect(ownRow).toContainText(formattedDue);
+       await findOwnRow();
        await personalPage.reload();
-       await expect(ownRow).toContainText(formattedDue);
+       await findOwnRow();
        assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),readAudit);
        checkpoint("W10C personal Workday fresh signed browser, revised deadline, exact task, Back/reload");
      }finally{await flushHeaderReads();await personalContext.close();}
