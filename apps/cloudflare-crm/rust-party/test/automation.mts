@@ -1984,9 +1984,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
      email:person,role:1,precondition:key("person")
    })).status,200);
+   const teamId="w10-wait-team-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,member.createTeam,admin,{
+     teamId,name:teamId,roster:{memberEmails:[person]},precondition:key("team")
+   })).status,200);
    const ruleId="w8-wait-rule-"+suffix;
    const baseRule={ruleId,trigger:3,enabled:true,taskSubject:"Pinned wait "+suffix,
-     assigneeEmail:person,dueAfterSeconds:60n,waitAfterSeconds:120n};
+     ownerTeamId:teamId,dueAfterSeconds:60n,waitAfterSeconds:120n};
    const saved=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...baseRule,precondition:key("rule")});
    assert.equal(saved.status,200,formatRpcFailure(saved));
    const dealId="w8-wait-deal-"+suffix;
@@ -2002,7 +2006,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const due=Number(pending.waitUntilUnixMillis);
    assert.equal(due,start+120_000);
    const revision=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
-     ...baseRule,taskSubject:"New version "+suffix,waitAfterSeconds:0n,
+     ...baseRule,ownerTeamId:"",assigneeEmail:person,taskSubject:"New version "+suffix,waitAfterSeconds:0n,
      precondition:{...key("revision"),expectedVersion:1n}
    });
    assert.equal(revision.status,200,formatRpcFailure(revision));
@@ -2060,11 +2064,26 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    await tick(due-1);
    assert.equal((await get()).body.run?.disposition,15);
    assert.equal((await readReceiptCount())[0]?.n,0);
+   const archiveTeam=await fixtureRpc(dispatch,member.updateTeam,admin,{
+     teamId,active:false,precondition:{...key("team-archive"),expectedVersion:1n}
+   });
+   assert.equal(archiveTeam.status,200,formatRpcFailure(archiveTeam));
+   await tick(due);
+   const ownerBlocked=(await get()).body.run;
+   assert.equal(ownerBlocked?.disposition,3);assert.equal(ownerBlocked?.attemptCount,0n);
+   assert.equal((await readReceiptCount())[0]?.n,0);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",pending.taskId))[0]?.n,0);
+   assert.equal((await fixtureRpc(dispatch,member.updateTeam,admin,{
+     teamId,active:true,precondition:{...key("team-reactivate"),expectedVersion:2n}
+   })).status,200);
    await tick(due);await tick(due+1);
    const completed=(await get()).body.run;
    assert.equal(completed?.status,2);assert.equal(completed?.ruleVersion,1n);
    assert.equal(completed?.waitReleasedAtUnixMillis,BigInt(due));
    assert.equal(completed?.attemptCount,1n);
+   const pinnedTask=(await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:pending.taskId})).body.task;
+   assert.deepEqual(pinnedTask?.owner?.owner,{case:"teamId",value:teamId});
+   assert.equal((await sql("SELECT json_extract(state,'$.owner.team_id') AS owner FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",pending.taskId))[0]?.owner,teamId);
    assert.deepEqual(completed?.stepHistory.map(step=>step.kind),[1,2,3,4,9]);
    const deadline=(await sql("SELECT a.task_due_anchor_millis,a.task_due_delay_seconds,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) AS due_nanos FROM crm_activity_automation_runs a JOIN crm_activity_task_records t ON t.tenant=a.tenant AND t.id=a.task_id WHERE a.tenant=? AND a.task_id=?","tenant-a",pending.taskId))[0];
    assert.ok(Number(deadline?.task_due_anchor_millis)>=Number(persistedBefore[0]?.created_at_unix_millis));
@@ -2103,7 +2122,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,200);
    console.log(JSON.stringify({event:"crm.native-w8-automation-wait",result:"PASS",before_due_no_effect:true,
      pinned_version:true,native_worker_reload:true,persisted_run_equal:true,signed_history_readback:true,
-     at_due_once:true,duplicate_tick:true,disable_reenable_fence:true}));
+     at_due_once:true,duplicate_tick:true,disable_reenable_fence:true,team_revocation_zero_effects:true,pinned_team_after_reactivation:true}));
  }
 
  // The accepted versioned Support calendar, not a second timezone engine.

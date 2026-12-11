@@ -25,7 +25,7 @@ type AutomationMethod = typeof AutomationService.method.putAutomationRule |
   typeof AutomationService.method.runInteractionAutomation |
   typeof AutomationService.method.cancelAutomationRun | typeof TaskService.method.createTask |
   typeof DealService.method.createDeal | typeof SlaService.method.saveBusinessCalendar |
-  typeof MemberService.method.provisionMember;
+  typeof MemberService.method.provisionMember | typeof MemberService.method.createTeam;
 
 export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall,runId,navigate,
   reloadDocument,checkpoint,assertMutation,runScheduled,adminIdentity,nativeCi}: AutomationScenario) {
@@ -38,6 +38,19 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
   };
    // SK-08A: use the source link, original typed rule editor, and original Task
    // UI. No browser-created source ID or separate task mutation.
+   let automationTeamId="";
+   if(nativeCi){
+     const teamName="Browser automation team "+runId;
+     await navigate("team","Команда и распределение работы");
+     await page.getByRole("button",{name:"Создать команду",exact:true}).click();
+     await page.getByLabel("Название команды",{exact:true}).fill(teamName);
+     const form=page.getByRole("form",{name:"Настройка команды"});
+     await form.getByLabel("native-viewer@example.test",{exact:true}).check();
+     await mutation(form.getByRole("button",{name:"Сохранить команду",exact:true}),MemberService.method.createTeam);
+     automationTeamId=string((await sql("SELECT id FROM crm_access_teams WHERE tenant=? AND json_extract(state,'$.name')=?",tenantA,teamName))[0]?.id);
+     assert.ok(automationTeamId);
+   }
+   const automationOwner=automationTeamId?"team:"+automationTeamId:"native-viewer@example.test";
    await navigate("sales/"+dealId,"Карточка сделки");
    const automationSource=page.getByRole("region",{name:"История взаимодействий "+dealId})
      .locator("ol li").filter({hasText:laterCall});
@@ -54,14 +67,15 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const autoTitle="Browser SK08A follow-up "+runId;
    await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle);
    await page.getByLabel("Приоритет создаваемой задачи",{exact:true}).selectOption(String(TaskPriority.URGENT));
-   await page.getByLabel("Назначить сотруднику или команде",{exact:true}).selectOption("native-viewer@example.test");
+   await page.getByLabel("Назначить сотруднику или команде",{exact:true}).selectOption(automationOwner);
    await page.getByLabel("Срок после начала создания задачи (секунды; 0 — без срока)",{exact:true}).fill("3600");
    await page.getByLabel("Напоминание после начала создания задачи (секунды; 0 — без напоминания)",{exact:true}).fill("1800");
    await page.getByLabel("Активировать правило",{exact:true}).check();
    await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
-   const ruleRows=await sql("SELECT id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,autoTitle);
+   const ruleRows=await sql("SELECT id,owner_team_id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,autoTitle);
    assert.equal(ruleRows.length,1);
    const autoRuleId=string(ruleRows[0]?.id);
+   assert.equal(ruleRows[0]?.owner_team_id,automationTeamId);
    // Other browser scenarios may publish disabled fixtures in this tenant.
    // Operate on the exact rule confirmed by the original D1 readback.
    const exactRule=page.getByRole("region",{name:"Правило "+autoRuleId,exact:true});
@@ -74,6 +88,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await preview.getByRole("button",{name:"Проверить без записи",exact:true}).click();
    await expect(preview.getByRole("status")).toContainText("Планируется создание задачи (не выполнено)");
    await expect(preview.getByRole("status")).toContainText("Срочный приоритет");
+   if(automationTeamId)await expect(preview.getByRole("status")).toContainText("Команда: "+automationTeamId);
    await expect(preview.getByRole("status")).toContainText("Напоминание 1800 сек.");
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?",tenantA,autoRuleId))[0]?.n,0);
    await mutation(executeButton,AutomationService.method.runInteractionAutomation);
@@ -81,6 +96,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    assert.ok(autoRun);
    const autoTaskId=string(autoRun.task_id);
    assert.equal(autoRun.status,"committed");
+   if(automationTeamId)assert.equal((await sql("SELECT json_extract(state,'$.owner.team_id') AS owner FROM crm_activity_task_records WHERE tenant=? AND id=?",tenantA,autoTaskId))[0]?.owner,automationTeamId);
    assert.equal((await sql("SELECT json_extract(state,'$.priority') AS priority FROM crm_activity_task_records WHERE tenant=? AND id=?",tenantA,autoTaskId))[0]?.priority,"urgent");
    const reminderProof=(await sql("SELECT CAST(json_extract(state,'$.due_at_unix_nanos') AS TEXT) due,CAST(json_extract(state,'$.reminder_at_unix_nanos') AS TEXT) reminder FROM crm_activity_task_records WHERE tenant=? AND id=?",tenantA,autoTaskId))[0];
    assert.ok(reminderProof);
@@ -253,6 +269,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await revisions.getByRole("button",{name:"Восстановить в редакторе",exact:true}).click();
    await expect(page.getByLabel("Название новой задачи",{exact:true})).toHaveValue(autoTitle);
    await expect(page.getByLabel("Приоритет создаваемой задачи",{exact:true})).toHaveValue(String(TaskPriority.URGENT));
+   await expect(page.getByLabel("Назначить сотруднику или команде",{exact:true})).toHaveValue(automationOwner);
    await expect(page.getByLabel("Напоминание после начала создания задачи (секунды; 0 — без напоминания)",{exact:true})).toHaveValue("1800");
    await mutation(page.getByRole("button",{name:"Сохранить новую версию",exact:true}),AutomationService.method.putAutomationRule);
    await expect(publishedRule.getByRole("heading",{name:autoTitle,exact:true})).toBeVisible();
@@ -265,6 +282,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await revisions.getByRole("button",{name:"Клонировать версию",exact:true}).click();
    await expect(page.getByLabel("Активировать правило",{exact:true})).not.toBeChecked();
    await expect(page.getByLabel("Приоритет создаваемой задачи",{exact:true})).toHaveValue(String(TaskPriority.URGENT));
+   await expect(page.getByLabel("Назначить сотруднику или команде",{exact:true})).toHaveValue(automationOwner);
    await expect(page.getByLabel("Напоминание после начала создания задачи (секунды; 0 — без напоминания)",{exact:true})).toHaveValue("1800");
    await page.getByLabel("Название новой задачи",{exact:true}).fill(autoTitle+" clone");
    await page.getByText("Повторно использовать опубликованную группу",{exact:true}).click();
@@ -277,8 +295,8 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await mutation(page.getByRole("button",{name:"Опубликовать правило",exact:true}),AutomationService.method.putAutomationRule);
    const history=await sql("SELECT version FROM crm_activity_automation_rule_versions WHERE tenant=? AND rule_id=? ORDER BY version",tenantA,autoRuleId);
    assert.deepEqual(history.map(row=>row.version),[1,2,3]);
-   const clone=await sql("SELECT id,version,enabled FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,autoTitle+" clone");
-   assert.equal(clone.length,1);assert.notEqual(clone[0]?.id,autoRuleId);assert.equal(clone[0]?.version,1);assert.equal(clone[0]?.enabled,0);
+   const clone=await sql("SELECT id,version,enabled,owner_team_id FROM crm_activity_automation_rules WHERE tenant=? AND task_subject=?",tenantA,autoTitle+" clone");
+   assert.equal(clone.length,1);assert.notEqual(clone[0]?.id,autoRuleId);assert.equal(clone[0]?.version,1);assert.equal(clone[0]?.enabled,0);assert.equal(clone[0]?.owner_team_id,automationTeamId);
    const pinRows=await sql("SELECT conditions_json FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,String(clone[0]?.id));
    assert.deepEqual(JSON.parse(String(pinRows[0]?.conditions_json)).any_of[0].source,{rule_id:autoRuleId,version:2,group_number:1});
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",tenantA,autoTaskId))[0]?.n,1);
@@ -296,7 +314,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    // predicate and all non-status fields remain unchanged in D1.
    const cloneId=String(clone[0]?.id);
    const lifecycle=cloneRegion.getByRole("region",{name:"Управление активностью правила"});
-   const cloneDefinition=()=>sql("SELECT task_subject,assignee_email,due_after_seconds,conditions_json,task_priority,reminder_after_seconds FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,cloneId);
+   const cloneDefinition=()=>sql("SELECT task_subject,assignee_email,owner_team_id,due_after_seconds,conditions_json,task_priority,reminder_after_seconds FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,cloneId);
    const beforeLifecycle=await cloneDefinition();
    await lifecycle.getByRole("button",{name:"Возобновить правило",exact:true}).click();
    await lifecycle.getByRole("button",{name:"Не изменять активность",exact:true}).click();

@@ -15,6 +15,7 @@ import {AccountPicker} from "./Pickers";
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Команда":["Team","Zespół"],
+  "Недоступный исполнитель":["Unavailable assignee","Niedostępny wykonawca"],
   "Назначить сотруднику или команде":["Assign to staff or team","Przypisz pracownikowi lub zespołowi"],
   "Выберите исполнителя":["Select assignee","Wybierz wykonawcę"],
   "Приоритет создаваемой задачи":["Created task priority","Priorytet tworzonego zadania"],
@@ -813,7 +814,7 @@ function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
 // interpreter, callback that mutates Tasks, tenant field, or stored second state.
 type FlowStep="source"|"conditions"|"wait"|"approval"|"task"|"retry";
 type FlowDraft={trigger:AutomationTrigger;groups:GroupDraft[];wait:string;approval:AutomationApprovalMode;
-  joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;attempts:string;enabled:boolean};
+  joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;assigneeLabel:string;priority:TaskPriority;reminder:string;attempts:string;enabled:boolean};
 function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,pending,locale}:{draft:FlowDraft;locale:string;onFocus:(step:FlowStep)=>void;
   onAdd:(step:"conditions"|"wait"|"approval")=>void;onMove:(from:number,to:number)=>void;
   onCopy:(index:number)=>void;onRemove:(index:number)=>void;pending:boolean}) {
@@ -891,6 +892,8 @@ function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,pending,locale}:{d
     <div style={tile}>
       <Button type="button" variant="secondary" onClick={()=>onFocus("task")}>{tr("Узел действия: создать задачу")}</Button>
       <p>{draft.subject||tr("Укажите название задачи")}</p>
+      <p>{draft.assigneeLabel||tr("Выберите исполнителя")} · {tr(actionPriorityLabel(draft.priority))}</p>
+      {Number(draft.reminder)>0&&<p>{tr("Напоминание")}: {draft.reminder} {tr("сек.")}</p>}
       <Button type="button" variant="secondary" onClick={()=>onFocus("retry")}>{tr("Настроить повторы")}</Button>
       <p>{tr("Не более {n} попыток с исходной квитанцией.",{n:Number(draft.attempts)>0?draft.attempts:"5"})}</p>
     </div>
@@ -1209,6 +1212,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const approvers=eligible.filter(m=>m.role===MemberRole.ADMIN);
   const teams=useQuery(useCallback(allTeams,[]));
   const eligibleTeams=teams.data?.filter(team=>team.active&&team.memberEmails.some(email=>eligible.some(m=>m.email===email)))??[];
+  const selectedTeam=assignee.startsWith("team:")?teams.data?.find(team=>team.teamId===assignee.slice(5)):undefined;
+  const assigneeLabel=assignee.startsWith("team:")?tr("Команда")+": "+(selectedTeam?.name??assignee.slice(5)):assignee;
+  const assigneeUnavailable=!!assignee&&!eligible.some(m=>m.email===assignee)&&!eligibleTeams.some(team=>"team:"+team.teamId===assignee);
   const calendars=useQuery(useCallback(async(signal:AbortSignal)=>
     api.supportSla.listBusinessCalendars({page:{pageSize:25,pageToken:calendarCursor}},{signal}),[calendarCursor]));
   const calendarOptions=calendars.data?.calendars.filter(calendar=>calendar.active)??[];
@@ -1549,7 +1555,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <p>Выберите событие, название задачи и ответственного. При необходимости добавьте условия, ожидание и согласование.
             Отключение правила запрещает новые исполнения; история сохраняется.</p>
           <RuleFlow locale={locale} draft={{trigger,groups:conditions,wait:executionWait,
-            approval:approvalMode,joinAny,firstApprover,secondApprover,subject,attempts:attemptLimit,enabled}}
+            approval:approvalMode,joinAny,firstApprover,secondApprover,subject,assigneeLabel,priority:taskPriority,reminder:reminderDelay,attempts:attemptLimit,enabled}}
             pending={pending}
             onFocus={step=>document.getElementById("automation-edit-"+step)?.focus()}
             onMove={(from,to)=>{
@@ -1609,6 +1615,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             <option value="">{tr("Выберите исполнителя")}</option>
             {eligible.map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
             {eligibleTeams.map(team=><option key={team.teamId} value={"team:"+team.teamId}>{tr("Команда")}: {team.name}</option>)}
+            {assigneeUnavailable&&<option value={assignee}>{assigneeLabel} ({tr("Недоступный исполнитель")})</option>}
           </SelectField>
           <QueryNotice query={members}/>
           <QueryNotice query={teams}/>
