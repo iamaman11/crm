@@ -677,12 +677,12 @@ pub struct PlannedAutomationTask {
 /// Additional typed Task nodes in an immutable rule revision. The original
 /// Task is always node "primary"; its existing identity remains unchanged.
 /// This is planning only: a worker must still claim and authorize each effect.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TaskActionNode {
     pub key: String,
     pub depends_on: Vec<String>,
     pub subject: String,
-    pub priority: Option<TaskPriority>,
+    pub priority: Option<ConditionTaskPriority>,
     pub due_after_seconds: Option<i64>,
 }
 
@@ -711,6 +711,69 @@ impl PlannedTaskEffect {
     }
 }
 
+/// Validate a draft graph without a source event. The same canonical ordering
+/// is consumed by the effect planner; no fabricated Task or source is needed.
+pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActionNode>, SdkError> {
+    const PRIMARY: &str = "primary";
+    if additional.len() >= 16 {
+        return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_LIMIT"));
+    }
+    let mut pending = BTreeMap::new();
+    for node in additional {
+        if node.key == PRIMARY
+            || node.key.is_empty()
+            || node.key.len() > 32
+            || !node
+                .key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+            || node.subject.trim().is_empty()
+            || node.subject.trim() != node.subject
+            || node.subject.len() > 240
+            || node.subject.chars().any(char::is_control)
+            || node
+                .due_after_seconds
+                .is_some_and(|seconds| !(1..=31_536_000).contains(&seconds))
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
+        }
+        if pending.insert(node.key.clone(), node).is_some() {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DUPLICATE"));
+        }
+    }
+    for node in additional {
+        let mut seen = BTreeSet::new();
+        for dependency in &node.depends_on {
+            if dependency == &node.key
+                || (dependency != PRIMARY && !pending.contains_key(dependency))
+                || !seen.insert(dependency)
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DEPENDENCY_INVALID"));
+            }
+        }
+    }
+
+    let mut resolved = BTreeSet::from([PRIMARY.to_owned()]);
+    let mut ordered = Vec::with_capacity(additional.len());
+    while !pending.is_empty() {
+        let ready = pending
+            .iter()
+            .find(|(_, node)| {
+                node.depends_on
+                    .iter()
+                    .all(|dependency| resolved.contains(dependency))
+            })
+            .map(|(key, _)| key.clone())
+            .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ACTION_CYCLE"))?;
+        let node = pending
+            .remove(&ready)
+            .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"))?;
+        resolved.insert(ready);
+        ordered.push(node);
+    }
+    Ok(ordered)
+}
+
 impl PlannedAutomationTask {
     /// A bounded DAG of Task effects, in canonical topological order. Node
     /// keys, not editor position, determine retry identity. The same source
@@ -721,44 +784,7 @@ impl PlannedAutomationTask {
         additional: &[TaskActionNode],
     ) -> Result<Vec<PlannedTaskEffect>, SdkError> {
         const PRIMARY: &str = "primary";
-        if additional.len() >= 16 {
-            return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_LIMIT"));
-        }
-        let mut pending = BTreeMap::new();
-        for node in additional {
-            if node.key == PRIMARY
-                || node.key.is_empty()
-                || node.key.len() > 32
-                || !node
-                    .key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-                || node.subject.trim().is_empty()
-                || node.subject.trim() != node.subject
-                || node.subject.len() > 240
-                || node.subject.chars().any(char::is_control)
-                || node
-                    .due_after_seconds
-                    .is_some_and(|seconds| !(1..=31_536_000).contains(&seconds))
-            {
-                return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
-            }
-            if pending.insert(node.key.clone(), node).is_some() {
-                return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DUPLICATE"));
-            }
-        }
-        for node in additional {
-            let mut seen = BTreeSet::new();
-            for dependency in &node.depends_on {
-                if dependency == &node.key
-                    || (dependency != PRIMARY && !pending.contains_key(dependency))
-                    || !seen.insert(dependency)
-                {
-                    return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DEPENDENCY_INVALID"));
-                }
-            }
-        }
-
+        let ordered = ordered_task_nodes(additional)?;
         let mut identities = BTreeMap::from([(PRIMARY.to_owned(), self.task_id.clone())]);
         let mut effects = vec![PlannedTaskEffect {
             key: PRIMARY.to_owned(),
@@ -771,19 +797,7 @@ impl PlannedAutomationTask {
             priority: self.priority,
             due_after_seconds: self.due_after_seconds,
         }];
-        while !pending.is_empty() {
-            let ready = pending
-                .iter()
-                .find(|(_, node)| {
-                    node.depends_on
-                        .iter()
-                        .all(|dependency| identities.contains_key(dependency))
-                })
-                .map(|(key, _)| key.clone())
-                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ACTION_CYCLE"))?;
-            let node = pending
-                .remove(&ready)
-                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"))?;
+        for node in ordered {
             let identity = serde_json::to_vec(&(self.task_id.as_str(), node.key.as_str()))
                 .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
             let task_id = RecordId::try_new(format!("automation-{:x}", Sha256::digest(identity)))
@@ -799,7 +813,7 @@ impl PlannedAutomationTask {
                         .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ACTION_DEPENDENCY_INVALID"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            identities.insert(ready, task_id.clone());
+            identities.insert(node.key.clone(), task_id.clone());
             effects.push(PlannedTaskEffect {
                 key: node.key.clone(),
                 task_id,
@@ -808,7 +822,7 @@ impl PlannedAutomationTask {
                 deal_id: self.deal_id.clone(),
                 subject: node.subject.clone(),
                 target: self.target.clone(),
-                priority: node.priority.unwrap_or(self.priority),
+                priority: node.priority.map_or(self.priority, TaskPriority::from),
                 due_after_seconds: node.due_after_seconds.or(self.due_after_seconds),
             });
         }
@@ -1543,7 +1557,7 @@ mod tests {
         }
         assert_eq!(plan.plan_effects(&[]).unwrap()[0].task_id, plan.task_id);
         let mut override_node = node("override", &["primary"]);
-        override_node.priority = Some(TaskPriority::Urgent);
+        override_node.priority = Some(ConditionTaskPriority::Urgent);
         override_node.due_after_seconds = Some(900);
         let effects = plan.plan_effects(&[override_node.clone()]).unwrap();
         assert_eq!(effects[1].priority, TaskPriority::Urgent);

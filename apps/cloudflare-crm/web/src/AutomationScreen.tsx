@@ -15,6 +15,9 @@ import {AccountPicker} from "./Pickers";
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Команда":["Team","Zespół"],
+  "Граф черновика":["Draft graph","Graf wersji roboczej"],
+  "Дополнительные действия сохраняются только в черновике. Публикация пока недоступна.":["Additional actions are saved only in the draft. Publication is not yet available.","Dodatkowe działania są zapisywane tylko w wersji roboczej. Publikacja nie jest jeszcze dostępna."],
+  "Добавить действие черновика":["Add draft action","Dodaj działanie robocze"],
   "Пробный граф действий (только симуляция)":["Trial action graph (simulation only)","Próbny graf działań (tylko symulacja)"],
   "Граф не сохраняется и не публикуется.":["The graph is not saved or published.","Graf nie jest zapisywany ani publikowany."],
   "Добавить пробное действие":["Add trial action","Dodaj działanie próbne"],
@@ -1228,7 +1231,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
           onChange={event=>setPreviousStatus(event.target.value)}/>
         <TextField label={tr("Текущий статус")} value={status} required disabled={busy} onChange={event=>setStatus(event.target.value)}/>
       </>}
-      {draft&&<fieldset>
+      {draft&&!draft.draftActions?.length&&<fieldset>
         <legend>{tr("Пробный граф действий (только симуляция)")}</legend>
         <p>{tr("Граф не сохраняется и не публикуется.")} primary</p>
         {trialNodes.map((node,index)=><fieldset key={index}>
@@ -1284,6 +1287,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const validationGeneration=useRef(0);
   const [draftId,setDraftId]=useState<string>(newId);
   const [draftVersion,setDraftVersion]=useState<bigint>();
+  const [draftActions,setDraftActions]=useState<{key:string;dependencies:string;subject:string;priority:TaskPriority;due:string}[]>([]);
   const [draftCursor,setDraftCursor]=useState("");
   const [subject,setSubject]=useState("");
   const [processTextValue,setProcessTextValue]=useState("");
@@ -1416,7 +1420,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setActionSource(undefined);setEditing(undefined);setDraftId(newId());setDraftVersion(undefined);setSubject("");setTaskPriority(TaskPriority.HIGH);setAssignee("");
     setDelay("0");setReminderDelay("0");setExecutionWait("0");setWaitCalendar(undefined);setAttemptLimit("0");setRetryDelay("0");setEnabled(false);setTrigger(initialScheduleAccountId?AutomationTrigger.SCHEDULE_DUE:AutomationTrigger.INTERACTION_CREATED);
     setScheduleAccount(initialScheduleAccountId);setScheduleStart("");setScheduleInterval("0");setCalendarFrequency(AutomationCalendarFrequency.UNSPECIFIED);setCalendarInterval("1");setCalendarCount("12");setScheduleTimezone("");setScheduleLocalStart("");
-    setConditions([]);resetApproval();changedRule();
+    setConditions([]);setDraftActions([]);resetApproval();changedRule();
   };
   const beginEdit=(rule:AutomationRule,mode:"edit"|"clone"|"restore"="edit",current:AutomationRule=rule)=>{
     setDraftVersion(undefined);
@@ -1436,6 +1440,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     setCalendarCount(String(rule.scheduleCalendarCount||12n));
     setScheduleTimezone(rule.scheduleTimezone);setScheduleLocalStart(rule.scheduleLocalStart);
     setConditions(rule.conditions?.anyOf.map(groupDraft)??[]);
+    setDraftActions(rule.draftActions.map(node=>({key:node.key,dependencies:node.dependsOn.join(", "),subject:node.subject,priority:node.priority,due:node.dueAfterSeconds.toString()})));
     setApprovalMode(rule.approvalPolicy?.mode??AutomationApprovalMode.UNSPECIFIED);
     setJoinAny(rule.approvalPolicy?.joinAny??false);
     setFirstApprover(rule.approvalPolicy?.firstApprover??"");
@@ -1540,7 +1545,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 beginEdit(candidate,"edit",{...candidate,version:draft.currentPublishedVersion});
                 setDraftVersion(draft.draftVersion);
               }}>Перенести на текущую версию</Button>}{" "}
-              <Button disabled={pending||stale} onClick={()=>void ruleMutation.runIntent(()=>prepareMutation(
+              {candidate.draftActions.length>0&&<p>{tr("Дополнительные действия сохраняются только в черновике. Публикация пока недоступна.")}</p>}
+              <Button disabled={pending||stale||candidate.draftActions.length>0} onClick={()=>void ruleMutation.runIntent(()=>prepareMutation(
                 api.automations.publishAutomationDraft,{ruleId:candidate.ruleId,draftVersion:draft.draftVersion,
                   precondition:{idempotencyKey:ruleMutation.key,...(draft.baseVersion>0n?{expectedVersion:draft.baseVersion}:{})}},
                 candidate.ruleId),async()=>{reset();await rules.reload();await drafts.reload();})}>
@@ -1630,6 +1636,9 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             void ruleMutation.reportError(new Error("Заполните допустимые дополнительные поля процесса."));
             return;
           }
+          if(draftActions.some(node=>!/^(0|[1-9][0-9]{0,7})$/.test(node.due||"0"))){
+            void ruleMutation.reportError(new Error(tr("Срок ветви: положительное число до 31536000 и не меньше напоминания.")));return;
+          }
           const id=editing?.ruleId??draftId;
           const input:RuleDraftInput={
             ruleId:id,trigger,enabled,
@@ -1644,6 +1653,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 ...(localSeries?{scheduleTimezone:scheduleTimezone.trim(),scheduleLocalStart}:{})}:{})}:{}),
             ...(importFinished?{importAccountId:scheduleAccount.trim()}:{}),
             dueAfterSeconds:BigInt(seconds),reminderAfterSeconds:BigInt(reminderSeconds),waitAfterSeconds:BigInt(executionSeconds),
+            draftActions:draftActions.map(node=>({key:node.key.trim(),dependsOn:node.dependencies.split(",").map(key=>key.trim()).filter(Boolean),subject:node.subject.trim(),priority:node.priority,dueAfterSeconds:BigInt(node.due||"0")})),
             retryAttemptLimit:BigInt(attempts),retryDelaySeconds:BigInt(backoff),
             ...(executionSeconds>0&&waitCalendar?{waitCalendarId:waitCalendar.id,waitCalendarVersion:waitCalendar.version}:{}),
             ...(conditions.length?{conditions:{anyOf:conditions.map(group=>({...(group.source?{source:group.source}:{}),...((group.taskSubject?.trim()||group.taskPriority||group.taskDue)?{taskAction:{subject:group.taskSubject?.trim()??"",priority:group.taskPriority??TaskPriority.UNSPECIFIED,dueAfterSeconds:BigInt(group.taskDue||"0")}}:{}),allOf:group.predicates.map(predicate=>({
@@ -1683,6 +1693,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               conditionLabels:conditions.map(group=>group.predicates.map(predicate=>conditionDescription(predicate.field,predicate.operator,predicate.value.trim(),predicate.negate,locale)))},input});
             return;
           }
+          if(draftActions.length>0){void ruleMutation.reportError(new Error(tr("Дополнительные действия сохраняются только в черновике. Публикация пока недоступна.")));return;}
           setPreviewDraft(undefined);
           void ruleMutation.runIntent(()=>prepareMutation(api.automations.putAutomationRule,{
             ...input,precondition:{idempotencyKey:ruleMutation.key,
@@ -1761,6 +1772,23 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             }}/>}
           <TextField label={tr("Название новой задачи")} value={subject} required disabled={!!actionSource}
             onChange={e=>{setSubject(e.target.value);changedRule();}}/>
+          <fieldset>
+            <legend>{tr("Граф черновика")}</legend>
+            <p>{tr("Дополнительные действия сохраняются только в черновике. Публикация пока недоступна.")}</p>
+            {draftActions.map((node,index)=><fieldset key={index}>
+              <legend>{index+1}</legend>
+              <TextField label={tr("Ключ действия")} value={node.key} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n));changedRule();}}/>
+              <TextField label={tr("Зависимости (ключи через запятую)")} value={node.dependencies} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,dependencies:event.target.value}:n));changedRule();}}/>
+              <TextField label={tr("Название пробной задачи")} value={node.subject} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,subject:event.target.value}:n));changedRule();}}/>
+              <SelectField label={tr("Приоритет задачи ветви")} value={node.priority} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,priority:Number(event.target.value) as TaskPriority}:n));changedRule();}}>
+                <option value={TaskPriority.UNSPECIFIED}>{tr("Как в правиле")}</option>
+                {[TaskPriority.LOW,TaskPriority.NORMAL,TaskPriority.HIGH,TaskPriority.URGENT].map(value=><option key={value} value={value}>{tr(actionPriorityLabel(value))}</option>)}
+              </SelectField>
+              <TextField label={tr("Срок задачи ветви (секунды)")} value={node.due} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,due:event.target.value}:n));changedRule();}}/>
+              <Button type="button" variant="secondary" disabled={pending} onClick={()=>{setDraftActions(old=>old.filter((_,i)=>i!==index));changedRule();}}>{tr("Удалить пробное действие")}</Button>
+            </fieldset>)}
+            <Button type="button" variant="secondary" disabled={pending||draftActions.length>=15} onClick={()=>{setDraftActions(old=>[...old,{key:"",dependencies:"primary",subject:"",priority:TaskPriority.UNSPECIFIED,due:"0"}]);changedRule();}}>{tr("Добавить действие черновика")}</Button>
+          </fieldset>
           <SelectField label={tr("Приоритет создаваемой задачи")} value={taskPriority} disabled={!!actionSource}
             onChange={e=>{setTaskPriority(Number(e.target.value) as TaskPriority);changedRule();}}>
             {[TaskPriority.LOW,TaskPriority.NORMAL,TaskPriority.HIGH,TaskPriority.URGENT].map(value=>

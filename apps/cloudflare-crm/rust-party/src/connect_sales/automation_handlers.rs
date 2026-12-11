@@ -332,35 +332,18 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 "AUTOMATION_HYPOTHETICAL_GRAPH_DRAFT_REQUIRED",
             ));
         }
-        let hypothetical_actions = input
-            .hypothetical_actions
-            .iter()
-            .map(|node| {
-                use buffa::EnumValue::Known;
-                use crm_activities::TaskPriority;
-                use task_wire::TaskPriority as Wire;
-                let priority = match node.priority {
-                    Known(Wire::TASK_PRIORITY_UNSPECIFIED) => None,
-                    Known(Wire::TASK_PRIORITY_LOW) => Some(TaskPriority::Low),
-                    Known(Wire::TASK_PRIORITY_NORMAL) => Some(TaskPriority::Normal),
-                    Known(Wire::TASK_PRIORITY_HIGH) => Some(TaskPriority::High),
-                    Known(Wire::TASK_PRIORITY_URGENT) => Some(TaskPriority::Urgent),
-                    _ => {
-                        return Err(ConnectError::invalid_argument(
-                            "ACTIVITIES_AUTOMATION_ACTION_INVALID",
-                        ));
-                    }
-                };
-                Ok(crm_activities::automation::TaskActionNode {
-                    key: node.key.clone(),
-                    depends_on: node.depends_on.clone(),
-                    subject: node.subject.clone(),
-                    priority,
-                    due_after_seconds: (node.due_after_seconds != 0)
-                        .then_some(node.due_after_seconds),
-                })
-            })
-            .collect::<Result<Vec<_>, ConnectError>>()?;
+        let mut hypothetical_actions = Self::task_nodes(&input.hypothetical_actions)?;
+        if let Some(candidate) = &draft {
+            let saved = automation::draft_actions(&candidate.draft_actions_json)?;
+            if !saved.is_empty() {
+                if !hypothetical_actions.is_empty() {
+                    return Err(ConnectError::invalid_argument(
+                        "AUTOMATION_HYPOTHETICAL_GRAPH_CONFLICT",
+                    ));
+                }
+                hypothetical_actions = saved;
+            }
+        }
         let preview = automation::simulate(
             &self.d1()?,
             &self.actor,
@@ -903,6 +886,38 @@ impl auto_wire::AutomationService for AutomationV2Service {
 }
 
 impl AutomationV2Service {
+    fn task_nodes(
+        nodes: &[auto_wire::AutomationSimulationTaskNode],
+    ) -> Result<Vec<crm_activities::automation::TaskActionNode>, ConnectError> {
+        nodes.iter()
+            .map(|node| {
+                use buffa::EnumValue::Known;
+                use crm_activities::automation::ConditionTaskPriority as TaskPriority;
+                use task_wire::TaskPriority as Wire;
+                let priority = match node.priority {
+                    Known(Wire::TASK_PRIORITY_UNSPECIFIED) => None,
+                    Known(Wire::TASK_PRIORITY_LOW) => Some(TaskPriority::Low),
+                    Known(Wire::TASK_PRIORITY_NORMAL) => Some(TaskPriority::Normal),
+                    Known(Wire::TASK_PRIORITY_HIGH) => Some(TaskPriority::High),
+                    Known(Wire::TASK_PRIORITY_URGENT) => Some(TaskPriority::Urgent),
+                    _ => {
+                        return Err(ConnectError::invalid_argument(
+                            "ACTIVITIES_AUTOMATION_ACTION_INVALID",
+                        ));
+                    }
+                };
+                Ok(crm_activities::automation::TaskActionNode {
+                    key: node.key.clone(),
+                    depends_on: node.depends_on.clone(),
+                    subject: node.subject.clone(),
+                    priority,
+                    due_after_seconds: (node.due_after_seconds != 0)
+                        .then_some(node.due_after_seconds),
+                })
+            })
+            .collect::<Result<Vec<_>, ConnectError>>()
+    }
+
     fn rule_input(
         input: auto_wire::PutAutomationRuleRequest,
     ) -> Result<automation::RuleInput, ConnectError> {
@@ -972,6 +987,12 @@ impl AutomationV2Service {
             owner_team_id: input.owner_team_id,
             action_source_rule_id: input.action_source_rule_id,
             action_source_version: input.action_source_version,
+            draft_actions_json: if input.draft_actions.is_empty() {
+                String::new()
+            } else {
+                serde_json::to_string(&Self::task_nodes(&input.draft_actions)?)
+                    .map_err(|_| ConnectError::internal("AUTOMATION_GRAPH_ENCODING_FAILED"))?
+            },
             process_metadata_json: match input.process_metadata.as_option() {
                 Some(value) => {
                     let metadata = automation::ProcessMetadata {
@@ -1585,6 +1606,27 @@ impl AutomationV2Service {
             owner_team_id: row.owner_team_id.clone(),
             action_source_rule_id: row.action_source_rule_id.clone(),
             action_source_version: row.action_source_version,
+            draft_actions: automation::draft_actions(&row.draft_actions_json)?
+                .into_iter()
+                .map(|node| {
+                    use task_wire::TaskPriority as Wire;
+                    auto_wire::AutomationSimulationTaskNode {
+                        key: node.key,
+                        depends_on: node.depends_on,
+                        subject: node.subject,
+                        priority: match node.priority {
+                            None => Wire::TASK_PRIORITY_UNSPECIFIED,
+                            Some(ConditionTaskPriority::Low) => Wire::TASK_PRIORITY_LOW,
+                            Some(ConditionTaskPriority::Normal) => Wire::TASK_PRIORITY_NORMAL,
+                            Some(ConditionTaskPriority::High) => Wire::TASK_PRIORITY_HIGH,
+                            Some(ConditionTaskPriority::Urgent) => Wire::TASK_PRIORITY_URGENT,
+                        }
+                        .into(),
+                        due_after_seconds: node.due_after_seconds.unwrap_or_default(),
+                        ..Default::default()
+                    }
+                })
+                .collect(),
             process_metadata: automation::ProcessMetadata::decode(&row.process_metadata_json)?
                 .map(|value| auto_wire::AutomationProcessMetadata {
                     workspace_version: value.workspace_version,

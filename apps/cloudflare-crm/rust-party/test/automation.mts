@@ -62,9 +62,15 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await sql("SELECT draft_version FROM crm_activity_automation_draft_versions WHERE tenant=? AND rule_id=?","tenant-a",ruleId),[]);
    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),previewBefore);
    assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,viewer,save)).status,403);
-   const v1=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,save);
+   const graphNodes=[{key:"second",dependsOn:["first"],subject:"Second task"},{key:"first",dependsOn:["primary"],subject:"First task"}];
+   const graphSave={...save,candidate:{...candidate,draftActions:graphNodes}};
+   const v1=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,graphSave);
    assert.equal(v1.status,200,formatRpcFailure(v1));assert.equal(v1.body.draft?.draftVersion,1n);
-   assert.equal((await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,save)).body.receipt?.replayed,true);
+   assert.deepEqual(v1.body.draft?.candidate?.draftActions.map(node=>node.key),["first","second"]);
+   assert.equal((await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{...graphSave,candidate:{...graphSave.candidate,draftActions:[...graphNodes].reverse()}})).body.receipt?.replayed,true);
+   assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,admin,{ruleId,draftVersion:1n,precondition:{idempotencyKey:"graph-deny-"+suffix}})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...graphSave.candidate,precondition:{idempotencyKey:"graph-direct-deny-"+suffix}})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:{...candidate,draftActions:[{key:"a",dependsOn:["a"],subject:"Cycle"}]},baseVersion:0n})).status,400);
    assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,admin,{...save,candidate:{...candidate,taskSubject:"Changed"}})).status,409);
    assert.deepEqual(await published(),[]);
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationDraft,viewer,{ruleId})).status,403);
@@ -75,6 +81,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(v2.status,200,formatRpcFailure(v2));assert.equal(v2.body.draft?.draftVersion,2n);
    const historical=await fixtureRpc(dispatch,automation.getAutomationDraft,admin,{ruleId,draftVersion:1n});
    assert.equal(historical.body.draft?.candidate?.taskSubject,candidate.taskSubject);
+   assert.deepEqual(historical.body.draft?.candidate?.draftActions,v1.body.draft?.candidate?.draftActions);
+   assert.deepEqual(v2.body.draft?.candidate?.draftActions,[]);
    assert.equal((await fixtureRpc(dispatch,automation.getAutomationDraft,admin,{ruleId,receiptIdempotencyKey:save.precondition.idempotencyKey})).body.confirmedMutation?.resourceVersion,1n);
    assert.deepEqual(await published(),[]);
    const list=await fixtureRpc(dispatch,automation.listAutomationDrafts,admin,{page:{pageSize:100}});

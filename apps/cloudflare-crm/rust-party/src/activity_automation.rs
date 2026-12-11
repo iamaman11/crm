@@ -59,6 +59,8 @@ pub(super) struct RuleRow {
     pub action_source_version: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub process_metadata_json: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub draft_actions_json: String,
     pub due_after_seconds: i64,
     #[serde(default, skip_serializing_if = "zero")]
     pub reminder_after_seconds: i64,
@@ -130,6 +132,8 @@ pub(super) struct RuleInput {
     pub action_source_version: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub process_metadata_json: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub draft_actions_json: String,
     pub due_after_seconds: i64,
     #[serde(skip_serializing_if = "zero")]
     pub reminder_after_seconds: i64,
@@ -779,6 +783,7 @@ pub(super) fn wire_input(row: &RuleRow) -> RuleInput {
         action_source_rule_id: row.action_source_rule_id.clone(),
         action_source_version: row.action_source_version,
         process_metadata_json: row.process_metadata_json.clone(),
+        draft_actions_json: row.draft_actions_json.clone(),
         due_after_seconds: row.due_after_seconds,
         reminder_after_seconds: row.reminder_after_seconds,
         approval_mode: row.approval_mode.clone(),
@@ -912,7 +917,36 @@ pub(super) async fn get_receipt(
 ) -> Result<Option<d1_write::Receipt>, ConnectError> {
     receipt(db, tenant, key).await.map_err(|_| storage())
 }
+pub(super) fn draft_actions(value: &str) -> Result<Vec<crm_activities::automation::TaskActionNode>, ConnectError> {
+    if value.is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str(value).map_err(|_| invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"))
+}
+
 fn normalize_rule(input: &mut RuleInput, version: i64) -> Result<AutomationRule, ConnectError> {
+    if !input.draft_actions_json.is_empty() {
+        let actions = draft_actions(&input.draft_actions_json)?;
+        let mut ordered = crm_activities::automation::ordered_task_nodes(&actions)
+            .map_err(|error| invalid_code(error.code))?
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        for node in &mut ordered {
+            node.depends_on.sort_unstable();
+            if node
+                .due_after_seconds
+                .is_some_and(|seconds| seconds < input.reminder_after_seconds)
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_BRANCH_DEADLINE_INVALID"));
+            }
+        }
+        input.draft_actions_json = if ordered.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&ordered).map_err(|_| storage())?
+        };
+    }
     if !input.schedule_timezone.is_empty() || !input.schedule_local_start.is_empty() {
         let start = resolve_schedule_local(&input.schedule_local_start, &input.schedule_timezone)?;
         if input.schedule_start_millis != 0 && input.schedule_start_millis != start {
@@ -1164,6 +1198,7 @@ fn draft_candidate(input: RuleInput, version: i64) -> RuleRow {
         action_source_rule_id: input.action_source_rule_id,
         action_source_version: input.action_source_version,
         process_metadata_json: input.process_metadata_json,
+        draft_actions_json: input.draft_actions_json,
         due_after_seconds: input.due_after_seconds,
         reminder_after_seconds: input.reminder_after_seconds,
         approval_mode: input.approval_mode,
@@ -1371,6 +1406,9 @@ pub(super) async fn put(
     .filter(|version| *version > 0)
     .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_RULE_VERSION_INVALID"))?;
     let _checked = normalize_rule(&mut input, next_version)?;
+    if !input.draft_actions_json.is_empty() {
+        return Err(invalid("AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED"));
+    }
     let hash = digest(&input, expected, draft_version)?;
     let schedule_occurrences_json =
         serde_json::to_string(&calendar_occurrences(&input)?).map_err(|_| storage())?;
