@@ -1234,7 +1234,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const overdueRuleId="automation-overdue-rule-"+suffix;
    const overdueRule=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ruleId:overdueRuleId,trigger:2,enabled:true,taskSubject:"Overdue follow-up "+suffix,
-     assigneeEmail:person,dueAfterSeconds:0n,precondition:key("overdue-rule")
+     assigneeEmail:person,dueAfterSeconds:0n,conditions:{anyOf:[{allOf:[
+       {field:AutomationConditionField.SOURCE_TASK_PRIORITY,operator:AutomationConditionOperator.EQUAL,textOperand:"normal"},
+       {field:AutomationConditionField.CURRENT_OWNER_KIND,operator:AutomationConditionOperator.EQUAL,textOperand:"actor"}
+     ]}]},precondition:key("overdue-rule")
    });
    assert.equal(overdueRule.status,200,formatRpcFailure(overdueRule));
    const overdueSourceId="automation-overdue-source-"+suffix;
@@ -1288,6 +1291,18 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ruleId:overdueRuleId,version:1n,overdueTaskId:concurrentSourceId
    });
    assert.equal(previewConcurrent.status,200);assert.equal(previewConcurrent.body.actionPlanned,true);
+   assert.equal(previewConcurrent.body.conditionOutcome,1);
+   const nonmatchingSourceId="automation-overdue-nonmatching-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{
+     taskId:nonmatchingSourceId,accountId,subject:"Overdue high priority source",priority:TaskPriority.HIGH,
+     dueAt:{seconds:1700000000n,nanos:0},precondition:key("nonmatching-source")
+   })).status,200);
+   const previewNonmatching=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:overdueRuleId,version:1n,overdueTaskId:nonmatchingSourceId
+   });
+   assert.equal(previewNonmatching.status,200);assert.equal(previewNonmatching.body.conditionOutcome,2);
+   assert.equal(previewNonmatching.body.actionPlanned,false);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",overdueRuleId,nonmatchingSourceId))[0]?.n,0);
    const concurrentTicks=await Promise.all([0,1].map(()=>runScheduled({
      cron:"*/5 * * * *",scheduledTime:new Date(Date.now()+60_000)
    })));
@@ -1300,6 +1315,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(concurrentRuns[0]?.attempt_count,1);
    const concurrentTaskId=String(concurrentRuns[0]?.task_id);
    assert.equal(concurrentTaskId,previewConcurrent.body.taskId);
+   const nonmatchingRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
+     ruleId:overdueRuleId,sourceType:2,sourceId:nonmatchingSourceId,expectedRuleVersion:1n
+   })).body.run;
+   assert.equal(nonmatchingRun?.conditionOutcome,2);assert.equal(nonmatchingRun?.attemptCount,0n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",nonmatchingRun!.taskId))[0]?.n,0);
    assert.equal((await sql(
      "SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",
      "tenant-a",concurrentTaskId))[0]?.n,1);

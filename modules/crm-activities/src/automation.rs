@@ -67,6 +67,7 @@ pub enum ConditionField {
     ImportInvalidRows,
     ImportTotalRows,
     ImportCheckpoint,
+    SourceTaskPriority,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -164,6 +165,7 @@ enum SourceChangeFacts<'a> {
     CaseQueue(AssignmentChangeFacts<'a>),
     TaskOwner(AssignmentChangeFacts<'a>),
     Import(ImportResultFacts<'a>),
+    Overdue(&'a Task),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -222,6 +224,13 @@ impl ConditionPredicate {
             (Field::PreviousStatus | Field::CurrentStatus, Op::Equal | Op::NotEqual) => {
                 self.integer_operand.is_none()
                     && matches!(self.text_operand.as_deref(), Some("open" | "won" | "lost"))
+            }
+            (Field::SourceTaskPriority, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && matches!(
+                        self.text_operand.as_deref(),
+                        Some("low" | "normal" | "high" | "urgent")
+                    )
             }
             (Field::PreviousOwnerKind | Field::CurrentOwnerKind, Op::Equal | Op::NotEqual) => {
                 self.integer_operand.is_none()
@@ -302,6 +311,10 @@ impl ConditionPredicate {
             Some(SourceChangeFacts::TaskOwner(facts)) => Some(facts),
             _ => None,
         };
+        let overdue = match change {
+            Some(SourceChangeFacts::Overdue(task)) => Some(task),
+            _ => None,
+        };
         let import = match change {
             Some(SourceChangeFacts::Import(facts)) => Some(facts),
             _ => None,
@@ -352,17 +365,40 @@ impl ConditionPredicate {
                     Field::PreviousQueueId => case_queue.and_then(|f| f.previous),
                     Field::CurrentQueueId => case_queue.and_then(|f| f.current),
                     Field::PreviousOwnerKind => task_owner.and_then(|f| f.previous),
-                    Field::CurrentOwnerKind => task_owner.and_then(|f| f.current),
+                    Field::CurrentOwnerKind => task_owner.and_then(|f| f.current).or_else(|| {
+                        overdue.map(|task| match task.owner() {
+                            TaskOwner::Actor(_) => "actor",
+                            TaskOwner::Team(_) => "team",
+                        })
+                    }),
+                    Field::SourceTaskPriority => overdue.map(|task| match task.priority() {
+                        TaskPriority::Low => "low",
+                        TaskPriority::Normal => "normal",
+                        TaskPriority::High => "high",
+                        TaskPriority::Urgent => "urgent",
+                    }),
                     Field::PreviousAssigneeId => {
                         case_queue.or(task_owner).and_then(|f| f.previous_assignee)
                     }
                     Field::CurrentAssigneeId => {
-                        case_queue.or(task_owner).and_then(|f| f.current_assignee)
+                        case_queue
+                            .or(task_owner)
+                            .and_then(|f| f.current_assignee)
+                            .or_else(|| match overdue?.owner() {
+                                TaskOwner::Actor(actor) => Some(actor.as_str()),
+                                TaskOwner::Team(_) => None,
+                            })
                     }
                     Field::PreviousTeamId => {
                         case_queue.or(task_owner).and_then(|f| f.previous_team)
                     }
-                    Field::CurrentTeamId => case_queue.or(task_owner).and_then(|f| f.current_team),
+                    Field::CurrentTeamId => case_queue
+                        .or(task_owner)
+                        .and_then(|f| f.current_team)
+                        .or_else(|| match overdue?.owner() {
+                            TaskOwner::Team(team) => Some(team.as_str()),
+                            TaskOwner::Actor(_) => None,
+                        }),
                     Field::ImportOutcome => import.map(|f| f.outcome),
                     Field::SourceVersion
                     | Field::PreviousHealthScore
@@ -623,16 +659,25 @@ impl AutomationRule {
                         Field::PreviousQueueId | Field::CurrentQueueId => {
                             self.trigger != AutomationTrigger::CaseAssignmentChanged
                         }
-                        Field::PreviousOwnerKind | Field::CurrentOwnerKind => {
+                        Field::SourceTaskPriority => self.trigger != AutomationTrigger::TaskOverdue,
+                        Field::PreviousOwnerKind => {
                             self.trigger != AutomationTrigger::TaskAssignmentChanged
                         }
-                        Field::PreviousAssigneeId
-                        | Field::CurrentAssigneeId
-                        | Field::PreviousTeamId
-                        | Field::CurrentTeamId => !matches!(
+                        Field::CurrentOwnerKind => !matches!(
+                            self.trigger,
+                            AutomationTrigger::TaskAssignmentChanged
+                                | AutomationTrigger::TaskOverdue
+                        ),
+                        Field::PreviousAssigneeId | Field::PreviousTeamId => !matches!(
                             self.trigger,
                             AutomationTrigger::CaseAssignmentChanged
                                 | AutomationTrigger::TaskAssignmentChanged
+                        ),
+                        Field::CurrentAssigneeId | Field::CurrentTeamId => !matches!(
+                            self.trigger,
+                            AutomationTrigger::CaseAssignmentChanged
+                                | AutomationTrigger::TaskAssignmentChanged
+                                | AutomationTrigger::TaskOverdue
                         ),
                     }
                 })
@@ -905,7 +950,7 @@ impl AutomationRule {
                     task.version(),
                     account.resource_id.clone(),
                     deal_id,
-                    None,
+                    Some(SourceChangeFacts::Overdue(task)),
                 )
             }
         };
@@ -1151,6 +1196,63 @@ mod tests {
             .unwrap();
         assert_ne!(first.idempotency_key, revised_plan.idempotency_key);
         assert_ne!(first.task_id, revised_plan.task_id);
+    }
+
+    #[test]
+    fn overdue_priority_and_current_owner_use_original_task_facts() {
+        let mut rule = rule(AutomationTrigger::TaskOverdue);
+        let source = task();
+        let predicate = |field, value: &str| ConditionPredicate {
+            field,
+            operator: ConditionOperator::Equal,
+            text_operand: Some(value.into()),
+            integer_operand: None,
+            negate: false,
+        };
+        let conditions = |predicates| RuleConditions {
+            any_of: vec![ConditionGroup {
+                all_of: predicates,
+                source: None,
+            }],
+        };
+        let evaluate = |rule: &AutomationRule| {
+            rule.plan(
+                AutomationSource::TaskOverdue {
+                    task: &source,
+                    generated_by_automation: false,
+                },
+                10,
+            )
+            .unwrap()
+            .unwrap()
+            .condition_outcome
+        };
+        rule.conditions = Some(conditions(vec![
+            predicate(ConditionField::SourceTaskPriority, "normal"),
+            predicate(ConditionField::CurrentOwnerKind, "actor"),
+            predicate(ConditionField::CurrentAssigneeId, "alice"),
+        ]));
+        assert_eq!(evaluate(&rule), ConditionOutcome::Matched);
+        rule.conditions = Some(conditions(vec![predicate(
+            ConditionField::SourceTaskPriority,
+            "urgent",
+        )]));
+        assert_eq!(evaluate(&rule), ConditionOutcome::False);
+        rule.conditions = Some(conditions(vec![predicate(
+            ConditionField::CurrentTeamId,
+            "team-one",
+        )]));
+        assert_eq!(evaluate(&rule), ConditionOutcome::Unknown);
+        rule.conditions = Some(conditions(vec![predicate(
+            ConditionField::PreviousAssigneeId,
+            "alice",
+        )]));
+        assert!(rule.validate().is_err());
+        rule.conditions = Some(conditions(vec![predicate(
+            ConditionField::SourceTaskPriority,
+            "invented",
+        )]));
+        assert!(rule.validate().is_err());
     }
 
     #[test]

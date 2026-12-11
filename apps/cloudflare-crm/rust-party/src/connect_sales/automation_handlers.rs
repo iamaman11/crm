@@ -1031,6 +1031,9 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_IMPORT_CHECKPOINT,
                     ) => ConditionField::ImportCheckpoint,
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_PRIORITY,
+                    ) => ConditionField::SourceTaskPriority,
                     _ => return Err(invalid()),
                 };
                 let operator = match predicate.operator {
@@ -1151,6 +1154,9 @@ impl AutomationV2Service {
                                     }
                                     ConditionField::CurrentOwnerKind => {
                                         Field::AUTOMATION_CONDITION_FIELD_CURRENT_OWNER_KIND
+                                    }
+                                    ConditionField::SourceTaskPriority => {
+                                        Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_PRIORITY
                                     }
                                     ConditionField::PreviousAssigneeId => {
                                         Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_ASSIGNEE_ID

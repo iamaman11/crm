@@ -15,6 +15,10 @@ import {AccountPicker} from "./Pickers";
 // are never translated or reinterpreted.
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Команда":["Team","Zespół"],
+  "Приоритет исходной задачи":["Source task priority","Priorytet zadania źródłowego"],
+  "Текущий тип владельца":["Current owner type","Bieżący typ właściciela"],
+  "Текущий сотрудник (ID)":["Current staff member (ID)","Bieżący pracownik (ID)"],
+  "Текущая команда (ID)":["Current team (ID)","Bieżący zespół (ID)"],
   "Недоступный исполнитель":["Unavailable assignee","Niedostępny wykonawca"],
   "Назначить сотруднику или команде":["Assign to staff or team","Przypisz pracownikowi lub zespołowi"],
   "Выберите исполнителя":["Select assignee","Wybierz wykonawcę"],
@@ -604,6 +608,7 @@ const conditionFieldLabels:Partial<Record<Field,string>>={
   [Field.IMPORT_OUTCOME]:"Итог импорта",[Field.IMPORT_SUCCEEDED_ROWS]:"Успешные строки",
   [Field.IMPORT_INVALID_ROWS]:"Отклонённые строки",[Field.IMPORT_TOTAL_ROWS]:"Всего строк",
   [Field.IMPORT_CHECKPOINT]:"Обработано строк",
+  [Field.SOURCE_TASK_PRIORITY]:"Приоритет исходной задачи",
 };
 function conditionDescription(field:Field,operator:Op,value:string,negate:boolean,locale="ru-RU"){
   const tr=(source:string)=>processText(locale,source);
@@ -1732,6 +1737,12 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                       <option value={Field.PREVIOUS_QUEUE_ID}>{tr("Предыдущая очередь обращения")}</option>
                       <option value={Field.CURRENT_QUEUE_ID}>{tr("Новая очередь обращения")}</option>
                     </>}
+                    {trigger===AutomationTrigger.TASK_OVERDUE&&<>
+                      <option value={Field.SOURCE_TASK_PRIORITY}>{tr("Приоритет исходной задачи")}</option>
+                      <option value={Field.CURRENT_OWNER_KIND}>{tr("Текущий тип владельца")}</option>
+                      <option value={Field.CURRENT_ASSIGNEE_ID}>{tr("Текущий сотрудник (ID)")}</option>
+                      <option value={Field.CURRENT_TEAM_ID}>{tr("Текущая команда (ID)")}</option>
+                    </>}
                     {trigger===AutomationTrigger.TASK_ASSIGNMENT_CHANGED&&<>
                       <option value={Field.PREVIOUS_OWNER_KIND}>{tr("Предыдущий тип владельца (actor / team)")}</option>
                       <option value={Field.CURRENT_OWNER_KIND}>{tr("Новый тип владельца (actor / team)")}</option>
@@ -1756,6 +1767,12 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                   </SelectField>
                   {!presence(predicate.operator)&&(predicate.field===Field.ACCOUNT_ID?
                     <AccountPicker label={tr("Клиент условия")} required={false} value={predicate.value} onSelect={id=>update({value:id})}/>:
+                    predicate.field===Field.SOURCE_TASK_PRIORITY?
+                    <SelectField label={tr("Значение условия")} value={predicate.value} onChange={event=>update({value:event.target.value})}>
+                      <option value="">{tr("Значение не задано")}</option>
+                      {([["low",TaskPriority.LOW],["normal",TaskPriority.NORMAL],["high",TaskPriority.HIGH],["urgent",TaskPriority.URGENT]] as const).map(([code,priority])=>
+                        <option key={code} value={code}>{tr(actionPriorityLabel(priority))}</option>)}
+                    </SelectField>:
                     <TextField label={tr("Значение условия")} value={predicate.value}
                       onChange={event=>update({value:event.target.value})}/> )}
                   <label><input type="checkbox" checked={predicate.negate} onChange={event=>update({negate:event.target.checked})}/>{tr("НЕ")}</label>
