@@ -804,3 +804,26 @@ CREATE TRIGGER crm_privacy_source_disposition_apply
   json_extract(e.value,'$.row_id'),datetime('now'),NEW.request_id,NEW.actor
  FROM json_each(NEW.source_rows_state) x JOIN json_each(x.value,'$.jobs') j JOIN json_each(j.value,'$.rows') e;
  END;
+
+-- C273: an ordinary immutable Note keeps its original owner. Recheck the
+-- active human actor/recipient and exact root scope in the same INSERT.
+CREATE TRIGGER crm_activity_note_collaboration_guard
+ BEFORE INSERT ON crm_activity_interactions
+ WHEN json_extract(NEW.state,'$.collaboration') IS NOT NULL BEGIN
+ SELECT CASE WHEN json_extract(NEW.state,'$.kind') IS NOT 'note'
+  OR json_extract(NEW.state,'$.telegram_source') IS NOT NULL
+  OR NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
+   AND u.email=NEW.actor AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%')
+  OR (COALESCE(json_extract(NEW.state,'$.collaboration.reply_to_id'),'')=''
+   AND COALESCE(json_extract(NEW.state,'$.collaboration.mentioned_member'),'')='')
+  OR (COALESCE(json_extract(NEW.state,'$.collaboration.mentioned_member'),'')<>''
+   AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.active=1
+    AND u.email=json_extract(NEW.state,'$.collaboration.mentioned_member') AND u.email NOT LIKE 'service:%'))
+  OR (COALESCE(json_extract(NEW.state,'$.collaboration.reply_to_id'),'')<>''
+   AND NOT EXISTS(SELECT 1 FROM crm_activity_interactions p WHERE p.tenant=NEW.tenant
+    AND p.id=json_extract(NEW.state,'$.collaboration.reply_to_id') AND p.id<>NEW.id
+    AND p.account_id=NEW.account_id AND p.deal_id IS NEW.deal_id
+    AND json_extract(p.state,'$.kind')='note'
+    AND COALESCE(json_extract(p.state,'$.collaboration.reply_to_id'),'')=''))
+ THEN RAISE(ABORT,'ACTIVITIES_NOTE_COLLABORATION_GUARD') END;
+END;

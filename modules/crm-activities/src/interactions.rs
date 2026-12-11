@@ -23,6 +23,13 @@ pub struct TelegramInteractionSource {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct NoteCollaboration {
+    pub reply_to_id: String,
+    pub mentioned_member: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Interaction {
     pub interaction_id: String,
     pub account_id: String,
@@ -35,6 +42,8 @@ pub struct Interaction {
     pub version: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telegram_source: Option<TelegramInteractionSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collaboration: Option<NoteCollaboration>,
 }
 
 pub struct CreateInteraction {
@@ -100,7 +109,42 @@ impl Interaction {
             recorded_at_nanos,
             version: 1,
             telegram_source: None,
+            collaboration: None,
         })
+    }
+
+    pub fn with_collaboration(
+        mut self,
+        collaboration: Option<NoteCollaboration>,
+    ) -> Result<Self, SdkError> {
+        if let Some(value) = &collaboration {
+            if self.kind != InteractionKind::Note
+                || self.telegram_source.is_some()
+                || (value.reply_to_id.is_empty() && value.mentioned_member.is_empty())
+                || value.reply_to_id == self.interaction_id
+            {
+                return Err(invalid("ACTIVITIES_NOTE_COLLABORATION_INVALID"));
+            }
+            if !value.reply_to_id.is_empty() {
+                validate_identifier(&value.reply_to_id)?;
+            }
+            let member = &value.mentioned_member;
+            if !member.is_empty()
+                && (member.len() > 254
+                    || !member.contains('@')
+                    || member.starts_with('@')
+                    || member.ends_with('@')
+                    || member.starts_with("service:")
+                    || member.chars().any(char::is_whitespace)
+                    || member.contains('/')
+                    || member.contains('\\')
+                    || member != &member.to_lowercase())
+            {
+                return Err(invalid("ACTIVITIES_NOTE_MENTION_INVALID"));
+            }
+        }
+        self.collaboration = collaboration;
+        Ok(self)
     }
 
     /// Only the trusted Communications projection supplies provider evidence.
@@ -175,7 +219,10 @@ impl Interaction {
             text: self.text.clone(),
             occurred_at_nanos: self.occurred_at_nanos,
         };
-        if *self != Self::create(input, &self.author, self.recorded_at_nanos)? || self.version != 1
+        if *self
+            != Self::create(input, &self.author, self.recorded_at_nanos)?
+                .with_collaboration(self.collaboration.clone())?
+            || self.version != 1
         {
             return Err(invalid("ACTIVITIES_INTERACTION_STATE_INVALID"));
         }

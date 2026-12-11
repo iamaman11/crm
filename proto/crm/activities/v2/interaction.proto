@@ -22,6 +22,14 @@ message TelegramInteractionSource {
   bool inbound = 4;
 }
 
+// An internal Note in the existing Account/Deal history. The recipient is
+// an explicit eligible human mention, not a new access grant. Replies refer
+// to the original root Note in the same scope (one level, no recursive tree).
+message NoteCollaboration {
+  string reply_to_id = 1;
+  string mentioned_member = 2;
+}
+
 message Interaction {
   string interaction_id = 1;
   string account_id = 2;
@@ -33,6 +41,7 @@ message Interaction {
   google.protobuf.Timestamp recorded_at = 8;
   int64 version = 9;
   TelegramInteractionSource telegram_source = 10;
+  NoteCollaboration collaboration = 11;
 }
 
 message CreateInteractionRequest {
@@ -44,6 +53,7 @@ message CreateInteractionRequest {
   string text = 5;
   google.protobuf.Timestamp occurred_at = 6;
   crm.core.v2.MutationPrecondition precondition = 7;
+  NoteCollaboration collaboration = 8;
 }
 
 message CreateInteractionResponse {
@@ -69,6 +79,10 @@ message ListInteractionsRequest {
   // SK-06: request recent events across this authorized tenant only.
   // Require an empty account_id and deal_id when true.
   bool recent_across_accounts = 4;
+  // Only mentions of the signed human. Requires recent_across_accounts.
+  bool mentioned_to_me = 5;
+  // Root Note and its direct replies, checked in the exact Account/Deal.
+  string thread_root_id = 6;
 }
 
 message ListInteractionsResponse {

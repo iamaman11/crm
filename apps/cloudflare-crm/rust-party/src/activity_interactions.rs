@@ -4,7 +4,9 @@
 use super::{access, bind, now_nanos};
 use crate::d1_write::{self, Confirmation, Receipt, WriteResult, rejected};
 use crate::diagnostics::{MutationFailure, ReceiptUncertainty};
-use crm_activities::interactions::{CreateInteraction, Interaction};
+use crm_activities::interactions::{
+    CreateInteraction, Interaction, InteractionKind, NoteCollaboration,
+};
 use crm_module_sdk::ErrorCategory;
 use serde::Deserialize;
 use serde_json::json;
@@ -76,6 +78,7 @@ fn replay(row: Receipt, digest: &str, id: &str) -> WriteResult<Saved> {
 
 pub(super) async fn create(
     input: CreateInteraction,
+    collaboration: Option<NoteCollaboration>,
     key: &str,
     db: &D1Database,
     actor: &access::Actor,
@@ -88,20 +91,28 @@ pub(super) async fn create(
             ErrorCategory::InvalidArgument,
         ));
     }
+    let mut intent = json!([
+        "create_interaction",
+        &input.interaction_id,
+        &input.account_id,
+        &input.deal_id,
+        input.kind,
+        &input.text,
+        input.occurred_at_nanos,
+        &actor.identity,
+    ]);
+    if let Some(value) = &collaboration {
+        // Preserve the exact digest of existing ordinary Interaction intents.
+        intent
+            .as_array_mut()
+            .ok_or_else(|| uncertain(worker::Error::RustError("Invalid Interaction intent".into())))?
+            .push(json!(value));
+    }
     let digest = format!(
         "{:x}",
         Sha256::digest(
-            serde_json::to_vec(&json!([
-                "create_interaction",
-                &input.interaction_id,
-                &input.account_id,
-                &input.deal_id,
-                input.kind,
-                &input.text,
-                input.occurred_at_nanos,
-                &actor.identity,
-            ]))
-            .map_err(|e| uncertain(worker::Error::RustError(e.to_string())))?
+            serde_json::to_vec(&intent)
+                .map_err(|e| uncertain(worker::Error::RustError(e.to_string())))?
         )
     );
     if let Some(prior) = receipt(db, tenant, key).await.map_err(uncertain)? {
@@ -109,6 +120,7 @@ pub(super) async fn create(
     }
 
     let item = Interaction::create(input, &actor.identity, now_nanos())
+        .and_then(|item| item.with_collaboration(collaboration))
         .map_err(|error| rejected(error.code, ErrorCategory::InvalidArgument))?;
     let account = bind(
         db,
@@ -156,6 +168,41 @@ pub(super) async fn create(
                 ));
             }
             _ => {}
+        }
+    }
+
+    if let Some(value) = &item.collaboration {
+        if actor.role != "admin" || super::access_members::email(&actor.identity).is_err() {
+            return Err(rejected(
+                "ACTIVITIES_NOTE_HUMAN_ADMIN_REQUIRED",
+                ErrorCategory::Authorization,
+            ));
+        }
+        if !value.mentioned_member.is_empty()
+            && !super::access_members::valid_assignee(db, tenant, &value.mentioned_member)
+                .await
+                .map_err(uncertain)?
+        {
+            return Err(rejected(
+                "ACTIVITIES_NOTE_MENTION_NOT_ELIGIBLE",
+                ErrorCategory::InvalidArgument,
+            ));
+        }
+        if !value.reply_to_id.is_empty() {
+            let root = get_visible(db, actor, &value.reply_to_id)
+                .await
+                .map_err(uncertain)?
+                .ok_or_else(|| rejected("ACTIVITIES_NOTE_ROOT_NOT_FOUND", ErrorCategory::NotFound))?;
+            if root.kind != InteractionKind::Note
+                || root.account_id != item.account_id
+                || root.deal_id != item.deal_id
+                || root.collaboration.as_ref().is_some_and(|c| !c.reply_to_id.is_empty())
+            {
+                return Err(rejected(
+                    "ACTIVITIES_NOTE_ROOT_SCOPE_INVALID",
+                    ErrorCategory::InvalidArgument,
+                ));
+            }
         }
     }
 
@@ -221,14 +268,26 @@ pub(super) async fn get_visible(
     .transpose()
 }
 
+pub(super) struct ListScope<'a> {
+    pub account_id: &'a str,
+    pub deal_id: &'a str,
+    pub mentioned_to_me: bool,
+    pub thread_root_id: &'a str,
+}
+
 pub(super) async fn list(
     db: &D1Database,
     actor: &access::Actor,
-    account_id: &str,
-    deal_id: &str,
+    scope: ListScope<'_>,
     cursor: &str,
     size: usize,
 ) -> Result<(Vec<Interaction>, Option<String>, Vec<(String, String)>)> {
+    let ListScope {
+        account_id,
+        deal_id,
+        mentioned_to_me,
+        thread_root_id,
+    } = scope;
     let (after_time, after_id) = if cursor.is_empty() {
         (String::new(), String::new())
     } else {
@@ -253,6 +312,8 @@ pub(super) async fn list(
             "WHERE a.tenant=i.tenant AND a.id=i.account_id) AS account_name ",
             "FROM crm_activity_interactions AS i ",
             "WHERE i.tenant=? AND {} AND (?='' OR i.account_id=?) AND (?='' OR i.deal_id=?) ",
+            "AND (?=0 OR json_extract(i.state,'$.collaboration.mentioned_member')=?) ",
+            "AND (?='' OR i.id=? OR json_extract(i.state,'$.collaboration.reply_to_id')=?) ",
             "AND (?='' OR i.occurred_at_key<? OR (i.occurred_at_key=? AND i.id<?)) ",
             "ORDER BY i.occurred_at_key DESC,i.id DESC LIMIT ?"
         ),
@@ -268,6 +329,11 @@ pub(super) async fn list(
             JsValue::from_str(account_id),
             JsValue::from_str(deal_id),
             JsValue::from_str(deal_id),
+            JsValue::from_f64(if mentioned_to_me { 1.0 } else { 0.0 }),
+            JsValue::from_str(&actor.identity),
+            JsValue::from_str(thread_root_id),
+            JsValue::from_str(thread_root_id),
+            JsValue::from_str(thread_root_id),
             JsValue::from_str(&after_time),
             JsValue::from_str(&after_time),
             JsValue::from_str(&after_time),

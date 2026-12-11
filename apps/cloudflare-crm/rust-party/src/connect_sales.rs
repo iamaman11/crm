@@ -1830,6 +1830,15 @@ impl InteractionV2Service {
                     ..Default::default()
                 })
                 .into(),
+            collaboration: item
+                .collaboration
+                .as_ref()
+                .map(|value| interaction_wire::NoteCollaboration {
+                    reply_to_id: value.reply_to_id.clone(),
+                    mentioned_member: value.mentioned_member.clone(),
+                    ..Default::default()
+                })
+                .into(),
             text: item.text.clone(),
             author: item.author.clone(),
             occurred_at: Some(ContactPointV2Service::timestamp(item.occurred_at_nanos)).into(),

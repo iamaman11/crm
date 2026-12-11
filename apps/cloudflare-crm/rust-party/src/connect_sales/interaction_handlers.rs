@@ -31,6 +31,22 @@ impl interaction_wire::InteractionService for InteractionV2Service {
         let occurred = input.occurred_at.as_option().ok_or_else(|| {
             ConnectError::invalid_argument("ACTIVITIES_INTERACTION_TIME_REQUIRED")
         })?;
+        let collaboration = input
+            .collaboration
+            .as_option()
+            .map(|value| {
+                let member = if value.mentioned_member.is_empty() {
+                    String::new()
+                } else {
+                    access_members::email(&value.mentioned_member)
+                        .map_err(|e| e.connect("CreateInteraction", &self.request_id))?
+                };
+                Ok::<_, ConnectError>(crm_activities::interactions::NoteCollaboration {
+                    reply_to_id: value.reply_to_id.clone(),
+                    mentioned_member: member,
+                })
+            })
+            .transpose()?;
         let saved = interactions::create(
             crm_activities::interactions::CreateInteraction {
                 interaction_id: input.interaction_id,
@@ -44,6 +60,7 @@ impl interaction_wire::InteractionService for InteractionV2Service {
                 text: input.text,
                 occurred_at_nanos: ContactPointV2Service::nanos(occurred)?,
             },
+            collaboration,
             &key,
             &self.d1()?,
             &self.actor,
@@ -147,11 +164,45 @@ impl interaction_wire::InteractionService for InteractionV2Service {
                 return Err(ConnectError::invalid_argument("INVALID_INTERACTION_CURSOR"));
             }
         }
+        if input.mentioned_to_me
+            && (!input.recent_across_accounts
+                || access_members::email(&self.actor.identity).is_err())
+        {
+            return Err(ConnectError::invalid_argument(
+                "ACTIVITIES_NOTE_MENTION_SCOPE_INVALID",
+            ));
+        }
+        if !input.thread_root_id.is_empty() {
+            crm_activities::interactions::validate_identifier(&input.thread_root_id)
+                .map_err(|_| ConnectError::invalid_argument("ACTIVITIES_NOTE_ROOT_INVALID"))?;
+            if input.recent_across_accounts {
+                return Err(ConnectError::invalid_argument(
+                    "ACTIVITIES_NOTE_ROOT_SCOPE_INVALID",
+                ));
+            }
+            let root = interactions::get_visible(&self.d1()?, &self.actor, &input.thread_root_id)
+                .await
+                .map_err(|error| crate::diagnostics::read_error(&self.request_id, &error))?
+                .ok_or_else(|| ConnectError::not_found("ACTIVITIES_NOTE_ROOT_NOT_FOUND"))?;
+            if root.kind != crm_activities::interactions::InteractionKind::Note
+                || root.account_id != input.account_id
+                || root.deal_id.as_deref().unwrap_or_default() != input.deal_id
+                || root.collaboration.as_ref().is_some_and(|value| !value.reply_to_id.is_empty())
+            {
+                return Err(ConnectError::invalid_argument(
+                    "ACTIVITIES_NOTE_ROOT_SCOPE_INVALID",
+                ));
+            }
+        }
         let (items, next, account_names) = interactions::list(
             &self.d1()?,
             &self.actor,
-            &input.account_id,
-            &input.deal_id,
+            interactions::ListScope {
+                account_id: &input.account_id,
+                deal_id: &input.deal_id,
+                mentioned_to_me: input.mentioned_to_me,
+                thread_root_id: &input.thread_root_id,
+            },
             &input.page.page_token,
             size as usize,
         )
