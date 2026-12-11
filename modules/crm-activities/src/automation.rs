@@ -68,6 +68,8 @@ pub enum ConditionField {
     ImportTotalRows,
     ImportCheckpoint,
     SourceTaskPriority,
+    InteractionKind,
+    TelegramDirection,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -166,6 +168,7 @@ enum SourceChangeFacts<'a> {
     TaskOwner(AssignmentChangeFacts<'a>),
     Import(ImportResultFacts<'a>),
     Overdue(&'a Task),
+    Interaction(&'a Interaction),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -224,6 +227,17 @@ impl ConditionPredicate {
             (Field::PreviousStatus | Field::CurrentStatus, Op::Equal | Op::NotEqual) => {
                 self.integer_operand.is_none()
                     && matches!(self.text_operand.as_deref(), Some("open" | "won" | "lost"))
+            }
+            (Field::InteractionKind, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && matches!(
+                        self.text_operand.as_deref(),
+                        Some("call" | "meeting" | "note" | "telegram")
+                    )
+            }
+            (Field::TelegramDirection, Op::Equal | Op::NotEqual) => {
+                self.integer_operand.is_none()
+                    && matches!(self.text_operand.as_deref(), Some("inbound" | "outbound"))
             }
             (Field::SourceTaskPriority, Op::Equal | Op::NotEqual) => {
                 self.integer_operand.is_none()
@@ -315,6 +329,10 @@ impl ConditionPredicate {
             Some(SourceChangeFacts::Overdue(task)) => Some(task),
             _ => None,
         };
+        let interaction = match change {
+            Some(SourceChangeFacts::Interaction(item)) => Some(item),
+            _ => None,
+        };
         let import = match change {
             Some(SourceChangeFacts::Import(facts)) => Some(facts),
             _ => None,
@@ -371,6 +389,15 @@ impl ConditionPredicate {
                             TaskOwner::Team(_) => "team",
                         })
                     }),
+                    Field::InteractionKind => interaction.map(|item| match item.kind {
+                        crate::interactions::InteractionKind::Call => "call",
+                        crate::interactions::InteractionKind::Meeting => "meeting",
+                        crate::interactions::InteractionKind::Note => "note",
+                        crate::interactions::InteractionKind::Telegram => "telegram",
+                    }),
+                    Field::TelegramDirection => interaction
+                        .and_then(|item| item.telegram_source.as_ref())
+                        .map(|source| if source.inbound { "inbound" } else { "outbound" }),
                     Field::SourceTaskPriority => overdue.map(|task| match task.priority() {
                         TaskPriority::Low => "low",
                         TaskPriority::Normal => "normal",
@@ -657,6 +684,9 @@ impl AutomationRule {
                         Field::PreviousQueueId | Field::CurrentQueueId => {
                             self.trigger != AutomationTrigger::CaseAssignmentChanged
                         }
+                        Field::InteractionKind | Field::TelegramDirection => {
+                            self.trigger != AutomationTrigger::InteractionCreated
+                        }
                         Field::SourceTaskPriority => self.trigger != AutomationTrigger::TaskOverdue,
                         Field::PreviousOwnerKind => {
                             self.trigger != AutomationTrigger::TaskAssignmentChanged
@@ -725,7 +755,7 @@ impl AutomationRule {
                     interaction.version,
                     interaction.account_id.clone(),
                     interaction.deal_id.clone(),
-                    None,
+                    Some(SourceChangeFacts::Interaction(interaction)),
                 )
             }
             AutomationSource::DealCreated {
@@ -1077,6 +1107,85 @@ mod tests {
         assert_ne!(plan.task_id, next.task_id);
         assert_ne!(plan.idempotency_key, next.idempotency_key);
         assert_ne!(plan.subject, next.subject);
+    }
+
+    #[test]
+    fn interaction_predicates_use_verified_kind_and_optional_direction() {
+        let call = interaction();
+        let telegram = |inbound| {
+            Interaction::telegram(
+                "telegram-interaction".into(),
+                "account-1".into(),
+                crate::interactions::TelegramInteractionSource {
+                    conversation_id: "conversation-1".into(),
+                    message_id: "message-1".into(),
+                    provider_sender_id: 42,
+                    inbound,
+                },
+                if inbound { None } else { Some("alice") },
+                10,
+                20,
+            )
+            .unwrap()
+        };
+        let inbound = telegram(true);
+        let outbound = telegram(false);
+        let mut rule = rule(AutomationTrigger::InteractionCreated);
+        for (field, operand, negate, expected) in [
+            (
+                ConditionField::InteractionKind,
+                "call",
+                false,
+                [
+                    ConditionOutcome::Matched,
+                    ConditionOutcome::False,
+                    ConditionOutcome::False,
+                ],
+            ),
+            (
+                ConditionField::TelegramDirection,
+                "inbound",
+                false,
+                [
+                    ConditionOutcome::Unknown,
+                    ConditionOutcome::Matched,
+                    ConditionOutcome::False,
+                ],
+            ),
+            (
+                ConditionField::TelegramDirection,
+                "inbound",
+                true,
+                [
+                    ConditionOutcome::Unknown,
+                    ConditionOutcome::False,
+                    ConditionOutcome::Matched,
+                ],
+            ),
+        ] {
+            rule.conditions = Some(RuleConditions {
+                any_of: vec![ConditionGroup {
+                    source: None,
+                    all_of: vec![ConditionPredicate {
+                        field,
+                        operator: ConditionOperator::Equal,
+                        text_operand: Some(operand.into()),
+                        integer_operand: None,
+                        negate,
+                    }],
+                }],
+            });
+            for (source, outcome) in [&call, &inbound, &outbound].into_iter().zip(expected) {
+                let plan = rule
+                    .plan(AutomationSource::InteractionCreated(source), 20)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(plan.condition_outcome, outcome);
+                assert_eq!(plan.condition_evidence, vec![vec![outcome]]);
+            }
+        }
+        rule.trigger = AutomationTrigger::DealCreated;
+        assert!(rule.validate().is_err());
     }
 
     #[test]

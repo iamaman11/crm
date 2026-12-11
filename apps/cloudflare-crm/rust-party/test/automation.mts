@@ -1783,6 +1783,43 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w8-automation-conditions",result:"PASS",predicate_evidence:true,all_predicates_evaluated:true,evidence_reload:true,typed_operands:true,
      durable_no_action:true,unknown_negation:true,source_replay:true,viewer_readback:true}));
 
+   // Interaction predicates use original immutable facts, not a second evaluator.
+   const interactionPredicateCases=[
+     ["call",AutomationConditionField.INTERACTION_KIND,"call",false,1,2,1],
+     ["meeting",AutomationConditionField.INTERACTION_KIND,"meeting",false,2,4,0],
+     ["direction",AutomationConditionField.TELEGRAM_DIRECTION,"inbound",true,3,4,0]
+   ] as const;
+   for(const [label,field,textOperand,negate,outcome,status,attempts] of interactionPredicateCases){
+     const ruleId="w10-interaction-"+label+"-"+suffix;
+     const candidate={...baseRule,ruleId,trigger:AutomationTrigger.INTERACTION_CREATED,
+       conditions:{anyOf:[{allOf:[{field,operator:AutomationConditionOperator.EQUAL,textOperand,negate}]}]}};
+     assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
+       baseVersion:0n,candidate:{...candidate,trigger:AutomationTrigger.DEAL_CREATED}
+     })).status,400);
+     assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{
+       baseVersion:0n,candidate:{...candidate,conditions:{anyOf:[{allOf:[{field,operator:AutomationConditionOperator.EQUAL,textOperand:"invalid"}]}]}}
+     })).status,400);
+     const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...candidate,precondition:key("interaction-rule-"+label)});
+     assert.equal(published.status,200,formatRpcFailure(published));
+     const before=await simulationCounts(),query={ruleId,version:1n,interactionId:sourceId};
+     const preview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,query);
+     assert.equal(preview.status,200,formatRpcFailure(preview));
+     assert.equal(preview.body.conditionOutcome,outcome);
+     assert.equal(preview.body.actionPlanned,outcome===1);
+     assert.equal((await fixtureRpcError(dispatch,automation.simulateAutomationRule,tenantB,query)).status,404);
+     assert.deepEqual(await simulationCounts(),before);
+     const request={ruleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("interaction-run-"+label)};
+     assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,viewer,request)).status,403);
+     const executed=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
+     assert.equal(executed.status,200,formatRpcFailure(executed));
+     const run=executed.body.run;assert.ok(run);
+     assert.equal(run.status,status);assert.equal(run.attemptCount,BigInt(attempts));
+     assert.equal(run.taskId,preview.body.taskId);
+     assert.deepEqual(run.conditionEvidence,preview.body.conditionEvidence);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",run.taskId))[0]?.n,attempts);
+     assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request)).body.receipt?.replayed,true);
+   }
+
    // Empty tenants must not delay a signed Deal/Task effect. Then turn
    // these local-only fixtures into active-rule tenants to cross a real page.
    const prefix="000-w8-cursor-"+suffix+"-";

@@ -29,6 +29,14 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Сбросить поиск запуска":["Clear run search","Wyczyść wyszukiwanie uruchomienia"],
   "Поиск по точному ID:":["Exact ID search:","Wyszukiwanie według dokładnego ID:"],
   "Приоритет исходной задачи":["Source task priority","Priorytet zadania źródłowego"],
+  "Тип взаимодействия":["Interaction type","Typ interakcji"],
+  "Направление Telegram":["Telegram direction","Kierunek Telegram"],
+  "Звонок":["Call","Rozmowa"],
+  "Встреча":["Meeting","Spotkanie"],
+  "Заметка":["Note","Notatka"],
+  "Входящее сообщение":["Inbound message","Wiadomość przychodząca"],
+  "Исходящее сообщение":["Outbound message","Wiadomość wychodząca"],
+  "Для взаимодействия без Telegram направление неизвестно.":["For a non-Telegram interaction, direction is unknown.","Dla interakcji bez Telegram kierunek jest nieznany."],
   "Текущий тип владельца":["Current owner type","Bieżący typ właściciela"],
   "Текущий сотрудник (ID)":["Current staff member (ID)","Bieżący pracownik (ID)"],
   "Текущая команда (ID)":["Current team (ID)","Bieżący zespół (ID)"],
@@ -622,6 +630,7 @@ const conditionFieldLabels:Partial<Record<Field,string>>={
   [Field.IMPORT_INVALID_ROWS]:"Отклонённые строки",[Field.IMPORT_TOTAL_ROWS]:"Всего строк",
   [Field.IMPORT_CHECKPOINT]:"Обработано строк",
   [Field.SOURCE_TASK_PRIORITY]:"Приоритет исходной задачи",
+  [Field.INTERACTION_KIND]:"Тип взаимодействия",[Field.TELEGRAM_DIRECTION]:"Направление Telegram",
 };
 function conditionDescription(field:Field,operator:Op,value:string,negate:boolean,locale="ru-RU"){
   const tr=(source:string)=>processText(locale,source);
@@ -1790,6 +1799,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                       <option value={Field.PREVIOUS_QUEUE_ID}>{tr("Предыдущая очередь обращения")}</option>
                       <option value={Field.CURRENT_QUEUE_ID}>{tr("Новая очередь обращения")}</option>
                     </>}
+                    {trigger===AutomationTrigger.INTERACTION_CREATED&&<>
+                      <option value={Field.INTERACTION_KIND}>{tr("Тип взаимодействия")}</option>
+                      <option value={Field.TELEGRAM_DIRECTION}>{tr("Направление Telegram")}</option>
+                    </>}
                     {trigger===AutomationTrigger.TASK_OVERDUE&&<>
                       <option value={Field.SOURCE_TASK_PRIORITY}>{tr("Приоритет исходной задачи")}</option>
                       <option value={Field.CURRENT_OWNER_KIND}>{tr("Текущий тип владельца")}</option>
@@ -1820,6 +1833,15 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                   </SelectField>
                   {!presence(predicate.operator)&&(predicate.field===Field.ACCOUNT_ID?
                     <AccountPicker label={tr("Клиент условия")} required={false} value={predicate.value} onSelect={id=>update({value:id})}/>:
+                    predicate.field===Field.INTERACTION_KIND||predicate.field===Field.TELEGRAM_DIRECTION?
+                    <><SelectField label={tr("Значение условия")} value={predicate.value} onChange={event=>update({value:event.target.value})}>
+                      <option value="">{tr("Значение не задано")}</option>
+                      {(predicate.field===Field.INTERACTION_KIND?
+                        ([["call","Звонок"],["meeting","Встреча"],["note","Заметка"],["telegram","Telegram"]] as const):
+                        ([["inbound","Входящее сообщение"],["outbound","Исходящее сообщение"]] as const)).map(([code,label])=>
+                        <option key={code} value={code}>{tr(label)}</option>)}
+                    </SelectField>
+                    {predicate.field===Field.TELEGRAM_DIRECTION&&<p>{tr("Для взаимодействия без Telegram направление неизвестно.")}</p>}</>:
                     predicate.field===Field.SOURCE_TASK_PRIORITY?
                     <SelectField label={tr("Значение условия")} value={predicate.value} onChange={event=>update({value:event.target.value})}>
                       <option value="">{tr("Значение не задано")}</option>

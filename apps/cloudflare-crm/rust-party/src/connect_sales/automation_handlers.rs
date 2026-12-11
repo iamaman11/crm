@@ -1045,6 +1045,12 @@ impl AutomationV2Service {
                     buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_PRIORITY,
                     ) => ConditionField::SourceTaskPriority,
+                    buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_INTERACTION_KIND) => {
+                        ConditionField::InteractionKind
+                    }
+                    buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_TELEGRAM_DIRECTION,
+                    ) => ConditionField::TelegramDirection,
                     _ => return Err(invalid()),
                 };
                 let operator = match predicate.operator {
@@ -1165,6 +1171,12 @@ impl AutomationV2Service {
                                     }
                                     ConditionField::CurrentOwnerKind => {
                                         Field::AUTOMATION_CONDITION_FIELD_CURRENT_OWNER_KIND
+                                    }
+                                    ConditionField::InteractionKind => {
+                                        Field::AUTOMATION_CONDITION_FIELD_INTERACTION_KIND
+                                    }
+                                    ConditionField::TelegramDirection => {
+                                        Field::AUTOMATION_CONDITION_FIELD_TELEGRAM_DIRECTION
                                     }
                                     ConditionField::SourceTaskPriority => {
                                         Field::AUTOMATION_CONDITION_FIELD_SOURCE_TASK_PRIORITY

@@ -225,6 +225,17 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await trace.getByRole("button",{name:"Предыдущий шаг",exact:true}).click();
    await expect(trace).toContainText("Версия источника · Равно · 2: Условия не выполнены");
    checkpoint("W10 automation draft simulation and exact step-through trace matches candidate");
+   // Exercise the new typed Interaction palette on the original real Call.
+   await graph.getByRole("button",{name:"Добавить ветвь условий",exact:true}).click();
+   await groupThree.getByLabel("Факт",{exact:true}).selectOption({label:"Тип взаимодействия"});
+   await groupThree.getByLabel("Значение условия").selectOption("call");
+   await expect(graph.getByRole("list",{name:"Условия ветви 3",exact:true})).toContainText("Тип взаимодействия · Равно · call");
+   await groupThree.getByLabel("Факт",{exact:true}).selectOption({label:"Направление Telegram"});
+   await groupThree.getByLabel("Значение условия").selectOption("inbound");
+   await expect(groupThree).toContainText("Для взаимодействия без Telegram направление неизвестно.");
+   await graph.getByRole("button",{name:"Удалить ветвь 3",exact:true}).click();
+   await expect(groupThree).toHaveCount(0);
+   checkpoint("W10 typed Interaction kind and optional Telegram direction palette");
    assert.equal((await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId))[0]?.version,1);
    await mutation(page.getByRole("button",{name:"Сохранить черновик",exact:true}),AutomationService.method.saveAutomationDraft);
    const draftRegion=page.getByRole("region",{name:"Черновик правила "+autoRuleId,exact:true});
