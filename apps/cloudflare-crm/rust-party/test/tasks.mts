@@ -190,14 +190,18 @@ export async function verifyTasks({dispatch,sql,accountId,accountNextId,admin,vi
  assert.ok(completed.body.task.completedAt.seconds>0n);
  assert.equal(completed.body.task?.reminderAt,undefined);
  assert.equal(completed.body.receipt?.resourceVersion,2n);
- const historySnapshot=await taskActorSnapshot();
+ const reminderHistorySnapshot=()=>sql("SELECT "+
+   "(SELECT state FROM crm_activity_task_records WHERE tenant='tenant-a' AND id=?) AS state,"+
+   "(SELECT COUNT(*) FROM crm_activity_task_receipts) AS receipts,"+
+   "(SELECT COUNT(*) FROM crm_audit) AS audits",taskMid);
+ const historySnapshot=await reminderHistorySnapshot();
  const completedRead=(await fixtureRpc(dispatch,task.getTask,viewer,{taskId:taskMid})).body;
  assert.equal(completedRead.task?.reminderAt,undefined);
  assert.equal(completedRead.lastCompletedReminderAt?.seconds,1850000000n);
  assert.equal(completedRead.lastCompletedReminderAt?.nanos,123456789);
  assert.equal((await fixtureRpcError(dispatch,task.getTask,tenantB,{taskId:taskMid})).status,404);
  assert.equal((await fixtureRpc(dispatch,task.getTask,viewer,{taskId:taskOther})).body.lastCompletedReminderAt,undefined);
- assert.deepEqual(await taskActorSnapshot(),historySnapshot);
+ assert.deepEqual(await reminderHistorySnapshot(),historySnapshot);
  const completedReplay=await fixtureRpc(dispatch,task.completeTask,admin,taskComplete);
  assert.equal(completedReplay.status,200,formatRpcFailure(completedReplay));
  assert.equal(completedReplay.body.receipt?.replayed,true);
