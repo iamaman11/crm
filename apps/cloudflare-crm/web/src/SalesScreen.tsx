@@ -306,7 +306,9 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   };
   // A different explicit pipeline route may refer to a catalogue entry created
   // by another session while this screen stayed mounted. Re-read the same owner.
-  const pipelinesQuery=useQuery(useCallback(allPipelines,[initialPipelineId]));
+  // useQuery keys reads by loader identity. A stable imported function would
+  // keep the same identity even when useCallback dependencies change.
+  const pipelinesQuery=useQuery(useCallback((signal:AbortSignal)=>allPipelines(signal),[initialPipelineId]));
   const pipelines=pipelinesQuery.data?.pipelines??[];
   useEffect(()=>{
     if(focusedDealId||initialViewId||!pipelinesQuery.data||pipelinesQuery.stale)return;
