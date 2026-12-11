@@ -270,24 +270,120 @@ pub(super) async fn stage_timing(
     if rules.target_duration_seconds.is_none() && rules.sla_duration_seconds.is_none() {
         return Ok(None);
     }
+    timing_from_snapshot(
+        rules,
+        pipeline.version,
+        row.entered_at.as_deref(),
+        &row.evaluated_at,
+    )
+    .map(Some)
+}
+
+fn timing_from_snapshot(
+    rules: &crm_sales::StageRules,
+    catalog_version: i64,
+    entered: Option<&str>,
+    evaluated: &str,
+) -> Result<DealTiming> {
     let parse = |value: &str| {
         value
             .parse::<i64>()
             .map_err(|_| worker::Error::RustError("SALES_STAGE_TIMING_CLOCK_INVALID".into()))
     };
-    let entered_at = row.entered_at.as_deref().map(parse).transpose()?;
-    let evaluated_at = parse(&row.evaluated_at)?;
+    let entered_at = entered.map(parse).transpose()?;
+    let evaluated_at = parse(evaluated)?;
     let value = rules
         .timing(entered_at, evaluated_at)
         .map_err(|error| worker::Error::RustError(error.code))?;
-    Ok(Some(DealTiming {
-        catalog_version: pipeline.version,
+    Ok(DealTiming {
+        catalog_version,
         target_duration_seconds: rules.target_duration_seconds,
         sla_duration_seconds: rules.sla_duration_seconds,
         entered_at,
         evaluated_at,
         value,
-    }))
+    })
+}
+
+#[derive(Deserialize)]
+struct StagePageTimingRow {
+    id: String,
+    version: String,
+    catalog_version: String,
+    entered_at: Option<String>,
+    evaluated_at: String,
+}
+
+/// One bounded owner-local read for the returned open cards, never N+1 RPCs.
+/// Fence both the previously selected Deal versions and the rules revision.
+pub(super) async fn stage_page_timing(
+    db: &D1Database,
+    tenant: &str,
+    pipeline: &crm_sales::SalesPipeline,
+    stage_id: &str,
+    deals: &[Deal],
+) -> Result<Vec<(String, DealTiming)>> {
+    let Some(rules) = pipeline
+        .stage(stage_id)
+        .and_then(|stage| stage.rules.as_ref())
+    else {
+        return Ok(Vec::new());
+    };
+    if rules.target_duration_seconds.is_none() && rules.sla_duration_seconds.is_none() {
+        return Ok(Vec::new());
+    }
+    let mut expected = deals
+        .iter()
+        .filter(|deal| deal.status() == DealStatus::Open)
+        .map(|deal| (deal.deal_id().as_str().to_owned(), deal.version()))
+        .collect::<BTreeMap<_, _>>();
+    if expected.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = serde_json::to_string(&expected.keys().collect::<Vec<_>>())
+        .map_err(|_| worker::Error::RustError("SALES_STAGE_TIMING_PAGE_INVALID".into()))?;
+    let sql = "SELECT d.id,CAST(d.version AS TEXT) version,CAST(p.version AS TEXT) catalog_version, \
+        (SELECT CAST(e.occurred_at_unix_nanos AS TEXT) FROM crm_sales_deal_events e \
+         WHERE e.tenant=d.tenant AND e.deal_id=d.id AND e.action IN ('created','moved') \
+         ORDER BY e.deal_version DESC LIMIT 1) entered_at, \
+        CAST(CAST(strftime('%s','now') AS INTEGER)*1000000000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)*1000000 AS TEXT) evaluated_at \
+        FROM crm_sales_deal_records d JOIN crm_sales_pipeline_records p \
+        ON p.tenant=d.tenant AND p.id=json_extract(d.state,'$.stage.pipeline_id') \
+        WHERE d.tenant=? AND p.id=? AND json_extract(d.state,'$.stage.stage_id')=? \
+        AND d.id IN (SELECT value FROM json_each(?)) ORDER BY d.id";
+    let rows = bind(
+        db,
+        sql,
+        &[
+            JsValue::from_str(tenant),
+            JsValue::from_str(&pipeline.pipeline_id),
+            JsValue::from_str(stage_id),
+            JsValue::from_str(&ids),
+        ],
+    )?
+    .all()
+    .await?
+    .results::<StagePageTimingRow>()?;
+    let changed = || worker::Error::RustError("SALES_STAGE_TIMING_SNAPSHOT_CHANGED".into());
+    let mut timings = Vec::with_capacity(rows.len());
+    for row in rows {
+        let version = expected.remove(&row.id).ok_or_else(changed)?;
+        if row.version != version.to_string() || row.catalog_version != pipeline.version.to_string()
+        {
+            return Err(changed());
+        }
+        let timing = timing_from_snapshot(
+            rules,
+            pipeline.version,
+            row.entered_at.as_deref(),
+            &row.evaluated_at,
+        )?;
+        timings.push((row.id, timing));
+    }
+    if !expected.is_empty() {
+        return Err(changed());
+    }
+    Ok(timings)
 }
 
 async fn account_exists(db: &D1Database, tenant: &str, id: &str) -> Result<bool> {

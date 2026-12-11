@@ -763,6 +763,9 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     {!activePipeline&&pipelines.length>0&&<p>Для работы с Kanban выберите конкретную воронку. Общий обзор показывает все сделки без выбора этапа.</p>}
     {activePipeline&&<>
       <p>Перетащите открытую сделку в следующий этап. Для клавиатуры или сенсорного экрана используйте «Изменить этап» и подтвердите переход в единой форме. Суммы по валютам рассчитаны сервером по всем подходящим сделкам этапа, независимо от страницы карточек.</p>
+      <Button variant="secondary" disabled={query.busy||bulkBlocked}
+        onClick={()=>{setDetailRevision(value=>value+1);void refreshSales().catch(()=>{});}}>Обновить доску</Button>
+      <p>Сроки рассчитаны сервером на момент подтверждённого чтения. Для актуализации используйте обновление доски.</p>
       <SelectField label="Группировка карточек" value={boardGrouping} onChange={event=>{
         const next=event.target.value;
         if(next==="none"||next==="status"||next==="owner")setBoardGrouping(next);
@@ -819,7 +822,10 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
             {boardPage.currencyTotals.length===0&&<p>Суммы не указаны</p>}
           </div>}
           {boardPage&&groupBoardPage(boardPage.deals,boardGrouping,ownerChoices).map(group=>{
-            const cards=group.deals.map(d=><Card key={d.dealId} title={d.name}>
+            const cards=group.deals.map(d=>{
+              const timing=!query.busy&&!query.stale&&!query.error?
+                boardPage.stageTimings.find(entry=>entry.dealId===d.dealId)?.timing:undefined;
+              return <Card key={d.dealId} title={d.name}>
             {boardPage.dealCapabilities.find(p=>p.dealId===d.dealId)?.capabilities?.advance&&d.status===DealStatus.OPEN&&!activePipeline.archived&&
               <label><input type="checkbox" aria-label={"Выбрать сделку "+d.name} checked={bulk.selected.some(deal=>deal.dealId===d.dealId)}
                 disabled={bulk.locked||bulkBlocked||query.busy||!!query.error||(!bulk.selected.some(deal=>deal.dealId===d.dealId)&&bulk.selected.length>=MAX_BULK_SELECTION)}
@@ -847,6 +853,15 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
             {boardFields.fields.account&&<p>Клиент: <AccountPageName accountId={d.accountId} name={boardPage.accountNames[d.accountId]}/></p>}
             {boardFields.fields.closeDate&&<p>Ожидаемое закрытие: {d.expectedCloseDate?calendarDateText(d.expectedCloseDate):"Не назначено"}</p>}
             <p>{dealStatusText(d.status)} · версия {d.version.toString()}</p>
+            {timing&&<div role="group" aria-label={"Сроки этапа: "+d.name}>
+              {!timing.enteredAt?<p>История входа в этап не подтверждена</p>:<>
+                <p>Время на этапе: {timing.elapsedSeconds?.toString()??"—"} сек.</p>
+                {timing.targetDurationSeconds!==undefined&&<p>Целевой срок: {timing.targetExceeded?"превышен":"не превышен"} · {dateText(timing.targetDueAt)}</p>}
+                {timing.slaDurationSeconds!==undefined&&<p>SLA: {timing.slaBreached?"нарушен":"не нарушен"} · {dateText(timing.slaDueAt)}</p>}
+              </>}
+              <p>Проверено: {dateText(timing.evaluatedAt)}</p>
+            </div>}
+            {d.status===DealStatus.OPEN&&query.stale&&<p>Сроки не подтверждены после обновления.</p>}
             {expandedDeal!==d.dealId&&<DealActions variant="board"
               capabilities={boardPage.dealCapabilities.find(p=>p.dealId===d.dealId)?.capabilities}
               onEdit={()=>void open(d.dealId,"edit")} onAdvance={()=>void open(d.dealId,"advance")}
@@ -857,7 +872,8 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
               onAdvance={()=>void open(d.dealId,"advance")}
               onClose={()=>void open(d.dealId,"close")}
                onReopen={()=>void open(d.dealId,"reopen")}/>}
-          </Card>);
+          </Card>;
+            });
             return group.label?<div key={group.key} role="group" aria-label={group.label}>
               <h3>{group.label} · {group.deals.length} на странице</h3>{cards}
             </div>:<Fragment key={group.key}>{cards}</Fragment>;

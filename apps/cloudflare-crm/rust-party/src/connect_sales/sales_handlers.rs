@@ -96,6 +96,33 @@ mod sales_export;
 mod sales_history;
 
 impl SalesV2Service {
+    fn stage_timing_wire(timing: sales_deals::DealTiming) -> sale_wire::DealStageTiming {
+        sale_wire::DealStageTiming {
+            catalog_version: timing.catalog_version,
+            target_duration_seconds: timing.target_duration_seconds,
+            sla_duration_seconds: timing.sla_duration_seconds,
+            entered_at: timing
+                .entered_at
+                .map(ContactPointV2Service::timestamp)
+                .into(),
+            evaluated_at: Some(ContactPointV2Service::timestamp(timing.evaluated_at)).into(),
+            elapsed_seconds: timing.value.elapsed_seconds,
+            target_due_at: timing
+                .value
+                .target_due_at
+                .map(ContactPointV2Service::timestamp)
+                .into(),
+            sla_due_at: timing
+                .value
+                .sla_due_at
+                .map(ContactPointV2Service::timestamp)
+                .into(),
+            target_exceeded: timing.value.target_exceeded,
+            sla_breached: timing.value.sla_breached,
+            ..Default::default()
+        }
+    }
+
     async fn write_forecast(
         &self,
         quota: &str,
@@ -3241,7 +3268,26 @@ impl sale_wire::DealService for SalesV2Service {
             .iter()
             .map(Self::convert)
             .collect::<std::result::Result<Vec<_>, ConnectError>>()?;
+        let stage_timings =
+            sales_deals::stage_page_timing(&db, &self.tenant, &pipeline, req.stage_id, &list)
+                .await
+                .map_err(|_| {
+                    diagnostics::read_failure(
+                        &self.request_id,
+                        diagnostics::Phase::SalesStageList,
+                        diagnostics::ReadFailureReason::InternalReadError,
+                    );
+                    ConnectError::unavailable("SALES_STAGE_TIMING_READ_FAILED")
+                })?;
         RpcResponse::ok(sale_wire::ListStageDealsResponse {
+            stage_timings: stage_timings
+                .into_iter()
+                .map(|(deal_id, timing)| sale_wire::DealStageTimingProjection {
+                    deal_id,
+                    timing: Some(Self::stage_timing_wire(timing)).into(),
+                    ..Default::default()
+                })
+                .collect(),
             account_names: self
                 .account_page_names(&db, &deals)
                 .await?
@@ -4111,30 +4157,7 @@ impl sale_wire::DealService for SalesV2Service {
                 );
                 ConnectError::unavailable("SALES_STAGE_TIMING_READ_FAILED")
             })?;
-        let timing = timing.map(|timing| sale_wire::DealStageTiming {
-            catalog_version: timing.catalog_version,
-            target_duration_seconds: timing.target_duration_seconds,
-            sla_duration_seconds: timing.sla_duration_seconds,
-            entered_at: timing
-                .entered_at
-                .map(ContactPointV2Service::timestamp)
-                .into(),
-            evaluated_at: Some(ContactPointV2Service::timestamp(timing.evaluated_at)).into(),
-            elapsed_seconds: timing.value.elapsed_seconds,
-            target_due_at: timing
-                .value
-                .target_due_at
-                .map(ContactPointV2Service::timestamp)
-                .into(),
-            sla_due_at: timing
-                .value
-                .sla_due_at
-                .map(ContactPointV2Service::timestamp)
-                .into(),
-            target_exceeded: timing.value.target_exceeded,
-            sla_breached: timing.value.sla_breached,
-            ..Default::default()
-        });
+        let timing = timing.map(Self::stage_timing_wire);
         RpcResponse::ok(sale_wire::GetDealResponse {
             stage_timing: timing.into(),
             deal: Some(Self::convert(&deal)?).into(),

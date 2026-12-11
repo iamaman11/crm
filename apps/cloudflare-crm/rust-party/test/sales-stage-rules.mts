@@ -52,6 +52,15 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   assert.equal(firstTiming.targetDueAt.seconds-firstTiming.enteredAt.seconds,3600n);
   assert.equal(firstTiming.slaDueAt.seconds-firstTiming.enteredAt.seconds,7200n);
   assert.equal(firstTiming.slaBreached,false);
+  const firstBoard=await fixtureRpc(dispatch,sales.listStageDeals,viewer,{pipelineId,stageId:"initial",page:{pageSize:1}});
+  assert.equal(firstBoard.status,200,formatRpcFailure(firstBoard));
+  assert.deepEqual(firstBoard.body.stageTimings.map(entry=>entry.dealId),[dealId]);
+  const boardTiming=firstBoard.body.stageTimings[0]?.timing;
+  assert.equal(boardTiming?.catalogVersion,firstTiming.catalogVersion);
+  assert.deepEqual(boardTiming?.enteredAt,firstTiming.enteredAt);
+  assert.deepEqual(boardTiming?.slaDueAt,firstTiming.slaDueAt);
+  assert.equal(boardTiming?.slaBreached,false);
+  assert.equal((await fixtureRpcError(dispatch,sales.listStageDeals,tenantB,{pipelineId,stageId:"initial"})).status,404);
   const move=(targetStage:ReturnType<typeof stage>,expectedVersion:bigint,key:string)=>({
     dealId,targetStage,targetStatus:1,precondition:{expectedVersion,idempotencyKey:key}
   });
@@ -91,6 +100,30 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   assert.ok(nextTiming?.enteredAt&&nextTiming.slaDueAt);
   assert.equal(nextTiming.slaDueAt.seconds-nextTiming.enteredAt.seconds,3600n);
   assert.deepEqual(nextTiming.enteredAt,applied.body.deal?.updatedAt);
+  const nextBoard=await fixtureRpc(dispatch,sales.listStageDeals,viewer,{pipelineId,stageId:"qualified",page:{pageSize:1}});
+  assert.equal(nextBoard.status,200,formatRpcFailure(nextBoard));
+  assert.deepEqual(nextBoard.body.stageTimings.map(entry=>entry.dealId),[dealId]);
+  assert.deepEqual(nextBoard.body.stageTimings[0]?.timing?.enteredAt,nextTiming.enteredAt);
+  assert.deepEqual(nextBoard.body.stageTimings[0]?.timing?.slaDueAt,nextTiming.slaDueAt);
+  assert.deepEqual((await fixtureRpc(dispatch,sales.listStageDeals,viewer,{pipelineId,stageId:"initial"})).body.stageTimings,[]);
+  const readAudit=await sql("SELECT count(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  const boardBrowser=await chromium.launch({headless:true});
+  try {
+    const context=await boardBrowser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:1280,height:900}});
+    try{
+      const page=await context.newPage();
+      await page.goto(browserBase+"/#sales?"+new URLSearchParams({pipelineId}));
+      const column=page.getByRole("region",{name:"Этап Qualified",exact:true});
+      const risk=column.getByRole("group",{name:"Сроки этапа: "+base.name,exact:true});
+      await risk.getByText(/^SLA: не нарушен/).waitFor();
+      const reload=page.getByRole("button",{name:"Обновить доску",exact:true});
+      await reload.click();
+      await risk.getByText(/^SLA: не нарушен/).waitFor();
+      assert.equal(new URL(page.url()).hash,"#sales?"+new URLSearchParams({pipelineId}));
+    }finally{await context.close();}
+  }finally{await boardBrowser.close();}
+  assert.deepEqual(await sql("SELECT count(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),readAudit);
+  console.log(JSON.stringify({event:"crm.workspace.stage-timing",result:"PASS",source_sha:sourceSha,original_entry:true,board_detail_parity:true,tenant_denial:true,moved_card:true,browser_refresh:true,read_only:true}));
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_deal_receipts WHERE tenant=? AND key IN ('w8d-stage-exit-denied','w8d-stage-entry-denied','w8d-stage-skip-denied','w8d-stage-close-denied','w8d-stage-direct-denied')","tenant-a"))[0]?.n,0);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_link_delivery_records WHERE tenant=? AND deal_id=?","tenant-a",dealId))[0]?.n,1);
   const delegated=await fixtureRpc(dispatch,sales.setOpportunityParticipant,admin,{
