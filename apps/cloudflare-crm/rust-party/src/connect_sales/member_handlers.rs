@@ -259,7 +259,8 @@ impl member_wire::MemberService for MemberV2Service {
         let date_format_changed = current.values.format_locale != candidate.format_locale;
         let home_changed = current.values.home_section != candidate.home_section;
         let navigation_changed = current.values.navigation_profile != candidate.navigation_profile;
-        let display_timezone_changed = current.values.display_timezone != candidate.display_timezone;
+        let display_timezone_changed =
+            current.values.display_timezone != candidate.display_timezone;
         let automation_history_view_changed =
             current.values.automation_history_view != candidate.automation_history_view;
         RpcResponse::ok(member_wire::PreviewWorkspaceSettingsResponse {
