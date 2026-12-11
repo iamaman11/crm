@@ -160,7 +160,7 @@ const {dealOther,dealLast}=await verifySalesPages({
 });
 await verifySalesSearch({dispatch:rpcFetch,sql,viewer,tenantB,accountId,dealId,dealOther,dealLast});
 await verifySalesBoard({dispatch:rpcFetch,sql,admin,viewer,tenantB,accountId,dealLast});
-await verifySalesScale({dispatch:rpcFetch,cwd,accountId,viewer,admin,sql,statement,batch,describeQueryPlan});
+await verifySalesScale({dispatch:rpcFetch,cwd,accountId,viewer,admin,sql,statement,batch,describeQueryPlan,base,sourceSha});
 assert.equal((await fixtureRpcError(rpcFetch,sales.listStageDeals,tenantB,{
   pipelineId:"pipeline.enterprise",stageId:"lead"
 })).status,404,"tenant B cannot read tenant A pipeline");
