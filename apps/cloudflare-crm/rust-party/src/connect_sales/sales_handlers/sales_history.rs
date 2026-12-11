@@ -76,7 +76,7 @@ fn scope_digest(
         as_of,
         revision,
     ))
-        .map_err(|_| failure())?;
+    .map_err(|_| failure())?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
