@@ -55,9 +55,11 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   await fixtureRpc(dispatch,rpc.changeCadenceEnrollment,admin,{enrollmentId,command:Command.RESUME,precondition:{...key(),expectedVersion:2n}});
   await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{cadenceId,name:"Revised cadence",purpose,steps:[{action:A.MANUAL,subject:"Different",condition:C.ALWAYS}],precondition:{...key(),expectedVersion:1n}});
   await fixtureRpc(dispatch,consent.withdrawConsentAuthorization,admin,{authorizationId:withdrawn.authorizationId,precondition:{...key(),expectedVersion:1n}});
+  // Drive the real scheduler at its native five-minute cadence. Repeated
+  // wall-clock ticks do not make a deferred reconciliation due.
   let active;
   for(let i=0;i<6;i++){
-    await runScheduled();
+    await runScheduled(i*300001);
     active=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId})).body.enrollment;
     if(active?.status===Status.COMPLETED)break;
   }
@@ -181,7 +183,7 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   const historical=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:high.input.enrollmentId,version:1n})).body.enrollment;
   assert.equal(historical?.assessmentScore,undefined);
   assert.equal((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:high.input.enrollmentId,version:2n})).body.enrollment?.assessmentScore,80);
-  for(let i=0;i<6;i++)await runScheduled();
+  for(let i=0;i<6;i++)await runScheduled(i*300001);
   const scoreTasks=async(target:typeof high)=>sql("SELECT json_extract(t.state,'$.subject') subject FROM crm_activity_task_records t JOIN crm_purpose_contact_effects e ON e.tenant=t.tenant AND e.task_id=t.id JOIN crm_purpose_contact_intents i ON i.tenant=e.tenant AND i.id=e.intent_id WHERE i.tenant=? AND i.cadence_enrollment_id=? ORDER BY subject","tenant-a",target.input.enrollmentId);
   assert.deepEqual(await scoreTasks(high),[{subject:"Needs qualification"},{subject:"Qualified follow-up"}]);
   assert.deepEqual(await scoreTasks(low),[{subject:"Needs qualification"}]);
@@ -200,7 +202,7 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
     if(dealId)await fixtureRpc(dispatch,deals.createDeal,admin,{...dealCreationInput(dealId,target.input.accountId,target.input.contactPointId),stage:{pipelineId:"pipeline.enterprise",stageId:stage.stageId,ordinal:stage.ordinal},probabilityBasisPoints:index===0?7500:7499,precondition:key()});
     await fixtureRpc(dispatch,rpc.enrollCadence,admin,{...target.input,cadenceId:probabilityCadence,...(dealId?{dealId}:{})});
   }
-  for(let i=0;i<6;i++)await runScheduled();
+  for(let i=0;i<6;i++)await runScheduled(i*300001);
   const probabilityResults=[];
   for(const target of probabilityTargets)probabilityResults.push((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:target.input.enrollmentId})).body.enrollment);
   assert.equal(probabilityResults[0]?.status,Status.COMPLETED);assert.ok(probabilityResults[0]?.lastTaskId);
@@ -282,11 +284,27 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.equal(secondChat.body.receipt?.resourceVersion,3n);
   assert.deepEqual(await sql("SELECT replied FROM crm_sales_cadence_stop_facts WHERE tenant=? AND id=?","tenant-a",replyTarget.input.enrollmentId),[{replied:1}]);
   assert.deepEqual(await sql("SELECT replied FROM crm_sales_cadence_stop_facts WHERE tenant=? AND id=?","tenant-a",otherTarget.input.enrollmentId),[{replied:0}]);
-  for(let i=0;i<6;i++)await runScheduled();
+  const noReplyIntent=()=>sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",replyTarget.input.enrollmentId);
+  let otherCompleted;
+  let replyTick=0;
+  for(;replyTick<6;replyTick++){
+    await runScheduled(replyTick*300001);
+    assert.deepEqual(await noReplyIntent(),[{n:0}]);
+    otherCompleted=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:otherTarget.input.enrollmentId})).body.enrollment;
+    if(otherCompleted?.status===Status.COMPLETED)break;
+  }
   const replied=(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:replyTarget.input.enrollmentId})).body.enrollment;
   assert.equal(replied?.status,Status.STOPPED);assert.equal(replied.outcomeCode,"REPLIED");assert.equal(replied.lastTaskId,undefined);
-  assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",replyTarget.input.enrollmentId),[{n:0}]);
-  assert.equal((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:otherTarget.input.enrollmentId})).body.enrollment?.status,Status.COMPLETED);
+  assert.deepEqual(await noReplyIntent(),[{n:0}]);
+  assert.equal(otherCompleted?.status,Status.COMPLETED);
+  assert.ok(otherCompleted.lastTaskId&&otherCompleted.lastTaskRequestId);
+  const independentReceipt=()=>sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_effects e ON e.tenant=i.tenant AND e.intent_id=i.id JOIN crm_activity_task_records t ON t.tenant=e.tenant AND t.id=e.task_id JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id WHERE i.tenant=? AND i.cadence_enrollment_id=? AND e.task_id=? AND e.task_request_id=?","tenant-a",otherTarget.input.enrollmentId,otherCompleted.lastTaskId!,otherCompleted.lastTaskRequestId!);
+  assert.deepEqual(await independentReceipt(),[{n:1}]);
+  await runScheduled((replyTick+1)*300001);
+  assert.deepEqual(await noReplyIntent(),[{n:0}]);
+  assert.deepEqual(await independentReceipt(),[{n:1}]);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:otherTarget.input.enrollmentId})).body.enrollment,otherCompleted);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:replyTarget.input.enrollmentId})).body.enrollment,replied);
   await fixtureRpc(dispatch,chat.setWebChatSourceEnabled,admin,{sourceId,enabled:false,precondition:{...key(),expectedVersion:1n}});
   console.log(JSON.stringify({event:"crm.native.cadence-reply-stop",result:"PASS",source_sha:sourceSha,old_reply_ignored:true,original_linked_observation:true,zero_effects:true,independent_party:true}));
   const composition=MessageCompositionService.method,templateId="cadence-email-"+randomUUID();
