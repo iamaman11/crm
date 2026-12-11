@@ -421,6 +421,8 @@ CREATE TRIGGER crm_customer_data_source_privacy_stale_finalize_guard
 -- Only the original Privacy completion transaction authorizes deletion.
 ALTER TABLE crm_privacy_case_completions ADD COLUMN export_rows_state TEXT NOT NULL DEFAULT '[]'
  CHECK(json_valid(export_rows_state) AND json_type(export_rows_state)='array');
+-- RetentionDecisionItemStateV1 encodes u64 versions as canonical decimal text.
+-- Compare the exact encoded value, never a permissive numeric CAST.
 CREATE TRIGGER crm_privacy_export_row_disposition_completion_guard
  BEFORE INSERT ON crm_privacy_case_completions WHEN json_array_length(NEW.export_rows_state)>0 BEGIN
  SELECT CASE WHEN json_extract(NEW.prior_state,'$.kind')!='erasure'
@@ -506,7 +508,7 @@ CREATE TRIGGER crm_privacy_export_row_disposition_completion_guard
    WHERE a.tenant=NEW.tenant AND a.case_id=NEW.case_id
     AND a.id=json_extract(NEW.prior_state,'$.action_plan_id')
     AND json_extract(i.value,'$.owner_module_id')='crm.customer-data-operations'
-    AND json_extract(i.value,'$.resource_version')=1
+    AND json_extract(i.value,'$.resource_version')='1'
     AND json_extract(i.value,'$.legal_hold') IS NULL
     AND ((json_extract(i.value,'$.resource_type')='crm.customer-data-operations.export-execution-stage'
       AND json_extract(i.value,'$.resource_id')=json_extract(x.value,'$.stage_id')
@@ -674,7 +676,7 @@ CREATE TRIGGER crm_privacy_source_jobs_guard
      AND json_extract(i.value,'$.owner_module_id')='crm.customer-data-operations'
      AND json_extract(i.value,'$.resource_type')='crm.customer-data-operations.import-source-row'
      AND json_extract(i.value,'$.resource_id')=json_extract(e.value,'$.row_id')
-     AND json_extract(i.value,'$.resource_version')=1 AND json_extract(i.value,'$.final_action')='anonymize'
+     AND json_extract(i.value,'$.resource_version')='1' AND json_extract(i.value,'$.final_action')='anonymize'
      AND json_extract(i.value,'$.legal_hold') IS NULL
      AND (((json_extract(i.value,'$.sequence')=json_extract(json_extract(e.value,'$.attempt_state'),'$.item_sequence') AND (json_extract(i.value,'$.item_digest')=json_extract(json_extract(e.value,'$.attempt_state'),'$.item_digest') AND json_extract(i.value,'$.resource_id')=json_extract(json_extract(e.value,'$.attempt_state'),'$.resource_id'))) AND (json_extract(i.value,'$.resource_type')=json_extract(json_extract(e.value,'$.attempt_state'),'$.resource_type') AND (json_extract(json_extract(e.value,'$.attempt_state'),'$.action_code')='anonymize' AND json_extract(json_extract(e.value,'$.attempt_state'),'$.tenant_id')=NEW.tenant))) AND ((json_extract(json_extract(e.value,'$.attempt_state'),'$.privacy_case_id')=NEW.case_id AND (json_extract(json_extract(e.value,'$.attempt_state'),'$.action_plan_id')=a.id AND json_extract(json_extract(e.value,'$.attempt_state'),'$.action_plan_digest')=json_extract(a.plan_state,'$.plan_digest'))) AND ((json_extract(json_extract(e.value,'$.attempt_state'),'$.retention_decision_digest')=json_extract(v.retention_state,'$.decision_digest') AND json_extract(json_extract(e.value,'$.outcome_state'),'$.attempt_id')=json_extract(json_extract(e.value,'$.attempt_state'),'$.attempt_id')) AND (json_extract(json_extract(e.value,'$.outcome_state'),'$.attempt_digest')=json_extract(json_extract(e.value,'$.attempt_state'),'$.attempt_digest') AND json_extract(json_extract(e.value,'$.outcome_state'),'$.status')='succeeded'))))
      AND NOT EXISTS(SELECT 1 FROM json_each(NEW.report_state,'$.unresolved') u

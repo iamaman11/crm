@@ -1497,6 +1497,29 @@ export async function verifyPrivacyImportMinimization({dispatch,sql,admin,viewer
   const sourceBefore=await sourceRows();
   const originalSourceRef="import-source-row-"+createHash("sha256").update(JSON.stringify([
     "customer-data-import-source-row/v1",tenant,job.importJobId,1])).digest("hex");
+  // The original Privacy retention codec stores resource versions as decimal
+  // strings. JSON extraction has no SQLite column affinity: a numeric literal
+  // does not match the canonical text. Both source and export guards use text.
+  const approvedEvidence=await sql("SELECT json_extract(i.value,'$.resource_id') AS resource_id,"+
+    "json_extract(i.value,'$.resource_type') AS resource_type,json_type(i.value,'$.resource_version') AS version_type,"+
+    "json_extract(i.value,'$.resource_version') AS resource_version,"+
+    "json_extract(i.value,'$.resource_version')=1 AS numeric_match,"+
+    "json_extract(i.value,'$.resource_version')='1' AS canonical_match "+
+    "FROM crm_privacy_plan_approvals v JOIN json_each(v.retention_state,'$.items') i "+
+    "WHERE v.tenant=? AND v.case_id=? AND json_extract(i.value,'$.owner_module_id')='crm.customer-data-operations' "+
+    "AND json_extract(i.value,'$.resource_type') IN ('crm.customer-data-operations.import-source-row','crm.customer-data-operations.export-execution-stage','crm.customer-data-operations.export-row-chunk','crm.customer-data-operations.subject-export-artifact') "+
+    "AND json_extract(i.value,'$.final_action') IN ('anonymize','delete') AND json_extract(i.value,'$.legal_hold') IS NULL",
+    tenant,caseId);
+  assert.ok(approvedEvidence.some(row=>row.resource_id===originalSourceRef));
+  assert.ok(approvedEvidence.some(row=>row.resource_type==="crm.customer-data-operations.export-row-chunk"));
+  assert.ok(approvedEvidence.some(row=>row.resource_type==="crm.customer-data-operations.subject-export-artifact"));
+  for(const item of approvedEvidence){
+    assert.equal(item.version_type,"text");
+    assert.equal(item.resource_version,"1");
+    assert.equal(item.numeric_match,0);
+    assert.equal(item.canonical_match,1);
+  }
+  console.log(JSON.stringify({event:"crm.native-w10c-privacy-canonical-version",text_version:true,source_and_export:true}));
   const receiptsBefore=await sql("SELECT * FROM crm_customer_data_operation_receipts WHERE tenant=? ORDER BY key",tenant);
   await sql("CREATE TRIGGER fixture_fail_import_minimize BEFORE INSERT ON crm_audit WHEN NEW.action='customer_data.import.row.privacy.minimize' BEGIN SELECT RAISE(ABORT,'FIXTURE_IMPORT_MINIMIZE_ABORT'); END");
   try{
