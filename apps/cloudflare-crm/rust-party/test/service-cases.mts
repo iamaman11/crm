@@ -401,7 +401,27 @@ export async function verifyServiceCases({dispatch,sql,admin,viewer,tenantB,know
   assert.equal(published.length,1);
   assert.equal(published[0]?.revisionId,revisionId);
   assert.equal(published[0]?.version,3n);
-  assert.equal((await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId,locale:"ru"})).body.articles.length,0);
+  // C114: a translation really exists, but neither a draft nor its review
+  // revision may be disclosed through the signed customer grant.
+  const ruRevision={articleId,revisionId:randomUUID(),locale:"ru"};
+  const hiddenTitle="Unpublished translation "+articleId;
+  await fixtureRpc(dispatch,KnowledgeService.method.createArticleRevision,admin,{...ruRevision,
+    content:{title:hiddenTitle,body:"Never visible in translation",summary:"Hidden summary",category:"Help",tags:[],source:"Internal"},
+    expectedPreviousRevision:0n,precondition:pre()});
+  assert.equal((await fixtureRpc(dispatch,KnowledgeService.method.getArticleRevision,admin,ruRevision)).body.revision?.revisionId,ruRevision.revisionId);
+  for(const phase of ["draft","review"]){
+    if(phase==="review")await fixtureRpc(dispatch,KnowledgeService.method.submitArticleReview,admin,{...ruRevision,precondition:pre(1n)});
+    assert.equal((await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId,locale:"ru"})).body.articles.length,0);
+    assert.equal((await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:hiddenTitle})).body.articles.length,0);
+    const visible=(await fixtureRpc(dispatch,c.searchPortalKnowledge,tenantB,{scope,query:articleId,locale})).body.articles;
+    assert.deepEqual(visible.map(a=>a.revisionId),[revisionId]);
+    assert.ok(!JSON.stringify(visible,(_,value)=>typeof value==="bigint"?String(value):value).includes(hiddenTitle));
+    assert.equal((await fixtureRpcError(dispatch,KnowledgeService.method.getArticleRevision,tenantB,ruRevision)).status,404);
+    assert.equal((await fixtureRpcError(dispatch,c.recordPortalKnowledgeOutcome,tenantB,{scope,...ruRevision,revisionVersion:phase==="draft"?1n:2n,
+      outcome:PortalKnowledgeOutcomeKind.SOLVED_WITHOUT_NEW_CASE,precondition:pre()})).status,404);
+  }
+  console.log(JSON.stringify({event:"crm.native-w10c-portal-translation",result:"PASS",actual_translation:true,draft_hidden:true,review_hidden:true,
+    published_locale_preserved:true,direct_outcome_denied:true}));
   const knowledgeOutcome={scope,articleId,revisionId,locale,revisionVersion:3n,outcome:PortalKnowledgeOutcomeKind.SOLVED_WITHOUT_NEW_CASE,precondition:pre()};
   assert.equal((await fixtureRpcError(dispatch,c.recordPortalKnowledgeOutcome,viewer,knowledgeOutcome)).status,404);
   const recordedOutcome=(await fixtureRpc(dispatch,c.recordPortalKnowledgeOutcome,tenantB,knowledgeOutcome)).body;

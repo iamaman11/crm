@@ -48,9 +48,10 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    v++;assert.equal(r.body.project?.version,v);return r.body.project!;
  };
  await change({case:"addWorkstream",value:{workstreamId:"delivery",title:"Delivery"}});
- const milestone={milestoneId:"first",workstreamId:"delivery",title:"Public milestone",owner,customerVisible:true,checklist:[{itemId:"check",title:"Verify"}]};
+ const milestone={milestoneId:"first",workstreamId:"delivery",title:"Public milestone",owner,deadline:at("2030-01-09T12:00:00Z"),customerVisible:true,checklist:[{itemId:"check",title:"Verify"}]};
  await change({case:"saveMilestone",value:milestone});
- await change({case:"saveMilestone",value:{...milestone,milestoneId:"second",title:"Private milestone",customerVisible:false,dependencyIds:["first"],checklist:[]}});
+ const dependentDeadline=at("2030-01-10T12:00:00Z");
+ await change({case:"saveMilestone",value:{...milestone,milestoneId:"second",title:"Private milestone",deadline:dependentDeadline,customerVisible:false,dependencyIds:["first"],checklist:[]}});
  assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,{projectId,change:{case:"saveMilestone",value:{...milestone,dependencyIds:["second"]}},precondition:pre(v)})).status,400);
  // An inactive historical assignee may remain on its original record but
  // cannot be assigned to a different new milestone.
@@ -62,7 +63,14 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  await change({case:"resolveRecord",value:{recordId:"historical-owner",resolution:"Recorded"}});
  assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,{projectId,change:{case:"saveMilestone",value:{...milestone,milestoneId:"inactive-owner",owner:inactiveOwner}},precondition:pre(v)})).status,409);
  await change({case:"transition",value:ProjectStatus.ACTIVE});
+ const beforeDependency=(await fixtureRpc(dispatch,p.getProject,viewer,{projectId})).body.project;
+ const dependent=beforeDependency?.milestones.find(m=>m.milestoneId==="second");
+ assert.deepEqual(dependent?.owner,owner);
+ assert.deepEqual(dependent?.deadline,dependentDeadline);
+ assert.deepEqual(dependent?.dependencyIds,["first"]);
+ assert.equal(dependent?.completedAt,undefined);
  assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,{projectId,change:{case:"completeMilestoneId",value:"second"},precondition:pre(v)})).status,409);
+ assert.deepEqual((await fixtureRpc(dispatch,p.getProject,viewer,{projectId})).body.project,beforeDependency);
  const taskId=randomUUID(),taskCreate={taskId,accountId,subject:"W9C linked original",priority:2,owner,dueAt:at("2030-01-10T12:00:00Z"),precondition:pre()};
  const task=(await fixtureRpc(dispatch,TaskService.method.createTask,admin,taskCreate)).body;
  const teamId=randomUUID(),queueId=randomUUID(),caseId=randomUUID();
@@ -80,10 +88,28 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  v++;assert.equal(firstCompletion.body.project?.version,v);
  const firstCompletionVersion=v;
  assert.equal((await fixtureRpc(dispatch,p.changeProject,admin,completeFirst)).body.receipt?.replayed,true);
- await change({case:"completeMilestoneId",value:"second"});
+ const dependentCompleted=await change({case:"completeMilestoneId",value:"second"});
  const secondCompletionVersion=v;
+ const completedDependency=dependentCompleted.milestones.find(m=>m.milestoneId==="second");
+ assert.ok(completedDependency?.completedAt);
+ assert.deepEqual(completedDependency?.deadline,dependentDeadline);
+ assert.deepEqual(completedDependency?.owner,owner);
+ console.log(JSON.stringify({event:"crm.native-w10c-project-dependency",result:"PASS",deadline_and_owner:true,
+   predecessor_blocked:true,no_mutation_on_denial:true,completed_after_predecessor:true}));
  await change({case:"recordRiskIssueDecision",value:{recordId:"risk",kind:ProjectRecordKind.RISK,title:"Risk",description:"Internal",owner}});
  await change({case:"resolveRecord",value:{recordId:"risk",resolution:"Mitigated"}});
+ const nextOwner={owner:{case:"assigneeIdentity" as const,value:tech}};
+ await change({case:"recordRiskIssueDecision",value:{recordId:"risk-decision",kind:ProjectRecordKind.DECISION,
+   sourceRecordId:"risk",title:"Risk follow-up",description:"Verify mitigation",owner:nextOwner}});
+ const riskRead=(await fixtureRpc(dispatch,p.getProject,viewer,{projectId})).body.project;
+ const riskDecision=riskRead?.records.find(r=>r.recordId==="risk-decision");
+ assert.equal(riskDecision?.sourceRecordId,"risk");
+ assert.deepEqual(riskDecision?.owner,nextOwner);
+ const originalRisk=riskRead?.records.find(r=>r.recordId===riskDecision?.sourceRecordId);
+ assert.equal(originalRisk?.resolution,"Mitigated");
+ assert.ok(originalRisk?.resolvedAt);
+ assert.equal((await fixtureRpcError(dispatch,p.getProject,tenantB,{projectId})).status,404);
+ console.log(JSON.stringify({event:"crm.native-w10c-project-risk-decision",result:"PASS",original_risk:true,next_owner:true,tenant_isolation:true}));
  await change({case:"recordObservation",value:{observationId:"observation1",milestoneId:"first",sourceReference:"report-1",elapsedSeconds:120n,cost:{currencyCode:"EUR",minorUnits:12345n}}});
  await change({case:"recordObservation",value:{observationId:"observation2",milestoneId:"second",sourceReference:"report-2"}});
  const portfolio=(await fixtureRpc(dispatch,p.getProjectPortfolio,viewer,{accountId})).body;
@@ -374,6 +400,21 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    const linkedTask=page.getByRole("listitem").filter({has:page.getByRole("link",{name:"W9C linked original",exact:true})});
    await expect(linkedTask.getByText(/Задача выполнена.*Ответственный:.*срок/)).toBeVisible();
    await expect(linkedTask.getByText("Исходная версия связи: 1",{exact:true})).toBeVisible();
+   const taskRead=(await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId})).body.task;
+   assert.deepEqual(taskRead?.owner,owner);
+   assert.deepEqual(taskRead?.dueAt,taskCreate.dueAt);
+   await linkedTask.getByRole("link",{name:"W9C linked original",exact:true}).click();
+   await expect(page.getByRole("heading",{name:"Карточка задачи",exact:true})).toBeVisible();
+   await expect(page.getByRole("heading",{name:"W9C linked original",exact:true})).toBeVisible();
+   await expect(page.getByText("ID: "+taskId+" · версия "+taskRead?.version.toString(),{exact:true})).toBeVisible();
+   await expect(page.getByText("Ответственный: "+identity,{exact:true})).toBeVisible();
+   await page.goBack();
+   await expect(page.getByRole("heading",{name:title+" revised",exact:true})).toBeVisible();
+   const decisionSection=page.locator("section").filter({has:page.getByRole("heading",{name:/Risk follow-up/,exact:false})}).last();
+   await expect(decisionSection).toContainText("источник Risk");
+   await expect(decisionSection).toContainText(tech);
+   console.log(JSON.stringify({event:"crm.browser-w10c-project-task-risk",result:"PASS",source_sha:sourceSha,
+     original_task_link:true,owner_and_due:true,back:true,decision_source_and_owner:true}));
    await page.reload();await expect(page.getByRole("heading",{name:title+" revised",exact:true})).toBeVisible();
    const recurringSection=page.getByRole("region",{name:"Расписание задач клиента"});
    await expect(recurringSection.getByText(recurringSubject,{exact:false})).toBeVisible();

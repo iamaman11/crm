@@ -934,7 +934,16 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
       <Button type="submit" disabled={locked||!participantOptions.includes(swarmParticipant)||tasks.busy||!!tasks.error}>Сохранить участие</Button>
     </form>}
     <h4>История участников</h4>
-    <ol>{swarm.map(e=><li key={e.requestId}>{e.kind} · {e.participantIdentity} · {e.role} · {e.reason} · {e.nextAction}{e.taskId&&record.accountId&&<> · <a href={taskHref(e.taskId,record.accountId)}>{tasks.data?.find(t=>t.taskId===e.taskId)?.subject??"Открыть связанную задачу"}</a> · срок {tasks.busy||tasks.error?"не подтверждён":dateText(tasks.data?.find(t=>t.taskId===e.taskId)?.dueAt)}</>} · {e.actor} · {dateText(e.occurredAt)}</li>)}</ol>
+    <ol>{swarm.map(e=>{
+      const task=!tasks.busy&&!tasks.error&&!tasks.stale?tasks.data?.find(t=>t.taskId===e.taskId):undefined;
+      const owner=task?.owner?.owner;
+      const responsible=owner?.case==="assigneeIdentity"?(humanMember(owner.value)?owner.value:"Технический агент"):
+        owner?.case==="teamId"?teams.find(team=>team.teamId===owner.value)?.name??owner.value:"не указан";
+      return <li key={e.requestId}>{e.kind} · {e.participantIdentity} · {e.role} · {e.reason} · {e.nextAction}
+        {e.taskId&&record.accountId&&<> · <a href={taskHref(e.taskId,record.accountId)}>{task?.subject??"Открыть связанную задачу"}</a>
+          {task?<> · Ответственный: {responsible} · срок {dateText(task.dueAt)}</>:<> · Ответственный и срок не подтверждены</>}</>}
+        {" · "}{e.actor} · {dateText(e.occurredAt)}</li>;
+    })}</ol>
     <h3>Рекомендации базы знаний</h3>
     <form onSubmit={event=>{
       event.preventDefault();const data=new FormData(event.currentTarget);

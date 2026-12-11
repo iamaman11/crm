@@ -33,9 +33,11 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
   await fixtureRpc(dispatch,PartyService.method.createParty,admin,{partyId,displayName:"Depth "+suffix,kind:PartyKind.ORGANIZATION,precondition:pre()});
   await fixtureRpc(dispatch,c.createQueue,admin,{queueId,teamId,name:"Depth "+suffix,precondition:pre()});
   const accountId=randomUUID(),taskId=randomUUID(),otherAccountId=randomUUID(),otherTaskId=randomUUID();
+  const taskOwner={owner:{case:"assigneeIdentity" as const,value:identity}};
+  const taskDue={seconds:BigInt(Date.parse("2030-01-11T12:00:00Z")/1000),nanos:0};
   for(const [id,task] of [[accountId,taskId],[otherAccountId,otherTaskId]] as const){
     await fixtureRpc(dispatch,AccountService.method.createAccount,admin,{accountId:id,primaryPartyId:partyId,name:"Depth "+id,precondition:pre()});
-    await fixtureRpc(dispatch,TaskService.method.createTask,admin,{taskId:task,accountId:id,subject:"Depth next action "+task,priority:TaskPriority.NORMAL,precondition:pre()});
+    await fixtureRpc(dispatch,TaskService.method.createTask,admin,{taskId:task,accountId:id,subject:"Depth next action "+task,priority:TaskPriority.NORMAL,owner:taskOwner,dueAt:taskDue,precondition:pre()});
   }
   const caseId=randomUUID(),parent=randomUUID(),major=randomUUID();
   for(const id of [caseId,parent,major]){
@@ -43,6 +45,7 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
       caseId:id,partyId,accountId,queueId,subject,description:"Depth fixture",priority:CasePriority.NORMAL,precondition:pre(),
     })).body.case?.version,1n);
   }
+  const originalCases=await Promise.all([caseId,parent,major].map(async id=>(await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id})).body.case));
   const link={caseId,relatedCaseId:parent,kind:"parent",caseVersion:1n,relatedCaseVersion:1n,active:true,reason:"Parent reason",precondition:pre()};
   assert.equal((await fixtureRpcError(dispatch,d.setCaseRelationship,viewer,link)).status,403);
   assert.equal((await fixtureRpcError(dispatch,d.setCaseRelationship,tenantB,link)).status,404);
@@ -56,6 +59,21 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
   for(const kind of ["duplicate","major_incident"]){
     assert.equal((await fixtureRpc(dispatch,d.setCaseRelationship,admin,{...link,relatedCaseId:major,kind,precondition:pre()})).body.record?.kind,kind);
   }
+  // C112: both original case coordinates remain intact, and the main
+  // incident is independently readable from either side of the relationship.
+  const linkedCases=(await fixtureRpc(dispatch,d.listCaseRelationships,viewer,{caseId:major})).body.records;
+  for(const kind of ["duplicate","major_incident"]){
+    const records=linkedCases.filter(e=>e.kind===kind);
+    assert.equal(records.length,1);
+    assert.equal(records[0]?.caseId,caseId);
+    assert.equal(records[0]?.relatedCaseId,major);
+    assert.equal(records[0]?.caseVersion,1n);
+    assert.equal(records[0]?.relatedCaseVersion,1n);
+    assert.equal(records[0]?.active,true);
+  }
+  assert.deepEqual(await Promise.all([caseId,parent,major].map(async id=>(await fixtureRpc(dispatch,c.getCase,viewer,{caseId:id})).body.case)),originalCases);
+  console.log(JSON.stringify({event:"crm.native-w10c-case-duplicate-incident",result:"PASS",original_cases_unchanged:true,
+    duplicate_and_major_links:true,original_versions:true}));
   const detached={...link,active:false,reason:"Detach",precondition:pre(1n)};
   assert.equal((await fixtureRpc(dispatch,d.setCaseRelationship,admin,detached)).body.record?.active,false);
   assert.equal((await fixtureRpc(dispatch,d.listCaseRelationships,viewer,{caseId:parent})).body.records.length,2);
@@ -78,7 +96,16 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
   assert.equal((await fixtureRpcError(dispatch,d.changeCaseSwarm,admin,{...escalated,taskId:otherTaskId,precondition:pre(1n)})).status,403);
   const escalation=(await fixtureRpc(dispatch,d.changeCaseSwarm,admin,escalated)).body.record;
   assert.equal(escalation?.kind,"escalate");assert.equal(escalation?.taskId,taskId);
-  assert.equal((await fixtureRpc(dispatch,TaskService.method.getTask,admin,{taskId})).body.task?.version,1n);
+  const escalationTask=(await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId})).body.task;
+  assert.equal(escalationTask?.version,1n);
+  assert.deepEqual(escalationTask?.owner,taskOwner);
+  assert.deepEqual(escalationTask?.dueAt,taskDue);
+  const escalationRead=(await fixtureRpc(dispatch,d.listCaseSwarmEvents,viewer,{caseId})).body.records;
+  assert.deepEqual(escalationRead.map(e=>e.kind),["join","escalate"]);
+  assert.equal(escalationRead[0]?.participantIdentity,identity);
+  assert.deepEqual(escalationRead[1],escalation);
+  console.log(JSON.stringify({event:"crm.native-w10c-escalation-owner-due",result:"PASS",original_task:true,
+    participant:true,owner:true,due_at:true}));
   assert.equal((await fixtureRpc(dispatch,d.changeCaseSwarm,admin,{...join,kind:"leave",reason:"Done",precondition:pre(2n)})).body.record?.version,3n);
   assert.deepEqual((await fixtureRpc(dispatch,d.listCaseSwarmEvents,viewer,{caseId})).body.records.map(e=>e.kind),["join","escalate","leave"]);
   assert.equal((await fixtureRpcError(dispatch,d.listCaseSwarmEvents,tenantB,{caseId})).status,404);
