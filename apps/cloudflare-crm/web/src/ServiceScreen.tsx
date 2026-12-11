@@ -21,6 +21,7 @@ import {enumValue} from "./enumFields";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
 import {allPages} from "./projectFields";
+import {ownerChoices,ownerLabel} from "./ownerCatalog";
 import {taskHref} from "./routes";
 
 const statuses=[CaseStatus.OPEN,CaseStatus.IN_PROGRESS,CaseStatus.RESOLVED] as const;
@@ -871,6 +872,7 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
   const joined= currentSwarm.find(e=>e.participantIdentity===swarmParticipant&&e.teamId===swarmTeam);
   const eligible=members.filter(m=>m.active&&humanMember(m.email)&&selectedTeam?.memberEmails.includes(m.email)&&!currentSwarm.some(e=>e.participantIdentity===m.email));
   const participantOptions=swarmKind==="join"?eligible.map(m=>m.email):currentSwarm.filter(e=>e.teamId===swarmTeam).map(e=>e.participantIdentity);
+  const taskOwnerChoices=ownerChoices(members,teams);
   return <section aria-label="Связи, сотрудничество и обратная связь">
     <QueryNotice query={query}/><MutationNotice state={mutation}/>
     <Button variant="secondary" disabled={query.busy} onClick={()=>void refresh()}>Обновить расширенную карточку</Button>
@@ -937,8 +939,8 @@ function CaseDepthPanel({record,teams,members,parentLocked}:{record:Case;teams:T
     <ol>{swarm.map(e=>{
       const task=!tasks.busy&&!tasks.error&&!tasks.stale?tasks.data?.find(t=>t.taskId===e.taskId):undefined;
       const owner=task?.owner?.owner;
-      const responsible=owner?.case==="assigneeIdentity"?(humanMember(owner.value)?owner.value:"Технический агент"):
-        owner?.case==="teamId"?teams.find(team=>team.teamId===owner.value)?.name??owner.value:"не указан";
+      const responsible=owner?.case==="assigneeIdentity"&&!humanMember(owner.value)?"Технический агент":
+        ownerLabel(task?.owner,taskOwnerChoices);
       return <li key={e.requestId}>{e.kind} · {e.participantIdentity} · {e.role} · {e.reason} · {e.nextAction}
         {e.taskId&&record.accountId&&<> · <a href={taskHref(e.taskId,record.accountId)}>{task?.subject??"Открыть связанную задачу"}</a>
           {task?<> · Ответственный: {responsible} · срок {dateText(task.dueAt)}</>:<> · Ответственный и срок не подтверждены</>}</>}

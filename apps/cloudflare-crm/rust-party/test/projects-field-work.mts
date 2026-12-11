@@ -65,8 +65,9 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  await change({case:"transition",value:ProjectStatus.ACTIVE});
  const beforeDependency=(await fixtureRpc(dispatch,p.getProject,viewer,{projectId})).body.project;
  const dependent=beforeDependency?.milestones.find(m=>m.milestoneId==="second");
- assert.deepEqual(dependent?.owner,owner);
- assert.deepEqual(dependent?.deadline,dependentDeadline);
+ assert.deepEqual(dependent?.owner?.owner,owner.owner);
+ assert.equal(dependent?.deadline?.seconds,dependentDeadline.seconds);
+ assert.equal(dependent?.deadline?.nanos,dependentDeadline.nanos);
  assert.deepEqual(dependent?.dependencyIds,["first"]);
  assert.equal(dependent?.completedAt,undefined);
  assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,{projectId,change:{case:"completeMilestoneId",value:"second"},precondition:pre(v)})).status,409);
@@ -92,8 +93,9 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  const secondCompletionVersion=v;
  const completedDependency=dependentCompleted.milestones.find(m=>m.milestoneId==="second");
  assert.ok(completedDependency?.completedAt);
- assert.deepEqual(completedDependency?.deadline,dependentDeadline);
- assert.deepEqual(completedDependency?.owner,owner);
+ assert.equal(completedDependency?.deadline?.seconds,dependentDeadline.seconds);
+ assert.equal(completedDependency?.deadline?.nanos,dependentDeadline.nanos);
+ assert.deepEqual(completedDependency?.owner?.owner,owner.owner);
  console.log(JSON.stringify({event:"crm.native-w10c-project-dependency",result:"PASS",deadline_and_owner:true,
    predecessor_blocked:true,no_mutation_on_denial:true,completed_after_predecessor:true}));
  await change({case:"recordRiskIssueDecision",value:{recordId:"risk",kind:ProjectRecordKind.RISK,title:"Risk",description:"Internal",owner}});
@@ -104,7 +106,7 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  const riskRead=(await fixtureRpc(dispatch,p.getProject,viewer,{projectId})).body.project;
  const riskDecision=riskRead?.records.find(r=>r.recordId==="risk-decision");
  assert.equal(riskDecision?.sourceRecordId,"risk");
- assert.deepEqual(riskDecision?.owner,nextOwner);
+ assert.deepEqual(riskDecision?.owner?.owner,nextOwner.owner);
  const originalRisk=riskRead?.records.find(r=>r.recordId===riskDecision?.sourceRecordId);
  assert.equal(originalRisk?.resolution,"Mitigated");
  assert.ok(originalRisk?.resolvedAt);
@@ -401,8 +403,9 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await expect(linkedTask.getByText(/Задача выполнена.*Ответственный:.*срок/)).toBeVisible();
    await expect(linkedTask.getByText("Исходная версия связи: 1",{exact:true})).toBeVisible();
    const taskRead=(await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId})).body.task;
-   assert.deepEqual(taskRead?.owner,owner);
-   assert.deepEqual(taskRead?.dueAt,taskCreate.dueAt);
+   assert.deepEqual(taskRead?.owner?.owner,owner.owner);
+   assert.equal(taskRead?.dueAt?.seconds,taskCreate.dueAt.seconds);
+   assert.equal(taskRead?.dueAt?.nanos,taskCreate.dueAt.nanos);
    await linkedTask.getByRole("link",{name:"W9C linked original",exact:true}).click();
    await expect(page.getByRole("heading",{name:"Карточка задачи",exact:true})).toBeVisible();
    await expect(page.getByRole("heading",{name:"W9C linked original",exact:true})).toBeVisible();

@@ -98,8 +98,9 @@ export async function verifyServiceDepth({dispatch,sql,admin,viewer,tenantB,jwt}
   assert.equal(escalation?.kind,"escalate");assert.equal(escalation?.taskId,taskId);
   const escalationTask=(await fixtureRpc(dispatch,TaskService.method.getTask,viewer,{taskId})).body.task;
   assert.equal(escalationTask?.version,1n);
-  assert.deepEqual(escalationTask?.owner,taskOwner);
-  assert.deepEqual(escalationTask?.dueAt,taskDue);
+  assert.deepEqual(escalationTask?.owner?.owner,taskOwner.owner);
+  assert.equal(escalationTask?.dueAt?.seconds,taskDue.seconds);
+  assert.equal(escalationTask?.dueAt?.nanos,taskDue.nanos);
   const escalationRead=(await fixtureRpc(dispatch,d.listCaseSwarmEvents,viewer,{caseId})).body.records;
   assert.deepEqual(escalationRead.map(e=>e.kind),["join","escalate"]);
   assert.equal(escalationRead[0]?.participantIdentity,identity);
@@ -210,7 +211,12 @@ export async function verifyBrowserServiceDepth({page,sql,tenantA,caseId,adminId
   await panel.getByLabel("Причина участия или эскалации",{exact:true}).fill("Browser depth escalation");
   await panel.getByLabel("Следующее действие",{exact:true}).fill("Complete linked task");
   await mutate(panel.getByRole("button",{name:"Сохранить участие",exact:true}),d.changeCaseSwarm);
-  await expect(panel.getByRole("link",{name:/Browser Task/}).first()).toHaveAttribute("href",new RegExp("taskId="+linkedTaskId+"$"));
+  const escalationRow=panel.getByRole("listitem").filter({hasText:"Browser depth escalation"});
+  await expect(escalationRow.getByRole("link",{name:/Browser Task/})).toHaveAttribute("href",new RegExp("taskId="+linkedTaskId+"$"));
+  await expect(escalationRow).toContainText(adminIdentity);
+  await expect(escalationRow).toContainText("Ответственный:");
+  await expect(escalationRow).toContainText("срок");
+  await expect(escalationRow).not.toContainText("не подтверждены");
   assert.equal((await sql("SELECT task_id FROM crm_support_swarm_events WHERE tenant=? AND case_id=? AND kind='escalate'",tenantA,caseId))[0]?.task_id,linkedTaskId);
   await panel.getByLabel("Поиск по контексту обращения",{exact:true}).fill("Depth KB");
   await panel.getByLabel("Язык статьи",{exact:true}).fill("en");
@@ -239,6 +245,9 @@ export async function verifyBrowserServiceDepth({page,sql,tenantA,caseId,adminId
     await expect(panel.getByText(text,{exact:false}).first()).toBeVisible();
   }
   assert.equal((await sql("SELECT COUNT(*) n FROM crm_support_feedback_responses WHERE tenant=? AND case_id=? AND survey_id=?",tenantA,caseId,surveyId))[0]?.n,1);
+  await expect(escalationRow).toContainText("Ответственный:");
+  await expect(escalationRow).toContainText("срок");
+  await expect(escalationRow).not.toContainText("не подтверждены");
   checkpoint("service-depth-relationship-swarm-knowledge-feedback-reload");
   return surveyId;
 }
