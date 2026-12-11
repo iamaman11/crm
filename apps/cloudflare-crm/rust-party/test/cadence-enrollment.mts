@@ -253,6 +253,89 @@ export async function verifyCadenceEnrollment({dispatch,sql,admin,viewer,tenantB
   assert.deepEqual(await lateDenial(),[{n:1}]);
   assert.deepEqual((await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:lateId})).body.enrollment,late);
   console.log(JSON.stringify({event:"crm.native.cadence-deal-probability",result:"PASS",source_sha:sourceSha,exact_threshold:true,unknown_wait:true,original_deal:true,late_change_zero_effects:true,replay:true}));
+  // P339: use real Deal stage changes, not a synthetic branch fact. Both
+  // participants start at the same stage, then one moves before dispatch.
+  const stageCadence="cadence-stage-"+randomUUID(),stagePipeline="cadence-pipeline-"+randomUUID();
+  await fixtureRpc(dispatch,deals.createPipeline,admin,{pipelineId:stagePipeline,name:"Cadence stage fixture",
+    stages:[{stageId:"initial",name:"Initial",probabilityBasisPoints:1000},{stageId:"qualified",name:"Qualified",probabilityBasisPoints:5000},{stageId:"final",name:"Final",probabilityBasisPoints:9000}],precondition:key()});
+  await fixtureRpc(dispatch,SalesCadenceService.method.publishCadenceVersion,admin,{cadenceId:stageCadence,name:"Live stage branch",purpose,steps:[
+    {action:A.TASK,subject:"Qualified stage follow-up",condition:C.STAGE_EQUALS,stageId:"qualified",otherwiseStep:1},
+    {action:A.TASK,subject:"Initial stage follow-up",condition:C.STAGE_EQUALS,stageId:"initial"}
+  ],precondition:key()});
+  const movedStage=await create("Moved stage"),retainedStage=await create("Retained stage");
+  const stageDeal=async(target:typeof movedStage,stageId:string,ordinal:number)=>{
+    const dealId="cadence-stage-deal-"+randomUUID();
+    await fixtureRpc(dispatch,deals.createDeal,admin,{...dealCreationInput(dealId,target.input.accountId,target.input.contactPointId),
+      stage:{pipelineId:stagePipeline,stageId,ordinal},precondition:key()});
+    await fixtureRpc(dispatch,rpc.enrollCadence,admin,{...target.input,cadenceId:stageCadence,dealId});
+    return dealId;
+  };
+  const movedDeal=await stageDeal(movedStage,"initial",1),retainedDeal=await stageDeal(retainedStage,"initial",1);
+  const stageFact=(target:typeof movedStage)=>sql("SELECT stage_id,allowed FROM crm_sales_cadence_safety WHERE tenant=? AND id=?","tenant-a",target.input.enrollmentId);
+  assert.deepEqual(await stageFact(movedStage),[{stage_id:"initial",allowed:1}]);
+  assert.deepEqual(await stageFact(retainedStage),[{stage_id:"initial",allowed:1}]);
+  const advance={dealId:movedDeal,targetStage:{pipelineId:stagePipeline,stageId:"qualified",ordinal:2},targetStatus:1,precondition:{...key(),expectedVersion:1n}};
+  assert.equal((await fixtureRpcError(dispatch,deals.advanceStage,viewer,advance)).status,403);
+  const advanced=await fixtureRpc(dispatch,deals.advanceStage,admin,advance);
+  assert.equal(advanced.body.deal?.stage?.stageId,"qualified");
+  assert.equal(advanced.body.deal?.version,2n);
+  assert.equal((await fixtureRpc(dispatch,deals.advanceStage,admin,advance)).body.receipt?.replayed,true);
+  assert.equal((await fixtureRpc(dispatch,deals.getDeal,viewer,{dealId:retainedDeal})).body.deal?.stage?.stageId,"initial");
+  assert.deepEqual(await stageFact(movedStage),[{stage_id:"qualified",allowed:1}]);
+  assert.deepEqual(await stageFact(retainedStage),[{stage_id:"initial",allowed:1}]);
+  const stageRead=async(target:typeof movedStage)=>(await fixtureRpc(dispatch,rpc.getCadenceEnrollment,viewer,{enrollmentId:target.input.enrollmentId})).body.enrollment;
+  let movedResult,retainedResult;
+  for(let i=0;i<6;i++){
+    await runScheduled(i*300001);
+    movedResult=await stageRead(movedStage);retainedResult=await stageRead(retainedStage);
+    if(movedResult?.status===Status.COMPLETED&&retainedResult?.status===Status.COMPLETED)break;
+  }
+  assert.equal(movedResult?.status,Status.COMPLETED);assert.equal(retainedResult?.status,Status.COMPLETED);
+  assert.ok(movedResult.lastTaskId&&retainedResult.lastTaskId);
+  const stageEffects=(target:typeof movedStage)=>sql("SELECT json_extract(t.state,'$.subject') subject,e.task_id FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_effects e ON e.tenant=i.tenant AND e.intent_id=i.id JOIN crm_activity_task_records t ON t.tenant=e.tenant AND t.id=e.task_id JOIN crm_activity_task_receipts r ON r.tenant=e.tenant AND r.key=e.task_id AND r.original_request_id=e.task_request_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",target.input.enrollmentId);
+  assert.deepEqual(await stageEffects(movedStage),[{subject:"Qualified stage follow-up",task_id:movedResult.lastTaskId}]);
+  assert.deepEqual(await stageEffects(retainedStage),[{subject:"Initial stage follow-up",task_id:retainedResult.lastTaskId}]);
+  await runScheduled(1800006);
+  assert.deepEqual(await stageRead(movedStage),movedResult);assert.deepEqual(await stageRead(retainedStage),retainedResult);
+  assert.deepEqual(await stageEffects(movedStage),[{subject:"Qualified stage follow-up",task_id:movedResult.lastTaskId}]);
+  assert.deepEqual(await stageEffects(retainedStage),[{subject:"Initial stage follow-up",task_id:retainedResult.lastTaskId}]);
+  // The condition must also hold at the atomic Task fence, not only when
+  // the scheduler first claims the step.
+  const lateStage=await create("Stage changes after claim"),lateStageDeal=await stageDeal(lateStage,"qualified",2);
+  const lateStageId=lateStage.input.enrollmentId;
+  await sql("CREATE TRIGGER fixture_cadence_stage_late BEFORE INSERT ON crm_activity_task_records WHEN NEW.account_id='"+lateStage.input.accountId+"' AND NEW.id LIKE 'purpose-contact-%' BEGIN SELECT RAISE(ABORT,'FIXTURE_CADENCE_STAGE_LATE'); END");
+  try{
+    await runScheduled();
+    const claimed=await stageRead(lateStage);
+    assert.ok(claimed);assert.ok([Status.CLAIMED,Status.UNKNOWN].includes(claimed.status));
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",lateStageId),[{n:1}]);
+    const edit=await fixtureRpc(dispatch,deals.advanceStage,admin,{dealId:lateStageDeal,targetStage:{pipelineId:stagePipeline,stageId:"final",ordinal:3},targetStatus:1,precondition:{...key(),expectedVersion:1n}});
+    assert.equal(edit.body.deal?.stage?.stageId,"final");
+  }finally{await sql("DROP TRIGGER fixture_cadence_stage_late");}
+  assert.deepEqual(await stageFact(lateStage),[{stage_id:"final",allowed:0}]);
+  assert.deepEqual(await sql("SELECT p.authority FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_policy p ON p.tenant=i.tenant AND p.id=i.id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateStageId),[{authority:0}]);
+  const noStageEffect=async()=>{
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_effects e ON e.tenant=i.tenant AND e.intent_id=i.id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateStageId),[{n:0}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_activity_task_records t ON t.tenant=i.tenant AND t.id=i.task_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateStageId),[{n:0}]);
+    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.task_id WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateStageId),[{n:0}]);
+  };
+  await noStageEffect();
+  let stoppedStage,stageTick=0;
+  for(;stageTick<6;stageTick++){
+    await runScheduled(stageTick*300001);
+    await noStageEffect();
+    stoppedStage=await stageRead(lateStage);
+    if(stoppedStage?.status===Status.STOPPED)break;
+  }
+  assert.equal(stoppedStage?.status,Status.STOPPED);assert.equal(stoppedStage.lastTaskId,undefined);
+  assert.deepEqual(await sql("SELECT state,outcome_code FROM crm_purpose_contact_intents WHERE tenant=? AND cadence_enrollment_id=?","tenant-a",lateStageId),[{state:"denied",outcome_code:"AUTHORITY_REVOKED"}]);
+  const stageDenial=()=>sql("SELECT COUNT(*) n FROM crm_purpose_contact_intents i JOIN crm_purpose_contact_events e ON e.tenant=i.tenant AND e.intent_id=i.id AND e.version=i.version AND e.state='denied' AND e.request_id=i.request_id JOIN crm_audit a ON a.tenant_id=i.tenant AND a.subject_id=i.id AND a.request_id=e.request_id AND a.action='communications.purpose_contact.denied' WHERE i.tenant=? AND i.cadence_enrollment_id=?","tenant-a",lateStageId);
+  assert.deepEqual(await stageDenial(),[{n:1}]);
+  await runScheduled((stageTick+1)*300001);
+  await noStageEffect();assert.deepEqual(await stageDenial(),[{n:1}]);
+  assert.deepEqual(await stageRead(lateStage),stoppedStage);
+  assert.equal((await fixtureRpcError(dispatch,rpc.getCadenceEnrollment,tenantB,{enrollmentId:lateStageId})).status,404);
+  console.log(JSON.stringify({event:"crm.native.cadence-deal-stage",result:"PASS",source_sha:sourceSha,original_deal_transition:true,different_next_steps:true,independent_deal:true,late_stage_change_zero_effects:true,original_task_receipts:true,denial_audit:true,replay:true,role_tenant:true}));
   // A real linked WebChat inbound observation after enrollment stops the
   // same Party before any Task. An earlier message is not a reply.
   const replyTarget=await create("Cadence web reply"),otherTarget=await create("Cadence other party");
