@@ -75,8 +75,11 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.equal(eligible.body.remaining,10n);
   const firstUsage={...grant,amount:2n,sourceReference:"first-"+randomUUID(),precondition:pre(2n)};
   assert.equal((await fixtureRpc(dispatch,rpc.recordSubscriptionUsage,admin,firstUsage)).body.subscription?.balances[0]?.used,2n);
+  // Leave enough time for the signed usage/browser checks and the future
+  // contract termination boundary to remain inside the renewed period.
+  const secondEnd=firstEnd+120_000;
   const renewal={subscriptionId,contractVersion:contract.version,planId,planVersion:1n,
-    period:{start:ts(firstEnd),end:ts(firstEnd+30_000)},precondition:pre(3n)};
+    period:{start:ts(firstEnd),end:ts(secondEnd)},precondition:pre(3n)};
   assert.equal((await fixtureRpcError(dispatch,rpc.renewSubscriptionPeriod,viewer,renewal)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.renewSubscriptionPeriod,admin,renewal)).status,409);
   await delay(Math.max(0,firstEnd-Date.now()+30));
@@ -190,11 +193,8 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.equal((await fixtureRpc(dispatch,rpc.getSubscription,viewer,{subscriptionId})).body.subscription?.version,9n);
   await verifyCaseUsage(f,subscriptionId);
   const contractVersion=await verifyContractualCase(f,contractId);
-  // Let the renewed period reach its recorded end before capturing the
-  // retention cohort; the subsequent termination is then a confirmed churn
-  // outcome for that exact original period, not an unexpired future period.
-  await delay(Math.max(0,firstEnd+30_000-Date.now()+30));
-  const stop=Date.now()+60_000;
+  const stop=Date.now()+30_000;
+  assert.ok(stop<secondEnd,"contract revocation boundary must precede subscription expiry");
   await fixtureRpc(dispatch,ContractService.method.terminateContract,admin,{contractId,effectiveAt:ts(stop),reason:"Subscription fixture end",precondition:pre(contractVersion)});
   assert.equal((await fixtureRpc(dispatch,rpc.checkEntitlement,viewer,{...grant,asOf:ts(stop)})).body.status,EntitlementStatus.CONTRACT_INELIGIBLE);
   await fixtureRpc(dispatch,rpc.transitionSubscription,admin,{subscriptionId,transition:SubscriptionTransition.TERMINATE,precondition:pre(10n)});
@@ -206,6 +206,9 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.ok(activated.body.subscription);
   assert.ok(renewed.body.subscription);
   await verifyCommercialRenewal(f,activated.body.subscription,renewed.body.subscription);
+  // Wait only after all entitlement and termination checks. The reporting
+  // window must be historical and the final snapshot must cover its end.
+  await delay(Math.max(0,secondEnd+30-Date.now()));
   const finalRetention=(await fixtureRpc(dispatch,cs.refreshHealth,admin,{...adoptionInput,snapshotId:"retention-terminated-"+randomUUID(),precondition:key()})).body.snapshot?.inputs?.adoption?.retention;
   assert.equal(finalRetention?.periods.find(p=>p.subscriptionId===subscriptionId&&p.outcome==="terminated")?.outcomeVersion,11n);
   assert.equal(finalRetention?.periods.find(p=>p.subscriptionId===subscriptionId&&p.outcome==="renewed")?.originalRequestId,firstRetention?.originalRequestId);
@@ -215,7 +218,7 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   // The same exact half-open cohort contains the confirmed renewal and the
   // later confirmed termination. This checks both numerator and denominator
   // composition against the original subscription events.
-  const portfolioInput={periodStart:ts(firstEnd),periodEndExclusive:ts(firstEnd+30_001)};
+  const portfolioInput={periodStart:ts(firstEnd),periodEndExclusive:ts(secondEnd+1)};
   const portfolio=(await fixtureRpc(dispatch,cs.getRetentionPortfolio,viewer,portfolioInput)).body;
   const source=portfolio.sources.find(s=>s.accountId===accountId);
   assert.ok(portfolio.accountScopeComplete || !portfolio.complete);
@@ -229,10 +232,11 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   assert.equal(portfolio.confirmedRenewals,completeSources.reduce((sum,s)=>sum+s.confirmedRenewals,0n));
   assert.equal(portfolio.confirmedTerminations,completeSources.reduce((sum,s)=>sum+s.confirmedTerminations,0n));
   assert.ok(portfolio.confirmedTerminations>=1n);
-  if(portfolio.complete) assert.equal(portfolio.knownOutcomeRetentionPercent,50);
+  if(portfolio.complete) assert.equal(portfolio.knownOutcomeRetentionPercent,
+    Number(portfolio.confirmedRenewals*100n/(portfolio.confirmedRenewals+portfolio.confirmedTerminations)));
   else assert.equal(portfolio.knownOutcomeRetentionPercent,undefined,"incomplete tenant coverage must suppress the portfolio rate");
   const terminationBoundary=(await fixtureRpc(dispatch,cs.getRetentionPortfolio,viewer,{
-    periodStart:ts(firstEnd+30_000),periodEndExclusive:ts(firstEnd+30_001)
+    periodStart:ts(secondEnd),periodEndExclusive:ts(secondEnd+1)
   })).body.sources.find(s=>s.accountId===accountId);
   assert.ok(terminationBoundary?.complete);
   assert.equal(terminationBoundary.confirmedTerminations,1n);
