@@ -7,6 +7,7 @@ use crate::interactions::Interaction;
 use crm_module_sdk::{ActorId, ErrorCategory, RecordId, SdkError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AutomationTrigger {
@@ -673,6 +674,151 @@ pub struct PlannedAutomationTask {
     pub condition_evidence: Vec<Vec<ConditionOutcome>>,
 }
 
+/// Additional typed Task nodes in an immutable rule revision. The original
+/// Task is always node "primary"; its existing identity remains unchanged.
+/// This is planning only: a worker must still claim and authorize each effect.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TaskActionNode {
+    pub key: String,
+    pub depends_on: Vec<String>,
+    pub subject: String,
+    pub priority: Option<TaskPriority>,
+    pub due_after_seconds: Option<i64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlannedTaskEffect {
+    pub key: String,
+    pub task_id: RecordId,
+    pub depends_on: Vec<RecordId>,
+    pub account_id: String,
+    pub deal_id: Option<String>,
+    pub subject: String,
+    pub target: TaskOwner,
+    pub priority: TaskPriority,
+    pub due_after_seconds: Option<i64>,
+}
+
+impl PlannedTaskEffect {
+    /// An observed receipt is not enough: callers supply only effect IDs
+    /// already confirmed by their original owner. No I/O or authority here.
+    pub fn ready(&self, confirmed: &[RecordId]) -> bool {
+        !confirmed.contains(&self.task_id)
+            && self
+                .depends_on
+                .iter()
+                .all(|dependency| confirmed.contains(dependency))
+    }
+}
+
+impl PlannedAutomationTask {
+    /// A bounded DAG of Task effects, in canonical topological order. Node
+    /// keys, not editor position, determine retry identity. The same source
+    /// and exact rule revision therefore produce the same IDs after reload.
+    /// No effects are planned when the original condition is false/unknown.
+    pub fn plan_effects(
+        &self,
+        additional: &[TaskActionNode],
+    ) -> Result<Vec<PlannedTaskEffect>, SdkError> {
+        const PRIMARY: &str = "primary";
+        if additional.len() >= 16 {
+            return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_LIMIT"));
+        }
+        let mut pending = BTreeMap::new();
+        for node in additional {
+            if node.key == PRIMARY
+                || node.key.is_empty()
+                || node.key.len() > 32
+                || !node
+                    .key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+                || node.subject.trim().is_empty()
+                || node.subject.trim() != node.subject
+                || node.subject.len() > 240
+                || node.subject.chars().any(char::is_control)
+                || node
+                    .due_after_seconds
+                    .is_some_and(|seconds| !(1..=31_536_000).contains(&seconds))
+            {
+                return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
+            }
+            if pending.insert(node.key.clone(), node).is_some() {
+                return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DUPLICATE"));
+            }
+        }
+        for node in additional {
+            let mut seen = BTreeSet::new();
+            for dependency in &node.depends_on {
+                if dependency == &node.key
+                    || (dependency != PRIMARY && !pending.contains_key(dependency))
+                    || !seen.insert(dependency)
+                {
+                    return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_DEPENDENCY_INVALID"));
+                }
+            }
+        }
+
+        let mut identities = BTreeMap::from([(PRIMARY.to_owned(), self.task_id.clone())]);
+        let mut effects = vec![PlannedTaskEffect {
+            key: PRIMARY.to_owned(),
+            task_id: self.task_id.clone(),
+            depends_on: Vec::new(),
+            account_id: self.account_id.clone(),
+            deal_id: self.deal_id.clone(),
+            subject: self.subject.clone(),
+            target: self.target.clone(),
+            priority: self.priority,
+            due_after_seconds: self.due_after_seconds,
+        }];
+        while !pending.is_empty() {
+            let ready = pending
+                .iter()
+                .find(|(_, node)| {
+                    node.depends_on
+                        .iter()
+                        .all(|dependency| identities.contains_key(dependency))
+                })
+                .map(|(key, _)| key.clone())
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ACTION_CYCLE"))?;
+            let node = pending
+                .remove(&ready)
+                .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"))?;
+            let identity = serde_json::to_vec(&(self.task_id.as_str(), node.key.as_str()))
+                .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
+            let task_id = RecordId::try_new(format!("automation-{:x}", Sha256::digest(identity)))
+                .map_err(|_| invalid("ACTIVITIES_AUTOMATION_IDENTITY_INVALID"))?;
+            let mut dependencies = node.depends_on.clone();
+            dependencies.sort_unstable();
+            let depends_on = dependencies
+                .iter()
+                .map(|key| {
+                    identities
+                        .get(key)
+                        .cloned()
+                        .ok_or_else(|| invalid("ACTIVITIES_AUTOMATION_ACTION_DEPENDENCY_INVALID"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            identities.insert(ready, task_id.clone());
+            effects.push(PlannedTaskEffect {
+                key: node.key.clone(),
+                task_id,
+                depends_on,
+                account_id: self.account_id.clone(),
+                deal_id: self.deal_id.clone(),
+                subject: node.subject.clone(),
+                target: self.target.clone(),
+                priority: node.priority.unwrap_or(self.priority),
+                due_after_seconds: node.due_after_seconds.or(self.due_after_seconds),
+            });
+        }
+        if self.condition_outcome != ConditionOutcome::Matched {
+            effects.clear();
+        }
+        Ok(effects)
+    }
+}
+
 /// An approved duration is resolved only at the first durable effect attempt.
 pub fn deadline_from_attempt(anchor_millis: i64, seconds: i64) -> Result<i64, SdkError> {
     if anchor_millis <= 0 || !(1..=31_536_000).contains(&seconds) {
@@ -1309,6 +1455,101 @@ mod tests {
             due_after_seconds: None,
         });
         assert!(rule.validate().is_err());
+    }
+
+    #[test]
+    fn task_effect_graph_is_deterministic_and_requires_confirmed_dependencies() {
+        let source = interaction();
+        let rule = rule(AutomationTrigger::InteractionCreated);
+        let mut plan = rule
+            .plan(AutomationSource::InteractionCreated(&source), 20)
+            .unwrap()
+            .unwrap();
+        let node = |key: &str, dependencies: &[&str]| TaskActionNode {
+            key: key.into(),
+            depends_on: dependencies.iter().map(|value| (*value).into()).collect(),
+            subject: format!("Task {key}"),
+            priority: None,
+            due_after_seconds: None,
+        };
+        let left = node("left", &["primary"]);
+        let right = node("right", &["primary"]);
+        let join = node("join", &["right", "left"]);
+        let independent = node("independent", &[]);
+        let nodes = vec![
+            join.clone(),
+            right.clone(),
+            independent.clone(),
+            left.clone(),
+        ];
+        let effects = plan.plan_effects(&nodes).unwrap();
+        assert_eq!(
+            effects
+                .iter()
+                .map(|effect| effect.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["primary", "independent", "left", "right", "join"]
+        );
+        assert_eq!(effects[0].task_id, plan.task_id);
+        assert_eq!(
+            plan.plan_effects(&[left.clone(), independent, right.clone(), join.clone()])
+                .unwrap(),
+            effects
+        );
+        assert!(effects[0].ready(&[]));
+        assert!(effects[1].ready(&[]));
+        assert!(!effects[2].ready(&[]));
+        let confirmed = vec![effects[0].task_id.clone()];
+        assert!(!effects[0].ready(&confirmed));
+        assert!(effects[2].ready(&confirmed));
+        assert!(effects[3].ready(&confirmed));
+        assert!(!effects[4].ready(&confirmed));
+        assert!(!effects[4].ready(&[effects[2].task_id.clone()]));
+        assert!(effects[4].ready(&[effects[2].task_id.clone(), effects[3].task_id.clone()]));
+        assert_eq!(effects[4].account_id, plan.account_id);
+        assert_eq!(effects[4].target, plan.target);
+        assert_eq!(effects[4].due_after_seconds, plan.due_after_seconds);
+
+        for outcome in [ConditionOutcome::False, ConditionOutcome::Unknown] {
+            plan.condition_outcome = outcome;
+            assert!(plan.plan_effects(&nodes).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn task_effect_graph_rejects_cycles_duplicates_missing_nodes_and_quota() {
+        let source = interaction();
+        let plan = rule(AutomationTrigger::InteractionCreated)
+            .plan(AutomationSource::InteractionCreated(&source), 20)
+            .unwrap()
+            .unwrap();
+        let node = |key: &str, dependencies: &[&str]| TaskActionNode {
+            key: key.into(),
+            depends_on: dependencies.iter().map(|value| (*value).into()).collect(),
+            subject: "Follow up".into(),
+            priority: None,
+            due_after_seconds: None,
+        };
+        for nodes in [
+            vec![node("a", &["b"]), node("b", &["a"])],
+            vec![node("a", &["a"])],
+            vec![node("a", &["missing"])],
+            vec![node("a", &["primary", "primary"])],
+            vec![node("a", &[]), node("a", &[])],
+            vec![node("primary", &[])],
+            (0..16).map(|i| node(&format!("node-{i}"), &[])).collect(),
+        ] {
+            assert!(plan.plan_effects(&nodes).is_err());
+        }
+        assert_eq!(plan.plan_effects(&[]).unwrap()[0].task_id, plan.task_id);
+        let mut override_node = node("override", &["primary"]);
+        override_node.priority = Some(TaskPriority::Urgent);
+        override_node.due_after_seconds = Some(900);
+        let effects = plan.plan_effects(&[override_node.clone()]).unwrap();
+        assert_eq!(effects[1].priority, TaskPriority::Urgent);
+        assert_eq!(effects[1].due_after_seconds, Some(900));
+        override_node.due_after_seconds = Some(0);
+        assert!(plan.plan_effects(&[override_node]).is_err());
     }
 
     #[test]
