@@ -1,7 +1,7 @@
 import {QuoteGrantPanel} from "./QuoteGrantPanel";
 import {useSalesBulk,SalesBulkPanel} from "./SalesBulkMove";
 import {MAX_BULK_SELECTION} from "./ownerBulk";
-import {useCallback,useEffect,useRef,useState} from "react";
+import {Fragment,useCallback,useEffect,useRef,useState} from "react";
 import type {ReactNode} from "react";
 import {Button,Card,RecordPanel,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRoutingResponse,Quote,CatalogItem,PriceBook,CatalogConfiguration,ConfigurationValidation,QuoteChargeInput} from "@ultimate-crm/client/cloudflare";
@@ -22,6 +22,22 @@ import {allOwners,ownerValue,ownerWire,ownerLabel,type ownerChoices} from "./own
 import {allTerritories} from "./SalesCoverage";
 import {RoutingExplanation} from "./SalesRouting";
 
+type BoardGrouping="none"|"status"|"owner";
+function groupBoardPage(deals:readonly Deal[],grouping:BoardGrouping,choices:ReadonlyArray<{value:string;label:string}>) {
+  if(grouping==="none")return [{key:"all",label:"",deals}];
+  const groups=new Map<string,{key:string;label:string;deals:Deal[]}>();
+  for(const deal of deals){
+    const key=grouping==="status"?String(deal.status):ownerValue(deal.owner);
+    let group=groups.get(key);
+    if(!group){
+      group={key,label:grouping==="status"?"Статус: "+dealStatusText(deal.status):
+        "Ответственный: "+ownerLabel(deal.owner,choices),deals:[]};
+      groups.set(key,group);
+    }
+    group.deals.push(deal);
+  }
+  return [...groups.values()];
+}
 type EditorMode="create"|"edit"|"advance"|"close"|"reopen"|null;
 type StageCriteriaDraft={requireAmount:boolean;requirePrimaryContact:boolean;requireExpectedCloseDate:boolean;adminOnly:boolean};
 type StageDraft={stageId:string;name:string;probability:string;archived:boolean;entry:StageCriteriaDraft;exit:StageCriteriaDraft;allowSkip:boolean;allowRegression:boolean;requireSkipReason:boolean;targetSeconds:string;slaSeconds:string;exitChecklist:{itemId:string;label:string}[]};
@@ -98,6 +114,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   initialPipelineId?:string;focusedDealId?:string;focusedQuoteId?:string;initialOwner?:string;
 }) {
   const [stageCursors,setStageCursors]=useState<Readonly<Record<string,string>>>(EMPTY_STAGE_CURSORS);
+  const [boardGrouping,setBoardGrouping]=useState<BoardGrouping>("none");
   // Native DnD is presentation only: the existing confirmed advance form
   // remains the ONE mutation path (no optimistic Deal update).
   const [draggingDeal,setDraggingDeal]=useState<{
@@ -743,6 +760,15 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     {!activePipeline&&pipelines.length>0&&<p>Для работы с Kanban выберите конкретную воронку. Общий обзор показывает все сделки без выбора этапа.</p>}
     {activePipeline&&<>
       <p>Перетащите открытую сделку в следующий этап. Для клавиатуры или сенсорного экрана используйте «Изменить этап» и подтвердите переход в единой форме. Суммы по валютам рассчитаны сервером по всем подходящим сделкам этапа, независимо от страницы карточек.</p>
+      <SelectField label="Группировка карточек" value={boardGrouping} onChange={event=>{
+        const next=event.target.value;
+        if(next==="none"||next==="status"||next==="owner")setBoardGrouping(next);
+      }}>
+        <option value="none">Без группировки</option>
+        <option value="status">По статусу</option>
+        <option value="owner">По ответственному</option>
+      </SelectField>
+      {boardGrouping!=="none"&&<p>Группы и их количество относятся только к текущей странице этапа. Общие итоги этапа не меняются.</p>}
       <div className={styles.board} role="region"
         aria-label="Kanban — этапы и сделки" tabIndex={0}>
       {columns.map(stage=>{
@@ -778,7 +804,8 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
             </p>)}
             {boardPage.currencyTotals.length===0&&<p>Суммы не указаны</p>}
           </div>}
-          {boardPage?.deals.map(d=><Card key={d.dealId} title={d.name}>
+          {boardPage&&groupBoardPage(boardPage.deals,boardGrouping,ownerChoices).map(group=>{
+            const cards=group.deals.map(d=><Card key={d.dealId} title={d.name}>
             {boardPage.dealCapabilities.find(p=>p.dealId===d.dealId)?.capabilities?.advance&&d.status===DealStatus.OPEN&&!activePipeline.archived&&
               <label><input type="checkbox" aria-label={"Выбрать сделку "+d.name} checked={bulk.selected.some(deal=>deal.dealId===d.dealId)}
                 disabled={bulk.locked||bulkBlocked||query.busy||!!query.error||(!bulk.selected.some(deal=>deal.dealId===d.dealId)&&bulk.selected.length>=MAX_BULK_SELECTION)}
@@ -815,7 +842,11 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
               onAdvance={()=>void open(d.dealId,"advance")}
               onClose={()=>void open(d.dealId,"close")}
                onReopen={()=>void open(d.dealId,"reopen")}/>}
-          </Card>)}
+          </Card>);
+            return group.label?<div key={group.key} role="group" aria-label={group.label}>
+              <h3>{group.label} · {group.deals.length} на странице</h3>{cards}
+            </div>:<Fragment key={group.key}>{cards}</Fragment>;
+          })}
           {boardPage?.pageInfo?.nextPageToken&&<Button variant="secondary" disabled={query.busy}
             onClick={()=>setStageCursors(old=>({...old,[stage.stageId]:boardPage.pageInfo?.nextPageToken??""}))}>
             Следующие сделки этапа</Button>}

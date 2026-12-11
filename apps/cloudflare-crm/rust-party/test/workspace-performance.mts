@@ -121,6 +121,46 @@ export async function verifyWorkspacePerformance({dispatch,sql,base,sourceSha,vi
        await links(bucket.locator('a[href^="#tasks?"]'),tasks.map(value=>taskHref(value.taskId,value.accountId)));
      });
    }
+   await navigate(salesPipelineHref("",pipelineId));
+   const column=page.getByRole("region",{name:"Kanban — этапы и сделки",exact:true})
+     .getByRole("region",{name:"Этап "+stage.name,exact:true});
+   const grouping=page.getByLabel("Группировка карточек",{exact:true});
+   const firstPage=(await fixtureRpc(dispatch,sales.listStageDeals,viewer,{
+     pipelineId,stageId,page:{pageSize:BUDGET.pageSize}})).body;
+   const secondPage=(await fixtureRpc(dispatch,sales.listStageDeals,viewer,{
+     pipelineId,stageId,page:{pageSize:BUDGET.pageSize,pageToken:firstPage.pageInfo?.nextPageToken??""}})).body;
+   type BoardDeal=typeof firstPage.deals[number];
+   const expectedGroups=(deals:readonly BoardDeal[],key:(deal:BoardDeal)=>string)=>{
+     const groups=new Map<string,string[]>();
+     for(const deal of deals){
+       const value=key(deal),items=groups.get(value)??[];
+       items.push(dealHref(deal.dealId));groups.set(value,items);
+     }
+     return [...groups.values()].map(items=>items.sort().join("\n")).sort();
+   };
+   const verifyGroups=async(deals:readonly BoardDeal[],kind:"status"|"owner")=>{
+     const status=kind==="status";
+     const key=(deal:BoardDeal)=>status?String(deal.status):
+       deal.owner?.owner.case?deal.owner.owner.case+":"+deal.owner.owner.value:"";
+     await expect.poll(async()=>{
+       const groups=column.getByRole("group",{name:status?/^Статус: /:/^Ответственный: /});
+       return (await groups.evaluateAll(nodes=>nodes.map(node=>
+         [...node.querySelectorAll('a[href]')].filter(a=>a.textContent==="Полная страница")
+           .map(a=>a.getAttribute("href")??"").sort().join("\n")))).sort();
+     },{timeout:BUDGET.renderMs}).toEqual(expectedGroups(deals,key));
+     await expect(column.getByRole("link",{name:"Полная страница",exact:true})).toHaveCount(deals.length);
+     await expect(column.getByRole("heading",{name:stage.name+" · "+expectedIds.length,exact:true})).toBeVisible();
+   };
+   await grouping.selectOption("status");
+   await verifyGroups(firstPage.deals,"status");
+   await grouping.selectOption("owner");
+   await verifyGroups(firstPage.deals,"owner");
+   await column.getByRole("button",{name:"Следующие сделки этапа",exact:true}).click();
+   await verifyGroups(secondPage.deals,"owner");
+   await grouping.selectOption("none");
+   await links(column.getByRole("link",{name:"Полная страница",exact:true}),secondPage.deals.map(d=>dealHref(d.dealId)));
+   console.log(JSON.stringify({event:"crm.workspace.board-grouping",result:"PASS",source_sha:sourceSha,
+     status:true,owner:true,next_page:true,exclusive_partition:true,server_total_unchanged:true}));
    assert.deepEqual(errors,[],"No browser render errors during measured visits");
    assert.deepEqual(await audit(),before,"Performance reads must not write business audit");
    console.log(JSON.stringify({event:"crm.workspace.performance",result:"PASS",source_sha:sourceSha,
