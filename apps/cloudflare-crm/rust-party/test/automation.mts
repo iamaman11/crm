@@ -1318,8 +1318,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const nonmatchingRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{
      ruleId:overdueRuleId,sourceType:2,sourceId:nonmatchingSourceId,expectedRuleVersion:1n
    })).body.run;
-   assert.equal(nonmatchingRun?.conditionOutcome,2);assert.equal(nonmatchingRun?.attemptCount,0n);
-   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",nonmatchingRun!.taskId))[0]?.n,0);
+   assert.ok(nonmatchingRun);
+   assert.equal(nonmatchingRun.status,4);assert.equal(nonmatchingRun.disposition,13);
+   assert.equal(nonmatchingRun.attemptCount,0n);assert.equal(nonmatchingRun.canCancel,false);
+   assert.equal(nonmatchingRun.conditionEvidenceAvailable,true);
+   assert.deepEqual(nonmatchingRun.conditionEvidence,previewNonmatching.body.conditionEvidence);
+   assert.equal((await sql("SELECT condition_outcome FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",overdueRuleId,nonmatchingSourceId))[0]?.condition_outcome,"false");
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",nonmatchingRun.taskId))[0]?.n,0);
    assert.equal((await sql(
      "SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?",
      "tenant-a",concurrentTaskId))[0]?.n,1);
