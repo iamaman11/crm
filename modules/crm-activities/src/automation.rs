@@ -1059,7 +1059,11 @@ impl AutomationRule {
         let action = self.conditions.as_ref().and_then(|conditions| {
             condition_evidence
                 .iter()
-                .position(|group| group.iter().all(|value| *value == ConditionOutcome::Matched))
+                .position(|group| {
+                    group
+                        .iter()
+                        .all(|value| *value == ConditionOutcome::Matched)
+                })
                 .and_then(|index| conditions.any_of.get(index))
                 .and_then(|group| group.task_action.as_ref())
         });

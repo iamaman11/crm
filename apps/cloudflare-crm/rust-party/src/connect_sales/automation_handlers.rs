@@ -1103,12 +1103,18 @@ impl AutomationV2Service {
                     .task_action
                     .as_option()
                     .map(|action| {
+                        use buffa::EnumValue::Known;
+                        use task_wire::TaskPriority as Priority;
                         let priority = match action.priority {
-                            buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_UNSPECIFIED) => None,
-                            buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_LOW) => Some(ConditionTaskPriority::Low),
-                            buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_NORMAL) => Some(ConditionTaskPriority::Normal),
-                            buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_HIGH) => Some(ConditionTaskPriority::High),
-                            buffa::EnumValue::Known(task_wire::TaskPriority::TASK_PRIORITY_URGENT) => Some(ConditionTaskPriority::Urgent),
+                            Known(Priority::TASK_PRIORITY_UNSPECIFIED) => None,
+                            Known(Priority::TASK_PRIORITY_LOW) => Some(ConditionTaskPriority::Low),
+                            Known(Priority::TASK_PRIORITY_NORMAL) => {
+                                Some(ConditionTaskPriority::Normal)
+                            }
+                            Known(Priority::TASK_PRIORITY_HIGH) => Some(ConditionTaskPriority::High),
+                            Known(Priority::TASK_PRIORITY_URGENT) => {
+                                Some(ConditionTaskPriority::Urgent)
+                            }
                             _ => return Err(invalid()),
                         };
                         Ok(ConditionTaskAction {
@@ -1149,10 +1155,18 @@ impl AutomationV2Service {
                                 subject: action.subject,
                                 priority: match action.priority {
                                     None => task_wire::TaskPriority::TASK_PRIORITY_UNSPECIFIED,
-                                    Some(ConditionTaskPriority::Low) => task_wire::TaskPriority::TASK_PRIORITY_LOW,
-                                    Some(ConditionTaskPriority::Normal) => task_wire::TaskPriority::TASK_PRIORITY_NORMAL,
-                                    Some(ConditionTaskPriority::High) => task_wire::TaskPriority::TASK_PRIORITY_HIGH,
-                                    Some(ConditionTaskPriority::Urgent) => task_wire::TaskPriority::TASK_PRIORITY_URGENT,
+                                    Some(ConditionTaskPriority::Low) => {
+                                        task_wire::TaskPriority::TASK_PRIORITY_LOW
+                                    }
+                                    Some(ConditionTaskPriority::Normal) => {
+                                        task_wire::TaskPriority::TASK_PRIORITY_NORMAL
+                                    }
+                                    Some(ConditionTaskPriority::High) => {
+                                        task_wire::TaskPriority::TASK_PRIORITY_HIGH
+                                    }
+                                    Some(ConditionTaskPriority::Urgent) => {
+                                        task_wire::TaskPriority::TASK_PRIORITY_URGENT
+                                    }
                                 }
                                 .into(),
                                 ..Default::default()
