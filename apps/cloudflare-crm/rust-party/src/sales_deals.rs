@@ -323,10 +323,8 @@ pub(super) async fn stage_page_timing(
     stage_id: &str,
     deals: &[Deal],
 ) -> Result<Vec<(String, DealTiming)>> {
-    let Some(rules) = pipeline
-        .stage(stage_id)
-        .and_then(|stage| stage.rules.as_ref())
-    else {
+    let stage = pipeline.stage(stage_id);
+    let Some(rules) = stage.and_then(|stage| stage.rules.as_ref()) else {
         return Ok(Vec::new());
     };
     if rules.target_duration_seconds.is_none() && rules.sla_duration_seconds.is_none() {

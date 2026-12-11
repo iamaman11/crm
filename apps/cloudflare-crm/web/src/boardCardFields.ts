@@ -2,11 +2,11 @@ import {useCallback,useState} from "react";
 import {useQuery} from "./hooks";
 
 export const boardFieldOptions=[
-  {key:"owner",label:"Ответственный"},
-  {key:"amount",label:"Сумма и вероятность"},
-  {key:"forecast",label:"Прогноз"},
-  {key:"account",label:"Клиент"},
-  {key:"closeDate",label:"Ожидаемое закрытие"},
+  {key:"owner",label:"Показывать ответственного"},
+  {key:"amount",label:"Показывать сумму и вероятность"},
+  {key:"forecast",label:"Показывать прогноз"},
+  {key:"account",label:"Показывать клиента"},
+  {key:"closeDate",label:"Показывать ожидаемое закрытие"},
 ] as const;
 type Field=typeof boardFieldOptions[number]["key"];
 type Fields=Readonly<Record<Field,boolean>>;

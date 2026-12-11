@@ -168,8 +168,8 @@ export async function verifyWorkspacePerformance({dispatch,sql,base,sourceSha,vi
    console.log(JSON.stringify({event:"crm.workspace.board-grouping",result:"PASS",source_sha:sourceSha,
      status:true,owner:true,next_page:true,exclusive_partition:true,server_total_unchanged:true}));
    const preferences=page.getByRole("group",{name:"Поля карточек Kanban",exact:true});
-   const ownerField=preferences.getByRole("checkbox",{name:"Ответственный",exact:true});
-   const dateField=preferences.getByRole("checkbox",{name:"Ожидаемое закрытие",exact:true});
+   const ownerField=preferences.getByRole("checkbox",{name:"Показывать ответственного",exact:true});
+   const dateField=preferences.getByRole("checkbox",{name:"Показывать ожидаемое закрытие",exact:true});
    await expect(ownerField).toBeEnabled();
    await expect(ownerField).toBeChecked();
    await expect(dateField).not.toBeChecked();

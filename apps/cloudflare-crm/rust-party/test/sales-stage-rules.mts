@@ -106,7 +106,8 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
   assert.deepEqual(nextBoard.body.stageTimings[0]?.timing?.enteredAt,nextTiming.enteredAt);
   assert.deepEqual(nextBoard.body.stageTimings[0]?.timing?.slaDueAt,nextTiming.slaDueAt);
   assert.deepEqual((await fixtureRpc(dispatch,sales.listStageDeals,viewer,{pipelineId,stageId:"initial"})).body.stageTimings,[]);
-  const readAudit=await sql("SELECT count(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  const audit=()=>sql("SELECT count(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  const readAudit=await audit();
   const boardBrowser=await chromium.launch({headless:true});
   try {
     const context=await boardBrowser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":viewer},viewport:{width:1280,height:900}});
@@ -116,22 +117,31 @@ export async function verifySalesStageRules({dispatch,admin,viewer,tenantB,accou
       const column=page.getByRole("region",{name:"Этап Qualified",exact:true});
       const risk=column.getByRole("group",{name:"Сроки этапа: "+base.name,exact:true});
       await risk.getByText(/^SLA: не нарушен/).waitFor();
+      await column.getByText(/ · версия 4$/).waitFor();
+      assert.deepEqual(await audit(),readAudit);
+      const delegated=await fixtureRpc(dispatch,sales.setOpportunityParticipant,admin,{
+        dealId,email:"native-viewer@example.test",role:3,
+        precondition:{expectedVersion:4n,idempotencyKey:"w8d-stage-delegate"}
+      });
+      assert.equal(delegated.status,200,formatRpcFailure(delegated));
+      assert.equal(delegated.body.deal?.version,5n);
+      const afterWrite=await audit();
+      // The independent admin command committed after this Viewer read.
+      // Refresh must display version 5 without navigating or issuing a write.
       const reload=page.getByRole("button",{name:"Обновить доску",exact:true});
+      const refreshed=page.waitForResponse(response=>response.url().endsWith("/crm.sales.v2.DealService/ListStageDeals")&&response.status()===200);
       await reload.click();
+      await refreshed;
+      await column.getByText(/ · версия 5$/).waitFor();
       await risk.getByText(/^SLA: не нарушен/).waitFor();
       assert.equal(new URL(page.url()).hash,"#sales?"+new URLSearchParams({pipelineId}));
+      assert.deepEqual(await audit(),afterWrite);
     }finally{await context.close();}
   }finally{await boardBrowser.close();}
-  assert.deepEqual(await sql("SELECT count(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),readAudit);
-  console.log(JSON.stringify({event:"crm.workspace.stage-timing",result:"PASS",source_sha:sourceSha,original_entry:true,board_detail_parity:true,tenant_denial:true,moved_card:true,browser_refresh:true,read_only:true}));
+  console.log(JSON.stringify({event:"crm.workspace.stage-timing",result:"PASS",source_sha:sourceSha,original_entry:true,board_detail_parity:true,tenant_denial:true,moved_card:true,browser_refresh:true,cross_session_version:true,read_only:true}));
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_deal_receipts WHERE tenant=? AND key IN ('w8d-stage-exit-denied','w8d-stage-entry-denied','w8d-stage-skip-denied','w8d-stage-close-denied','w8d-stage-direct-denied')","tenant-a"))[0]?.n,0);
   assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_sales_link_delivery_records WHERE tenant=? AND deal_id=?","tenant-a",dealId))[0]?.n,1);
-  const delegated=await fixtureRpc(dispatch,sales.setOpportunityParticipant,admin,{
-    dealId,email:"native-viewer@example.test",role:3,
-    precondition:{expectedVersion:4n,idempotencyKey:"w8d-stage-delegate"}
-  });
-  assert.equal(delegated.status,200,formatRpcFailure(delegated));
-  assert.equal(delegated.body.deal?.version,5n);
+
   // Model the losing stage mutation after a competing non-stage write took
   // its expected next version. The version-only guard would accept this row.
   await assert.rejects(sql(
