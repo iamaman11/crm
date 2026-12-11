@@ -1045,7 +1045,18 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"'"))[0]).n,
      overviewNavigationAudit,"Account360 and focused Get navigation may never write audit");
    checkpoint("M1-06 wrong-party, malformed and duplicate routes fail closed, no write");
-   await navigate("tasks","Задачи");
+   if(features.includes("native-ci")){
+     // W10C contextual onboarding: start at Workday and enter the real Task owner.
+     const onboardingReadAudit=record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]).n;
+     await navigate("workday","Рабочий день");
+     await page.getByText("Как начать работу",{exact:true}).click();
+     const workdayGuide=page.getByRole("region",{name:"Первые шаги в CRM"});
+     await workdayGuide.getByRole("link",{name:"Импортировать клиентские данные",exact:true}).waitFor();
+     await workdayGuide.getByRole("link",{name:"Создать первую задачу",exact:true}).click();
+     await page.getByRole("heading",{name:"Задачи",exact:true}).waitFor();
+     assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA))[0]).n,onboardingReadAudit,
+       "Contextual help and navigation are read-only");
+   }else await navigate("tasks","Задачи");
    await page.getByRole("button",{name:"Новая задача",exact:true}).click();
    await page.getByLabel("Тема задачи",{exact:true}).fill("Browser Task "+runId);
    await selectPagedPicker(page,"Клиент",accountId,"account");
@@ -1059,6 +1070,17 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      value:"Browser Task "+runId});
    const taskId=await firstId("crm_activity_task_records","subject","Browser Task "+runId);
    const taskCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Browser Task "+runId,exact:true})});
+   const guideTaskAudit=record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='activity_tasks.create'",tenantA,taskId))[0]).n;
+   assert.equal(guideTaskAudit,1);
+   await taskCard.getByRole("link",{name:"Открыть карточку задачи",exact:true}).click();
+   await page.getByRole("heading",{name:"Карточка задачи",exact:true}).waitFor();
+   await page.getByRole("heading",{name:"Browser Task "+runId,exact:true}).waitFor();
+   await reloadDocument();
+   await page.getByRole("heading",{name:"Browser Task "+runId,exact:true}).waitFor();
+   await page.goBack();
+   await page.getByRole("heading",{name:"Задачи",exact:true}).waitFor();
+   await taskCard.getByRole("link",{name:"Открыть карточку задачи",exact:true}).waitFor();
+   assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action='activity_tasks.create'",tenantA,taskId))[0]).n,guideTaskAudit);
    // M1-08: signed React uses the existing original Task owner to set,
    // reschedule and no-op an existing Task reminder (not a second scheduler).
    await taskCard.getByRole("button",{name:"Назначить напоминание",exact:true}).click();
@@ -3854,6 +3876,12 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        const viewerPage=await viewerContext.newPage();
        await viewerPage.goto(base+"/#workday?date=2030-01-02");
        await viewerPage.getByRole("link",{name:stale.subject,exact:true}).waitFor();
+       await viewerPage.getByText("Как начать работу",{exact:true}).click();
+       const viewerGuide=viewerPage.getByRole("region",{name:"Первые шаги в CRM"});
+       await viewerGuide.getByRole("link",{name:"Найти клиента или запись",exact:true}).waitFor();
+       await expect(viewerGuide.getByRole("link",{name:"Создать первую задачу",exact:true})).toHaveCount(0);
+       await expect(viewerGuide.getByRole("link",{name:"Импортировать клиентские данные",exact:true})).toHaveCount(0);
+       await viewerPage.getByText("Как начать работу",{exact:true}).click();
        await viewerPage.getByRole("region",{name:"Массовое выполнение задач"}).waitFor();
        await expect(viewerPage.getByRole("checkbox",{name:"Выбрать задачу "+stale.subject,exact:true})).toHaveCount(0);
      }finally{await viewerContext.close();}

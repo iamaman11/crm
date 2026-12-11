@@ -110,6 +110,32 @@ function Appointments({start,before,mine,day}:{start:string;before:string;mine:b
     <p><a href={fieldWorkHref({tab:"schedule",day,mine})}>Открыть календарь</a></p></section>;
 }
 
+function WorkdayGuide({canAdmin,day,teamId}:{canAdmin:boolean;day:string;teamId:string}) {
+  return <details>
+    <summary>Как начать работу</summary>
+    <section aria-label="Первые шаги в CRM">
+      <h2>Первые шаги в CRM</h2>
+      <ol>
+        <li><a href="#search">Найти клиента или запись</a> по имени, названию или идентификатору.
+          Откройте найденную карточку и проверьте связи, прежде чем создавать новую.</li>
+        {canAdmin&&<li><a href="#parties">Создать участника</a>, если его ещё нет.
+          Затем откройте его карточку и создайте клиента для дальнейшей работы.</li>}
+        <li><a href={workdayHref(day,true)}>Открыть личную очередь</a> и выбрать задачу по сроку.
+          В карточке доступны действия, разрешённые для вашей роли.</li>
+        {canAdmin&&<li><a href="#tasks">Создать первую задачу</a>. Нажмите «Новая задача»,
+          выберите клиента, укажите тему, срок и ответственного. После подтверждения записи
+          найдите задачу по названию и откройте её карточку.</li>}
+        <li><a href={workdayHref(day,false,teamId,true)}>Проверить исключения руководителя</a>:
+          причина, текущий ответственный и переход к исходной записи.</li>
+        {canAdmin&&<li><a href="#data">Импортировать клиентские данные</a> из CSV.
+          Выберите источник и проверьте предпросмотр, ошибки и возможные дубли до подтверждения импорта.</li>}
+      </ol>
+      <p>Ctrl+K / ⌘K — быстрый переход к подтверждённым записям. Подсказки не создают
+        данные сами: результат каждой записи подтверждает исходный владелец.</p>
+    </section>
+  </details>;
+}
+
 /** SK-06 uses the same generated Task and Interaction clients and original owners. */
 export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boolean;teamId?:string}) {
   const teams=useQuery(useCallback(allTeams,[]));
@@ -161,6 +187,8 @@ export function WorkdayScreen({day,mine=false,teamId=""}:{day:string;mine?:boole
       а не по неполной странице в браузере. Режим «Моя очередь» сверяет настоящую
       идентичность Cloudflare Access, не строку email из браузера.</p>
     <QueryNotice query={me}/>{canAdmin&&<QueryNotice query={members}/>}
+    {!me.busy&&!me.error&&!me.stale&&me.data?.active&&humanMember(me.data.email)&&
+      <WorkdayGuide canAdmin={canAdmin} day={day} teamId={teamId}/>}
     {!me.busy&&!me.error&&me.data?.active&&humanMember(me.data.email)&&<WorkdayBulkPanel batch={batch} canAdmin={canAdmin} choices={choices}/>}
     <TaskBucket key={chosen+"/before/"+revision} title="До выбранной даты" kind="before"
       start={bounds.start} before={bounds.before} mine={mine} teamId={teamId} batch={batch} canComplete={canComplete}/>
