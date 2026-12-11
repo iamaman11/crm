@@ -56,7 +56,7 @@ export type Route =
   | {kind:"insights";start:string;end:string;pipelineId:string;includeArchived:boolean;compare:boolean;owner?:string;historyZone?:string}
   | {kind:"workday";day:string;mine:boolean;teamId?:string;exceptions?:boolean}
   | ({kind:"accounts"} & AccountFilters)
-  | {kind:"account";accountId:string}
+  | {kind:"account";accountId:string;interactionId?:string}
   | {kind:"account-create";partyId:string}
   | {kind:"deal";dealId:string;quoteId?:string}
   | {kind:"buyer-quote";grantId:string;grantVersion:bigint}
@@ -207,10 +207,15 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
       return {kind:"account-create",partyId};
     return {kind:"not-found",path:source};
   }
-  if(path.startsWith("accounts/")&&question<0){
+  if(path.startsWith("accounts/")){
     try {
       const id=decodeURIComponent(path.slice("accounts/".length));
-      if(id&&!id.includes("/")&&!id.includes("\\")&&id!=="."&&id!=="..")return {kind:"account",accountId:id};
+      const ids=params.getAll("interactionId"),interactionId=ids[0];
+      let invalid=false;
+      params.forEach((_,key)=>{if(key!=="interactionId")invalid=true;});
+      const validId=(value:string)=>!!value&&!value.includes("/")&&!value.includes("\\")&&value!=="."&&value!=="..";
+      if(validId(id)&&!invalid&&ids.length<=1&&(question<0||interactionId!==undefined&&interactionId.length<=180&&validId(interactionId)&&!interactionId.includes("|")))
+        return {kind:"account",accountId:id,...(interactionId?{interactionId}:{})};
     }catch {/* Invalid percent-encoding must never crash React. */}
   }
   if(path.startsWith("sales/")){
@@ -515,6 +520,7 @@ export function accountsHref(filters:AccountFilters={search:"",status:null,curso
   return "#accounts"+(query?"?"+query:"");
 }
 export function accountHref(accountId:string):string{return "#accounts/"+encodeURIComponent(accountId);}
+export function interactionHref(accountId:string,interactionId:string):string{return accountHref(accountId)+"?"+new URLSearchParams({interactionId}).toString();}
 export function accountCreateHref(partyId:string):string {
   return "#accounts/new?"+new URLSearchParams({partyId}).toString();
 }

@@ -4957,12 +4957,13 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      assert.equal(disabledReminderReads,0);
      page.off("request",observeReminderRead);
      await notifications.getByLabel("Показывать просроченные задачи",{exact:true}).uncheck();
+     await notifications.getByLabel("Показывать упоминания",{exact:true}).uncheck();
      await expect(overdueRegion).toHaveCount(0);
      await expect(notifications.getByText("Все виды уведомлений отключены.",{exact:true})).toBeVisible();
      const savedNotificationPrefs=await page.evaluate(()=>Object.fromEntries(Object.keys(localStorage)
        .filter(key=>key.startsWith("crm.task-notifications.v1.")).map(key=>[key,localStorage.getItem(key)??""])));
      assert.equal(Object.keys(savedNotificationPrefs).length,1);
-     assert.deepEqual(JSON.parse(Object.values(savedNotificationPrefs)[0]??""),{reminders:false,overdue:false});
+     assert.deepEqual(JSON.parse(Object.values(savedNotificationPrefs)[0]??""),{reminders:false,overdue:false,mentions:false});
      await notifications.getByLabel("Показывать напоминания задач",{exact:true}).check();
      await reminderLink.waitFor();await reminderLink.click();
      await page.getByRole("heading",{name:reminderTitle,exact:true}).waitFor();

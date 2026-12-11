@@ -6,6 +6,7 @@ import {PartyScreen} from "./PartyScreen";
 import {QualityScreen} from "./QualityScreen";
 import {api} from "./api";
 import {AccountScreen,AccountPage,AccountCreatePage,accountFilterStatuses} from "./AccountScreen";
+import {InteractionThread} from "./InteractionTimeline";
 import {ContactScreen} from "./ContactScreen";
 import {RelationshipScreen} from "./RelationshipScreen";
 import {TaskScreen} from "./TaskScreen";
@@ -64,7 +65,7 @@ function App() {
       includeArchived={route.includeArchived} compare={route.compare} owner={route.owner??""}/>:
     route.kind==="workday"?(route.exceptions?<SupervisorScreen key={route.teamId??""} teamId={route.teamId??""}/>:<WorkdayScreen key={route.day+"/"+route.mine+"/"+(route.teamId??"")} day={route.day} mine={route.mine} teamId={route.teamId??""}/>):
     route.kind==="accounts"?<AccountScreen registerBlocker={registerNavigationBlocker} filters={{search:route.search,status:route.status,cursor:route.cursor}}/>:
-    route.kind==="account"?<AccountPage registerBlocker={registerNavigationBlocker} accountId={route.accountId}/>:
+    route.kind==="account"?(route.interactionId?<InteractionThread key={route.accountId+"/"+route.interactionId} accountId={route.accountId} interactionId={route.interactionId}/>:<AccountPage registerBlocker={registerNavigationBlocker} accountId={route.accountId}/>):
     route.kind==="account-create"?<AccountCreatePage key={route.partyId} registerBlocker={registerNavigationBlocker} partyId={route.partyId}/>:
     route.kind==="deal"?<SalesScreen focusedDealId={route.dealId} focusedQuoteId={route.quoteId??""}/>:
     route.kind==="search"?<SearchScreen query={route.query} source={route.source??"all"} cursor={route.cursor??""}/>:

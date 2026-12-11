@@ -3,23 +3,23 @@ import {Button} from "@ultimate-crm/ui";
 import {TaskStatus} from "@ultimate-crm/client/cloudflare";
 import {api,dateText} from "./api";
 import {QueryNotice,useQuery} from "./hooks";
-import {taskHref} from "./routes";
+import {interactionHref,taskHref} from "./routes";
 
-type Preferences={reminders:boolean;overdue:boolean};
-const defaults:Preferences={reminders:true,overdue:true};
+type Preferences={reminders:boolean;overdue:boolean;mentions:boolean};
+const defaults:Preferences={reminders:true,overdue:true,mentions:true};
 
 function readPreferences(key:string):Preferences {
   const raw=localStorage.getItem(key);
   if(raw===null)return defaults;
   const value:unknown=JSON.parse(raw);
   if(value!==null&&typeof value==="object"&&"reminders" in value&&typeof value.reminders==="boolean"&&
-      "overdue" in value&&typeof value.overdue==="boolean")
-    return {reminders:value.reminders,overdue:value.overdue};
+      "overdue" in value&&typeof value.overdue==="boolean"&&(!("mentions" in value)||typeof value.mentions==="boolean"))
+    return {reminders:value.reminders,overdue:value.overdue,mentions:"mentions" in value?value.mentions===true:true};
   throw Error("Настройки уведомлений не удалось прочитать.");
 }
 
-// Only device preferences (two booleans) are stored; authorization and
-// notification contents always come from the original signed Task owner.
+// Only device preferences (booleans) are stored; authorization and
+// notification contents always come from the original signed owners.
 async function preferenceKey(identity:string,signal:AbortSignal):Promise<string>{
   const bytes=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(identity)));
   signal.throwIfAborted();
@@ -52,6 +52,26 @@ function NotificationList({kind}:{kind:"reminders"|"overdue"}){
   </section>;
 }
 
+function MentionNotifications(){
+  const [cursor,setCursor]=useState("");
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.interactions.listInteractions({
+    recentAcrossAccounts:true,mentionedToMe:true,page:{pageSize:12,pageToken:cursor}
+  },{signal}),[cursor]));
+  const data=!query.busy&&!query.error&&!query.stale?query.data:undefined;
+  const next=data?.pageInfo?.nextPageToken??"";
+  return <section aria-label="Упоминания в заметках"><h3>Упоминания в заметках</h3>
+    <QueryNotice query={{...query,stale:false}}/>
+    {data?.interactions.length===0&&<p>Нет упоминаний.</p>}
+    <ul>{data?.interactions.map(item=><li key={item.interactionId}>
+      <a href={interactionHref(item.accountId,item.interactionId)}>{item.text}</a>
+      {" · "}{dateText(item.recordedAt)} · {item.author}
+    </li>)}</ul>
+    <Button variant="secondary" disabled={query.busy} onClick={()=>{if(cursor)setCursor("");else void query.reload().catch(()=>{});}}>Обновить упоминания</Button>
+    {next&&<Button variant="secondary" onClick={()=>setCursor(next)}>Следующие упоминания</Button>}
+    {cursor&&<Button variant="secondary" disabled={query.busy} onClick={()=>setCursor("")}>К последним упоминаниям</Button>}
+  </section>;
+}
+
 function NotificationPreferences({storageKey}:{storageKey:string}){
   const [state,setState]=useState<{preferences?:Preferences;error:string}>(()=>{
     try{return {preferences:readPreferences(storageKey),error:""};}
@@ -67,15 +87,17 @@ function NotificationPreferences({storageKey}:{storageKey:string}){
   };
   const prefs=state.preferences;
   return <>
-    <p>Личные напоминания и просроченные задачи, назначенные вам. Состояние проверяется сервером при чтении.
+    <p>Личные напоминания, просроченные задачи и упоминания в заметках, адресованные вам. Состояние проверяется сервером при чтении.
       Настройки показа действуют только на этом устройстве; внешние сообщения и фоновая отправка не выполняются.</p>
     {state.error&&<p role="alert">{state.error}</p>}
-    {!prefs?<Button variant="secondary" onClick={()=>save({reminders:false,overdue:false})}>Восстановить настройки с отключёнными уведомлениями</Button>:<>
+    {!prefs?<Button variant="secondary" onClick={()=>save({reminders:false,overdue:false,mentions:false})}>Восстановить настройки с отключёнными уведомлениями</Button>:<>
       <label><input type="checkbox" checked={prefs.reminders} onChange={event=>save({...prefs,reminders:event.target.checked})}/> Показывать напоминания задач</label>
       {" "}<label><input type="checkbox" checked={prefs.overdue} onChange={event=>save({...prefs,overdue:event.target.checked})}/> Показывать просроченные задачи</label>
-      {!prefs.reminders&&!prefs.overdue&&<p>Все виды уведомлений отключены.</p>}
+      {" "}<label><input type="checkbox" checked={prefs.mentions} onChange={event=>save({...prefs,mentions:event.target.checked})}/> Показывать упоминания</label>
+      {!prefs.reminders&&!prefs.overdue&&!prefs.mentions&&<p>Все виды уведомлений отключены.</p>}
       {prefs.reminders&&<NotificationList kind="reminders"/>}
       {prefs.overdue&&<NotificationList kind="overdue"/>}
+      {prefs.mentions&&<MentionNotifications/>}
     </>}
   </>;
 }

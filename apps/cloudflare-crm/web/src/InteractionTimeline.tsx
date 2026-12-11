@@ -1,11 +1,12 @@
 import {useCallback,useState} from "react";
-import {Button,SelectField} from "@ultimate-crm/ui";
-import {InteractionKind} from "@ultimate-crm/client/cloudflare";
+import {Button,PageHeader,SelectField} from "@ultimate-crm/ui";
+import {InteractionKind,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {Interaction} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice} from "./hooks";
-import {automationHref,dealHref,telegramHref} from "./routes";
+import {accountHref,automationHref,dealHref,interactionHref,telegramHref} from "./routes";
+import {allMembers,humanMember} from "./memberCatalog";
 
 function localTime():string {
   const now=new Date();
@@ -21,15 +22,22 @@ function label(kind:InteractionKind):string {
 }
 
 /** Read and write the same immutable Activities Interaction owner from Account/Deal. */
-export function InteractionTimeline({accountId,dealId=""}:{accountId:string;dealId?:string}) {
+export function InteractionTimeline({accountId,dealId="",threadRootId=""}:{accountId:string;dealId?:string;threadRootId?:string}) {
   const [cursor,setCursor]=useState("");
   const [interactionId,setInteractionId]=useState(newId);
   const [text,setText]=useState("");
   const [when,setWhen]=useState(localTime);
+  const [kind,setKind]=useState<InteractionKind>(InteractionKind.NOTE);
+  const [mention,setMention]=useState("");
+  const [mentionOpen,setMentionOpen]=useState(false);
+  const membership=useQuery(useCallback(async(signal:AbortSignal)=>(await api.members.getMyMembership({},{signal})).member,[]));
+  const admin=!membership.busy&&!membership.error&&!membership.stale&&membership.data?.active===true&&membership.data.role===MemberRole.ADMIN&&humanMember(membership.data.email);
+  const members=useQuery(useCallback((signal:AbortSignal)=>admin&&mentionOpen?allMembers(signal):Promise.resolve([]),[admin,mentionOpen]));
+  const eligible=!members.busy&&!members.error&&!members.stale?members.data?.filter(member=>member.active&&humanMember(member.email))??[]:[];
   const history=useQuery(useCallback(
     (signal:AbortSignal)=>api.interactions.listInteractions({
-      accountId,dealId,page:{pageSize:25,pageToken:cursor}
-    },{signal}),[accountId,dealId,cursor]
+      accountId,dealId,threadRootId,page:{pageSize:25,pageToken:cursor}
+    },{signal}),[accountId,dealId,threadRootId,cursor]
   ));
   const mutation=useMutation({
     storageKey:"crm.interaction.create.pending.v1",
@@ -38,33 +46,35 @@ export function InteractionTimeline({accountId,dealId=""}:{accountId:string;deal
     },{signal})).confirmedMutation,
     refresh:()=>history.reload()
   });
-  const next=history.data?.pageInfo?.nextPageToken??"";
-  const items:readonly Interaction[]=history.data?.interactions??[];
-  return <section aria-label={"История взаимодействий "+(dealId||accountId)}>
-    <h4>История взаимодействий</h4>
-    <p>Фактические звонки, встречи и заметки. История сортируется по времени события.</p>
+  const confirmed=!history.busy&&!history.error&&!history.stale?history.data:undefined;
+  const next=confirmed?.pageInfo?.nextPageToken??"";
+  const items:readonly Interaction[]=confirmed?.interactions??[];
+  return <section aria-label={threadRootId?"Сообщения обсуждения":"История взаимодействий "+(dealId||accountId)}>
+    <h4>{threadRootId?"Сообщения обсуждения":"История взаимодействий"}</h4>
+    <p>{threadRootId?"Внутренние заметки для сотрудников с доступом к клиенту. Упоминание не выдаёт права доступа.":"Фактические звонки, встречи и заметки. История сортируется по времени события."}</p>
     <QueryNotice query={history}/>
     <ol>{items.map(item=><li key={item.interactionId}>
       <strong>{label(item.kind)}</strong>{" · "}{dateText(item.occurredAt)}
       {item.telegramSource?<p>{item.telegramSource.inbound?"Входящее сообщение":"Ответ принят Telegram"} · <a href={telegramHref({conversationId:item.telegramSource.conversationId})}>Открыть переписку</a></p>:<p>{item.text}</p>}
+      {item.collaboration?.mentionedMember&&<p>Упомянут: {item.collaboration.mentionedMember}</p>}
       <p>Автор: {item.author} · записано: {dateText(item.recordedAt)}
         {!dealId&&item.dealId?<> · <a href={dealHref(item.dealId)}>Связанная сделка</a></>:null}
         {" · "}<a href={automationHref(item.interactionId)}>Правила для взаимодействия</a>
+        {item.kind===InteractionKind.NOTE&&!threadRootId&&<>{" · "}<a href={interactionHref(item.accountId,item.interactionId)}>Открыть обсуждение заметки</a></>}
       </p>
     </li>)}</ol>
-    {!history.busy&&!history.error&&items.length===0&&<p>Записей на этой странице нет.</p>}
+    {confirmed&&items.length===0&&<p>Записей на этой странице нет.</p>}
     {next&&<Button type="button" variant="secondary" disabled={history.busy}
       onClick={()=>setCursor(next)}>Ранее</Button>}
     {cursor&&<>{" "}<Button type="button" variant="secondary" disabled={history.busy}
       onClick={()=>setCursor("")}>К последним</Button></>}
-    <form aria-label={"Записать взаимодействие "+(dealId||accountId)} onSubmit={event=>{
+    {(!threadRootId||admin&&!!confirmed)&&<form aria-label={threadRootId?"Ответить в обсуждении":"Записать взаимодействие "+(dealId||accountId)} onSubmit={event=>{
       event.preventDefault();
       const data=new FormData(event.currentTarget);
       void mutation.runIntent(()=>prepareMutation(api.interactions.createInteraction,{
         interactionId,accountId,dealId,
-        kind:enumValue(field(data,"kind"),[
-          InteractionKind.CALL,InteractionKind.MEETING,InteractionKind.NOTE
-        ],"Вид взаимодействия"),
+        kind:threadRootId?InteractionKind.NOTE:kind,
+        ...((threadRootId||kind===InteractionKind.NOTE&&mention)&&admin?{collaboration:{replyToId:threadRootId,mentionedMember:mention}}:{}),
         text:field(data,"text"),
         occurredAt:timestamp(field(data,"occurredAt")),
         precondition:{idempotencyKey:mutation.key},
@@ -73,18 +83,52 @@ export function InteractionTimeline({accountId,dealId=""}:{accountId:string;deal
         await history.reload();
         setInteractionId(newId());
         setText("");
+        setMention("");
         setWhen(localTime());
       });
     }}>
-      <SelectField label="Вид взаимодействия" name="kind" defaultValue={InteractionKind.NOTE}>
+      {!threadRootId&&<SelectField label="Вид взаимодействия" name="kind" value={kind} onChange={event=>{
+        setKind(enumValue(event.target.value,[InteractionKind.CALL,InteractionKind.MEETING,InteractionKind.NOTE],"Вид взаимодействия"));
+        setMention("");setMentionOpen(false);mutation.changed();
+      }}>
         {kinds.map(([id,title])=><option key={id} value={id}>{title}</option>)}
-      </SelectField>
+      </SelectField>}
       <label>Время события <input name="occurredAt" type="datetime-local" required
         value={when} onChange={event=>{setWhen(event.target.value);mutation.changed();}}/></label>
       <label>Что произошло <textarea name="text" value={text} required maxLength={16384}
         rows={3} onChange={event=>{setText(event.target.value);mutation.changed();}}/></label>
-      <Button type="submit" disabled={mutation.busy||mutation.pending}>Добавить в историю</Button>
-    </form>
+      {admin&&(threadRootId||kind===InteractionKind.NOTE)&&<>
+        <Button type="button" variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>{
+          setMentionOpen(!mentionOpen);setMention("");mutation.changed();
+        }}>{mentionOpen?"Закрыть выбор сотрудника":"Упомянуть сотрудника"}</Button>
+        {mentionOpen&&<><QueryNotice query={members}/><SelectField label="Упомянутый сотрудник" value={mention} disabled={members.busy||!!members.error||members.stale||mutation.busy||mutation.pending} onChange={event=>{
+          setMention(event.target.value);mutation.changed();
+        }}><option value="">Без упоминания</option>{eligible.map(member=><option key={member.email} value={member.email}>{member.email}</option>)}</SelectField></>}
+      </>}
+      <Button type="submit" disabled={mutation.busy||mutation.pending||!!mention&&(!admin||!eligible.some(member=>member.email===mention))}>{threadRootId?"Добавить ответ":"Добавить в историю"}</Button>
+    </form>}
+    {threadRootId&&<QueryNotice query={membership}/>}
+    {threadRootId&&!membership.busy&&!membership.error&&!admin&&<p>Просмотр обсуждения: добавлять ответы может администратор.</p>}
     <MutationNotice state={mutation}/>
   </section>;
+}
+
+/** Direct link always re-reads the exact original note and then its root. */
+export function InteractionThread({accountId,interactionId}:{accountId:string;interactionId:string}){
+  const query=useQuery(useCallback((signal:AbortSignal)=>api.interactions.getInteraction({interactionId},{signal}),[interactionId]));
+  const item=!query.busy&&!query.error&&!query.stale?query.data?.interaction:undefined;
+  const note=item?.accountId===accountId&&item.kind===InteractionKind.NOTE?item:undefined;
+  return <>
+    <PageHeader title="Обсуждение заметки" description="Исходная заметка и ответы из истории клиента."/>
+    <p><a href={accountHref(accountId)}>К карточке клиента</a></p>
+    <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload().catch(()=>{})}>Обновить обсуждение</Button>
+    <QueryNotice query={{...query,stale:false}}/>
+    {item&&!note&&<p role="alert">Заметка не относится к этой карточке или недоступна для обсуждения.</p>}
+    {note&&<><section aria-label="Выбранная заметка"><h3>Выбранная заметка</h3><p>{note.text}</p>
+      <p>Автор: {note.author} · {dateText(note.recordedAt)}</p>
+      {note.collaboration?.mentionedMember&&<p>Упомянут: {note.collaboration.mentionedMember}</p>}
+      {note.dealId&&<p><a href={dealHref(note.dealId)}>Связанная сделка</a></p>}</section>
+      <InteractionTimeline key={note.interactionId} accountId={note.accountId} dealId={note.dealId}
+        threadRootId={note.collaboration?.replyToId||note.interactionId}/></>}
+  </>;
 }
