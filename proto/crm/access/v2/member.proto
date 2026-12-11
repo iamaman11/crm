@@ -144,6 +144,8 @@ message WorkspaceSettingsInput {
   string navigation_profile = 4;
   // Empty retains browser-local date display; explicit zones are server-validated.
   string display_timezone = 5;
+  // Empty selects all runs. Other values select a typed tenant default view.
+  string automation_history_view = 6;
 }
 message WorkspaceSettings {
   int64 version = 1;
@@ -182,6 +184,7 @@ message PreviewWorkspaceSettingsResponse {
   bool home_changed = 5;
   bool navigation_changed = 6;
   bool display_timezone_changed = 7;
+  bool automation_history_view_changed = 8;
 }
 message PublishWorkspaceSettingsRequest {
   WorkspaceSettingsInput values = 1;

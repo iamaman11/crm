@@ -11,8 +11,8 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   const service=MemberService.method;
   const suffix=randomUUID();
   const defaultValues={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard"};
-  const values={workspaceName:"Workspace "+suffix,formatLocale:"pl-PL",homeSection:"service",navigationProfile:"service",displayTimezone:"Europe/Warsaw"};
-  const snapshots=()=>sql("SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,idem_key,request_id FROM crm_access_workspace_versions WHERE tenant=? ORDER BY version","tenant-a");
+  const values={workspaceName:"Workspace "+suffix,formatLocale:"pl-PL",homeSection:"service",navigationProfile:"service",displayTimezone:"Europe/Warsaw",automationHistoryView:"pending"};
+  const snapshots=()=>sql("SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,automation_history_view,idem_key,request_id FROM crm_access_workspace_versions WHERE tenant=? ORDER BY version","tenant-a");
   const audit=()=>sql("SELECT request_id FROM crm_audit WHERE tenant_id=? AND action='access.workspace.publish' ORDER BY created_at,request_id","tenant-a");
   const original=await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{});
   assert.equal(original.status,200);assert.equal(original.body.settings?.version,0n);
@@ -20,7 +20,7 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   const before=await snapshots(),beforeAudit=await audit();
   const preview=await fixtureRpc(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values});
   assert.equal(preview.status,200,formatRpcFailure(preview));
-  assert.equal(preview.body.brandingChanged,true);assert.equal(preview.body.dateFormatChanged,true);assert.equal(preview.body.homeChanged,true);assert.equal(preview.body.navigationChanged,true);assert.equal(preview.body.displayTimezoneChanged,true);
+  assert.equal(preview.body.brandingChanged,true);assert.equal(preview.body.dateFormatChanged,true);assert.equal(preview.body.homeChanged,true);assert.equal(preview.body.navigationChanged,true);assert.equal(preview.body.displayTimezoneChanged,true);assert.equal(preview.body.automationHistoryViewChanged,true);
   assert.deepEqual(await snapshots(),before);assert.deepEqual(await audit(),beforeAudit);
   assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,viewer,{baseVersion:0n,values})).status,403);
   const put={values,precondition:{idempotencyKey:"workspace-v1-"+suffix}};
@@ -40,10 +40,17 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{
     ...put,values:{...values,displayTimezone:"Invalid/Zone"}
   })).status,400);
+  assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{
+    baseVersion:0n,values:{...values,automationHistoryView:"arbitrary"}
+  })).status,400);
+  assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{
+    ...put,values:{...values,automationHistoryView:"arbitrary"}
+  })).status,400);
   const saved=await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,put);
   assert.equal(saved.status,200,formatRpcFailure(saved));
   assert.equal(saved.body.settings?.version,1n);
   assert.equal(saved.body.settings?.values?.displayTimezone,"Europe/Warsaw");
+  assert.equal(saved.body.settings?.values?.automationHistoryView,"pending");
   assert.equal(saved.body.settings?.values?.navigationProfile,"service");assert.equal(saved.body.settings?.values?.homeSection,"service");
   assert.equal((await fixtureRpc(dispatch,service.publishWorkspaceSettings,admin,put)).body.receipt?.replayed,true);
   assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{...put,values:defaultValues})).status,409);
@@ -53,7 +60,7 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   const evidence=await fixtureRpc(dispatch,service.getWorkspaceSettings,admin,{receiptIdempotencyKey:put.precondition.idempotencyKey});
   assert.equal(evidence.body.confirmedMutation?.resourceVersion,1n);
   assert.equal(evidence.body.confirmedMutation?.originalRequestId,saved.body.receipt?.originalRequestId);
-  const v1=await snapshots();assert.equal(v1.length,1);assert.equal(v1[0]?.display_timezone,"Europe/Warsaw");
+  const v1=await snapshots();assert.equal(v1.length,1);assert.equal(v1[0]?.display_timezone,"Europe/Warsaw");assert.equal(v1[0]?.automation_history_view,"pending");
   assert.equal((await audit()).length,beforeAudit.length+1);
   assert.equal((await fixtureRpcError(dispatch,service.previewWorkspaceSettings,admin,{baseVersion:0n,values})).status,409);
   // Fault before audit must roll back both publication and original receipt.
@@ -72,6 +79,9 @@ export async function verifyWorkspaceAdmin({dispatch,sql,admin,viewer,tenantB}:F
   assert.deepEqual((await snapshots()).slice(0,1),v1);
   assert.equal(restored.body.settings?.values?.navigationProfile,"standard");
   assert.equal(restored.body.settings?.values?.displayTimezone,"");
+  assert.equal(restored.body.settings?.values?.automationHistoryView,"");
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.automationHistoryView,"pending");
+  assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,tenantB,{})).body.settings?.values?.automationHistoryView,"");
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,viewer,{version:1n})).body.settings?.values?.displayTimezone,"Europe/Warsaw");
   assert.equal((await fixtureRpc(dispatch,service.getWorkspaceSettings,tenantB,{})).body.settings?.values?.displayTimezone,"");
   assert.equal((await fixtureRpcError(dispatch,service.publishWorkspaceSettings,admin,{

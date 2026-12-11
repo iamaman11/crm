@@ -104,7 +104,7 @@ function App() {
       initialPartyId={route.partyId} focusedContactPointId={route.contactPointId??""}/>:
     route.screen==="relationships"?<RelationshipScreen key={route.partyId+"/"+(route.relationshipId??"")}
       initialPartyId={route.partyId} focusedRelationshipId={route.relationshipId??""}/>:
-    route.screen==="automation"?<AutomationScreen key={route.accountId+"/"+(route.interactionId??"")} initialInteractionId={route.interactionId??""} initialScheduleAccountId={route.accountId} locale={locale}/>:
+    route.screen==="automation"?<AutomationScreen key={route.accountId+"/"+(route.interactionId??"")+"/"+(values?.automationHistoryView??"")} initialInteractionId={route.interactionId??""} initialScheduleAccountId={route.accountId} locale={locale} initialHistoryView={values?.automationHistoryView??""}/>:
     route.screen==="tasks"?<TaskScreen key={route.accountId+"/"+(route.taskId??"")+"/"+(route.dealId??"")+"/"+(route.overdue?"overdue":"all")+"/"+(route.assigneeEmail??"")+"/"+(route.mine?"mine":"team")+"/"+(route.teamId??"")}
       initialAccountId={route.accountId} focusedTaskId={route.taskId??""}
       initialDealId={route.dealId??""} initialSearch={route.search??""}

@@ -1201,7 +1201,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
   </section>;
 }
 
-export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",locale="ru-RU"}:{initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string}) {
+export function AutomationScreen({initialInteractionId="",initialScheduleAccountId="",locale="ru-RU",initialHistoryView=""}:{initialInteractionId?:string;initialScheduleAccountId?:string;locale?:string;initialHistoryView?:string}) {
   const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const [ruleCursor,setRuleCursor]=useState("");
   const [runCursor,setRunCursor]=useState("");
@@ -1248,8 +1248,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [scheduleTimezone,setScheduleTimezone]=useState("");
   const [scheduleLocalStart,setScheduleLocalStart]=useState("");
   const [runFilter,setRunFilter]=useState("");
-  const [runStatus,setRunStatus]=useState(AutomationRunStatus.UNSPECIFIED);
-  const [historyErrorsOnly,setHistoryErrorsOnly]=useState(false);
+  const [runStatus,setRunStatus]=useState(initialHistoryView==="pending"?AutomationRunStatus.PENDING:initialHistoryView==="cancelled"?AutomationRunStatus.CANCELLED:AutomationRunStatus.UNSPECIFIED);
+  const [historyErrorsOnly,setHistoryErrorsOnly]=useState(initialHistoryView==="errors");
   const [lookupDraft,setLookupDraft]=useState("");
   const [lookupId,setLookupId]=useState("");
   const [runVersion,setRunVersion]=useState("");

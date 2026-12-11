@@ -4315,6 +4315,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Название рабочей области").fill("CRM "+runId);
        await workspaceForm.getByLabel("Формат дат").selectOption("pl-PL");
        await workspaceForm.getByLabel("Часовой пояс отображения").selectOption("Europe/Warsaw");
+       await workspaceForm.getByLabel("Представление журнала процессов").selectOption("pending");
        await workspaceForm.getByLabel("Профиль навигации").selectOption("service");
        await workspaceForm.getByLabel("Стартовый раздел").selectOption("service");
        const beforeWorkspace=await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA);
@@ -4364,6 +4365,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(workspaceDiff).toContainText("CRM → CRM "+runId);
        await expect(workspaceDiff).toContainText("ru-RU → pl-PL");
        await expect(workspaceDiff).toContainText("Часовой пояс браузера → Europe/Warsaw");
+       await expect(workspaceDiff).toContainText("Все запуски → Незавершённые");
        await expect(workspaceDiff).toContainText("Клиенты → Обращения");
        await expect(workspaceDiff).toContainText("Стандартный → Сервис");
        assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA),publishedBeforeRead);
@@ -4381,6 +4383,12 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(workspaceViewer.getByRole("list",{name:"Опубликованные версии"})).toContainText("CRM "+runId);
        await workspaceViewer.getByRole("list",{name:"Опубликованные версии"}).getByRole("button").first().click();
        await expect(workspaceViewer.getByRole("button",{name:"Восстановить в черновике"})).toHaveCount(0);
+       await workspaceViewer.goto(base+"/#automation");
+       await expect(workspaceViewer.getByLabel("Stan uruchomienia",{exact:true})).toHaveValue("1");
+       await workspaceViewer.getByLabel("Stan uruchomienia",{exact:true}).selectOption("0");
+       await expect(workspaceViewer.getByLabel("Stan uruchomienia",{exact:true})).toHaveValue("0");
+       await workspaceViewer.reload();
+       await expect(workspaceViewer.getByLabel("Stan uruchomienia",{exact:true})).toHaveValue("1");
        await workspaceViewer.close();
        await navigate("automation","Автоматизация");
        const localizedGraph=page.getByRole("region",{name:"Schemat procesu",exact:true});
@@ -4389,7 +4397,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(localizedGraph.getByRole("list",{name:"Warunki gałęzi 1",exact:true})).toContainText("Klient · Równe");
        const localizedHistory=page.getByRole("region",{name:"Historia automatyzacji",exact:true});
        await expect(localizedHistory.getByRole("heading",{name:"Uruchomienia",exact:true})).toBeVisible();
-       await expect(localizedHistory.getByLabel("Stan uruchomienia",{exact:true})).toBeVisible();
+       await expect(localizedHistory.getByLabel("Stan uruchomienia",{exact:true})).toHaveValue("1");
        await expect(localizedHistory.getByRole("button",{name:"Odśwież historię",exact:true})).toBeVisible();
        const localizedEditor=page.getByRole("form",{name:"Nowa reguła",exact:true});
        await expect(localizedEditor.getByLabel("Tytuł nowego zadania",{exact:true})).toBeVisible();
@@ -4424,6 +4432,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceForm.getByLabel("Название рабочей области").fill("CRM");
        await workspaceForm.getByLabel("Формат дат").selectOption("ru-RU");
        await workspaceForm.getByLabel("Часовой пояс отображения").selectOption("");
+       await workspaceForm.getByLabel("Представление журнала процессов").selectOption("");
        await workspaceForm.getByLabel("Профиль навигации").selectOption("standard");
        await workspaceForm.getByLabel("Стартовый раздел").selectOption("accounts");
        await workspaceForm.getByRole("button",{name:"Проверить влияние",exact:true}).click();
