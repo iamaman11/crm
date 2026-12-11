@@ -1388,17 +1388,19 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      try{
        const localized=await localeContext.newPage();
        await localized.goto(base+"/#sales/"+dealId);
-       await localized.getByText("90071992547409,93 USD · 37,45%",{exact:true}).waitFor();
+       await localized.getByText("Сумма: 90071992547409,93 USD · вероятность: 37,45%",{exact:true}).waitFor();
        const localizedHistory=localized.getByRole("region",{name:"История взаимодействий "+dealId});
        const row=localizedHistory.getByRole("listitem").filter({hasText:laterCall});
        const date=Date.parse("2026-05-19T12:30:00Z");
        await expect(row).toContainText(new Date(date).toLocaleString("pl-PL",{timeZone:"UTC"}));
        await localized.reload();
-       await localized.getByText("90071992547409,93 USD · 37,45%",{exact:true}).waitFor();
+       await localized.getByText("Сумма: 90071992547409,93 USD · вероятность: 37,45%",{exact:true}).waitFor();
        await expect(row).toContainText(new Date(date).toLocaleString("pl-PL",{timeZone:"UTC"}));
        const originalRow=dealAfterAccountNote.getByRole("listitem").filter({hasText:laterCall});
        await expect(originalRow).toContainText(new Date(date).toLocaleString("en-US",{timeZone:"UTC"}));
-       await page.getByText("90071992547409.93 USD · 37.45%",{exact:true}).waitFor();
+       await page.getByText("Сумма: 90071992547409.93 USD · вероятность: 37.45%",{exact:true}).waitFor();
+       await localized.getByText("Ожидаемое закрытие: 21.05.2030",{exact:true}).waitFor();
+       await page.getByText("Ожидаемое закрытие: 5/21/2030",{exact:true}).waitFor();
        assert.deepEqual(await sql("SELECT state,version FROM crm_sales_deal_records WHERE tenant=? AND id=?",tenantA,dealId),beforeLocale);
        assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),beforeLocaleAudit);
      }finally{await localeContext.close();}
@@ -1697,7 +1699,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    const dealCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Browser Deal "+runId,exact:true})}).last();
    await dealCard.getByRole("button",{name:"Раскрыть карточку",exact:true}).click();
    await page.getByRole("region",{name:"Подробности сделки "+dealId}).getByText(
-     "Ожидаемое закрытие: 2030-05-21",{exact:true}).waitFor();
+     "Ожидаемое закрытие: 5/21/2030",{exact:true}).waitFor();
    await page.getByRole("button",{name:"Свернуть",exact:true}).last().click();
    // Force the exact LIVE race: GetDeal has loaded but ContactPoint choices
    // have not. A pending read must never turn an unchanged association

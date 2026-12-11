@@ -8,9 +8,9 @@ import {api,dateText} from "./api";
 import {contactKindLabel} from "./contactLabels";
 import {AccountName} from "./Pickers";
 import {useQuery,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
-import {moneyText,percent} from "./money";
+import {moneyText,percentText} from "./money";
 import type {CurrencyCatalog} from "./money";
-import {inputDate} from "./calendarInput";
+import {calendarDateText} from "./localeText";
 import {scopeHref,contactHref,taskHref,dealTasksHref} from "./routes";
 import {stageName as stageLabel} from "./salesPipelineCatalog";
 import {InteractionTimeline} from "./InteractionTimeline";
@@ -259,9 +259,9 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
         {details.data.stageTiming.targetDurationSeconds!==undefined&&<p>Целевое время: {details.data.stageTiming.targetDurationSeconds} сек. · {details.data.stageTiming.targetDueAt?dateText(details.data.stageTiming.targetDueAt):"Срок неизвестен"}{details.data.stageTiming.targetExceeded?" · превышено":""}</p>}
         {details.data.stageTiming.slaDurationSeconds!==undefined&&<p>SLA: {details.data.stageTiming.slaDurationSeconds} сек. · {details.data.stageTiming.slaDueAt?dateText(details.data.stageTiming.slaDueAt):"Срок неизвестен"}{details.data.stageTiming.slaBreached?" · нарушен":""}</p>}
       </section>}
-      <p>Сумма: {moneyText(deal.amount,currencies)} · вероятность: {percent(deal.probabilityBasisPoints)}%</p>
+      <p>Сумма: {moneyText(deal.amount,currencies)} · вероятность: {percentText(deal.probabilityBasisPoints)}%</p>
       {deal.status===DealStatus.OPEN&&<p>{probabilitySourceText(deal.probabilitySource)} · {forecastCategoryText(deal.forecastCategory)}</p>}
-      <p>Ожидаемое закрытие: {inputDate(deal.expectedCloseDate) || "Не назначено"}</p>
+      <p>Ожидаемое закрытие: {deal.expectedCloseDate?calendarDateText(deal.expectedCloseDate):"Не назначено"}</p>
       <p>Статус: {deal.closeClassification===DealCloseClassification.CANCELLED?"Отменена":dealStatusText(deal.status)}</p>
       {deal.closeReasonCode&&<p>Причина закрытия: {deal.closeReasonCode}</p>}
       <p>Создана: {dateText(deal.createdAt)} · обновлена: {dateText(deal.updatedAt)}</p>
