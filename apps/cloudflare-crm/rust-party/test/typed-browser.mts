@@ -4959,7 +4959,19 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      await expect(page.getByRole("region",{name:"Kanban — этапы и сделки",exact:true})).toBeVisible();
      checkpoint("W10C bulk Sales deep link confirmed newly created pipeline without document reload");
      const group=page.getByRole("region",{name:"Массовое перемещение сделок"});
-     for(const deal of deals)await page.getByRole("checkbox",{name:"Выбрать сделку "+deal.name,exact:true}).check();
+     const sortAudit=await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA);
+     const sourceCards=page.getByRole("region",{name:"Этап Bulk source",exact:true})
+       .getByRole("heading",{name:/^W10C bulk deal /});
+     const orderControl=page.getByLabel("Порядок сделок на странице",{exact:true});
+     await page.getByRole("checkbox",{name:"Выбрать сделку "+lost.name,exact:true}).check();
+     await orderControl.selectOption("nameAsc");
+     await expect(sourceCards).toHaveText([confirmed.name,lost.name,stale.name]);
+     await orderControl.selectOption("nameDesc");
+     await expect(sourceCards).toHaveText([stale.name,lost.name,confirmed.name]);
+     await expect(page.getByRole("checkbox",{name:"Выбрать сделку "+lost.name,exact:true})).toBeChecked();
+     await expect(page.getByRole("checkbox",{name:"Выбрать сделку "+stale.name,exact:true})).not.toBeChecked();
+     assert.deepEqual(await sql("SELECT id,action FROM crm_audit WHERE tenant_id=? ORDER BY id",tenantA),sortAudit);
+     for(const deal of [stale,confirmed])await page.getByRole("checkbox",{name:"Выбрать сделку "+deal.name,exact:true}).check();
      await group.getByLabel("Общий целевой этап",{exact:true}).selectOption(targetId);
      const preview=group.getByRole("region",{name:"Предварительный просмотр перемещения"});
      await expect(preview.getByRole("listitem")).toHaveCount(3);
@@ -5010,7 +5022,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      const board=page.getByRole("region",{name:"Kanban — этапы и сделки"});
      await board.getByRole("region",{name:"Этап Bulk target",exact:true}).getByRole("heading",{name:confirmed.name,exact:true}).waitFor();
      await page.setViewportSize({width:1280,height:720});
-     checkpoint("W10C P322 mobile Sales bulk: per-deal checklist, mixed CAS, lost committed response, exact recovery, immutable audit and board readback");
+     checkpoint("W10C P319/P322 mobile Sales: ascending/descending page order, original ID selection retained, per-deal checklist, mixed CAS, lost committed response, exact recovery, immutable audit and board readback");
    }
 
    restoreViewer=await beforeViewer();

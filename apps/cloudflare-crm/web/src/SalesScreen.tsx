@@ -26,6 +26,13 @@ import {calendarDateText} from "./localeText";
 
 const BOARD_REFRESH_MS=30_000;
 type BoardGrouping="none"|"status"|"owner";
+type DealPageOrder="original"|"nameAsc"|"nameDesc";
+function orderDealPage(deals:readonly Deal[],order:DealPageOrder):readonly Deal[]{
+  if(order==="original")return deals;
+  const direction=order==="nameAsc"?1:-1;
+  return [...deals].sort((a,b)=>direction*a.name.localeCompare(b.name,"ru")||
+    (a.dealId<b.dealId?-1:a.dealId>b.dealId?1:0));
+}
 function groupBoardPage(deals:readonly Deal[],grouping:BoardGrouping,choices:ReadonlyArray<{value:string;label:string}>) {
   if(grouping==="none")return [{key:"all",label:"",deals}];
   const groups=new Map<string,{key:string;label:string;deals:Deal[]}>();
@@ -118,6 +125,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
 }) {
   const [stageCursors,setStageCursors]=useState<Readonly<Record<string,string>>>(EMPTY_STAGE_CURSORS);
   const [boardGrouping,setBoardGrouping]=useState<BoardGrouping>("none");
+  const [dealPageOrder,setDealPageOrder]=useState<DealPageOrder>("original");
   // Native DnD is presentation only: the existing confirmed advance form
   // remains the ONE mutation path (no optimistic Deal update).
   const [draggingDeal,setDraggingDeal]=useState<{
@@ -595,6 +603,15 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       }}/>
     {dealSearch&&<p>Поиск только в общем списке сделок по названию или ID. Фильтры клиента и статуса
       сохраняются; Kanban, его итоги и прогноз не меняются.</p>}
+    <SelectField label="Порядок сделок на странице" value={dealPageOrder} onChange={event=>{
+      const next=event.target.value;
+      if(next==="original"||next==="nameAsc"||next==="nameDesc")setDealPageOrder(next);
+    }}>
+      <option value="original">Исходный порядок</option>
+      <option value="nameAsc">Название: А–Я</option>
+      <option value="nameDesc">Название: Я–А</option>
+    </SelectField>
+    {dealPageOrder!=="original"&&<p>Сортировка только загруженных карточек текущей страницы каждого этапа или общего списка. Серверный порядок страниц и итоги не меняются.</p>}
     <QueryNotice query={query}/>
     {activePipeline&&<section aria-label="Аналитика воронки">
       <h2>Показатели всей воронки · {activePipeline.name}</h2>
@@ -741,7 +758,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       <p>Показано {allDealsQuery.data?.deals.length??0} сделок на текущей странице.
         {dealSearch?" Совпадения ищутся во всех воронках; действуют выбранные фильтры клиента и статуса.":" Это общий список, независимо от выбранной доски; полный итог не подменяется размером страницы."}</p>
       <QueryNotice query={allDealsQuery}/>
-      {allDealsQuery.data?.deals.map(deal=>{
+      {allDealsQuery.data&&orderDealPage(allDealsQuery.data.deals,dealPageOrder).map(deal=>{
         const pipeline=pipelines.find(p=>p.pipelineId===deal.stage?.pipelineId);
         const stage=pipeline?.stages.find(s=>s.stageId===deal.stage?.stageId);
         return <Card key={deal.dealId} title={deal.name}>
@@ -840,7 +857,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
             </p>)}
             {boardPage.currencyTotals.length===0&&<p>Суммы не указаны</p>}
           </div>}
-          {boardPage&&groupBoardPage(boardPage.deals,boardGrouping,ownerChoices).map(group=>{
+          {boardPage&&groupBoardPage(orderDealPage(boardPage.deals,dealPageOrder),boardGrouping,ownerChoices).map(group=>{
             const cards=group.deals.map(d=>{
               const timing=!query.busy&&!query.stale&&!query.error?
                 boardPage.stageTimings.find(entry=>entry.dealId===d.dealId)?.timing:undefined;
