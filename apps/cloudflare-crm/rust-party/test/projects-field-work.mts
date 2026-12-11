@@ -439,7 +439,8 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    const selectionAudit=await sql("SELECT count(*) AS n FROM crm_audit");
    const selectedSource=(await fixtureRpc(dispatch,p.getProject,viewer,{projectId})).body.project;
    assert.ok(selectedSource?.details?.deadline);
-   assert.deepEqual(selectedSource.details.deadline,details.deadline);
+   assert.equal(selectedSource.details.deadline.seconds,details.deadline.seconds);
+   assert.equal(selectedSource.details.deadline.nanos,details.deadline.nanos);
    await page.goto(base+"/#projects?"+filters.toString());
    const deadlineText=await page.evaluate(ms=>new Date(ms).toLocaleString(),Number(selectedSource.details.deadline.seconds)*1000);
    const fromList=page.getByRole("link",{name:"Открыть проект",exact:true});
