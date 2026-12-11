@@ -2,17 +2,19 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import {Button,Card,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {AdministrativeAuditScope,CompiledPermission,MemberRole} from "@ultimate-crm/client/cloudflare";
 import type {PreviewWorkspaceSettingsResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
-import {api,dateMillisText} from "./api";
+import {api,dateMillisText,workspaceDisplayTimezones} from "./api";
 import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
 
-type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string};
-const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard"};
+type Values={workspaceName:string;formatLocale:string;homeSection:string;navigationProfile:string;displayTimezone:string};
+const defaults:Values={workspaceName:"CRM",formatLocale:"ru-RU",homeSection:"accounts",navigationProfile:"standard",displayTimezone:""};
 const homeLabels:Record<string,string>={accounts:"Клиенты",workday:"Рабочий день",sales:"Сделки",tasks:"Задачи",service:"Обращения",projects:"Проекты","customer-success":"Успех клиентов",insights:"Аналитика бизнеса"};
 const navigationLabels:Record<string,string>={standard:"Стандартный",sales:"Продажи",service:"Сервис",operations:"Операции"};
-const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard"}:defaults;
+const readValues=(settings:WorkspaceSettings):Values=>settings.values?{...settings.values,navigationProfile:settings.values.navigationProfile||"standard",displayTimezone:settings.values.displayTimezone??""}:defaults;
+const timezoneLabel=(value:string)=>value||"Часовой пояс браузера";
 const workspaceFields:ReadonlyArray<{key:keyof Values;label:string;display?:(value:string)=>string}>=[
   {key:"workspaceName",label:"Название"},
   {key:"formatLocale",label:"Локаль"},
+  {key:"displayTimezone",label:"Часовой пояс отображения",display:timezoneLabel},
   {key:"homeSection",label:"Стартовый раздел",display:value=>homeLabels[value]??value},
   {key:"navigationProfile",label:"Профиль навигации",display:value=>navigationLabels[value]??value},
 ];
@@ -207,6 +209,8 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
   };
   return <section aria-label="Настройки рабочей области" style={{minWidth:0,overflowWrap:"anywhere"}}>
     <p>Текущая версия: {current.version.toString()} · {original.workspaceName} · {original.formatLocale} · {homeLabels[original.homeSection]??original.homeSection} · {navigationLabels[original.navigationProfile]??original.navigationProfile}</p>
+    <p>Часовой пояс отображения: {timezoneLabel(original.displayTimezone)}</p>
+    <p>Пример отображения: <time dateTime="2026-07-01T12:00:00Z" data-workspace-date-example>{dateMillisText(Date.UTC(2026,6,1,12))}</time></p>
     {current.publishedBy&&<p>Автор: {current.publishedBy} · ID публикации: {current.publicationRequestId}</p>}
     <p>Локаль определяет формат дат, язык схемы автоматизации, основных полей редактора, симуляции, управления версиями и активностью, фильтров и состояний запусков. Другие части интерфейса пока на русском. Стартовый раздел применяется при открытии CRM без явной ссылки.</p>
     <Button variant="secondary" disabled={pending||previewBusy||historyBusy} onClick={()=>void reload().catch(()=>{})}>Обновить настройки</Button>
@@ -256,6 +260,11 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         onChange={event=>change({formatLocale:event.target.value})}>
         <option value="ru-RU">Русский (Россия)</option><option value="en-GB">English (UK)</option><option value="pl-PL">Polski</option>
       </SelectField>
+      <SelectField label="Часовой пояс отображения" value={values.displayTimezone} disabled={pending||previewBusy}
+        onChange={event=>change({displayTimezone:event.target.value})}>
+        {workspaceDisplayTimezones.map(zone=><option key={zone} value={zone}>{timezoneLabel(zone)}</option>)}
+      </SelectField>
+      <p>Меняется только отображение дат. Ввод времени использует часовой пояс браузера; сроки, расписания и рабочие календари не изменяются.</p>
       <SelectField label="Стартовый раздел" value={values.homeSection} disabled={pending||previewBusy}
         onChange={event=>change({homeSection:event.target.value})}>
         {Object.entries(homeLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
@@ -272,6 +281,7 @@ function WorkspaceEditor({current,reload,isAdmin}:{current:WorkspaceSettings;rel
         <p>Проверено без записи. Будущая версия: {(current.version+1n).toString()}.</p>
         <p>Название: {preview.brandingChanged?original.workspaceName+" → "+preview.candidate.workspaceName:"без изменений"}</p>
         <p>Формат дат: {preview.dateFormatChanged?original.formatLocale+" → "+preview.candidate.formatLocale:"без изменений"}</p>
+        <p>Часовой пояс: {preview.displayTimezoneChanged?timezoneLabel(original.displayTimezone)+" → "+timezoneLabel(preview.candidate.displayTimezone):"без изменений"}</p>
         <p>Стартовый раздел: {preview.homeChanged?original.homeSection+" → "+preview.candidate.homeSection:"без изменений"}</p>
         <p>Профиль навигации: {preview.navigationChanged?(navigationLabels[original.navigationProfile]??original.navigationProfile)+" → "+(navigationLabels[preview.candidate.navigationProfile]??preview.candidate.navigationProfile):"без изменений"}</p>
         <p>Роли, записи и активные процессы не изменяются.</p>

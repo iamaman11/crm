@@ -142,6 +142,8 @@ message WorkspaceSettingsInput {
   string home_section = 3;
   // Empty selects standard navigation. Other values are fixed server-validated profiles.
   string navigation_profile = 4;
+  // Empty retains browser-local date display; explicit zones are server-validated.
+  string display_timezone = 5;
 }
 message WorkspaceSettings {
   int64 version = 1;
@@ -179,6 +181,7 @@ message PreviewWorkspaceSettingsResponse {
   bool date_format_changed = 4;
   bool home_changed = 5;
   bool navigation_changed = 6;
+  bool display_timezone_changed = 7;
 }
 message PublishWorkspaceSettingsRequest {
   WorkspaceSettingsInput values = 1;

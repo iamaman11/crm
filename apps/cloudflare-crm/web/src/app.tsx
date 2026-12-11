@@ -4,7 +4,7 @@ import {createRoot} from "react-dom/client";
 import {AppShell,Button,FeedbackPanel,PageHeader,ThemePicker} from "@ultimate-crm/ui";
 import {PartyScreen} from "./PartyScreen";
 import {QualityScreen} from "./QualityScreen";
-import {api,setWorkspaceFormatLocale} from "./api";
+import {api,setWorkspaceFormatLocale,setWorkspaceDisplayTimezone} from "./api";
 import {useQuery} from "./hooks";
 import {AdminStudioScreen} from "./AdminStudioScreen";
 import {AccountScreen,AccountPage,AccountCreatePage,accountFilterStatuses} from "./AccountScreen";
@@ -70,11 +70,15 @@ function App() {
   },[external]));
   const values=workspace.data?.values;
   const locale=values?.formatLocale??"ru-RU";
+  const displayTimezone=values?.displayTimezone??"";
   const [appliedLocale,setAppliedLocale]=useState("ru-RU");
+  const [appliedTimezone,setAppliedTimezone]=useState("");
   useLayoutEffect(()=>{
     setWorkspaceFormatLocale(locale);
+    setWorkspaceDisplayTimezone(displayTimezone);
     setAppliedLocale(locale);
-  },[locale]);
+    setAppliedTimezone(displayTimezone);
+  },[locale,displayTimezone]);
   const home=values?.homeSection??"accounts";
   const route=!hash&&startSections.includes(home)?parseRoute("#"+home,accountFilterStatuses):urlRoute;
   const orderedScreens=navigationOrder(values?.navigationProfile??"standard");
@@ -131,7 +135,7 @@ function App() {
     route.screen==="customer-success"?<CustomerSuccessScreen key={route.accountId} initialAccountId={route.accountId}/>:unreachable(route.screen);
   return <AppShell productName={values?.workspaceName??"CRM"} accountSlot={<ThemePicker/>}
     navigation={orderedScreens.map(s=>({id:s.id,label:s.label,href:"#"+s.id,current:s.id===current}))}>
-    <div data-workspace-locale={appliedLocale} data-crm-route-kind={route.kind} data-crm-account-status={route.kind==="accounts"?(route.status??""):undefined}>
+    <div data-workspace-locale={appliedLocale} data-workspace-timezone={appliedTimezone} data-crm-route-kind={route.kind} data-crm-account-status={route.kind==="accounts"?(route.status??""):undefined}>
       {content}
     </div>
   </AppShell>;

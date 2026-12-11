@@ -259,6 +259,7 @@ impl member_wire::MemberService for MemberV2Service {
         let date_format_changed = current.values.format_locale != candidate.format_locale;
         let home_changed = current.values.home_section != candidate.home_section;
         let navigation_changed = current.values.navigation_profile != candidate.navigation_profile;
+        let display_timezone_changed = current.values.display_timezone != candidate.display_timezone;
         RpcResponse::ok(member_wire::PreviewWorkspaceSettingsResponse {
             current: Some(workspace_wire(current)).into(),
             candidate: Some(workspace_values(candidate)).into(),
@@ -266,6 +267,7 @@ impl member_wire::MemberService for MemberV2Service {
             date_format_changed,
             home_changed,
             navigation_changed,
+            display_timezone_changed,
             ..Default::default()
         })
     }
@@ -649,6 +651,7 @@ fn workspace_input(
         } else {
             input.navigation_profile.clone()
         },
+        display_timezone: input.display_timezone.clone(),
     };
     values.validate().map_err(ConnectError::invalid_argument)?;
     Ok(values)
@@ -660,6 +663,7 @@ fn workspace_values(values: access_workspace::Values) -> member_wire::WorkspaceS
         format_locale: values.format_locale,
         home_section: values.home_section,
         navigation_profile: values.navigation_profile,
+        display_timezone: values.display_timezone,
         ..Default::default()
     }
 }

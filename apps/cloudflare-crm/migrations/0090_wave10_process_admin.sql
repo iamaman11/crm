@@ -7,6 +7,7 @@ CREATE TABLE crm_access_workspace_versions (
  format_locale TEXT NOT NULL CHECK(format_locale IN ('ru-RU','en-GB','pl-PL')),
  home_section TEXT NOT NULL CHECK(home_section IN ('accounts','workday','sales','tasks','service','projects','customer-success','insights')),
  navigation_profile TEXT NOT NULL DEFAULT 'standard' CHECK(navigation_profile IN ('standard','sales','service','operations')),
+ display_timezone TEXT NOT NULL DEFAULT '' CHECK(display_timezone IN ('','UTC','Europe/Warsaw','Europe/Minsk','Europe/London','America/New_York','America/Los_Angeles','Asia/Dubai','Asia/Singapore')),
  actor TEXT NOT NULL,
  request_id TEXT NOT NULL,
  idem_key TEXT NOT NULL,

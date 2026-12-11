@@ -16,6 +16,8 @@ pub(super) struct Values {
     pub format_locale: String,
     pub home_section: String,
     pub navigation_profile: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display_timezone: String,
 }
 
 impl Values {
@@ -39,6 +41,17 @@ impl Values {
             || !matches!(
                 self.navigation_profile.as_str(),
                 "standard" | "sales" | "service" | "operations"
+            )
+            || !matches!(
+                self.display_timezone.as_str(),
+                "" | "UTC"
+                    | "Europe/Warsaw"
+                    | "Europe/Minsk"
+                    | "Europe/London"
+                    | "America/New_York"
+                    | "America/Los_Angeles"
+                    | "Asia/Dubai"
+                    | "Asia/Singapore"
             )
         {
             return Err("ACCESS_WORKSPACE_VALUES_INVALID");
@@ -65,6 +78,7 @@ fn defaults() -> Publication {
             format_locale: "ru-RU".into(),
             home_section: "accounts".into(),
             navigation_profile: "standard".into(),
+            display_timezone: String::new(),
         },
         actor: String::new(),
         request_id: String::new(),
@@ -82,7 +96,7 @@ pub(super) async fn read(
     }
     let row = bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version=?2) ORDER BY version DESC LIMIT 1",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version=?2) ORDER BY version DESC LIMIT 1",
         &[
             JsValue::from_str(tenant),
             version.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
@@ -105,7 +119,7 @@ pub(super) async fn list(
 ) -> Result<(Vec<Publication>, Option<i64>)> {
     let rows = bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version<?2) ORDER BY version DESC LIMIT ?3",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=?1 AND (?2 IS NULL OR version<?2) ORDER BY version DESC LIMIT ?3",
         &[
             JsValue::from_str(tenant),
             before.map_or(JsValue::NULL, |v| JsValue::from_f64(v as f64)),
@@ -231,7 +245,7 @@ pub(super) async fn receipt(
 ) -> Result<Option<Publication>> {
     bind(
         db,
-        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=? AND idem_key=?",
+        "SELECT version,workspace_name,format_locale,home_section,navigation_profile,display_timezone,actor,request_id,idem_digest FROM crm_access_workspace_versions WHERE tenant=? AND idem_key=?",
         &[JsValue::from_str(tenant), JsValue::from_str(key)],
     )?
     .first::<Publication>(None)
@@ -304,8 +318,8 @@ pub(super) async fn publish(
     let write = bind(
         ctx.db,
         concat!(
-            "INSERT INTO crm_access_workspace_versions(tenant,version,workspace_name,format_locale,home_section,actor,request_id,idem_key,idem_digest,navigation_profile)",
-            " SELECT ?1,?2+1,?3,?4,?5,?6,?7,?8,?9,?10",
+            "INSERT INTO crm_access_workspace_versions(tenant,version,workspace_name,format_locale,home_section,actor,request_id,idem_key,idem_digest,navigation_profile,display_timezone)",
+            " SELECT ?1,?2+1,?3,?4,?5,?6,?7,?8,?9,?10,?11",
             " WHERE COALESCE((SELECT MAX(version) FROM crm_access_workspace_versions WHERE tenant=?1),0)=?2",
             " AND EXISTS(SELECT 1 FROM crm_users WHERE tenant_id=?1 AND email=?6 AND active=1 AND role='admin')",
             " ON CONFLICT DO NOTHING"
@@ -321,6 +335,7 @@ pub(super) async fn publish(
             JsValue::from_str(key),
             JsValue::from_str(&digest),
             JsValue::from_str(&values.navigation_profile),
+            JsValue::from_str(&values.display_timezone),
         ],
     )
     .map_err(|_| unconfirmed(ReceiptUncertainty::AdapterFailed))?

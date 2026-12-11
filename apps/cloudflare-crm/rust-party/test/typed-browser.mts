@@ -4314,6 +4314,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        const workspaceForm=page.getByRole("form",{name:"Черновик настроек"});
        await workspaceForm.getByLabel("Название рабочей области").fill("CRM "+runId);
        await workspaceForm.getByLabel("Формат дат").selectOption("pl-PL");
+       await workspaceForm.getByLabel("Часовой пояс отображения").selectOption("Europe/Warsaw");
        await workspaceForm.getByLabel("Профиль навигации").selectOption("service");
        await workspaceForm.getByLabel("Стартовый раздел").selectOption("service");
        const beforeWorkspace=await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA);
@@ -4324,6 +4325,10 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await reloadDocument();
        await expect(page.getByRole("region",{name:"Настройки рабочей области"})).toContainText("CRM "+runId);
        await expect(page.locator("[data-workspace-locale]")).toHaveAttribute("data-workspace-locale","pl-PL");
+       await expect(page.locator("[data-workspace-timezone]")).toHaveAttribute("data-workspace-timezone","Europe/Warsaw");
+       const workspaceDate=page.locator("[data-workspace-date-example]");
+       const expectedWorkspaceDate=await workspaceDate.evaluate(el=>new Date(el.getAttribute("datetime")??"").toLocaleString("pl-PL",{timeZone:"Europe/Warsaw"}));
+       await expect(workspaceDate).toHaveText(expectedWorkspaceDate);
        const workspaceNav=page.getByRole("navigation",{name:"Primary navigation"});
        await expect(workspaceNav.getByRole("link").nth(1)).toHaveAttribute("href","#service");
        await expect(workspaceNav.getByRole("link",{name:"Администрирование"})).toBeVisible();
@@ -4358,6 +4363,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(workspaceDiff).toContainText("Версия 0 → текущая");
        await expect(workspaceDiff).toContainText("CRM → CRM "+runId);
        await expect(workspaceDiff).toContainText("ru-RU → pl-PL");
+       await expect(workspaceDiff).toContainText("Часовой пояс браузера → Europe/Warsaw");
        await expect(workspaceDiff).toContainText("Клиенты → Обращения");
        await expect(workspaceDiff).toContainText("Стандартный → Сервис");
        assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_access_workspace_versions WHERE tenant=?",tenantA),publishedBeforeRead);
@@ -4368,6 +4374,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await workspaceViewer.goto(base+"/#admin-studio");
        await expect(workspaceViewer.getByRole("region",{name:"Настройки рабочей области"})).toContainText("CRM "+runId);
        await expect(workspaceViewer.locator("[data-workspace-locale]")).toHaveAttribute("data-workspace-locale","pl-PL");
+       await expect(workspaceViewer.locator("[data-workspace-timezone]")).toHaveAttribute("data-workspace-timezone","Europe/Warsaw");
        await expect(workspaceViewer.getByRole("form",{name:"Черновик настроек"})).toHaveCount(0);
        await expect(workspaceViewer.getByRole("region",{name:"Журнал администрирования"})).toHaveCount(0);
        await expect(workspaceViewer.getByRole("region",{name:"Действующие полномочия"})).toHaveCount(0);
@@ -4416,6 +4423,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        assert.ok(await page.getByRole("region",{name:"Настройки рабочей области"}).evaluate(el=>el.getBoundingClientRect().width<=innerWidth+1));
        await workspaceForm.getByLabel("Название рабочей области").fill("CRM");
        await workspaceForm.getByLabel("Формат дат").selectOption("ru-RU");
+       await workspaceForm.getByLabel("Часовой пояс отображения").selectOption("");
        await workspaceForm.getByLabel("Профиль навигации").selectOption("standard");
        await workspaceForm.getByLabel("Стартовый раздел").selectOption("accounts");
        await workspaceForm.getByRole("button",{name:"Проверить влияние",exact:true}).click();
