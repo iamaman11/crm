@@ -294,3 +294,52 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
  AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
  AND json_extract(NEW.state,'$.priority') IS NOT json_extract(a.task_intent,'$.priority'))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_PRIORITY_MISMATCH'); END;
+
+-- Durable per-action identity, introduced without changing the existing
+-- single-effect executor. Historical matched runs retain their exact Task
+-- intent and key; false/unknown runs never acquire an executable action.
+CREATE TABLE crm_activity_automation_action_intents (
+ tenant TEXT NOT NULL,
+ run_seq INTEGER NOT NULL,
+ action_number INTEGER NOT NULL CHECK(action_number BETWEEN 1 AND 16),
+ action_kind TEXT NOT NULL CHECK(action_kind='create_task'),
+ effect_key TEXT NOT NULL,
+ intent_json TEXT NOT NULL CHECK(json_valid(intent_json)),
+ PRIMARY KEY(tenant,run_seq,action_number),
+ UNIQUE(tenant,effect_key),
+ FOREIGN KEY(tenant,run_seq) REFERENCES crm_activity_automation_runs(tenant,seq)
+);
+CREATE TRIGGER crm_activity_automation_action_intent_guard
+BEFORE INSERT ON crm_activity_automation_action_intents
+WHEN NEW.action_number<>1 OR NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq
+ AND a.condition_outcome='matched' AND a.task_id=NEW.effect_key
+ AND a.task_intent=NEW.intent_json)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_INTENT_MISMATCH'); END;
+INSERT INTO crm_activity_automation_action_intents(tenant,run_seq,action_number,action_kind,effect_key,intent_json)
+ SELECT tenant,seq,1,'create_task',task_id,task_intent
+ FROM crm_activity_automation_runs WHERE condition_outcome='matched';
+CREATE TRIGGER crm_activity_automation_action_intent_claim
+AFTER INSERT ON crm_activity_automation_runs WHEN NEW.condition_outcome='matched'
+BEGIN
+ INSERT INTO crm_activity_automation_action_intents(tenant,run_seq,action_number,action_kind,effect_key,intent_json)
+ VALUES(NEW.tenant,NEW.seq,1,'create_task',NEW.task_id,NEW.task_intent);
+END;
+CREATE TRIGGER crm_activity_automation_action_intent_immutable
+BEFORE UPDATE ON crm_activity_automation_action_intents
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_INTENT_IMMUTABLE'); END;
+CREATE TRIGGER crm_activity_automation_action_intent_retained
+BEFORE DELETE ON crm_activity_automation_action_intents
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_INTENT_RETAINED'); END;
+
+-- No copied receipt or fabricated historical success. The original Task
+-- owner remains authoritative, even if a Worker stopped before reconciling
+-- the parent run. This view performs no writes.
+CREATE VIEW crm_activity_automation_action_evidence AS
+ SELECT i.tenant,i.run_seq,i.action_number,i.action_kind,i.effect_key,i.intent_json,
+ a.status AS run_status,a.cancel_request_id,a.attempt_count,
+ r.original_request_id AS receipt_request_id
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ LEFT JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key;

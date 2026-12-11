@@ -1111,7 +1111,9 @@ impl AutomationV2Service {
                             Known(Priority::TASK_PRIORITY_NORMAL) => {
                                 Some(ConditionTaskPriority::Normal)
                             }
-                            Known(Priority::TASK_PRIORITY_HIGH) => Some(ConditionTaskPriority::High),
+                            Known(Priority::TASK_PRIORITY_HIGH) => {
+                                Some(ConditionTaskPriority::High)
+                            }
                             Known(Priority::TASK_PRIORITY_URGENT) => {
                                 Some(ConditionTaskPriority::Urgent)
                             }

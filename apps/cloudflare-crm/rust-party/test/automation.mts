@@ -1631,7 +1631,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
      ...dealCreationInput(dealId,accountId,contactId),name:"W8 condition source",precondition:key("deal")
    })).status,200);
-   const simulationCounts=()=>sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_runs WHERE tenant='tenant-a') runs,(SELECT COUNT(*) FROM crm_activity_automation_run_requests WHERE tenant='tenant-a') requests,(SELECT COUNT(*) FROM crm_activity_task_records WHERE tenant='tenant-a') tasks,(SELECT COUNT(*) FROM crm_activity_task_receipts WHERE tenant='tenant-a') receipts,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id='tenant-a') audit");
+   const simulationCounts=()=>sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_runs WHERE tenant='tenant-a') runs,(SELECT COUNT(*) FROM crm_activity_automation_run_requests WHERE tenant='tenant-a') requests,(SELECT COUNT(*) FROM crm_activity_automation_action_intents WHERE tenant='tenant-a') actions,(SELECT COUNT(*) FROM crm_activity_task_records WHERE tenant='tenant-a') tasks,(SELECT COUNT(*) FROM crm_activity_task_receipts WHERE tenant='tenant-a') receipts,(SELECT COUNT(*) FROM crm_audit WHERE tenant_id='tenant-a') audit");
    const beforeSimulation=await simulationCounts();
    const draftRuleId="w10-unpublished-"+suffix;
    const draftRequest={ruleId:draftRuleId,version:0n,
@@ -1817,6 +1817,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(run.taskId,preview.body.taskId);
      assert.deepEqual(run.conditionEvidence,preview.body.conditionEvidence);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",run.taskId))[0]?.n,attempts);
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_action_intents WHERE tenant=? AND effect_key=?","tenant-a",run.taskId))[0]?.n,outcome===1?1:0);
      assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request)).body.receipt?.replayed,true);
    }
 
@@ -1852,6 +1853,25 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(decisionState.priority,"urgent");
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,decisionRequest)).body.receipt?.replayed,true);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",decisionTaskId))[0]?.n,1);
+   const actionEvidence=()=>sql("SELECT e.action_number,e.action_kind,e.effect_key,e.intent_json,e.receipt_request_id,e.run_status,e.attempt_count FROM crm_activity_automation_action_evidence e WHERE e.tenant=? AND e.effect_key=?","tenant-a",decisionTaskId);
+   const actions=await actionEvidence();
+   assert.equal(actions.length,1);
+   const action=actions[0];assert.ok(action);
+   assert.equal(action.action_number,1);assert.equal(action.action_kind,"create_task");
+   assert.equal(action.effect_key,decisionTaskId);assert.equal(action.run_status,"committed");
+   assert.equal(action.attempt_count,1);
+   assert.equal(JSON.parse(String(action.intent_json)).subject,decisionState.subject);
+   const originalRun=await sql("SELECT seq,task_intent,task_request_id FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?","tenant-a",decisionTaskId);
+   assert.equal(action.intent_json,originalRun[0]?.task_intent);
+   assert.equal(action.receipt_request_id,originalRun[0]?.task_request_id);
+   assert.ok(action.receipt_request_id);
+   await assert.rejects(()=>sql("UPDATE crm_activity_automation_action_intents SET intent_json='{}' WHERE tenant=? AND effect_key=?","tenant-a",decisionTaskId),/AUTOMATION_ACTION_INTENT_IMMUTABLE/);
+   await assert.rejects(()=>sql("DELETE FROM crm_activity_automation_action_intents WHERE tenant=? AND effect_key=?","tenant-a",decisionTaskId),/AUTOMATION_ACTION_INTENT_RETAINED/);
+   await assert.rejects(()=>sql("INSERT INTO crm_activity_automation_action_intents(tenant,run_seq,action_number,action_kind,effect_key,intent_json) VALUES(?,?,2,'create_task',?,'{}')","tenant-a",Number(originalRun[0]?.seq),decisionTaskId+"-forged"),/AUTOMATION_ACTION_INTENT_MISMATCH/);
+   assert.deepEqual(await sql("SELECT effect_key FROM crm_activity_automation_action_evidence WHERE tenant=? AND effect_key=?","tenant-b",decisionTaskId),[]);
+   assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,decisionRequest)).body.receipt?.replayed,true);
+   assert.deepEqual(await actionEvidence(),actions);
+   console.log(JSON.stringify({event:"crm.native-w10-action-intent",result:"PASS",immutable:true,original_receipt:true,no_preview_write:true,replay:true}));
    console.log(JSON.stringify({event:"crm.native-w10-decision-table",result:"PASS",first_match:true,preview_parity:true,one_effect:true,replay:true}));
 
    // Empty tenants must not delay a signed Deal/Task effect. Then turn
