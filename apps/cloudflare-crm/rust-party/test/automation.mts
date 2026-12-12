@@ -31,7 +31,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
  const tasks=TaskService.method;
  const member=MemberService.method;
  // W10 durable drafts: no published rule until an explicit, exact-revision publication.
- {
+ await (async function durableDrafts() {
    const suffix=randomUUID(),ruleId="w10-durable-draft-"+suffix;
    const candidate={ruleId,trigger:AutomationTrigger.INTERACTION_CREATED,enabled:false,
      taskSubject:"Unpublished "+suffix,assigneeEmail:"native-a@example.test",dueAfterSeconds:0n};
@@ -160,9 +160,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await sql("SELECT retired FROM crm_activity_automation_rules WHERE tenant=? AND id=?","tenant-a",ruleId))[0]?.retired,1);
    await assert.rejects(()=>sql("UPDATE crm_activity_automation_rules SET retired=0,enabled=1,version=version+1 WHERE tenant=? AND id=?","tenant-a",ruleId),/AUTOMATION_RULE_RETIRED/);
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...candidate,ruleId:"clone-"+suffix,precondition:{idempotencyKey:"clone-retired-"+suffix}})).status,200);
- }
+ })();
  // P185 bounded: exact assignment events for account-linked Support Cases.
- {
+ await (async function caseAndOwnerEvents() {
    const suffix=randomUUID(),person="w8-case-"+suffix+"@example.test";
    const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w8-case-"+label+"-"+suffix,
      ...(expectedVersion===undefined?{}:{expectedVersion})});
@@ -597,10 +597,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w8-overdue-approval",result:"PASS",
      real_timer:true,zero_before_vote:true,viewer_denied:true,tenant_denied:true,
      receipt_replay:true,reload:true,approved_once:true,rescheduled_source_fenced:true}));
- }
+ })();
  // SK-08A: preserve the signed manual Interaction workflow while scheduled
  // Deal and Task sources use the same durable run ledger and original Task owner.
- {
+ await (async function manualInteractionRecovery() {
    const suffix=randomUUID(),ruleId="automation-rule-"+suffix;
    const sourceId="automation-source-"+suffix;
    const person="automation-person-"+suffix+"@example.test";
@@ -1282,11 +1282,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      original_receipt_reconciliation_after_disable:true,bounded_attempts:true,backoff:true,
      cancellation_receipt:true,cancelled_task_fence:true,concurrent_lease:true,
      expired_lease_readiness:true,stale_writer_fence:true,production_cron_disabled:true}));
- }
+ })();
  // SK-08A.3: the same native Worker Cron dispatches immutable Deal-created
  // events and overdue original Tasks. No browser, HTTP route or second Task
  // writer participates. Repeated ticks and recovery preserve one Task receipt.
- {
+ await (async function autonomousDispatch() {
    const suffix=randomUUID();
    const key=(label:string)=>({idempotencyKey:"automation-scheduled-"+label+"-"+suffix});
    const person="automation-scheduled-"+suffix+"@example.test";
@@ -1726,10 +1726,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      original_task_owner:true,system_actor_audited:true,receipt_recovery:true,
      operator_cancellation:true,stale_source_fenced:true,rescheduled_source_ignored:true,
      concurrent_cron:true,late_scheduled_time_catch_up:true,versioned_rule_identity:true,journal_error_code:true}));
- }
+ })();
 
  // Typed condition decisions are durable even when no Task is authorized.
- {
+ await (async function typedConditionsAndExecutableGraphs() {
    const suffix=randomUUID(),person="w8-condition-"+suffix+"@example.test";
    const key=(label:string)=>({idempotencyKey:"w8-condition-"+label+"-"+suffix});
    assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
@@ -2614,11 +2614,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      ...baseRule,trigger:1,ruleId:unknownRule,enabled:false,conditions:{anyOf:[{allOf:[{field:2,operator:1,textOperand:dealId,negate:true}]}]},
      precondition:{...key("disable-unknown"),expectedVersion:1n}
    })).status,200);
- }
+ })();
 
  // Original immutable Sales lifecycle events, with old/new field operands.
  // Every owner revision is a separate source even for the same Deal.
- {
+ await (async function dealLifecycle() {
    const suffix=randomUUID(),ruleId="w8-change-rule-"+suffix,dealId="w8-change-deal-"+suffix;
    const person="w8-change-person-"+suffix+"@example.test";
    const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w8-change-"+label+"-"+suffix,
@@ -2766,10 +2766,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w10-deal-change-graph",result:"PASS",immutable_source_versions:true,preview_parity:true,team_owner:true,original_receipts:true,no_unmatched_effect:true,reload:true}));
    console.log(JSON.stringify({event:"crm.native-w8-deal-lifecycle",result:"PASS",original_events:true,
      old_new_fields:true,closed_reopened_status:true,distinct_event_revisions:true,duplicate_event_once:true,foreign_event_denied:true}));
- }
+ })();
 
  // A distinct native schedule consumes UTC occurrences, not Deal events.
- {
+ await (async function nativeSchedule() {
    const suffix=randomUUID(),ruleId="w8-schedule-"+suffix;
    const key=(label:string)=>({idempotencyKey:"w8-schedule-"+label+"-"+suffix});
    const start=Date.now()+120_000;
@@ -2829,10 +2829,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w8-schedule",result:"PASS",distinct_timer_source:true,
      before_at_due:true,one_off:true,anchored_recurrence:true,bounded_catchup:true,duplicate_tick:true,
      native_reload:true,original_task_receipts:true,tenant_isolation:true,disable_fence:true}));
- }
+ })();
 
  // A native wait is independent of approval and persists across rule revisions.
- {
+ await (async function durableWait() {
    const suffix=randomUUID(),person="w8-wait-"+suffix+"@example.test";
    const key=(label:string)=>({idempotencyKey:"w8-wait-"+label+"-"+suffix});
    assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{
@@ -2977,10 +2977,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w8-automation-wait",result:"PASS",before_due_no_effect:true,
      pinned_version:true,native_worker_reload:true,persisted_run_equal:true,signed_history_readback:true,
      at_due_once:true,duplicate_tick:true,disable_reenable_fence:true,team_revocation_zero_effects:true,pinned_team_after_reactivation:true}));
- }
+ })();
 
  // The accepted versioned Support calendar, not a second timezone engine.
- {
+ await (async function businessCalendar() {
    const suffix=randomUUID(),calendarId="w8-calendar-"+suffix,ruleId="w8-calendar-rule-"+suffix;
    const key=(label:string)=>({idempotencyKey:"w8-calendar-"+label+"-"+suffix});
    const start=new Date(Date.UTC(new Date().getUTCFullYear()+1,0,1,15,30));
@@ -3066,9 +3066,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    })).status,200);
    console.log(JSON.stringify({event:"crm.native-w8-automation-business-calendar",result:"PASS",pinned_support_revision:true,
      iana_timezone:true,weekend_holiday:true,dst_transition:true,before_at_after:true,one_receipt:true,foreign_calendar_denied:true}));
- }
+ })();
  // No callback between committed source and enabled revision edit.
- {
+ await (async function publicationRace() {
    const suffix=randomUUID(),person="w8-window-"+suffix+"@example.test";
    const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w8-window-"+label+"-"+suffix,...(expectedVersion?{expectedVersion}:{})});
    assert.equal((await fixtureRpc(dispatch,member.provisionMember,admin,{email:person,role:1,precondition:key("person")})).status,200);
@@ -3112,10 +3112,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    for(const row of timerObserved)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...newTimer,enabled:false,precondition:key("timer-disable",2n)})).status,200);
    console.log(JSON.stringify({event:"crm.native-w8-publication-windows",result:"PASS",unclaimed_event_kept:true,unclaimed_due_kept:true,old_new_boundaries:true,reload:true,one_receipt_per_source:true}));
- }
+ })();
 
  // P189: actual signed import owner RPCs and the native scheduled callback.
- {
+ await (async function importCompletion() {
    const suffix=randomUUID(),person="w8-import-"+suffix+"@example.test";
    const key=(label:string,expectedVersion?:bigint)=>({idempotencyKey:"w8-import-"+label+"-"+suffix,...(expectedVersion===undefined?{}:{expectedVersion})});
    const jobs=CustomerDataOperationsService.method,source=CustomerDataOperationsSourceService.method;
@@ -3234,6 +3234,6 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...next,enabled:false,precondition:key("disable",2n)})).status,200);
    console.log(JSON.stringify({event:"crm.native-w10-import-graph",result:"PASS",preview_parity:true,original_receipts:true,original_rule_revision:true,false_no_effect:true,reload:true}));
    console.log(JSON.stringify({event:"crm.native-w8-import-terminal-result",result:"PASS",signed_original_import:true,nonterminal_no_event:true,partial_counts:true,terminal_receipt_atomic:true,fault_recovery:true,original_rule_revision:true,full_and_cancelled_distinct:true,rejected_distinct:true,cancelled_partial_counts:true,destination_readback:true,condition_no_action:true,tenant_isolation:true,duplicate_tick_once:true,reload:true}));
- }
+ })();
 
 }
