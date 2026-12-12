@@ -872,6 +872,10 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 history_error_events: counts.history_error_events,
                 runs_with_history_errors: counts.runs_with_history_errors,
                 committed_after_history_error: counts.committed_after_history_error,
+                planned_actions: counts.planned_actions,
+                confirmed_actions: counts.confirmed_actions,
+                action_attempts: counts.action_attempts,
+                action_failure_events: counts.action_failure_events,
                 completion_samples: counts.completion_samples,
                 mean_completion_millis: counts.mean_completion_millis,
                 ..Default::default()

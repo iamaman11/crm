@@ -52,6 +52,10 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "История допусков действия":["Action admission history","Historia dopuszczeń działania"],
   "Номер попытки запуска":["Run attempt number","Numer próby uruchomienia"],
   "Ошибка действия":["Action error","Błąd działania"],
+  "Запланировано действий":["Planned actions","Zaplanowane działania"],
+  "Подтверждено действий":["Confirmed actions","Potwierdzone działania"],
+  "Попыток отдельных действий":["Individual action attempts","Próby poszczególnych działań"],
+  "Зафиксировано ошибок действий":["Recorded action failures","Zarejestrowane błędy działań"],
   "Повтор не ранее":["Retry not before","Ponowienie nie wcześniej niż"],
   "Исполняемые действия отсутствуют":["No executable actions","Brak działań do wykonania"],
   "Шаблон действия":["Action template","Szablon działania"],
@@ -2156,6 +2160,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <div><dt>{tr("Отменено")}</dt><dd>{runs.data.summary.cancelled.toString()}</dd></div>
           <div><dt>{tr("Без действия")}</dt><dd>{runs.data.summary.noAction.toString()}</dd></div>
           <div><dt>{tr("Попыток исполнения")}</dt><dd>{runs.data.summary.attempts.toString()}</dd></div>
+          <div><dt>{tr("Запланировано действий")}</dt><dd>{runs.data.summary.plannedActions.toString()}</dd></div>
+          <div><dt>{tr("Подтверждено действий")}</dt><dd>{runs.data.summary.confirmedActions.toString()}</dd></div>
+          <div><dt>{tr("Попыток отдельных действий")}</dt><dd>{runs.data.summary.actionAttempts.toString()}</dd></div>
+          <div><dt>{tr("Зафиксировано ошибок действий")}</dt><dd>{runs.data.summary.actionFailureEvents.toString()}</dd></div>
           <div><dt>{tr("С текущим кодом ошибки")}</dt><dd>{runs.data.summary.withCurrentError.toString()}</dd></div>
           <div><dt>{tr("Ошибок исполнения в истории")}</dt><dd>{runs.data.summary.historyErrorEvents.toString()}</dd></div>
           <div><dt>{tr("Запусков с ошибками в истории")}</dt><dd>{runs.data.summary.runsWithHistoryErrors.toString()}</dd></div>

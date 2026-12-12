@@ -2256,6 +2256,14 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const joinPartial=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,dagRead)).body.run;
    assert.ok(joinPartial);assert.equal(joinPartial.attemptCount,2n);
    const joinFailure=joinPartial.actionEvidence[3]!.admissions[0]!;
+   const graphSummaryQuery={ruleId:dagRuleId,includeSummary:true,page:{pageSize:1}};
+   const partialSummary=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,graphSummaryQuery);
+   assert.equal(partialSummary.status,200,formatRpcFailure(partialSummary));
+   assert.equal(partialSummary.body.summary?.plannedActions,4n);
+   assert.equal(partialSummary.body.summary?.confirmedActions,3n);
+   assert.equal(partialSummary.body.summary?.actionAttempts,5n);
+   assert.equal(partialSummary.body.summary?.actionFailureEvents,2n);
+   assert.equal(partialSummary.body.summary?.attempts,2n);
    assert.equal(joinFailure.runAttempt,2n);assert.ok(joinFailure.failureKind);
    assert.equal(joinFailure.retryNotBeforeUnixMillis-joinFailure.failedAtUnixMillis,5000n);
    assert.deepEqual(joinPartial.actionEvidence[2]?.admissions[0],branchFailure);
@@ -2277,6 +2285,29 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.attemptCount),[1n,1n,2n,2n]);
    assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.admissions.filter(a=>a.failureKind).length),[0,0,1,1]);
    assert.deepEqual(dagRun.body.run?.actionEvidence[3]?.admissions[0],joinFailure);
+   const completedSummary=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,graphSummaryQuery);
+   assert.equal(completedSummary.status,200,formatRpcFailure(completedSummary));
+   assert.equal(completedSummary.body.summary?.plannedActions,4n);
+   assert.equal(completedSummary.body.summary?.confirmedActions,4n);
+   assert.equal(completedSummary.body.summary?.actionAttempts,6n);
+   assert.equal(completedSummary.body.summary?.actionFailureEvents,2n);
+   assert.equal(completedSummary.body.summary?.attempts,3n);
+   const lookupBefore=await simulationCounts();
+   for(const lookupId of [dagEffects[3]!.taskId,dagRun.body.run!.actionEvidence[3]!.confirmedRequestId,joinFailure.requestId]){
+     assert.ok(lookupId);
+     const exact=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{...graphSummaryQuery,lookupId});
+     assert.equal(exact.status,200,formatRpcFailure(exact));
+     assert.equal(exact.body.runs.length,1);assert.equal(exact.body.runs[0]?.sourceEventId,dagRun.body.run?.sourceEventId);
+     assert.deepEqual(exact.body.summary,completedSummary.body.summary);
+     const foreign=await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,{...graphSummaryQuery,lookupId});
+     assert.equal(foreign.status,200);assert.deepEqual(foreign.body.runs,[]);
+     assert.equal(foreign.body.summary?.plannedActions,0n);
+     assert.equal(foreign.body.summary?.confirmedActions,0n);
+     assert.equal(foreign.body.summary?.actionAttempts,0n);
+     assert.equal(foreign.body.summary?.actionFailureEvents,0n);
+   }
+   assert.deepEqual(await simulationCounts(),lookupBefore);
+   console.log(JSON.stringify({event:"crm.native-w10-action-explorer",result:"PASS",effect_lookup:true,admission_lookup:true,receipt_lookup:true,aggregate_parity:true,tenant_isolation:true,read_only:true}));
    assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.phase),[5,5,5,5]);
    assert.deepEqual(dagActual.slice(0,2),dagPartialPhysical.slice(0,2));
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,dagRead)).status,404);

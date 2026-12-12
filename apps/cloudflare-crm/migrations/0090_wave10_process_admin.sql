@@ -987,3 +987,7 @@ BEGIN
  AND d.request_id=NEW.lease_request_id AND d.actor=NEW.lease_actor
  AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key);
 END;
+
+-- Exact operator lookup of an admission request, scoped by tenant.
+CREATE INDEX crm_activity_automation_action_admission_request
+ ON crm_activity_automation_action_admissions(tenant,request_id,run_seq);

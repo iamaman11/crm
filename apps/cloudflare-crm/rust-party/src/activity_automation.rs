@@ -1989,7 +1989,11 @@ fn run_filter() -> String {
            AND h.run_seq=a.seq AND h.kind IN ('rejected','retryable','unknown'))) \
          AND (?='' OR ? IN (a.source_id,a.source_event_id,a.source_deal_id,a.source_case_id, \
            a.source_health_id,a.source_task_assignment_id,a.source_import_job_id,a.source_overdue_task_id, \
-           a.task_id,a.original_request_id))"
+           a.task_id,a.original_request_id,a.task_request_id) \
+         OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.effect_key=?) \
+         OR EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions d WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.request_id=?) \
+         OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_task_receipts r \
+           ON r.tenant=i.tenant AND r.key=i.effect_key WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND r.original_request_id=?))"
     )
 }
 
@@ -2018,6 +2022,9 @@ fn run_filter_bindings(principal: &access::Actor, filter: &RunFilter<'_>) -> Vec
         JsValue::from_f64(if filter.with_history_errors { 1.0 } else { 0.0 }),
         JsValue::from_str(filter.lookup_id),
         JsValue::from_str(filter.lookup_id),
+        JsValue::from_str(filter.lookup_id),
+        JsValue::from_str(filter.lookup_id),
+        JsValue::from_str(filter.lookup_id),
     ]
 }
 
@@ -2033,6 +2040,10 @@ pub(super) struct RunSummary {
     pub history_error_events: i64,
     pub runs_with_history_errors: i64,
     pub committed_after_history_error: i64,
+    pub planned_actions: i64,
+    pub confirmed_actions: i64,
+    pub action_attempts: i64,
+    pub action_failure_events: i64,
     pub completion_samples: i64,
     pub mean_completion_millis: i64,
 }
@@ -2058,6 +2069,12 @@ pub(super) async fn summarize_runs(
              COALESCE(SUM(history_errors),0) AS history_error_events, \
              COALESCE(SUM(history_errors>0),0) AS runs_with_history_errors, \
              COALESCE(SUM(visible_status='committed' AND history_errors>0),0) AS committed_after_history_error, \
+             COALESCE(SUM((SELECT COUNT(*) FROM crm_activity_automation_action_intents i WHERE i.tenant=visible.tenant AND i.run_seq=visible.seq)),0) AS planned_actions, \
+             COALESCE(SUM((SELECT COUNT(*) FROM crm_activity_automation_action_confirmations c WHERE c.tenant=visible.tenant AND c.run_seq=visible.seq)),0) AS confirmed_actions, \
+             COALESCE(SUM(CASE WHEN graph_task_intents_json='[]' THEN attempt_count ELSE \
+               (SELECT COUNT(*) FROM crm_activity_automation_action_admissions d WHERE d.tenant=visible.tenant AND d.run_seq=visible.seq) END),0) AS action_attempts, \
+             COALESCE(SUM(CASE WHEN graph_task_intents_json='[]' THEN history_errors ELSE \
+               (SELECT COUNT(*) FROM crm_activity_automation_action_failures f WHERE f.tenant=visible.tenant AND f.run_seq=visible.seq) END),0) AS action_failure_events, \
              COUNT(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis THEN 1 END) AS completion_samples, \
              COALESCE(CAST(AVG(CASE WHEN visible_status='committed' AND completed_at_unix_millis>=created_at_unix_millis \
                  THEN completed_at_unix_millis-created_at_unix_millis END) AS INTEGER),0) AS mean_completion_millis FROM visible"

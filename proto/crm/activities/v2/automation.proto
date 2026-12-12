@@ -590,7 +590,7 @@ message ListAutomationRunsRequest {
   // Only runs with a persisted rejected, retryable or unknown execution event.
   // Includes recovered runs and applies before pagination and aggregation.
   bool with_history_errors = 6;
-  // Exact visible source record/event, Task or original request identity.
+  // Exact visible source record/event, any effect Task, admission or original owner request identity.
   string lookup_id = 7;
 }
 message AutomationRunSummary {
@@ -609,6 +609,13 @@ message AutomationRunSummary {
   int64 history_error_events = 10;
   int64 runs_with_history_errors = 11;
   int64 committed_after_history_error = 12;
+  // Counts of immutable action intents and confirmed original receipts.
+  int64 planned_actions = 13;
+  int64 confirmed_actions = 14;
+  // Actual effect admissions, or the legacy single-effect attempt count.
+  int64 action_attempts = 15;
+  // Persisted effect failure outcomes, or legacy single-effect error events.
+  int64 action_failure_events = 16;
 }
 message ListAutomationRunsResponse {
   repeated AutomationRun runs = 1;
