@@ -64,6 +64,40 @@ for (const scenario of ["typed-browser", "published-smoke"]) {
   });
 }
 
+test("native delegated failure exposes only the first allowlisted helper coordinate", t => {
+  const directory = mkdtempSync(join(tmpdir(), "crm-native-helper-failure-"));
+  const file = join(directory, "failure.json");
+  t.after(() => { unlinkSync(file); rmdirSync(directory); });
+  const marker = "private-helper-sentinel";
+  for (const [scenario, expected] of [
+    ["typed-browser", "browser-phone-channels.mts:37:9"],
+    ["published-smoke", "published-smoke.mts:80:2"],
+    ["live", "live.mts:81:3"],
+  ]) {
+    const error = new Error(marker);
+    error.stack = [
+      "Error: " + marker,
+      "    at hidden (file:///private/" + marker + "/unknown-helper.mts:10:2)",
+      "    at helper (C:\\private\\" + marker + "\\browser-phone-channels.mts:37:9)",
+      "    at parent (file:///private/" + marker + "/typed-browser.mts:4900:8)",
+      "    at published (file:///private/" + marker + "/published-smoke.mts:80:2)",
+      "    at live (file:///private/" + marker + "/live.mts:81:3)",
+    ].join("\n");
+    const safe = reportBrowserFailure(error, {scenario, directory, sourceSha, phase:"scenario", steps:["prior"]});
+    assert.equal(safe.message, scenario + " failed during scenario after checkpoint 1");
+    assert.ok(safe.stack.endsWith("at " + expected));
+    assert.doesNotMatch(safe.stack, /private|unknown-helper/);
+    const raw = readFileSync(file, "utf8");
+    assert.equal(JSON.parse(raw).location, expected);
+    assert.doesNotMatch(raw, /private|unknown-helper/);
+  }
+  const unknown = new Error(marker);
+  unknown.stack = "Error: " + marker + "\n    at unknown (file:///private/unknown-helper.mts:5:6)";
+  const safe = reportBrowserFailure(unknown, {scenario:"typed-browser", directory, sourceSha, phase:"scenario"});
+  assert.equal(JSON.parse(readFileSync(file,"utf8")).location, null);
+  assert.doesNotMatch(safe.stack, /unknown-helper|private/);
+});
+
 test("browser cleanup preserves the first failure and still fails on a sole cleanup error", async t => {
   const log = t.mock.method(console, "error", () => {});
   const primary = new Error("private-primary");

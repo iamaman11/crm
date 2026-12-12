@@ -129,14 +129,24 @@ export function reportBrowserFailure(
   const candidateName = error instanceof Error ? error.name : "UnknownError";
   const name = SAFE_ERROR_NAMES.has(candidateName) ? candidateName : "UnknownError";
   const stack = error instanceof Error ? error.stack ?? "" : "";
-  const framePattern = new RegExp(`^\\s+at .*[/\\\\]${scenario}\\.mts:(\\d+):(\\d+)\\)?$`);
+  // The delegated test may fail before its first checkpoint. Retain its
+  // source coordinate, never the full stack or arbitrary path fragments.
+  const allowedFiles = scenario === "typed-browser" ? [
+    sourceFile, "browser-automation.mts", "browser-communication-preferences.mts",
+    "browser-email.mts", "browser-external-calendar.mts", "browser-mobile.mts",
+    "browser-phone-channels.mts", "browser-recovery.mts", "browser-web-chat.mts",
+    "service-analytics.mts", "service-cases.mts", "service-depth.mts",
+    "service-routing.mts", "service-sla.mts",
+  ] : [sourceFile];
+  const framePattern = /^\s+at .*[/\\]([a-z-]+\.mts):(\d{1,7}):(\d{1,7})\)?$/;
   const frame = stack.split("\n").slice(1)
     .map(line => framePattern.exec(line))
-    .find((match): match is RegExpExecArray => match !== null);
+    .find((match): match is RegExpExecArray => match !== null && allowedFiles.includes(match[1] ?? ""));
+  const location = frame ? `${frame[1]}:${frame[2]}:${frame[3]}` : null;
   const message = `${scenario} failed during ${phase} after checkpoint ${steps.length}`;
   const safe = new Error(message);
   safe.name = name;
-  safe.stack = `${name}: ${message}${frame ? `\n    at ${sourceFile}:${frame[1]}:${frame[2]}` : ""}`;
+  safe.stack = `${name}: ${message}${location ? `\n    at ${location}` : ""}`;
 
   const recentRequests = requests.slice(-8).map(request => {
     // An unverified response can still show that a request failed, but its
@@ -159,7 +169,7 @@ export function reportBrowserFailure(
       expected: EXPECTED_RESULT[phase],
       checkpoint: steps.length,
       last_completed: steps.at(-1) ?? null,
-      location: frame ? `${sourceFile}:${frame[1]}:${frame[2]}` : null,
+      location,
       recent_requests: recentRequests,
       ...(network ? { network } : {}),
     }, null, 2) + "\n");
