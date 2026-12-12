@@ -77,10 +77,10 @@ export function WorkspaceNavigation({route}:{route:Route}){
     return ()=>window.removeEventListener("keydown",key);
   },[show]);
   const openLink=(href:string)=>{if(navigateTo(href))setOpen(false);};
-  const pinned=(ref:NavigationRef)=>preferences?.favorites.some(item=>recordKey(item)===recordKey(ref))??false;
+  const pinned=(ref:NavigationRef)=>preferences?.favorites.some(item=>exactRecordKey(item)===exactRecordKey(ref))??false;
   const toggle=(ref:NavigationRef)=>{
     if(!scope||!preferences)return;
-    const favorites=pinned(ref)?preferences.favorites.filter(item=>recordKey(item)!==recordKey(ref)):
+    const favorites=pinned(ref)?preferences.favorites.filter(item=>exactRecordKey(item)!==exactRecordKey(ref)):
       rememberRecord(preferences.favorites,ref);
     setStored({scope,data:{...preferences,favorites}});
   };
@@ -97,7 +97,7 @@ export function WorkspaceNavigation({route}:{route:Route}){
       <button type="button" className="crm-button crm-button-secondary"
         aria-label={(pinned(row.ref)?"Убрать из избранного: ":"В избранное: ")+row.title}
         aria-pressed={pinned(row.ref)}
-        onClick={()=>toggle(row.ref)} disabled={!pinned(row.ref)&&(preferences?.favorites.length??0)>=NAVIGATION_LIMIT}>
+        onClick={()=>toggle(row.ref)} disabled={!pinned(row.ref)&&(preferences?.favorites.length??0)>=NAVIGATION_LIMIT&&!preferences?.favorites.some(item=>recordKey(item)===recordKey(row.ref))}>
         {pinned(row.ref)?"Убрать":"В избранное"}
       </button>
     </li>)}</ul>;
@@ -129,14 +129,15 @@ export function WorkspaceNavigation({route}:{route:Route}){
         {!valid&&<p role="alert">Запрос должен содержать не более 200 символов без управляющих символов.</p>}
         {storageError&&<p role="alert">{storageError}</p>}
         {showingSearch?<section aria-label="Результаты быстрого поиска">
-          <h3>Результаты</h3><QueryNotice query={query}/>
+          <h3>Результаты</h3><QueryNotice query={{...query,stale:false}}/>
           {!query.busy&&!query.error&&!query.stale&&query.data&&<>
             {query.data.unconfirmed>0&&<p role="status">Некоторые разделы не ответили; показаны только подтверждённые результаты.</p>}
             {display(query.data.records,true)}
           </>}
           <a href={searchHref(submitted)} onClick={event=>{event.preventDefault();openLink(searchHref(submitted));}}>Все результаты и фильтры</a>
         </section>:<>
-          <QueryNotice query={saved}/>
+          <Button variant="secondary" disabled={saved.busy} onClick={()=>void saved.reload().catch(()=>{})}>Обновить сохранённые ссылки</Button>
+          <QueryNotice query={{...saved,stale:false}}/>
           {!saved.busy&&!saved.error&&!saved.stale&&saved.data&&<>
             {saved.data.unconfirmed>0&&<p role="status">Некоторые сохранённые ссылки не подтверждены текущими правами или владельцем и не показаны.</p>}
             <section aria-label="Избранное">

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
+import {expect} from "playwright/test";
 import {KnowledgeService,ArticleRevisionStatus as Status} from "../../../../packages/client/gen/crm/knowledge/v2/article_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
 import {fixtureRpc,fixtureRpcError,collectFixturePages,fixtureRpcPath} from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
@@ -196,8 +197,77 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
       await stale.getByLabel("Поиск статей",{exact:true}).fill(content.title);
       await stale.locator("section").filter({has:stale.getByRole("heading",{name:content.title,exact:true})}).getByRole("button",{name:"Открыть статью",exact:true}).waitFor();
     }
+    // A real selected publication is remembered by the browser, then loses
+    // current-publication visibility when a different signed reviewer publishes
+    // the successor. No storage injection or simulated access failure.
+    const navigation=await v.newPage(),pinPage=await a.newPage();
+    const previousHref="#knowledge?"+new URLSearchParams(en3).toString();
+    const previousTitle=content.title;
+    const navAudit=()=>sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id='tenant-a'");
+    const beforeNav=await navAudit();
+    for(const nav of [navigation,pinPage]){
+      await nav.goto(base+"/#search?"+new URLSearchParams({query:previousTitle,source:"knowledge"}));
+      await nav.getByRole("button",{name:"Быстрый переход",exact:true}).click();
+      const palette=nav.getByRole("dialog",{name:"Быстрый переход",exact:true});
+      const input=palette.getByLabel("Запрос быстрого поиска",{exact:true});
+      await input.fill(previousTitle);await input.press("Enter");
+      const found=palette.getByRole("region",{name:"Результаты быстрого поиска",exact:true});
+      const previousLink=found.getByRole("link",{name:previousTitle,exact:true});
+      await expect(previousLink).toHaveAttribute("href",previousHref);
+      if(nav===pinPage){
+        await found.getByRole("button",{name:"В избранное: "+previousTitle,exact:true}).click();
+        await expect(found.getByRole("button",{name:"Убрать из избранного: "+previousTitle,exact:true})).toBeVisible();
+      }
+      await previousLink.click();
+      await expect(nav.getByText(content.body,{exact:true})).toBeVisible();
+      await nav.getByRole("button",{name:"Быстрый переход",exact:true}).click();
+      const popular=palette.getByRole("region",{name:"Популярные в вашем поиске",exact:true});
+      const savedRegion=palette.getByRole("region",{name:nav===navigation?"Недавние записи":"Избранное",exact:true});
+      await expect(popular.getByRole("link",{name:previousTitle,exact:true})).toHaveAttribute("href",previousHref);
+      await expect(savedRegion.getByRole("link",{name:previousTitle,exact:true})).toHaveAttribute("href",previousHref);
+    }
+    assert.deepEqual(await navAudit(),beforeNav);
     const en4=ids("en",4);
-    await publishNext(en4,3n,"en4");
+    const successor=await publishNext(en4,3n,"en4");
+    assert.equal(successor?.status,Status.PUBLISHED);
+    assert.equal((await fixtureRpcError(dispatch,m.getArticleRevision,viewer,en3)).status,404);
+    assert.equal((await fixtureRpc(dispatch,m.getArticleRevision,admin,en3)).body.revision?.status,Status.RETIRED);
+    const afterPublish=await navAudit();
+    const nextTitle=content.title+" en4";
+    const nextHref="#knowledge?"+new URLSearchParams(en4).toString();
+    for(const nav of [navigation,pinPage]){
+      const palette=nav.getByRole("dialog",{name:"Быстрый переход",exact:true});
+      await palette.getByRole("button",{name:"Обновить сохранённые ссылки",exact:true}).click();
+      await expect(palette.getByText(/^Некоторые сохранённые ссылки не подтверждены/)).toBeVisible();
+      await expect(palette.getByRole("link",{name:previousTitle,exact:true})).toHaveCount(0);
+      await expect(palette.getByRole("link",{name:nextTitle,exact:true})).toHaveCount(0);
+      await nav.keyboard.press("Escape");await expect(palette).toHaveCount(0);
+      await nav.reload();
+      await nav.getByRole("button",{name:"Быстрый переход",exact:true}).click();
+      await expect(palette.getByText(/^Некоторые сохранённые ссылки не подтверждены/)).toBeVisible();
+      await expect(palette.getByRole("link",{name:previousTitle,exact:true})).toHaveCount(0);
+      const input=palette.getByLabel("Запрос быстрого поиска",{exact:true});
+      await input.fill(nextTitle);await input.press("Enter");
+      const found=palette.getByRole("region",{name:"Результаты быстрого поиска",exact:true});
+      const nextLink=found.getByRole("link",{name:nextTitle,exact:true});
+      await expect(nextLink).toHaveAttribute("href",nextHref);
+      if(nav===pinPage){
+        const pin=found.getByRole("button",{name:"В избранное: "+nextTitle,exact:true});
+        await expect(pin).toHaveAttribute("aria-pressed","false");
+        await pin.click();
+        await expect(found.getByRole("button",{name:"Убрать из избранного: "+nextTitle,exact:true})).toHaveAttribute("aria-pressed","true");
+      }
+      await nextLink.click();
+      await expect(nav.getByText(content.body,{exact:true})).toBeVisible();
+      await nav.getByRole("button",{name:"Быстрый переход",exact:true}).click();
+      const savedRegion=palette.getByRole("region",{name:nav===navigation?"Недавние записи":"Избранное",exact:true});
+      await expect(savedRegion.getByRole("link",{name:nextTitle,exact:true})).toHaveAttribute("href",nextHref);
+      await expect(palette.getByRole("region",{name:"Популярные в вашем поиске",exact:true}).getByRole("link",{name:nextTitle,exact:true})).toHaveAttribute("href",nextHref);
+      await expect(palette.getByRole("link",{name:previousTitle,exact:true})).toHaveCount(0);
+      await nav.close();
+    }
+    assert.deepEqual(await navAudit(),afterPublish);
+    console.log(JSON.stringify({event:"crm.browser-w10c-navigation-publication-revocation",result:"PASS",source_sha:sourceSha,real_publication_selection:true,recent_and_popular:true,committed_supersession:true,live_refresh:true,reload:true,no_silent_substitution:true,exact_revision_pin:true,no_read_audit:true}));
     for(const stale of [staleViewer,staleAdmin]){
       await stale.locator("section").filter({has:stale.getByRole("heading",{name:content.title,exact:true})}).getByRole("button",{name:"Открыть статью",exact:true}).click();
       await stale.getByRole("heading",{name:content.title+" en4",exact:true}).waitFor();
