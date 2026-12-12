@@ -4310,6 +4310,17 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      const emailForeign=await browser.newContext({extraHTTPHeaders:tenantBHeaders,timezoneId:"UTC"});
      watch(emailViewer);watch(emailForeign);
      try{
+       await verifyBrowserEmail({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
+         base,tenantA,sql,adminIdentity,runId,navigate,reloadDocument,assertMutation,checkpoint});
+       await verifyBrowserExternalCalendar({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
+         base,tenantA,sql,navigate,reloadDocument,assertMutation,checkpoint});
+       await verifyBrowserWebChat({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
+         base,tenantA,sql,navigate,reloadDocument,assertMutation,checkpoint});
+       await verifyBrowserPhoneChannels({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
+         base,tenantA,sql,navigate,reloadDocument,assertMutation,checkpoint});
+       await verifyBrowserCommunicationPreferences({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
+         base,tenantA,partyId,sql,navigate,reloadDocument,assertMutation,checkpoint});
+       // Run the mutable W10 workspace scenario after the frozen communication scenarios.
        await navigate("admin-studio","Администрирование");
        const workspaceForm=page.getByRole("form",{name:"Черновик настроек"});
        await workspaceForm.getByLabel("Название рабочей области").fill("CRM "+runId);
@@ -4455,17 +4466,11 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        await expect(page.locator("[data-workspace-locale]")).toHaveAttribute("data-workspace-locale","ru-RU");
        await expect(workspaceNav.getByRole("link").nth(1)).toHaveAttribute("href","#insights");
        await page.setViewportSize({width:1280,height:720});
+       await reloadDocument();
+       await expect(page.locator("[data-workspace-locale]")).toHaveAttribute("data-workspace-locale","ru-RU");
+       await expect(page.locator("[data-workspace-timezone]")).toHaveAttribute("data-workspace-timezone","");
+       await expect(workspaceNav.getByRole("link").nth(1)).toHaveAttribute("href","#insights");
        checkpoint("W10 workspace preview, publication, tenant viewer and mobile readback");
-       await verifyBrowserEmail({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
-         base,tenantA,sql,adminIdentity,runId,navigate,reloadDocument,assertMutation,checkpoint});
-       await verifyBrowserExternalCalendar({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
-         base,tenantA,sql,navigate,reloadDocument,assertMutation,checkpoint});
-       await verifyBrowserWebChat({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
-         base,tenantA,sql,navigate,reloadDocument,assertMutation,checkpoint});
-       await verifyBrowserPhoneChannels({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
-         base,tenantA,sql,navigate,reloadDocument,assertMutation,checkpoint});
-       await verifyBrowserCommunicationPreferences({page,viewerPage:await emailViewer.newPage(),foreignPage:await emailForeign.newPage(),
-         base,tenantA,partyId,sql,navigate,reloadDocument,assertMutation,checkpoint});
      }finally{await emailViewer.close();await emailForeign.close();}
    }
    await verifyBrowserMobile({page,directory,newPipelineId,navigate,reloadDocument,checkpoint});
