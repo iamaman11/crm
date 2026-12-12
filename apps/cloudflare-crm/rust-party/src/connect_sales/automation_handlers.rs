@@ -833,6 +833,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
                 "AUTOMATION_RUN_LOOKUP_ID_INVALID",
             ));
         }
+        if input.needs_reconciliation && input.stopped_failures_only {
+            return Err(ConnectError::invalid_argument(
+                "AUTOMATION_RECOVERY_FILTER_CONFLICT",
+            ));
+        }
         if input.include_summary && input.rule_id.is_empty() {
             return Err(ConnectError::invalid_argument(
                 "AUTOMATION_SUMMARY_RULE_REQUIRED",
@@ -845,6 +850,8 @@ impl auto_wire::AutomationService for AutomationV2Service {
             status,
             with_history_errors: input.with_history_errors,
             lookup_id: &input.lookup_id,
+            needs_reconciliation: input.needs_reconciliation,
+            stopped_failures_only: input.stopped_failures_only,
         };
         let mut rows = automation::list_runs(&db, &self.actor, &criteria, after, size + 1).await?;
         let next = if rows.len() > size as usize {

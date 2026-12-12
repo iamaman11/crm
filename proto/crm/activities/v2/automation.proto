@@ -592,6 +592,13 @@ message ListAutomationRunsRequest {
   bool with_history_errors = 6;
   // Exact visible source record/event, any effect Task, admission or original owner request identity.
   string lookup_id = 7;
+  // Pending matched runs with a candidate original receipt or completed graph
+  // requiring reconciliation; never implies that the receipt is valid.
+  bool needs_reconciliation = 8;
+  // Pending matched runs with a recorded rejection or exhausted pinned attempt
+  // budget, no live lease and no receipt reconciliation candidate.
+  // Mutually exclusive with needs_reconciliation.
+  bool stopped_failures_only = 9;
 }
 message AutomationRunSummary {
   int64 total = 1;

@@ -52,6 +52,11 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "История допусков действия":["Action admission history","Historia dopuszczeń działania"],
   "Номер попытки запуска":["Run attempt number","Numer próby uruchomienia"],
   "Ошибка действия":["Action error","Błąd działania"],
+  "Очередь восстановления":["Recovery queue","Kolejka odzyskiwania"],
+  "Все состояния":["All states","Wszystkie stany"],
+  "Требуется сверка квитанции":["Receipt reconciliation needed","Wymagane uzgodnienie potwierdzenia"],
+  "Отказ или исчерпанный лимит":["Rejected or exhausted budget","Odrzucone lub wyczerpany limit"],
+  "Сверка использует исходную квитанцию. Отказ и исчерпание лимита не разрешают новую попытку.":["Reconciliation uses the original receipt. Rejection and exhaustion do not authorize a new attempt.","Uzgodnienie wykorzystuje pierwotne potwierdzenie. Odrzucenie i wyczerpanie limitu nie uprawniają do nowej próby."],
   "Запланировано действий":["Planned actions","Zaplanowane działania"],
   "Подтверждено действий":["Confirmed actions","Potwierdzone działania"],
   "Попыток отдельных действий":["Individual action attempts","Próby poszczególnych działań"],
@@ -1372,6 +1377,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const [runFilter,setRunFilter]=useState("");
   const [runStatus,setRunStatus]=useState(initialHistoryView==="pending"?AutomationRunStatus.PENDING:initialHistoryView==="cancelled"?AutomationRunStatus.CANCELLED:AutomationRunStatus.UNSPECIFIED);
   const [historyErrorsOnly,setHistoryErrorsOnly]=useState(initialHistoryView==="errors");
+  const [recoveryQueue,setRecoveryQueue]=useState<"all"|"reconcile"|"stopped">("all");
   const [lookupDraft,setLookupDraft]=useState("");
   const [lookupId,setLookupId]=useState("");
   const [runVersion,setRunVersion]=useState("");
@@ -1406,9 +1412,10 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   });
   const runs=useQuery(useCallback(async(signal:AbortSignal)=>
     validRunVersion?api.automations.listAutomationRuns({
-      ruleId:runFilter,status:runStatus,withHistoryErrors:historyErrorsOnly,lookupId,includeSummary:!!runFilter,...(runFilter&&runVersion?{ruleVersion:BigInt(runVersion)}:{}),
+      ruleId:runFilter,status:runStatus,withHistoryErrors:historyErrorsOnly,lookupId,includeSummary:!!runFilter,
+      needsReconciliation:recoveryQueue==="reconcile",stoppedFailuresOnly:recoveryQueue==="stopped",...(runFilter&&runVersion?{ruleVersion:BigInt(runVersion)}:{}),
       page:{pageSize:25,pageToken:runCursor}
-    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion,historyErrorsOnly,lookupId]));
+    },{signal}):undefined,[runFilter,runCursor,runStatus,runVersion,validRunVersion,historyErrorsOnly,lookupId,recoveryQueue]));
   const ruleMutation=useMutation({
     storageKey:"crm.automation.rule.pending.v1",
     lookup:async({resourceId,key},signal)=>
@@ -1431,7 +1438,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
     refresh:async(marker)=>{
       const {ruleId}=parseRunResource(marker.resourceId);
       if(runFilter===ruleId&&runCursor==="")await runs.reload();
-      else {setRunFilter(ruleId);setLookupDraft("");setLookupId("");setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");}
+      else {setRunFilter(ruleId);setLookupDraft("");setLookupId("");setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRecoveryQueue("all");setRunCursor("");}
     }
   });
   const cancelMutation=useMutation({
@@ -1515,7 +1522,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
       precondition:{idempotencyKey:runMutation.key}
     },runResource(ruleId,AutomationTrigger.INTERACTION_CREATED,sourceId,version)),async()=>{
       if(runFilter===ruleId&&runCursor==="")await runs.reload();
-      else {setRunFilter(ruleId);setLookupDraft("");setLookupId("");setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");}
+      else {setRunFilter(ruleId);setLookupDraft("");setLookupId("");setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRecoveryQueue("all");setRunCursor("");}
     });
   return <div style={{minWidth:0,overflowWrap:"anywhere"}}>
     <PageHeader title="Автоматизация"
@@ -1560,7 +1567,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           onRestore={revision=>beginEdit(revision,"restore",rule)} onClone={revision=>beginEdit(revision,"clone")}/>
         <RuleSimulation key={"simulation:"+rule.ruleId+":"+rule.version.toString()} rule={rule} interactionId={interactionId} locale={locale}/>
         <p><Button variant="secondary" disabled={runs.busy} onClick={()=>{
-          setRunFilter(rule.ruleId);setLookupDraft("");setLookupId("");setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRunCursor("");
+          setRunFilter(rule.ruleId);setLookupDraft("");setLookupId("");setRunVersion("");setRunStatus(AutomationRunStatus.UNSPECIFIED);setRecoveryQueue("all");setRunCursor("");
         }}>История этого правила</Button></p>
       </Card></section>)}
       <Paging next={rules.data?.pageInfo?.nextPageToken??""} busy={rules.busy}
@@ -2147,6 +2154,16 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
       <label><input type="checkbox" checked={historyErrorsOnly} onChange={event=>{
         setHistoryErrorsOnly(event.target.checked);setRunCursor("");
       }}/> {tr("Только с ошибками в истории")}</label>
+      <SelectField label={tr("Очередь восстановления")} value={recoveryQueue} onChange={event=>{
+        const value=event.target.value;
+        setRecoveryQueue(value==="reconcile"||value==="stopped"?value:"all");
+        setRunStatus(AutomationRunStatus.UNSPECIFIED);setHistoryErrorsOnly(false);setRunCursor("");
+      }}>
+        <option value="all">{tr("Все состояния")}</option>
+        <option value="reconcile">{tr("Требуется сверка квитанции")}</option>
+        <option value="stopped">{tr("Отказ или исчерпанный лимит")}</option>
+      </SelectField>
+      {recoveryQueue!=="all"&&<p>{tr("Сверка использует исходную квитанцию. Отказ и исчерпание лимита не разрешают новую попытку.")}</p>}
       {runFilter&&<TextField label={tr("Закреплённая версия правила")} type="number" value={runVersion}
         onChange={event=>{setRunVersion(event.target.value);setRunCursor("");}}/>}
       {!validRunVersion&&<p role="alert">{tr("Укажите положительный целый номер версии.")}</p>}

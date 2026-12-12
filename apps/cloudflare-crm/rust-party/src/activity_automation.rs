@@ -1993,7 +1993,14 @@ fn run_filter() -> String {
          OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.effect_key=?) \
          OR EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions d WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.request_id=?) \
          OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_task_receipts r \
-           ON r.tenant=i.tenant AND r.key=i.effect_key WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND r.original_request_id=?))"
+           ON r.tenant=i.tenant AND r.key=i.effect_key WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND r.original_request_id=?)) \
+         AND (?=0 OR (a.status='pending' AND a.cancel_request_id IS NULL AND a.condition_outcome='matched' \
+           AND EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r WHERE r.tenant=a.tenant AND r.run_seq=a.seq))) \
+         AND (?=0 OR (a.status='pending' AND a.cancel_request_id IS NULL AND a.condition_outcome='matched' \
+           AND a.lease_until_unix_millis<=unixepoch('now')*1000 \
+           AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r WHERE r.tenant=a.tenant AND r.run_seq=a.seq) \
+           AND (a.failure_kind='rejected' OR a.attempt_count>=COALESCE((SELECT NULLIF(json_extract(v.state,'$.retry_attempt_limit'),0) \
+             FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5))))"
     )
 }
 
@@ -2003,6 +2010,8 @@ pub(super) struct RunFilter<'a> {
     pub status: &'a str,
     pub with_history_errors: bool,
     pub lookup_id: &'a str,
+    pub needs_reconciliation: bool,
+    pub stopped_failures_only: bool,
 }
 
 fn run_filter_bindings(principal: &access::Actor, filter: &RunFilter<'_>) -> Vec<JsValue> {
@@ -2025,6 +2034,8 @@ fn run_filter_bindings(principal: &access::Actor, filter: &RunFilter<'_>) -> Vec
         JsValue::from_str(filter.lookup_id),
         JsValue::from_str(filter.lookup_id),
         JsValue::from_str(filter.lookup_id),
+        JsValue::from_f64(if filter.needs_reconciliation { 1.0 } else { 0.0 }),
+        JsValue::from_f64(if filter.stopped_failures_only { 1.0 } else { 0.0 }),
     ]
 }
 
