@@ -348,6 +348,12 @@ pub(super) enum ActionPhase {
 }
 
 #[derive(Deserialize)]
+pub(super) struct ActionAdmissionRow {
+    pub run_attempt: i64,
+    pub request_id: String,
+}
+
+#[derive(Deserialize)]
 pub(super) struct ActionEvidenceRow {
     pub action_number: i32,
     pub action_kind: String,
@@ -355,6 +361,7 @@ pub(super) struct ActionEvidenceRow {
     intent_json: String,
     attempt_count: i64,
     pub effect_attempt_count: i64,
+    pub admissions: Vec<ActionAdmissionRow>,
     last_started_run_attempt: i64,
     lease_request_id: Option<String>,
     lease_until_unix_millis: i64,
@@ -382,13 +389,27 @@ impl RunRow {
                         && action.effect_attempt_count >= 0
                         && action.effect_attempt_count <= self.attempt_count
                         && (if serial {
-                            action.last_started_run_attempt >= action.effect_attempt_count
+                            action.admissions.len() as i64 == action.effect_attempt_count
+                                && action.admissions.iter().all(|admission| {
+                                    admission.run_attempt > 0
+                                        && admission.run_attempt <= self.attempt_count
+                                        && !admission.request_id.is_empty()
+                                })
+                                && action
+                                    .admissions
+                                    .windows(2)
+                                    .all(|pair| pair[0].run_attempt < pair[1].run_attempt)
+                                && action.admissions.last().map_or(0, |admission| {
+                                    admission.run_attempt
+                                }) == action.last_started_run_attempt
+                                && action.last_started_run_attempt >= action.effect_attempt_count
                                 && action.last_started_run_attempt <= self.attempt_count
                                 && (action.receipt_request_id.is_none()
                                     || action.effect_attempt_count > 0)
                         } else {
                             action.effect_attempt_count == self.attempt_count
                                 && action.last_started_run_attempt == 0
+                                && action.admissions.is_empty()
                         })
                         && action.lease_request_id == self.lease_request_id
                         && action.lease_until_unix_millis == self.lease_until_unix_millis
@@ -1809,6 +1830,9 @@ const RUN_SELECT: &str = concat!(
     " (SELECT COUNT(*) FROM crm_activity_automation_action_admissions d WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number) END,",
     "'last_started_run_attempt',COALESCE((SELECT MAX(d.run_attempt) FROM crm_activity_automation_action_admissions d",
     " WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number),0),",
+    "'admissions',json((SELECT json_group_array(json_object('run_attempt',d.run_attempt,'request_id',d.request_id))",
+    " FROM (SELECT run_attempt,request_id FROM crm_activity_automation_action_admissions",
+    " WHERE tenant=e.tenant AND run_seq=e.run_seq AND action_number=e.action_number ORDER BY run_attempt) d)),",
     "'lease_request_id',e.lease_request_id,'lease_until_unix_millis',e.lease_until_unix_millis,",
     "'next_attempt_at_unix_millis',e.next_attempt_at_unix_millis,'due_anchor_millis',e.due_anchor_millis,",
     "'failure_kind',e.failure_kind,'last_error_code',e.last_error_code,",

@@ -1942,6 +1942,15 @@ impl AutomationV2Service {
                         receipt_observed: action.receipt_request_id.is_some(),
                         confirmed_request_id: action.confirmed_request_id.unwrap_or_default(),
                         phase: phase.into(),
+                        admissions: action
+                            .admissions
+                            .into_iter()
+                            .map(|admission| auto_wire::AutomationActionAdmission {
+                                run_attempt: admission.run_attempt,
+                                request_id: admission.request_id,
+                                ..Default::default()
+                            })
+                            .collect(),
                         ..Default::default()
                     });
                 }

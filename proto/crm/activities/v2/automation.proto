@@ -464,6 +464,11 @@ enum AutomationActionPhase {
   AUTOMATION_ACTION_PHASE_CONFIRMED = 5;
   AUTOMATION_ACTION_PHASE_STOPPED = 6;
 }
+// Immutable admission to an individual effect, not proof of Task creation.
+message AutomationActionAdmission {
+  int64 run_attempt = 1;
+  string request_id = 2;
+}
 message AutomationActionEvidence {
   int32 action_number = 1;
   AutomationActionKind kind = 2;
@@ -475,6 +480,9 @@ message AutomationActionEvidence {
   // Populated after the original owner receipt is confirmed for this action.
   string confirmed_request_id = 6;
   AutomationActionPhase phase = 7;
+  // Only for the journaled multi-action executor; historical single-action
+  // runs retain their original run-level step history.
+  repeated AutomationActionAdmission admissions = 8;
 }
 message AutomationRun {
   string rule_id = 1;

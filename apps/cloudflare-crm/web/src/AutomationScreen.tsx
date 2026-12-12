@@ -47,6 +47,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Действие подтверждено":["Action confirmed","Działanie potwierdzone"],
   "Исполнение остановлено":["Execution stopped","Wykonanie zatrzymane"],
   "Открыть задачу действия":["Open action task","Otwórz zadanie działania"],
+  "История допусков действия":["Action admission history","Historia dopuszczeń działania"],
+  "Номер попытки запуска":["Run attempt number","Numer próby uruchomienia"],
   "Исполняемые действия отсутствуют":["No executable actions","Brak działań do wykonania"],
   "Шаблон действия":["Action template","Szablon działania"],
   "Повторно использовать действие":["Reuse action","Użyj ponownie działania"],
@@ -2247,6 +2249,11 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               {action.phase===AutomationActionPhase.CONFIRMED&&<p><a href={taskHref(action.taskId,"")}>{tr("Открыть задачу действия")}</a></p>}
               <p>{action.confirmedRequestId?tr("Квитанция подтверждена")+": "+action.confirmedRequestId:
                 action.receiptObserved?tr("Квитанция обнаружена, требуется сверка"):tr("Квитанция ещё не получена")}</p>
+              {action.admissions.length>0&&<details><summary>{tr("История допусков действия")}</summary>
+                <ol>{action.admissions.map(admission=><li key={admission.runAttempt.toString()}>
+                  {tr("Номер попытки запуска")}: {admission.runAttempt.toString()} · {admission.requestId}
+                </li>)}</ol>
+              </details>}
             </li>)}</ol>}
         </section>
         <p>Попыток исполнения: {run.attemptCount.toString()} из {run.attemptLimit.toString()}</p>
