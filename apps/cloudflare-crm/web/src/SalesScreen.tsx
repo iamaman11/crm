@@ -8,7 +8,7 @@ import type {Deal,DealCapabilities,SalesPipeline,SalesDealView,PreviewSalesRouti
 import {DealStatus,DealCloseClassification,ProbabilitySource,ForecastCategory,QuoteStatus,CatalogLifecycle,QuoteChargeKind,QuoteChargeSourceKind,MarginAssessment,MemberRole,PipelineStageForwardMode,PipelineStageBackwardMode} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,timestamp,dateText} from "./api";
 import {enumValue} from "./enumFields";
-import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,QueryNotice} from "./hooks";
+import {useQuery,useReadAction,useMutation,prepareMutation,MutationNotice,ConnectionStatus,QueryNotice} from "./hooks";
 import {AccountPicker,AccountPageName} from "./Pickers";
 import {SearchField} from "./SearchField";
 import {DealActions,DealContactPicker,DealDetails,dealStatusText,forecastCategoryText,probabilitySourceText} from "./DealRecord";
@@ -1064,6 +1064,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
          editorMode==="reopen"?"Повторно открыть сделку: ":"Этап сделки: ")+advance.name:
         selected?"Изменить сделку":"Новая сделка"}
       onClose={()=>{if(mutation.busy||mutation.pending)return;setEditorMode(null);setSelected(undefined);setAdvance(undefined);}}>
+      {editorMode!==null&&<ConnectionStatus guidance="При конфликте перейдите к сверке исходной квитанции, затем обновите сделку. После перезагрузки доступна только проверка квитанции, не повтор несохранённого изменения."/>}
       {advance?<form key={advance.dealId+advance.version+droppedStageId} onChange={mutation.changed} onSubmit={e=>{
         e.preventDefault();const data=new FormData(e.currentTarget);
         void mutation.runIntent(()=>{

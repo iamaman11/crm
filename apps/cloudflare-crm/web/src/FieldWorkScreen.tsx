@@ -1,10 +1,10 @@
-import {useCallback,useEffect,useState} from "react";
+import {useCallback,useState} from "react";
 import type {FormEvent} from "react";
 import {Button,Card,FormGrid,PageHeader,SelectField,TextField} from "@ultimate-crm/ui";
 import {AppointmentStatus,WorkStatus,PartOutcome,MemberRole,CatalogItemKind} from "@ultimate-crm/client/cloudflare";
 import type {Appointment,WorkOrder,ResourceProfile,SkillRequirement,SupportSkill} from "@ultimate-crm/client/cloudflare";
 import {api,field,newId,dateText} from "./api";
-import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,Paging} from "./hooks";
+import {useQuery,useMutation,prepareMutation,QueryNotice,MutationNotice,ConnectionStatus,Paging} from "./hooks";
 import {AccountPicker,AccountName} from "./Pickers";
 import {allMembers,humanMember} from "./memberCatalog";
 import {allPages,dateBounds,useStaff,numberOrUnknown} from "./projectFields";
@@ -57,17 +57,6 @@ function SkillPicker({skills,selected=[]}:{skills:readonly SupportSkill[];select
   return <SelectField label="Необходимые навыки" name="skills" multiple defaultValue={selected.map(s=>s.skillId)}>
     {skills.filter(s=>s.active).map(s=><option key={s.skillId} value={s.skillId}>{s.name} · v{s.version.toString()}</option>)}
   </SelectField>;
-}
-function ConnectionNotice({mutation}:{mutation:Mutation}) {
-  const [online,setOnline]=useState(navigator.onLine);
-  useEffect(()=>{
-    const update=()=>setOnline(navigator.onLine);
-    window.addEventListener("online",update);window.addEventListener("offline",update);
-    return ()=>{window.removeEventListener("online",update);window.removeEventListener("offline",update);};
-  },[]);
-  return <><p role="status">{online?"Сеть доступна.":"Нет сети. Операция в открытой вкладке может ожидать подтверждения; повтор использует исходный ключ."}
-    {" "}При конфликте обновите наряд и перейдите к сверке квитанции без новой записи. После перезагрузки доступна проверка квитанции, не автономное завершение наряда.</p>
-    <MutationNotice state={mutation}/></>;
 }
 export function FieldWorkScreen({selection=defaultSelection}:{selection?:FieldSelection}) {
   const staff=useStaff();const admin=staff.data?.active===true&&staff.data.role===MemberRole.ADMIN;
@@ -122,7 +111,7 @@ export function FieldWorkScreen({selection=defaultSelection}:{selection?:FieldSe
     <p><a href={fieldWorkHref({...selection,tab:"orders",workOrderId:"",appointmentId:""})}>Наряды</a>{" · "}
       <a href={fieldWorkHref({...selection,tab:"schedule",workOrderId:"",appointmentId:""})}>Календарь</a>{" · "}
       <a href={fieldWorkHref({...selection,tab:"resources",workOrderId:"",appointmentId:""})}>Ресурсы</a></p>
-    <QueryNotice query={staff}/><QueryNotice query={profiles}/><QueryNotice query={skills}/><ConnectionNotice mutation={mutation}/>
+    <QueryNotice query={staff}/><QueryNotice query={profiles}/><QueryNotice query={skills}/><ConnectionStatus guidance="При конфликте обновите наряд и перейдите к сверке квитанции без новой записи. После перезагрузки доступна проверка квитанции, не автономное завершение наряда."/><MutationNotice state={mutation}/>
     {selection.workOrderId?<><p><a href={fieldWorkHref({...selection,workOrderId:""})}>К нарядам</a></p><QueryNotice query={order}/>
       {order.data&&<WorkDetail work={order.data} appointments={activeAppointment} current={!order.busy&&!order.error} admin={admin&&!profiles.busy&&!profiles.error&&!skills.busy&&!skills.error} identity={staffIdentity} profiles={profiles.data??[]} skills={skills.data??[]} mutation={mutation} refresh={refresh}/>}</>:
       selection.appointmentId?<><p><a href={fieldWorkHref({...selection,appointmentId:""})}>К календарю</a></p><QueryNotice query={appointment}/>

@@ -318,6 +318,18 @@ export function useMutation(recovery?:RecoveryOptions) {
     canReviewLive:recovery?.allowLiveReceiptReview===true&&pendingState?.kind==="live",
     changed,reportError,runIntent,retryPending,reviewLiveReceipt,acknowledgeUnknown};
 }
+// Browser connectivity is advisory: only the original owner receipt proves a write.
+export function ConnectionStatus({guidance}:{guidance:string}) {
+  const [online,setOnline]=useState(navigator.onLine);
+  useEffect(()=>{
+    const update=()=>setOnline(navigator.onLine);
+    window.addEventListener("online",update);window.addEventListener("offline",update);
+    update();
+    return ()=>{window.removeEventListener("online",update);window.removeEventListener("offline",update);};
+  },[]);
+  return <p role="status">{online?"Сеть доступна.":"Нет сети. Операция в открытой вкладке может ожидать подтверждения; повтор использует исходный ключ."}
+    {" "}{guidance}</p>;
+}
 export function MutationNotice({state}:{state:ReturnType<typeof useMutation>}) {
   return state.notice?<div className="crm-mutation-notice">
     <FeedbackPanel tone={state.notice.tone} title={state.notice.text}

@@ -5196,10 +5196,14 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        const before=await rejectionSnapshot();
        await context.setOffline(true);
        try{
+         await expect(stageDialog.getByText(/Нет сети\. Операция/)).toBeVisible();
+         assert.equal(await page.evaluate(()=>navigator.onLine),false);
          await stageDialog.getByRole("button",{name:"Сохранить этап",exact:true}).click();
          await expect(offlineRetry).toBeEnabled();
          await expect(stageDialog.getByText(/Нет сети\. Операция/)).toBeVisible();
        }finally{await context.setOffline(false);}
+       await expect(stageDialog.getByText(/^Сеть доступна\./)).toBeVisible();
+       assert.equal(await page.evaluate(()=>navigator.onLine),true);
        const marker=await pendingMarker("crm.deal.pending.v1");
        assert.deepEqual(Object.keys(marker).sort(),["expectedVersion","key","resourceId"]);
        assert.equal(marker.resourceId,stale.dealId);assert.equal(marker.expectedVersion,expectedVersion);
