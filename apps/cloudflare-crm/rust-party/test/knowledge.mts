@@ -219,7 +219,11 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
         await expect(found.getByRole("button",{name:"Убрать из избранного: "+previousTitle,exact:true})).toBeVisible();
       }
       await previousLink.click();
-      await expect(nav.getByText(content.body,{exact:true})).toBeVisible();
+      const originalPanel=nav.getByRole("dialog",{name:previousTitle,exact:true});
+      await expect(originalPanel.getByText(content.body,{exact:true})).toBeVisible();
+      // The native article dialog makes the shell inert until explicitly closed.
+      await originalPanel.getByRole("button",{name:"Закрыть панель",exact:true}).click();
+      await expect(originalPanel).toHaveCount(0);
       await nav.getByRole("button",{name:"Быстрый переход",exact:true}).click();
       const popular=palette.getByRole("region",{name:"Популярные в вашем поиске",exact:true});
       const savedRegion=palette.getByRole("region",{name:nav===navigation?"Недавние записи":"Избранное",exact:true});
@@ -243,6 +247,10 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
       await expect(palette.getByRole("link",{name:nextTitle,exact:true})).toHaveCount(0);
       await nav.keyboard.press("Escape");await expect(palette).toHaveCount(0);
       await nav.reload();
+      // Wait for the authoritative route read to reject the old coordinate,
+      // not merely for the shell to mount before it knows the current revision.
+      await expect(nav.getByText("Найденная публикация изменилась. Повторите поиск.",{exact:true})).toBeVisible();
+      await expect(nav.getByRole("dialog",{name:previousTitle,exact:true})).toHaveCount(0);
       await nav.getByRole("button",{name:"Быстрый переход",exact:true}).click();
       await expect(palette.getByText(/^Некоторые сохранённые ссылки не подтверждены/)).toBeVisible();
       await expect(palette.getByRole("link",{name:previousTitle,exact:true})).toHaveCount(0);
@@ -258,7 +266,10 @@ export async function verifyKnowledge({dispatch,sql,admin,viewer,tenantB,jwt,bas
         await expect(found.getByRole("button",{name:"Убрать из избранного: "+nextTitle,exact:true})).toHaveAttribute("aria-pressed","true");
       }
       await nextLink.click();
-      await expect(nav.getByText(content.body,{exact:true})).toBeVisible();
+      const successorPanel=nav.getByRole("dialog",{name:nextTitle,exact:true});
+      await expect(successorPanel.getByText(content.body,{exact:true})).toBeVisible();
+      await successorPanel.getByRole("button",{name:"Закрыть панель",exact:true}).click();
+      await expect(successorPanel).toHaveCount(0);
       await nav.getByRole("button",{name:"Быстрый переход",exact:true}).click();
       const savedRegion=palette.getByRole("region",{name:nav===navigation?"Недавние записи":"Избранное",exact:true});
       await expect(savedRegion.getByRole("link",{name:nextTitle,exact:true})).toHaveAttribute("href",nextHref);
