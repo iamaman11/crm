@@ -682,9 +682,6 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_eligible_owner x WHERE x.tenant=a.tenant AND x.run_seq=a.seq)
- AND (COALESCE(json_extract(v.state,'$.approval_mode'),'none')='none'
- OR EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
- WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.gate_status='ready'))
  AND (NEW.actor='service:crm-automation' OR EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'))
  AND e.lease_request_id=NEW.request_id AND e.lease_actor=NEW.actor AND e.lease_until_unix_millis>unixepoch('now')*1000
  AND a.lease_request_id=e.lease_request_id AND a.lease_actor=e.lease_actor AND a.lease_until_unix_millis=e.lease_until_unix_millis
@@ -769,8 +766,10 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_RETAINED'); END;
 
 -- Approval is pinned to the complete graph. An already confirmed primary
 -- Task is not a permanent reconciliation state while other effects remain.
--- Only unreconciled receipts bypass current approval authority for readback;
--- every new effect still requires a ready gate, including expiry checks.
+-- The primary receipt only enters reconciliation until it is confirmed.
+-- Other receipt recovery is independently handled by reconcile_ready in
+-- the executor. Keep this view shallow: it is used inside Task INSERT
+-- triggers even for ordinary, non-automation Tasks.
 DROP VIEW crm_activity_automation_approval_state;
 CREATE VIEW crm_activity_automation_approval_state AS
  SELECT g.*,d1.decision AS first_decision,d2.decision AS second_decision,
@@ -779,10 +778,11 @@ CREATE VIEW crm_activity_automation_approval_state AS
  COALESCE(x.at_unix_millis,0) AS escalated_at_unix_millis,
  CASE
   WHEN a.status='committed' THEN 'committed'
-  WHEN (a.graph_task_intents_json='[]' AND EXISTS(SELECT 1 FROM crm_activity_task_receipts t
-   WHERE t.tenant=a.tenant AND t.key=a.task_id))
-   OR (a.graph_task_intents_json<>'[]' AND EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready q
-    WHERE q.tenant=a.tenant AND q.run_seq=a.seq)) THEN 'reconciling'
+  WHEN EXISTS(SELECT 1 FROM crm_activity_task_receipts t
+   WHERE t.tenant=a.tenant AND t.key=a.task_id)
+   AND (a.graph_task_intents_json='[]' OR NOT EXISTS(
+    SELECT 1 FROM crm_activity_automation_action_confirmations c
+    WHERE c.tenant=a.tenant AND c.run_seq=a.seq AND c.action_number=1)) THEN 'reconciling'
   WHEN a.cancel_request_id IS NOT NULL THEN 'cancelled'
   WHEN (g.join_any=0 AND (d1.decision='reject' OR d2.decision='reject'))
    OR (g.join_any=1 AND d1.decision='reject' AND d2.decision='reject') THEN 'rejected'
@@ -822,3 +822,21 @@ CREATE VIEW crm_activity_automation_approval_state AS
   ON l2.tenant=g.tenant AND l2.run_seq=g.run_seq AND l2.slot=2
  LEFT JOIN crm_activity_automation_approval_escalations x
   ON x.tenant=g.tenant AND x.run_seq=g.run_seq;
+
+-- Keep a single physical approval check on the Task owner INSERT. The
+-- existing primary guard now also covers immutable additional effect IDs;
+-- avoid embedding the full approval view twice in the trigger chain.
+DROP TRIGGER crm_activity_automation_task_approval_guard;
+CREATE TRIGGER crm_activity_automation_task_approval_guard
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE a.tenant=NEW.tenant AND (a.task_id=NEW.id OR EXISTS(
+  SELECT 1 FROM crm_activity_automation_action_intents i
+  WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.effect_key=NEW.id AND i.action_number>1))
+ AND COALESCE(json_extract(v.state,'$.approval_mode'),'none')<>'none'
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
+  WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.gate_status='ready')
+)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_GATE_NOT_READY'); END;
