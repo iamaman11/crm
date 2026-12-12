@@ -586,19 +586,35 @@ export async function verifyNewEmployeeGuide({dispatch,sql,jwt,admin,viewer,tena
  const email="onboarding-"+randomUUID()+"@example.test";
  const employee=jwt(email),title="Onboarding Party "+randomUUID();
  const member=MemberService.method,party=PartyService.method;
- assert.equal((await fixtureRpcError(dispatch,member.getMyMembership,employee,{})).status,401);
+ // Unknown signed humans have an existing isolated-workspace enrollment
+ // path. Inspect fixture D1 without authenticating the new employee first.
+ const enrollment=()=>sql("SELECT tenant_id,role,active,version FROM crm_users WHERE email=?",email);
+ assert.deepEqual(await enrollment(),[]);
+ const tenantsBefore=await sql("SELECT COUNT(*) AS n FROM crm_tenants");
  const provision=await fixtureRpc(dispatch,member.provisionMember,admin,{
    email,role:MemberRole.ADMIN,precondition:{idempotencyKey:randomUUID()}});
+ assert.equal(provision.status,200);
+ assert.equal(provision.body.member?.email,email);
  assert.equal(provision.body.member?.version,1n);
  assert.equal(provision.body.member?.active,true);
- assert.equal((await fixtureRpc(dispatch,member.getMyMembership,employee,{})).body.member?.email,email);
- const audit=()=>sql("SELECT id,action,subject_id,actor FROM crm_audit WHERE tenant_id=? ORDER BY id","tenant-a");
+ assert.deepEqual(await enrollment(),[{tenant_id:"tenant-a",role:"admin",active:1,version:1}]);
+ const audit=()=>sql("SELECT id,action,subject_id,actor,request_id FROM crm_audit WHERE tenant_id=? ORDER BY id","tenant-a");
  const browser=await chromium.launch({headless:true});
  try {
    const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":employee},viewport:{width:390,height:844}});
    const page=await context.newPage();
    const before=await audit();
+   const firstMembership=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(member.getMyMembership)&&response.request().method()==="POST");
    await page.goto(base+"/#workday");
+   const signedLogin=await firstMembership;
+   assert.equal(signedLogin.status(),200);
+   const login=decodeFixtureRpcOutput(member.getMyMembership,new Uint8Array(await signedLogin.body())).member;
+   assert.equal(login?.email,email);
+   assert.equal(login?.role,MemberRole.ADMIN);
+   assert.equal(login?.active,true);
+   assert.equal(login?.version,1n);
+   assert.deepEqual(await enrollment(),[{tenant_id:"tenant-a",role:"admin",active:1,version:1}]);
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_tenants"),tenantsBefore);
    await page.getByText("Как начать работу",{exact:true}).click();
    const guide=page.getByRole("region",{name:"Первые шаги в CRM",exact:true});
    await guide.getByRole("link",{name:"Создать участника",exact:true}).click();
@@ -635,13 +651,16 @@ export async function verifyNewEmployeeGuide({dispatch,sql,jwt,admin,viewer,tena
    assert.equal(after.length,before.length+1);
    const original=after.filter(row=>row.subject_id===partyId&&row.action==="parties.create");
    assert.equal(original.length,1);assert.equal(original[0]?.actor,email);
-   await fixtureRpc(dispatch,member.updateMember,admin,{
+   assert.equal(original[0]?.request_id,result.receipt.requestId);
+   const revokedMember=await fixtureRpc(dispatch,member.updateMember,admin,{
      email,active:false,precondition:{expectedVersion:1n,idempotencyKey:randomUUID()}});
+   assert.equal(revokedMember.body.member?.active,false);
+   assert.deepEqual(await enrollment(),[{tenant_id:"tenant-a",role:"admin",active:0,version:2}]);
    const revoked=await audit();
    assert.equal((await fixtureRpcError(dispatch,party.getParty,employee,{partyId})).status,401);
    assert.equal((await fixtureRpc(dispatch,party.getParty,admin,{partyId})).body.party?.partyId,partyId);
    assert.deepEqual(await audit(),revoked);
    console.log(JSON.stringify({event:"crm.browser-w10c-new-employee-guide",result:"PASS",source_sha:sourceSha,
-     fresh_membership:true,mobile:true,guide:true,original_party:true,reload:true,one_employee_audit:true,tenant_denial:true,revocation:true}));
+     fresh_membership:true,first_browser_login:true,original_tenant:true,mobile:true,guide:true,original_party:true,reload:true,one_employee_audit:true,tenant_denial:true,revocation:true}));
  } finally {await browser.close();}
 }
