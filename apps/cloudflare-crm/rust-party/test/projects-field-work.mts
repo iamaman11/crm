@@ -125,8 +125,17 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
  assert.equal((await fixtureRpc(dispatch,p.getWorkTemplate,viewer,{templateId,version:1n})).body.template?.title,"Template");
  assert.ok((await fixtureRpc(dispatch,p.listWorkTemplates,viewer,{page:{pageSize:100}})).body.templates.some(t=>t.templateId===templateId));
  const application={templateId,templateVersion:1n,periodKey:"2030-01-10",applicationId:randomUUID()};
- await change({case:"applyTemplate",value:application});
+ const applyTemplate={projectId,change:{case:"applyTemplate" as const,value:application},precondition:pre(v)};
+ const applied=await fixtureRpc(dispatch,p.changeProject,admin,applyTemplate);
+ v++;assert.equal(applied.body.project?.version,v);
+ const appliedSnapshot=await sql("SELECT count(*) AS n FROM crm_projects_receipts");
+ const appliedAudit=await sql("SELECT count(*) AS n FROM crm_audit");
+ assert.equal((await fixtureRpc(dispatch,p.changeProject,admin,applyTemplate)).body.receipt?.replayed,true);
  assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,{projectId,change:{case:"applyTemplate",value:{...application,applicationId:randomUUID()}},precondition:pre(v)})).status,400);
+ assert.deepEqual((await fixtureRpc(dispatch,p.getProject,viewer,{projectId})).body.project,applied.body.project);
+ assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_projects_receipts"),appliedSnapshot);
+ assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),appliedAudit);
+ assert.equal(applied.body.project?.applications.filter(a=>a.templateId===templateId&&a.periodKey===application.periodKey).length,1);
  // Recurrence remains owned by Activities: publish an ordinary typed
  // scheduled rule, dispatch with no browser open, then link its actual
  // committed Task receipt to an open milestone of this project.
@@ -436,6 +445,24 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    console.log(JSON.stringify({event:"crm.browser-w10c-project-task-risk",result:"PASS",source_sha:sourceSha,
      original_task_link:true,owner_and_due:true,back:true,decision_source_and_owner:true,source_focus:true,task_failure_hides_stale:true,no_read_audit:true}));
    await page.reload();await expect(page.getByRole("heading",{name:title+" revised",exact:true})).toBeVisible();
+   const applicationRegion=page.getByRole("region",{name:"Применение шаблона "+application.applicationId,exact:true});
+   const applicationAudit=await sql("SELECT count(*) AS n FROM crm_audit");
+   await expect(applicationRegion.getByText("ID шаблона: "+templateId+" · версия 1 · период "+application.periodKey,{exact:true})).toBeVisible();
+   const revisionRpc="**"+fixtureRpcPath(p.getWorkTemplate);
+   await page.route(revisionRpc,route=>route.abort());
+   try{
+     await applicationRegion.getByRole("button",{name:"Открыть применённую редакцию",exact:true}).click();
+     await expect(applicationRegion.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+     await expect(applicationRegion.getByText(/^Применённый шаблон:/)).toHaveCount(0);
+   }finally{await page.unroute(revisionRpc);}
+   await applicationRegion.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+   await expect(applicationRegion.getByText("Применённый шаблон: Template · v1",{exact:true})).toBeVisible();
+   await expect(applicationRegion.getByText(/Template next/)).toHaveCount(0);
+   await page.reload();
+   await applicationRegion.getByRole("button",{name:"Открыть применённую редакцию",exact:true}).click();
+   await expect(applicationRegion.getByText("Применённый шаблон: Template · v1",{exact:true})).toBeVisible();
+   assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),applicationAudit);
+   console.log(JSON.stringify({event:"crm.browser-w10c-applied-template",result:"PASS",source_sha:sourceSha,original_version:true,replay:true,duplicate_period_denied:true,read_fault_recovery:true,reload:true,no_read_audit:true}));
    const recurringSection=page.getByRole("region",{name:"Расписание задач клиента"});
    await expect(recurringSection.getByText(recurringSubject,{exact:false})).toBeVisible();
    await recurringSection.getByRole("button",{name:"Показать запуски",exact:true}).click();

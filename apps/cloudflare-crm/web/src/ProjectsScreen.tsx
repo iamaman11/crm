@@ -312,6 +312,23 @@ function OperationalCaseSummary({instance}:{instance:OperationalCase}){
   </Card>;
 }
 
+function AppliedTemplate({application:a}:{application:Project["applications"][number]}) {
+  const [expanded,setExpanded]=useState(false);
+  const revision=useQuery(useCallback(async(signal:AbortSignal)=>{
+    if(!expanded)return undefined;
+    const result=await api.projects.getWorkTemplate({templateId:a.templateId,version:a.templateVersion},{signal});
+    const template=result.template;
+    if(!template||template.templateId!==a.templateId||template.version!==a.templateVersion)throw Error("Редакция шаблона не подтверждена.");
+    return template;
+  },[expanded,a.templateId,a.templateVersion]));
+  const confirmed=expanded&&!revision.busy&&!revision.error&&!revision.stale?revision.data:undefined;
+  return <section aria-label={"Применение шаблона "+a.applicationId}>
+    <p>ID шаблона: {a.templateId} · версия {a.templateVersion.toString()} · период {a.periodKey}</p>
+    <Button variant="secondary" onClick={()=>setExpanded(value=>!value)}>{expanded?"Скрыть редакцию шаблона":"Открыть применённую редакцию"}</Button>
+    {expanded&&<><QueryNotice query={revision}/>{confirmed&&<p>Применённый шаблон: {confirmed.title} · v{confirmed.version.toString()}</p>}</>}
+  </section>;
+}
+
 function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{project:Project;choices:Choices;admin:boolean;current:boolean;mutation:Mutation;refresh:()=>Promise<unknown>}) {
   const busy=mutation.busy||mutation.pending;
   const editable=admin&&current&&p.status!==ProjectStatus.COMPLETED&&p.status!==ProjectStatus.CANCELLED;
@@ -345,8 +362,11 @@ function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{proje
   const transitions=p.status===ProjectStatus.PLANNED?[ProjectStatus.ACTIVE,ProjectStatus.CANCELLED]:
     p.status===ProjectStatus.ACTIVE?[ProjectStatus.PAUSED,ProjectStatus.COMPLETED,ProjectStatus.CANCELLED]:
     p.status===ProjectStatus.PAUSED?[ProjectStatus.ACTIVE,ProjectStatus.CANCELLED]:[];
-  const template=templates.data?.find(t=>t.templateId===templateId);
+  const confirmedTemplates=!templates.busy&&!templates.error&&!templates.stale?templates.data:undefined;
+  const template=confirmedTemplates?.find(t=>t.templateId===templateId);
+  const templateReady=!!confirmedTemplates&&(!templateId||!!template);
   const saveTemplate=(data:FormData)=>void mutation.runIntent(()=>{
+    if(!templateReady)throw Error("Список шаблонов или выбранная редакция не подтверждены.");
     const target=template?.templateId??draftTemplate;
     const title=field(data,"title");
     return prepareMutation(api.projects.publishWorkTemplate,{
@@ -450,9 +470,10 @@ function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{proje
       </FormGrid><Button type="submit">Записать наблюдение</Button></fieldset></form>}
     </Card>
     <Card title="Повторяемые работы и шаблоны"><RecurringTasks project={p} admin={admin&&current} tasks={confirmedTasks} editable={editable&&current} busy={busy} onLink={(task,milestoneId)=>submit(()=>({case:"linkTask",value:{milestoneId,taskId:task.taskId,expectedTaskVersion:task.version}}))}/><QueryNotice query={templates}/>
-      {p.applications.map(a=><p key={a.applicationId}>{templates.data?.find(t=>t.templateId===a.templateId)?.title??"Шаблон"} · версия {a.templateVersion.toString()} · период {a.periodKey}</p>)}
-      {admin&&<SelectField label="Шаблон" value={templateId} onChange={e=>{setTemplateId(e.target.value);mutation.changed();}}><option value="">Новый шаблон</option>{templates.data?.map(t=><option key={t.templateId} value={t.templateId}>{t.title} · v{t.version.toString()}{t.caseFields.length?" · тип рабочего дела":""}</option>)}</SelectField>}
-      {admin&&<form key={(template?.templateId??draftTemplate)+"/"+(template?.version.toString()??"0")} onChange={mutation.changed} onSubmit={event=>saveTemplate(form(event))}><fieldset disabled={busy||templates.busy||!!templates.error||p.milestones.length===0}>
+      {p.applications.map(a=><AppliedTemplate key={a.applicationId} application={a}/>)}
+      {admin&&<SelectField label="Шаблон" value={templateId} disabled={!confirmedTemplates||busy} onChange={e=>{setTemplateId(e.target.value);mutation.changed();}}><option value="">Новый шаблон</option>{templateId&&!template&&<option value={templateId} disabled>Выбранная редакция не подтверждена</option>}{confirmedTemplates?.map(t=><option key={t.templateId} value={t.templateId}>{t.title} · v{t.version.toString()}{t.caseFields.length?" · тип рабочего дела":""}</option>)}</SelectField>}
+      {admin&&confirmedTemplates&&templateId&&!template&&<p>Выберите существующий шаблон или явно выберите новый.</p>}
+      {admin&&templateReady&&<form key={(template?.templateId??draftTemplate)+"/"+(template?.version.toString()??"0")} onChange={mutation.changed} onSubmit={event=>saveTemplate(form(event))}><fieldset disabled={busy||p.milestones.length===0}>
         <TextField label="Название версии шаблона" name="title" required key={templateId} defaultValue={template?.title??p.details?.title??""}/>
         <p>Сохранить направления, этапы, зависимости и незаполненные чек-листы из текущего проекта.</p>
         <CaseFieldEditor initial={template?.caseFields??[]} onChanged={mutation.changed}/>
