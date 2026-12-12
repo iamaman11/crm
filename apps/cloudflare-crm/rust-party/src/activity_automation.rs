@@ -359,6 +359,7 @@ pub(super) struct ActionEvidenceRow {
     pub action_number: i32,
     pub action_kind: String,
     pub effect_key: String,
+    pub depends_on_task_ids: Vec<String>,
     intent_json: String,
     attempt_count: i64,
     pub effect_attempt_count: i64,
@@ -448,11 +449,14 @@ impl RunRow {
                             || action.confirmed_request_id.is_none())
                         && (if index == 0 {
                             action.effect_key == self.task_id
+                                && action.depends_on_task_ids.is_empty()
                                 && action.intent_json == self.task_intent
                                 && (self.status != "committed"
                                     || action.confirmed_request_id == self.task_request_id)
                         } else {
                             action.effect_key == self.additional_task_id
+                                && action.depends_on_task_ids.len() == 1
+                                && action.depends_on_task_ids[0] == self.task_id
                                 && action.intent_json == self.additional_task_intent
                         })
                 })
@@ -1852,6 +1856,10 @@ const RUN_SELECT: &str = concat!(
     " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY seq) h) AS step_history_json,",
     "(SELECT json_group_array(json_object('action_number',e.action_number,'action_kind',e.action_kind,",
     "'effect_key',e.effect_key,'intent_json',e.intent_json,'attempt_count',e.attempt_count,",
+    "'depends_on_task_ids',json((SELECT json_group_array(d.predecessor_key) FROM (",
+    " SELECT predecessor_key FROM crm_activity_automation_action_dependencies",
+    " WHERE tenant=e.tenant AND run_seq=e.run_seq AND action_number=e.action_number",
+    " ORDER BY predecessor_number) d)),",
     "'effect_attempt_count',CASE WHEN a.additional_task_id='' THEN e.attempt_count ELSE",
     " (SELECT COUNT(*) FROM crm_activity_automation_action_admissions d WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number) END,",
     "'last_started_run_attempt',COALESCE((SELECT MAX(d.run_attempt) FROM crm_activity_automation_action_admissions d",

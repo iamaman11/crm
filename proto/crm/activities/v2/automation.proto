@@ -488,6 +488,8 @@ message AutomationActionEvidence {
   TaskPriority task_priority = 10;
   // Relative deadline pinned for this action; zero means no relative duration.
   int64 due_after_seconds = 11;
+  // Exact predecessor Task identities from the pinned published graph.
+  repeated string depends_on_task_ids = 12;
 }
 message AutomationRun {
   string rule_id = 1;

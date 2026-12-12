@@ -1919,9 +1919,13 @@ impl AutomationV2Service {
                 use automation::ActionPhase;
                 use crm_activities::TaskPriority;
                 use task_wire::TaskPriority as WirePriority;
-                let mut dependencies_confirmed = true;
+                let mut confirmed = std::collections::BTreeSet::new();
                 let mut evidence = Vec::new();
                 for action in row.action_evidence()? {
+                    let dependencies_confirmed = action
+                        .depends_on_task_ids
+                        .iter()
+                        .all(|id| confirmed.contains(id));
                     let phase = match row.action_phase(&action, dependencies_confirmed)? {
                         ActionPhase::Waiting => WirePhase::AUTOMATION_ACTION_PHASE_WAITING,
                         ActionPhase::WaitingDependency => {
@@ -1934,7 +1938,9 @@ impl AutomationV2Service {
                         ActionPhase::Confirmed => WirePhase::AUTOMATION_ACTION_PHASE_CONFIRMED,
                         ActionPhase::Stopped => WirePhase::AUTOMATION_ACTION_PHASE_STOPPED,
                     };
-                    dependencies_confirmed &= phase == WirePhase::AUTOMATION_ACTION_PHASE_CONFIRMED;
+                    if phase == WirePhase::AUTOMATION_ACTION_PHASE_CONFIRMED {
+                        confirmed.insert(action.effect_key.clone());
+                    }
                     let intent = action.task_intent()?;
                     let due_after_seconds = row.action_due_delay_seconds(&action);
                     evidence.push(auto_wire::AutomationActionEvidence {
@@ -1942,6 +1948,7 @@ impl AutomationV2Service {
                         kind: auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK
                             .into(),
                         task_id: action.effect_key,
+                        depends_on_task_ids: action.depends_on_task_ids,
                         task_subject: intent.subject,
                         task_priority: match TaskPriority::from(intent.priority) {
                             TaskPriority::Low => WirePriority::TASK_PRIORITY_LOW,

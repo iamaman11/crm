@@ -2241,6 +2241,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               {action.kind===AutomationActionKind.CREATE_TASK?tr("Создать задачу"):tr("Неизвестный тип действия")} · {action.taskId} · {tr("Попыток исполнения")}: {action.attemptCount.toString()}
               {action.taskSubject&&<p>{tr("Закреплённое действие")}: {action.taskSubject} · {tr(actionPriorityLabel(action.taskPriority))}
                 {action.dueAfterSeconds>0n&&<> · {tr("Относительный срок")}: {action.dueAfterSeconds.toString()} {tr("сек.")}</>}</p>}
+              <p>{action.dependsOnTaskIds.map(id=>run.actionEvidence.find(node=>node.taskId===id)?.taskSubject||id).join(", ")||tr("Нет зависимостей")}</p>
               <p>{tr(({
                 [AutomationActionPhase.WAITING]:"Ожидает исполнения",
                 [AutomationActionPhase.WAITING_DEPENDENCY]:"Ожидает предыдущее действие",

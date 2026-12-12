@@ -508,6 +508,38 @@ CREATE TABLE crm_activity_automation_action_confirmations (
  FOREIGN KEY(tenant,run_seq,action_number)
   REFERENCES crm_activity_automation_action_intents(tenant,run_seq,action_number)
 );
+-- Dependencies come from the exact published graph, never the editable head.
+-- Keep unresolved references visible (NULL predecessor), so the ready view
+-- fails closed instead of silently treating a missing dependency as satisfied.
+CREATE VIEW crm_activity_automation_action_dependencies AS
+ SELECT i.tenant,i.run_seq,i.action_number,p.action_number AS predecessor_number,
+ p.effect_key AS predecessor_key
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ JOIN json_each(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]')) n
+ ON i.action_number=CAST(n.key AS INTEGER)+2
+ JOIN json_each(n.value,'$.depends_on') d
+ LEFT JOIN json_each(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]')) predecessor
+ ON json_extract(predecessor.value,'$.key')=d.value
+ LEFT JOIN crm_activity_automation_action_intents p
+ ON p.tenant=i.tenant AND p.run_seq=i.run_seq
+ AND p.action_number=CASE WHEN d.value='primary' THEN 1 ELSE CAST(predecessor.key AS INTEGER)+2 END
+ AND p.action_number<i.action_number;
+
+CREATE VIEW crm_activity_automation_action_dependencies_ready AS
+ SELECT i.tenant,i.run_seq,i.action_number
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ LEFT JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE (i.action_number=1 OR json_type(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]'),
+ '$['||(i.action_number-2)||'].depends_on')='array')
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies d
+ LEFT JOIN crm_activity_automation_action_confirmations c
+ ON c.tenant=d.tenant AND c.run_seq=d.run_seq AND c.action_number=d.predecessor_number
+ WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number
+ AND c.action_number IS NULL);
+
 CREATE TRIGGER crm_activity_automation_action_confirmation_guard
 BEFORE INSERT ON crm_activity_automation_action_confirmations
 WHEN NOT EXISTS(
@@ -519,8 +551,8 @@ WHEN NOT EXISTS(
  AND ((a.additional_task_id='' AND a.status='committed'
  AND a.task_request_id=NEW.receipt_request_id AND a.completed_at_unix_millis=NEW.confirmed_at_unix_millis)
  OR (a.additional_task_id<>'' AND a.status='pending' AND a.cancel_request_id IS NULL
- AND (i.action_number=1 OR EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c
- WHERE c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=1)))))
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready d
+ WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number))))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_CONFIRMATION_INVALID'); END;
 -- Historical committed rows are copied only through the same receipt fence.
 -- An inconsistent historical commit fails the migration instead of inventing proof.
@@ -595,7 +627,8 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND (NEW.actor='service:crm-automation' OR EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'))
  AND e.lease_request_id=NEW.request_id AND e.lease_actor=NEW.actor AND e.lease_until_unix_millis>unixepoch('now')*1000
  AND a.lease_request_id=e.lease_request_id AND a.lease_actor=e.lease_actor AND a.lease_until_unix_millis=e.lease_until_unix_millis
- AND EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c WHERE c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=1)
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready d
+ WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number)
  AND NEW.account_id=json_extract(i.intent_json,'$.account_id')
  AND json_extract(NEW.state,'$.task_id')=i.effect_key AND json_extract(NEW.state,'$.status')='open' AND NEW.version=1
  AND json_extract(NEW.state,'$.subject') IS json_extract(i.intent_json,'$.subject')
@@ -669,8 +702,8 @@ WHEN NOT EXISTS(
  AND a.attempt_count=NEW.run_attempt AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
  AND a.lease_until_unix_millis>unixepoch('now')*1000
  AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key)
- AND (i.action_number=1 OR EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c
- WHERE c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=1)))
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready d
+ WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_FENCE'); END;
 CREATE TRIGGER crm_activity_automation_action_admission_immutable
 BEFORE UPDATE ON crm_activity_automation_action_admissions
