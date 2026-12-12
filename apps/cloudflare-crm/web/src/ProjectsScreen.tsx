@@ -113,7 +113,7 @@ function Portfolio({accountId}:{accountId:string}) {
   </>}</Card>;
 }
 export function ProjectsScreen({selection=emptySelection}:{selection?:ProjectSelection}) {
-  const me=useStaff();const admin=me.data?.active===true&&me.data.role===MemberRole.ADMIN;
+  const me=useStaff();const admin=!me.busy&&!me.error&&!me.stale&&me.data?.active===true&&me.data.role===MemberRole.ADMIN;
   const owners=useOwners();const choices=owners.data?.choices??[];
   const [cursor,setCursor]=useState("");const [creating,setCreating]=useState(false);const [draftId,setDraftId]=useState(newId);
   const [portfolioRevision,setPortfolioRevision]=useState(0);
@@ -334,6 +334,7 @@ function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{proje
   const editable=admin&&current&&p.status!==ProjectStatus.COMPLETED&&p.status!==ProjectStatus.CANCELLED;
   const [milestoneId,setMilestoneId]=useState("");
   const [historyCursor,setHistoryCursor]=useState("");
+  const [grantCursor,setGrantCursor]=useState("");
   const [templateId,setTemplateId]=useState("");
   const [grantId,setGrantId]=useState(newId);
   const [draftMilestone,setDraftMilestone]=useState(newId);
@@ -347,8 +348,10 @@ function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{proje
   const history=useQuery(useCallback((signal:AbortSignal)=>api.projects.listProjectHistory({projectId:p.projectId,page:{pageSize:25,pageToken:historyCursor}},{signal}),[p.projectId,p.version,historyCursor]));
   const grants=useQuery(useCallback(async(signal:AbortSignal)=>{
     if(!admin)return undefined;
-    return api.projects.listProjectGrants({projectId:p.projectId,page:{pageSize:100,pageToken:""}},{signal});
-  },[admin,p.projectId,p.version]));
+    return api.projects.listProjectGrants({projectId:p.projectId,page:{pageSize:25,pageToken:grantCursor}},{signal});
+  },[admin,p.projectId,p.version,grantCursor]));
+  const confirmedHistory=!history.busy&&!history.error&&!history.stale?history.data:undefined;
+  const confirmedGrants=admin&&current&&!grants.busy&&!grants.error&&!grants.stale?grants.data:undefined;
   const tasks=useQuery(useCallback(async(signal:AbortSignal)=>allPages(async(pageToken)=>{
     const r=await api.tasks.listTasks({accountId:p.accountId,page:{pageSize:100,pageToken}},{signal});
     return {rows:r.tasks,next:r.pageInfo?.nextPageToken??""};
@@ -376,7 +379,9 @@ function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{proje
       precondition:{idempotencyKey:mutation.key,...(template?{expectedVersion:template.version}:{})}
     },"template/"+target);
   },async()=>{setDraftTemplate(newId());await templates.reload();});
+  const canIssueGrant=admin&&current&&!!confirmedGrants&&p.details?.customerVisible===true&&p.kind!==ProjectKind.INTERNAL_OPERATIONS&&p.status!==ProjectStatus.CANCELLED;
   const publishGrant=(data:FormData)=>void mutation.runIntent(()=>{
+    if(!canIssueGrant)throw Error("Актуальные разрешения проекта не подтверждены.");
     const expiresAt=timestamp(field(data,"expiresAt"));if(!expiresAt)throw Error("Укажите срок доступа");
     return prepareMutation(api.projects.changeProjectGrant,{grantId,change:{case:"issue",value:{projectId:p.projectId,subject:field(data,"subject"),expiresAt}},precondition:{idempotencyKey:mutation.key}},"grant/"+grantId);
   },async()=>{setGrantId(newId());await grants.reload();});
@@ -488,20 +493,28 @@ function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{proje
         {template.caseFields.length>0&&(!!p.operationalCase||p.status!==ProjectStatus.PLANNED||p.workstreams.length>0||p.applications.length>0||p.records.length>0)&&<p>Для нового рабочего дела создайте пустой проект со статусом «План».</p>}
       </form>}
     </Card>
-    {admin&&<Card title="Клиентский доступ"><QueryNotice query={grants}/>
+    {admin&&<Card title="Клиентский доступ"><QueryNotice query={{...grants,stale:false}}/>
       <p>Только явно видимые проект и этапы, без внутренних описаний, задач и затрат. Ссылка не заменяет подписанную личность.</p>
-      {grants.data?.grants.map(g=><p key={g.grantId}>{g.subject} · до {dateText(g.expiresAt)} · {g.revokedAt?"отозван":"выдан"}{" "}
-        <a href={customerProjectHref(g.grantId)}>Клиентское представление</a>{" "}
-        {!g.revokedAt&&<Button disabled={busy} variant="secondary" onClick={()=>void mutation.runIntent(()=>prepareMutation(api.projects.changeProjectGrant,{
-          grantId:g.grantId,change:{case:"revoke",value:true},precondition:{expectedVersion:g.version,idempotencyKey:mutation.key}
-        },"grant/"+g.grantId),()=>grants.reload())}>Отозвать</Button>}</p>)}
+      <Button variant="secondary" disabled={grants.busy||busy} onClick={()=>void grants.reload().catch(()=>{})}>Обновить разрешения</Button>
+      {confirmedGrants?.grants.length===0&&<p>{grantCursor?"На этой странице разрешений нет.":"Клиентские разрешения не выданы."}</p>}
+      {confirmedGrants?.grants.map(g=><p key={g.grantId}>{g.subject} · до {dateText(g.expiresAt)} · {g.revokedAt?"отозван":"выдан"}{" "}
+        {!g.revokedAt&&<><a href={customerProjectHref(g.grantId)}>Клиентское представление</a>{" "}
+          <Button disabled={busy} variant="secondary" onClick={()=>void mutation.runIntent(()=>{
+            if(!confirmedGrants?.grants.some(row=>row.grantId===g.grantId&&row.version===g.version&&!row.revokedAt))throw Error("Актуальное разрешение не подтверждено.");
+            return prepareMutation(api.projects.changeProjectGrant,{
+              grantId:g.grantId,change:{case:"revoke",value:true},precondition:{expectedVersion:g.version,idempotencyKey:mutation.key}
+            },"grant/"+g.grantId);
+          },()=>grants.reload())}>Отозвать</Button></>}</p>)}
+      <Paging busy={grants.busy||busy} next={confirmedGrants?.pageInfo?.nextPageToken??""} onFirst={()=>setGrantCursor("")} onNext={()=>setGrantCursor(confirmedGrants?.pageInfo?.nextPageToken??"")}/>
       {p.details?.customerVisible&&p.kind!==ProjectKind.INTERNAL_OPERATIONS&&p.status!==ProjectStatus.CANCELLED&&<form key={grantId} onChange={mutation.changed} onSubmit={event=>publishGrant(form(event))}>
-        <fieldset disabled={busy}><TextField label="Подписанная email-личность клиента" name="subject" type="email" required/>
+        <fieldset disabled={busy||!canIssueGrant}><TextField label="Подписанная email-личность клиента" name="subject" type="email" required/>
           <TextField label="Доступ до" name="expiresAt" type="datetime-local" step="1" required/><Button type="submit">Выдать доступ</Button></fieldset></form>}
     </Card>}
-    <Card title="История проекта"><QueryNotice query={history}/>
-      {history.data?.entries.map(e=><p key={e.version.toString()}>v{e.version.toString()} · {e.action} · {dateText(e.occurredAt)} · {e.actor} · запрос {e.originalRequestId}</p>)}
-      <Paging busy={history.busy} next={history.data?.pageInfo?.nextPageToken??""} onFirst={()=>setHistoryCursor("")} onNext={()=>setHistoryCursor(history.data?.pageInfo?.nextPageToken??"")}/>
+    <Card title="История проекта"><QueryNotice query={{...history,stale:false}}/>
+      <Button variant="secondary" disabled={history.busy} onClick={()=>void history.reload().catch(()=>{})}>Обновить историю проекта</Button>
+      {confirmedHistory?.entries.length===0&&<p>На этой странице событий нет.</p>}
+      {confirmedHistory?.entries.map(e=><p key={e.version.toString()}>v{e.version.toString()} · {e.action} · {dateText(e.occurredAt)} · {e.actor} · запрос {e.originalRequestId}</p>)}
+      <Paging busy={history.busy} next={confirmedHistory?.pageInfo?.nextPageToken??""} onFirst={()=>setHistoryCursor("")} onNext={()=>setHistoryCursor(confirmedHistory?.pageInfo?.nextPageToken??"")}/>
     </Card>
   </>;
 }

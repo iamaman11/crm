@@ -552,6 +552,38 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),projectAudit);
    const adminContext=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":admin}});
    const ap=await adminContext.newPage();await ap.goto(base+"/#projects?projectId="+projectId);
+   const grantCard=ap.locator("section").filter({has:ap.getByRole("heading",{name:"Клиентский доступ",exact:true})}).last();
+   const historyCard=ap.locator("section").filter({has:ap.getByRole("heading",{name:"История проекта",exact:true})}).last();
+   const grantLink=grantCard.getByRole("link",{name:"Клиентское представление",exact:true});
+   const grantIssue=grantCard.getByRole("button",{name:"Выдать доступ",exact:true});
+   const grantRevoke=grantCard.getByRole("button",{name:"Отозвать",exact:true});
+   await expect(grantLink).toHaveAttribute("href","#customer-project?grantId="+grantId);
+   await expect(grantIssue).toBeEnabled();
+   const historyHead=(await fixtureRpc(dispatch,p.listProjectHistory,admin,{projectId,page:{pageSize:25}})).body.entries[0];
+   assert.ok(historyHead?.originalRequestId);
+   const historyRow=historyCard.getByText("запрос "+historyHead.originalRequestId,{exact:false});
+   await expect(historyRow).toBeVisible();
+   const accessReadAudit=await sql("SELECT count(*) AS n FROM crm_audit");
+   const grantsRpc="**"+fixtureRpcPath(p.listProjectGrants);
+   const historyRpc="**"+fixtureRpcPath(p.listProjectHistory);
+   await ap.route(grantsRpc,route=>route.abort("failed"));
+   await ap.route(historyRpc,route=>route.abort("failed"));
+   try{
+     await grantCard.getByRole("button",{name:"Обновить разрешения",exact:true}).click();
+     await historyCard.getByRole("button",{name:"Обновить историю проекта",exact:true}).click();
+     await expect(grantCard.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+     await expect(historyCard.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+     await expect(grantLink).toHaveCount(0);await expect(grantRevoke).toHaveCount(0);
+     await expect(grantIssue).toBeDisabled();
+     await expect(grantCard.getByText("Клиентские разрешения не выданы.",{exact:true})).toHaveCount(0);
+     await expect(historyRow).toHaveCount(0);
+     await expect(historyCard.getByText("На этой странице событий нет.",{exact:true})).toHaveCount(0);
+   }finally{await ap.unroute(grantsRpc);await ap.unroute(historyRpc);}
+   await grantCard.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+   await historyCard.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+   await expect(grantLink).toBeVisible();await expect(grantRevoke).toBeEnabled();
+   await expect(grantIssue).toBeEnabled();await expect(historyRow).toBeVisible();
+   assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),accessReadAudit);
    const adminRecurrence=ap.getByRole("region",{name:"Расписание задач клиента",exact:true});
    await adminRecurrence.getByRole("button",{name:"Показать запуски",exact:true}).click();
    await expect(adminRecurrence.getByRole("link",{name:"Открыть созданную задачу",exact:true})).toHaveCount(2);
@@ -651,6 +683,9 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    assert.equal((await fixtureRpcError(dispatch,p.changeProject,admin,wrong)).status,400);
    assert.equal((await fixtureRpcError(dispatch,p.changeProject,viewer,missing)).status,403);
    await ap.goto(base+"/#projects?projectId="+caseProjectId);
+   await expect(grantCard.getByText("Клиентские разрешения не выданы.",{exact:true})).toBeVisible();
+   await expect(grantCard.getByRole("link",{name:"Клиентское представление",exact:true})).toHaveCount(0);
+   await expect(grantCard.getByRole("button",{name:"Повторить чтение",exact:true})).toHaveCount(0);
    await ap.getByLabel("Шаблон",{exact:true}).selectOption(caseTypeId);
    await ap.getByLabel("Дата регистрации рабочего дела",{exact:true}).fill("2030-01-10");
    await ap.getByLabel("Reference",{exact:true}).fill("Intake reference");
@@ -698,14 +733,38 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    const cp=await customer.newPage();await cp.goto(base+"/#customer-project?grantId="+grantId);
    await expect(cp.getByRole("listitem").filter({hasText:"Public milestone"})).toBeVisible();
    await expect(cp.getByText("Private W9C fixture",{exact:true})).toHaveCount(0);
+   await expect(cp.getByText("Private milestone",{exact:false})).toHaveCount(0);
+   const customerReadAudit=await sql("SELECT count(*) AS n FROM crm_audit");
+   assert.equal((await fixtureRpcError(dispatch,p.getProject,tenantB,{projectId})).status,404);
+   assert.equal((await fixtureRpcError(dispatch,f.getWorkOrder,tenantB,{workOrderId})).status,404);
+   const customerRpc="**"+fixtureRpcPath(p.getCustomerProject);
+   const feedback=cp.locator("section.crm-feedback-danger h2");
+   await cp.route(customerRpc,route=>route.abort("failed"));
+   let networkMessage:string;
+   try{
+     await cp.getByRole("button",{name:"Обновить проект клиента",exact:true}).click();
+     await expect(cp.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+     networkMessage=await feedback.innerText();
+     await expect(cp.getByRole("listitem").filter({hasText:"Public milestone"})).toHaveCount(0);
+   }finally{await cp.unroute(customerRpc);}
+   await cp.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+   await expect(cp.getByRole("listitem").filter({hasText:"Public milestone"})).toBeVisible();
+   assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),customerReadAudit);
    await fixtureRpc(dispatch,p.changeProjectGrant,admin,{grantId,change:{case:"revoke",value:true},precondition:pre(1n)});
+   const revokedReadAudit=await sql("SELECT count(*) AS n FROM crm_audit");
+   const deniedResponse=cp.waitForResponse(response=>response.url().endsWith(fixtureRpcPath(p.getCustomerProject)));
+
    await cp.getByRole("button",{name:"Обновить проект клиента",exact:true}).click();
+   assert.equal((await deniedResponse).status(),404);
    await expect(cp.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+   assert.notEqual(await feedback.innerText(),networkMessage);
    await expect(cp.getByRole("listitem").filter({hasText:"Public milestone"})).toHaveCount(0);
    await expect(cp.getByRole("heading",{name:title+" revised",exact:true})).toHaveCount(0);
    await cp.reload();await expect(cp.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
    await expect(cp.getByRole("listitem").filter({hasText:"Public milestone"})).toHaveCount(0);
    assert.equal((await fixtureRpcError(dispatch,p.getCustomerProject,tenantB,{grantId})).status,404);
+   assert.deepEqual(await sql("SELECT count(*) AS n FROM crm_audit"),revokedReadAudit);
+   console.log(JSON.stringify({event:"crm.browser-w10c-project-access-states",result:"PASS",source_sha:sourceSha,confirmed_empty:true,network_failure:true,access_revoked:true,distinct_feedback:true,grant_and_history_retry:true,private_sources_denied:true,no_read_audit:true}));
  }finally{await browser.close();}
  await fixtureRpc(dispatch,schedule.putAutomationRule,admin,{...recurringRule,enabled:false,precondition:pre(1n)});
  console.log(JSON.stringify({event:"crm.projects.activities-recurrence",result:"PASS",source_sha:sourceSha,closed_ui:true,distinct_tasks:2,original_task_receipt:true,account_schedule_route:true,all_project_views:true,filters_reload_back:true}));
