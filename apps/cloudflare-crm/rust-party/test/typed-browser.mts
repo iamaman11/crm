@@ -2665,6 +2665,14 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await selectPagedPicker(page,"Участник для ограничения",partyId);
    const restrictionCard=page.getByRole("article",{name:"Ограничение "+browserRestrictionId,exact:true});
    await expect(restrictionCard).toContainText("Действует");
+   const restrictionViewerContext=await browser.newContext({extraHTTPHeaders:viewerHeaders,timezoneId:"UTC",locale:"en-US"});
+   const restrictionViewer=await restrictionViewerContext.newPage();
+   await restrictionViewer.goto(base+"/#privacy?partyId="+encodeURIComponent(partyId));
+   const observedRestriction=restrictionViewer.getByRole("article",{name:"Ограничение "+browserRestrictionId,exact:true});
+   const restrictionRefresh=restrictionViewer.getByRole("button",{name:"Обновить ограничения участника",exact:true});
+   const restrictionPanel=restrictionViewer.locator("section").filter({has:restrictionRefresh}).last();
+   await expect(observedRestriction.getByText("Действует · версия 1",{exact:true})).toBeVisible();
+   await expect(observedRestriction.getByRole("button",{name:"Снять ограничение коммуникаций",exact:true})).toHaveCount(0);
    await navigate("consents","Коммуникации");
    await selectPagedPicker(page,"Фильтр по участнику",partyId);
    await grantCard.getByRole("button",{name:"Проверить разрешение",exact:true}).click();
@@ -2677,6 +2685,22 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await reloadDocument();
    await selectPagedPicker(page,"Участник для ограничения",partyId);
    await expect(restrictionCard).toContainText("Снято");
+   const readAuditBefore=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   try{
+     const restrictionPath="**"+fixtureRpcPath(PrivacyCaseService.method.listCommunicationRestrictions);
+     await restrictionViewer.route(restrictionPath,route=>route.abort("failed"));
+     try{
+       await restrictionRefresh.click();
+       await expect(restrictionPanel.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+       await expect(observedRestriction).toHaveCount(0);
+       await expect(restrictionPanel.getByText("Ограничений участника не найдено.",{exact:true})).toHaveCount(0);
+     }finally{await restrictionViewer.unroute(restrictionPath);}
+     await restrictionPanel.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+     await expect(observedRestriction.getByText("Снято · версия 2",{exact:true})).toBeVisible();
+     await expect(observedRestriction.getByRole("button",{name:"Снять ограничение коммуникаций",exact:true})).toHaveCount(0);
+     assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),readAuditBefore);
+   }finally{await restrictionViewerContext.close();}
+   checkpoint("W10C Privacy second signed viewer refresh shows exact release; failed read hides old restriction and false absence; no read audit");
    const restrictionAfter=record((await sql("SELECT version,status FROM crm_privacy_communication_restrictions WHERE tenant=? AND id=?",tenantA,browserRestrictionId))[0]);
    assert.equal(restrictionAfter.version,2);assert.equal(restrictionAfter.status,"released");
    assert.deepEqual((await sql("SELECT action FROM crm_audit WHERE tenant_id=? AND subject_id=? ORDER BY rowid",tenantA,browserRestrictionId)).map(row=>row.action),
@@ -2924,6 +2948,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await reloadDocument();
    await r4Card.getByRole("button",{name:"Открыть запрос",exact:true}).click();
    const caseEffect=page.getByRole("article",{name:"Исполнение "+caseEffectId});
+   await expect(caseEffect.getByText("Коммуникации ограничены · версия 1",{exact:true})).toBeVisible();
+   await page.getByRole("button",{name:"Обновить ограничения по обращению",exact:true}).click();
    await expect(caseEffect.getByText("Коммуникации ограничены · версия 1",{exact:true})).toBeVisible();
    await mutation(caseEffect.getByRole("button",{name:"Снять ограничение по обращению",exact:true}),PrivacyCaseService.method.releaseCommunicationRestriction);
    await expect(caseEffect.getByText("Ограничение снято · версия 2",{exact:true})).toBeVisible();

@@ -341,8 +341,11 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
         onClick={()=>void restrictionMutation.runIntent(()=>prepareMutation(api.privacy.placeCommunicationRestriction,{
           restrictionId,partyId:restrictionParty,precondition:{idempotencyKey:restrictionMutation.key}
         },restrictionId),async()=>{setRestrictionId(newId());await restrictions.reload();})}>Ограничить коммуникации</Button>}
-      {canWrite&&<MutationNotice state={restrictionMutation}/>}<QueryNotice query={restrictions}/>
-      {!restrictions.stale&&!restrictions.error&&restrictions.data?.restrictions.map(r=><article key={r.restrictionId} aria-label={"Ограничение "+r.restrictionId}>
+      {canWrite&&<MutationNotice state={restrictionMutation}/>}<QueryNotice query={{...restrictions,stale:false}}/>
+      {restrictionParty&&<Button variant="secondary" disabled={restrictions.busy||restrictionMutation.busy||restrictionMutation.pending}
+        onClick={()=>void restrictions.reload().catch(()=>{})}>Обновить ограничения участника</Button>}
+      {!restrictions.busy&&!restrictions.stale&&!restrictions.error&&restrictions.data?.restrictions.length===0&&<p>{restrictionCursor?"На этой странице ограничений нет.":"Ограничений участника не найдено."}</p>}
+      {!restrictions.busy&&!restrictions.stale&&!restrictions.error&&restrictions.data?.restrictions.map(r=><article key={r.restrictionId} aria-label={"Ограничение "+r.restrictionId}>
         <p>{r.status==="active"?"Действует":"Снято"} · версия {r.version.toString()}</p>
         <p>ID: {r.restrictionId}</p>
         {canWrite&&r.status==="active"&&<Button variant="secondary" disabled={restrictionMutation.busy||restrictionMutation.pending||restrictions.busy||restrictions.stale||!!restrictions.error}
@@ -350,7 +353,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
             restrictionId:r.restrictionId,precondition:{idempotencyKey:restrictionMutation.key,expectedVersion:r.version}
           },r.restrictionId),restrictions.reload);}}>Снять ограничение коммуникаций</Button>}
       </article>)}
-      <Paging next={restrictions.data?.pageInfo?.nextPageToken??""} busy={restrictions.busy} onFirst={()=>setRestrictionCursor("")} onNext={()=>setRestrictionCursor(restrictions.data?.pageInfo?.nextPageToken??"")}/>
+      {!restrictions.busy&&!restrictions.stale&&!restrictions.error&&restrictions.data&&<Paging next={restrictions.data.pageInfo?.nextPageToken??""} busy={restrictionMutation.busy||restrictionMutation.pending} onFirst={()=>setRestrictionCursor("")} onNext={()=>setRestrictionCursor(restrictions.data?.pageInfo?.nextPageToken??"")}/>}
     </Card>
     <h2>Реестр обращений</h2>
     <PartyPicker label="Подтверждённый субъект обращения" required={false} value={caseParty}
@@ -548,7 +551,9 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
       </Card>}
       {restrictionCaseId&&<Card title="Исполнение обращения: ограничения">
         <p>До утверждения доступен запрет коммуникаций. Утверждённое ограничение также блокирует обогащение, исполнение импорта из источника, обычный CSV-экспорт и исходящую синхронизацию данных. Остальные операции ещё не полностью подключены; обращение не считается исполненным полностью.</p>
-        <QueryNotice query={caseRestrictions}/>
+        <QueryNotice query={{...caseRestrictions,stale:false}}/>
+        <Button variant="secondary" disabled={caseRestrictions.busy||caseRestrictionMutation.busy||caseRestrictionMutation.pending} onClick={()=>void caseRestrictions.reload().catch(()=>{})}>Обновить ограничения по обращению</Button>
+        {!caseRestrictions.busy&&!caseRestrictions.stale&&!caseRestrictions.error&&caseRestrictions.data?.restrictions.length===0&&<p>{caseRestrictionCursor?"На этой странице ограничений нет.":"Исполненные ограничения по обращению не найдены."}</p>}
         {canWrite&&(selected.status===PrivacyCaseStatus.SUBJECT_VERIFIED||
           (selected.status===PrivacyCaseStatus.PLANNED&&confirmedPlan?.privacyCase?.caseId===selected.caseId&&
             confirmedPlan.privacyCase.version===selected.version&&confirmedPlan.approvalRetentionDigest.length===32))&&<Button
@@ -559,7 +564,7 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
               scope:PrivacyRestrictionScope.PROCESSING_AND_COMMUNICATION}:{}),
             precondition:{idempotencyKey:caseRestrictionMutation.key}
           },caseRestrictionId),async()=>{setCaseRestrictionId(newId());await Promise.all([caseRestrictions.reload(),restrictions.reload()]);})}>{selected.status===PrivacyCaseStatus.PLANNED?"Ограничить коммуникации и обработку":"Исполнить ограничение коммуникаций по обращению"}</Button>}
-        {!caseRestrictions.stale&&!caseRestrictions.error&&caseRestrictions.data?.restrictions.map(r=><article key={r.restrictionId} aria-label={"Исполнение "+r.restrictionId}>
+        {!caseRestrictions.busy&&!caseRestrictions.stale&&!caseRestrictions.error&&caseRestrictions.data?.restrictions.map(r=><article key={r.restrictionId} aria-label={"Исполнение "+r.restrictionId}>
           <p>{r.status==="active"?(r.scope===PrivacyRestrictionScope.PROCESSING_AND_COMMUNICATION?"Коммуникации, обогащение, исполнение импорта, обычный экспорт и исходящая синхронизация ограничены":"Коммуникации ограничены"):"Ограничение снято"} · версия {r.version.toString()}</p>
           <p><a href={partyHref(r.partyId)}>Подтверждённый субъект</a></p>
           {canWrite&&r.status==="active"&&<Button variant="secondary" disabled={caseRestrictionMutation.busy||caseRestrictionMutation.pending||caseRestrictions.busy||caseRestrictions.stale||!!caseRestrictions.error}
@@ -567,8 +572,8 @@ export function PrivacyScreen({initialPartyId=""}:{initialPartyId?:string}={}) {
               restrictionId:r.restrictionId,precondition:{idempotencyKey:caseRestrictionMutation.key,expectedVersion:r.version}
             },r.restrictionId),async()=>{await Promise.all([caseRestrictions.reload(),restrictions.reload()]);});}}>Снять ограничение по обращению</Button>}
         </article>)}
-        <Paging next={caseRestrictions.data?.pageInfo?.nextPageToken??""} busy={caseRestrictions.busy}
-          onFirst={()=>setCaseRestrictionCursor("")} onNext={()=>setCaseRestrictionCursor(caseRestrictions.data?.pageInfo?.nextPageToken??"")}/>
+        {!caseRestrictions.busy&&!caseRestrictions.stale&&!caseRestrictions.error&&caseRestrictions.data&&<Paging next={caseRestrictions.data.pageInfo?.nextPageToken??""} busy={caseRestrictionMutation.busy||caseRestrictionMutation.pending}
+          onFirst={()=>setCaseRestrictionCursor("")} onNext={()=>setCaseRestrictionCursor(caseRestrictions.data?.pageInfo?.nextPageToken??"")}/> }
         {canWrite&&<MutationNotice state={caseRestrictionMutation}/>}
       </Card>}
       {canWrite&&selected.status===PrivacyCaseStatus.SUBJECT_VERIFIED&&<>
