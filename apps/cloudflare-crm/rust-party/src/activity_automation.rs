@@ -1536,7 +1536,6 @@ pub(super) async fn put(
             && nodes.len() == 1
             && nodes[0].depends_on.len() == 1
             && nodes[0].depends_on[0] == "primary"
-            && nodes[0].priority.is_none()
             && nodes[0].due_after_seconds.is_none();
         if !supported {
             return Err(invalid("AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED"));
@@ -2406,6 +2405,7 @@ pub(super) async fn execute_interaction(
                 let mut value = serde_json::to_value(&input).map_err(|_| storage())?;
                 value["id"] = json!(effect.task_id.as_str());
                 value["subject"] = json!(effect.subject);
+                value["priority"] = json!(action_priority(effect.priority));
                 (
                     effect.task_id.as_str().to_owned(),
                     serde_json::to_string(&value).map_err(|_| storage())?,

@@ -311,7 +311,8 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR NEW.schedule_start_millis<>0 OR NEW.import_account_id<>''
  OR json_array_length(NEW.draft_actions_json)<>1
  OR json_extract(NEW.draft_actions_json,'$[0].depends_on') IS NOT '["primary"]'
- OR json_extract(NEW.draft_actions_json,'$[0].priority') IS NOT NULL
+ OR (json_extract(NEW.draft_actions_json,'$[0].priority') IS NOT NULL
+ AND json_extract(NEW.draft_actions_json,'$[0].priority') NOT IN ('low','normal','high','urgent'))
  OR json_extract(NEW.draft_actions_json,'$[0].due_after_seconds') IS NOT NULL)
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED'); END;
 CREATE TRIGGER crm_activity_automation_serial_rule_update
@@ -322,7 +323,8 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR NEW.schedule_start_millis<>0 OR NEW.import_account_id<>''
  OR json_array_length(NEW.draft_actions_json)<>1
  OR json_extract(NEW.draft_actions_json,'$[0].depends_on') IS NOT '["primary"]'
- OR json_extract(NEW.draft_actions_json,'$[0].priority') IS NOT NULL
+ OR (json_extract(NEW.draft_actions_json,'$[0].priority') IS NOT NULL
+ AND json_extract(NEW.draft_actions_json,'$[0].priority') NOT IN ('low','normal','high','urgent'))
  OR json_extract(NEW.draft_actions_json,'$[0].due_after_seconds') IS NOT NULL)
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED'); END;
 
@@ -346,7 +348,9 @@ WHEN ((NEW.additional_task_id='' OR NEW.additional_task_intent='') AND
  AND NEW.additional_task_id<>NEW.task_id
  AND json_extract(NEW.additional_task_intent,'$.id')=NEW.additional_task_id
  AND json_extract(NEW.additional_task_intent,'$.subject')=json_extract(json_extract(v.state,'$.draft_actions_json'),'$[0].subject')
- AND json_extract(NEW.additional_task_intent,'$.priority') IS json_extract(NEW.task_intent,'$.priority')
+ AND json_extract(NEW.additional_task_intent,'$.priority') IS COALESCE(
+ json_extract(json_extract(v.state,'$.draft_actions_json'),'$[0].priority'),
+ json_extract(NEW.task_intent,'$.priority'))
  AND json_extract(NEW.additional_task_intent,'$.account_id') IS json_extract(NEW.task_intent,'$.account_id')
  AND json_extract(NEW.additional_task_intent,'$.deal_id') IS json_extract(NEW.task_intent,'$.deal_id')
  AND json_extract(NEW.additional_task_intent,'$.assignee_email') IS json_extract(NEW.task_intent,'$.assignee_email')
