@@ -62,9 +62,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await sql("SELECT draft_version FROM crm_activity_automation_draft_versions WHERE tenant=? AND rule_id=?","tenant-a",ruleId),[]);
    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),previewBefore);
    assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,viewer,save)).status,403);
-   const graphNodes=[{key:"second",dependsOn:["first"],subject:"Second task"},{key:"first",dependsOn:["primary"],subject:"First task"}];
-   // Graph drafts remain editable for event types that cannot yet execute them.
-   // Interaction-created graphs are covered by the executable diamond below.
+   const graphNodes=[{key:"second",dependsOn:["first"],subject:"Second task"},{key:"first",dependsOn:["primary"],subject:"First task",dueAfterSeconds:60n}];
+   // A draft may have a separate deadline before a primary deadline is set;
+   // publication still requires a positive primary deadline.
    const graphSave={...save,candidate:{...candidate,trigger:AutomationTrigger.TASK_OVERDUE,draftActions:graphNodes}};
    const v1=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,graphSave);
    assert.equal(v1.status,200,formatRpcFailure(v1));assert.equal(v1.body.draft?.draftVersion,1n);
@@ -1620,7 +1620,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const revisedRule=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ruleId:overdueRuleId,trigger:2,enabled:true,
      taskSubject:"Overdue follow-up revision "+suffix,assigneeEmail:person,
-     dueAfterSeconds:0n,
+     dueAfterSeconds:0n,draftActions:[{key:"review",dependsOn:["primary"],subject:"Review overdue "+suffix}],
      precondition:{expectedVersion:1n,idempotencyKey:"automation-overdue-rule-v2-"+suffix}
    });
    assert.equal(revisedRule.status,200,formatRpcFailure(revisedRule));
@@ -1652,6 +1652,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const secondRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,secondRead)).body.run;
    assert.equal(secondRun?.sourceRecordId,overdueSourceId);
    assert.equal(secondRun?.taskId,episodes[1]?.task_id);
+   assert.equal(secondRun?.actionEvidence.length,2);
+   assert.deepEqual(secondRun?.actionEvidence[1]?.dependsOnTaskIds,[secondRun?.taskId]);
+   for(const node of secondRun!.actionEvidence)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",node.taskId))[0]?.n,1);
    await reloadAutomationWorker();await secondTick();
    assert.deepEqual(await versionedRuns(),episodes);
    for(const episode of episodes)assert.equal((await sql(
@@ -1668,6 +1671,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(thirdEpisodes.map(row=>row.rule_version),[1,2,2]);
    assert.deepEqual(thirdEpisodes.map(row=>row.source_overdue_episode),[1,2,3]);
    assert.equal(thirdEpisodes[2]?.status,"committed");
+   const thirdRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...secondRead,sourceId:String(thirdEpisodes[2]?.source_id)})).body.run;
+   assert.equal(thirdRun?.actionEvidence.length,2);
+   assert.equal(new Set([...secondRun!.actionEvidence,...thirdRun!.actionEvidence].map(node=>node.taskId)).size,4);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(thirdEpisodes[2]?.task_id)))[0]?.n,1);
    assert.equal((await fixtureRpc(dispatch,tasks.updateTask,knownService,{
      taskId:overdueSourceId,subject:{operation:{case:"set",value:"Unrelated subject edit"}},
@@ -1678,6 +1684,26 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      taskId:overdueSourceId,precondition:{expectedVersion:4n,idempotencyKey:"automation-overdue-complete-"+suffix}
    })).status,200);
    await thirdTick();assert.deepEqual(await versionedRuns(),thirdEpisodes,"completed Task is no longer an overdue source");
+   const partialSource="w10-overdue-partial-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{taskId:partialSource,accountId,subject:"Overdue graph partial",priority:2,dueAt:{seconds:1700000000n,nanos:0},precondition:key("partial-overdue-source")})).status,200);
+   const partialPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:overdueRuleId,version:2n,overdueTaskId:partialSource});
+   assert.equal(partialPreview.status,200);assert.equal(partialPreview.body.hypotheticalEffects.length,2);
+   const blockedEffect=partialPreview.body.hypotheticalEffects[1]!.taskId;
+   await sql("CREATE TRIGGER fixture_fail_overdue_graph_receipt BEFORE INSERT ON crm_activity_task_receipts WHEN NEW.key='"+blockedEffect+"' BEGIN SELECT RAISE(ABORT,'fixture overdue graph receipt rollback'); END");
+   try{await tick();}finally{await sql("DROP TRIGGER fixture_fail_overdue_graph_receipt");}
+   const partialRead={ruleId:overdueRuleId,sourceType:2,sourceId:partialSource,expectedRuleVersion:2n};
+   const partialRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,partialRead)).body.run;
+   assert.ok(partialRun);assert.equal(partialRun.actionEvidence.length,2);
+   assert.deepEqual(partialRun.actionEvidence.map(node=>node.taskId),partialPreview.body.hypotheticalEffects.map(node=>node.taskId));
+   assert.ok(partialRun.actionEvidence[0]?.confirmedRequestId);assert.ok(!partialRun.actionEvidence[1]?.confirmedRequestId);
+   assert.equal((await fixtureRpc(dispatch,tasks.completeTask,knownService,{taskId:partialSource,precondition:{expectedVersion:1n,idempotencyKey:"complete-graph-source-"+suffix}})).status,200);
+   await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",overdueRuleId,partialSource);
+   await reloadAutomationWorker();await tick();
+   const stopped=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,partialRead)).body.run;
+   assert.equal(stopped?.actionEvidence[0]?.confirmedRequestId,partialRun.actionEvidence[0]?.confirmedRequestId);
+   assert.equal((await sql("SELECT source_stale FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",overdueRuleId,partialSource))[0]?.source_stale,1);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",blockedEffect))[0]?.n,0);
+   console.log(JSON.stringify({event:"crm.native-w10-overdue-graph",result:"PASS",distinct_episodes:true,preview_parity:true,partial_receipt_retained:true,stale_effect_stopped:true,reload:true}));
    console.log(JSON.stringify({event:"crm.native-w8-overdue-episodes",result:"PASS",rule_edit_no_duplicate:true,same_revision_rearms:true,
      actual_reschedule_rearms:true,before_due_no_effect:true,unrelated_edit_no_rearm:true,completed_source_fenced:true,
      replay_once:true,signed_source_readback:true,reload:true}));

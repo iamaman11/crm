@@ -306,7 +306,7 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_PRIORITY_MISMATCH'); END;
 -- intent and key; false/unknown runs never acquire an executable action.
 CREATE TRIGGER crm_activity_automation_serial_rule_insert
 BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
- AND (NEW.trigger_kind NOT IN ('interaction_created','deal_created')
+ AND (NEW.trigger_kind NOT IN ('interaction_created','deal_created','task_overdue')
  OR json_array_length(NEW.draft_actions_json) NOT BETWEEN 1 AND 15
  OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) n
  WHERE json_type(n.value,'$.key') IS NOT 'text'
@@ -329,7 +329,7 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED'); END;
 CREATE TRIGGER crm_activity_automation_serial_rule_update
 BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
- AND (NEW.trigger_kind NOT IN ('interaction_created','deal_created')
+ AND (NEW.trigger_kind NOT IN ('interaction_created','deal_created','task_overdue')
  OR json_array_length(NEW.draft_actions_json) NOT BETWEEN 1 AND 15
  OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) n
  WHERE json_type(n.value,'$.key') IS NOT 'text'
@@ -416,7 +416,20 @@ WHEN (NEW.condition_outcome<>'matched' AND json_array_length(NEW.graph_task_inte
  AND NEW.manual_initiator_version=0 AND NEW.requested_by='service:crm-automation'
  AND NEW.source_import_job_id<>'' AND NEW.source_id=NEW.source_import_job_id
  AND json_extract(NEW.task_intent,'$.deal_id') IS NULL
- AND json_extract(NEW.task_intent,'$.account_id')=json_extract(v.state,'$.import_account_id')))
+ AND json_extract(NEW.task_intent,'$.account_id')=json_extract(v.state,'$.import_account_id'))
+ OR (NEW.source_type='task_overdue' AND json_extract(v.state,'$.trigger')='task_overdue'
+ AND NEW.manual_initiator_version=0 AND NEW.requested_by='service:crm-automation'
+ AND NEW.source_overdue_task_id<>'' AND NEW.source_overdue_episode>0
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_overdue_episodes t
+ JOIN crm_activity_task_records src ON src.tenant=t.tenant AND src.id=t.id
+ WHERE t.tenant=NEW.tenant AND t.id=NEW.source_overdue_task_id
+ AND t.episode=NEW.source_overdue_episode AND t.version=NEW.source_version
+ AND t.due_nanos<=NEW.source_checked_at_unix_nanos
+ AND src.account_id=json_extract(NEW.task_intent,'$.account_id')
+ AND json_extract(NEW.task_intent,'$.deal_id') IS (SELECT json_extract(r.value,'$.resource_id')
+ FROM json_each(t.state,'$.related_resources') r WHERE json_extract(r.value,'$.resource_type')='sales.deal' LIMIT 1)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=t.tenant AND i.effect_key=t.id)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs a WHERE a.tenant=t.tenant AND a.task_id=t.id))))
  AND json_array_length(NULLIF(json_extract(v.state,'$.draft_actions_json'),''))
  =json_array_length(NEW.graph_task_intents_json)
  AND NOT EXISTS(
@@ -747,7 +760,17 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
  AND a.source_import_job_id<>'' AND json_extract(i.intent_json,'$.deal_id') IS NULL
  AND EXISTS(SELECT 1 FROM crm_activity_automation_import_authority d
- WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.account_id=json_extract(i.intent_json,'$.account_id'))))
+ WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.account_id=json_extract(i.intent_json,'$.account_id')))
+ OR (a.source_type='task_overdue' AND json_extract(v.state,'$.trigger')='task_overdue'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND a.source_overdue_task_id<>'' AND a.source_overdue_episode>0
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_overdue_episodes t
+ JOIN crm_activity_task_records src ON src.tenant=t.tenant AND src.id=t.id
+ WHERE t.tenant=a.tenant AND t.id=a.source_overdue_task_id
+ AND t.episode=a.source_overdue_episode AND t.due_nanos<=a.source_checked_at_unix_nanos
+ AND src.account_id=json_extract(i.intent_json,'$.account_id')
+ AND json_extract(i.intent_json,'$.deal_id') IS (SELECT json_extract(r.value,'$.resource_id')
+ FROM json_each(t.state,'$.related_resources') r WHERE json_extract(r.value,'$.resource_type')='sales.deal' LIMIT 1))))
  AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_eligible_owner x WHERE x.tenant=a.tenant AND x.run_seq=a.seq)

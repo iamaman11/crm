@@ -1568,6 +1568,7 @@ pub(super) async fn put(
                 | "health_threshold_crossed"
                 | "schedule_due"
                 | "import_finished"
+                | "task_overdue"
         ) && nodes
             .iter()
             .all(|node| node.due_after_seconds.is_none() || input.due_after_seconds > 0);
@@ -2277,13 +2278,57 @@ pub(super) async fn simulate(
             .await
             .map_err(|_| storage())?
             .is_some();
-            domain.plan(
-                AutomationSource::TaskOverdue {
-                    task: &task,
-                    generated_by_automation,
-                },
-                now,
-            )
+            let mut plan = domain
+                .plan(
+                    AutomationSource::TaskOverdue {
+                        task: &task,
+                        generated_by_automation,
+                    },
+                    now,
+                )
+                .map_err(|error| invalid_code(error.code))?;
+            if let Some(plan) = plan.as_mut() {
+                #[derive(Deserialize)]
+                struct EpisodeIdentity {
+                    episode: i64,
+                    used_raw_id: i64,
+                    existing_source_id: Option<String>,
+                }
+                let identity = bind(
+                    db,
+                    concat!(
+                        "SELECT t.episode, EXISTS(SELECT 1 FROM crm_activity_automation_runs a",
+                        " WHERE a.tenant=t.tenant AND a.rule_id=? AND a.source_type='task_overdue' AND a.source_id=t.id) used_raw_id,",
+                        " (SELECT a.source_id FROM crm_activity_automation_runs a WHERE a.tenant=t.tenant",
+                        " AND a.rule_id=? AND a.source_type='task_overdue' AND ((a.source_overdue_task_id=t.id",
+                        " AND a.source_overdue_episode=t.episode) OR (a.source_overdue_episode=0 AND a.source_id=t.id",
+                        " AND a.source_version BETWEEN t.episode AND t.version)) ORDER BY a.seq LIMIT 1) existing_source_id",
+                        " FROM crm_activity_automation_overdue_episodes t WHERE t.tenant=? AND t.id=? AND t.version=?"
+                    ),
+                    &[
+                        JsValue::from_str(id.as_str()),
+                        JsValue::from_str(id.as_str()),
+                        JsValue::from_str(tenant),
+                        JsValue::from_str(task_id),
+                        JsValue::from_f64(task.version() as f64),
+                    ],
+                )
+                .map_err(|_| storage())?
+                .first::<EpisodeIdentity>(None)
+                .await
+                .map_err(|_| storage())?
+                .ok_or_else(|| ConnectError::aborted("AUTOMATION_SOURCE_CHANGED"))?;
+                let source_id = match identity.existing_source_id {
+                    Some(source_id) => source_id,
+                    None => overdue_source_id(task_id, identity.episode, identity.used_raw_id != 0)?,
+                };
+                plan.task_id = domain
+                    .task_id_for_source(AutomationTrigger::TaskOverdue, &source_id)
+                    .map_err(|error| invalid_code(error.code))?;
+                plan.idempotency_key = plan.task_id.as_str().to_owned();
+                plan.source_id = source_id;
+            }
+            Ok(plan)
         }
         PreviewSource::DealCreated {
             deal_id,
@@ -2591,6 +2636,115 @@ struct ExecutionContext<'a> {
     rpc_method: &'static str,
 }
 
+// Reconcile receipts first, then stop only unconfirmed work from a stale
+// overdue episode. A live lease cannot be invalidated by a concurrent tick.
+async fn stop_stale_overdue(
+    db: &D1Database,
+    row: &RunRow,
+    context: &ExecutionContext<'_>,
+) -> Result<Option<RunSaved>, ConnectError> {
+    if row.source_type != "task_overdue" {
+        return Ok(None);
+    }
+    // Preserve the full nanosecond timestamp and fence against a concurrent
+    // worker. The request id belongs to the new attempt, not the expired
+    // lease recorded on this durable run.
+    let now = context.now.to_string();
+    let task_source = if row.source_overdue_task_id.is_empty() {
+        &row.source_id
+    } else {
+        &row.source_overdue_task_id
+    };
+    let current = bind(
+        db,
+        concat!(
+            "SELECT id FROM crm_activity_automation_overdue_episodes WHERE tenant=? AND id=?",
+            " AND ((?=0 AND version=?) OR (?<>0 AND episode=?))",
+            " AND due_nanos<=CAST(? AS INTEGER)"
+        ),
+        &[
+            JsValue::from_str(context.tenant),
+            JsValue::from_str(task_source),
+            JsValue::from_f64(row.source_overdue_episode as f64),
+            JsValue::from_f64(row.source_version as f64),
+            JsValue::from_f64(row.source_overdue_episode as f64),
+            JsValue::from_f64(row.source_overdue_episode as f64),
+            JsValue::from_str(&now),
+        ],
+    )
+    .map_err(|_| storage())?
+    .first::<serde_json::Value>(None)
+    .await
+    .map_err(|_| storage())?
+    .is_some();
+    if !current {
+        // A failed previous attempt leaves its old lease_request_id on the
+        // run. Compare against that observed lease, not this retry's new
+        // request id, and only stale the run after the lease has expired.
+        let _write = bind(
+            db,
+            concat!(
+                "UPDATE crm_activity_automation_runs SET source_stale=1,",
+                "last_error_code='AUTOMATION_TASK_SOURCE_STALE'",
+                " WHERE tenant=? AND rule_id=? AND source_event_id=?",
+                " AND status='pending' AND source_type='task_overdue'",
+                " AND source_stale=0 AND cancel_request_id IS NULL",
+                " AND lease_request_id IS ? AND lease_until_unix_millis=?",
+                " AND attempt_count=? AND next_attempt_at_unix_millis=?",
+                " AND lease_until_unix_millis<=unixepoch('now')*1000",
+                " AND next_attempt_at_unix_millis<=unixepoch('now')*1000",
+                " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r",
+                " WHERE r.tenant=crm_activity_automation_runs.tenant",
+                " AND r.run_seq=crm_activity_automation_runs.seq)",
+                " AND NOT EXISTS(",
+                " SELECT 1 FROM crm_activity_automation_overdue_episodes t WHERE t.tenant=?",
+                " AND t.id=? AND ((?=0 AND t.version=?) OR (?<>0 AND t.episode=?))",
+                " AND t.due_nanos<=CAST(? AS INTEGER))"
+            ),
+            &[
+                JsValue::from_str(context.tenant),
+                JsValue::from_str(&row.rule_id),
+                JsValue::from_str(&row.source_event_id),
+                row.lease_request_id.as_deref().map(JsValue::from_str).unwrap_or(JsValue::NULL),
+                JsValue::from_f64(row.lease_until_unix_millis as f64),
+                JsValue::from_f64(row.attempt_count as f64),
+                JsValue::from_f64(row.next_attempt_at_unix_millis as f64),
+                JsValue::from_str(context.tenant),
+                JsValue::from_str(task_source),
+                JsValue::from_f64(row.source_overdue_episode as f64),
+                JsValue::from_f64(row.source_version as f64),
+                JsValue::from_f64(row.source_overdue_episode as f64),
+                JsValue::from_f64(row.source_overdue_episode as f64),
+                JsValue::from_str(&now),
+            ],
+        )
+        .map_err(|_| storage())?
+        .run()
+        .await;
+        let stale = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
+            .await?
+            .ok_or_else(storage)?;
+        if stale.source_stale != 1 {
+            // A concurrent cancellation or successful commit is already
+            // a terminal outcome. Any other fence loss must be retried.
+            if stale.status == "committed" || stale.cancel_request_id.is_some() {
+                return Ok(Some(RunSaved {
+                    original_request_id: stale.task_request_id.clone(),
+                    replayed: stale.status == "committed",
+                    run: stale,
+                }));
+            }
+            return Err(ConnectError::aborted("AUTOMATION_SOURCE_STALE_FENCE_LOST"));
+        }
+        return Ok(Some(RunSaved {
+            run: stale,
+            replayed: false,
+            original_request_id: None,
+        }));
+    }
+    Ok(None)
+}
+
 // One execution path owns both manual Interaction and autonomous sources.
 // The only difference is the trusted actor supplied to the original Task owner.
 async fn execute_claimed(
@@ -2696,6 +2850,9 @@ async fn execute_claimed(
         RunDisposition::RetryReady | RunDisposition::ReconcileReceipt => {}
     }
     if row.graph_task_intents_json != "[]" {
+        if let Some(stale) = stop_stale_overdue(db, &row, &context).await? {
+            return Ok(stale);
+        }
         let anchor = acquire_attempt(
             db,
             context.tenant,
@@ -2741,103 +2898,8 @@ async fn execute_claimed(
     .is_some();
     let mut due_anchor = row.task_due_anchor_millis;
     if !has_receipt {
-        if row.source_type == "task_overdue" {
-            // Preserve the full nanosecond timestamp and fence against a concurrent
-            // worker. The request id belongs to the new attempt, not the expired
-            // lease recorded on this durable run.
-            let now = context.now.to_string();
-            let task_source = if row.source_overdue_task_id.is_empty() {
-                &row.source_id
-            } else {
-                &row.source_overdue_task_id
-            };
-            let current = bind(
-                db,
-                concat!(
-                    "SELECT id FROM crm_activity_automation_overdue_episodes WHERE tenant=? AND id=?",
-                    " AND ((?=0 AND version=?) OR (?<>0 AND episode=?))",
-                    " AND due_nanos<=CAST(? AS INTEGER)"
-                ),
-                &[
-                    JsValue::from_str(context.tenant),
-                    JsValue::from_str(task_source),
-                    JsValue::from_f64(row.source_overdue_episode as f64),
-                    JsValue::from_f64(row.source_version as f64),
-                    JsValue::from_f64(row.source_overdue_episode as f64),
-                    JsValue::from_f64(row.source_overdue_episode as f64),
-                    JsValue::from_str(&now),
-                ],
-            )
-            .map_err(|_| storage())?
-            .first::<serde_json::Value>(None)
-            .await
-            .map_err(|_| storage())?
-            .is_some();
-            if !current {
-                // A failed previous attempt leaves its old lease_request_id on the
-                // run. Compare against that observed lease, not this retry's new
-                // request id, and only stale the run after the lease has expired.
-                let _write = bind(
-                    db,
-                    concat!(
-                        "UPDATE crm_activity_automation_runs SET source_stale=1,",
-                        "last_error_code='AUTOMATION_TASK_SOURCE_STALE'",
-                        " WHERE tenant=? AND rule_id=? AND source_event_id=?",
-                        " AND status='pending' AND source_type='task_overdue'",
-                        " AND source_stale=0 AND cancel_request_id IS NULL",
-                        " AND lease_request_id IS ? AND lease_until_unix_millis=?",
-                        " AND attempt_count=? AND next_attempt_at_unix_millis=?",
-                        " AND lease_until_unix_millis<=unixepoch('now')*1000",
-                        " AND next_attempt_at_unix_millis<=unixepoch('now')*1000",
-                        " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r",
-                        " WHERE r.tenant=crm_activity_automation_runs.tenant",
-                        " AND r.key=crm_activity_automation_runs.task_id)",
-                        " AND NOT EXISTS(",
-                        " SELECT 1 FROM crm_activity_automation_overdue_episodes t WHERE t.tenant=?",
-                        " AND t.id=? AND ((?=0 AND t.version=?) OR (?<>0 AND t.episode=?))",
-                        " AND t.due_nanos<=CAST(? AS INTEGER))"
-                    ),
-                    &[
-                        JsValue::from_str(context.tenant),
-                        JsValue::from_str(&row.rule_id),
-                        JsValue::from_str(&row.source_event_id),
-                        row.lease_request_id.as_deref().map(JsValue::from_str).unwrap_or(JsValue::NULL),
-                        JsValue::from_f64(row.lease_until_unix_millis as f64),
-                        JsValue::from_f64(row.attempt_count as f64),
-                        JsValue::from_f64(row.next_attempt_at_unix_millis as f64),
-                        JsValue::from_str(context.tenant),
-                        JsValue::from_str(task_source),
-                        JsValue::from_f64(row.source_overdue_episode as f64),
-                        JsValue::from_f64(row.source_version as f64),
-                        JsValue::from_f64(row.source_overdue_episode as f64),
-                        JsValue::from_f64(row.source_overdue_episode as f64),
-                        JsValue::from_str(&now),
-                    ],
-                )
-                .map_err(|_| storage())?
-                .run()
-                .await;
-                let stale = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
-                    .await?
-                    .ok_or_else(storage)?;
-                if stale.source_stale != 1 {
-                    // A concurrent cancellation or successful commit is already
-                    // a terminal outcome. Any other fence loss must be retried.
-                    if stale.status == "committed" || stale.cancel_request_id.is_some() {
-                        return Ok(RunSaved {
-                            original_request_id: stale.task_request_id.clone(),
-                            replayed: stale.status == "committed",
-                            run: stale,
-                        });
-                    }
-                    return Err(ConnectError::aborted("AUTOMATION_SOURCE_STALE_FENCE_LOST"));
-                }
-                return Ok(RunSaved {
-                    run: stale,
-                    replayed: false,
-                    original_request_id: None,
-                });
-            }
+        if let Some(stale) = stop_stale_overdue(db, &row, &context).await? {
+            return Ok(stale);
         }
         due_anchor = acquire_attempt(
             db,
@@ -3404,6 +3466,18 @@ fn graph_intents(
         })
         .collect::<Result<Vec<_>, ConnectError>>()?;
     serde_json::to_string(&intents).map_err(|_| storage())
+}
+
+fn overdue_source_id(
+    task_id: &str,
+    episode: i64,
+    used_raw_id: bool,
+) -> Result<String, ConnectError> {
+    if !used_raw_id {
+        return Ok(task_id.to_owned());
+    }
+    let identity = serde_json::to_vec(&(task_id, episode)).map_err(|_| storage())?;
+    Ok(format!("overdue-{:x}", Sha256::digest(identity)))
 }
 
 async fn claim_scheduled_run(
@@ -4684,18 +4758,22 @@ async fn dispatch_tenant(
             continue;
         };
         let condition_outcome = plan.condition_outcome;
-        let source_id = if candidate.used_raw_id == 0 {
-            candidate.source_id.clone()
-        } else {
-            let identity = serde_json::to_vec(&(&candidate.source_id, candidate.episode))
-                .map_err(|_| storage())?;
-            format!("overdue-{:x}", Sha256::digest(identity))
-        };
-        let task_id = domain
+        let source_id = overdue_source_id(
+            &candidate.source_id,
+            candidate.episode,
+            candidate.used_raw_id != 0,
+        )?;
+        let mut plan = plan;
+        plan.task_id = domain
             .task_id_for_source(AutomationTrigger::TaskOverdue, &source_id)
             .map_err(|_| invalid("ACTIVITIES_AUTOMATION_SOURCE_INVALID"))?;
+        plan.idempotency_key = plan.task_id.as_str().to_owned();
+        plan.source_id = source_id.clone();
+        let effects = plan
+            .plan_effects(&draft_actions(&rule.draft_actions_json)?)
+            .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
-            id: task_id.as_str().to_owned(),
+            id: plan.task_id.as_str().to_owned(),
             subject: plan.subject,
             description: Some(format!(
                 "Автоматически создано из просроченной задачи {}",
@@ -4731,7 +4809,7 @@ async fn dispatch_tenant(
                 condition_outcome,
                 condition_evidence: &plan.condition_evidence,
                 due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
-                effects: &[],
+                effects: &effects,
             },
             input,
         )
