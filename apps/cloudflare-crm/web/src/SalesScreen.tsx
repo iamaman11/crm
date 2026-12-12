@@ -199,6 +199,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
   const [stageEdits,setStageEdits]=useState<StageDraft[]>([]);
   const mutation=useMutation({
     storageKey:"crm.deal.pending.v1",
+    allowLiveReceiptReview:true,
     lookup:async({resourceId,key},signal)=>(await api.deals.getDeal({dealId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
     refresh:async()=>{setDetailRevision(v=>v+1);await refreshSales();}
   });

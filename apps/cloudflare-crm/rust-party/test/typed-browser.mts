@@ -5186,6 +5186,89 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
        assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),visibilityAudit);
      }finally{await parityViewer.close();await parityForeign.close();}
      checkpoint("W10C P323 signed admin/viewer full business field parity across stage/list/detail; foreign tenant denied; failed board read hides old cards, retry restores, no audit");
+     // C75/P368: actual mobile field-selling intent, not the separate
+     // Field Work checklist fixture. The original Sales owner stays authoritative.
+     const offlineRetry=stageDialog.getByRole("button",{name:"Повторить исходную операцию",exact:true});
+     const offlineIntent=async(expectedVersion:string)=>{
+       await stageButton.click();
+       await expect(stageDialog.getByLabel("Следующий этап",{exact:true})).toHaveValue(targetId);
+       await stageDialog.getByRole("checkbox",{name:"Проверено клиентом",exact:true}).check();
+       const before=await rejectionSnapshot();
+       await context.setOffline(true);
+       try{
+         await stageDialog.getByRole("button",{name:"Сохранить этап",exact:true}).click();
+         await expect(offlineRetry).toBeEnabled();
+         await expect(stageDialog.getByText(/Нет сети\. Операция/)).toBeVisible();
+       }finally{await context.setOffline(false);}
+       const marker=await pendingMarker("crm.deal.pending.v1");
+       assert.deepEqual(Object.keys(marker).sort(),["expectedVersion","key","resourceId"]);
+       assert.equal(marker.resourceId,stale.dealId);assert.equal(marker.expectedVersion,expectedVersion);
+       const key=string(marker.key);assert.match(key,/^[a-f0-9-]{36}$/i);
+       assert.deepEqual(await rejectionSnapshot(),before);
+       return {key,marker,before};
+     };
+     const receiptRead=async(key:string)=>{
+       const method=DealService.method.getDeal;
+       const reply=await page.request.post(base+fixtureRpcPath(method),{headers:rpcHeaders,
+         data:Buffer.from(encodeFixtureRpcInput(method,{dealId:stale.dealId,receiptIdempotencyKey:key}))});
+       assert.equal(reply.status(),200);
+       return decodeFixtureRpcOutput(method,new Uint8Array(await reply.body()));
+     };
+     const conflict=await offlineIntent("3");
+     const other=await receiptRead(conflict.key);
+     assert.equal(other.deal?.version,3n);assert.equal(other.confirmedMutation,undefined);
+     const concurrentWrite=await page.request.post(base+fixtureRpcPath(update),{headers:rpcHeaders,
+       data:Buffer.from(encodeFixtureRpcInput(update,{dealId:stale.dealId,probabilityBasisPoints:2100,
+         precondition:{expectedVersion:3n,idempotencyKey:crypto.randomUUID()}}))});
+     await assertMutation(concurrentWrite,update.name);
+     const afterConcurrent=await rejectionSnapshot();
+     const offlineRejected=page.waitForResponse(response=>
+       matchesRpcPath(response,fixtureRpcPath(DealService.method.advanceStage))&&response.request().method()==="POST");
+     await offlineRetry.click();
+     assert.equal((await offlineRejected).status(),409);
+     await expect(offlineRetry).toBeEnabled();
+     assert.deepEqual(await pendingMarker("crm.deal.pending.v1"),conflict.marker);
+     assert.deepEqual(await rejectionSnapshot(),afterConcurrent);
+     page.once("dialog",(dialog:Dialog)=>void dialog.accept());
+     await stageDialog.getByRole("button",{name:"Перейти к сверке квитанции",exact:true}).click();
+     await expect(stageDialog.getByText(/Совпадающее подтверждение отсутствует\. Это не доказывает откат записи/)).toBeVisible();
+     await expect(offlineRetry).toHaveCount(0);
+     const rejected=await receiptRead(conflict.key);
+     assert.equal(rejected.confirmedMutation,undefined);assert.equal(rejected.deal?.version,4n);
+     assert.equal(rejected.deal?.stage?.stageId,sourceId);
+     assert.deepEqual(await rejectionSnapshot(),afterConcurrent);
+     page.once("dialog",(dialog:Dialog)=>void dialog.accept());
+     await stageDialog.getByRole("button",{name:"Прекратить восстановление",exact:true}).click();
+     await expect.poll(()=>page.evaluate(()=>sessionStorage.getItem("crm.deal.pending.v1"))).toBe(null);
+     await stageDialog.getByRole("button",{name:"Отмена",exact:true}).click();
+     await expect(stageDialog).toHaveCount(0);
+     await page.getByRole("button",{name:"Обновить доску",exact:true}).click();
+     await expect(staleCard.getByText(/версия 4$/)).toBeVisible();
+     const sync=await offlineIntent("4");
+     assert.notEqual(sync.key,conflict.key);
+     const beforeSync=await receiptRead(sync.key);
+     assert.equal(beforeSync.deal?.version,4n);assert.equal(beforeSync.confirmedMutation,undefined);
+     const syncResponse=page.waitForResponse(response=>
+       matchesRpcPath(response,fixtureRpcPath(DealService.method.advanceStage))&&response.request().method()==="POST");
+     await offlineRetry.click();
+     const syncCommit=await syncResponse;
+     await assertMutation(syncCommit,"AdvanceStage");
+     await expect(stageDialog).toHaveCount(0);
+     await expect(targetRegion.getByRole("heading",{name:stale.name,exact:true})).toBeVisible();
+     await expect.poll(()=>page.evaluate(()=>sessionStorage.getItem("crm.deal.pending.v1"))).toBe(null);
+     const synced=await receiptRead(sync.key);
+     const syncRequestId=string(syncCommit.headers()["x-request-id"]);
+     assert.ok(syncRequestId);assert.equal(synced.confirmedMutation?.originalRequestId,syncRequestId);
+     assert.equal(synced.deal?.version,5n);assert.equal(synced.deal?.stage?.stageId,targetId);
+     assert.equal(Number((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=? AND request_id=? AND action='sales_deals.advance'",tenantA,syncRequestId))[0]?.n),1);
+     const afterSync=await rejectionSnapshot();
+     assert.equal(Number(afterSync[0]?.events)-Number(sync.before[0]?.events),1);
+     await reloadDocument();
+     await expect(targetRegion.getByRole("heading",{name:stale.name,exact:true})).toBeVisible();
+     assert.deepEqual(await rejectionSnapshot(),afterSync);
+     console.log(JSON.stringify({event:"crm.browser-w10c-offline-field-selling",result:"PASS",source_sha:sourceSha,
+       real_offline:true,cas_conflict:true,explicit_receipt_review:true,original_key_commit:true,
+       one_version:true,one_event:true,one_audit:true,reload:true}));
      await page.setViewportSize({width:1280,height:720});
      checkpoint("W10C P319/P322 mobile Sales: ascending/descending page order, original ID selection retained, per-deal checklist, mixed CAS, lost committed response, exact recovery, immutable audit and board readback");
    }
