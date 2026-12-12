@@ -35,6 +35,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "План пробного графа":["Trial graph plan","Plan próbnego grafu"],
   "Нет зависимостей":["No dependencies","Brak zależności"],
   "Действия запуска":["Run actions","Działania uruchomienia"],
+  "Закреплённое действие":["Pinned action","Utrwalone działanie"],
+  "Относительный срок":["Relative deadline","Termin względny"],
   "Создать задачу":["Create task","Utwórz zadanie"],
   "Неизвестный тип действия":["Unknown action type","Nieznany typ działania"],
   "Квитанция подтверждена":["Receipt confirmed","Potwierdzenie zweryfikowane"],
@@ -2237,6 +2239,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           {run.actionEvidence.length===0?<p>{tr("Исполняемые действия отсутствуют")}</p>:
             <ol>{run.actionEvidence.map(action=><li key={action.actionNumber}>
               {action.kind===AutomationActionKind.CREATE_TASK?tr("Создать задачу"):tr("Неизвестный тип действия")} · {action.taskId} · {tr("Попыток исполнения")}: {action.attemptCount.toString()}
+              {action.taskSubject&&<p>{tr("Закреплённое действие")}: {action.taskSubject} · {tr(actionPriorityLabel(action.taskPriority))}
+                {action.dueAfterSeconds>0n&&<> · {tr("Относительный срок")}: {action.dueAfterSeconds.toString()} {tr("сек.")}</>}</p>}
               <p>{tr(({
                 [AutomationActionPhase.WAITING]:"Ожидает исполнения",
                 [AutomationActionPhase.WAITING_DEPENDENCY]:"Ожидает предыдущее действие",

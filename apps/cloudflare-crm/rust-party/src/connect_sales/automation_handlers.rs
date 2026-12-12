@@ -1933,11 +1933,22 @@ impl AutomationV2Service {
                         ActionPhase::Stopped => WirePhase::AUTOMATION_ACTION_PHASE_STOPPED,
                     };
                     dependencies_confirmed &= phase == WirePhase::AUTOMATION_ACTION_PHASE_CONFIRMED;
+                    let intent = action.task_intent()?;
+                    let due_after_seconds = row.action_due_delay_seconds(&action);
                     evidence.push(auto_wire::AutomationActionEvidence {
                         action_number: action.action_number,
                         kind: auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK
                             .into(),
                         task_id: action.effect_key,
+                        task_subject: intent.subject,
+                        task_priority: match crm_activities::TaskPriority::from(intent.priority) {
+                            crm_activities::TaskPriority::Low => task_wire::TaskPriority::TASK_PRIORITY_LOW,
+                            crm_activities::TaskPriority::Normal => task_wire::TaskPriority::TASK_PRIORITY_NORMAL,
+                            crm_activities::TaskPriority::High => task_wire::TaskPriority::TASK_PRIORITY_HIGH,
+                            crm_activities::TaskPriority::Urgent => task_wire::TaskPriority::TASK_PRIORITY_URGENT,
+                        }
+                        .into(),
+                        due_after_seconds,
                         attempt_count: action.effect_attempt_count,
                         receipt_observed: action.receipt_request_id.is_some(),
                         confirmed_request_id: action.confirmed_request_id.unwrap_or_default(),

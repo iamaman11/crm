@@ -483,6 +483,11 @@ message AutomationActionEvidence {
   // Only for the journaled multi-action executor; historical single-action
   // runs retain their original run-level step history.
   repeated AutomationActionAdmission admissions = 8;
+  // Immutable Task intent, not the current rule or subsequently edited Task.
+  string task_subject = 9;
+  TaskPriority task_priority = 10;
+  // Relative deadline pinned for this action; zero means no relative duration.
+  int64 due_after_seconds = 11;
 }
 message AutomationRun {
   string rule_id = 1;

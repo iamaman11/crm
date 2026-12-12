@@ -374,7 +374,27 @@ pub(super) struct ActionEvidenceRow {
     pub confirmed_request_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub(super) struct ActionTaskIntent {
+    pub subject: String,
+    pub priority: activity_tasks::Priority,
+}
+
+impl ActionEvidenceRow {
+    pub(super) fn task_intent(&self) -> Result<ActionTaskIntent, ConnectError> {
+        serde_json::from_str(&self.intent_json).map_err(|_| storage())
+    }
+}
+
 impl RunRow {
+    pub(super) fn action_due_delay_seconds(&self, action: &ActionEvidenceRow) -> i64 {
+        if action.action_number == 1 {
+            self.task_due_delay_seconds
+        } else {
+            self.additional_task_due_delay_seconds
+        }
+    }
+
     pub(super) fn action_evidence(&self) -> Result<Vec<ActionEvidenceRow>, ConnectError> {
         let actions: Vec<ActionEvidenceRow> =
             serde_json::from_str(&self.action_evidence_json).map_err(|_| storage())?;
@@ -3020,11 +3040,7 @@ async fn execute_serial_action(
     if input.id != action.effect_key {
         return Err(storage());
     }
-    let due_delay_seconds = if action.action_number == 1 {
-        row.task_due_delay_seconds
-    } else {
-        row.additional_task_due_delay_seconds
-    };
+    let due_delay_seconds = row.action_due_delay_seconds(action);
     if due_delay_seconds > 0 {
         input.due_at_unix_nanos = Some(
             crm_activities::automation::deadline_from_attempt(anchor, due_delay_seconds)
