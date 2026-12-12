@@ -1558,8 +1558,10 @@ pub(super) async fn put(
             ));
         }
         let nodes = draft_actions(&input.draft_actions_json)?;
-        let supported = matches!(input.trigger.as_str(), "interaction_created" | "deal_created")
-            && input.approval_mode == "none"
+        let supported = matches!(
+            input.trigger.as_str(),
+            "interaction_created" | "deal_created"
+        ) && input.approval_mode == "none"
             && nodes
                 .iter()
                 .all(|node| node.due_after_seconds.is_none() || input.due_after_seconds > 0);
