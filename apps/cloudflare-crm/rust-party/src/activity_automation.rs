@@ -399,9 +399,11 @@ impl RunRow {
                                     .admissions
                                     .windows(2)
                                     .all(|pair| pair[0].run_attempt < pair[1].run_attempt)
-                                && action.admissions.last().map_or(0, |admission| {
-                                    admission.run_attempt
-                                }) == action.last_started_run_attempt
+                                && action
+                                    .admissions
+                                    .last()
+                                    .map_or(0, |admission| admission.run_attempt)
+                                    == action.last_started_run_attempt
                                 && action.last_started_run_attempt >= action.effect_attempt_count
                                 && action.last_started_run_attempt <= self.attempt_count
                                 && (action.receipt_request_id.is_none()
