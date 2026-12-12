@@ -2714,7 +2714,11 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    assert.ok(!caseCsv.includes(otherPartyId)&&!caseCsv.includes(partyId));
    assert.deepEqual(await sql("SELECT party_id FROM crm_customer_data_export_selection WHERE tenant=? AND job_id=?",tenantA,caseJobId),[{party_id:privacyPartyId}]);
    assert.equal(record((await sql("SELECT version FROM crm_privacy_case_records WHERE tenant=? AND id=?",tenantA,exportCaseId))[0]).version,3);
+   // The download event precedes the final export-list refresh. Closing the
+   // panel while exportAction is active is intentionally ignored by the UI.
+   await expect(caseJob.getByRole("button",{name:"Скачать CSV исходной записи",exact:true})).toBeEnabled();
    await page.getByRole("button",{name:"Закрыть панель",exact:true}).click();
+   await page.getByRole("dialog").waitFor({state:"hidden"});
    checkpoint("W8 Privacy partial Party export: exact verified subject, reload, existing durable job, verified CSV, case remains open");
 
    }else{
