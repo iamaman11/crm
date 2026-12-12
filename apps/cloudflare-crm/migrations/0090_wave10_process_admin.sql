@@ -313,7 +313,10 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR json_extract(NEW.draft_actions_json,'$[0].depends_on') IS NOT '["primary"]'
  OR (json_extract(NEW.draft_actions_json,'$[0].priority') IS NOT NULL
  AND json_extract(NEW.draft_actions_json,'$[0].priority') NOT IN ('low','normal','high','urgent'))
- OR json_extract(NEW.draft_actions_json,'$[0].due_after_seconds') IS NOT NULL)
+ OR (json_extract(NEW.draft_actions_json,'$[0].due_after_seconds') IS NOT NULL
+ AND (NEW.due_after_seconds<=0 OR json_type(NEW.draft_actions_json,'$[0].due_after_seconds')<>'integer'
+ OR json_extract(NEW.draft_actions_json,'$[0].due_after_seconds') NOT BETWEEN 1 AND 31536000
+ OR json_extract(NEW.draft_actions_json,'$[0].due_after_seconds')<NEW.reminder_after_seconds)))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED'); END;
 CREATE TRIGGER crm_activity_automation_serial_rule_update
 BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
@@ -325,7 +328,10 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR json_extract(NEW.draft_actions_json,'$[0].depends_on') IS NOT '["primary"]'
  OR (json_extract(NEW.draft_actions_json,'$[0].priority') IS NOT NULL
  AND json_extract(NEW.draft_actions_json,'$[0].priority') NOT IN ('low','normal','high','urgent'))
- OR json_extract(NEW.draft_actions_json,'$[0].due_after_seconds') IS NOT NULL)
+ OR (json_extract(NEW.draft_actions_json,'$[0].due_after_seconds') IS NOT NULL
+ AND (NEW.due_after_seconds<=0 OR json_type(NEW.draft_actions_json,'$[0].due_after_seconds')<>'integer'
+ OR json_extract(NEW.draft_actions_json,'$[0].due_after_seconds') NOT BETWEEN 1 AND 31536000
+ OR json_extract(NEW.draft_actions_json,'$[0].due_after_seconds')<NEW.reminder_after_seconds)))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED'); END;
 
 -- Only the bounded two-Task serial publication is executable. Both intents
@@ -346,6 +352,11 @@ WHEN ((NEW.additional_task_id='' OR NEW.additional_task_intent='') AND
  AND u.version=NEW.manual_initiator_version
  AND json_array_length(NULLIF(json_extract(v.state,'$.draft_actions_json'),''))=1
  AND NEW.additional_task_id<>NEW.task_id
+ AND (json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$[0].due_after_seconds') IS NULL
+ OR (NEW.task_due_delay_seconds>0 AND json_extract(v.state,'$.due_after_seconds')>0
+ AND json_type(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$[0].due_after_seconds')='integer'
+ AND json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$[0].due_after_seconds') BETWEEN 1 AND 31536000
+ AND json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$[0].due_after_seconds')>=COALESCE(json_extract(v.state,'$.reminder_after_seconds'),0)))
  AND json_extract(NEW.additional_task_intent,'$.id')=NEW.additional_task_id
  AND json_extract(NEW.additional_task_intent,'$.subject')=json_extract(json_extract(v.state,'$.draft_actions_json'),'$[0].subject')
  AND json_extract(NEW.additional_task_intent,'$.priority') IS COALESCE(
@@ -592,9 +603,9 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND json_extract(NEW.state,'$.priority') IS json_extract(i.intent_json,'$.priority')
  AND json_extract(NEW.state,'$.owner.actor_id') IS json_extract(i.intent_json,'$.assignee_email')
  AND json_extract(NEW.state,'$.owner.team_id') IS json_extract(i.intent_json,'$.owner_team_id')
- AND json_extract(NEW.state,'$.due_at_unix_nanos') IS CASE WHEN a.task_due_delay_seconds>0 AND e.due_anchor_millis>0
- THEN e.due_anchor_millis*1000000+a.task_due_delay_seconds*1000000000 END
- AND (a.task_due_delay_seconds=0 OR e.due_anchor_millis>0)
+ AND json_extract(NEW.state,'$.due_at_unix_nanos') IS CASE WHEN COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$[0].due_after_seconds'),a.task_due_delay_seconds)>0 AND e.due_anchor_millis>0
+ THEN e.due_anchor_millis*1000000+COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$[0].due_after_seconds'),a.task_due_delay_seconds)*1000000000 END
+ AND (COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$[0].due_after_seconds'),a.task_due_delay_seconds)=0 OR e.due_anchor_millis>0)
  AND json_extract(NEW.state,'$.reminder_at_unix_nanos') IS CASE WHEN COALESCE(json_extract(v.state,'$.reminder_after_seconds'),0)>0
  THEN e.due_anchor_millis*1000000+json_extract(v.state,'$.reminder_after_seconds')*1000000000 END)
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;

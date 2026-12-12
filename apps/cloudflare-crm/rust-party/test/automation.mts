@@ -1961,7 +1961,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w10-action-intent",result:"PASS",immutable:true,original_receipt:true,no_preview_write:true,replay:true}));
    console.log(JSON.stringify({event:"crm.native-w10-decision-table",result:"PASS",first_match:true,preview_parity:true,one_effect:true,replay:true}));
    const serialRuleId="w10-executable-serial-"+suffix;
-   const serialRule={...decisionRule,ruleId:serialRuleId,draftActions:[{key:"follow-up",dependsOn:["primary"],subject:"Serial follow-up "+suffix,priority:1}]};
+   const serialRule={...decisionRule,ruleId:serialRuleId,dueAfterSeconds:600n,draftActions:[{key:"follow-up",dependsOn:["primary"],subject:"Serial follow-up "+suffix,priority:1,dueAfterSeconds:1800n}]};
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...serialRule,dueAfterSeconds:0n,precondition:key("serial-no-anchor")})).status,400);
    const serialSaved=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate:serialRule,baseVersion:0n,precondition:key("serial-save")});
    assert.equal(serialSaved.status,200,formatRpcFailure(serialSaved));
    const serialPublished=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId:serialRuleId,draftVersion:1n,precondition:key("serial-publish")});
@@ -1973,6 +1974,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(serialPlan.status,200,formatRpcFailure(serialPlan));
    assert.deepEqual(serialPlan.body.hypotheticalEffects.map(node=>node.key),["primary","follow-up"]);
    assert.deepEqual(serialPlan.body.hypotheticalEffects.map(node=>node.priority),[4,1]);
+   assert.deepEqual(serialPlan.body.hypotheticalEffects.map(node=>node.dueAfterSeconds),[900n,1800n]);
    assert.deepEqual(await simulationCounts(),serialBefore);
    const serialRequest={ruleId:serialRuleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("serial-execute")};
    assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,viewer,serialRequest)).status,403);
@@ -2018,6 +2020,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(serialActual.map(row=>row.effect_key),serialPlan.body.hypotheticalEffects.map(node=>node.taskId));
    assert.deepEqual(serialActual.map(row=>JSON.parse(String(row.state)).subject),serialPlan.body.hypotheticalEffects.map(node=>node.subject));
    assert.deepEqual(serialActual.map(row=>JSON.parse(String(row.state)).priority),["urgent","low"]);
+   const serialDeadlines=await sql("SELECT a.task_due_anchor_millis,CAST(json_extract(t.state,'$.due_at_unix_nanos') AS TEXT) due FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq JOIN crm_activity_task_records t ON t.tenant=i.tenant AND t.id=i.effect_key WHERE a.tenant=? AND a.rule_id=? ORDER BY i.action_number","tenant-a",serialRuleId);
+   assert.equal(serialDeadlines.length,2);
+   assert.ok(Number(serialDeadlines[0]?.task_due_anchor_millis)>0);
+   assert.deepEqual(serialDeadlines.map(row=>BigInt(String(row.due))-BigInt(String(row.task_due_anchor_millis))*1_000_000n),[900_000_000_000n,1_800_000_000_000n]);
    const serialIntents=await sql("SELECT i.intent_json FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE a.tenant=? AND a.rule_id=? ORDER BY i.action_number","tenant-a",serialRuleId);
    assert.deepEqual(serialIntents.map(row=>JSON.parse(String(row.intent_json)).priority),["urgent","low"]);
    await reloadAutomationWorker();

@@ -274,6 +274,7 @@ pub(super) struct RunRow {
     pub task_intent: String,
     additional_task_id: String,
     additional_task_intent: String,
+    additional_task_due_delay_seconds: i64,
     task_due_delay_seconds: i64,
     task_due_anchor_millis: i64,
     reminder_after_seconds: i64,
@@ -1536,7 +1537,7 @@ pub(super) async fn put(
             && nodes.len() == 1
             && nodes[0].depends_on.len() == 1
             && nodes[0].depends_on[0] == "primary"
-            && nodes[0].due_after_seconds.is_none();
+            && (nodes[0].due_after_seconds.is_none() || input.due_after_seconds > 0);
         if !supported {
             return Err(invalid("AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED"));
         }
@@ -1811,6 +1812,10 @@ const RUN_SELECT: &str = concat!(
     "(SELECT json_object('outcome',e.outcome,'total_rows',e.total_rows,'succeeded_rows',e.succeeded_rows,'invalid_rows',e.invalid_rows,'checkpoint',e.checkpoint) FROM crm_activity_automation_import_results e WHERE e.tenant=a.tenant AND e.job_id=a.source_import_job_id AND e.version=a.source_version) AS import_result_json,",
     "a.source_overdue_task_id,a.source_overdue_episode,a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.manual_initiator_version,a.condition_evidence_json,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
     "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.additional_task_id,a.additional_task_intent,a.task_due_delay_seconds,a.task_due_anchor_millis,a.status,a.requested_by,",
+    "CASE WHEN a.additional_task_id='' THEN 0 ELSE COALESCE((SELECT",
+    " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$[0].due_after_seconds')",
+    " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
+    " AND v.rule_id=a.rule_id AND v.version=a.rule_version),a.task_due_delay_seconds) END AS additional_task_due_delay_seconds,",
     "COALESCE((SELECT json_extract(v.state,'$.reminder_after_seconds') FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) AS reminder_after_seconds,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_id') FROM crm_activity_automation_rule_versions v",
@@ -3015,9 +3020,14 @@ async fn execute_serial_action(
     if input.id != action.effect_key {
         return Err(storage());
     }
-    if row.task_due_delay_seconds > 0 {
+    let due_delay_seconds = if action.action_number == 1 {
+        row.task_due_delay_seconds
+    } else {
+        row.additional_task_due_delay_seconds
+    };
+    if due_delay_seconds > 0 {
         input.due_at_unix_nanos = Some(
-            crm_activities::automation::deadline_from_attempt(anchor, row.task_due_delay_seconds)
+            crm_activities::automation::deadline_from_attempt(anchor, due_delay_seconds)
                 .map_err(|error| invalid_code(error.code))?,
         );
     }
