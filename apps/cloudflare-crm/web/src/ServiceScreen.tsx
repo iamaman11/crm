@@ -169,7 +169,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
       <Button variant="secondary" disabled={locked||!Object.values(filters).some(Boolean)}
         onClick={()=>navigateTo(scopedHref(emptyServiceFilters))}>Сбросить фильтры обращений</Button>
     </Card>
-    <section aria-label="Список обращений">
+    <div role="region" aria-label="Список обращений">
     <QueryNotice query={query.error?{...query,stale:false}:query}/>
     {list?.cases.map(c=><Card key={c.caseId} title={c.subject}>
       <p>{statusLabels[c.status]}{" · "}{priorityLabels[c.priority]}{" · "}{queueName(c.queueId)}</p>
@@ -179,7 +179,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
     {!query.busy&&!query.error&&list?.cases.length===0&&<p>Обращений нет.</p>}
     <Paging next={list?.pageInfo?.nextPageToken??""} busy={query.busy||locked}
       onFirst={()=>navigateTo(scopedHref({cursor:""}))} onNext={()=>navigateTo(scopedHref({cursor:list?.pageInfo?.nextPageToken??""}))}/>
-    </section>
+    </div>
     {focused&&<Card title="Карточка обращения">
       <QueryNotice query={detail.error?{...detail,stale:false}:detail}/>
       {record&&<>
