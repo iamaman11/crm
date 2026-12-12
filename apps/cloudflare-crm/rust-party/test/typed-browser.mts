@@ -4982,6 +4982,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      for(const deal of deals){
        const reply=await page.request.post(base+fixtureRpcPath(create),{headers:rpcHeaders,
          data:Buffer.from(encodeFixtureRpcInput(create,{...deal,accountId,stage:{pipelineId,stageId:sourceId,ordinal:source.ordinal},
+           ...(deal.dealId===stale.dealId?{amount:{currencyCode:"PLN",minorUnits:12345n}}:{}),
            precondition:{idempotencyKey:crypto.randomUUID()}}))});
        await assertMutation(reply,create.name);
      }
@@ -5097,6 +5098,94 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      await expect(targetRegion.getByRole("heading",{name:stale.name,exact:true})).toHaveCount(0);
      assert.deepEqual(await rejectionSnapshot(),beforeReject);
      checkpoint("W10C P315/C405/C282/P324 keyboard single Deal CAS rejection, original stage, focus return, confirmed refresh, no write");
+     // Same original Deal business fields, distinct capabilities. The fresh
+     // signed contexts use the owner, not browser-side role/field masks.
+     const parityViewer=await browser.newContext({extraHTTPHeaders:viewerHeaders,timezoneId:"UTC",locale:"en-US",viewport:{width:390,height:844}});
+     const parityForeign=await browser.newContext({extraHTTPHeaders:tenantBHeaders,timezoneId:"UTC",locale:"en-US",viewport:{width:390,height:844}});
+     const visibilityAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit");
+     try{
+       const pv=await parityViewer.newPage(),pf=await parityForeign.newPage();
+       const stageList=DealService.method.listStageDeals,listDeals=DealService.method.listDeals,getDeal=DealService.method.getDeal;
+       const stageInput={pipelineId,stageId:sourceId,page:{pageSize:25}};
+       const listInput={search:stale.name,page:{pageSize:25}};
+       const getInput={dealId:stale.dealId};
+       const readStage=async(target:Page)=>{
+         const reply=await target.request.post(base+fixtureRpcPath(stageList),{headers:rpcHeaders,data:Buffer.from(encodeFixtureRpcInput(stageList,stageInput))});
+         assert.equal(reply.status(),200);
+         return decodeFixtureRpcOutput(stageList,new Uint8Array(await reply.body()));
+       };
+       const readList=async(target:Page)=>{
+         const reply=await target.request.post(base+fixtureRpcPath(listDeals),{headers:rpcHeaders,data:Buffer.from(encodeFixtureRpcInput(listDeals,listInput))});
+         assert.equal(reply.status(),200);
+         return decodeFixtureRpcOutput(listDeals,new Uint8Array(await reply.body()));
+       };
+       const readDeal=async(target:Page)=>{
+         const reply=await target.request.post(base+fixtureRpcPath(getDeal),{headers:rpcHeaders,data:Buffer.from(encodeFixtureRpcInput(getDeal,getInput))});
+         assert.equal(reply.status(),200);
+         return decodeFixtureRpcOutput(getDeal,new Uint8Array(await reply.body()));
+       };
+       const adminStage=await readStage(page),viewerStage=await readStage(pv);
+       const adminList=await readList(page),viewerList=await readList(pv);
+       const adminDeal=await readDeal(page),viewerDeal=await readDeal(pv);
+       assert.ok(adminDeal.deal);
+       assert.equal(adminDeal.deal.amount?.minorUnits,12345n);assert.equal(adminDeal.deal.amount?.currencyCode,"PLN");
+       assert.equal(adminDeal.deal.probabilityBasisPoints,2000);
+       for(const rows of [adminStage.deals,viewerStage.deals,adminList.deals,viewerList.deals]){
+         assert.deepEqual(rows.find(row=>row.dealId===stale.dealId),adminDeal.deal);
+       }
+       assert.deepEqual(viewerDeal.deal,adminDeal.deal);
+       assert.equal(adminDeal.capabilities?.manageOpportunityTeam,true);
+       assert.equal(viewerDeal.capabilities?.manageOpportunityTeam,false);
+       assert.equal(viewerStage.dealCapabilities.find(row=>row.dealId===stale.dealId)?.capabilities?.advance,false);
+       assert.equal(viewerList.dealCapabilities.find(row=>row.dealId===stale.dealId)?.capabilities?.edit,false);
+       assert.equal((await pf.request.post(base+fixtureRpcPath(stageList),{headers:rpcHeaders,data:Buffer.from(encodeFixtureRpcInput(stageList,stageInput))})).status(),404);
+       assert.equal((await pf.request.post(base+fixtureRpcPath(getDeal),{headers:rpcHeaders,data:Buffer.from(encodeFixtureRpcInput(getDeal,getInput))})).status(),404);
+       assert.equal((await readList(pf)).deals.length,0);
+       const boardUrl=base+"/#sales?pipelineId="+encodeURIComponent(pipelineId);
+       const stageCard=(target:Page)=>target.getByRole("region",{name:"Этап Bulk source",exact:true}).locator("section").filter({has:target.getByRole("heading",{name:stale.name,exact:true})});
+       const valueText="123.45 PLN · 20.00%";
+       await pv.goto(boardUrl);
+       await expect(stageCard(pv).getByText(valueText,{exact:true})).toBeVisible();
+       await expect(stageCard(page).getByText(valueText,{exact:true})).toBeVisible();
+       await expect(stageCard(pv).getByRole("button",{name:"Изменить этап",exact:true})).toHaveCount(0);
+       const stageRpc="**"+fixtureRpcPath(stageList);
+       await pv.route(stageRpc,route=>route.abort("failed"));
+       try{
+         await pv.getByRole("button",{name:"Обновить доску",exact:true}).click();
+         await expect(pv.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+         await expect(stageCard(pv)).toHaveCount(0);
+         await expect(pv.getByText("В выбранной воронке сделок пока нет.",{exact:true})).toHaveCount(0);
+       }finally{await pv.unroute(stageRpc);}
+       await pv.getByRole("button",{name:"Обновить доску",exact:true}).click();
+       await expect(stageCard(pv).getByText(valueText,{exact:true})).toBeVisible();
+       const listUrl=base+"/#sales?"+new URLSearchParams({search:stale.name}).toString();
+       await pv.goto(listUrl);
+       const listRegion=pv.getByRole("region",{name:"Результаты поиска сделок",exact:true});
+       const listCard=listRegion.locator("section").filter({has:pv.getByRole("heading",{name:stale.name,exact:true})});
+       await expect(listCard.getByText(valueText,{exact:true})).toBeVisible();
+       await expect(listCard.getByRole("button",{name:"Редактировать",exact:true})).toHaveCount(0);
+       const link=listCard.getByRole("link",{name:"Полная страница",exact:true});
+       await expect(link).toHaveAttribute("href","#sales/"+stale.dealId);
+       await link.click();
+       const detail=pv.getByRole("region",{name:"Подробности сделки "+stale.dealId,exact:true});
+       await expect(detail.getByText("ID: "+stale.dealId+" · версия 3",{exact:true})).toBeVisible();
+       await expect(detail.getByText("Сумма: 123.45 PLN · вероятность: 20.00%",{exact:true})).toBeVisible();
+       await expect(detail.getByRole("button",{name:"Редактировать сделку",exact:true})).toHaveCount(0);
+       await pv.reload();await expect(detail.getByText("ID: "+stale.dealId+" · версия 3",{exact:true})).toBeVisible();
+       await pf.goto(boardUrl);
+       await expect(pf.getByText("Воронка по ссылке недоступна. Выберите существующую воронку.",{exact:true})).toBeVisible();
+       await expect(pf.getByRole("heading",{name:stale.name,exact:true})).toHaveCount(0);
+       await pf.goto(listUrl);
+       await expect(pf.getByText("Сделки по запросу не найдены.",{exact:true})).toBeVisible();
+       await expect(pf.getByRole("heading",{name:stale.name,exact:true})).toHaveCount(0);
+       await pf.goto(base+"/#sales/"+stale.dealId);
+       const foreignDetail=pf.getByRole("region",{name:"Подробности сделки "+stale.dealId,exact:true});
+       await expect(foreignDetail.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+       await expect(foreignDetail.getByRole("heading",{name:stale.name,exact:true})).toHaveCount(0);
+       await expect(foreignDetail.getByText(/123\.45 PLN/)).toHaveCount(0);
+       assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit"),visibilityAudit);
+     }finally{await parityViewer.close();await parityForeign.close();}
+     checkpoint("W10C P323 signed admin/viewer full business field parity across stage/list/detail; foreign tenant denied; failed board read hides old cards, retry restores, no audit");
      await page.setViewportSize({width:1280,height:720});
      checkpoint("W10C P319/P322 mobile Sales: ascending/descending page order, original ID selection retained, per-deal checklist, mixed CAS, lost committed response, exact recovery, immutable audit and board readback");
    }

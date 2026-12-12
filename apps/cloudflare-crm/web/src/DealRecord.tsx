@@ -229,8 +229,8 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
       undefined;
     return {deal,contact,capabilities:response.capabilities,teamDistribution:response.teamDistribution,stageTiming:response.stageTiming};
   },[dealId]));
-  const deal:Deal|undefined=details.data?.deal;
-  const capabilities=details.data?.capabilities;
+  const deal:Deal|undefined=details.error?undefined:details.data?.deal;
+  const capabilities=details.error?undefined:details.data?.capabilities;
   const distribution=useMutation({
     storageKey:"crm.deal.distribution.pending.v1:"+dealId,
     lookup:async({resourceId,key},signal)=>(await api.deals.getDeal({dealId:resourceId,receiptIdempotencyKey:key},{signal})).confirmedMutation,
@@ -239,7 +239,7 @@ export function DealDetails({dealId,currencies,pipelines,choices,onEdit,onAdvanc
   // SalesScreen supplies the pipeline and owner catalogs for all Deal views.
   const pipeline=pipelines.find(p=>p.pipelineId===deal?.stage?.pipelineId);
   return <section aria-label={"Подробности сделки "+dealId}>
-    <QueryNotice query={details}/>
+    <QueryNotice query={{...details,stale:details.stale&&!details.error}}/>
     {deal&&<>
       <h3>{deal.name}</h3>
       <p>Ответственный: {ownerLabel(deal.owner,choices)}</p>

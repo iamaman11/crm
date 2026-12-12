@@ -388,6 +388,10 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       ...(owner?{ownerFilter:ownerWire(owner)}:{})
     },{signal});
   },[showAllDeals,accountId,allDealsCursor,status,dealSearch,owner]));
+  // A failed owner read is not a confirmed empty page. Keep the previous
+  // snapshot only during an ordinary in-flight refresh, never after failure.
+  const visibleBoard=query.error?undefined:query.data;
+  const visibleDeals=allDealsQuery.error?undefined:allDealsQuery.data;
   const refreshSales=async()=>{
     await Promise.all([query.reload(),allDealsQuery.reload(),metricsQuery.reload()]);
   };
@@ -612,7 +616,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       <option value="nameDesc">Название: Я–А</option>
     </SelectField>
     {dealPageOrder!=="original"&&<p>Сортировка только загруженных карточек текущей страницы каждого этапа или общего списка. Серверный порядок страниц и итоги не меняются.</p>}
-    <QueryNotice query={query}/>
+    <QueryNotice query={{...query,stale:query.stale&&!query.error}}/>
     {activePipeline&&<section aria-label="Аналитика воронки">
       <h2>Показатели всей воронки · {activePipeline.name}</h2>
       <p>Весь выбранный фильтр, включая сделки вне текущих страниц Kanban.
@@ -620,8 +624,8 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
         это расчёт, а не статистический прогноз. Просроченные даты, открытые связанные
         задачи и длительность текущего этапа учитываются только для открытых сделок.
         Время этапа начинается с реального события создания или перемещения.</p>
-      <QueryNotice query={metricsQuery}/>
-      {metricsQuery.data&&<>
+      <QueryNotice query={{...metricsQuery,stale:metricsQuery.stale&&!metricsQuery.error}}/>
+      {metricsQuery.data&&!metricsQuery.error&&<>
         <p>
           <span>Всего сделок: {metricsQuery.data.totalDealCount.toString()}</span>
           <span>{" · срез по UTC: "}
@@ -755,10 +759,10 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
     </section>}
     {showAllDeals&&<section aria-label={dealSearch?"Результаты поиска сделок":accountId?"Сделки клиента во всех воронках":"Сделки во всех воронках"}>
       <h2>{dealSearch?"Результаты поиска сделок":accountId?"Все сделки клиента во всех воронках":"Все сделки во всех воронках"}</h2>
-      <p>Показано {allDealsQuery.data?.deals.length??0} сделок на текущей странице.
+      <p>{visibleDeals?"Показано "+visibleDeals.deals.length+" сделок на текущей странице.":"Количество сделок ещё не подтверждено."}
         {dealSearch?" Совпадения ищутся во всех воронках; действуют выбранные фильтры клиента и статуса.":" Это общий список, независимо от выбранной доски; полный итог не подменяется размером страницы."}</p>
-      <QueryNotice query={allDealsQuery}/>
-      {allDealsQuery.data&&orderDealPage(allDealsQuery.data.deals,dealPageOrder).map(deal=>{
+      <QueryNotice query={{...allDealsQuery,stale:allDealsQuery.stale&&!allDealsQuery.error}}/>
+      {visibleDeals&&orderDealPage(visibleDeals.deals,dealPageOrder).map(deal=>{
         const pipeline=pipelines.find(p=>p.pipelineId===deal.stage?.pipelineId);
         const stage=pipeline?.stages.find(s=>s.stageId===deal.stage?.stageId);
         return <Card key={deal.dealId} title={deal.name}>
@@ -769,12 +773,12 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
           <p>Воронка: {pipeline?.name??deal.stage?.pipelineId??"неизвестна"} · Этап: {stage?.name??deal.stage?.stageId??"неизвестен"}</p>
           {pipeline&&<Button variant="secondary" onClick={()=>selectPipeline(pipeline.pipelineId)}>Открыть воронку</Button>}
           <p>Ответственный: {ownerLabel(deal.owner,ownerChoices)}</p>
-          <p>Клиент: <AccountPageName accountId={deal.accountId} name={allDealsQuery.data?.accountNames[deal.accountId]}/></p>
+          <p>Клиент: <AccountPageName accountId={deal.accountId} name={visibleDeals.accountNames[deal.accountId]}/></p>
           <p>{moneyText(deal.amount,currencyDefinitions)} · {percentText(deal.probabilityBasisPoints)}%</p>
           {deal.status===DealStatus.OPEN&&<p>{probabilitySourceText(deal.probabilitySource)} · {forecastCategoryText(deal.forecastCategory)}</p>}
           <p>{dealStatusText(deal.status)} · версия {deal.version.toString()}</p>
           {expandedDeal!==deal.dealId&&<DealActions variant="list"
-            capabilities={allDealsQuery.data?.dealCapabilities.find(p=>p.dealId===deal.dealId)?.capabilities}
+            capabilities={visibleDeals.dealCapabilities.find(p=>p.dealId===deal.dealId)?.capabilities}
             onEdit={()=>void open(deal.dealId,"edit")} onClose={()=>void open(deal.dealId,"close")}
             onReopen={()=>void open(deal.dealId,"reopen")}/>}
           {expandedDeal===deal.dealId&&<DealDetails currencies={currencyDefinitions} pipelines={pipelines} choices={ownerChoices}
@@ -785,11 +789,11 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
              onReopen={()=>void open(deal.dealId,"reopen")}/>}
         </Card>;
       })}
-      {!allDealsQuery.busy&&allDealsQuery.data?.deals.length===0&&
+      {!allDealsQuery.busy&&visibleDeals?.deals.length===0&&
         <p>{dealSearch?"Сделки по запросу не найдены.":accountId?"У клиента нет сделок для выбранного статуса.":"Сделок для выбранного статуса пока нет."}</p>}
-      {allDealsQuery.data?.pageInfo?.nextPageToken&&
+      {visibleDeals?.pageInfo?.nextPageToken&&
         <Button variant="secondary" disabled={allDealsQuery.busy}
-          onClick={()=>setAllDealsCursor(allDealsQuery.data?.pageInfo?.nextPageToken??"")}>
+          onClick={()=>setAllDealsCursor(visibleDeals.pageInfo?.nextPageToken??"")}>
           Следующие сделки
         </Button>}
       {allDealsCursor&&<Button variant="secondary" disabled={allDealsQuery.busy}
@@ -825,9 +829,9 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       <div className={styles.board} role="region"
         aria-label="Kanban — этапы и сделки" tabIndex={0}>
       {columns.map(stage=>{
-        const boardPage=query.data?.find(entry=>entry.stageId===stage.stageId);
+        const boardPage=visibleBoard?.find(entry=>entry.stageId===stage.stageId);
         const source=columns.find(s=>s.stageId===draggingDeal?.stageId);
-        const acceptsDrop=!bulk.busy&&!!draggingDeal&&draggingDeal.pipelineId===activePipeline.pipelineId&&
+        const acceptsDrop=!query.busy&&!query.error&&!bulk.busy&&!!draggingDeal&&draggingDeal.pipelineId===activePipeline.pipelineId&&
           !activePipeline.archived&&!stage.archived&&!!source&&
           (stage.ordinal>source.ordinal&&(source.rules?.forwardMode!==PipelineStageForwardMode.NEXT_ACTIVE||
             columns.find(s=>!s.archived&&s.ordinal>source.ordinal)?.stageId===stage.stageId)||
@@ -924,7 +928,7 @@ export function SalesScreen({initialAccountId="",initialSearch="",initialViewId=
       })}
       </div>
     </>}
-    {activePipeline&&!query.busy&&query.data?.every(entry=>entry.totalCount===0n)&&<p>В выбранной воронке сделок пока нет.</p>}
+    {activePipeline&&!query.busy&&visibleBoard?.every(entry=>entry.totalCount===0n)&&<p>В выбранной воронке сделок пока нет.</p>}
 
     <RecordPanel open={pipelineEditor!==null} dirty={pipelineDirty}
       title={pipelineCloneSource?"Копирование воронки":pipelineEditor==="new"?"Новая воронка":"Настройка воронки"}
