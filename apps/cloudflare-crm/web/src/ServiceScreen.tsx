@@ -22,11 +22,10 @@ import {allMembers,humanMember} from "./memberCatalog";
 import {allTeams} from "./teamCatalog";
 import {allPages} from "./projectFields";
 import {ownerChoices,ownerLabel} from "./ownerCatalog";
-import {taskHref,knowledgeRevisionHref} from "./routes";
+import {taskHref,knowledgeRevisionHref,serviceHref,emptyServiceFilters,serviceCaseStatuses as statuses,serviceCasePriorities as priorities} from "./routes";
+import type {ServiceFilters} from "./routes";
 import {CaseCommercialSource} from "./CaseCommercialSource";
 
-const statuses=[CaseStatus.OPEN,CaseStatus.IN_PROGRESS,CaseStatus.RESOLVED] as const;
-const priorities=[CasePriority.LOW,CasePriority.NORMAL,CasePriority.HIGH,CasePriority.URGENT] as const;
 const eventLabels:Readonly<Record<string,string>>={
   create:"Создание",assign:"Назначение",priority:"Приоритет",start:"В работу",
   resolve:"Решение",reopen:"Повторное открытие",note:"Внутренняя заметка",commercial_correction:"Коррекция договорной привязки",
@@ -52,19 +51,14 @@ async function allQueues(signal:AbortSignal) {
 type CaseEditor={kind:"create";id:string}|{kind:"assign"|"priority"|"start"|"resolve"|"reopen"|"note"|"commercial_correction";record:Case};
 type QueueEditor={kind:"create";id:string}|{kind:"update";queue:SupportQueue};
 
-export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCaseId=""}:{
-  initialPartyId?:string;initialAccountId?:string;focusedCaseId?:string;
+export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCaseId="",filters=emptyServiceFilters}:{
+  initialPartyId?:string;initialAccountId?:string;focusedCaseId?:string;filters?:ServiceFilters;
 }={}) {
-  const [cursor,setCursor]=useState("");
+  const {cursor,queueId:queueFilter,status:statusFilter,priority:priorityFilter,teamId:teamFilter,assigneeIdentity:assigneeFilter}=filters;
   const [eventCursor,setEventCursor]=useState("");
   const [publicReplyRevision,setPublicReplyRevision]=useState(0);
   const [focused,setFocused]=useState(focusedCaseId);
   useEffect(()=>{setFocused(focusedCaseId);setEventCursor("");},[focusedCaseId,initialPartyId,initialAccountId]);
-  const [queueFilter,setQueueFilter]=useState("");
-  const [statusFilter,setStatusFilter]=useState("");
-  const [priorityFilter,setPriorityFilter]=useState("");
-  const [teamFilter,setTeamFilter]=useState("");
-  const [assigneeFilter,setAssigneeFilter]=useState("");
   const [editor,setEditor]=useState<CaseEditor>();
   const [createAccount,setCreateAccount]=useState(initialAccountId);
   const [queueEditor,setQueueEditor]=useState<QueueEditor>();
@@ -112,15 +106,21 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
   const open=(next:CaseEditor)=>{caseMutation.changed();if(next.kind==="create")setCreateAccount(initialAccountId);setEditor(next);};
   const openQueue=(next:QueueEditor)=>{queueMutation.changed();setQueueEditor(next);};
   const focus=(id:string)=>{setFocused(id);setEventCursor("");};
-  const openRecord=(id:string)=>{navigateTo("#service?caseId="+encodeURIComponent(id));};
+  const scopedHref=(patch:Partial<ServiceFilters>&{caseId?:string}={})=>serviceHref({
+    partyId:initialPartyId,accountId:initialAccountId,caseId:focusedCaseId,...filters,...patch
+  });
+  const openRecord=(id:string)=>{navigateTo(scopedHref({caseId:id}));};
   const closeRecord=()=>{
-    if(focusedCaseId){navigateTo("#service");return;}
+    if(focusedCaseId){navigateTo(scopedHref({caseId:""}));return;}
     focus("");
   };
-  const filter=(setter:(value:string)=>void,value:string)=>{setCursor("");setter(value);};
+  const filter=(field:Exclude<keyof ServiceFilters,"cursor">,value:string)=>{
+    navigateTo(scopedHref({[field]:value,cursor:""}));
+  };
   const teamName=(id:string)=>catalog.teams.find(t=>t.teamId===id)?.name??id;
   const queueName=(id:string)=>catalog.queues.find(q=>q.queueId===id)?.name??id;
-  const record=detail.data?.record;
+  const record=!detail.error&&detail.data?.record?.caseId===focused?detail.data?.record:undefined;
+  const list=query.error?undefined:query.data;
   return <div className={styles.screen}>
     <PageHeader title="Обращения" description="Ручной приём и внутренняя работа с обращениями клиентов."
       actions={canWrite&&<Button disabled={locked||!eligibleQueue} onClick={()=>open({kind:"create",id:newId()})}>Новое обращение</Button>}/>
@@ -130,7 +130,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
       {canWrite&&<Button disabled={locked} onClick={()=>openQueue({kind:"create",id:newId()})}>Новая очередь</Button>}
       {catalog.queues.map(q=><div key={q.queueId}>
         <strong>{q.name}</strong>{" · "}{teamName(q.teamId)}{" · "}{q.active?"Активна":"Неактивна"}{" · "}
-        <Button variant="secondary" onClick={()=>filter(setQueueFilter,q.queueId)}>Обращения очереди</Button>{" "}
+        <Button variant="secondary" onClick={()=>filter("queueId",q.queueId)}>Обращения очереди</Button>{" "}
         {canWrite&&<Button variant="secondary" disabled={locked} onClick={()=>openQueue({kind:"update",queue:q})}>Изменить очередь</Button>}
       </div>)}
       {!queues.busy&&!catalog.queues.length&&<p>Нет очередей поддержки.</p>}
@@ -142,42 +142,43 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
     <ServiceAnalytics queues={catalog.queues} members={catalog.members} partyId={initialPartyId} accountId={initialAccountId}/>
     <Card title="Фильтры обращений">
       <FormGrid>
-        <SelectField label="Очередь" value={queueFilter} onChange={e=>filter(setQueueFilter,e.target.value)}>
+        <SelectField label="Очередь" value={queueFilter} onChange={e=>filter("queueId",e.target.value)}>
           <option value="">Все очереди</option>
           {catalog.queues.map(q=><option key={q.queueId} value={q.queueId}>{q.name}</option>)}
         </SelectField>
-        <SelectField label="Статус" value={statusFilter} onChange={e=>filter(setStatusFilter,e.target.value)}>
+        <SelectField label="Статус" value={statusFilter} onChange={e=>filter("status",e.target.value)}>
           <option value="">Все статусы</option>
           {statuses.map(s=><option key={s} value={s}>{statusLabels[s]}</option>)}
         </SelectField>
-        <SelectField label="Приоритет" value={priorityFilter} onChange={e=>filter(setPriorityFilter,e.target.value)}>
+        <SelectField label="Приоритет" value={priorityFilter} onChange={e=>filter("priority",e.target.value)}>
           <option value="">Все приоритеты</option>
           {priorities.map(p=><option key={p} value={p}>{priorityLabels[p]}</option>)}
         </SelectField>
-        <SelectField label="Команда" value={teamFilter} onChange={e=>filter(setTeamFilter,e.target.value)}>
+        <SelectField label="Команда" value={teamFilter} onChange={e=>filter("teamId",e.target.value)}>
           <option value="">Все команды</option>
           {catalog.teams.map(t=><option key={t.teamId} value={t.teamId}>{t.name}</option>)}
         </SelectField>
-        <SelectField label="Ответственный" value={assigneeFilter} onChange={e=>filter(setAssigneeFilter,e.target.value)}>
+        <SelectField label="Ответственный" value={assigneeFilter} onChange={e=>filter("assigneeIdentity",e.target.value)}>
           <option value="">Все ответственные</option>
           {catalog.members.filter(m=>humanMember(m.email)).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
         </SelectField>
       </FormGrid>
     </Card>
-    <QueryNotice query={query}/>
-    {query.data?.cases.map(c=><Card key={c.caseId} title={c.subject}>
+    <QueryNotice query={query.error?{...query,stale:false}:query}/>
+    {list?.cases.map(c=><Card key={c.caseId} title={c.subject}>
       <p>{statusLabels[c.status]}{" · "}{priorityLabels[c.priority]}{" · "}{queueName(c.queueId)}</p>
       <p>{c.assigneeIdentity??teamName(c.teamId)}</p>
       <Button variant="secondary" onClick={()=>openRecord(c.caseId)}>Открыть обращение</Button>
     </Card>)}
-    {!query.busy&&!query.error&&query.data?.cases.length===0&&<p>Обращений нет.</p>}
-    <Paging next={query.data?.pageInfo?.nextPageToken??""} busy={query.busy}
-      onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.pageInfo?.nextPageToken??"")}/>
+    {!query.busy&&!query.error&&list?.cases.length===0&&<p>Обращений нет.</p>}
+    <Paging next={list?.pageInfo?.nextPageToken??""} busy={query.busy||locked}
+      onFirst={()=>navigateTo(scopedHref({cursor:""}))} onNext={()=>navigateTo(scopedHref({cursor:list?.pageInfo?.nextPageToken??""}))}/>
     {focused&&<Card title="Карточка обращения">
-      <QueryNotice query={detail}/>
+      <QueryNotice query={detail.error?{...detail,stale:false}:detail}/>
       {record&&<>
         <h3>{record.subject}</h3>
-        {!focusedCaseId&&<a href={"#service?caseId="+encodeURIComponent(record.caseId)}>Постоянная ссылка на обращение</a>}
+        <p>ID обращения: {record.caseId}</p>
+        {!focusedCaseId&&<a href={scopedHref({caseId:record.caseId})}>Постоянная ссылка на обращение</a>}
         <p>{record.description}</p>
         <p>Статус: {statusLabels[record.status]} · Приоритет: {priorityLabels[record.priority]}</p>
         <p>Очередь: {queueName(record.queueId)} · Команда: {teamName(record.teamId)} · Ответственный: {record.assigneeIdentity??"Не назначен"}</p>

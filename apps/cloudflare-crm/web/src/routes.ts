@@ -1,5 +1,5 @@
 import type {AccountStatus} from "@ultimate-crm/client/cloudflare";
-import {AutomationTrigger,SalesQuotaCadence,SalesScorecardAxis} from "@ultimate-crm/client/cloudflare";
+import {AutomationTrigger,CasePriority,CaseStatus,SalesQuotaCadence,SalesScorecardAxis} from "@ultimate-crm/client/cloudflare";
 import type {api} from "./api";
 import {inputDate,parseDate} from "./calendarInput";
 import {boundedInt,enumValue} from "./enumFields";
@@ -53,6 +53,10 @@ export function supportsTypoSearch(query:string,source:SearchSource):boolean {
 }
 export type AccountFilterStatus = AccountStatus.ACTIVE | AccountStatus.INACTIVE;
 export type AccountFilters = {search:string;status:AccountFilterStatus|null;cursor:string};
+export type ServiceFilters={queueId:string;status:string;priority:string;teamId:string;assigneeIdentity:string;cursor:string};
+export const emptyServiceFilters:ServiceFilters={queueId:"",status:"",priority:"",teamId:"",assigneeIdentity:"",cursor:""};
+export const serviceCaseStatuses=[CaseStatus.OPEN,CaseStatus.IN_PROGRESS,CaseStatus.RESOLVED] as const;
+export const serviceCasePriorities=[CasePriority.LOW,CasePriority.NORMAL,CasePriority.HIGH,CasePriority.URGENT] as const;
 export type ProjectView = "list"|"kanban"|"calendar"|"timeline";
 export type ProjectSelection = {projectId:string;selectedProjectId?:string;view:ProjectView;accountId:string;owner:string;search:string;day:string;status:string};
 export type FieldSelection = {workOrderId:string;appointmentId:string;tab:"orders"|"schedule"|"resources";accountId:string;day:string;mine:boolean};
@@ -68,7 +72,7 @@ export type Route =
   | {kind:"buyer-document";deliveryId:string;documentVersion:bigint}
   | {kind:"partner-portal";grantId:string;grantVersion:bigint}
   | {kind:"search";query:string;source?:SearchSource;cursor?:string;typos?:boolean}
-  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;automationSelection?:AutomationRunSelection;renewalId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;catalogSelection?:CatalogSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
+  | {kind:"section";screen:Section;partyId:string;accountId:string;interactionId?:string;automationSelection?:AutomationRunSelection;renewalId?:string;conversationId?:string;telegramEntryKey?:string;telegramInbox?:boolean;emailSelection?:EmailSelection;webChatSelection?:WebChatSelection;phoneSelection?:PhoneSelection;calendarSelection?:ExternalCalendarSelection;taskId?:string;dealId?:string;caseId?:string;serviceFilters?:ServiceFilters;contactPointId?:string;relationshipId?:string;search?:string;overdue?:boolean;viewId?:string;pipelineId?:string;assigneeEmail?:string;mine?:boolean;teamId?:string;owner?:string;reportId?:string;scorecard?:ScorecardFilters;documentSource?:{kind:CommercialSourceKind;id:string};documentSelection?:DocumentSelection;knowledgeSelection?:KnowledgeSelection;catalogSelection?:CatalogSelection;orderId?:string;contractId?:string;projectSelection?:ProjectSelection;fieldSelection?:FieldSelection}
   | {kind:"service-portal";grantId:string;caseId:string}
   | {kind:"not-found";path:string};
 
@@ -420,6 +424,21 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
        (mine!==null&&mine!=="1"))return {kind:"not-found",path:source};
     return {kind:"section",screen:"field-service",partyId:"",accountId,fieldSelection:{workOrderId,appointmentId,tab,accountId,day,mine:mine==="1"}};
   }
+  if(path==="service"){
+    const allowed=["caseId","partyId","accountId","queueId","status","priority","teamId","assigneeIdentity","cursor"];
+    const caseId=params.get("caseId")??"",partyId=params.get("partyId")??"",accountId=params.get("accountId")??"";
+    const queueId=params.get("queueId")??"",teamId=params.get("teamId")??"",cursor=params.get("cursor")??"";
+    const status=params.get("status")??"",priority=params.get("priority")??"",assigneeIdentity=params.get("assigneeIdentity")??"";
+    if([...params.keys()].some(key=>!allowed.includes(key)||params.getAll(key).length!==1)||
+       ["caseId","partyId","accountId","queueId","teamId","cursor"].some(key=>params.has(key)&&
+         (!validTeamId(params.get(key)??"")||/\p{Cc}/u.test(params.get(key)??"")))||
+       (status!==""&&!serviceCaseStatuses.some(value=>String(value)===status))||
+       (priority!==""&&!serviceCasePriorities.some(value=>String(value)===priority))||
+       assigneeIdentity.length>254||assigneeIdentity!==assigneeIdentity.trim()||/\p{Cc}/u.test(assigneeIdentity))
+      return {kind:"not-found",path:source};
+    return {kind:"section",screen:"service",partyId,accountId,...(caseId?{caseId}:{}),
+      serviceFilters:{queueId,status,priority,teamId,assigneeIdentity,cursor}};
+  }
   if(isSection(path)){
     const assignees=path==="tasks"?params.getAll("assigneeEmail"):[];
     const teamIds=path==="tasks"?params.getAll("teamId"):[];
@@ -442,10 +461,6 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const partyId=partyIds[0]??"";
     const accountIds=params.getAll("accountId");
     const accountId=accountIds[0]??"";
-    const caseIds=path==="service"?params.getAll("caseId"):[];
-    const caseId=caseIds[0]??"";
-    const serviceQueryInvalid=path==="service"&&[...params.keys()].some(key=>
-      !["caseId","partyId","accountId"].includes(key));
     const renewalIds=path==="customer-success"?params.getAll("renewalId"):[];
     const renewalId=renewalIds[0]??"";
     const customerSuccessQueryInvalid=path==="customer-success"&&
@@ -458,11 +473,8 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
     const invalidQualityParams=partyScopedSection&&[...params.keys()].some(key=>key!=="partyId");
     const invalidQualityParty=partyScopedSection&&partyIds.length>0&&(!partyId||partyId.length>128||
       partyId.includes("/")||partyId.includes(String.fromCharCode(92))||partyId==="."||partyId===".."||partyId.includes("%"));
-    if(accountIds.length>1||partyIds.length>1||invalidQualityParams||invalidQualityParty||caseIds.length>1||serviceQueryInvalid||
-       customerSuccessQueryInvalid||invalidCustomerSuccessAccount||
-       (path!=="service"&&params.has("caseId"))||
-       (path==="service"&&((caseIds.length>0&&!validTeamId(caseId))||
-         (partyIds.length>0&&!validTeamId(partyId))||(accountIds.length>0&&!validTeamId(accountId))))||
+    if(accountIds.length>1||partyIds.length>1||invalidQualityParams||invalidQualityParty||
+       customerSuccessQueryInvalid||invalidCustomerSuccessAccount||params.has("caseId")||
        ids.length>1||deals.length>1||searches.length>1||
        overdueValues.length>1||overdueValues.some(value=>value!=="1")||
        (taskId&&overdueValues.length>0)||assignees.length>1||mineFlags.length>1||
@@ -479,7 +491,7 @@ export function parseRoute(hash:string,allowedStatuses:readonly AccountFilterSta
          id.length>128||id.includes("/")||id.includes("\\")||id==="."||id===".."||id.includes("%")))
       return {kind:"not-found",path:source};
     return {kind:"section",screen:path,partyId,
-      accountId,...(renewalId?{renewalId}:{}),...(caseId?{caseId}:{}),...(taskId?{taskId}:{}),...(dealId?{dealId}:{}),
+      accountId,...(renewalId?{renewalId}:{}),...(taskId?{taskId}:{}),...(dealId?{dealId}:{}),
       ...(contactPointId?{contactPointId}:{}),...(relationshipId?{relationshipId}:{}),
       ...(searches[0]?{search:searches[0]}:{}),
       ...(overdueValues.length?{overdue:true}:{}),
@@ -549,11 +561,14 @@ export function reviewHref(partyId:string):string {
 export function qualityHref(partyId:string):string {
   return "#quality?"+new URLSearchParams({partyId}).toString();
 }
-export function serviceHref(opts:{caseId?:string;partyId?:string;accountId?:string}={}):string {
+export function serviceHref(opts:Partial<ServiceFilters>&{caseId?:string;partyId?:string;accountId?:string}={}):string {
   const params=new URLSearchParams();
   if(opts.caseId)params.set("caseId",opts.caseId);
   if(opts.partyId)params.set("partyId",opts.partyId);
   if(opts.accountId)params.set("accountId",opts.accountId);
+  for(const field of ["queueId","status","priority","teamId","assigneeIdentity","cursor"] as const){
+    const value=opts[field];if(value)params.set(field,value);
+  }
   const query=params.toString();
   return "#service"+(query?"?"+query:"");
 }
