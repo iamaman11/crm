@@ -1990,8 +1990,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.attemptCount),[1n,1n]);
    assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.dependsOnTaskIds),serialPlan.body.hypotheticalEffects.map(node=>node.dependsOnTaskIds));
    const edges=await sql("SELECT d.action_number,d.predecessor_number,d.predecessor_key FROM crm_activity_automation_action_dependencies d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? ORDER BY d.action_number,d.predecessor_number","tenant-a",serialRuleId);
-   assert.deepEqual(edges.map(edge=>[edge.action_number,edge.predecessor_number,edge.predecessor_key]),[[2,1,serialPlan.body.hypotheticalEffects[0]?.taskId]]);
-   assert.deepEqual(await sql("SELECT d.action_number FROM crm_activity_automation_action_dependencies d WHERE d.tenant=? AND d.predecessor_key=?","tenant-b",serialPlan.body.hypotheticalEffects[0]?.taskId),[]);
+   const primaryTask=serialPlan.body.hypotheticalEffects[0]?.taskId;
+   assert.ok(primaryTask);
+   assert.deepEqual(edges.map(edge=>[edge.action_number,edge.predecessor_number,edge.predecessor_key]),[[2,1,primaryTask]]);
+   assert.deepEqual(await sql("SELECT d.action_number FROM crm_activity_automation_action_dependencies d WHERE d.tenant=? AND d.predecessor_key=?","tenant-b",primaryTask),[]);
    assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.phase),[5,1]);
    assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.admissions.map(a=>a.runAttempt)),[[1n],[1n]]);
    assert.ok(beforeSecond.actionEvidence[0]?.confirmedRequestId);
