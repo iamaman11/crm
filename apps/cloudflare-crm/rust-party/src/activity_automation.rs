@@ -2034,8 +2034,16 @@ fn run_filter_bindings(principal: &access::Actor, filter: &RunFilter<'_>) -> Vec
         JsValue::from_str(filter.lookup_id),
         JsValue::from_str(filter.lookup_id),
         JsValue::from_str(filter.lookup_id),
-        JsValue::from_f64(if filter.needs_reconciliation { 1.0 } else { 0.0 }),
-        JsValue::from_f64(if filter.stopped_failures_only { 1.0 } else { 0.0 }),
+        JsValue::from_f64(if filter.needs_reconciliation {
+            1.0
+        } else {
+            0.0
+        }),
+        JsValue::from_f64(if filter.stopped_failures_only {
+            1.0
+        } else {
+            0.0
+        }),
     ]
 }
 
@@ -2757,7 +2765,10 @@ async fn stop_stale_overdue(
                 JsValue::from_str(context.tenant),
                 JsValue::from_str(&row.rule_id),
                 JsValue::from_str(&row.source_event_id),
-                row.lease_request_id.as_deref().map(JsValue::from_str).unwrap_or(JsValue::NULL),
+                row.lease_request_id
+                    .as_deref()
+                    .map(JsValue::from_str)
+                    .unwrap_or(JsValue::NULL),
                 JsValue::from_f64(row.lease_until_unix_millis as f64),
                 JsValue::from_f64(row.attempt_count as f64),
                 JsValue::from_f64(row.next_attempt_at_unix_millis as f64),
