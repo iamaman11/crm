@@ -1972,6 +1972,23 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await simulationCounts(),serialBefore);
    const serialRequest={ruleId:serialRuleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("serial-execute")};
    assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,viewer,serialRequest)).status,403);
+   // Fail the second effect before the owner's receipt; its Task must roll back.
+   await sql("CREATE TRIGGER fixture_fail_serial_receipt BEFORE INSERT ON crm_activity_task_receipts WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_number=2) BEGIN SELECT RAISE(ABORT,'fixture second receipt rollback'); END");
+   try{
+     assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,serialRequest)).status>=400);
+   }finally{await sql("DROP TRIGGER fixture_fail_serial_receipt");}
+   const beforeSecond=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:serialRuleId,interactionId:sourceId})).body.run;
+   assert.ok(beforeSecond);
+   assert.equal(beforeSecond.status,1);
+   assert.equal(beforeSecond.attemptCount,1n);
+   assert.ok(beforeSecond.actionEvidence[0]?.confirmedRequestId);
+   assert.equal(beforeSecond.actionEvidence[1]?.receiptObserved,false);
+   const secondTask=serialPlan.body.hypotheticalEffects[1]?.taskId;
+   assert.ok(secondTask);
+   assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",secondTask),[]);
+   const firstReceipt=beforeSecond.actionEvidence[0]?.confirmedRequestId;
+   // Advance the local fixture clock fence, preserving attempt count and errors.
+   await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",serialRuleId);
    // Lose the second confirmation after the original Task owner commits.
    // The first confirmation and both receipts must survive worker reload.
    await sql("CREATE TRIGGER fixture_fail_serial_confirmation BEFORE INSERT ON crm_activity_automation_action_confirmations WHEN NEW.action_number=2 BEGIN SELECT RAISE(ABORT,'fixture second confirmation unavailable'); END");
@@ -1981,7 +1998,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const partial=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:serialRuleId,interactionId:sourceId});
    assert.equal(partial.body.run?.status,1);
    assert.equal(partial.body.run?.actionEvidence.length,2);
-   assert.ok(partial.body.run?.actionEvidence[0]?.confirmedRequestId);
+   assert.equal(partial.body.run?.attemptCount,2n);
+   assert.equal(partial.body.run?.actionEvidence[0]?.confirmedRequestId,firstReceipt);
    assert.equal(partial.body.run?.actionEvidence[1]?.receiptObserved,true);
    assert.equal(partial.body.run?.actionEvidence[1]?.confirmedRequestId,"");
    const serialRecords=()=>sql("SELECT i.action_number,i.effect_key,r.original_request_id,t.state FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key JOIN crm_activity_task_records t ON t.tenant=i.tenant AND t.id=i.effect_key WHERE a.tenant=? AND a.rule_id=? ORDER BY i.action_number","tenant-a",serialRuleId);
@@ -1997,7 +2015,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.confirmedRequestId),serialActual.map(row=>row.original_request_id));
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,serialRequest)).body.receipt?.replayed,true);
    assert.deepEqual(await serialRecords(),serialActual);
-   console.log(JSON.stringify({event:"crm.native-w10-executable-serial",result:"PASS",effects:2,preview_parity:true,partial_confirmation_recovery:true,replay:true}));
+   console.log(JSON.stringify({event:"crm.native-w10-executable-serial",result:"PASS",effects:2,preview_parity:true,partial_confirmation_recovery:true,second_receipt_rollback:true,replay:true}));
 
    // Empty tenants must not delay a signed Deal/Task effect. Then turn
    // these local-only fixtures into active-rule tenants to cross a real page.

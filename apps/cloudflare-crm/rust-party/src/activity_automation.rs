@@ -2582,6 +2582,11 @@ async fn execute_claimed(
             context.now,
         )
         .await?;
+        // The acquired lease and action evidence must come from the same
+        // fresh run, not the snapshot observed before acquisition.
+        row = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
+            .await?
+            .ok_or_else(storage)?;
         for action in row.action_evidence()? {
             if action.confirmed_request_id.is_none() {
                 execute_serial_action(db, &row, &action, &context, anchor).await?;
@@ -2769,7 +2774,16 @@ async fn execute_claimed(
             if !has_receipt {
                 let code = task_failure_code(&error);
                 let kind = task_failure_kind(&error);
-                release_attempt(db, context.tenant, &row, context.request_id, &code, kind).await?;
+                release_attempt(
+                    db,
+                    context.tenant,
+                    &row,
+                    context.request_id,
+                    &code,
+                    kind,
+                    &row.task_id,
+                )
+                .await?;
             }
             return Err(error.connect(context.rpc_method, context.request_id));
         }
@@ -2782,6 +2796,7 @@ async fn execute_claimed(
                     context.request_id,
                     "AUTOMATION_TASK_OWNER_UNAVAILABLE",
                     "unknown",
+                    &row.task_id,
                 )
                 .await?;
             }
@@ -2888,7 +2903,16 @@ async fn execute_serial_action(
             if action.receipt_request_id.is_none() {
                 let code = task_failure_code(&error);
                 let kind = task_failure_kind(&error);
-                release_attempt(db, context.tenant, row, context.request_id, &code, kind).await?;
+                release_attempt(
+                    db,
+                    context.tenant,
+                    row,
+                    context.request_id,
+                    &code,
+                    kind,
+                    &action.effect_key,
+                )
+                .await?;
             }
             return Err(error.connect(context.rpc_method, context.request_id));
         }
@@ -2901,6 +2925,7 @@ async fn execute_serial_action(
                     context.request_id,
                     "AUTOMATION_TASK_OWNER_UNAVAILABLE",
                     "unknown",
+                    &action.effect_key,
                 )
                 .await?;
             }
@@ -4498,7 +4523,7 @@ async fn dispatch_tenant(
     Ok(summary)
 }
 
-// The D1 clock and exact request id fence the original Task INSERT.// The D1 clock and exact request id fence the original Task INSERT. A
+// The D1 clock and exact request id fence the original Task INSERT. A
 // crashed worker leaves a bounded lease; a later attempt cannot be written
 // by the expired worker even if its asynchronous D1 call resumes.
 async fn acquire_attempt(
@@ -4551,9 +4576,9 @@ async fn acquire_attempt(
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g",
             " WHERE g.tenant=crm_activity_automation_runs.tenant AND g.run_seq=crm_activity_automation_runs.seq",
             " AND g.gate_status<>'ready')",
-            " AND (additional_task_id<>'' OR NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
-            " WHERE t.tenant=crm_activity_automation_runs.tenant",
-            " AND t.key=crm_activity_automation_runs.task_id))"
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r",
+            " WHERE r.tenant=crm_activity_automation_runs.tenant",
+            " AND r.run_seq=crm_activity_automation_runs.seq)"
         ),
         &[
             JsValue::from_f64((now / 1_000_000) as f64),
@@ -4600,9 +4625,11 @@ async fn release_attempt(
     request_id: &str,
     error_code: &str,
     failure_kind: &str,
+    effect_key: &str,
 ) -> Result<(), ConnectError> {
     // A failed release leaves the original expiration + backoff intact.
-    // Never undo another attempt or mark a receipt-bearing run as failed.
+    // Never undo another attempt or mark an effect with an owner receipt as
+    // failed. A confirmed earlier effect does not block retry of a later one.
     let _write = bind(
         db,
         concat!(
@@ -4610,9 +4637,11 @@ async fn release_attempt(
             "last_error_code=?,failure_kind=?,next_attempt_at_unix_millis=unixepoch('now')*1000+(?<<(attempt_count-1))",
             " WHERE tenant=? AND rule_id=? AND source_event_id=? AND status='pending'",
             " AND lease_request_id=? AND cancel_request_id IS NULL",
-            " AND (additional_task_id<>'' OR NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
-            " WHERE t.tenant=crm_activity_automation_runs.tenant",
-            " AND t.key=crm_activity_automation_runs.task_id))"
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
+            " WHERE t.tenant=crm_activity_automation_runs.tenant AND t.key=?)",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r",
+            " WHERE r.tenant=crm_activity_automation_runs.tenant",
+            " AND r.run_seq=crm_activity_automation_runs.seq)"
         ),
         &[
             JsValue::from_str(error_code),
@@ -4622,6 +4651,7 @@ async fn release_attempt(
             JsValue::from_str(&row.rule_id),
             JsValue::from_str(&row.source_event_id),
             JsValue::from_str(request_id),
+            JsValue::from_str(effect_key),
         ],
     )
     .map_err(|_| storage())?
