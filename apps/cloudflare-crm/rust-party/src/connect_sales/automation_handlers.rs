@@ -1968,6 +1968,10 @@ impl AutomationV2Service {
                             .map(|admission| auto_wire::AutomationActionAdmission {
                                 run_attempt: admission.run_attempt,
                                 request_id: admission.request_id,
+                                failure_kind: admission.failure_kind,
+                                error_code: admission.error_code,
+                                failed_at_unix_millis: admission.failed_at_unix_millis,
+                                retry_not_before_unix_millis: admission.retry_not_before_unix_millis,
                                 ..Default::default()
                             })
                             .collect(),

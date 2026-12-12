@@ -2109,6 +2109,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await sql("SELECT d.action_number FROM crm_activity_automation_action_dependencies d WHERE d.tenant=? AND d.predecessor_key=?","tenant-b",primaryTask),[]);
    assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.phase),[5,1]);
    assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.admissions.map(a=>a.runAttempt)),[[1n],[1n]]);
+   assert.equal(beforeSecond.actionEvidence[0]?.admissions[0]?.failureKind,"");
+   const secondFailure=beforeSecond.actionEvidence[1]?.admissions[0];
+   assert.ok(secondFailure?.failureKind);assert.ok(secondFailure.errorCode);
+   assert.ok(secondFailure.failedAtUnixMillis>0n);
+   assert.equal(secondFailure.retryNotBeforeUnixMillis-secondFailure.failedAtUnixMillis,5000n);
    assert.ok(beforeSecond.actionEvidence[0]?.confirmedRequestId);
    assert.equal(beforeSecond.actionEvidence[1]?.receiptObserved,false);
    const secondTask=serialPlan.body.hypotheticalEffects[1]?.taskId;
@@ -2231,6 +2236,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(dagPartial.status,1);
    assert.deepEqual(dagPartial.actionEvidence.map(node=>node.phase),[5,5,1,2]);
    assert.deepEqual(dagPartial.actionEvidence.map(node=>node.attemptCount),[1n,1n,1n,0n]);
+   assert.deepEqual(dagPartial.actionEvidence.map(node=>node.admissions.filter(a=>a.failureKind).length),[0,0,1,0]);
+   const branchFailure=dagPartial.actionEvidence[2]!.admissions[0]!;
+   assert.equal(branchFailure.retryNotBeforeUnixMillis-branchFailure.failedAtUnixMillis,5000n);
    const dagPhysical=()=>sql("SELECT i.action_number,i.effect_key,r.original_request_id,t.state FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq LEFT JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key LEFT JOIN crm_activity_task_records t ON t.tenant=i.tenant AND t.id=i.effect_key WHERE a.tenant=? AND a.rule_id=? ORDER BY i.action_number","tenant-a",dagRuleId);
    const dagPartialPhysical=await dagPhysical();
    assert.equal(dagPartialPhysical.length,4);
@@ -2238,6 +2246,24 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    await assert.rejects(()=>sql("UPDATE crm_activity_automation_runs SET graph_task_intents_json='[]' WHERE tenant=? AND rule_id=?","tenant-a",dagRuleId),/AUTOMATION_ACTION_INTENT_IMMUTABLE/);
    assert.deepEqual(await sql("SELECT d.action_number FROM crm_activity_automation_action_dependencies_ready d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? AND d.action_number=4","tenant-a",dagRuleId),[]);
    assert.deepEqual(await sql("SELECT d.action_number FROM crm_activity_automation_action_admissions d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? AND d.action_number=4","tenant-a",dagRuleId),[]);
+   await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",dagRuleId);
+   await reloadAutomationWorker();
+   // A first failure of the join is still a first effect failure, even
+   // though this is already the second parent attempt.
+   await sql("CREATE TRIGGER fixture_fail_dag_join_receipt BEFORE INSERT ON crm_activity_task_receipts WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_number=4 AND a.rule_id LIKE 'w10-executable-diamond-%') BEGIN SELECT RAISE(ABORT,'fixture DAG join receipt rollback'); END");
+   try{assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,dagRequest)).status>=400);}
+   finally{await sql("DROP TRIGGER fixture_fail_dag_join_receipt");}
+   const joinPartial=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,dagRead)).body.run;
+   assert.ok(joinPartial);assert.equal(joinPartial.attemptCount,2n);
+   const joinFailure=joinPartial.actionEvidence[3]!.admissions[0]!;
+   assert.equal(joinFailure.runAttempt,2n);assert.ok(joinFailure.failureKind);
+   assert.equal(joinFailure.retryNotBeforeUnixMillis-joinFailure.failedAtUnixMillis,5000n);
+   assert.deepEqual(joinPartial.actionEvidence[2]?.admissions[0],branchFailure);
+   assert.deepEqual(joinPartial.actionEvidence.map(node=>node.admissions.filter(a=>a.failureKind).length),[0,0,1,1]);
+   const failures=await sql("SELECT f.action_number,f.run_attempt,f.failure_kind,f.error_code,f.failed_at_unix_millis,f.retry_not_before_unix_millis FROM crm_activity_automation_action_failures f JOIN crm_activity_automation_runs a ON a.tenant=f.tenant AND a.seq=f.run_seq WHERE a.tenant=? AND a.rule_id=? ORDER BY f.action_number,f.run_attempt","tenant-a",dagRuleId);
+   assert.deepEqual(failures.map(f=>[f.action_number,f.run_attempt]),[[3,1],[4,2]]);
+   assert.deepEqual(failures.map(f=>Number(f.retry_not_before_unix_millis)-Number(f.failed_at_unix_millis)),[5000,5000]);
+   await assert.rejects(()=>sql("UPDATE crm_activity_automation_action_failures SET error_code='tampered' WHERE tenant=? AND run_seq=(SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?)","tenant-a","tenant-a",dagRuleId),/AUTOMATION_ACTION_FAILURE_IMMUTABLE/);
    await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",dagRuleId);
    await reloadAutomationWorker();
    const dagRun=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,dagRequest);
@@ -2248,13 +2274,16 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(dagActual.map(row=>JSON.parse(String(row.state)).subject),dagEffects.map(node=>node.subject));
    assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.dependsOnTaskIds),dagEffects.map(node=>node.dependsOnTaskIds));
    assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.confirmedRequestId),dagActual.map(row=>row.original_request_id));
-   assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.attemptCount),[1n,1n,2n,1n]);
+   assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.attemptCount),[1n,1n,2n,2n]);
+   assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.admissions.filter(a=>a.failureKind).length),[0,0,1,1]);
+   assert.deepEqual(dagRun.body.run?.actionEvidence[3]?.admissions[0],joinFailure);
    assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.phase),[5,5,5,5]);
    assert.deepEqual(dagActual.slice(0,2),dagPartialPhysical.slice(0,2));
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,dagRead)).status,404);
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,dagRequest)).body.receipt?.replayed,true);
    assert.deepEqual(await dagPhysical(),dagActual);
    console.log(JSON.stringify({event:"crm.native-w10-executable-diamond",result:"PASS",effects:4,join_requires_both:true,branch_rollback:true,preview_parity:true,replay:true}));
+   console.log(JSON.stringify({event:"crm.native-w10-effect-backoff",result:"PASS",per_effect_exponent:true,immutable_failure_history:true,original_receipts:true,reload:true}));
 
    // An approval authorizes the entire immutable graph. A rejected gate has
    // no owner receipts; an approved graph can recover after a partial effect.

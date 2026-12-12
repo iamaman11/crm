@@ -932,3 +932,58 @@ WHEN EXISTS(
   WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.gate_status='ready')
 )
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_GATE_NOT_READY'); END;
+
+
+-- An effect failure is an immutable outcome of a specific admission, not
+-- a copy of the parent run's latest error on every node. The same D1 write
+-- that releases the parent lease journals the one unreceipted effect.
+CREATE TABLE crm_activity_automation_action_failures (
+ tenant TEXT NOT NULL,
+ run_seq INTEGER NOT NULL,
+ action_number INTEGER NOT NULL,
+ run_attempt INTEGER NOT NULL,
+ failure_kind TEXT NOT NULL CHECK(failure_kind IN ('rejected','retryable','unknown')),
+ error_code TEXT NOT NULL CHECK(length(error_code) BETWEEN 1 AND 120),
+ failed_at_unix_millis INTEGER NOT NULL CHECK(failed_at_unix_millis>0),
+ retry_not_before_unix_millis INTEGER NOT NULL CHECK(retry_not_before_unix_millis>=failed_at_unix_millis),
+ PRIMARY KEY(tenant,run_seq,action_number,run_attempt),
+ FOREIGN KEY(tenant,run_seq,action_number,run_attempt)
+  REFERENCES crm_activity_automation_action_admissions(tenant,run_seq,action_number,run_attempt)
+);
+CREATE TRIGGER crm_activity_automation_action_failure_guard
+BEFORE INSERT ON crm_activity_automation_action_failures
+WHEN NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_admissions d
+ JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq
+ JOIN crm_activity_automation_action_intents i ON i.tenant=d.tenant AND i.run_seq=d.run_seq AND i.action_number=d.action_number
+ WHERE d.tenant=NEW.tenant AND d.run_seq=NEW.run_seq AND d.action_number=NEW.action_number
+ AND d.run_attempt=NEW.run_attempt AND d.run_attempt=a.attempt_count AND d.request_id=a.lease_request_id
+ AND d.actor=a.lease_actor AND a.graph_task_intents_json<>'[]' AND a.status='pending'
+ AND a.cancel_request_id IS NULL AND a.source_stale=0 AND a.lease_until_unix_millis=0
+ AND a.failure_kind=NEW.failure_kind AND a.last_error_code=NEW.error_code
+ AND NEW.failed_at_unix_millis=unixepoch('now')*1000
+ AND NEW.retry_not_before_unix_millis=a.next_attempt_at_unix_millis
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_FAILURE_INVALID'); END;
+CREATE TRIGGER crm_activity_automation_action_failure_immutable
+BEFORE UPDATE ON crm_activity_automation_action_failures
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_FAILURE_IMMUTABLE'); END;
+CREATE TRIGGER crm_activity_automation_action_failure_retained
+BEFORE DELETE ON crm_activity_automation_action_failures
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_FAILURE_RETAINED'); END;
+CREATE TRIGGER crm_activity_automation_action_failure_release
+AFTER UPDATE ON crm_activity_automation_runs
+WHEN OLD.lease_until_unix_millis>0 AND NEW.lease_until_unix_millis=0
+ AND NEW.graph_task_intents_json<>'[]' AND NEW.status='pending'
+ AND NEW.cancel_request_id IS NULL AND NEW.source_stale=0 AND NEW.failure_kind<>''
+ AND NEW.next_attempt_at_unix_millis>=unixepoch('now')*1000
+BEGIN
+ INSERT INTO crm_activity_automation_action_failures
+ SELECT d.tenant,d.run_seq,d.action_number,d.run_attempt,NEW.failure_kind,NEW.last_error_code,
+ unixepoch('now')*1000,NEW.next_attempt_at_unix_millis
+ FROM crm_activity_automation_action_admissions d
+ JOIN crm_activity_automation_action_intents i ON i.tenant=d.tenant AND i.run_seq=d.run_seq AND i.action_number=d.action_number
+ WHERE d.tenant=NEW.tenant AND d.run_seq=NEW.seq AND d.run_attempt=NEW.attempt_count
+ AND d.request_id=NEW.lease_request_id AND d.actor=NEW.lease_actor
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key);
+END;

@@ -350,6 +350,10 @@ pub(super) enum ActionPhase {
 pub(super) struct ActionAdmissionRow {
     pub run_attempt: i64,
     pub request_id: String,
+    pub failure_kind: String,
+    pub error_code: String,
+    pub failed_at_unix_millis: i64,
+    pub retry_not_before_unix_millis: i64,
 }
 
 #[derive(Deserialize)]
@@ -410,6 +414,21 @@ impl RunRow {
                                     admission.run_attempt > 0
                                         && admission.run_attempt <= self.attempt_count
                                         && !admission.request_id.is_empty()
+                                        && (if admission.failure_kind.is_empty() {
+                                            admission.error_code.is_empty()
+                                                && admission.failed_at_unix_millis == 0
+                                                && admission.retry_not_before_unix_millis == 0
+                                        } else {
+                                            matches!(
+                                                admission.failure_kind.as_str(),
+                                                "rejected" | "retryable" | "unknown"
+                                            ) && !admission.error_code.is_empty()
+                                                && admission.failed_at_unix_millis > 0
+                                                && admission.retry_not_before_unix_millis
+                                                    >= admission.failed_at_unix_millis
+                                                && action.confirmed_request_id.as_deref()
+                                                    != Some(admission.request_id.as_str())
+                                        })
                                 })
                                 && action
                                     .admissions
@@ -1874,9 +1893,14 @@ const RUN_SELECT: &str = concat!(
     " (SELECT COUNT(*) FROM crm_activity_automation_action_admissions d WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number) END,",
     "'last_started_run_attempt',COALESCE((SELECT MAX(d.run_attempt) FROM crm_activity_automation_action_admissions d",
     " WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number),0),",
-    "'admissions',json((SELECT json_group_array(json_object('run_attempt',d.run_attempt,'request_id',d.request_id))",
-    " FROM (SELECT run_attempt,request_id FROM crm_activity_automation_action_admissions",
-    " WHERE tenant=e.tenant AND run_seq=e.run_seq AND action_number=e.action_number ORDER BY run_attempt) d)),",
+    "'admissions',json((SELECT json_group_array(json_object('run_attempt',d.run_attempt,'request_id',d.request_id,",
+    " 'failure_kind',d.failure_kind,'error_code',d.error_code,'failed_at_unix_millis',d.failed_at_unix_millis,",
+    " 'retry_not_before_unix_millis',d.retry_not_before_unix_millis)) FROM (",
+    " SELECT j.run_attempt,j.request_id,COALESCE(f.failure_kind,'') failure_kind,COALESCE(f.error_code,'') error_code,",
+    " COALESCE(f.failed_at_unix_millis,0) failed_at_unix_millis,COALESCE(f.retry_not_before_unix_millis,0) retry_not_before_unix_millis",
+    " FROM crm_activity_automation_action_admissions j LEFT JOIN crm_activity_automation_action_failures f",
+    " ON f.tenant=j.tenant AND f.run_seq=j.run_seq AND f.action_number=j.action_number AND f.run_attempt=j.run_attempt",
+    " WHERE j.tenant=e.tenant AND j.run_seq=e.run_seq AND j.action_number=e.action_number ORDER BY j.run_attempt) d)),",
     "'lease_request_id',e.lease_request_id,'lease_until_unix_millis',e.lease_until_unix_millis,",
     "'next_attempt_at_unix_millis',e.next_attempt_at_unix_millis,'due_anchor_millis',e.due_anchor_millis,",
     "'failure_kind',e.failure_kind,'last_error_code',e.last_error_code,",
@@ -4950,7 +4974,12 @@ async fn release_attempt(
         db,
         concat!(
             "UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,",
-            "last_error_code=?,failure_kind=?,next_attempt_at_unix_millis=unixepoch('now')*1000+(?<<(attempt_count-1))",
+            "last_error_code=?,failure_kind=?,next_attempt_at_unix_millis=unixepoch('now')*1000+(?<<max(0,CASE",
+            " WHEN graph_task_intents_json='[]' THEN attempt_count ELSE (SELECT COUNT(*)",
+            " FROM crm_activity_automation_action_admissions d JOIN crm_activity_automation_action_intents i",
+            " ON i.tenant=d.tenant AND i.run_seq=d.run_seq AND i.action_number=d.action_number",
+            " WHERE d.tenant=crm_activity_automation_runs.tenant AND d.run_seq=crm_activity_automation_runs.seq AND i.effect_key=?)",
+            " END-1))",
             " WHERE tenant=? AND rule_id=? AND source_event_id=? AND status='pending'",
             " AND lease_request_id=? AND cancel_request_id IS NULL",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t",
@@ -4963,6 +4992,7 @@ async fn release_attempt(
             JsValue::from_str(error_code),
             JsValue::from_str(failure_kind),
             JsValue::from_f64((row.retry_delay_seconds * 1000) as f64),
+            JsValue::from_str(effect_key),
             JsValue::from_str(tenant),
             JsValue::from_str(&row.rule_id),
             JsValue::from_str(&row.source_event_id),

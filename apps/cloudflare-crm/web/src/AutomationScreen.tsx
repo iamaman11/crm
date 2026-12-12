@@ -51,6 +51,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Открыть задачу действия":["Open action task","Otwórz zadanie działania"],
   "История допусков действия":["Action admission history","Historia dopuszczeń działania"],
   "Номер попытки запуска":["Run attempt number","Numer próby uruchomienia"],
+  "Ошибка действия":["Action error","Błąd działania"],
+  "Повтор не ранее":["Retry not before","Ponowienie nie wcześniej niż"],
   "Исполняемые действия отсутствуют":["No executable actions","Brak działań do wykonania"],
   "Шаблон действия":["Action template","Szablon działania"],
   "Повторно использовать действие":["Reuse action","Użyj ponownie działania"],
@@ -2259,6 +2261,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               {action.admissions.length>0&&<details><summary>{tr("История допусков действия")}</summary>
                 <ol>{action.admissions.map(admission=><li key={admission.runAttempt.toString()}>
                   {tr("Номер попытки запуска")}: {admission.runAttempt.toString()} · {admission.requestId}
+                  {admission.failureKind&&<p>{tr("Ошибка действия")}: {admission.failureKind} · {admission.errorCode}
+                    {admission.failureKind!=="rejected"&&admission.retryNotBeforeUnixMillis>0n&&<> · {tr("Повтор не ранее")}: {dateMillisText(Number(admission.retryNotBeforeUnixMillis))}</>}</p>}
                 </li>)}</ol>
               </details>}
             </li>)}</ol>}

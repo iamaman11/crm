@@ -468,6 +468,11 @@ enum AutomationActionPhase {
 message AutomationActionAdmission {
   int64 run_attempt = 1;
   string request_id = 2;
+  // Only an observed failure of this admission; empty is not proof of success.
+  string failure_kind = 3;
+  string error_code = 4;
+  int64 failed_at_unix_millis = 5;
+  int64 retry_not_before_unix_millis = 6;
 }
 message AutomationActionEvidence {
   int32 action_number = 1;
