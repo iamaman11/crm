@@ -701,6 +701,7 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
   await filters.getByLabel("Очередь",{exact:true}).selectOption(queueId);
   await filters.getByLabel("Статус",{exact:true}).selectOption(String(CaseStatus.OPEN));
   await filters.getByLabel("Приоритет",{exact:true}).selectOption(String(CasePriority.HIGH));
+  await filters.getByLabel("Команда",{exact:true}).selectOption(String(teamId));
   await filters.getByLabel("Ответственный",{exact:true}).selectOption(adminIdentity);
   const openFromList=page.locator("section").filter({has:page.getByRole("heading",{name:subject,exact:true})}).getByRole("button",{name:"Открыть обращение",exact:true});
   await expect(openFromList).toBeVisible();
@@ -710,9 +711,11 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
     assert.equal(route.get("partyId"),partyId);assert.equal(route.get("accountId"),accountId);
     assert.equal(route.get("queueId"),queueId);assert.equal(route.get("status"),String(CaseStatus.OPEN));
     assert.equal(route.get("priority"),String(CasePriority.HIGH));assert.equal(route.get("assigneeIdentity"),adminIdentity);
+    assert.equal(route.get("teamId"),teamId);
     await expect(filters.getByLabel("Очередь",{exact:true})).toHaveValue(queueId);
     await expect(filters.getByLabel("Статус",{exact:true})).toHaveValue(String(CaseStatus.OPEN));
     await expect(filters.getByLabel("Приоритет",{exact:true})).toHaveValue(String(CasePriority.HIGH));
+    await expect(filters.getByLabel("Команда",{exact:true})).toHaveValue(String(teamId));
     await expect(filters.getByLabel("Ответственный",{exact:true})).toHaveValue(adminIdentity);
     return route;
   };
@@ -741,9 +744,44 @@ export async function verifyBrowserServiceCases({page,sql,tenantA,partyId,accoun
   await openFromList.click();
   await expect(page.getByRole("heading",{name:"История обращения",exact:true})).toBeVisible();
   assert.equal((await assertFilters()).get("caseId"),caseId);
+  const listRegion=page.getByRole("region",{name:"Список обращений",exact:true});
+  const detailCard=page.locator("section").filter({has:page.getByRole("heading",{name:"Карточка обращения",exact:true})});
+  // Fail real signed owner reads independently. No retry before observing
+  // the failed UI, and no fabricated empty result or forced click.
+  const listPath="**"+fixtureRpcPath(c.listCases);
+  await page.route(listPath,route=>route.abort());
+  try{
+    await reloadDocument();
+    await expect(listRegion.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+    await expect(listRegion.getByRole("heading",{name:subject,exact:true})).toHaveCount(0);
+    await expect(listRegion.getByText("Обращений нет.",{exact:true})).toHaveCount(0);
+    await expect(detailCard.getByText("ID обращения: "+caseId,{exact:true})).toBeVisible();
+  }finally{await page.unroute(listPath);}
+  await listRegion.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+  await expect(listRegion.getByRole("heading",{name:subject,exact:true})).toBeVisible();
+  const detailPath="**"+fixtureRpcPath(c.getCase);
+  await page.route(detailPath,route=>route.abort());
+  try{
+    await reloadDocument();
+    await expect(detailCard.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+    await expect(detailCard.getByText("ID обращения: "+caseId,{exact:true})).toHaveCount(0);
+    await expect(detailCard.getByRole("button",{name:"Решить",exact:true})).toHaveCount(0);
+    await expect(listRegion.getByRole("heading",{name:subject,exact:true})).toBeVisible();
+  }finally{await page.unroute(detailPath);}
+  await detailCard.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+  await expect(detailCard.getByText("ID обращения: "+caseId,{exact:true})).toBeVisible();
+  assert.equal((await assertFilters()).get("caseId"),caseId);
+  await filters.getByRole("button",{name:"Сбросить фильтры обращений",exact:true}).click();
+  const reset=new URLSearchParams((page.url().split("#")[1]??"").split("?")[1]);
+  assert.equal(reset.get("caseId"),caseId);assert.equal(reset.get("accountId"),accountId);assert.equal(reset.get("partyId"),partyId);
+  for(const key of ["queueId","status","priority","teamId","assigneeIdentity","cursor"])assert.equal(reset.has(key),false);
+  await page.goBack();
+  await expect(page).toHaveURL(recordUrl);
+  assert.equal((await assertFilters()).get("caseId"),caseId);
+  await expect(detailCard.getByText("ID обращения: "+caseId,{exact:true})).toBeVisible();
   assert.deepEqual(await sql("SELECT * FROM crm_support_cases WHERE tenant=? AND id=?",tenantA,caseId),navigationBefore);
   assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?",tenantA),navigationAudit);
-  checkpoint("W10C F17-01 Service original Case and scope/queue/status/priority/assignee across Back, Forward, close and reload; no write");
+  checkpoint("W10C F17-01 Service original Case and scope/queue/status/priority/team/assignee across Back, Forward, close, reload, failed read retry and reset; no write");
   await expect(page.getByText("Внутренняя заметка: Browser internal note "+runId,{exact:true})).toBeVisible();
   await expect(page.getByText("Browser resolution",{exact:true})).toBeVisible();
   await expect(page.getByText("Browser reopen",{exact:true})).toBeVisible();

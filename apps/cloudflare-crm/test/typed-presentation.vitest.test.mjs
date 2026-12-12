@@ -1,11 +1,11 @@
 import {test} from "vitest";
-import {SalesQuotaCadence,SalesScorecardAxis} from "@ultimate-crm/client/cloudflare";
+import {CasePriority,CaseStatus,SalesQuotaCadence,SalesScorecardAxis} from "@ultimate-crm/client/cloudflare";
 import assert from "node:assert/strict";
 import {currencyCatalog,minorUnits,decimalUnits,basisPoints,weightedMoneyText,moneyText,percentText} from "../web/src/money.ts";
 import {dateText,calendarDateText,numberText,exactDecimalText} from "../web/src/localeText.ts";
 import {inputDate,parseDate} from "../web/src/calendarInput.ts";
 import {panelFailureCode} from "../rust-party/test/ui-diagnostics.mts";
-import {parseRoute,serviceHref} from "../web/src/routes.ts";
+import {serviceHref,emptyServiceFilters} from "../web/src/routes.ts";
 
 const currencies=currencyCatalog([
   {currencyCode:"USD",minorUnitExponent:2},
@@ -136,17 +136,27 @@ test("Service Cases routes preserve focused case and Party/Account scope",()=>{
   const route=hash=>parseRoute(hash,[1,2]);
   const caseId="case-123",partyId="party-123",accountId="account-123";
   assert.equal(serviceHref(),"#service");
-  assert.deepEqual(route(serviceHref()),{kind:"section",screen:"service",partyId:"",accountId:""});
+  assert.deepEqual(route(serviceHref()),{kind:"section",screen:"service",partyId:"",accountId:"",serviceFilters:emptyServiceFilters});
   assert.equal(serviceHref({caseId}),"#service?caseId="+caseId);
   assert.deepEqual(route(serviceHref({caseId})),
-    {kind:"section",screen:"service",partyId:"",accountId:"",caseId});
+    {kind:"section",screen:"service",partyId:"",accountId:"",caseId,serviceFilters:emptyServiceFilters});
   assert.equal(serviceHref({partyId,accountId}),"#service?partyId="+partyId+"&accountId="+accountId);
   assert.deepEqual(route(serviceHref({partyId,accountId})),
-    {kind:"section",screen:"service",partyId,accountId});
+    {kind:"section",screen:"service",partyId,accountId,serviceFilters:emptyServiceFilters});
+  const filters={queueId:"queue-1",status:String(CaseStatus.OPEN),priority:String(CasePriority.HIGH),
+    teamId:"team-1",assigneeIdentity:"user+support@example.test",cursor:"case-page-25"};
+  const selected={caseId,partyId,accountId,...filters};
+  const hash=serviceHref(selected);
+  assert.deepEqual(route(hash),{kind:"section",screen:"service",caseId,partyId,accountId,serviceFilters:filters});
+  assert.equal(serviceHref({...selected,caseId:""}),serviceHref({partyId,accountId,...filters}));
   for(const invalid of [
     "#service?caseId=", "#service?caseId=a&caseId=b", "#service?partyId=a&partyId=b",
     "#service?accountId=a&accountId=b", "#service?caseId=a%2Fb", "#service?unknown=1",
-    "#parties?caseId=case-123",
+    "#parties?caseId=case-123",hash+"&cursor=other",hash+"&queueId=other",hash+"&teamId=other",
+    "#service?status=0","#service?status=01","#service?priority=99","#service?priority=1.0",
+    "#service?cursor=","#service?cursor=bad%2Fid","#service?teamId=bad%00id",
+    "#service?queueId="+("a".repeat(129)),"#service?assigneeIdentity="+("a".repeat(255)),
+    "#service?assigneeIdentity=%20user%40example.test",
   ]) assert.equal(route(invalid).kind,"not-found",invalid);
 });
 

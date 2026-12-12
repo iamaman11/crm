@@ -144,6 +144,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
       <FormGrid>
         <SelectField label="Очередь" value={queueFilter} onChange={e=>filter("queueId",e.target.value)}>
           <option value="">Все очереди</option>
+          {queueFilter&&!catalog.queues.some(q=>q.queueId===queueFilter)&&<option value={queueFilter}>Очередь не подтверждена: {queueFilter}</option>}
           {catalog.queues.map(q=><option key={q.queueId} value={q.queueId}>{q.name}</option>)}
         </SelectField>
         <SelectField label="Статус" value={statusFilter} onChange={e=>filter("status",e.target.value)}>
@@ -156,14 +157,19 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
         </SelectField>
         <SelectField label="Команда" value={teamFilter} onChange={e=>filter("teamId",e.target.value)}>
           <option value="">Все команды</option>
+          {teamFilter&&!catalog.teams.some(t=>t.teamId===teamFilter)&&<option value={teamFilter}>Команда не подтверждена: {teamFilter}</option>}
           {catalog.teams.map(t=><option key={t.teamId} value={t.teamId}>{t.name}</option>)}
         </SelectField>
         <SelectField label="Ответственный" value={assigneeFilter} onChange={e=>filter("assigneeIdentity",e.target.value)}>
           <option value="">Все ответственные</option>
+          {assigneeFilter&&!catalog.members.some(m=>humanMember(m.email)&&m.email===assigneeFilter)&&<option value={assigneeFilter}>Ответственный не подтверждён: {assigneeFilter}</option>}
           {catalog.members.filter(m=>humanMember(m.email)).map(m=><option key={m.email} value={m.email}>{m.email}</option>)}
         </SelectField>
       </FormGrid>
+      <Button variant="secondary" disabled={locked||!Object.values(filters).some(Boolean)}
+        onClick={()=>navigateTo(scopedHref(emptyServiceFilters))}>Сбросить фильтры обращений</Button>
     </Card>
+    <section aria-label="Список обращений">
     <QueryNotice query={query.error?{...query,stale:false}:query}/>
     {list?.cases.map(c=><Card key={c.caseId} title={c.subject}>
       <p>{statusLabels[c.status]}{" · "}{priorityLabels[c.priority]}{" · "}{queueName(c.queueId)}</p>
@@ -173,6 +179,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
     {!query.busy&&!query.error&&list?.cases.length===0&&<p>Обращений нет.</p>}
     <Paging next={list?.pageInfo?.nextPageToken??""} busy={query.busy||locked}
       onFirst={()=>navigateTo(scopedHref({cursor:""}))} onNext={()=>navigateTo(scopedHref({cursor:list?.pageInfo?.nextPageToken??""}))}/>
+    </section>
     {focused&&<Card title="Карточка обращения">
       <QueryNotice query={detail.error?{...detail,stale:false}:detail}/>
       {record&&<>
