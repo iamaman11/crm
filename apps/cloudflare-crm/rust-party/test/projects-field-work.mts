@@ -663,7 +663,12 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    const nextPeriod="2030-01-11";
    await periodInput.fill(nextPeriod);
    await expect(applyButton).toBeEnabled();
+   const periodResponse=ap.waitForResponse(response=>response.url().endsWith(fixtureRpcPath(p.changeProject))&&response.request().method()==="POST");
    await applyButton.click();
+   const appliedResponse=await periodResponse;
+   assert.equal(appliedResponse.status(),200);
+   const periodRequestId=appliedResponse.headers()["x-request-id"];
+   assert.ok(periodRequestId);
    const nextApplication=ap.getByText("ID шаблона: "+templateId+" · версия 2 · период "+nextPeriod,{exact:true});
    await expect(nextApplication).toBeVisible();
    const afterPeriod=(await fixtureRpc(dispatch,p.getProject,viewer,{projectId})).body.project;
@@ -676,8 +681,27 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    assert.equal(afterPeriod.milestones.length,beforePeriod.milestones.length+1);
    assert.equal(afterPeriod.workstreams.find(a=>a.workstreamId===instance.applicationId+".stream")?.title,"Stream");
    assert.equal(afterPeriod.milestones.find(a=>a.milestoneId===instance.applicationId+".m")?.workstreamId,instance.applicationId+".stream");
-   const nextHistory=(await fixtureRpc(dispatch,p.listProjectHistory,viewer,{projectId,page:{pageSize:25}})).body.entries[0];
-   assert.equal(nextHistory?.version,afterPeriod.version);assert.ok(nextHistory?.originalRequestId);
+   // History is ascending by version; consume owner-issued keyset tokens
+   // and prove the newly committed version rather than assuming newest-first.
+   let historyToken="",expectedHistoryVersion=1n;
+   const historyTokens=new Set<string>();
+   do{
+     const history=(await fixtureRpc(dispatch,p.listProjectHistory,viewer,{projectId,page:{pageSize:5,pageToken:historyToken}})).body;
+     assert.ok(history.entries.length>0&&history.entries.length<=5);
+     for(const entry of history.entries){
+       assert.equal(entry.version,expectedHistoryVersion++);
+       assert.ok(entry.version<=afterPeriod.version);
+       if(entry.version===afterPeriod.version){
+         assert.equal(entry.action,"apply_template");
+         assert.equal(entry.originalRequestId,periodRequestId);
+       }
+     }
+     historyToken=history.pageInfo?.nextPageToken??"";
+     if(historyToken){assert.ok(!historyTokens.has(historyToken));historyTokens.add(historyToken);}
+   }while(historyToken);
+   assert.equal(expectedHistoryVersion,afterPeriod.version+1n);
+   assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_projects_receipts WHERE resource_id=? AND version=? AND original_request_id=?",projectId,Number(afterPeriod.version),periodRequestId))[0]?.n),1);
+   assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit WHERE request_id=? AND action='projects.project.apply_template'",periodRequestId))[0]?.n),1);
    assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit"))[0]?.n)-Number(periodAudit[0]?.n),1);
    assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_projects_receipts"))[0]?.n)-Number(periodReceipts[0]?.n),1);
    await ap.reload();await expect(nextApplication).toBeVisible();
@@ -685,7 +709,7 @@ export async function verifyProjectsFieldWork({dispatch,sql,admin,viewer,tenantB
    await expect(applyButton).toBeDisabled();
    assert.deepEqual((await fixtureRpc(dispatch,p.getProject,viewer,{projectId})).body.project,afterPeriod);
    assert.equal(Number((await sql("SELECT count(*) AS n FROM crm_audit"))[0]?.n)-Number(periodAudit[0]?.n),1);
-   console.log(JSON.stringify({event:"crm.browser-w10c-repeatable-template-period",result:"PASS",source_sha:sourceSha,duplicate_across_revisions:true,new_period_expansion:true,one_version:true,one_receipt:true,one_audit:true,reload:true,automatic_expansion:false}));
+   console.log(JSON.stringify({event:"crm.browser-w10c-repeatable-template-period",result:"PASS",source_sha:sourceSha,duplicate_across_revisions:true,new_period_expansion:true,one_version:true,one_receipt:true,one_audit:true,ascending_history_keyset:true,reload:true,automatic_expansion:false}));
    await ap.getByRole("link",{name:"Настроить повторяющуюся задачу",exact:true}).click();
    await expect(ap.getByLabel("Событие запуска",{exact:true})).toHaveValue(String(AutomationTrigger.SCHEDULE_DUE));
    await expect(ap.getByLabel("Клиент для расписания",{exact:true})).toHaveValue(accountId);
