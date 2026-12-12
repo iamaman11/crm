@@ -22,9 +22,14 @@ export async function verifyBrowserPhoneChannels({page,viewerPage,foreignPage,ba
   await expect(page.getByText("Прочитано",{exact:true})).toBeVisible();
   await expect(page.getByText("Есть противоречивые события источника — требуется сверка.",{exact:true})).toBeVisible();
   await expect(page.getByText("Приём событий остановлен. История сохранена.",{exact:true})).toBeVisible();
-  await page.getByRole("button",{name:"История статусов",exact:true}).first().click();
-  await expect(page.getByText("Запоздалое событие",{exact:true})).toBeVisible();
-  await expect(page.getByText("Конфликт",{exact:true}).first()).toBeVisible();
+  // Wait for the exact deep-linked record, not a transient copy in the
+  // concurrently loaded timeline. The other SMS has a different history.
+  const foundSms=page.getByText(phoneBody,{exact:true}).locator(
+    "xpath=parent::div[preceding-sibling::h3[1][normalize-space(.)='Найденное сообщение']]");
+  await expect(foundSms).toHaveCount(1);
+  await foundSms.getByRole("button",{name:"История статусов",exact:true}).click();
+  await expect(foundSms.getByText("Запоздалое событие",{exact:true})).toBeVisible();
+  await expect(foundSms.getByText("Конфликт",{exact:true}).first()).toBeVisible();
   await reloadDocument();
   await expect(page.getByText(phoneBody,{exact:true})).toHaveCount(1);
   checkpoint("W9D SMS observed status history and reload");
