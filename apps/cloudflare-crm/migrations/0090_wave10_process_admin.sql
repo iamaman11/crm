@@ -722,55 +722,7 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND a.status='pending' AND a.condition_outcome='matched' AND a.cancel_request_id IS NULL
  AND a.source_stale=0 AND a.failure_kind<>'rejected'
  AND a.wait_released_at_unix_millis>=a.wait_until_unix_millis
- AND ((a.source_type='interaction_created' AND json_extract(v.state,'$.trigger')='interaction_created'
- AND a.manual_initiator_version>0 AND EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority x WHERE x.tenant=a.tenant AND x.run_seq=a.seq))
- OR (a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='deal_created'
- AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
- AND EXISTS(SELECT 1 FROM crm_sales_deal_events d WHERE d.tenant=a.tenant AND d.deal_id=a.source_id
- AND d.deal_version=a.source_version AND d.action='created'))
- OR (a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='deal_changed'
- AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
- AND a.source_deal_id<>'' AND a.source_deal_action<>'' AND a.source_deal_action<>'created'
- AND EXISTS(SELECT 1 FROM crm_sales_deal_events d WHERE d.tenant=a.tenant AND d.deal_id=a.source_deal_id
- AND d.deal_version=a.source_version AND d.action=a.source_deal_action))
- OR (a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='case_assignment_changed'
- AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
- AND a.source_case_id<>'' AND json_extract(i.intent_json,'$.deal_id') IS NULL
- AND EXISTS(SELECT 1 FROM crm_activity_automation_case_assignment_events d
- WHERE d.tenant=a.tenant AND d.case_id=a.source_case_id AND d.version=a.source_version
- AND d.account_id=json_extract(i.intent_json,'$.account_id')))
- OR (a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='task_assignment_changed'
- AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
- AND a.source_task_assignment_id<>'' AND json_extract(i.intent_json,'$.deal_id') IS NULL
- AND EXISTS(SELECT 1 FROM crm_activity_automation_task_assignment_events d
- WHERE d.tenant=a.tenant AND d.task_id=a.source_task_assignment_id AND d.version=a.source_version
- AND d.account_id=json_extract(i.intent_json,'$.account_id')))
- OR (a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='health_threshold_crossed'
- AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
- AND a.source_health_id<>'' AND a.source_health_previous_id<>'' AND json_extract(i.intent_json,'$.deal_id') IS NULL
- AND EXISTS(SELECT 1 FROM crm_activity_automation_health_threshold_events d
- WHERE d.tenant=a.tenant AND d.snapshot_id=a.source_health_id AND d.previous_snapshot_id=a.source_health_previous_id
- AND d.version=a.source_version AND d.account_id=json_extract(i.intent_json,'$.account_id')))
- OR (a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='schedule_due'
- AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
- AND a.source_schedule_millis>0 AND json_extract(i.intent_json,'$.deal_id') IS NULL
- AND EXISTS(SELECT 1 FROM crm_activity_automation_schedule_authority d
- WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.account_id=json_extract(i.intent_json,'$.account_id')))
- OR (a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='import_finished'
- AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
- AND a.source_import_job_id<>'' AND json_extract(i.intent_json,'$.deal_id') IS NULL
- AND EXISTS(SELECT 1 FROM crm_activity_automation_import_authority d
- WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.account_id=json_extract(i.intent_json,'$.account_id')))
- OR (a.source_type='task_overdue' AND json_extract(v.state,'$.trigger')='task_overdue'
- AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
- AND a.source_overdue_task_id<>'' AND a.source_overdue_episode>0
- AND EXISTS(SELECT 1 FROM crm_activity_automation_overdue_episodes t
- JOIN crm_activity_task_records src ON src.tenant=t.tenant AND src.id=t.id
- WHERE t.tenant=a.tenant AND t.id=a.source_overdue_task_id
- AND t.episode=a.source_overdue_episode AND t.due_nanos<=a.source_checked_at_unix_nanos
- AND src.account_id=json_extract(i.intent_json,'$.account_id')
- AND json_extract(i.intent_json,'$.deal_id') IS (SELECT json_extract(r.value,'$.resource_id')
- FROM json_each(t.state,'$.related_resources') r WHERE json_extract(r.value,'$.resource_type')='sales.deal' LIMIT 1))))
+ AND json_extract(v.state,'$.trigger') IN ('interaction_created','deal_created','deal_changed','case_assignment_changed','task_assignment_changed','health_threshold_crossed','schedule_due','import_finished','task_overdue')
  AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_eligible_owner x WHERE x.tenant=a.tenant AND x.run_seq=a.seq)
@@ -792,6 +744,154 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND (COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].due_after_seconds'),a.task_due_delay_seconds)=0 OR e.due_anchor_millis>0)
  AND json_extract(NEW.state,'$.reminder_at_unix_nanos') IS CASE WHEN COALESCE(json_extract(v.state,'$.reminder_after_seconds'),0)>0
  THEN e.due_anchor_millis*1000000+json_extract(v.state,'$.reminder_after_seconds')*1000000000 END)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
+
+-- Independent exact source proof; NULL must fail closed.
+CREATE TRIGGER crm_activity_automation_graph_source_interaction_created
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1
+ AND json_extract(v.state,'$.trigger')='interaction_created'
+ AND COALESCE((a.source_type='interaction_created' AND json_extract(v.state,'$.trigger')='interaction_created'
+ AND a.manual_initiator_version>0 AND EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority x WHERE x.tenant=a.tenant AND x.run_seq=a.seq)),0)=0)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
+
+-- Independent exact source proof; NULL must fail closed.
+CREATE TRIGGER crm_activity_automation_graph_source_deal_created
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1
+ AND json_extract(v.state,'$.trigger')='deal_created'
+ AND COALESCE((a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='deal_created'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND EXISTS(SELECT 1 FROM crm_sales_deal_events d WHERE d.tenant=a.tenant AND d.deal_id=a.source_id
+ AND d.deal_version=a.source_version AND d.action='created')),0)=0)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
+
+-- Independent exact source proof; NULL must fail closed.
+CREATE TRIGGER crm_activity_automation_graph_source_deal_changed
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1
+ AND json_extract(v.state,'$.trigger')='deal_changed'
+ AND COALESCE((a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='deal_changed'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND a.source_deal_id<>'' AND a.source_deal_action<>'' AND a.source_deal_action<>'created'
+ AND EXISTS(SELECT 1 FROM crm_sales_deal_events d WHERE d.tenant=a.tenant AND d.deal_id=a.source_deal_id
+ AND d.deal_version=a.source_version AND d.action=a.source_deal_action)),0)=0)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
+
+-- Independent exact source proof; NULL must fail closed.
+CREATE TRIGGER crm_activity_automation_graph_source_case_assignment_changed
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1
+ AND json_extract(v.state,'$.trigger')='case_assignment_changed'
+ AND COALESCE((a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='case_assignment_changed'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND a.source_case_id<>'' AND json_extract(i.intent_json,'$.deal_id') IS NULL
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_case_assignment_events d
+ WHERE d.tenant=a.tenant AND d.case_id=a.source_case_id AND d.version=a.source_version
+ AND d.account_id=json_extract(i.intent_json,'$.account_id'))),0)=0)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
+
+-- Independent exact source proof; NULL must fail closed.
+CREATE TRIGGER crm_activity_automation_graph_source_task_assignment_changed
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1
+ AND json_extract(v.state,'$.trigger')='task_assignment_changed'
+ AND COALESCE((a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='task_assignment_changed'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND a.source_task_assignment_id<>'' AND json_extract(i.intent_json,'$.deal_id') IS NULL
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_task_assignment_events d
+ WHERE d.tenant=a.tenant AND d.task_id=a.source_task_assignment_id AND d.version=a.source_version
+ AND d.account_id=json_extract(i.intent_json,'$.account_id'))),0)=0)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
+
+-- Independent exact source proof; NULL must fail closed.
+CREATE TRIGGER crm_activity_automation_graph_source_health_threshold_crossed
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1
+ AND json_extract(v.state,'$.trigger')='health_threshold_crossed'
+ AND COALESCE((a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='health_threshold_crossed'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND a.source_health_id<>'' AND a.source_health_previous_id<>'' AND json_extract(i.intent_json,'$.deal_id') IS NULL
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_health_threshold_events d
+ WHERE d.tenant=a.tenant AND d.snapshot_id=a.source_health_id AND d.previous_snapshot_id=a.source_health_previous_id
+ AND d.version=a.source_version AND d.account_id=json_extract(i.intent_json,'$.account_id'))),0)=0)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
+
+-- Independent exact source proof; NULL must fail closed.
+CREATE TRIGGER crm_activity_automation_graph_source_schedule_due
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1
+ AND json_extract(v.state,'$.trigger')='schedule_due'
+ AND COALESCE((a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='schedule_due'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND a.source_schedule_millis>0 AND json_extract(i.intent_json,'$.deal_id') IS NULL
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_schedule_authority d
+ WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.account_id=json_extract(i.intent_json,'$.account_id'))),0)=0)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
+
+-- Independent exact source proof; NULL must fail closed.
+CREATE TRIGGER crm_activity_automation_graph_source_import_finished
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1
+ AND json_extract(v.state,'$.trigger')='import_finished'
+ AND COALESCE((a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='import_finished'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND a.source_import_job_id<>'' AND json_extract(i.intent_json,'$.deal_id') IS NULL
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_import_authority d
+ WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.account_id=json_extract(i.intent_json,'$.account_id'))),0)=0)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
+
+-- Independent exact source proof; NULL must fail closed.
+CREATE TRIGGER crm_activity_automation_graph_source_task_overdue
+BEFORE INSERT ON crm_activity_task_records
+WHEN EXISTS(
+ SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1
+ AND json_extract(v.state,'$.trigger')='task_overdue'
+ AND COALESCE((a.source_type='task_overdue' AND json_extract(v.state,'$.trigger')='task_overdue'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND a.source_overdue_task_id<>'' AND a.source_overdue_episode>0
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_overdue_episodes t
+ JOIN crm_activity_task_records src ON src.tenant=t.tenant AND src.id=t.id
+ WHERE t.tenant=a.tenant AND t.id=a.source_overdue_task_id
+ AND t.episode=a.source_overdue_episode AND t.due_nanos<=a.source_checked_at_unix_nanos
+ AND src.account_id=json_extract(i.intent_json,'$.account_id')
+ AND json_extract(i.intent_json,'$.deal_id') IS (SELECT json_extract(r.value,'$.resource_id')
+ FROM json_each(t.state,'$.related_resources') r WHERE json_extract(r.value,'$.resource_type')='sales.deal' LIMIT 1))),0)=0)
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
 
 CREATE VIEW crm_activity_automation_reconcile_ready AS
