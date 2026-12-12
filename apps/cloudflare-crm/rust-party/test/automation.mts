@@ -1941,6 +1941,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const typedAction=typedActions[0];assert.ok(typedAction);
    assert.equal(typedAction.actionNumber,1);assert.equal(typedAction.kind,1);
    assert.equal(typedAction.taskId,decisionTaskId);assert.equal(typedAction.attemptCount,1n);
+   assert.equal(typedAction.dueAfterSeconds,900n);
+   assert.deepEqual(typedAction.dependsOnTaskIds,[]);
    assert.equal(typedAction.receiptObserved,true);
    assert.equal(typedAction.phase,5);
    assert.deepEqual(typedAction.admissions,[]);
@@ -2021,6 +2023,11 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const serialPlanV1=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:serialRuleId,version:1n,interactionId:sourceId});
    assert.equal(serialPlanV1.status,200,formatRpcFailure(serialPlanV1));
    assert.deepEqual(serialPlanV1.body.hypotheticalEffects,serialPlan.body.hypotheticalEffects);
+   const pinnedReadBefore=await simulationCounts();
+   const pinnedRead=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:serialRuleId,interactionId:sourceId})).body.run;
+   assert.ok(pinnedRead);
+   assert.deepEqual(pinnedRead.actionEvidence.map(node=>[node.taskId,node.dueAfterSeconds,node.dependsOnTaskIds]),serialPlanV1.body.hypotheticalEffects.map(node=>[node.taskId,node.dueAfterSeconds,node.dependsOnTaskIds]));
+   assert.deepEqual(await simulationCounts(),pinnedReadBefore);
    assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",secondTask),[]);
    // Advance the local fixture clock fence, preserving attempt count and errors.
    await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",serialRuleId);

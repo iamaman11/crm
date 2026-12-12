@@ -274,7 +274,6 @@ pub(super) struct RunRow {
     pub task_intent: String,
     additional_task_id: String,
     additional_task_intent: String,
-    additional_task_due_delay_seconds: i64,
     task_due_delay_seconds: i64,
     task_due_anchor_millis: i64,
     reminder_after_seconds: i64,
@@ -360,6 +359,7 @@ pub(super) struct ActionEvidenceRow {
     pub action_kind: String,
     pub effect_key: String,
     pub depends_on_task_ids: Vec<String>,
+    pub due_delay_seconds: i64,
     intent_json: String,
     attempt_count: i64,
     pub effect_attempt_count: i64,
@@ -388,14 +388,6 @@ impl ActionEvidenceRow {
 }
 
 impl RunRow {
-    pub(super) fn action_due_delay_seconds(&self, action: &ActionEvidenceRow) -> i64 {
-        if action.action_number == 1 {
-            self.task_due_delay_seconds
-        } else {
-            self.additional_task_due_delay_seconds
-        }
-    }
-
     pub(super) fn action_evidence(&self) -> Result<Vec<ActionEvidenceRow>, ConnectError> {
         let actions: Vec<ActionEvidenceRow> =
             serde_json::from_str(&self.action_evidence_json).map_err(|_| storage())?;
@@ -449,6 +441,7 @@ impl RunRow {
                             || action.confirmed_request_id.is_none())
                         && (if index == 0 {
                             action.effect_key == self.task_id
+                                && action.due_delay_seconds == self.task_due_delay_seconds
                                 && action.depends_on_task_ids.is_empty()
                                 && action.intent_json == self.task_intent
                                 && (self.status != "committed"
@@ -1836,10 +1829,6 @@ const RUN_SELECT: &str = concat!(
     "(SELECT json_object('outcome',e.outcome,'total_rows',e.total_rows,'succeeded_rows',e.succeeded_rows,'invalid_rows',e.invalid_rows,'checkpoint',e.checkpoint) FROM crm_activity_automation_import_results e WHERE e.tenant=a.tenant AND e.job_id=a.source_import_job_id AND e.version=a.source_version) AS import_result_json,",
     "a.source_overdue_task_id,a.source_overdue_episode,a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.manual_initiator_version,a.condition_evidence_json,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
     "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.additional_task_id,a.additional_task_intent,a.task_due_delay_seconds,a.task_due_anchor_millis,a.status,a.requested_by,",
-    "CASE WHEN a.additional_task_id='' THEN 0 ELSE COALESCE((SELECT",
-    " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$[0].due_after_seconds')",
-    " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
-    " AND v.rule_id=a.rule_id AND v.version=a.rule_version),a.task_due_delay_seconds) END AS additional_task_due_delay_seconds,",
     "COALESCE((SELECT json_extract(v.state,'$.reminder_after_seconds') FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) AS reminder_after_seconds,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_id') FROM crm_activity_automation_rule_versions v",
@@ -1856,6 +1845,10 @@ const RUN_SELECT: &str = concat!(
     " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY seq) h) AS step_history_json,",
     "(SELECT json_group_array(json_object('action_number',e.action_number,'action_kind',e.action_kind,",
     "'effect_key',e.effect_key,'intent_json',e.intent_json,'attempt_count',e.attempt_count,",
+    "'due_delay_seconds',CASE WHEN e.action_number=1 THEN a.task_due_delay_seconds ELSE COALESCE((SELECT",
+    " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
+    " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
+    " AND v.rule_id=a.rule_id AND v.version=a.rule_version),a.task_due_delay_seconds) END,",
     "'depends_on_task_ids',json((SELECT json_group_array(d.predecessor_key) FROM (",
     " SELECT predecessor_key FROM crm_activity_automation_action_dependencies",
     " WHERE tenant=e.tenant AND run_seq=e.run_seq AND action_number=e.action_number",
@@ -3048,7 +3041,7 @@ async fn execute_serial_action(
     if input.id != action.effect_key {
         return Err(storage());
     }
-    let due_delay_seconds = row.action_due_delay_seconds(action);
+    let due_delay_seconds = action.due_delay_seconds;
     if due_delay_seconds > 0 {
         input.due_at_unix_nanos = Some(
             crm_activities::automation::deadline_from_attempt(anchor, due_delay_seconds)

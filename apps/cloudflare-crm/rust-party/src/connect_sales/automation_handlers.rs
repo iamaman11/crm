@@ -1942,7 +1942,7 @@ impl AutomationV2Service {
                         confirmed.insert(action.effect_key.clone());
                     }
                     let intent = action.task_intent()?;
-                    let due_after_seconds = row.action_due_delay_seconds(&action);
+                    let due_after_seconds = action.due_delay_seconds;
                     evidence.push(auto_wire::AutomationActionEvidence {
                         action_number: action.action_number,
                         kind: auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK
