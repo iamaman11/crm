@@ -343,6 +343,7 @@ function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{proje
   const recordHeadings=useRef(new Map<string,HTMLHeadingElement>());
   const [draftObservation,setDraftObservation]=useState(newId);
   const [draftApplication,setDraftApplication]=useState(newId);
+  const [period,setPeriod]=useState("");
   const [draftTemplate,setDraftTemplate]=useState(newId);
   const templates=useQuery(useCallback(loadTemplates,[]));
   const history=useQuery(useCallback((signal:AbortSignal)=>api.projects.listProjectHistory({projectId:p.projectId,page:{pageSize:25,pageToken:historyCursor}},{signal}),[p.projectId,p.version,historyCursor]));
@@ -368,6 +369,7 @@ function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{proje
   const confirmedTemplates=!templates.busy&&!templates.error&&!templates.stale?templates.data:undefined;
   const template=confirmedTemplates?.find(t=>t.templateId===templateId);
   const templateReady=!!confirmedTemplates&&(!templateId||!!template);
+  const appliedPeriod=template&&period?p.applications.find(a=>a.templateId===template.templateId&&a.periodKey===period):undefined;
   const saveTemplate=(data:FormData)=>void mutation.runIntent(()=>{
     if(!templateReady)throw Error("Список шаблонов или выбранная редакция не подтверждены.");
     const target=template?.templateId??draftTemplate;
@@ -476,7 +478,7 @@ function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{proje
     </Card>
     <Card title="Повторяемые работы и шаблоны"><RecurringTasks project={p} admin={admin&&current} tasks={confirmedTasks} editable={editable&&current} busy={busy} onLink={(task,milestoneId)=>submit(()=>({case:"linkTask",value:{milestoneId,taskId:task.taskId,expectedTaskVersion:task.version}}))}/><QueryNotice query={templates}/>
       {p.applications.map(a=><AppliedTemplate key={a.applicationId} application={a}/>)}
-      {admin&&<SelectField label="Шаблон" value={templateId} disabled={!confirmedTemplates||busy} onChange={e=>{setTemplateId(e.target.value);mutation.changed();}}><option value="">Новый шаблон</option>{templateId&&!template&&<option value={templateId} disabled>Выбранная редакция не подтверждена</option>}{confirmedTemplates?.map(t=><option key={t.templateId} value={t.templateId}>{t.title} · v{t.version.toString()}{t.caseFields.length?" · тип рабочего дела":""}</option>)}</SelectField>}
+      {admin&&<SelectField label="Шаблон" value={templateId} disabled={!confirmedTemplates||busy} onChange={e=>{setTemplateId(e.target.value);setPeriod("");mutation.changed();}}><option value="">Новый шаблон</option>{templateId&&!template&&<option value={templateId} disabled>Выбранная редакция не подтверждена</option>}{confirmedTemplates?.map(t=><option key={t.templateId} value={t.templateId}>{t.title} · v{t.version.toString()}{t.caseFields.length?" · тип рабочего дела":""}</option>)}</SelectField>}
       {admin&&confirmedTemplates&&templateId&&!template&&<p>Выберите существующий шаблон или явно выберите новый.</p>}
       {admin&&templateReady&&<form key={(template?.templateId??draftTemplate)+"/"+(template?.version.toString()??"0")} onChange={mutation.changed} onSubmit={event=>saveTemplate(form(event))}><fieldset disabled={busy||p.milestones.length===0}>
         <TextField label="Название версии шаблона" name="title" required key={templateId} defaultValue={template?.title??p.details?.title??""}/>
@@ -484,12 +486,15 @@ function ProjectDetail({project:p,choices,admin,current,mutation,refresh}:{proje
         <CaseFieldEditor initial={template?.caseFields??[]} onChanged={mutation.changed}/>
         <Button type="submit">Опубликовать {template?"новую версию":"шаблон"}</Button>
       </fieldset></form>}
-      {editable&&template&&<form key={draftApplication+"/"+template.templateId+"/"+template.version.toString()} onChange={mutation.changed} onSubmit={onForm(data=>({case:"applyTemplate",value:{
-        templateId:template.templateId,templateVersion:template.version,periodKey:field(data,"period"),applicationId:draftApplication,caseValues:readCaseValues(template.caseFields,data)
-      }}),()=>setDraftApplication(newId()))}><fieldset disabled={busy||templates.busy||!!templates.error||template.caseFields.length>0&&(!!p.operationalCase||p.status!==ProjectStatus.PLANNED||p.workstreams.length>0||p.applications.length>0||p.records.length>0)}>
-        <TextField label={template.caseFields.length?"Дата регистрации рабочего дела":"Период выполнения"} name="period" type="date" required/>
+      {editable&&template&&<form key={draftApplication+"/"+template.templateId+"/"+template.version.toString()} onChange={mutation.changed} onSubmit={onForm(data=>{
+        const chosenPeriod=field(data,"period");
+        if(!chosenPeriod||p.applications.some(a=>a.templateId===template.templateId&&a.periodKey===chosenPeriod))throw Error("Шаблон уже применён на этот период или период не указан.");
+        return {case:"applyTemplate",value:{templateId:template.templateId,templateVersion:template.version,periodKey:chosenPeriod,applicationId:draftApplication,caseValues:readCaseValues(template.caseFields,data)}};
+      },()=>{setDraftApplication(newId());setPeriod("");})}><fieldset disabled={busy||templates.busy||!!templates.error||template.caseFields.length>0&&(!!p.operationalCase||p.status!==ProjectStatus.PLANNED||p.workstreams.length>0||p.applications.length>0||p.records.length>0)}>
+        <TextField label={template.caseFields.length?"Дата регистрации рабочего дела":"Период выполнения"} name="period" type="date" required value={period} onChange={e=>setPeriod(e.target.value)}/>
+        {appliedPeriod&&<p role="status">Шаблон уже применён на этот период · версия {appliedPeriod.templateVersion.toString()} · применение {appliedPeriod.applicationId}. Выберите другой период.</p>}
         <CaseIntake fields={template.caseFields}/>
-        <Button type="submit">{template.caseFields.length?"Зарегистрировать рабочее дело":"Применить выбранную версию"}</Button></fieldset>
+        <Button type="submit" disabled={!period||!!appliedPeriod}>{template.caseFields.length?"Зарегистрировать рабочее дело":"Применить выбранную версию"}</Button></fieldset>
         {template.caseFields.length>0&&(!!p.operationalCase||p.status!==ProjectStatus.PLANNED||p.workstreams.length>0||p.applications.length>0||p.records.length>0)&&<p>Для нового рабочего дела создайте пустой проект со статусом «План».</p>}
       </form>}
     </Card>
