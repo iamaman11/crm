@@ -1932,8 +1932,7 @@ impl AutomationV2Service {
                         ActionPhase::Confirmed => WirePhase::AUTOMATION_ACTION_PHASE_CONFIRMED,
                         ActionPhase::Stopped => WirePhase::AUTOMATION_ACTION_PHASE_STOPPED,
                     };
-                    dependencies_confirmed &=
-                        phase == WirePhase::AUTOMATION_ACTION_PHASE_CONFIRMED;
+                    dependencies_confirmed &= phase == WirePhase::AUTOMATION_ACTION_PHASE_CONFIRMED;
                     evidence.push(auto_wire::AutomationActionEvidence {
                         action_number: action.action_number,
                         kind: auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK
