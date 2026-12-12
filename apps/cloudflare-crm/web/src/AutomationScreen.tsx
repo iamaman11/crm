@@ -16,7 +16,7 @@ import {AccountPicker} from "./Pickers";
 const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Команда":["Team","Zespół"],
   "Граф черновика":["Draft graph","Graf wersji roboczej"],
-  "Публикация поддерживает до 16 задач с зависимостями для события взаимодействия без согласования. Для отдельного срока задайте положительный основной срок.":["Publication supports up to 16 dependent tasks for an interaction event without approval. Set a positive primary deadline to override a task deadline.","Publikacja obsługuje do 16 zadań z zależnościami dla zdarzenia interakcji bez zatwierdzenia. Aby ustawić osobny termin, podaj dodatni termin główny."],
+  "Публикация поддерживает до 16 задач с зависимостями для создания взаимодействия или сделки без согласования. Для отдельного срока задайте положительный основной срок.":["Publication supports up to 16 dependent tasks for an interaction or Deal creation event without approval. Set a positive primary deadline to override a task deadline.","Publikacja obsługuje do 16 zadań z zależnościami dla utworzenia interakcji lub transakcji bez zatwierdzenia. Aby ustawić osobny termin, podaj dodatni termin główny."],
   "В графе есть циклическая зависимость.":["The graph contains a dependency cycle.","Graf zawiera cykl zależności."],
   "Ключ действия повторяется.":["An action key is duplicated.","Klucz działania się powtarza."],
   "Зависимость отсутствует, повторяется или указывает на само действие.":["A dependency is missing, duplicated or self-referential.","Brak zależności, zależność powtórzona lub wskazuje na to samo działanie."],
@@ -598,7 +598,7 @@ function automationErrorLabel(code:string) {
     case "AUTOMATION_HYPOTHETICAL_GRAPH_CONFLICT":
       return "Не совмещайте сохранённый и пробный графы.";
     case "AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED":
-      return "Публикация поддерживает до 16 задач с зависимостями для события взаимодействия без согласования. Для отдельного срока задайте положительный основной срок.";
+      return "Публикация поддерживает до 16 задач с зависимостями для создания взаимодействия или сделки без согласования. Для отдельного срока задайте положительный основной срок.";
     case "ACTIVITIES_AUTOMATION_GROUP_SOURCE_INVALID":
       return "Исходная группа недоступна, несовместима или отличается от закреплённой версии.";
     case "ACTIVITIES_AUTOMATION_CONDITION_BUDGET_EXCEEDED":
@@ -1583,8 +1583,8 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 beginEdit(candidate,"edit",{...candidate,version:draft.currentPublishedVersion});
                 setDraftVersion(draft.draftVersion);
               }}>Перенести на текущую версию</Button>}{" "}
-              {candidate.draftActions.length>0&&<p>{tr("Публикация поддерживает до 16 задач с зависимостями для события взаимодействия без согласования. Для отдельного срока задайте положительный основной срок.")}</p>}
-              <Button disabled={pending||stale||(candidate.draftActions.length>0&&!(candidate.trigger===AutomationTrigger.INTERACTION_CREATED&&!candidate.approvalPolicy?.mode&&candidate.draftActions.length<=15&&candidate.draftActions.every(node=>node.dueAfterSeconds===0n||candidate.dueAfterSeconds>0n)))} onClick={()=>void ruleMutation.runIntent(()=>prepareMutation(
+              {candidate.draftActions.length>0&&<p>{tr("Публикация поддерживает до 16 задач с зависимостями для создания взаимодействия или сделки без согласования. Для отдельного срока задайте положительный основной срок.")}</p>}
+              <Button disabled={pending||stale||(candidate.draftActions.length>0&&!((candidate.trigger===AutomationTrigger.INTERACTION_CREATED||candidate.trigger===AutomationTrigger.DEAL_CREATED)&&!candidate.approvalPolicy?.mode&&candidate.draftActions.length<=15&&candidate.draftActions.every(node=>node.dueAfterSeconds===0n||candidate.dueAfterSeconds>0n)))} onClick={()=>void ruleMutation.runIntent(()=>prepareMutation(
                 api.automations.publishAutomationDraft,{ruleId:candidate.ruleId,draftVersion:draft.draftVersion,
                   precondition:{idempotencyKey:ruleMutation.key,...(draft.baseVersion>0n?{expectedVersion:draft.baseVersion}:{})}},
                 candidate.ruleId),async()=>{reset();await rules.reload();await drafts.reload();})}>
@@ -1811,7 +1811,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             onChange={e=>{setSubject(e.target.value);changedRule();}}/>
           <fieldset>
             <legend>{tr("Граф черновика")}</legend>
-            <p>{tr("Публикация поддерживает до 16 задач с зависимостями для события взаимодействия без согласования. Для отдельного срока задайте положительный основной срок.")}</p>
+            <p>{tr("Публикация поддерживает до 16 задач с зависимостями для создания взаимодействия или сделки без согласования. Для отдельного срока задайте положительный основной срок.")}</p>
             {draftActions.map((node,index)=><fieldset key={index}>
               <legend>{index+1}</legend>
               <TextField label={tr("Ключ действия")} value={node.key} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n));changedRule();}}/>

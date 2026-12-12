@@ -65,7 +65,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const graphNodes=[{key:"second",dependsOn:["first"],subject:"Second task"},{key:"first",dependsOn:["primary"],subject:"First task"}];
    // Graph drafts remain editable for event types that cannot yet execute them.
    // Interaction-created graphs are covered by the executable diamond below.
-   const graphSave={...save,candidate:{...candidate,trigger:AutomationTrigger.DEAL_CREATED,draftActions:graphNodes}};
+   const graphSave={...save,candidate:{...candidate,trigger:AutomationTrigger.TASK_OVERDUE,draftActions:graphNodes}};
    const v1=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,graphSave);
    assert.equal(v1.status,200,formatRpcFailure(v1));assert.equal(v1.body.draft?.draftVersion,1n);
    assert.deepEqual(v1.body.draft?.candidate?.draftActions.map(node=>node.key),["first","second"]);
@@ -2166,9 +2166,16 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const dagDueTask=(await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:dagOverdueTask})).body.task;
    assert.equal(dagDueTask?.dueAt?.seconds,pastDue);
    assert.equal(dagDueTask?.status,1);
+   const dagOverdueRuleId="w10-dag-overdue-"+suffix;
+   const dagOverdueRule={...baseRule,ruleId:dagOverdueRuleId,trigger:AutomationTrigger.TASK_OVERDUE,
+     conditions:{anyOf:[{allOf:[predicate]}]}};
+   const dagOverduePublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...dagOverdueRule,precondition:key("dag-overdue-rule")
+   });
+   assert.equal(dagOverduePublished.status,200,formatRpcFailure(dagOverduePublished));
    const dagOverdueBefore=await simulationCounts();
    const dagOverduePreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
-     ruleId:"automation-overdue-rule-"+suffix,version:2n,overdueTaskId:dagOverdueTask
+     ruleId:dagOverdueRuleId,version:1n,overdueTaskId:dagOverdueTask
    });
    assert.equal(dagOverduePreview.status,200,formatRpcFailure(dagOverduePreview));
    assert.equal(dagOverduePreview.body.actionPlanned,false);
@@ -2182,8 +2189,57 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      precondition:{...key("dag-overdue-restore"),expectedVersion:2n}
    });
    assert.equal(restoreDagDue.status,200,formatRpcFailure(restoreDagDue));
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...dagOverdueRule,enabled:false,precondition:{...key("dag-overdue-disable"),expectedVersion:1n}
+   })).status,200);
    console.log(JSON.stringify({event:"crm.native-w10-dag-overdue-cycle-guard",result:"PASS",additional_effect:true,preview_read_only:true,native_cron_no_recursive_run:true,reload:true}));
 
+
+   // A Deal-created graph must be claimed by the existing native scheduler,
+   // with the exact same immutable effect IDs as the read-only preview.
+   const scheduledDagId="w10-scheduled-dag-"+suffix;
+   const scheduledDag={...baseRule,ruleId:scheduledDagId,trigger:AutomationTrigger.DEAL_CREATED,
+     dueAfterSeconds:600n,conditions:{anyOf:[{allOf:[predicate]}]},
+     draftActions:[{key:"follow-up",dependsOn:["primary"],subject:"Scheduled DAG follow-up "+suffix,dueAfterSeconds:1200n}]};
+   const scheduledDraft=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{
+     candidate:scheduledDag,baseVersion:0n,precondition:key("scheduled-dag-save")
+   });
+   assert.equal(scheduledDraft.status,200,formatRpcFailure(scheduledDraft));
+   const scheduledPublish={ruleId:scheduledDagId,draftVersion:1n,precondition:key("scheduled-dag-publish")};
+   assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,viewer,scheduledPublish)).status,403);
+   const scheduledPublished=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,scheduledPublish);
+   assert.equal(scheduledPublished.status,200,formatRpcFailure(scheduledPublished));
+   const scheduledDeal="w10-scheduled-dag-deal-"+suffix;
+   const scheduledBefore=await simulationCounts();
+   const scheduledPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:scheduledDagId,version:1n,deal:{dealId:scheduledDeal,accountId,sourceVersion:1n}
+   });
+   assert.equal(scheduledPreview.status,200,formatRpcFailure(scheduledPreview));
+   assert.equal(scheduledPreview.body.hypotheticalEffects.length,2);
+   assert.deepEqual(await simulationCounts(),scheduledBefore);
+   const scheduledEffects=scheduledPreview.body.hypotheticalEffects;
+   const scheduledRows=()=>sql("SELECT i.effect_key,t.actor,t.state,r.original_request_id FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq LEFT JOIN crm_activity_task_records t ON t.tenant=i.tenant AND t.id=i.effect_key LEFT JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key WHERE a.tenant=? AND a.rule_id=? ORDER BY i.action_number","tenant-a",scheduledDagId);
+   await tick();assert.deepEqual(await scheduledRows(),[]);
+   assert.equal((await fixtureRpc(dispatch,DealService.method.createDeal,admin,{
+     ...dealCreationInput(scheduledDeal,accountId,contactId),name:"W10 scheduled graph source",precondition:key("scheduled-dag-deal")
+   })).status,200);
+   await tick();await tick();
+   const scheduledActual=await scheduledRows();
+   assert.deepEqual(scheduledActual.map(row=>row.effect_key),scheduledEffects.map(effect=>effect.taskId));
+   assert.deepEqual(scheduledActual.map(row=>JSON.parse(String(row.state)).subject),scheduledEffects.map(effect=>effect.subject));
+   assert.deepEqual(scheduledActual.map(row=>row.actor),["service:crm-automation","service:crm-automation"]);
+   assert.ok(scheduledActual.every(row=>row.original_request_id));
+   const scheduledRead={ruleId:scheduledDagId,sourceType:AutomationTrigger.DEAL_CREATED,sourceId:scheduledDeal,expectedRuleVersion:1n};
+   const scheduledRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,scheduledRead)).body.run;
+   assert.equal(scheduledRun?.status,2);
+   assert.deepEqual(scheduledRun?.actionEvidence.map(node=>node.dependsOnTaskIds),scheduledEffects.map(node=>node.dependsOnTaskIds));
+   assert.deepEqual(scheduledRun?.actionEvidence.map(node=>node.confirmedRequestId),scheduledActual.map(row=>row.original_request_id));
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,scheduledRead)).status,404);
+   await reloadAutomationWorker();await tick();assert.deepEqual(await scheduledRows(),scheduledActual);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...scheduledDag,enabled:false,precondition:{...key("scheduled-dag-disable"),expectedVersion:1n}
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w10-scheduled-dag",result:"PASS",closed_ui:true,preview_parity:true,original_receipts:true,reload:true}));
 
    // Empty tenants must not delay a signed Deal/Task effect. Then turn
    // these local-only fixtures into active-rule tenants to cross a real page.

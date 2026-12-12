@@ -7,7 +7,7 @@ use super::{access, activity_interactions, activity_tasks, bind, now_nanos};
 use connectrpc::{ConnectError, ErrorCode};
 use crm_activities::automation::{
     AssignmentChangeFacts, AutomationRule, AutomationSource, AutomationTrigger, ConditionOutcome,
-    DealChangeFacts, HealthChangeFacts, ImportResultFacts, RuleConditions,
+    DealChangeFacts, HealthChangeFacts, ImportResultFacts, PlannedTaskEffect, RuleConditions,
 };
 use crm_activities::automation_approvals::{ApprovalMode, ApprovalPolicy};
 use crm_activities::{TaskOwner, TaskPriority, TeamId};
@@ -1558,7 +1558,7 @@ pub(super) async fn put(
             ));
         }
         let nodes = draft_actions(&input.draft_actions_json)?;
-        let supported = input.trigger == "interaction_created"
+        let supported = matches!(input.trigger.as_str(), "interaction_created" | "deal_created")
             && input.approval_mode == "none"
             && nodes
                 .iter()
@@ -2418,11 +2418,9 @@ pub(super) async fn execute_interaction(
                 ConnectError::failed_precondition("ACTIVITIES_AUTOMATION_NOT_ELIGIBLE")
             })?;
         let graph = draft_actions(&rule.draft_actions_json)?;
-        let additional = plan
+        let effects = plan
             .plan_effects(&graph)
-            .map_err(|error| invalid_code(error.code))?
-            .into_iter()
-            .skip(1);
+            .map_err(|error| invalid_code(error.code))?;
         let condition_outcome = plan.condition_outcome;
         let (wait_until, scheduling_error) =
             scheduled_wait(db, tenant, &rule, now, condition_outcome).await?;
@@ -2443,16 +2441,7 @@ pub(super) async fn execute_interaction(
             reminder_at_unix_nanos: None,
         };
         let snapshot = serde_json::to_string(&input).map_err(|_| storage())?;
-        let intents = additional
-            .map(|effect| {
-                let mut value = serde_json::to_value(&input).map_err(|_| storage())?;
-                value["id"] = json!(effect.task_id.as_str());
-                value["subject"] = json!(effect.subject);
-                value["priority"] = json!(action_priority(effect.priority));
-                Ok(value)
-            })
-            .collect::<Result<Vec<_>, ConnectError>>()?;
-        let graph_intents = serde_json::to_string(&intents).map_err(|_| storage())?;
+        let graph_intents = graph_intents(&input, &effects)?;
         let evidence = serde_json::to_string(&plan.condition_evidence).map_err(|_| storage())?;
         let write = bind(
             db,
@@ -3301,6 +3290,7 @@ pub(super) struct ScheduledSource<'a> {
     condition_outcome: ConditionOutcome,
     condition_evidence: &'a [Vec<ConditionOutcome>],
     due_after_seconds: i64,
+    effects: &'a [PlannedTaskEffect],
 }
 
 #[derive(Default, Debug)]
@@ -3390,6 +3380,24 @@ async fn scheduled_wait(
     }
 }
 
+fn graph_intents(
+    primary: &activity_tasks::CreateInput,
+    effects: &[PlannedTaskEffect],
+) -> Result<String, ConnectError> {
+    let intents = effects
+        .iter()
+        .skip(1)
+        .map(|effect| {
+            let mut value = serde_json::to_value(primary).map_err(|_| storage())?;
+            value["id"] = json!(effect.task_id.as_str());
+            value["subject"] = json!(effect.subject);
+            value["priority"] = json!(action_priority(effect.priority));
+            Ok(value)
+        })
+        .collect::<Result<Vec<_>, ConnectError>>()?;
+    serde_json::to_string(&intents).map_err(|_| storage())
+}
+
 async fn claim_scheduled_run(
     db: &D1Database,
     principal: &AutomationSystemActor,
@@ -3415,6 +3423,7 @@ async fn claim_scheduled_run(
         condition_outcome,
         condition_evidence,
         due_after_seconds,
+        effects,
     } = source;
     let tenant = principal.tenant();
     let event_id = scheduled_event_id(tenant, &rule.rule_id, rule.version, source_type, source_id)?;
@@ -3434,23 +3443,25 @@ async fn claim_scheduled_run(
     let (wait_until, scheduling_error) =
         scheduled_wait(db, tenant, rule, now, condition_outcome).await?;
     let snapshot = serde_json::to_string(&input).map_err(|_| storage())?;
+    let graph_intents = graph_intents(&input, effects)?;
     let evidence = serde_json::to_string(condition_evidence).map_err(|_| storage())?;
     let request_key_digest = format!("{:x}", Sha256::digest(event_id.as_bytes()));
     let request_key = format!("automation-scheduled-{}", &request_key_digest[..48]);
-    let request_digest = format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&(
-                rule.rule_id.as_str(),
-                rule.version,
-                source_type,
-                source_id,
-                source_version,
-                snapshot.as_str()
-            ))
-            .map_err(|_| storage())?
-        )
+    let identity = (
+        rule.rule_id.as_str(),
+        rule.version,
+        source_type,
+        source_id,
+        source_version,
+        snapshot.as_str(),
     );
+    let digest_bytes = if graph_intents == "[]" {
+        serde_json::to_vec(&identity)
+    } else {
+        serde_json::to_vec(&(identity, graph_intents.as_str()))
+    }
+    .map_err(|_| storage())?;
+    let request_digest = format!("{:x}", Sha256::digest(digest_bytes));
     let original_request_id = super::native_request_id().map_err(|_| storage())?;
     let write = bind(
         db,
@@ -3458,8 +3469,8 @@ async fn claim_scheduled_run(
             "INSERT INTO crm_activity_automation_runs",
             "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,",
             "source_deal_id,source_deal_action,source_case_id,source_health_id,source_health_previous_id,source_task_assignment_id,source_import_job_id,source_overdue_task_id,source_overdue_episode,source_schedule_millis,source_checked_at_unix_nanos,interaction_id,task_id,task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
-            "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,task_due_delay_seconds)",
-            " SELECT ?,r.id,r.version,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?",
+            "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,task_due_delay_seconds,graph_task_intents_json)",
+            " SELECT ?,r.id,r.version,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(? AS INTEGER),NULL,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?",
             " FROM crm_activity_automation_dispatch_versions r WHERE r.tenant=? AND r.id=?",
             " AND r.version=? AND r.trigger=? AND (",
             " (r.trigger='task_overdue' AND r.version=r.current_version)",
@@ -3507,6 +3518,7 @@ async fn claim_scheduled_run(
                 .map(JsValue::from_str)
                 .unwrap_or(JsValue::NULL),
             JsValue::from_f64(due_after_seconds as f64),
+            JsValue::from_str(&graph_intents),
             JsValue::from_str(tenant),
             JsValue::from_str(&rule.rule_id),
             JsValue::from_f64(rule.version as f64),
@@ -4008,6 +4020,9 @@ async fn dispatch_tenant(
             continue;
         };
         let condition_outcome = plan.condition_outcome;
+        let effects = plan
+            .plan_effects(&draft_actions(&rule.draft_actions_json)?)
+            .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
             subject: plan.subject,
@@ -4045,6 +4060,7 @@ async fn dispatch_tenant(
                 condition_outcome,
                 condition_evidence: &plan.condition_evidence,
                 due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
+                effects: &effects,
             },
             input,
         )
@@ -4172,6 +4188,7 @@ async fn dispatch_tenant(
                 condition_outcome: plan.condition_outcome,
                 condition_evidence: &plan.condition_evidence,
                 due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
+                effects: &[],
             },
             input,
         )
@@ -4299,6 +4316,7 @@ async fn dispatch_tenant(
                 condition_outcome: plan.condition_outcome,
                 condition_evidence: &plan.condition_evidence,
                 due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
+                effects: &[],
             },
             input,
         )
@@ -4423,6 +4441,7 @@ async fn dispatch_tenant(
                 condition_outcome: plan.condition_outcome,
                 condition_evidence: &plan.condition_evidence,
                 due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
+                effects: &[],
             },
             input,
         )
@@ -4687,6 +4706,7 @@ async fn dispatch_tenant(
                 condition_outcome,
                 condition_evidence: &plan.condition_evidence,
                 due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
+                effects: &[],
             },
             input,
         )
