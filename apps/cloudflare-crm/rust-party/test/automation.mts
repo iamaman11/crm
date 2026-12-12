@@ -2469,7 +2469,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
    assert.equal(published.status,200,formatRpcFailure(published));assert.equal(published.body.rule?.trigger,4);
    const changeGraphId="w10-deal-change-graph-"+suffix;
-   const changeGraph={...put,ruleId:changeGraphId,draftActions:[
+   // Draft candidates carry no nested write precondition: the outer
+   // SaveAutomationDraft request owns its independent idempotency key.
+   const {precondition: _changePutPrecondition,...changeGraphBase}=put;
+   const changeGraph={...changeGraphBase,ruleId:changeGraphId,draftActions:[
      {key:"a-review",dependsOn:["primary"],subject:"Review transition "+suffix,priority:3},
      {key:"b-follow-up",dependsOn:["primary","a-review"],subject:"Follow up transition "+suffix}
    ]};
