@@ -187,10 +187,11 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
   assert.equal((await fixtureRpcError(dispatch,rpc.listSmsReplyGrants,viewer,{sourceId:phoneReplySource,page:{pageSize:25}})).status,403);
   const toggle=(enabled:boolean,version:bigint)=>({...grant,enabled,precondition:pre(version)});
   const participant="+12025550123";
-  const support=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,{
+  const supportInput={
     ...first,sourceId:phoneReplySource,providerThreadId:"reply-thread",participantSourceId:participant,
     providerEventId:"inbound-reply-thread",direction:D.INBOUND,observation:sms(S.DELIVERED,"Isolated inbound support request"),precondition:pre(),
-  });
+  };
+  const support=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,supportInput);
   const replyThreadId=support.body.threadId;
   const detail=async(id=replyThreadId)=>(await fixtureRpc(dispatch,rpc.getPhoneThread,viewer,{threadId:id})).body.thread;
   const version=async(id=replyThreadId)=>{const thread=await detail(id);assert.ok(thread);return thread.version;};
@@ -272,6 +273,29 @@ export async function verifyPhoneChannels({dispatch,sql,admin,viewer,tenantB,kno
   assert.equal((await detail())?.caseId,caseId);
   assert.deepEqual(await sql("SELECT * FROM crm_support_cases WHERE tenant='tenant-a' AND id=?",caseId),caseBefore);
   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_support_case_events WHERE tenant='tenant-a' AND case_id=?",caseId),caseEvents);
+  // W10C C108/P378: the already-linked support conversation survives
+  // original-key and provider-event alias replay with no extra business writes.
+  const linkedThread=await detail();
+  assert.equal(linkedThread?.partyId,partyId);assert.equal(linkedThread?.contactPointId,contactPointId);
+  const channelEvents=await sql("SELECT COUNT(*) AS n FROM crm_phone_events WHERE tenant=? AND source_id=?","tenant-a",phoneReplySource);
+  const caseCount=await sql("SELECT COUNT(*) AS n FROM crm_support_cases WHERE tenant=?","tenant-a");
+  const allAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a");
+  const replayAfterLink=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,supportInput);
+  assert.equal(replayAfterLink.body.threadId,replyThreadId);assert.equal(replayAfterLink.body.recordId,support.body.recordId);
+  assert.equal(replayAfterLink.body.receipt?.replayed,true);
+  assert.equal(replayAfterLink.body.receipt?.originalRequestId,support.body.receipt?.requestId);
+  const linkAlias={...supportInput,precondition:pre()};
+  const linkAliasReply=await fixtureRpc(dispatch,rpc.observePhoneEvent,knownService,linkAlias);
+  assert.equal(linkAliasReply.body.threadId,replyThreadId);assert.equal(linkAliasReply.body.recordId,support.body.recordId);
+  assert.equal(linkAliasReply.body.receipt?.originalRequestId,support.body.receipt?.requestId);
+  assert.equal((await fixtureRpc(dispatch,rpc.getPhoneMutationReceipt,knownService,{idempotencyKey:linkAlias.precondition.idempotencyKey})).body.confirmedMutation?.originalRequestId,support.body.receipt?.requestId);
+  assert.deepEqual(await detail(),linkedThread);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_phone_events WHERE tenant=? AND source_id=?","tenant-a",phoneReplySource),channelEvents);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_support_cases WHERE tenant=?","tenant-a"),caseCount);
+  assert.deepEqual(await sql("SELECT * FROM crm_support_cases WHERE tenant=? AND id=?","tenant-a",caseId),caseBefore);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_support_case_events WHERE tenant=? AND case_id=?","tenant-a",caseId),caseEvents);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?","tenant-a"),allAudit);
+  console.log(JSON.stringify({event:"crm.native-w10c-phone-case-replay",result:"PASS",original_thread:true,original_record:true,original_receipt:true,case_link:true,no_duplicate_case_event_audit:true,physical_provider:false,multi_participant:false}));
   const createReply=async(id:string,body="W9D isolated SMS support reply")=>({replyId:id,threadId:replyThreadId,threadVersion:await version(),body,precondition:pre()});
   const replyList=async(actor=viewer)=>(await fixtureRpc(dispatch,rpc.listSmsReplies,actor,{threadId:replyThreadId,page:{pageSize:25}})).body.replies;
   const replyState=async(id:string)=>(await replyList()).find(item=>item.replyId===id);
