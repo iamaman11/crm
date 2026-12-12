@@ -1917,6 +1917,8 @@ impl AutomationV2Service {
             action_evidence: {
                 use auto_wire::AutomationActionPhase as WirePhase;
                 use automation::ActionPhase;
+                use crm_activities::TaskPriority;
+                use task_wire::TaskPriority as WirePriority;
                 let mut dependencies_confirmed = true;
                 let mut evidence = Vec::new();
                 for action in row.action_evidence()? {
@@ -1941,11 +1943,11 @@ impl AutomationV2Service {
                             .into(),
                         task_id: action.effect_key,
                         task_subject: intent.subject,
-                        task_priority: match crm_activities::TaskPriority::from(intent.priority) {
-                            crm_activities::TaskPriority::Low => task_wire::TaskPriority::TASK_PRIORITY_LOW,
-                            crm_activities::TaskPriority::Normal => task_wire::TaskPriority::TASK_PRIORITY_NORMAL,
-                            crm_activities::TaskPriority::High => task_wire::TaskPriority::TASK_PRIORITY_HIGH,
-                            crm_activities::TaskPriority::Urgent => task_wire::TaskPriority::TASK_PRIORITY_URGENT,
+                        task_priority: match TaskPriority::from(intent.priority) {
+                            TaskPriority::Low => WirePriority::TASK_PRIORITY_LOW,
+                            TaskPriority::Normal => WirePriority::TASK_PRIORITY_NORMAL,
+                            TaskPriority::High => WirePriority::TASK_PRIORITY_HIGH,
+                            TaskPriority::Urgent => WirePriority::TASK_PRIORITY_URGENT,
                         }
                         .into(),
                         due_after_seconds,
