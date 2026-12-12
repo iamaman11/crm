@@ -2252,8 +2252,17 @@ pub(super) async fn simulate(
                 .ok_or_else(|| ConnectError::not_found("ACTIVITIES_AUTOMATION_SOURCE_NOT_FOUND"))?;
             let generated_by_automation = bind(
                 db,
-                "SELECT task_id FROM crm_activity_automation_runs WHERE tenant=? AND task_id=? LIMIT 1",
-                &[JsValue::from_str(tenant), JsValue::from_str(task_id)],
+                concat!(
+                    "SELECT task_id FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?",
+                    " UNION ALL SELECT effect_key FROM crm_activity_automation_action_intents",
+                    " WHERE tenant=? AND effect_key=? AND action_number>1 LIMIT 1"
+                ),
+                &[
+                    JsValue::from_str(tenant),
+                    JsValue::from_str(task_id),
+                    JsValue::from_str(tenant),
+                    JsValue::from_str(task_id),
+                ],
             )
             .map_err(|_| storage())?
             .first::<serde_json::Value>(None)
@@ -4569,7 +4578,7 @@ async fn dispatch_tenant(
     }
 
     // A Task is a due timer only while the exact current version remains open
-    // and overdue. Generated Tasks are excluded by their original run receipt.
+    // and overdue. Exclude both primary and additional generated Task intents.
     let overdue = bind(
         db,
         concat!(
@@ -4584,6 +4593,8 @@ async fn dispatch_tenant(
             " AND CAST(json_extract(t.state,'$.due_at_unix_nanos') AS INTEGER)<=CAST(? AS INTEGER)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs made",
             "  WHERE made.tenant=t.tenant AND made.task_id=t.id)",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i",
+            "  WHERE i.tenant=t.tenant AND i.effect_key=t.id AND i.action_number>1)",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_runs a",
             "  WHERE a.tenant=r.tenant AND a.rule_id=r.id AND a.source_type='task_overdue'",
             "   AND ((a.source_overdue_task_id=t.id AND a.source_overdue_episode=t.episode)",

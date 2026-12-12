@@ -2151,6 +2151,39 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await dagPhysical(),dagActual);
    console.log(JSON.stringify({event:"crm.native-w10-executable-diamond",result:"PASS",effects:4,join_requires_both:true,branch_rollback:true,preview_parity:true,replay:true}));
 
+   // An additional graph effect is just as automation-generated as the primary.
+   // Make it actually overdue before testing both preview and native Cron.
+   const dagOverdueTask=dagEffects[1]?.taskId;
+   assert.ok(dagOverdueTask);
+   const dagOriginalTask=(await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:dagOverdueTask})).body.task;
+   assert.ok(dagOriginalTask?.dueAt);
+   const pastDue=BigInt(Math.floor((Date.now()-30_000)/1000));
+   const dagDueUpdate=await fixtureRpc(dispatch,tasks.updateTask,admin,{
+     taskId:dagOverdueTask,dueAt:{operation:{case:"set",value:{seconds:pastDue,nanos:0}}},
+     precondition:{...key("dag-overdue-source"),expectedVersion:1n}
+   });
+   assert.equal(dagDueUpdate.status,200,formatRpcFailure(dagDueUpdate));
+   const dagDueTask=(await fixtureRpc(dispatch,tasks.getTask,viewer,{taskId:dagOverdueTask})).body.task;
+   assert.equal(dagDueTask?.dueAt?.seconds,pastDue);
+   assert.equal(dagDueTask?.status,1);
+   const dagOverdueBefore=await simulationCounts();
+   const dagOverduePreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:"automation-overdue-rule-"+suffix,version:2n,overdueTaskId:dagOverdueTask
+   });
+   assert.equal(dagOverduePreview.status,200,formatRpcFailure(dagOverduePreview));
+   assert.equal(dagOverduePreview.body.actionPlanned,false);
+   assert.deepEqual(await simulationCounts(),dagOverdueBefore);
+   const recursiveRuns=()=>sql("SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND source_type='task_overdue' AND (source_id=? OR source_overdue_task_id=?)","tenant-a",dagOverdueTask,dagOverdueTask);
+   assert.deepEqual(await recursiveRuns(),[]);
+   await tick();await reloadAutomationWorker();await tick();
+   assert.deepEqual(await recursiveRuns(),[]);
+   const restoreDagDue=await fixtureRpc(dispatch,tasks.updateTask,admin,{
+     taskId:dagOverdueTask,dueAt:{operation:{case:"set",value:dagOriginalTask.dueAt}},
+     precondition:{...key("dag-overdue-restore"),expectedVersion:2n}
+   });
+   assert.equal(restoreDagDue.status,200,formatRpcFailure(restoreDagDue));
+   console.log(JSON.stringify({event:"crm.native-w10-dag-overdue-cycle-guard",result:"PASS",additional_effect:true,preview_read_only:true,native_cron_no_recursive_run:true,reload:true}));
+
 
    // Empty tenants must not delay a signed Deal/Task effect. Then turn
    // these local-only fixtures into active-rule tenants to cross a real page.
