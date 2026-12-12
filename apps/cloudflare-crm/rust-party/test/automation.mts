@@ -2026,10 +2026,26 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(serialDeadlines.map(row=>BigInt(String(row.due))-BigInt(String(row.task_due_anchor_millis))*1_000_000n),[900_000_000_000n,1_800_000_000_000n]);
    const serialIntents=await sql("SELECT i.intent_json FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE a.tenant=? AND a.rule_id=? ORDER BY i.action_number","tenant-a",serialRuleId);
    assert.deepEqual(serialIntents.map(row=>JSON.parse(String(row.intent_json)).priority),["urgent","low"]);
+   // A new publication must not change the pinned deadline or the receipt
+   // of an already committed effect awaiting reconciliation.
+   const serialRevision=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...serialRule,draftActions:[{...serialRule.draftActions[0],dueAfterSeconds:2400n}],
+     precondition:{...key("serial-deadline-v2"),expectedVersion:1n}
+   });
+   assert.equal(serialRevision.status,200,formatRpcFailure(serialRevision));
+   assert.equal(serialRevision.body.rule?.version,2n);
+   const serialPlanV2=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:serialRuleId,version:2n,interactionId:sourceId});
+   assert.equal(serialPlanV2.status,200,formatRpcFailure(serialPlanV2));
+   assert.deepEqual(serialPlanV2.body.hypotheticalEffects.map(node=>node.dueAfterSeconds),[900n,2400n]);
+   const serialPlanV1=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:serialRuleId,version:1n,interactionId:sourceId});
+   assert.equal(serialPlanV1.status,200,formatRpcFailure(serialPlanV1));
+   assert.deepEqual(serialPlanV1.body.hypotheticalEffects,serialPlan.body.hypotheticalEffects);
+   assert.deepEqual(await serialRecords(),serialActual);
    await reloadAutomationWorker();
    const serialRun=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,serialRequest);
    assert.equal(serialRun.status,200,formatRpcFailure(serialRun));
    assert.equal(serialRun.body.run?.status,2);
+   assert.equal(serialRun.body.run?.ruleVersion,1n);
    assert.equal(serialRun.body.run?.attemptCount,partial.body.run?.attemptCount);
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.confirmedRequestId),serialActual.map(row=>row.original_request_id));
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.attemptCount),[1n,2n]);
