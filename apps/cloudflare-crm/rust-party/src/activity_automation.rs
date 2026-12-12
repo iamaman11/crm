@@ -337,6 +337,16 @@ pub(super) struct StepEventRow {
     pub error_code: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ActionPhase {
+    Waiting,
+    WaitingDependency,
+    Admitted,
+    ReconcileReceipt,
+    Confirmed,
+    Stopped,
+}
+
 #[derive(Deserialize)]
 pub(super) struct ActionEvidenceRow {
     pub action_number: i32,
@@ -409,6 +419,40 @@ impl RunRow {
             ));
         }
         Ok(actions)
+    }
+
+    pub(super) fn action_phase(
+        &self,
+        action: &ActionEvidenceRow,
+        dependencies_confirmed: bool,
+    ) -> Result<ActionPhase, ConnectError> {
+        if action.confirmed_request_id.is_some() {
+            return Ok(ActionPhase::Confirmed);
+        }
+        if action.receipt_request_id.is_some() {
+            return Ok(ActionPhase::ReconcileReceipt);
+        }
+        let disposition = self.disposition()?;
+        if matches!(
+            disposition,
+            RunDisposition::Cancelled
+                | RunDisposition::Failed
+                | RunDisposition::AttemptsExhausted
+                | RunDisposition::RuleSuperseded
+                | RunDisposition::SourceStale
+        ) {
+            return Ok(ActionPhase::Stopped);
+        }
+        if !dependencies_confirmed {
+            return Ok(ActionPhase::WaitingDependency);
+        }
+        if disposition == RunDisposition::Executing
+            && (self.additional_task_id.is_empty()
+                || action.last_started_run_attempt == self.attempt_count)
+        {
+            return Ok(ActionPhase::Admitted);
+        }
+        Ok(ActionPhase::Waiting)
     }
 
     pub(super) fn condition_evidence(
@@ -1761,7 +1805,10 @@ const RUN_SELECT: &str = concat!(
     " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY seq) h) AS step_history_json,",
     "(SELECT json_group_array(json_object('action_number',e.action_number,'action_kind',e.action_kind,",
     "'effect_key',e.effect_key,'intent_json',e.intent_json,'attempt_count',e.attempt_count,",
-    "'effect_attempt_count',e.effect_attempt_count,'last_started_run_attempt',e.last_started_run_attempt,",
+    "'effect_attempt_count',CASE WHEN a.additional_task_id='' THEN e.attempt_count ELSE",
+    " (SELECT COUNT(*) FROM crm_activity_automation_action_admissions d WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number) END,",
+    "'last_started_run_attempt',COALESCE((SELECT MAX(d.run_attempt) FROM crm_activity_automation_action_admissions d",
+    " WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number),0),",
     "'lease_request_id',e.lease_request_id,'lease_until_unix_millis',e.lease_until_unix_millis,",
     "'next_attempt_at_unix_millis',e.next_attempt_at_unix_millis,'due_anchor_millis',e.due_anchor_millis,",
     "'failure_kind',e.failure_kind,'last_error_code',e.last_error_code,",
@@ -2875,12 +2922,15 @@ async fn start_serial_action(
     let _write = bind(
         db,
         concat!(
-            "UPDATE crm_activity_automation_action_execution SET effect_attempt_count=effect_attempt_count+1,",
-            "last_started_run_attempt=attempt_count",
-            " WHERE tenant=? AND run_seq=? AND action_number=? AND lease_request_id=? AND lease_actor=?",
-            " AND lease_until_unix_millis>unixepoch('now')*1000 AND last_started_run_attempt<attempt_count",
+            "INSERT INTO crm_activity_automation_action_admissions(tenant,run_seq,action_number,run_attempt,request_id,actor)",
+            " SELECT e.tenant,e.run_seq,e.action_number,e.attempt_count,e.lease_request_id,e.lease_actor",
+            " FROM crm_activity_automation_action_execution e JOIN crm_activity_automation_action_intents i",
+            " ON i.tenant=e.tenant AND i.run_seq=e.run_seq AND i.action_number=e.action_number",
+            " WHERE e.tenant=? AND e.run_seq=? AND e.action_number=? AND e.lease_request_id=? AND e.lease_actor=?",
+            " AND e.lease_until_unix_millis>unixepoch('now')*1000 AND i.effect_key=?",
             " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r",
-            " WHERE r.tenant=crm_activity_automation_action_execution.tenant AND r.key=?)"
+            " WHERE r.tenant=e.tenant AND r.key=i.effect_key)",
+            " ON CONFLICT(tenant,run_seq,action_number,run_attempt) DO NOTHING"
         ),
         &[
             JsValue::from_str(context.tenant),

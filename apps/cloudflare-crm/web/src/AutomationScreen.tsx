@@ -1,5 +1,5 @@
 import {useCallback,useRef,useState} from "react";
-import {AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
+import {AutomationRunDisposition,AutomationRunStatus,AutomationActionKind,AutomationActionPhase,AutomationTrigger,AutomationCalendarFrequency,MemberRole,
   AutomationApprovalMode,AutomationApprovalDecision,AutomationApprovalGateStatus,
   AutomationConditionField as Field,AutomationConditionOperator as Op,AutomationConditionOutcome,AutomationSimulationEligibility,TaskPriority} from "@ultimate-crm/client/cloudflare";
 import type {AutomationRule,AutomationRun,SimulateAutomationRuleResponse,WorkspaceSettings} from "@ultimate-crm/client/cloudflare";
@@ -40,6 +40,13 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Квитанция подтверждена":["Receipt confirmed","Potwierdzenie zweryfikowane"],
   "Квитанция обнаружена, требуется сверка":["Receipt observed, reconciliation required","Znaleziono potwierdzenie, wymagane uzgodnienie"],
   "Квитанция ещё не получена":["No receipt yet","Brak potwierdzenia"],
+  "Ожидает исполнения":["Waiting for execution","Oczekuje na wykonanie"],
+  "Ожидает предыдущее действие":["Waiting for preceding action","Oczekuje na poprzednie działanie"],
+  "Допущено к исполнению":["Admitted for execution","Dopuszczono do wykonania"],
+  "Требуется сверка":["Reconciliation required","Wymagane uzgodnienie"],
+  "Действие подтверждено":["Action confirmed","Działanie potwierdzone"],
+  "Исполнение остановлено":["Execution stopped","Wykonanie zatrzymane"],
+  "Открыть задачу действия":["Open action task","Otwórz zadanie działania"],
   "Исполняемые действия отсутствуют":["No executable actions","Brak działań do wykonania"],
   "Шаблон действия":["Action template","Szablon działania"],
   "Повторно использовать действие":["Reuse action","Użyj ponownie działania"],
@@ -2228,6 +2235,16 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           {run.actionEvidence.length===0?<p>{tr("Исполняемые действия отсутствуют")}</p>:
             <ol>{run.actionEvidence.map(action=><li key={action.actionNumber}>
               {action.kind===AutomationActionKind.CREATE_TASK?tr("Создать задачу"):tr("Неизвестный тип действия")} · {action.taskId} · {tr("Попыток исполнения")}: {action.attemptCount.toString()}
+              <p>{tr(({
+                [AutomationActionPhase.WAITING]:"Ожидает исполнения",
+                [AutomationActionPhase.WAITING_DEPENDENCY]:"Ожидает предыдущее действие",
+                [AutomationActionPhase.ADMITTED]:"Допущено к исполнению",
+                [AutomationActionPhase.RECONCILE_RECEIPT]:"Требуется сверка",
+                [AutomationActionPhase.CONFIRMED]:"Действие подтверждено",
+                [AutomationActionPhase.STOPPED]:"Исполнение остановлено",
+                [AutomationActionPhase.UNSPECIFIED]:"Состояние неизвестно",
+              } satisfies Record<AutomationActionPhase,string>)[action.phase]??"Состояние неизвестно")}</p>
+              {action.phase===AutomationActionPhase.CONFIRMED&&<p><a href={taskHref(action.taskId,"")}>{tr("Открыть задачу действия")}</a></p>}
               <p>{action.confirmedRequestId?tr("Квитанция подтверждена")+": "+action.confirmedRequestId:
                 action.receiptObserved?tr("Квитанция обнаружена, требуется сверка"):tr("Квитанция ещё не получена")}</p>
             </li>)}</ol>}

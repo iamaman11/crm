@@ -1942,6 +1942,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(typedAction.actionNumber,1);assert.equal(typedAction.kind,1);
    assert.equal(typedAction.taskId,decisionTaskId);assert.equal(typedAction.attemptCount,1n);
    assert.equal(typedAction.receiptObserved,true);
+   assert.equal(typedAction.phase,5);
    assert.equal(typedAction.confirmedRequestId,action.receipt_request_id);
    const actionRead={ruleId:decisionId,interactionId:sourceId};
    const readBefore=await simulationCounts();
@@ -1982,6 +1983,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(beforeSecond.status,1);
    assert.equal(beforeSecond.attemptCount,1n);
    assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.attemptCount),[1n,1n]);
+   assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.phase),[5,1]);
    assert.ok(beforeSecond.actionEvidence[0]?.confirmedRequestId);
    assert.equal(beforeSecond.actionEvidence[1]?.receiptObserved,false);
    const secondTask=serialPlan.body.hypotheticalEffects[1]?.taskId;
@@ -2001,6 +2003,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(partial.body.run?.actionEvidence.length,2);
    assert.equal(partial.body.run?.attemptCount,2n);
    assert.deepEqual(partial.body.run?.actionEvidence.map(node=>node.attemptCount),[1n,2n]);
+   assert.deepEqual(partial.body.run?.actionEvidence.map(node=>node.phase),[5,4]);
    assert.equal(partial.body.run?.actionEvidence[0]?.confirmedRequestId,firstReceipt);
    assert.equal(partial.body.run?.actionEvidence[1]?.receiptObserved,true);
    assert.equal(partial.body.run?.actionEvidence[1]?.confirmedRequestId,"");
@@ -2016,10 +2019,13 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(serialRun.body.run?.attemptCount,partial.body.run?.attemptCount);
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.confirmedRequestId),serialActual.map(row=>row.original_request_id));
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.attemptCount),[1n,2n]);
-   const physicalAttempts=()=>sql("SELECT e.action_number,e.effect_attempt_count,e.last_started_run_attempt FROM crm_activity_automation_action_execution e JOIN crm_activity_automation_runs a ON a.tenant=e.tenant AND a.seq=e.run_seq WHERE a.tenant=? AND a.rule_id=? ORDER BY e.action_number","tenant-a",serialRuleId);
+   assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.phase),[5,5]);
+   const physicalAttempts=()=>sql("SELECT d.action_number,COUNT(*) AS effect_attempt_count,MAX(d.run_attempt) AS last_started_run_attempt FROM crm_activity_automation_action_admissions d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? GROUP BY d.action_number ORDER BY d.action_number","tenant-a",serialRuleId);
    const attempts=await physicalAttempts();
    assert.deepEqual(attempts.map(row=>[row.effect_attempt_count,row.last_started_run_attempt]),[[1,1],[2,2]]);
-   await assert.rejects(()=>sql("UPDATE crm_activity_automation_action_execution SET effect_attempt_count=effect_attempt_count+1,last_started_run_attempt=last_started_run_attempt+1 WHERE tenant=? AND run_seq IN(SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?)","tenant-a","tenant-a",serialRuleId),/AUTOMATION_ACTION_ADMISSION_FENCE/);
+   await assert.rejects(()=>sql("INSERT INTO crm_activity_automation_action_admissions(tenant,run_seq,action_number,run_attempt,request_id,actor) SELECT tenant,seq,2,attempt_count+1,'forged',requested_by FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?","tenant-a",serialRuleId),/AUTOMATION_ACTION_ADMISSION_FENCE/);
+   await assert.rejects(()=>sql("UPDATE crm_activity_automation_action_admissions SET request_id='forged' WHERE tenant=? AND run_seq IN(SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?)","tenant-a","tenant-a",serialRuleId),/AUTOMATION_ACTION_ADMISSION_IMMUTABLE/);
+   await assert.rejects(()=>sql("DELETE FROM crm_activity_automation_action_admissions WHERE tenant=? AND run_seq IN(SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?)","tenant-a","tenant-a",serialRuleId),/AUTOMATION_ACTION_ADMISSION_RETAINED/);
    assert.deepEqual(await physicalAttempts(),attempts);
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,serialRequest)).body.receipt?.replayed,true);
    assert.deepEqual(await serialRecords(),serialActual);

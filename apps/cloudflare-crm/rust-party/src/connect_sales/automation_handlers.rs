@@ -1914,20 +1914,40 @@ impl AutomationV2Service {
                 .iter()
                 .map(Self::step_event)
                 .collect::<std::result::Result<Vec<_>, _>>()?,
-            action_evidence: row
-                .action_evidence()?
-                .into_iter()
-                .map(|action| auto_wire::AutomationActionEvidence {
-                    action_number: action.action_number,
-                    kind: auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK
-                        .into(),
-                    task_id: action.effect_key,
-                    attempt_count: action.effect_attempt_count,
-                    receipt_observed: action.receipt_request_id.is_some(),
-                    confirmed_request_id: action.confirmed_request_id.unwrap_or_default(),
-                    ..Default::default()
-                })
-                .collect(),
+            action_evidence: {
+                use auto_wire::AutomationActionPhase as WirePhase;
+                use automation::ActionPhase;
+                let mut dependencies_confirmed = true;
+                let mut evidence = Vec::new();
+                for action in row.action_evidence()? {
+                    let phase = match row.action_phase(&action, dependencies_confirmed)? {
+                        ActionPhase::Waiting => WirePhase::AUTOMATION_ACTION_PHASE_WAITING,
+                        ActionPhase::WaitingDependency => {
+                            WirePhase::AUTOMATION_ACTION_PHASE_WAITING_DEPENDENCY
+                        }
+                        ActionPhase::Admitted => WirePhase::AUTOMATION_ACTION_PHASE_ADMITTED,
+                        ActionPhase::ReconcileReceipt => {
+                            WirePhase::AUTOMATION_ACTION_PHASE_RECONCILE_RECEIPT
+                        }
+                        ActionPhase::Confirmed => WirePhase::AUTOMATION_ACTION_PHASE_CONFIRMED,
+                        ActionPhase::Stopped => WirePhase::AUTOMATION_ACTION_PHASE_STOPPED,
+                    };
+                    dependencies_confirmed &=
+                        phase == WirePhase::AUTOMATION_ACTION_PHASE_CONFIRMED;
+                    evidence.push(auto_wire::AutomationActionEvidence {
+                        action_number: action.action_number,
+                        kind: auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_CREATE_TASK
+                            .into(),
+                        task_id: action.effect_key,
+                        attempt_count: action.effect_attempt_count,
+                        receipt_observed: action.receipt_request_id.is_some(),
+                        confirmed_request_id: action.confirmed_request_id.unwrap_or_default(),
+                        phase: phase.into(),
+                        ..Default::default()
+                    });
+                }
+                evidence
+            },
             attempt_limit: row.attempt_limit,
             next_attempt_at_unix_millis: row.next_attempt_at_unix_millis,
             lease_until_unix_millis: row.lease_until_unix_millis,

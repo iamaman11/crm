@@ -454,6 +454,16 @@ enum AutomationActionKind {
   AUTOMATION_ACTION_KIND_UNSPECIFIED = 0;
   AUTOMATION_ACTION_KIND_CREATE_TASK = 1;
 }
+// Current action-level readback; not a separate scheduler or lease.
+enum AutomationActionPhase {
+  AUTOMATION_ACTION_PHASE_UNSPECIFIED = 0;
+  AUTOMATION_ACTION_PHASE_WAITING = 1;
+  AUTOMATION_ACTION_PHASE_WAITING_DEPENDENCY = 2;
+  AUTOMATION_ACTION_PHASE_ADMITTED = 3;
+  AUTOMATION_ACTION_PHASE_RECONCILE_RECEIPT = 4;
+  AUTOMATION_ACTION_PHASE_CONFIRMED = 5;
+  AUTOMATION_ACTION_PHASE_STOPPED = 6;
+}
 message AutomationActionEvidence {
   int32 action_number = 1;
   AutomationActionKind kind = 2;
@@ -464,6 +474,7 @@ message AutomationActionEvidence {
   bool receipt_observed = 5;
   // Populated after the original owner receipt is confirmed for this action.
   string confirmed_request_id = 6;
+  AutomationActionPhase phase = 7;
 }
 message AutomationRun {
   string rule_id = 1;

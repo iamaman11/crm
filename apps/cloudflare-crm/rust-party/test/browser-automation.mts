@@ -111,6 +111,8 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    const actionRegion=historyFilter.getByRole("region",{name:"Действия запуска",exact:true});
    await expect(actionRegion).toContainText(autoTaskId);
    await expect(actionRegion).toContainText("Квитанция подтверждена: "+String(autoRun.task_request_id));
+   await expect(actionRegion).toContainText("Действие подтверждено");
+   await expect(actionRegion.getByRole("link",{name:"Открыть задачу действия",exact:true})).toHaveCount(1);
    const proof=await sql("SELECT run_request_digest,requested_by FROM crm_activity_automation_runs WHERE tenant=? AND task_id=?",tenantA,autoTaskId);
    assert.equal(proof.length,1);assert.match(String(proof[0]?.run_request_digest),/^[a-f0-9]{64}$/);
    await historyFilter.getByText("Доказательства исходного запуска",{exact:true}).click();

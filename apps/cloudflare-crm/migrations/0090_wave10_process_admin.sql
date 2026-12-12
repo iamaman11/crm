@@ -414,8 +414,6 @@ CREATE TABLE crm_activity_automation_action_execution (
  due_anchor_millis INTEGER NOT NULL CHECK(due_anchor_millis>=0),
  failure_kind TEXT NOT NULL,
  last_error_code TEXT,
- effect_attempt_count INTEGER NOT NULL CHECK(effect_attempt_count>=0),
- last_started_run_attempt INTEGER NOT NULL CHECK(last_started_run_attempt>=effect_attempt_count),
  PRIMARY KEY(tenant,run_seq,action_number),
  FOREIGN KEY(tenant,run_seq,action_number)
   REFERENCES crm_activity_automation_action_intents(tenant,run_seq,action_number)
@@ -425,8 +423,7 @@ CREATE TABLE crm_activity_automation_action_execution (
 CREATE VIEW crm_activity_automation_action_execution_source AS
  SELECT i.tenant,i.run_seq,i.action_number,a.attempt_count,a.lease_request_id,
  a.lease_actor,a.lease_until_unix_millis,a.next_attempt_at_unix_millis,
- a.task_due_anchor_millis AS due_anchor_millis,a.failure_kind,a.last_error_code,
- 0 AS effect_attempt_count,0 AS last_started_run_attempt
+ a.task_due_anchor_millis AS due_anchor_millis,a.failure_kind,a.last_error_code
  FROM crm_activity_automation_action_intents i
  JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq;
 INSERT INTO crm_activity_automation_action_execution
@@ -480,8 +477,7 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_runs a
  WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.effect_key=NEW.id
  AND e.lease_request_id=NEW.request_id AND e.lease_actor=NEW.actor
  AND e.lease_until_unix_millis=a.lease_until_unix_millis
- AND e.attempt_count=a.attempt_count AND e.due_anchor_millis=a.task_due_anchor_millis
- AND (a.additional_task_id='' OR e.last_started_run_attempt=a.attempt_count)))
+ AND e.attempt_count=a.attempt_count AND e.due_anchor_millis=a.task_due_anchor_millis))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_EFFECT_FENCE'); END;
 
 -- A confirmation references an original owner receipt; it is not another
@@ -543,37 +539,13 @@ BEGIN
  THEN RAISE(ABORT,'AUTOMATION_ACTION_CONFIRMATIONS_REQUIRED') END;
 END;
 
--- Count actual admissions to the Task owner, not mirrored parent attempts.
--- Receipt reconciliation never starts a new effect; only one admission per
--- effect and shared run attempt is possible. The existing run lease stays authoritative.
-CREATE TRIGGER crm_activity_automation_action_admission_guard
-BEFORE UPDATE OF effect_attempt_count,last_started_run_attempt ON crm_activity_automation_action_execution
-WHEN NEW.effect_attempt_count<>OLD.effect_attempt_count OR NEW.last_started_run_attempt<>OLD.last_started_run_attempt
-BEGIN
- SELECT CASE WHEN NEW.effect_attempt_count<>OLD.effect_attempt_count+1
- OR NEW.last_started_run_attempt<=OLD.last_started_run_attempt
- OR NOT EXISTS(
-  SELECT 1 FROM crm_activity_automation_runs a
-  JOIN crm_activity_automation_action_intents i ON i.tenant=a.tenant AND i.run_seq=a.seq
-  WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq AND i.action_number=NEW.action_number
-  AND a.additional_task_id<>'' AND a.status='pending' AND a.cancel_request_id IS NULL
-  AND a.failure_kind<>'rejected' AND a.source_stale=0
-  AND a.attempt_count=NEW.last_started_run_attempt AND a.lease_request_id IS NOT NULL
-  AND a.lease_until_unix_millis>unixepoch('now')*1000
-  AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key)
-  AND (i.action_number=1 OR EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c
-   WHERE c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=1)))
- THEN RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_FENCE') END;
-END;
-
 -- No copied receipt or fabricated historical success. The original Task
 -- owner remains authoritative, even if a Worker stopped before reconciling
 -- the parent run. This view performs no writes.
 CREATE VIEW crm_activity_automation_action_evidence AS
  SELECT i.tenant,i.run_seq,i.action_number,i.action_kind,i.effect_key,i.intent_json,
  a.status AS run_status,a.cancel_request_id,e.attempt_count,
- CASE WHEN a.additional_task_id='' THEN e.attempt_count ELSE e.effect_attempt_count END AS effect_attempt_count,
- e.last_started_run_attempt,e.lease_request_id,e.lease_until_unix_millis,e.next_attempt_at_unix_millis,
+ e.lease_request_id,e.lease_until_unix_millis,e.next_attempt_at_unix_millis,
  e.due_anchor_millis,e.failure_kind,e.last_error_code,
  r.original_request_id AS receipt_request_id,
  c.receipt_request_id AS confirmed_request_id
@@ -608,7 +580,6 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND (NEW.actor='service:crm-automation' OR EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'))
  AND e.lease_request_id=NEW.request_id AND e.lease_actor=NEW.actor AND e.lease_until_unix_millis>unixepoch('now')*1000
  AND a.lease_request_id=e.lease_request_id AND a.lease_actor=e.lease_actor AND a.lease_until_unix_millis=e.lease_until_unix_millis
- AND e.last_started_run_attempt=a.attempt_count
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c WHERE c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=1)
  AND NEW.account_id=json_extract(i.intent_json,'$.account_id')
  AND json_extract(NEW.state,'$.task_id')=i.effect_key AND json_extract(NEW.state,'$.status')='open' AND NEW.version=1
@@ -658,3 +629,37 @@ CREATE TRIGGER crm_activity_automation_due_delay_guard
    ORDER BY CAST(g.key AS INTEGER) LIMIT 1),
   json_extract(v.state,'$.due_after_seconds'))))
  BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_DUE_POLICY_INVALID'); END;
+
+-- Append-only effect admission journal. Keep the existing Task INSERT
+-- trigger chain and shared execution-state projection unchanged.
+CREATE TABLE crm_activity_automation_action_admissions (
+ tenant TEXT NOT NULL,
+ run_seq INTEGER NOT NULL,
+ action_number INTEGER NOT NULL,
+ run_attempt INTEGER NOT NULL CHECK(run_attempt>0),
+ request_id TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ PRIMARY KEY(tenant,run_seq,action_number,run_attempt),
+ FOREIGN KEY(tenant,run_seq,action_number)
+  REFERENCES crm_activity_automation_action_intents(tenant,run_seq,action_number)
+);
+CREATE TRIGGER crm_activity_automation_action_admission_guard
+BEFORE INSERT ON crm_activity_automation_action_admissions
+WHEN NOT EXISTS(
+ SELECT 1 FROM crm_activity_automation_runs a
+ JOIN crm_activity_automation_action_intents i ON i.tenant=a.tenant AND i.run_seq=a.seq
+ WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq AND i.action_number=NEW.action_number
+ AND a.additional_task_id<>'' AND a.status='pending' AND a.cancel_request_id IS NULL
+ AND a.failure_kind<>'rejected' AND a.source_stale=0 AND a.condition_outcome='matched'
+ AND a.attempt_count=NEW.run_attempt AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
+ AND a.lease_until_unix_millis>unixepoch('now')*1000
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key)
+ AND (i.action_number=1 OR EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c
+ WHERE c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=1)))
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_FENCE'); END;
+CREATE TRIGGER crm_activity_automation_action_admission_immutable
+BEFORE UPDATE ON crm_activity_automation_action_admissions
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_IMMUTABLE'); END;
+CREATE TRIGGER crm_activity_automation_action_admission_retained
+BEFORE DELETE ON crm_activity_automation_action_admissions
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_RETAINED'); END;

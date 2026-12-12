@@ -51,7 +51,7 @@ export type { Task } from "../gen/crm/activities/v2/task_pb.js";
 export type { Member, Team, WorkspaceSettings, WorkspaceSettingsInput, PreviewWorkspaceSettingsResponse } from "../gen/crm/access/v2/member_pb.js";
 export type { Interaction } from "../gen/crm/activities/v2/interaction_pb.js";
 export type { AutomationRule, AutomationRun, AutomationApprovalGate, SimulateAutomationRuleResponse } from "../gen/crm/activities/v2/automation_pb.js";
-export { AutomationTrigger, AutomationCalendarFrequency, AutomationRunStatus, AutomationRunDisposition, AutomationActionKind, AutomationApprovalMode,
+export { AutomationTrigger, AutomationCalendarFrequency, AutomationRunStatus, AutomationRunDisposition, AutomationActionKind, AutomationActionPhase, AutomationApprovalMode,
   AutomationApprovalDecision, AutomationApprovalGateStatus, AutomationConditionField, AutomationConditionOperator, AutomationConditionOutcome, AutomationSimulationEligibility } from "../gen/crm/activities/v2/automation_pb.js";
 export type { Lead } from "../gen/crm/sales/v2/lead_pb.js";
 export { LeadStatus } from "../gen/crm/sales/v2/lead_pb.js";
