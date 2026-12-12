@@ -2468,11 +2468,32 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...put,ownerTeamId:"missing-"+suffix,precondition:key("missing-team")})).status,400);
    const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
    assert.equal(published.status,200,formatRpcFailure(published));assert.equal(published.body.rule?.trigger,4);
+   const changeGraphId="w10-deal-change-graph-"+suffix;
+   const changeGraph={...put,ruleId:changeGraphId,draftActions:[
+     {key:"a-review",dependsOn:["primary"],subject:"Review transition "+suffix,priority:3},
+     {key:"b-follow-up",dependsOn:["primary","a-review"],subject:"Follow up transition "+suffix}
+   ]};
+   const graphSaved=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{
+     candidate:changeGraph,baseVersion:0n,precondition:key("change-graph-save")
+   });
+   assert.equal(graphSaved.status,200,formatRpcFailure(graphSaved));
+   const graphPublished=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{
+     ruleId:changeGraphId,draftVersion:1n,precondition:key("change-graph-publish")
+   });
+   assert.equal(graphPublished.status,200,formatRpcFailure(graphPublished));
+   const graphRuns=async()=>(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:changeGraphId,page:{pageSize:25}})).body.runs;
+   const graphPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:changeGraphId,version:1n,deal:{dealId,accountId,sourceVersion:2n,
+       change:{action:"moved",previousStageId:"lead",stageId:"qualified",previousStatus:"open",status:"open"}}
+   });
+   assert.equal(graphPreview.status,200,formatRpcFailure(graphPreview));
+   assert.equal(graphPreview.body.hypotheticalEffects.length,3);
    assert.equal(published.body.rule?.ownerTeamId,teamId);assert.equal(published.body.rule?.assigneeEmail,"");
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,put)).body.receipt?.replayed,true);
    const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
    const list=async()=>(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId,page:{pageSize:25}})).body.runs;
    await tick();assert.deepEqual(await list(),[],"creation before publication must not be consumed");
+   assert.deepEqual(await graphRuns(),[]);
    const move=async(stageId:string,version:bigint,label:string)=>{
      const input={dealId,targetStage:{pipelineId,stageId},targetStatus:1,precondition:key(label,version)};
      const saved=await fixtureRpc(dispatch,sales.advanceStage,admin,input);
@@ -2524,6 +2545,32 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...put,enabled:false,precondition:key("disable",1n)
    })).status,200);
+   const graphActual=await graphRuns();
+   assert.equal(graphActual.length,4);
+   const graphFirst=graphActual.find(run=>run.sourceVersion===2n);
+   assert.ok(graphFirst);assert.equal(graphFirst.status,2);
+   assert.deepEqual(graphFirst.actionEvidence.map(node=>node.taskId),graphPreview.body.hypotheticalEffects.map(node=>node.taskId));
+   assert.deepEqual(graphFirst.actionEvidence.map(node=>node.dependsOnTaskIds),graphPreview.body.hypotheticalEffects.map(node=>node.dependsOnTaskIds));
+   const unmatched=graphActual.find(run=>run.sourceVersion===3n);
+   assert.ok(unmatched);assert.equal(unmatched.attemptCount,0n);assert.deepEqual(unmatched.actionEvidence,[]);
+   const committed=graphActual.filter(run=>run.status===2);
+   assert.equal(committed.length,3);
+   assert.equal(new Set(committed.flatMap(run=>run.actionEvidence.map(node=>node.taskId))).size,9);
+   for(const run of committed){
+     assert.equal(run.sourceRecordId,dealId);assert.equal(run.actionEvidence.length,3);
+     for(const node of run.actionEvidence){
+       const rows=await sql("SELECT r.original_request_id,t.actor,json_extract(t.state,'$.owner.team_id') owner FROM crm_activity_task_receipts r JOIN crm_activity_task_records t ON t.tenant=r.tenant AND t.id=r.key WHERE r.tenant=? AND r.key=?","tenant-a",node.taskId);
+       assert.deepEqual(rows,[{original_request_id:node.confirmedRequestId,actor:"service:crm-automation",owner:teamId}]);
+     }
+   }
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,{
+     ruleId:changeGraphId,sourceType:4,sourceId:graphFirst.sourceId,expectedRuleVersion:1n
+   })).status,404);
+   await reloadAutomationWorker();await tick();assert.deepEqual(await graphRuns(),graphActual);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...changeGraph,enabled:false,precondition:key("change-graph-disable",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w10-deal-change-graph",result:"PASS",immutable_source_versions:true,preview_parity:true,team_owner:true,original_receipts:true,no_unmatched_effect:true,reload:true}));
    console.log(JSON.stringify({event:"crm.native-w8-deal-lifecycle",result:"PASS",original_events:true,
      old_new_fields:true,closed_reopened_status:true,distinct_event_revisions:true,duplicate_event_once:true,foreign_event_denied:true}));
  }

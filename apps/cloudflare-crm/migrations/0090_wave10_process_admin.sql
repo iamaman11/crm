@@ -307,7 +307,7 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_PRIORITY_MISMATCH'); END;
 CREATE TRIGGER crm_activity_automation_serial_rule_insert
 BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  AND (NEW.trigger_kind NOT IN ('interaction_created','deal_created')
- OR NEW.is_deal_changed<>0 OR NEW.is_case_assignment_changed<>0
+ OR NEW.is_case_assignment_changed<>0
  OR NEW.is_health_threshold_crossed<>0 OR NEW.is_task_assignment_changed<>0
  OR NEW.schedule_start_millis<>0 OR NEW.import_account_id<>''
  OR json_array_length(NEW.draft_actions_json) NOT BETWEEN 1 AND 15
@@ -333,7 +333,7 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED'); END;
 CREATE TRIGGER crm_activity_automation_serial_rule_update
 BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  AND (NEW.trigger_kind NOT IN ('interaction_created','deal_created')
- OR NEW.is_deal_changed<>0 OR NEW.is_case_assignment_changed<>0
+ OR NEW.is_case_assignment_changed<>0
  OR NEW.is_health_threshold_crossed<>0 OR NEW.is_task_assignment_changed<>0
  OR NEW.schedule_start_millis<>0 OR NEW.import_account_id<>''
  OR json_array_length(NEW.draft_actions_json) NOT BETWEEN 1 AND 15
@@ -380,6 +380,15 @@ WHEN (NEW.condition_outcome<>'matched' AND json_array_length(NEW.graph_task_inte
  AND EXISTS(SELECT 1 FROM crm_sales_deal_events e WHERE e.tenant=NEW.tenant AND e.deal_id=NEW.source_id
  AND e.deal_version=NEW.source_version AND e.action='created')
  AND EXISTS(SELECT 1 FROM crm_sales_deal_records d WHERE d.tenant=NEW.tenant AND d.id=NEW.source_id
+ AND d.account_id=json_extract(NEW.task_intent,'$.account_id') AND d.id=json_extract(NEW.task_intent,'$.deal_id')))
+ OR (NEW.source_type='deal_created' AND json_extract(v.state,'$.trigger')='deal_changed'
+ AND NEW.manual_initiator_version=0 AND NEW.requested_by='service:crm-automation'
+ AND NEW.source_deal_id<>'' AND NEW.source_deal_action<>'' AND NEW.source_deal_action<>'created'
+ AND NEW.source_case_id='' AND NEW.source_health_id='' AND NEW.source_task_assignment_id=''
+ AND NEW.source_import_job_id='' AND NEW.source_schedule_millis=0
+ AND EXISTS(SELECT 1 FROM crm_sales_deal_events e WHERE e.tenant=NEW.tenant AND e.deal_id=NEW.source_deal_id
+ AND e.deal_version=NEW.source_version AND e.action=NEW.source_deal_action)
+ AND EXISTS(SELECT 1 FROM crm_sales_deal_records d WHERE d.tenant=NEW.tenant AND d.id=NEW.source_deal_id
  AND d.account_id=json_extract(NEW.task_intent,'$.account_id') AND d.id=json_extract(NEW.task_intent,'$.deal_id'))))
  AND json_array_length(NULLIF(json_extract(v.state,'$.draft_actions_json'),''))
  =json_array_length(NEW.graph_task_intents_json)
@@ -678,7 +687,12 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  OR (a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='deal_created'
  AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
  AND EXISTS(SELECT 1 FROM crm_sales_deal_events d WHERE d.tenant=a.tenant AND d.deal_id=a.source_id
- AND d.deal_version=a.source_version AND d.action='created')))
+ AND d.deal_version=a.source_version AND d.action='created'))
+ OR (a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='deal_changed'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND a.source_deal_id<>'' AND a.source_deal_action<>'' AND a.source_deal_action<>'created'
+ AND EXISTS(SELECT 1 FROM crm_sales_deal_events d WHERE d.tenant=a.tenant AND d.deal_id=a.source_deal_id
+ AND d.deal_version=a.source_version AND d.action=a.source_deal_action)))
  AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_eligible_owner x WHERE x.tenant=a.tenant AND x.run_seq=a.seq)
