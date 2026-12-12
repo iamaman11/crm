@@ -295,7 +295,7 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await expect(savedGraph.getByLabel("Приоритет задачи ветви",{exact:true})).toHaveValue("4");
    await expect(savedGraph.getByLabel("Срок задачи ветви (секунды)",{exact:true})).toHaveValue("7200");
    checkpoint("W10 saved action priority and deadline survive reload");
-   // A valid but currently non-executable third Task remains a draft.
+   // A valid third Task is now publishable; preserve the saved draft history.
    await savedGraph.getByRole("button",{name:"Добавить действие черновика",exact:true}).click();
    const thirdAction=savedGraph.getByRole("group",{name:"2",exact:true});
    await thirdAction.getByLabel("Ключ действия",{exact:true}).fill("final-review");
@@ -303,13 +303,13 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
    await thirdAction.getByLabel("Название пробной задачи",{exact:true}).fill("Final review task");
    await mutation(page.getByRole("button",{name:"Сохранить черновик",exact:true}),AutomationService.method.saveAutomationDraft);
    await expect(draftRegion).toContainText("Черновик 3 · Основа 1");
-   await expect(draftRegion.getByRole("button",{name:"Опубликовать сохранённый черновик",exact:true})).toBeDisabled();
+   await expect(draftRegion.getByRole("button",{name:"Опубликовать сохранённый черновик",exact:true})).toBeEnabled();
    const unsupportedDraftHistory=await sql("SELECT draft_version,base_version,state FROM crm_activity_automation_draft_versions WHERE tenant=? AND rule_id=? ORDER BY draft_version",tenantA,autoRuleId);
    assert.deepEqual(unsupportedDraftHistory.slice(0,2),beforeDraftHistory);
    assert.deepEqual(unsupportedDraftHistory.map(row=>[row.draft_version,row.base_version]),[[1,1],[2,1],[3,1]]);
    assert.deepEqual(JSON.parse(JSON.parse(String(unsupportedDraftHistory[2]?.state)).draft_actions_json).map((node:{key:string})=>node.key),["follow-up","final-review"]);
    assert.equal((await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?",tenantA,autoRuleId))[0]?.version,1);
-   checkpoint("W10 unsupported third Task stays in an immutable draft");
+   checkpoint("W10 publishable third Task stays in an immutable draft");
    await draftRegion.getByRole("button",{name:"История черновика",exact:true}).click();
    const draftHistory=draftRegion.getByRole("region",{name:"История черновика"});
    await draftHistory.getByLabel("Номер сохранённого черновика",{exact:true}).fill("1");

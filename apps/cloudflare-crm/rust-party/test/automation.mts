@@ -1965,9 +1965,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const serialRuleId="w10-executable-serial-"+suffix;
    const serialRule={...decisionRule,ruleId:serialRuleId,dueAfterSeconds:600n,draftActions:[{key:"follow-up",dependsOn:["primary"],subject:"Serial follow-up "+suffix,priority:1,dueAfterSeconds:1800n}]};
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...serialRule,dueAfterSeconds:0n,precondition:key("serial-no-anchor")})).status,400);
-   const unsupportedSerial={...serialRule,draftActions:[...serialRule.draftActions,{key:"final-review",dependsOn:["follow-up"],subject:"Unsupported third Task "+suffix,priority:0,dueAfterSeconds:0n}]};
+   const unsupportedSerial={...serialRule,approvalPolicy:{mode:1,firstApprover:person,secondApprover:"",delaySeconds:0n,expirySeconds:3600n}};
    const unsupportedBefore=await simulationCounts();
-   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...unsupportedSerial,precondition:key("serial-third-denied")})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...unsupportedSerial,precondition:key("graph-approval-denied")})).status,400);
    assert.deepEqual(await simulationCounts(),unsupportedBefore);
    const serialSaved=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate:serialRule,baseVersion:0n,precondition:key("serial-save")});
    assert.equal(serialSaved.status,200,formatRpcFailure(serialSaved));
@@ -2086,6 +2086,61 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await serialRecords(),serialActual);
    assert.deepEqual(await physicalAttempts(),attempts);
    console.log(JSON.stringify({event:"crm.native-w10-executable-serial",result:"PASS",effects:2,preview_parity:true,partial_confirmation_recovery:true,second_receipt_rollback:true,replay:true,typed_admission_history:true}));
+
+   // Diamond: the join must wait for both original Task confirmations.
+   const dagRuleId="w10-executable-diamond-"+suffix;
+   const dagRule={...serialRule,ruleId:dagRuleId,draftActions:[
+     {key:"c-join",dependsOn:["b-branch","a-branch"],subject:"DAG join "+suffix,priority:4,dueAfterSeconds:2700n},
+     {key:"b-branch",dependsOn:["primary"],subject:"DAG B "+suffix,priority:2,dueAfterSeconds:1800n},
+     {key:"a-branch",dependsOn:["primary"],subject:"DAG A "+suffix,priority:1,dueAfterSeconds:1200n}
+   ]};
+   const dagPublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...dagRule,precondition:key("dag-publish")});
+   assert.equal(dagPublished.status,200,formatRpcFailure(dagPublished));
+   const dagBefore=await simulationCounts();
+   const dagPlan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:dagRuleId,version:1n,interactionId:sourceId});
+   assert.equal(dagPlan.status,200,formatRpcFailure(dagPlan));
+   const dagEffects=dagPlan.body.hypotheticalEffects;
+   assert.deepEqual(dagEffects.map(node=>node.key),["primary","a-branch","b-branch","c-join"]);
+   assert.deepEqual(dagEffects.map(node=>node.dueAfterSeconds),[900n,1200n,1800n,2700n]);
+   assert.deepEqual(dagEffects[3]?.dependsOnTaskIds,dagEffects.slice(1,3).map(node=>node.taskId));
+   assert.deepEqual(await simulationCounts(),dagBefore);
+   const dagRequest={ruleId:dagRuleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("dag-execute")};
+   assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,viewer,dagRequest)).status,403);
+   await sql("CREATE TRIGGER fixture_fail_dag_receipt BEFORE INSERT ON crm_activity_task_receipts WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_number=3 AND a.rule_id LIKE 'w10-executable-diamond-%') BEGIN SELECT RAISE(ABORT,'fixture DAG branch receipt rollback'); END");
+   try{
+     assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,dagRequest)).status>=400);
+   }finally{await sql("DROP TRIGGER fixture_fail_dag_receipt");}
+   const dagRead={ruleId:dagRuleId,interactionId:sourceId};
+   const dagPartial=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,dagRead)).body.run;
+   assert.ok(dagPartial);
+   assert.equal(dagPartial.status,1);
+   assert.deepEqual(dagPartial.actionEvidence.map(node=>node.phase),[5,5,1,2]);
+   assert.deepEqual(dagPartial.actionEvidence.map(node=>node.attemptCount),[1n,1n,1n,0n]);
+   const dagPhysical=()=>sql("SELECT i.action_number,i.effect_key,r.original_request_id,t.state FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq LEFT JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key LEFT JOIN crm_activity_task_records t ON t.tenant=i.tenant AND t.id=i.effect_key WHERE a.tenant=? AND a.rule_id=? ORDER BY i.action_number","tenant-a",dagRuleId);
+   const dagPartialPhysical=await dagPhysical();
+   assert.equal(dagPartialPhysical.length,4);
+   assert.deepEqual(dagPartialPhysical.map(row=>Boolean(row.original_request_id)),[true,true,false,false]);
+   await assert.rejects(()=>sql("UPDATE crm_activity_automation_runs SET graph_task_intents_json='[]' WHERE tenant=? AND rule_id=?","tenant-a",dagRuleId),/AUTOMATION_ACTION_INTENT_IMMUTABLE/);
+   assert.deepEqual(await sql("SELECT d.action_number FROM crm_activity_automation_action_dependencies_ready d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? AND d.action_number=4","tenant-a",dagRuleId),[]);
+   assert.deepEqual(await sql("SELECT d.action_number FROM crm_activity_automation_action_admissions d JOIN crm_activity_automation_runs a ON a.tenant=d.tenant AND a.seq=d.run_seq WHERE a.tenant=? AND a.rule_id=? AND d.action_number=4","tenant-a",dagRuleId),[]);
+   await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",dagRuleId);
+   await reloadAutomationWorker();
+   const dagRun=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,dagRequest);
+   assert.equal(dagRun.status,200,formatRpcFailure(dagRun));
+   assert.equal(dagRun.body.run?.status,2);
+   const dagActual=await dagPhysical();
+   assert.deepEqual(dagActual.map(row=>row.effect_key),dagEffects.map(node=>node.taskId));
+   assert.deepEqual(dagActual.map(row=>JSON.parse(String(row.state)).subject),dagEffects.map(node=>node.subject));
+   assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.dependsOnTaskIds),dagEffects.map(node=>node.dependsOnTaskIds));
+   assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.confirmedRequestId),dagActual.map(row=>row.original_request_id));
+   assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.attemptCount),[1n,1n,2n,1n]);
+   assert.deepEqual(dagRun.body.run?.actionEvidence.map(node=>node.phase),[5,5,5,5]);
+   assert.deepEqual(dagActual.slice(0,2),dagPartialPhysical.slice(0,2));
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,dagRead)).status,404);
+   assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,dagRequest)).body.receipt?.replayed,true);
+   assert.deepEqual(await dagPhysical(),dagActual);
+   console.log(JSON.stringify({event:"crm.native-w10-executable-diamond",result:"PASS",effects:4,join_requires_both:true,branch_rollback:true,preview_parity:true,replay:true}));
+
 
    // Empty tenants must not delay a signed Deal/Task effect. Then turn
    // these local-only fixtures into active-rule tenants to cross a real page.

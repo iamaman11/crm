@@ -272,8 +272,7 @@ pub(super) struct RunRow {
     pub last_error_code: Option<String>,
     pub task_id: String,
     pub task_intent: String,
-    additional_task_id: String,
-    additional_task_intent: String,
+    graph_task_intents_json: String,
     task_due_delay_seconds: i64,
     task_due_anchor_millis: i64,
     reminder_after_seconds: i64,
@@ -391,18 +390,21 @@ impl RunRow {
     pub(super) fn action_evidence(&self) -> Result<Vec<ActionEvidenceRow>, ConnectError> {
         let actions: Vec<ActionEvidenceRow> =
             serde_json::from_str(&self.action_evidence_json).map_err(|_| storage())?;
-        let serial = !self.additional_task_id.is_empty();
+        let intents: Vec<serde_json::Value> =
+            serde_json::from_str(&self.graph_task_intents_json).map_err(|_| storage())?;
+        let graph = !intents.is_empty();
         let valid = if self.condition_outcome != "matched" {
-            actions.is_empty() && !serial
+            actions.is_empty() && !graph
         } else {
-            actions.len() == (if serial { 2 } else { 1 })
+            intents.len() <= 15
+                && actions.len() == intents.len() + 1
                 && actions.iter().enumerate().all(|(index, action)| {
                     action.action_number as usize == index + 1
                         && action.action_kind == "create_task"
                         && action.attempt_count == self.attempt_count
                         && action.effect_attempt_count >= 0
                         && action.effect_attempt_count <= self.attempt_count
-                        && (if serial {
+                        && (if graph {
                             action.admissions.len() as i64 == action.effect_attempt_count
                                 && action.admissions.iter().all(|admission| {
                                     admission.run_attempt > 0
@@ -436,7 +438,7 @@ impl RunRow {
                         && (action.confirmed_request_id.is_none()
                             || action.confirmed_request_id == action.receipt_request_id)
                         && (self.status != "committed" || action.confirmed_request_id.is_some())
-                        && (serial
+                        && (graph
                             || self.status == "committed"
                             || action.confirmed_request_id.is_none())
                         && (if index == 0 {
@@ -447,10 +449,17 @@ impl RunRow {
                                 && (self.status != "committed"
                                     || action.confirmed_request_id == self.task_request_id)
                         } else {
-                            action.effect_key == self.additional_task_id
-                                && action.depends_on_task_ids.len() == 1
-                                && action.depends_on_task_ids[0] == self.task_id
-                                && action.intent_json == self.additional_task_intent
+                            intents[index - 1].get("id").and_then(|id| id.as_str())
+                                == Some(action.effect_key.as_str())
+                                && serde_json::from_str::<serde_json::Value>(&action.intent_json)
+                                    .is_ok_and(|intent| intent == intents[index - 1])
+                                && action.depends_on_task_ids.iter().all(|id| {
+                                    actions[..index].iter().any(|prior| {
+                                        prior.effect_key == *id
+                                            && (action.receipt_request_id.is_none()
+                                                || prior.confirmed_request_id.is_some())
+                                    })
+                                })
                         })
                 })
         };
@@ -488,7 +497,7 @@ impl RunRow {
             return Ok(ActionPhase::WaitingDependency);
         }
         if disposition == RunDisposition::Executing
-            && (self.additional_task_id.is_empty()
+            && (self.graph_task_intents_json == "[]"
                 || action.last_started_run_attempt == self.attempt_count)
         {
             return Ok(ActionPhase::Admitted);
@@ -1551,10 +1560,9 @@ pub(super) async fn put(
         let nodes = draft_actions(&input.draft_actions_json)?;
         let supported = input.trigger == "interaction_created"
             && input.approval_mode == "none"
-            && nodes.len() == 1
-            && nodes[0].depends_on.len() == 1
-            && nodes[0].depends_on[0] == "primary"
-            && (nodes[0].due_after_seconds.is_none() || input.due_after_seconds > 0);
+            && nodes
+                .iter()
+                .all(|node| node.due_after_seconds.is_none() || input.due_after_seconds > 0);
         if !supported {
             return Err(invalid("AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED"));
         }
@@ -1828,7 +1836,7 @@ const RUN_SELECT: &str = concat!(
     "a.source_id,a.source_deal_id,a.source_deal_action,a.source_case_id,a.source_health_id,a.source_health_previous_id,a.source_task_assignment_id,a.source_import_job_id,",
     "(SELECT json_object('outcome',e.outcome,'total_rows',e.total_rows,'succeeded_rows',e.succeeded_rows,'invalid_rows',e.invalid_rows,'checkpoint',e.checkpoint) FROM crm_activity_automation_import_results e WHERE e.tenant=a.tenant AND e.job_id=a.source_import_job_id AND e.version=a.source_version) AS import_result_json,",
     "a.source_overdue_task_id,a.source_overdue_episode,a.source_version,COALESCE(a.interaction_id,'') AS interaction_id,a.source_stale,a.condition_outcome,a.manual_initiator_version,a.condition_evidence_json,a.wait_until_unix_millis,a.wait_released_at_unix_millis,",
-    "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.additional_task_id,a.additional_task_intent,a.task_due_delay_seconds,a.task_due_anchor_millis,a.status,a.requested_by,",
+    "a.last_error_code,a.failure_kind,a.task_id,a.task_intent,a.graph_task_intents_json,a.task_due_delay_seconds,a.task_due_anchor_millis,a.status,a.requested_by,",
     "COALESCE((SELECT json_extract(v.state,'$.reminder_after_seconds') FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) AS reminder_after_seconds,",
     "COALESCE((SELECT json_extract(v.state,'$.wait_calendar_id') FROM crm_activity_automation_rule_versions v",
@@ -1852,8 +1860,8 @@ const RUN_SELECT: &str = concat!(
     "'depends_on_task_ids',json((SELECT json_group_array(d.predecessor_key) FROM (",
     " SELECT predecessor_key FROM crm_activity_automation_action_dependencies",
     " WHERE tenant=e.tenant AND run_seq=e.run_seq AND action_number=e.action_number",
-    " ORDER BY predecessor_number) d)),",
-    "'effect_attempt_count',CASE WHEN a.additional_task_id='' THEN e.attempt_count ELSE",
+    " ORDER BY dependency_key) d)),",
+    "'effect_attempt_count',CASE WHEN a.graph_task_intents_json='[]' THEN e.attempt_count ELSE",
     " (SELECT COUNT(*) FROM crm_activity_automation_action_admissions d WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number) END,",
     "'last_started_run_attempt',COALESCE((SELECT MAX(d.run_attempt) FROM crm_activity_automation_action_admissions d",
     " WHERE d.tenant=e.tenant AND d.run_seq=e.run_seq AND d.action_number=e.action_number),0),",
@@ -2405,7 +2413,7 @@ pub(super) async fn execute_interaction(
             .plan_effects(&graph)
             .map_err(|error| invalid_code(error.code))?
             .into_iter()
-            .nth(1);
+            .skip(1);
         let condition_outcome = plan.condition_outcome;
         let (wait_until, scheduling_error) =
             scheduled_wait(db, tenant, &rule, now, condition_outcome).await?;
@@ -2426,19 +2434,16 @@ pub(super) async fn execute_interaction(
             reminder_at_unix_nanos: None,
         };
         let snapshot = serde_json::to_string(&input).map_err(|_| storage())?;
-        let (additional_id, additional_intent) = match additional {
-            Some(effect) => {
+        let intents = additional
+            .map(|effect| {
                 let mut value = serde_json::to_value(&input).map_err(|_| storage())?;
                 value["id"] = json!(effect.task_id.as_str());
                 value["subject"] = json!(effect.subject);
                 value["priority"] = json!(action_priority(effect.priority));
-                (
-                    effect.task_id.as_str().to_owned(),
-                    serde_json::to_string(&value).map_err(|_| storage())?,
-                )
-            }
-            None => (String::new(), String::new()),
-        };
+                Ok(value)
+            })
+            .collect::<Result<Vec<_>, ConnectError>>()?;
+        let graph_intents = serde_json::to_string(&intents).map_err(|_| storage())?;
         let evidence = serde_json::to_string(&plan.condition_evidence).map_err(|_| storage())?;
         let write = bind(
             db,
@@ -2446,9 +2451,9 @@ pub(super) async fn execute_interaction(
                 "INSERT INTO crm_activity_automation_runs",
                 "(tenant,rule_id,rule_version,source_event_id,source_type,source_id,source_version,interaction_id,task_id,",
                 "task_intent,run_request_key,run_request_digest,status,condition_outcome,condition_evidence_json,",
-                "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,manual_initiator_version,task_due_delay_seconds,additional_task_id,additional_task_intent)",
+                "requested_by,original_request_id,created_at_unix_millis,wait_until_unix_millis,failure_kind,last_error_code,manual_initiator_version,task_due_delay_seconds,graph_task_intents_json)",
                 " SELECT ?,r.id,r.version,s.event_id,'interaction_created',s.source_id,s.source_version,s.source_id,?,?,?,?,'pending',?,?,?,?,?,?,?,?,",
-                " CASE WHEN r.wait_after_seconds>0 OR r.approval_mode<>'none' OR r.draft_actions_json<>'' THEN COALESCE(u.version,0) ELSE 0 END,?,?,?",
+                " CASE WHEN r.wait_after_seconds>0 OR r.approval_mode<>'none' OR r.draft_actions_json<>'' THEN COALESCE(u.version,0) ELSE 0 END,?,?",
                 " FROM crm_activity_automation_rules r",
                 " JOIN crm_activity_automation_source_events s ON s.tenant=r.tenant",
                 " LEFT JOIN crm_users u ON u.tenant_id=r.tenant AND u.email=? AND u.active=1 AND u.role='admin' AND u.email NOT LIKE 'service:%'",
@@ -2477,8 +2482,7 @@ pub(super) async fn execute_interaction(
                     .map(JsValue::from_str)
                     .unwrap_or(JsValue::NULL),
                 JsValue::from_f64(plan.due_after_seconds.unwrap_or_default() as f64),
-                JsValue::from_str(&additional_id),
-                JsValue::from_str(&additional_intent),
+                JsValue::from_str(&graph_intents),
                 JsValue::from_str(&principal.identity),
                 JsValue::from_str(tenant),
                 JsValue::from_str(rule_id.as_str()),
@@ -2588,11 +2592,11 @@ async fn execute_claimed(
     mut row: RunRow,
     context: ExecutionContext<'_>,
 ) -> Result<RunSaved, ConnectError> {
-    if !row.additional_task_id.is_empty() && row.status == "pending" {
+    if row.graph_task_intents_json != "[]" && row.status == "pending" {
         // Reconcile observed receipts before attempting any new effect.
         for action in row.action_evidence()? {
             if action.confirmed_request_id.is_none() && action.receipt_request_id.is_some() {
-                execute_serial_action(db, &row, &action, &context, row.task_due_anchor_millis)
+                execute_graph_action(db, &row, &action, &context, row.task_due_anchor_millis)
                     .await?;
             }
         }
@@ -2604,7 +2608,7 @@ async fn execute_claimed(
             .iter()
             .all(|action| action.confirmed_request_id.is_some())
         {
-            return commit_serial(db, &row, &context, true).await;
+            return commit_graph(db, &row, &context, true).await;
         }
     }
     match row.disposition()? {
@@ -2685,7 +2689,7 @@ async fn execute_claimed(
         }
         RunDisposition::RetryReady | RunDisposition::ReconcileReceipt => {}
     }
-    if !row.additional_task_id.is_empty() {
+    if row.graph_task_intents_json != "[]" {
         let anchor = acquire_attempt(
             db,
             context.tenant,
@@ -2702,10 +2706,10 @@ async fn execute_claimed(
             .ok_or_else(storage)?;
         for action in row.action_evidence()? {
             if action.confirmed_request_id.is_none() {
-                execute_serial_action(db, &row, &action, &context, anchor).await?;
+                execute_graph_action(db, &row, &action, &context, anchor).await?;
             }
         }
-        return commit_serial(db, &row, &context, false).await;
+        return commit_graph(db, &row, &context, false).await;
     }
     let actions = row.action_evidence()?;
     let action = actions.first().ok_or_else(storage)?;
@@ -2965,7 +2969,7 @@ async fn execute_claimed(
 
 // Claim one actual effect admission under the already acquired run lease.
 // Replaying an original receipt does not count as another attempt.
-async fn start_serial_action(
+async fn admit_graph_action(
     db: &D1Database,
     row: &RunRow,
     action: &ActionEvidenceRow,
@@ -3020,9 +3024,9 @@ async fn start_serial_action(
     }
 }
 
-/// The bounded serial graph uses the original Task owner and a shared run
-/// lease. Each effect is independently admitted and confirmed before advancing.
-async fn execute_serial_action(
+/// The bounded graph uses the original Task owner and a shared run lease.
+/// Each effect is admitted only after its predecessors are confirmed.
+async fn execute_graph_action(
     db: &D1Database,
     row: &RunRow,
     action: &ActionEvidenceRow,
@@ -3031,7 +3035,7 @@ async fn execute_serial_action(
 ) -> Result<(), ConnectError> {
     let admitted;
     let action = if action.receipt_request_id.is_none() {
-        admitted = start_serial_action(db, row, action, context).await?;
+        admitted = admit_graph_action(db, row, action, context).await?;
         &admitted
     } else {
         action
@@ -3145,7 +3149,7 @@ async fn execute_serial_action(
     Ok(())
 }
 
-async fn commit_serial(
+async fn commit_graph(
     db: &D1Database,
     row: &RunRow,
     context: &ExecutionContext<'_>,
