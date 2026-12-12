@@ -224,7 +224,7 @@ export function ServiceScreen({initialPartyId="",initialAccountId="",focusedCase
         <CaseServiceExceptions key={"exception:"+record.caseId} record={record} parentLocked={locked||detail.stale}/>
         <CaseWorkOrders key={"work-orders:"+record.caseId} caseId={record.caseId}/>
         <SlaCasePanel record={record} queues={catalog.queues} members={catalog.members}
-          publicReplyRevision={publicReplyRevision} parentLocked={locked} refreshCase={refresh}/>
+          publicReplyRevision={publicReplyRevision} parentLocked={locked||detail.stale} refreshCase={refresh}/>
         <CaseDepthPanel key={"depth:"+record.caseId} record={record} teams={catalog.teams} members={catalog.members} parentLocked={locked||detail.stale}/>
         <CasePublicReplies key={"replies:"+record.caseId} record={record} canWrite={canWrite&&!detail.stale} parentLocked={locked||detail.stale} onReplySaved={async()=>{setPublicReplyRevision(old=>old+1);await refresh();}}/>
         <CaseCustomerOutcomes key={"outcomes:"+record.caseId} caseId={record.caseId}/>
@@ -681,26 +681,29 @@ function SlaCasePanel({record,queues,members,publicReplyRevision,parentLocked,re
     },{signal})).confirmedMutation,
     refresh,
   });
-  const state=query.data?.state;
+  const confirmed=!query.busy&&!query.error&&!query.stale?query.data:undefined;
+  const state=confirmed?.state;
   const snapshot=state?.snapshot;
   const locked=parentLocked||mutation.busy||mutation.pending;
   const open=(kind:"attach"|"pause"|"resume"|"escalate")=>{
     mutation.changed();setTarget("priority");
     setEditor({kind,caseVersion:record.version,slaVersion:snapshot?.version??0n});
   };
-  const canWrite=state?.canWrite===true&&!query.stale;
+  const canWrite=state?.canWrite===true&&!parentLocked;
+  const showEditor=!!editor&&(canWrite||mutation.busy||mutation.pending);
+  useEffect(()=>{if(editor&&!canWrite&&!mutation.pending&&!mutation.busy&&!query.busy)setEditor(undefined);},[editor,canWrite,mutation.pending,mutation.busy,query.busy]);
   const labels={attach:"Назначить SLA",pause:"Приостановить SLA",resume:"Возобновить SLA",escalate:"Ручная эскалация"};
   return <section aria-label="SLA обращения">
     <h3>SLA обращения</h3>
-    <QueryNotice query={query}/>
-    <Button variant="secondary" disabled={query.busy} onClick={()=>void query.reload()}>Обновить SLA</Button>
+    <QueryNotice query={{...query,stale:false}}/>
+    <Button variant="secondary" disabled={query.busy||locked||!!editor} onClick={()=>void query.reload().catch(()=>{})}>Обновить SLA</Button>
     {snapshot?<div>
       <p>Политика {snapshot.policy?.policyId} · версия {snapshot.policy?.version.toString()} · календарь {snapshot.calendar?.calendarId} · версия {snapshot.calendar?.version.toString()} · {snapshot.calendar?.timezone}</p>
       <p>Версия SLA {snapshot.version.toString()} · рассчитано {dateText(snapshot.evaluatedAt)}</p>
       <ClockProjection label="Внутренний этап ответа" clock={snapshot.firstResponse}/>
       {state?.publicResponse?<ClockProjection label="Первый опубликованный ответ" clock={state.publicResponse}/>:<p>SLA опубликованного ответа неизвестен.</p>}
       <ClockProjection label="Решение" clock={snapshot.resolution}/>
-    </div>:!query.busy&&!query.error&&<p>SLA не назначен.</p>}
+    </div>:confirmed&&<p>SLA не назначен.</p>}
     {canWrite&&<>
       {state?.canAttach&&<Button disabled={locked} onClick={()=>open("attach")}>{labels.attach}</Button>}{" "}
       {state?.canPause&&<Button disabled={locked} onClick={()=>open("pause")}>{labels.pause}</Button>}{" "}
@@ -708,18 +711,18 @@ function SlaCasePanel({record,queues,members,publicReplyRevision,parentLocked,re
       {state?.canEscalate&&<Button disabled={locked} onClick={()=>open("escalate")}>{labels.escalate}</Button>}
     </>}
     <h4>История SLA</h4>
-    <ol>{query.data?.history.events.map(e=><li key={e.snapshot?.version.toString()??e.requestId}>
+    <ol>{confirmed?.history.events.map(e=><li key={e.snapshot?.version.toString()??e.requestId}>
       {e.kind} · {dateText(e.occurredAt)} · {e.actor} · запрос {e.requestId}
       {e.reason&&<p>{e.reason}</p>}
       <p>Политика {e.snapshot?.policy?.policyId}, версия {e.snapshot?.policy?.version.toString()} · решение до {dateText(e.snapshot?.resolution?.dueAt)}</p>
       {e.snapshot?.firstResponse?.breached&&<p>Первый ответ: нарушенный срок {dateText(e.snapshot.firstResponse.firstBreachedDeadline)}</p>}
       {e.snapshot?.resolution?.breached&&<p>Решение: нарушенный срок {dateText(e.snapshot.resolution.firstBreachedDeadline)}</p>}
     </li>)}</ol>
-    <Paging next={query.data?.history.pageInfo?.nextPageToken??""} busy={query.busy}
-      onFirst={()=>setCursor("")} onNext={()=>setCursor(query.data?.history.pageInfo?.nextPageToken??"")}/>
-    {editor&&canWrite&&<RecordPanel open title={labels[editor.kind]} onClose={()=>{if(!locked)setEditor(undefined);}}>
+    {confirmed&&<Paging next={confirmed.history.pageInfo?.nextPageToken??""} busy={locked||!!editor}
+      onFirst={()=>setCursor("")} onNext={()=>setCursor(confirmed.history.pageInfo?.nextPageToken??"")}/>}
+    {editor&&showEditor&&<RecordPanel open title={labels[editor.kind]} onClose={()=>{if(!locked)setEditor(undefined);}}>
       <form onChange={mutation.changed} onSubmit={event=>{
-        event.preventDefault();const data=new FormData(event.currentTarget);
+        event.preventDefault();if(!canWrite||locked)return;const data=new FormData(event.currentTarget);
         void mutation.runIntent(()=>{
           const caseId=record.caseId,reason=field(data,"reason"),idempotencyKey=mutation.key;
           const expectedCaseVersion=editor.caseVersion;
@@ -753,11 +756,11 @@ function SlaCasePanel({record,queues,members,publicReplyRevision,parentLocked,re
             </SelectField>}
           </>}
         </FormGrid>
-        <Button type="submit" disabled={locked}>Подтвердить</Button>
+        <Button type="submit" disabled={locked||!canWrite}>Подтвердить</Button>
       </form>
       <MutationNotice state={mutation}/>
     </RecordPanel>}
-    {!editor&&<MutationNotice state={mutation}/>}
+    {!showEditor&&<MutationNotice state={mutation}/>}
   </section>;
 }
 

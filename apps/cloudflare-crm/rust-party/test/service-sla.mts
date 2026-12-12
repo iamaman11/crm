@@ -252,6 +252,27 @@ export async function verifyBrowserServiceSla({page,sql,tenantA,caseId,checkpoin
   const rows=await sql("SELECT kind FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? ORDER BY version",tenantA,caseId);
   assert.deepEqual(rows.map(r=>r.kind),["attach","pause","resume","escalate"]);
   checkpoint("service-sla-calendar-policy-attach-pause-resume-escalate-reload");
+  const auditBefore=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+  for(const method of [s.getCaseSla,s.listCaseSlaEvents]){
+    const path="**"+fixtureRpcPath(method);
+    await page.route(path,route=>route.abort("failed"));
+    try{
+      await panel.getByRole("button",{name:"Обновить SLA",exact:true}).click();
+      await expect(panel.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+      await expect(panel.getByText(/Версия SLA 4/)).toHaveCount(0);
+      await expect(panel.getByText("Browser escalate",{exact:true})).toHaveCount(0);
+      await expect(panel.getByText("SLA не назначен.",{exact:true})).toHaveCount(0);
+      for(const name of ["Назначить SLA","Приостановить SLA","Возобновить SLA","Ручная эскалация"])
+        await expect(panel.getByRole("button",{name,exact:true})).toHaveCount(0);
+    }finally{await page.unroute(path);}
+    await panel.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+    await expect(panel.getByText(/Версия SLA 4/)).toBeVisible();
+    await expect(panel.getByText("Browser escalate",{exact:true})).toBeVisible();
+    await expect(panel.getByRole("button",{name:"Ручная эскалация",exact:true})).toBeEnabled();
+  }
+  assert.deepEqual(await sql("SELECT kind FROM crm_support_case_sla_events WHERE tenant=? AND case_id=? ORDER BY version",tenantA,caseId),rows);
+  assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),auditBefore);
+  checkpoint("W10C SLA snapshot and history fail closed independently; retry restores exact revision/actions without read audit");
 }
 export async function verifyBrowserServiceSlaViewer(page:Page,base:string,caseId:string){
   await page.goto(base+"/#service?caseId="+encodeURIComponent(caseId));

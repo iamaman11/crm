@@ -44,6 +44,9 @@ export async function verifyWorkspacePerformance({dispatch,sql,base,sourceSha,vi
    pageTimes.push(ms);
    assert.equal(response.status,200);
    assert.equal(response.body.totalCount,BigInt(expectedIds.length));
+   if(ms>BUDGET.rpcPageMs)console.log(JSON.stringify({event:"crm.workspace.performance.rpc-page-budget-failure",source_sha:sourceSha,
+     page_ordinal:pageTimes.length,page_size:BUDGET.pageSize,elapsed_ms:ms,budget_ms:BUDGET.rpcPageMs,
+     prior_sample_count:pageTimes.length-1,prior_max_ms:pageTimes.length>1?Math.max(...pageTimes.slice(0,-1)):null}));
    assert.ok(ms<=BUDGET.rpcPageMs,"Kanban page exceeded declared RPC budget: "+ms+" ms");
    assert.ok(response.body.deals.length>0&&response.body.deals.length<=BUDGET.pageSize);
    actual.push(...response.body.deals.map(deal=>deal.dealId));
