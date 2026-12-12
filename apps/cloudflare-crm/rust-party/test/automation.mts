@@ -1981,6 +1981,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.ok(beforeSecond);
    assert.equal(beforeSecond.status,1);
    assert.equal(beforeSecond.attemptCount,1n);
+   assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.attemptCount),[1n,1n]);
    assert.ok(beforeSecond.actionEvidence[0]?.confirmedRequestId);
    assert.equal(beforeSecond.actionEvidence[1]?.receiptObserved,false);
    const secondTask=serialPlan.body.hypotheticalEffects[1]?.taskId;
@@ -1999,6 +2000,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(partial.body.run?.status,1);
    assert.equal(partial.body.run?.actionEvidence.length,2);
    assert.equal(partial.body.run?.attemptCount,2n);
+   assert.deepEqual(partial.body.run?.actionEvidence.map(node=>node.attemptCount),[1n,2n]);
    assert.equal(partial.body.run?.actionEvidence[0]?.confirmedRequestId,firstReceipt);
    assert.equal(partial.body.run?.actionEvidence[1]?.receiptObserved,true);
    assert.equal(partial.body.run?.actionEvidence[1]?.confirmedRequestId,"");
@@ -2013,8 +2015,15 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(serialRun.body.run?.status,2);
    assert.equal(serialRun.body.run?.attemptCount,partial.body.run?.attemptCount);
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.confirmedRequestId),serialActual.map(row=>row.original_request_id));
+   assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.attemptCount),[1n,2n]);
+   const physicalAttempts=()=>sql("SELECT e.action_number,e.effect_attempt_count,e.last_started_run_attempt FROM crm_activity_automation_action_execution e JOIN crm_activity_automation_runs a ON a.tenant=e.tenant AND a.seq=e.run_seq WHERE a.tenant=? AND a.rule_id=? ORDER BY e.action_number","tenant-a",serialRuleId);
+   const attempts=await physicalAttempts();
+   assert.deepEqual(attempts.map(row=>[row.effect_attempt_count,row.last_started_run_attempt]),[[1,1],[2,2]]);
+   await assert.rejects(()=>sql("UPDATE crm_activity_automation_action_execution SET effect_attempt_count=effect_attempt_count+1,last_started_run_attempt=last_started_run_attempt+1 WHERE tenant=? AND run_seq IN(SELECT seq FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=?)","tenant-a","tenant-a",serialRuleId),/AUTOMATION_ACTION_ADMISSION_FENCE/);
+   assert.deepEqual(await physicalAttempts(),attempts);
    assert.equal((await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,serialRequest)).body.receipt?.replayed,true);
    assert.deepEqual(await serialRecords(),serialActual);
+   assert.deepEqual(await physicalAttempts(),attempts);
    console.log(JSON.stringify({event:"crm.native-w10-executable-serial",result:"PASS",effects:2,preview_parity:true,partial_confirmation_recovery:true,second_receipt_rollback:true,replay:true}));
 
    // Empty tenants must not delay a signed Deal/Task effect. Then turn

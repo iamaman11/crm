@@ -343,7 +343,9 @@ pub(super) struct ActionEvidenceRow {
     pub action_kind: String,
     pub effect_key: String,
     intent_json: String,
-    pub attempt_count: i64,
+    attempt_count: i64,
+    pub effect_attempt_count: i64,
+    last_started_run_attempt: i64,
     lease_request_id: Option<String>,
     lease_until_unix_millis: i64,
     next_attempt_at_unix_millis: i64,
@@ -367,6 +369,17 @@ impl RunRow {
                     action.action_number as usize == index + 1
                         && action.action_kind == "create_task"
                         && action.attempt_count == self.attempt_count
+                        && action.effect_attempt_count >= 0
+                        && action.effect_attempt_count <= self.attempt_count
+                        && (if serial {
+                            action.last_started_run_attempt >= action.effect_attempt_count
+                                && action.last_started_run_attempt <= self.attempt_count
+                                && (action.receipt_request_id.is_none()
+                                    || action.effect_attempt_count > 0)
+                        } else {
+                            action.effect_attempt_count == self.attempt_count
+                                && action.last_started_run_attempt == 0
+                        })
                         && action.lease_request_id == self.lease_request_id
                         && action.lease_until_unix_millis == self.lease_until_unix_millis
                         && action.next_attempt_at_unix_millis == self.next_attempt_at_unix_millis
@@ -1748,6 +1761,7 @@ const RUN_SELECT: &str = concat!(
     " WHERE tenant=a.tenant AND run_seq=a.seq ORDER BY seq) h) AS step_history_json,",
     "(SELECT json_group_array(json_object('action_number',e.action_number,'action_kind',e.action_kind,",
     "'effect_key',e.effect_key,'intent_json',e.intent_json,'attempt_count',e.attempt_count,",
+    "'effect_attempt_count',e.effect_attempt_count,'last_started_run_attempt',e.last_started_run_attempt,",
     "'lease_request_id',e.lease_request_id,'lease_until_unix_millis',e.lease_until_unix_millis,",
     "'next_attempt_at_unix_millis',e.next_attempt_at_unix_millis,'due_anchor_millis',e.due_anchor_millis,",
     "'failure_kind',e.failure_kind,'last_error_code',e.last_error_code,",
@@ -2850,8 +2864,62 @@ async fn execute_claimed(
     })
 }
 
+// Claim one actual effect admission under the already acquired run lease.
+// Replaying an original receipt does not count as another attempt.
+async fn start_serial_action(
+    db: &D1Database,
+    row: &RunRow,
+    action: &ActionEvidenceRow,
+    context: &ExecutionContext<'_>,
+) -> Result<ActionEvidenceRow, ConnectError> {
+    let _write = bind(
+        db,
+        concat!(
+            "UPDATE crm_activity_automation_action_execution SET effect_attempt_count=effect_attempt_count+1,",
+            "last_started_run_attempt=attempt_count",
+            " WHERE tenant=? AND run_seq=? AND action_number=? AND lease_request_id=? AND lease_actor=?",
+            " AND lease_until_unix_millis>unixepoch('now')*1000 AND last_started_run_attempt<attempt_count",
+            " AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r",
+            " WHERE r.tenant=crm_activity_automation_action_execution.tenant AND r.key=?)"
+        ),
+        &[
+            JsValue::from_str(context.tenant),
+            JsValue::from_f64(row.seq as f64),
+            JsValue::from_f64(action.action_number as f64),
+            JsValue::from_str(context.request_id),
+            JsValue::from_str(context.actor),
+            JsValue::from_str(&action.effect_key),
+        ],
+    )
+    .map_err(|_| storage())?
+    .run()
+    .await;
+    let fresh = read_run(db, context.tenant, &row.rule_id, &row.source_event_id)
+        .await?
+        .ok_or_else(storage)?;
+    let saved = fresh
+        .action_evidence()?
+        .into_iter()
+        .find(|saved| {
+            saved.action_number == action.action_number && saved.effect_key == action.effect_key
+        })
+        .ok_or_else(storage)?;
+    if saved.receipt_request_id.is_some()
+        || (fresh.lease_request_id.as_deref() == Some(context.request_id)
+            && fresh.lease_active == 1
+            && fresh.cancel_request_id.is_none()
+            && fresh.status == "pending"
+            && saved.last_started_run_attempt == fresh.attempt_count
+            && saved.effect_attempt_count > 0)
+    {
+        Ok(saved)
+    } else {
+        Err(ConnectError::aborted("AUTOMATION_ACTION_NOT_ACQUIRED"))
+    }
+}
+
 /// The bounded serial graph uses the original Task owner and a shared run
-/// lease. Each effect is independently confirmed before advancing.
+/// lease. Each effect is independently admitted and confirmed before advancing.
 async fn execute_serial_action(
     db: &D1Database,
     row: &RunRow,
@@ -2859,6 +2927,13 @@ async fn execute_serial_action(
     context: &ExecutionContext<'_>,
     anchor: i64,
 ) -> Result<(), ConnectError> {
+    let admitted;
+    let action = if action.receipt_request_id.is_none() {
+        admitted = start_serial_action(db, row, action, context).await?;
+        &admitted
+    } else {
+        action
+    };
     let mut input: activity_tasks::CreateInput =
         serde_json::from_str(&action.intent_json).map_err(|_| storage())?;
     if input.id != action.effect_key {

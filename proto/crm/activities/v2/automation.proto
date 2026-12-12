@@ -458,10 +458,11 @@ message AutomationActionEvidence {
   int32 action_number = 1;
   AutomationActionKind kind = 2;
   string task_id = 3;
+  // Actual effect admissions; a shared run retry or receipt replay alone does not count.
   int64 attempt_count = 4;
   // A candidate receipt can exist before original-owner reconciliation.
   bool receipt_observed = 5;
-  // Populated only after the parent run confirms the original owner receipt.
+  // Populated after the original owner receipt is confirmed for this action.
   string confirmed_request_id = 6;
 }
 message AutomationRun {
