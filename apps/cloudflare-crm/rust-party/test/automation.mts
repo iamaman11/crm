@@ -216,6 +216,28 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
      ...queueRule,trigger:AutomationTrigger.TASK_ASSIGNMENT_CHANGED,precondition:key("queue-wrong-source")
    })).status,400);
+   const {precondition: _casePutPrecondition,...caseGraphBase}=queueRule;
+   const caseGraph={...caseGraphBase,ruleId:"w10-case-graph-"+suffix,draftActions:[
+     {key:"a-review",dependsOn:["primary"],subject:"Review queue move "+suffix,priority:3},
+     {key:"b-follow-up",dependsOn:["primary","a-review"],subject:"Follow up queue move "+suffix}
+   ]};
+   const graphSaved=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{
+     candidate:caseGraph,baseVersion:0n,precondition:key("graph-save")
+   });
+   assert.equal(graphSaved.status,200,formatRpcFailure(graphSaved));
+   const graphPublished=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{
+     ruleId:caseGraph.ruleId,draftVersion:1n,precondition:key("graph-publish")
+   });
+   assert.equal(graphPublished.status,200,formatRpcFailure(graphPublished));
+   const graphRuns=async()=>(await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:caseGraph.ruleId,page:{pageSize:25}})).body.runs;
+   const graphPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:caseGraph.ruleId,version:1n,caseAssignment:{recordId:caseId,accountId:caseAccountId,sourceVersion:4n,
+       previousAssignment:q1,currentAssignment:q2,previousAssignee:"native-a@example.test",currentAssignee:"native-a@example.test",
+       previousTeam:teamId,currentTeam:teamId}
+   });
+   assert.equal(graphPreview.status,200,formatRpcFailure(graphPreview));
+   assert.equal(graphPreview.body.hypotheticalEffects.length,3);
+   assert.deepEqual(await graphRuns(),[]);
    const caseActorRule={...put,ruleId:"w8-case-actor-rule-"+suffix,
      conditions:{anyOf:[{allOf:[
        {field:AutomationConditionField.PREVIOUS_ASSIGNEE_ID,operator:AutomationConditionOperator.EQUAL,textOperand:person},
@@ -280,6 +302,26 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...caseActorRule,enabled:false,precondition:key("case-actor-disable",1n)
    })).status,200);
+   const graphActual=await graphRuns();
+   assert.equal(graphActual.length,2);
+   const graphFalse=graphActual.find(run=>run.sourceVersion===3n),graphMatch=graphActual.find(run=>run.sourceVersion===4n);
+   assert.ok(graphFalse&&graphMatch);
+   assert.equal(graphFalse.attemptCount,0n);assert.deepEqual(graphFalse.actionEvidence,[]);
+   assert.equal(graphMatch.status,2);assert.equal(graphMatch.sourceRecordId,caseId);
+   assert.deepEqual(graphMatch.actionEvidence.map(node=>node.taskId),graphPreview.body.hypotheticalEffects.map(node=>node.taskId));
+   assert.deepEqual(graphMatch.actionEvidence.map(node=>node.dependsOnTaskIds),graphPreview.body.hypotheticalEffects.map(node=>node.dependsOnTaskIds));
+   for(const node of graphMatch.actionEvidence){
+     const rows=await sql("SELECT r.original_request_id,t.actor,t.account_id FROM crm_activity_task_receipts r JOIN crm_activity_task_records t ON t.tenant=r.tenant AND t.id=r.key WHERE r.tenant=? AND r.key=?","tenant-a",node.taskId);
+     assert.deepEqual(rows,[{original_request_id:node.confirmedRequestId,actor:"service:crm-automation",account_id:caseAccountId}]);
+   }
+   assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,{
+     ruleId:caseGraph.ruleId,sourceType:5,sourceId:graphMatch.sourceId,expectedRuleVersion:1n
+   })).status,404);
+   await reloadAutomationWorker();await tick();assert.deepEqual(await graphRuns(),graphActual);
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...caseGraph,enabled:false,precondition:key("graph-disable",1n)
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w10-case-assignment-graph",result:"PASS",original_support_events:true,preview_parity:true,original_receipts:true,no_unmatched_effect:true,tenant_isolation:true,reload:true}));
    console.log(JSON.stringify({event:"crm.native-w8-automation-case-assignment",result:"PASS",exact_assignee_team_predicates:true,queue_transition_predicates:true,
      original_support_receipts:true,publication_fence:true,assignee_change:true,queue_change:true,
      unrelated_note_ignored:true,unchanged_assignment_ignored:true,read_ignored:true,replay_once:true,tenant_isolation:true}));

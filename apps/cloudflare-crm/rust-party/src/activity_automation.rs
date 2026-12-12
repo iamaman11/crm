@@ -1560,7 +1560,7 @@ pub(super) async fn put(
         let nodes = draft_actions(&input.draft_actions_json)?;
         let supported = matches!(
             input.trigger.as_str(),
-            "interaction_created" | "deal_created" | "deal_changed"
+            "interaction_created" | "deal_created" | "deal_changed" | "case_assignment_changed"
         ) && nodes
             .iter()
             .all(|node| node.due_after_seconds.is_none() || input.due_after_seconds > 0);
@@ -4152,6 +4152,9 @@ async fn dispatch_tenant(
         else {
             continue;
         };
+        let effects = plan
+            .plan_effects(&draft_actions(&rule.draft_actions_json)?)
+            .map_err(|error| invalid_code(error.code))?;
         let input = activity_tasks::CreateInput {
             id: plan.task_id.as_str().to_owned(),
             subject: plan.subject,
@@ -4189,7 +4192,7 @@ async fn dispatch_tenant(
                 condition_outcome: plan.condition_outcome,
                 condition_evidence: &plan.condition_evidence,
                 due_after_seconds: plan.due_after_seconds.unwrap_or_default(),
-                effects: &[],
+                effects: &effects,
             },
             input,
         )
