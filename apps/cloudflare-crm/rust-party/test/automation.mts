@@ -1963,6 +1963,10 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const serialRuleId="w10-executable-serial-"+suffix;
    const serialRule={...decisionRule,ruleId:serialRuleId,dueAfterSeconds:600n,draftActions:[{key:"follow-up",dependsOn:["primary"],subject:"Serial follow-up "+suffix,priority:1,dueAfterSeconds:1800n}]};
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...serialRule,dueAfterSeconds:0n,precondition:key("serial-no-anchor")})).status,400);
+   const unsupportedSerial={...serialRule,draftActions:[...serialRule.draftActions,{key:"final-review",dependsOn:["follow-up"],subject:"Unsupported third Task "+suffix,priority:0,dueAfterSeconds:0n}]};
+   const unsupportedBefore=await simulationCounts();
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...unsupportedSerial,precondition:key("serial-third-denied")})).status,400);
+   assert.deepEqual(await simulationCounts(),unsupportedBefore);
    const serialSaved=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate:serialRule,baseVersion:0n,precondition:key("serial-save")});
    assert.equal(serialSaved.status,200,formatRpcFailure(serialSaved));
    const serialPublished=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId:serialRuleId,draftVersion:1n,precondition:key("serial-publish")});
