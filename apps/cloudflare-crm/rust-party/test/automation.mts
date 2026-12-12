@@ -343,6 +343,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(first.snapshot.score,63);
    const healthPut={ruleId:healthRule,trigger:AutomationTrigger.HEALTH_THRESHOLD_CROSSED,enabled:true,
      taskSubject:"Health risk crossing "+suffix,assigneeEmail:person,dueAfterSeconds:0n,
+     draftActions:[{key:"review",dependsOn:["primary"],subject:"Review "+suffix,priority:3},{key:"follow-up",dependsOn:["primary","review"],subject:"Follow up "+suffix}],
      conditions:{anyOf:[{allOf:[
        {field:AutomationConditionField.PREVIOUS_HEALTH_SCORE,operator:AutomationConditionOperator.AT_LEAST,integerOperand:60n},
        {field:AutomationConditionField.CURRENT_HEALTH_BAND,operator:AutomationConditionOperator.EQUAL,textOperand:"at_risk"}
@@ -399,6 +400,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const up=await refresh("up");
    assert.equal(up.snapshot.score,65);
    await tick();await tick();
+   const actualHealthPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:healthRule,version:1n,health:{snapshotId:down.input.snapshotId,accountId:caseAccountId,
+       previousBand:"watch",currentBand:"at_risk",previousScore:65n,currentScore:53n}
+   });
+   assert.equal(actualHealthPreview.status,200,formatRpcFailure(actualHealthPreview));
+   assert.equal(actualHealthPreview.body.hypotheticalEffects.length,3);
    const healthPersisted=await healthRows();
    assert.deepEqual(healthPersisted.map(r=>[r.source_health_id,r.source_health_previous_id,r.condition_outcome]),[
      [down.input.snapshotId,sameBand.input.snapshotId,"matched"],
@@ -410,6 +417,16 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      assert.equal(result.status,200);
      assert.equal(result.body.run?.sourceRecordId,row.source_health_id);
      assert.equal(result.body.run?.sourcePreviousRecordId,row.source_health_previous_id);
+     assert.ok(result.body.run);
+     if(row.condition_outcome==="matched"){
+       assert.equal(result.body.run.actionEvidence.length,3);
+       assert.deepEqual(result.body.run.actionEvidence.map(node=>node.taskId),actualHealthPreview.body.hypotheticalEffects.map(node=>node.taskId));
+       assert.deepEqual(result.body.run.actionEvidence.map(node=>node.dependsOnTaskIds),actualHealthPreview.body.hypotheticalEffects.map(node=>node.dependsOnTaskIds));
+       for(const node of result.body.run.actionEvidence){
+         const evidence=await sql("SELECT r.original_request_id,t.actor,t.account_id FROM crm_activity_task_receipts r JOIN crm_activity_task_records t ON t.tenant=r.tenant AND t.id=r.key WHERE r.tenant=? AND r.key=?","tenant-a",node.taskId);
+         assert.deepEqual(evidence,[{original_request_id:node.confirmedRequestId,actor:"service:crm-automation",account_id:caseAccountId}]);
+       }
+     }else assert.deepEqual(result.body.run.actionEvidence,[]);
      assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,row.condition_outcome==="matched"?1:0);
    }
@@ -433,7 +450,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      taskSubject:"Task assignment follow-up "+suffix,assigneeEmail:person,dueAfterSeconds:0n,
      precondition:key("task-rule")};
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,taskPut)).status,200);
-   const ownerRule={...taskPut,ruleId:"w8-task-owner-rule-"+suffix,
+   const ownerRule={...taskPut,ruleId:"w8-task-owner-rule-"+suffix,draftActions:[{key:"review",dependsOn:["primary"],subject:"Review "+suffix,priority:3},{key:"follow-up",dependsOn:["primary","review"],subject:"Follow up "+suffix}],
      conditions:{anyOf:[{allOf:[
        {field:AutomationConditionField.PREVIOUS_OWNER_KIND,operator:AutomationConditionOperator.EQUAL,textOperand:"actor"},
        {field:AutomationConditionField.CURRENT_OWNER_KIND,operator:AutomationConditionOperator.EQUAL,textOperand:"team"}
@@ -485,7 +502,27 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...taskPut,enabled:false,precondition:key("task-rule-disable",1n)
    })).status,200);
-   const ownerRuns=await sql("SELECT source_version,condition_outcome,task_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_version","tenant-a",ownerRule.ruleId);
+   const taskGraphPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:ownerRule.ruleId,version:1n,taskAssignment:{recordId:sourceTask,accountId:caseAccountId,sourceVersion:3n,
+       previousAssignment:"actor",currentAssignment:"team",previousAssignee:person,currentTeam:teamId}
+   });
+   assert.equal(taskGraphPreview.status,200,formatRpcFailure(taskGraphPreview));
+   assert.equal(taskGraphPreview.body.hypotheticalEffects.length,3);
+   const ownerRuns=await sql("SELECT source_version,condition_outcome,task_id,source_id FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_version","tenant-a",ownerRule.ruleId);
+   for(const row of ownerRuns){
+     const result=await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:ownerRule.ruleId,sourceType:7,sourceId:String(row.source_id),expectedRuleVersion:1n});
+     assert.equal(result.status,200);
+     assert.ok(result.body.run);
+     if(row.source_version===3){
+       assert.equal(result.body.run.actionEvidence.length,3);
+       assert.deepEqual(result.body.run.actionEvidence.map(node=>node.taskId),taskGraphPreview.body.hypotheticalEffects.map(node=>node.taskId));
+       assert.deepEqual(result.body.run.actionEvidence.map(node=>node.dependsOnTaskIds),taskGraphPreview.body.hypotheticalEffects.map(node=>node.dependsOnTaskIds));
+       for(const node of result.body.run.actionEvidence){
+         const evidence=await sql("SELECT r.original_request_id,t.actor,t.account_id FROM crm_activity_task_receipts r JOIN crm_activity_task_records t ON t.tenant=r.tenant AND t.id=r.key WHERE r.tenant=? AND r.key=?","tenant-a",node.taskId);
+         assert.deepEqual(evidence,[{original_request_id:node.confirmedRequestId,actor:"service:crm-automation",account_id:caseAccountId}]);
+       }
+     }else assert.deepEqual(result.body.run.actionEvidence,[]);
+   }
    assert.deepEqual(ownerRuns.map(row=>[row.source_version,row.condition_outcome]),[[2,"false"],[3,"matched"]]);
    for(const row of ownerRuns)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,row.condition_outcome==="matched"?1:0);
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
@@ -2636,7 +2673,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const published=await fixtureRpc(dispatch,automation.putAutomationRule,admin,put);
    assert.equal(published.status,200,formatRpcFailure(published));
    assert.equal(published.body.rule?.scheduleStartMillis,BigInt(start));
-   const once={...put,ruleId:"w8-once-"+suffix,scheduleIntervalSeconds:0n,precondition:key("once")};
+   const once={...put,ruleId:"w8-once-"+suffix,scheduleIntervalSeconds:0n,draftActions:[{key:"review",dependsOn:["primary"],subject:"Review "+suffix,priority:3},{key:"follow-up",dependsOn:["primary","review"],subject:"Follow up "+suffix}],precondition:key("once")};
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,once)).status,200);
    const tick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
    const rows=(id:string)=>sql("SELECT source_schedule_millis,task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_schedule_millis","tenant-a",id);
@@ -2667,6 +2704,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(saved.body.run?.sourceType,AutomationTrigger.SCHEDULE_DUE);
    assert.equal(saved.body.run?.sourceVersion,BigInt(start));
    assert.equal(saved.body.run?.taskId,previewSchedule.body.taskId);
+   const oncePreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:once.ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)});
+   const onceRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,ruleId:once.ruleId})).body.run;
+   assert.ok(onceRun);assert.equal(onceRun.status,2);assert.equal(onceRun.actionEvidence.length,3);
+   assert.deepEqual(onceRun.actionEvidence.map(node=>node.taskId),oncePreview.body.hypotheticalEffects.map(node=>node.taskId));
+   for(const node of onceRun.actionEvidence)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",node.taskId))[0]?.n,1);
+   console.log(JSON.stringify({event:"crm.native-w10-schedule-graph",result:"PASS",preview_parity:true,original_receipts:true,duplicate_tick:true,reload:true}));
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
    for(const rule of [put,once])assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...rule,enabled:false,precondition:{...key("disable-"+rule.ruleId),expectedVersion:1n}
@@ -2995,7 +3038,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    };
    const tick=async()=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date()})).outcome,"ok");
    const ruleId="w8-import-rule-"+suffix;
-   const put={ruleId,trigger:AutomationTrigger.IMPORT_FINISHED,enabled:true,taskSubject:"Review partial import "+suffix,assigneeEmail:person,dueAfterSeconds:0n,importAccountId,
+   const put={ruleId,trigger:AutomationTrigger.IMPORT_FINISHED,enabled:true,taskSubject:"Review partial import "+suffix,assigneeEmail:person,dueAfterSeconds:0n,importAccountId,draftActions:[{key:"review",dependsOn:["primary"],subject:"Review "+suffix,priority:3},{key:"follow-up",dependsOn:["primary","review"],subject:"Follow up "+suffix}],
      conditions:{anyOf:[{allOf:[{field:AutomationConditionField.IMPORT_OUTCOME,operator:AutomationConditionOperator.EQUAL,textOperand:"partial"},
        {field:AutomationConditionField.IMPORT_INVALID_ROWS,operator:AutomationConditionOperator.AT_LEAST,integerOperand:1n}]}]}};
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,viewer,{...put,precondition:key("viewer")})).status,403);
@@ -3040,6 +3083,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const run=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,read)).body.run;assert.ok(run);
    assert.equal(run.status,2);assert.equal(run.sourceVersion,completed.body.importJob?.version);
    assert.equal(run.taskId,previewImport.body.taskId);
+   assert.equal(run.actionEvidence.length,3);
+   assert.deepEqual(run.actionEvidence.map(node=>node.taskId),previewImport.body.hypotheticalEffects.map(node=>node.taskId));
+   for(const node of run.actionEvidence)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",node.taskId))[0]?.n,1);
    assert.equal(run.sourceRecordId,job.importJobId);
    assert.equal(run.importResult?.outcome,"partial");assert.equal(run.importResult?.invalidRows,1n);assert.equal(run.importResult?.succeededRows,20n);
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
@@ -3063,17 +3109,19 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    await tick();await tick();
    const fullRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,sourceId:full.importJobId,expectedRuleVersion:2n})).body.run;
    assert.equal(fullRun?.importResult?.outcome,"completed");assert.equal(fullRun?.status,2);assert.ok(fullRun);
+   assert.equal(fullRun.actionEvidence.length,3);
    assert.equal((await sql("SELECT account_id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",fullRun.taskId))[0]?.account_id,importAccountId);
    const rejectedRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,sourceId:rejected.importJobId,expectedRuleVersion:2n})).body.run;
    assert.ok(rejectedRun);assert.equal(rejectedRun.importResult?.outcome,"rejected");
    assert.equal(rejectedRun.importResult?.invalidRows,1n);assert.equal(rejectedRun.importResult?.succeededRows,0n);
-   assert.equal(rejectedRun.attemptCount,0n);
+   assert.equal(rejectedRun.attemptCount,0n);assert.deepEqual(rejectedRun.actionEvidence,[]);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",rejectedRun.taskId))[0]?.n,0);
    const cancelledRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{...read,sourceId:cancelled.importJobId,expectedRuleVersion:2n})).body.run;
-   assert.equal(cancelledRun?.importResult?.outcome,"cancelled");assert.equal(cancelledRun?.attemptCount,0n);
+   assert.equal(cancelledRun?.importResult?.outcome,"cancelled");assert.equal(cancelledRun?.attemptCount,0n);assert.deepEqual(cancelledRun?.actionEvidence,[]);
    assert.equal(cancelledRun?.importResult?.succeededRows,20n);assert.equal(cancelledRun?.importResult?.checkpoint,20n);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",cancelledRun!.taskId))[0]?.n,0);
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...next,enabled:false,precondition:key("disable",2n)})).status,200);
+   console.log(JSON.stringify({event:"crm.native-w10-import-graph",result:"PASS",preview_parity:true,original_receipts:true,original_rule_revision:true,false_no_effect:true,reload:true}));
    console.log(JSON.stringify({event:"crm.native-w8-import-terminal-result",result:"PASS",signed_original_import:true,nonterminal_no_event:true,partial_counts:true,terminal_receipt_atomic:true,fault_recovery:true,original_rule_revision:true,full_and_cancelled_distinct:true,rejected_distinct:true,cancelled_partial_counts:true,destination_readback:true,condition_no_action:true,tenant_isolation:true,duplicate_tick_once:true,reload:true}));
  }
 

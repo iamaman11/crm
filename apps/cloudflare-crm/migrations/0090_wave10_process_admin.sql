@@ -307,8 +307,6 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_PRIORITY_MISMATCH'); END;
 CREATE TRIGGER crm_activity_automation_serial_rule_insert
 BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  AND (NEW.trigger_kind NOT IN ('interaction_created','deal_created')
- OR NEW.is_health_threshold_crossed<>0 OR NEW.is_task_assignment_changed<>0
- OR NEW.schedule_start_millis<>0 OR NEW.import_account_id<>''
  OR json_array_length(NEW.draft_actions_json) NOT BETWEEN 1 AND 15
  OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) n
  WHERE json_type(n.value,'$.key') IS NOT 'text'
@@ -332,8 +330,6 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED'); END;
 CREATE TRIGGER crm_activity_automation_serial_rule_update
 BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  AND (NEW.trigger_kind NOT IN ('interaction_created','deal_created')
- OR NEW.is_health_threshold_crossed<>0 OR NEW.is_task_assignment_changed<>0
- OR NEW.schedule_start_millis<>0 OR NEW.import_account_id<>''
  OR json_array_length(NEW.draft_actions_json) NOT BETWEEN 1 AND 15
  OR EXISTS(SELECT 1 FROM json_each(NEW.draft_actions_json) n
  WHERE json_type(n.value,'$.key') IS NOT 'text'
@@ -396,7 +392,31 @@ WHEN (NEW.condition_outcome<>'matched' AND json_array_length(NEW.graph_task_inte
  AND json_extract(NEW.task_intent,'$.deal_id') IS NULL
  AND EXISTS(SELECT 1 FROM crm_activity_automation_case_assignment_events e
  WHERE e.tenant=NEW.tenant AND e.case_id=NEW.source_case_id AND e.version=NEW.source_version
- AND e.account_id=json_extract(NEW.task_intent,'$.account_id'))))
+ AND e.account_id=json_extract(NEW.task_intent,'$.account_id')))
+ OR (NEW.source_type='deal_created' AND json_extract(v.state,'$.trigger')='task_assignment_changed'
+ AND NEW.manual_initiator_version=0 AND NEW.requested_by='service:crm-automation'
+ AND NEW.source_task_assignment_id<>'' AND json_extract(NEW.task_intent,'$.deal_id') IS NULL
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_task_assignment_events e
+ WHERE e.tenant=NEW.tenant AND e.task_id=NEW.source_task_assignment_id AND e.version=NEW.source_version
+ AND e.account_id=json_extract(NEW.task_intent,'$.account_id')))
+ OR (NEW.source_type='deal_created' AND json_extract(v.state,'$.trigger')='health_threshold_crossed'
+ AND NEW.manual_initiator_version=0 AND NEW.requested_by='service:crm-automation'
+ AND NEW.source_health_id<>'' AND NEW.source_health_previous_id<>'' AND json_extract(NEW.task_intent,'$.deal_id') IS NULL
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_health_threshold_events e
+ WHERE e.tenant=NEW.tenant AND e.snapshot_id=NEW.source_health_id AND e.previous_snapshot_id=NEW.source_health_previous_id
+ AND e.version=NEW.source_version AND e.account_id=json_extract(NEW.task_intent,'$.account_id')))
+ -- Exact occurrence / terminal result is additionally checked by the existing
+ -- AFTER INSERT schedule and import claim guards on this same atomic claim.
+ OR (NEW.source_type='deal_created' AND json_extract(v.state,'$.trigger')='schedule_due'
+ AND NEW.manual_initiator_version=0 AND NEW.requested_by='service:crm-automation'
+ AND NEW.source_schedule_millis>0 AND NEW.source_version=NEW.source_schedule_millis
+ AND json_extract(NEW.task_intent,'$.deal_id') IS NULL
+ AND json_extract(NEW.task_intent,'$.account_id')=json_extract(v.state,'$.schedule_account_id'))
+ OR (NEW.source_type='deal_created' AND json_extract(v.state,'$.trigger')='import_finished'
+ AND NEW.manual_initiator_version=0 AND NEW.requested_by='service:crm-automation'
+ AND NEW.source_import_job_id<>'' AND NEW.source_id=NEW.source_import_job_id
+ AND json_extract(NEW.task_intent,'$.deal_id') IS NULL
+ AND json_extract(NEW.task_intent,'$.account_id')=json_extract(v.state,'$.import_account_id')))
  AND json_array_length(NULLIF(json_extract(v.state,'$.draft_actions_json'),''))
  =json_array_length(NEW.graph_task_intents_json)
  AND NOT EXISTS(
@@ -705,7 +725,29 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND a.source_case_id<>'' AND json_extract(i.intent_json,'$.deal_id') IS NULL
  AND EXISTS(SELECT 1 FROM crm_activity_automation_case_assignment_events d
  WHERE d.tenant=a.tenant AND d.case_id=a.source_case_id AND d.version=a.source_version
- AND d.account_id=json_extract(i.intent_json,'$.account_id'))))
+ AND d.account_id=json_extract(i.intent_json,'$.account_id')))
+ OR (a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='task_assignment_changed'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND a.source_task_assignment_id<>'' AND json_extract(i.intent_json,'$.deal_id') IS NULL
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_task_assignment_events d
+ WHERE d.tenant=a.tenant AND d.task_id=a.source_task_assignment_id AND d.version=a.source_version
+ AND d.account_id=json_extract(i.intent_json,'$.account_id')))
+ OR (a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='health_threshold_crossed'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND a.source_health_id<>'' AND a.source_health_previous_id<>'' AND json_extract(i.intent_json,'$.deal_id') IS NULL
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_health_threshold_events d
+ WHERE d.tenant=a.tenant AND d.snapshot_id=a.source_health_id AND d.previous_snapshot_id=a.source_health_previous_id
+ AND d.version=a.source_version AND d.account_id=json_extract(i.intent_json,'$.account_id')))
+ OR (a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='schedule_due'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND a.source_schedule_millis>0 AND json_extract(i.intent_json,'$.deal_id') IS NULL
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_schedule_authority d
+ WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.account_id=json_extract(i.intent_json,'$.account_id')))
+ OR (a.source_type='deal_created' AND json_extract(v.state,'$.trigger')='import_finished'
+ AND a.manual_initiator_version=0 AND a.requested_by='service:crm-automation' AND NEW.actor='service:crm-automation'
+ AND a.source_import_job_id<>'' AND json_extract(i.intent_json,'$.deal_id') IS NULL
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_import_authority d
+ WHERE d.tenant=a.tenant AND d.run_seq=a.seq AND d.account_id=json_extract(i.intent_json,'$.account_id'))))
  AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_eligible_owner x WHERE x.tenant=a.tenant AND x.run_seq=a.seq)
