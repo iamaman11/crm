@@ -620,9 +620,28 @@ export async function verifyNewEmployeeGuide({dispatch,sql,jwt,admin,viewer,tena
    await guide.getByRole("link",{name:"Создать участника",exact:true}).click();
    await expect(page.getByRole("heading",{name:"Люди и организации",exact:true})).toBeVisible();
    assert.deepEqual(await audit(),before);
-   await page.getByRole("button",{name:"Создать участника",exact:true}).click();
-   await page.getByLabel("Тип",{exact:true}).selectOption(String(PartyKind.PERSON));
-   await page.getByLabel("Имя или название",{exact:true}).fill(title);
+   const createButton=page.getByRole("button",{name:"Создать участника",exact:true});
+   const panel=page.getByRole("dialog",{name:"Новый участник",exact:true});
+   await createButton.focus();await page.keyboard.press("Enter");
+   await expect(panel).toBeVisible();
+   await expect(panel.getByRole("button",{name:"Закрыть панель",exact:true})).toBeFocused();
+   const name=panel.getByRole("textbox",{name:"Имя или название",exact:true});
+   const kind=panel.getByRole("combobox",{name:"Тип",exact:true});
+   const save=panel.getByRole("button",{name:"Сохранить участника",exact:true});
+   const cancel=panel.getByRole("button",{name:"Отмена",exact:true});
+   for(const target of [name,kind,save,cancel]){
+     await page.keyboard.press("Tab");await expect(target).toBeFocused();
+   }
+   await page.keyboard.press("Enter");await expect(panel).toHaveCount(0);
+   await expect(createButton).toBeFocused();
+   assert.deepEqual(await audit(),before);
+   await page.keyboard.press("Enter");
+   await expect(panel).toBeVisible();
+   const mobileBounds=await panel.evaluate(element=>({width:element.getBoundingClientRect().width,viewport:innerWidth,document:document.documentElement.scrollWidth}));
+   assert.ok(mobileBounds.width>=mobileBounds.viewport-2&&mobileBounds.width<=mobileBounds.viewport+1&&mobileBounds.document<=mobileBounds.viewport+1,JSON.stringify(mobileBounds));
+   await kind.selectOption(String(PartyKind.PERSON));
+   await name.fill(title);
+   await save.scrollIntoViewIfNeeded();await expect(save).toBeInViewport();
    const creation=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(party.createParty)&&response.request().method()==="POST");
    await page.getByRole("button",{name:"Сохранить участника",exact:true}).click();
    const created=await creation;
@@ -637,6 +656,8 @@ export async function verifyNewEmployeeGuide({dispatch,sql,jwt,admin,viewer,tena
    await expect(card.getByText("ID: "+partyId,{exact:true})).toBeVisible();
    const direct=card.getByRole("link",{name:"Открыть карточку участника",exact:true});
    await expect(direct).toHaveAttribute("href","#parties?partyId="+encodeURIComponent(partyId));
+   await direct.scrollIntoViewIfNeeded();await expect(direct).toBeInViewport();
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),"mobile saved Party page must not overflow horizontally");
    const originalRead=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(party.getParty)&&response.request().method()==="POST");
    await direct.click();
    const response=await originalRead;assert.equal(response.status(),200);
@@ -661,6 +682,6 @@ export async function verifyNewEmployeeGuide({dispatch,sql,jwt,admin,viewer,tena
    assert.equal((await fixtureRpc(dispatch,party.getParty,admin,{partyId})).body.party?.partyId,partyId);
    assert.deepEqual(await audit(),revoked);
    console.log(JSON.stringify({event:"crm.browser-w10c-new-employee-guide",result:"PASS",source_sha:sourceSha,
-     fresh_membership:true,first_browser_login:true,original_tenant:true,mobile:true,guide:true,original_party:true,reload:true,one_employee_audit:true,tenant_denial:true,revocation:true}));
+     fresh_membership:true,first_browser_login:true,original_tenant:true,mobile:true,mobile_keyboard_order:true,cancel_focus_return:true,main_action_and_result_in_viewport:true,guide:true,original_party:true,reload:true,one_employee_audit:true,tenant_denial:true,revocation:true}));
  } finally {await browser.close();}
 }

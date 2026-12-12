@@ -276,8 +276,36 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    };
    const createPartyRoute="**"+fixtureRpcPath(PartyService.method.createParty);
    await page.route(createPartyRoute,privateRoute);
-   await page.getByRole("button",{name:"Создать участника",exact:true}).click();
-   await page.getByLabel("Имя или название",{exact:true}).fill("Browser Party "+runId);
+   await page.setViewportSize({width:1280,height:720});
+   const createPartyButton=page.getByRole("button",{name:"Создать участника",exact:true});
+   const createPartyPanel=page.getByRole("dialog",{name:"Новый участник",exact:true});
+   const desktopPartyAudit=await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA);
+   await createPartyButton.focus();
+   await page.keyboard.press("Enter");
+   await expect(createPartyPanel).toBeVisible();
+   const closePartyPanel=createPartyPanel.getByRole("button",{name:"Закрыть панель",exact:true});
+   const partyNameField=createPartyPanel.getByRole("textbox",{name:"Имя или название",exact:true});
+   const partyKindField=createPartyPanel.getByRole("combobox",{name:"Тип",exact:true});
+   const savePartyButton=createPartyPanel.getByRole("button",{name:"Сохранить участника",exact:true});
+   const cancelPartyButton=createPartyPanel.getByRole("button",{name:"Отмена",exact:true});
+   await expect(closePartyPanel).toBeFocused();
+   for(const target of [partyNameField,partyKindField,savePartyButton,cancelPartyButton]){
+     await page.keyboard.press("Tab");await expect(target).toBeFocused();
+   }
+   await page.keyboard.press("Shift+Tab");await expect(savePartyButton).toBeFocused();
+   await page.keyboard.press("Tab");await expect(cancelPartyButton).toBeFocused();
+   await page.keyboard.press("Enter");
+   await expect(createPartyPanel).toHaveCount(0);await expect(createPartyButton).toBeFocused();
+   await page.keyboard.press("Enter");await expect(createPartyPanel).toBeVisible();
+   await page.keyboard.press("Escape");await expect(createPartyPanel).toHaveCount(0);
+   await expect(createPartyButton).toBeFocused();
+   assert.deepEqual(await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id=?",tenantA),desktopPartyAudit);
+   assert.equal(privateHeaderRequests,0,"cancel and Escape must never create a Party");
+   await page.keyboard.press("Enter");
+   await expect(createPartyPanel).toBeVisible();
+   await partyNameField.fill("Browser Party "+runId);
+   await expect(savePartyButton).toBeInViewport();
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),"desktop Party page must not overflow horizontally");
    await mutation(page.getByRole("button",{name:"Сохранить участника",exact:true}),PartyService.method.createParty);
    await page.unroute(createPartyRoute,privateRoute);
    assert.equal(privateHeaderRequests,1,
@@ -293,6 +321,8 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
      {kind:"query-string",request_id:firstMutationId,value:privateQuery});
    partyId=await firstId("crm_party_records","display_name","Browser Party "+runId);
    assert.equal(record((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='"+tenantSql+"' AND subject_id='"+partyId+"'"))[0]).n,1);
+   await expect(page.getByRole("heading",{name:"Browser Party "+runId,exact:true})).toBeVisible();
+   checkpoint("W10C C397/C398/P493/P495 desktop Party named dialog, keyboard tab order, cancel/Escape focus return, visible committed result");
    await reloadDocument();
    const skipLink=page.locator(".crm-skip-link");
    assert.equal(await skipLink.getAttribute("href"),"#main-content");
@@ -349,6 +379,7 @@ export async function typedBrowser({base,admin,viewer,tenantB,sql,sourceSha,runS
    await assertUiPanel({page,panel:editorPanel,panelId:editorPanelId,title:"Изменить участника",
      expected:"closed",scenario:"party-edit-escape",evidenceDirectory:directory});
    assert.equal(await page.evaluate(()=>window.scrollY),scrollAtOpen,"closing a record must keep list scroll");
+   await expect(partyEdit).toBeFocused();
    await partyEdit.click();
    await page.getByRole("heading",{name:"Изменить участника",exact:true}).waitFor();
    assert.equal(await page.getByRole("dialog").count(),1);
