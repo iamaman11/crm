@@ -72,7 +72,7 @@ import {verifySalesBoard} from "./sales-board.mts";
 import {verifySalesStageRules} from "./sales-stage-rules.mts";
 import {verifySalesOwner} from "./sales-owner.mts";
 import {verifyPartyAccountSearch} from "./party-account-search.mts";
-import {verifyWorkforce} from "./workforce.mts";
+import {verifyWorkforce,verifyNewEmployeeGuide} from "./workforce.mts";
 import {verifySalesLinkedTasks} from "./sales-linked-tasks.mts";
 import {verifyLifecycle} from "./lifecycle.mts";
 import {verifyCustomerReadParity} from "./customer-read-parity.mts";
@@ -517,5 +517,6 @@ assert.equal((await sql("SELECT COUNT(*) AS n FROM crm_audit WHERE tenant_id='te
   // coverage check; do not erase or hide any committed schedule evidence.
   await verifyProjectsFieldWork({dispatch:rpcFetch,sql,admin,viewer,tenantB,knownService,base,sourceSha,runScheduled});
   await verifyNoteCollaboration({dispatch:rpcFetch,sql,jwt,admin,viewer,tenantB,otherAccountId:accountNextId,base,sourceSha});
+  await verifyNewEmployeeGuide({dispatch:rpcFetch,sql,jwt,admin,viewer,tenantB,base,sourceSha});
 
 });

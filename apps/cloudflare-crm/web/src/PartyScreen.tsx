@@ -155,6 +155,7 @@ export function PartyScreen({initialPartyId=""}:{initialPartyId?:string}) {
     <div>{(initialPartyId?(focused.data?[focused.data]:[]):query.data?.parties??[]).map(p=><Card key={p.partyId} title={p.displayName}>
       <p>{p.kind===PartyKind.PERSON?"Человек":p.kind===PartyKind.ORGANIZATION?"Организация":"Неизвестный тип"} · версия {p.version.toString()}</p>
       <p><small>ID: {p.partyId}</small></p>
+      {!initialPartyId&&!query.busy&&!query.error&&!query.stale&&<><a href={partyHref(p.partyId)}>Открыть карточку участника</a>{" · "}</>}
       <Button variant="secondary" disabled={mutation.busy||mutation.pending} onClick={()=>void edit(p.partyId)}>Редактировать</Button>{" "}
       <Button variant="secondary" onClick={()=>openAccountFromParty(p.partyId)}>Создать клиента</Button>{" "}
       <a href={serviceHref({partyId:p.partyId})}>Обращения</a>{" · "}

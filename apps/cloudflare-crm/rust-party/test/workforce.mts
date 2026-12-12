@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import { chromium } from "playwright";
+import { expect } from "playwright/test";
+import { MemberRole, MemberService } from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
+import { PartyKind, PartyService } from "../../../../packages/client/gen/crm/parties/v3/party_pb.js";
 import { TaskPriority, TaskService, TaskStatus } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DomainErrorDetailSchema, MutationCommitOutcome } from "../../../../packages/client/gen/crm/core/v2/operation_pb.js";
-import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcError, fixtureRpcRace } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
+import { collectFixturePages, decodeFixtureDetail, fixtureRpc, fixtureRpcError, fixtureRpcRace, fixtureRpcPath, decodeFixtureRpcOutput } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import type { RpcDispatch } from "../../../../packages/client/test/cloudflare-rpc-fixture.ts";
 import { record, records } from "../../scripts/json-boundary.mts";
 import { formatRpcFailure } from "../../scripts/rpc-error-response.mts";
@@ -575,4 +578,70 @@ export async function verifyWorkforce({dispatch,sql,jwt,accountId,admin,viewer,t
    await sql("DROP TRIGGER fixture_member_interposed_head");
  }
  console.log(JSON.stringify({event:"crm.native-member-exact-receipt",result:"PASS",fresh_version:2,head_version:3,replay:true}));
+}
+
+/** A fresh signed human, not a pre-existing administrator, follows the actual guide. */
+export async function verifyNewEmployeeGuide({dispatch,sql,jwt,admin,viewer,tenantB,base,sourceSha}:
+ Pick<WorkforceFixture,"dispatch"|"sql"|"jwt"|"admin"|"viewer"|"tenantB">&{base:string;sourceSha:string}) {
+ const email="onboarding-"+randomUUID()+"@example.test";
+ const employee=jwt(email),title="Onboarding Party "+randomUUID();
+ const member=MemberService.method,party=PartyService.method;
+ assert.equal((await fixtureRpcError(dispatch,member.getMyMembership,employee,{})).status,401);
+ const provision=await fixtureRpc(dispatch,member.provisionMember,admin,{
+   email,role:MemberRole.ADMIN,precondition:{idempotencyKey:randomUUID()}});
+ assert.equal(provision.body.member?.version,1n);
+ assert.equal(provision.body.member?.active,true);
+ assert.equal((await fixtureRpc(dispatch,member.getMyMembership,employee,{})).body.member?.email,email);
+ const audit=()=>sql("SELECT id,action,subject_id,actor FROM crm_audit WHERE tenant_id=? ORDER BY id","tenant-a");
+ const browser=await chromium.launch({headless:true});
+ try {
+   const context=await browser.newContext({extraHTTPHeaders:{"cf-access-jwt-assertion":employee},viewport:{width:390,height:844}});
+   const page=await context.newPage();
+   const before=await audit();
+   await page.goto(base+"/#workday");
+   await page.getByText("Как начать работу",{exact:true}).click();
+   const guide=page.getByRole("region",{name:"Первые шаги в CRM",exact:true});
+   await guide.getByRole("link",{name:"Создать участника",exact:true}).click();
+   await expect(page.getByRole("heading",{name:"Люди и организации",exact:true})).toBeVisible();
+   assert.deepEqual(await audit(),before);
+   await page.getByRole("button",{name:"Создать участника",exact:true}).click();
+   await page.getByLabel("Тип",{exact:true}).selectOption(String(PartyKind.PERSON));
+   await page.getByLabel("Имя или название",{exact:true}).fill(title);
+   const creation=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(party.createParty)&&response.request().method()==="POST");
+   await page.getByRole("button",{name:"Сохранить участника",exact:true}).click();
+   const created=await creation;
+   assert.equal(created.status(),200);
+   const result=decodeFixtureRpcOutput(party.createParty,new Uint8Array(await created.body()));
+   assert.ok(result.party?.partyId&&result.receipt?.requestId);
+   const partyId=result.party.partyId;
+   await expect(page.getByRole("dialog")).toHaveCount(0);
+   const search=page.getByLabel("Поиск участников",{exact:true});
+   await search.fill(title);await search.press("Enter");
+   const card=page.locator("section").filter({has:page.getByRole("heading",{name:title,exact:true})});
+   await expect(card.getByText("ID: "+partyId,{exact:true})).toBeVisible();
+   const direct=card.getByRole("link",{name:"Открыть карточку участника",exact:true});
+   await expect(direct).toHaveAttribute("href","#parties?partyId="+encodeURIComponent(partyId));
+   const originalRead=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(party.getParty)&&response.request().method()==="POST");
+   await direct.click();
+   const response=await originalRead;assert.equal(response.status(),200);
+   const opened=decodeFixtureRpcOutput(party.getParty,new Uint8Array(await response.body())).party;
+   assert.equal(opened?.partyId,partyId);assert.equal(opened?.displayName,title);
+   await expect(page.getByRole("heading",{name:title,exact:true})).toBeVisible();
+   await page.reload();
+   await expect(page.getByText("ID: "+partyId,{exact:true})).toBeVisible();
+   assert.deepEqual((await fixtureRpc(dispatch,party.getParty,viewer,{partyId})).body.party,opened);
+   assert.equal((await fixtureRpcError(dispatch,party.getParty,tenantB,{partyId})).status,404);
+   const after=await audit();
+   assert.equal(after.length,before.length+1);
+   const original=after.filter(row=>row.subject_id===partyId&&row.action==="parties.create");
+   assert.equal(original.length,1);assert.equal(original[0]?.actor,email);
+   await fixtureRpc(dispatch,member.updateMember,admin,{
+     email,active:false,precondition:{expectedVersion:1n,idempotencyKey:randomUUID()}});
+   const revoked=await audit();
+   assert.equal((await fixtureRpcError(dispatch,party.getParty,employee,{partyId})).status,401);
+   assert.equal((await fixtureRpc(dispatch,party.getParty,admin,{partyId})).body.party?.partyId,partyId);
+   assert.deepEqual(await audit(),revoked);
+   console.log(JSON.stringify({event:"crm.browser-w10c-new-employee-guide",result:"PASS",source_sha:sourceSha,
+     fresh_membership:true,mobile:true,guide:true,original_party:true,reload:true,one_employee_audit:true,tenant_denial:true,revocation:true}));
+ } finally {await browser.close();}
 }
