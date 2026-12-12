@@ -63,7 +63,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),previewBefore);
    assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,viewer,save)).status,403);
    const graphNodes=[{key:"second",dependsOn:["first"],subject:"Second task"},{key:"first",dependsOn:["primary"],subject:"First task"}];
-   const graphSave={...save,candidate:{...candidate,draftActions:graphNodes}};
+   // Graph drafts remain editable for event types that cannot yet execute them.
+   // Interaction-created graphs are covered by the executable diamond below.
+   const graphSave={...save,candidate:{...candidate,trigger:AutomationTrigger.DEAL_CREATED,draftActions:graphNodes}};
    const v1=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,graphSave);
    assert.equal(v1.status,200,formatRpcFailure(v1));assert.equal(v1.body.draft?.draftVersion,1n);
    assert.deepEqual(v1.body.draft?.candidate?.draftActions.map(node=>node.key),["first","second"]);
@@ -2094,8 +2096,16 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      {key:"b-branch",dependsOn:["primary"],subject:"DAG B "+suffix,priority:2,dueAfterSeconds:1800n},
      {key:"a-branch",dependsOn:["primary"],subject:"DAG A "+suffix,priority:1,dueAfterSeconds:1200n}
    ]};
-   const dagPublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{...dagRule,precondition:key("dag-publish")});
+   const dagDraft=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate:dagRule,baseVersion:0n,precondition:key("dag-draft")});
+   assert.equal(dagDraft.status,200,formatRpcFailure(dagDraft));
+   assert.deepEqual(dagDraft.body.draft?.candidate?.draftActions.map(node=>node.key),["a-branch","b-branch","c-join"]);
+   assert.deepEqual(await sql("SELECT version FROM crm_activity_automation_rules WHERE tenant=? AND id=?","tenant-a",dagRuleId),[]);
+   const dagPublish={ruleId:dagRuleId,draftVersion:1n,precondition:key("dag-publish")};
+   assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,viewer,dagPublish)).status,403);
+   const dagPublished=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,dagPublish);
    assert.equal(dagPublished.status,200,formatRpcFailure(dagPublished));
+   assert.deepEqual(dagPublished.body.rule?.draftActions,dagDraft.body.draft?.candidate?.draftActions);
+   assert.equal((await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,dagPublish)).body.receipt?.replayed,true);
    const dagBefore=await simulationCounts();
    const dagPlan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:dagRuleId,version:1n,interactionId:sourceId});
    assert.equal(dagPlan.status,200,formatRpcFailure(dagPlan));
