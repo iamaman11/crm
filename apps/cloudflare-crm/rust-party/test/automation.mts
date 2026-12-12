@@ -2301,8 +2301,12 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
        const {body}=await fixtureRpc(dispatch,automation.listAutomationRuns,viewer,{ruleId:yes,page:{pageSize:1,pageToken}});
        return {items:body.runs,nextPageToken:body.pageInfo?.nextPageToken};
      });
-     assert.equal(paged.length,3);
-     assert.equal(new Set(paged.map(run=>run.sourceEventId)).size,3);
+     // The scheduled DAG fixture also creates a real Deal under this Account,
+     // so the earlier matching rule legitimately has one more source event.
+     // Assert the exact source set, not just the increased row count.
+     assert.equal(paged.length,4);
+     assert.equal(new Set(paged.map(run=>run.sourceEventId)).size,4);
+     assert.deepEqual(paged.map(run=>run.sourceId).sort(),[dealId,scheduledDeal,sparseDeal,scaledDeal].sort());
      assert.deepEqual(await sparseRows(),[sparse]);
      assert.ok(paged.some(run=>run.taskId===persisted.task_id));
      assert.equal((await fixtureRpc(dispatch,automation.listAutomationRuns,tenantB,{ruleId:yes,page:{pageSize:1}})).body.runs.length,0);
