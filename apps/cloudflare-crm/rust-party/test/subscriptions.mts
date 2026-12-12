@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
+import {expect} from "playwright/test";
 import {setTimeout as delay} from "node:timers/promises";
 import {ContractService,ContractState,ServiceEvidenceKind,WarrantyCoverageStatus,WarrantyStartKind,WarrantyDurationUnit} from "../../../../packages/client/gen/crm/contracts/v2/contract_pb.js";
 import {MemberService} from "../../../../packages/client/gen/crm/access/v2/member_pb.js";
@@ -190,7 +191,7 @@ export async function verifySubscriptions(f:Fixture,contractId:string){
   // at its exact boundary while the recorded subscription/history survives.
   await verifySubscriptionBrowser(f,subscriptionId);
   assert.equal((await fixtureRpc(dispatch,rpc.getSubscription,viewer,{subscriptionId})).body.subscription?.version,9n);
-  await verifyCaseUsage(f,subscriptionId);
+  await verifyCaseUsage(f,subscriptionId,firstEnd-1);
   const contractVersion=await verifyContractualCase(f,contractId);
   const stop=Date.now()+60_000;
   await fixtureRpc(dispatch,ContractService.method.terminateContract,admin,{contractId,effectiveAt:ts(stop),reason:"Subscription fixture end",precondition:pre(contractVersion)});
@@ -718,7 +719,7 @@ async function verifySubscriptionBrowser(f:Fixture,subscriptionId:string){
   }finally{await browser.close();}
 }
 
-async function verifyCaseUsage(f:Fixture,subscriptionId:string){
+async function verifyCaseUsage(f:Fixture,subscriptionId:string,historicalMs:number){
   const {dispatch,sql,admin,viewer,tenantB,accountId}=f;
   const rpc=SubscriptionService.method,c=CaseService.method,s=SlaService.method;
   const identity=(await fixtureRpc(dispatch,MemberService.method.getMyMembership,admin,{})).body.member?.email;
@@ -755,6 +756,14 @@ async function verifyCaseUsage(f:Fixture,subscriptionId:string){
     assert.equal((await fixtureRpc(dispatch,s.getCaseSla,viewer,{caseId:id})).body.snapshot?.policy?.policyId,policyId);
   }
   const auditBefore=(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=? AND subject_id=?","tenant-a",subscriptionId))[0]?.n;
+  const historicalInput={subscriptionId,grantCode:"support",asOf:ts(historicalMs)};
+  const historical=(await fixtureRpc(dispatch,rpc.checkEntitlement,viewer,historicalInput)).body;
+  assert.equal(historical.status,EntitlementStatus.AVAILABLE);assert.equal(historical.remaining,8n);
+  assert.equal(historical.subscription?.version,3n);assert.equal(historical.subscription?.plan?.version,1n);
+  assertTimestamp(historical.asOf,historicalInput.asOf);
+  assert.deepEqual((await fixtureRpc(dispatch,rpc.checkEntitlement,admin,historicalInput)).body,historical);
+  assert.equal((await fixtureRpcError(dispatch,rpc.checkEntitlement,tenantB,historicalInput)).status,404);
+  const historicalDate=new Date(historicalMs).toISOString().slice(0,23);
   const usage={subscriptionId,grantCode:"support",amount:1n,sourceReference:caseId,caseId,precondition:pre(9n)};
   assert.equal((await fixtureRpcError(dispatch,rpc.recordSubscriptionUsage,viewer,usage)).status,403);
   assert.equal((await fixtureRpcError(dispatch,rpc.recordSubscriptionUsage,tenantB,usage)).status,404);
@@ -775,6 +784,28 @@ async function verifyCaseUsage(f:Fixture,subscriptionId:string){
       await page.goto(route);
       await page.getByRole("button",{name:"Проверить подписку "+subscriptionId,exact:true}).click();
       await page.getByText(/Право: Доступно · остаток 5/).waitFor();
+      const historic=page.getByRole("region",{name:"Право на выбранную дату",exact:true});
+      const write=page.getByRole("button",{name:"Записать использование по обращению",exact:true});
+      const allAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+      await expect(write).toBeEnabled();
+      await historic.getByLabel("Дата и время проверки права",{exact:true}).fill(historicalDate);
+      await expect(write).toBeDisabled();
+      const checkPath="**"+fixtureRpcPath(rpc.checkEntitlement);
+      await page.route(checkPath,route=>route.abort("failed"));
+      try{
+        await historic.getByRole("button",{name:"Проверить право на дату",exact:true}).click();
+        await expect(historic.getByRole("button",{name:"Повторить чтение",exact:true})).toBeVisible();
+        await expect(historic.getByText(/^Историческое право:/)).toHaveCount(0);
+        await expect(write).toBeDisabled();
+      }finally{await page.unroute(checkPath);}
+      await historic.getByRole("button",{name:"Повторить чтение",exact:true}).click();
+      await expect(historic.getByText(/^Историческое право: Доступно · остаток 8 ·/)).toBeVisible();
+      await expect(historic.getByText("Исторический тариф Contract support / v1 · подписка v3",{exact:true})).toBeVisible();
+      await expect(write).toBeDisabled();
+      await historic.getByRole("button",{name:"Вернуться к текущему праву",exact:true}).click();
+      await expect(historic.getByText(/^Историческое право:/)).toHaveCount(0);
+      await expect(write).toBeEnabled();
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),allAudit);
       const path="**"+fixtureRpcPath(rpc.recordSubscriptionUsage);
       const requests:string[]=[];
       await page.route(path,async route=>{
@@ -821,7 +852,17 @@ async function verifyCaseUsage(f:Fixture,subscriptionId:string){
       await page.goto(route);
       await page.getByRole("button",{name:"Проверить подписку "+subscriptionId,exact:true}).click();
       await page.getByText(/support: 1 ticket · v10/).waitFor();
+      const historic=page.getByRole("region",{name:"Право на выбранную дату",exact:true});
+      const allAudit=await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a");
+      await historic.getByLabel("Дата и время проверки права",{exact:true}).fill(historicalDate);
+      await historic.getByRole("button",{name:"Проверить право на дату",exact:true}).click();
+      await expect(historic.getByText(/^Историческое право: Доступно · остаток 8 ·/)).toBeVisible();
+      await expect(historic.getByText("Исторический тариф Contract support / v1 · подписка v3",{exact:true})).toBeVisible();
       assert.equal(await page.getByRole("button",{name:"Записать использование по обращению",exact:true}).count(),0);
+      assert.deepEqual(await sql("SELECT COUNT(*) n FROM crm_audit WHERE tenant_id=?","tenant-a"),allAudit);
+      console.log(JSON.stringify({event:"crm.browser-w10c-case-entitlement-as-of",result:"PASS",source_sha:f.sourceSha,
+        original_period:true,exact_time:true,old_plan_and_balance:true,current_write_blocked:true,read_failure_retry:true,
+        viewer_parity:true,tenant_denial:true,no_read_audit:true}));
     }finally{await contextViewer.close();}
   }finally{await browser.close();}
   const {body}=await fixtureRpc(dispatch,rpc.listSubscriptionHistory,viewer,{subscriptionId,caseId});
