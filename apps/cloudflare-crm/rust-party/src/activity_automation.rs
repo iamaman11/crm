@@ -1561,10 +1561,9 @@ pub(super) async fn put(
         let supported = matches!(
             input.trigger.as_str(),
             "interaction_created" | "deal_created"
-        ) && input.approval_mode == "none"
-            && nodes
-                .iter()
-                .all(|node| node.due_after_seconds.is_none() || input.due_after_seconds > 0);
+        ) && nodes
+            .iter()
+            .all(|node| node.due_after_seconds.is_none() || input.due_after_seconds > 0);
         if !supported {
             return Err(invalid("AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED"));
         }
@@ -5152,6 +5151,14 @@ pub(super) async fn decide_approval(
         slot,
         input.decision
     ]);
+    // Bind approval to the complete immutable graph, preserving the legacy
+    // decision digest when there is only one Task.
+    if run.graph_task_intents_json != "[]" {
+        intent
+            .as_array_mut()
+            .ok_or_else(storage)?
+            .push(json!(run.graph_task_intents_json));
+    }
     if delegating {
         intent
             .as_array_mut()

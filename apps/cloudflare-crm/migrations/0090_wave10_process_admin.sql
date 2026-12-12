@@ -306,7 +306,7 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_PRIORITY_MISMATCH'); END;
 -- intent and key; false/unknown runs never acquire an executable action.
 CREATE TRIGGER crm_activity_automation_serial_rule_insert
 BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
- AND (NEW.trigger_kind NOT IN ('interaction_created','deal_created') OR NEW.approval_mode<>'none'
+ AND (NEW.trigger_kind NOT IN ('interaction_created','deal_created')
  OR NEW.is_deal_changed<>0 OR NEW.is_case_assignment_changed<>0
  OR NEW.is_health_threshold_crossed<>0 OR NEW.is_task_assignment_changed<>0
  OR NEW.schedule_start_millis<>0 OR NEW.import_account_id<>''
@@ -332,7 +332,7 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EXECUTION_NOT_SUPPORTED'); END;
 CREATE TRIGGER crm_activity_automation_serial_rule_update
 BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
- AND (NEW.trigger_kind NOT IN ('interaction_created','deal_created') OR NEW.approval_mode<>'none'
+ AND (NEW.trigger_kind NOT IN ('interaction_created','deal_created')
  OR NEW.is_deal_changed<>0 OR NEW.is_case_assignment_changed<>0
  OR NEW.is_health_threshold_crossed<>0 OR NEW.is_task_assignment_changed<>0
  OR NEW.schedule_start_millis<>0 OR NEW.import_account_id<>''
@@ -682,7 +682,9 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_eligible_owner x WHERE x.tenant=a.tenant AND x.run_seq=a.seq)
- AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_gates g WHERE g.tenant=a.tenant AND g.run_seq=a.seq)
+ AND (COALESCE(json_extract(v.state,'$.approval_mode'),'none')='none'
+ OR EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
+ WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.gate_status='ready'))
  AND (NEW.actor='service:crm-automation' OR EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'))
  AND e.lease_request_id=NEW.request_id AND e.lease_actor=NEW.actor AND e.lease_until_unix_millis>unixepoch('now')*1000
  AND a.lease_request_id=e.lease_request_id AND a.lease_actor=e.lease_actor AND a.lease_until_unix_millis=e.lease_until_unix_millis
@@ -746,8 +748,11 @@ BEFORE INSERT ON crm_activity_automation_action_admissions
 WHEN NOT EXISTS(
  SELECT 1 FROM crm_activity_automation_runs a
  JOIN crm_activity_automation_action_intents i ON i.tenant=a.tenant AND i.run_seq=a.seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
  WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq AND i.action_number=NEW.action_number
- AND a.graph_task_intents_json<>'[]' AND a.status='pending' AND a.cancel_request_id IS NULL
+ AND a.graph_task_intents_json<>'[]' AND (COALESCE(json_extract(v.state,'$.approval_mode'),'none')='none'
+ OR EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
+ WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.gate_status='ready')) AND a.status='pending' AND a.cancel_request_id IS NULL
  AND a.failure_kind<>'rejected' AND a.source_stale=0 AND a.condition_outcome='matched'
  AND a.attempt_count=NEW.run_attempt AND a.lease_request_id=NEW.request_id AND a.lease_actor=NEW.actor
  AND a.lease_until_unix_millis>unixepoch('now')*1000
@@ -761,3 +766,59 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_IMMUTABLE'); END;
 CREATE TRIGGER crm_activity_automation_action_admission_retained
 BEFORE DELETE ON crm_activity_automation_action_admissions
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_RETAINED'); END;
+
+-- Approval is pinned to the complete graph. An already confirmed primary
+-- Task is not a permanent reconciliation state while other effects remain.
+-- Only unreconciled receipts bypass current approval authority for readback;
+-- every new effect still requires a ready gate, including expiry checks.
+DROP VIEW crm_activity_automation_approval_state;
+CREATE VIEW crm_activity_automation_approval_state AS
+ SELECT g.*,d1.decision AS first_decision,d2.decision AS second_decision,
+ COALESCE(l1.delegate_email,CASE WHEN x.slot=1 THEN x.approver END,'') AS first_delegate,
+ COALESCE(l2.delegate_email,CASE WHEN x.slot=2 THEN x.approver END,'') AS second_delegate,
+ COALESCE(x.at_unix_millis,0) AS escalated_at_unix_millis,
+ CASE
+  WHEN a.status='committed' THEN 'committed'
+  WHEN (a.graph_task_intents_json='[]' AND EXISTS(SELECT 1 FROM crm_activity_task_receipts t
+   WHERE t.tenant=a.tenant AND t.key=a.task_id))
+   OR (a.graph_task_intents_json<>'[]' AND EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready q
+    WHERE q.tenant=a.tenant AND q.run_seq=a.seq)) THEN 'reconciling'
+  WHEN a.cancel_request_id IS NOT NULL THEN 'cancelled'
+  WHEN (g.join_any=0 AND (d1.decision='reject' OR d2.decision='reject'))
+   OR (g.join_any=1 AND d1.decision='reject' AND d2.decision='reject') THEN 'rejected'
+  WHEN (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))>=g.expires_at_unix_millis THEN 'expired'
+  WHEN NOT EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r WHERE r.tenant=a.tenant
+   AND r.rule_id=a.rule_id AND r.version=a.rule_version) THEN 'superseded'
+  WHEN NOT EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version) THEN 'authority_missing'
+  WHEN a.manual_initiator_version>0 AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m
+   WHERE m.tenant=a.tenant AND m.run_seq=a.seq) THEN 'authority_missing'
+  WHEN NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=g.tenant
+   AND u.email=g.first_approver AND u.active=1 AND u.role='admin' AND u.version=g.first_member_version)
+   OR (g.second_approver<>'' AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=g.tenant
+    AND u.email=g.second_approver AND u.active=1 AND u.role='admin' AND u.version=g.second_member_version)) THEN 'authority_missing'
+  WHEN EXISTS(SELECT 1 FROM crm_activity_automation_approval_delegations l
+   WHERE l.tenant=g.tenant AND l.run_seq=g.run_seq
+   AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=l.tenant
+    AND u.email=l.delegate_email AND u.active=1 AND u.role='admin' AND u.version=l.delegate_member_version))
+   THEN 'authority_missing'
+  WHEN x.run_seq IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=x.tenant
+   AND u.email=x.approver AND u.active=1 AND u.role='admin' AND u.version=x.member_version)
+   THEN 'authority_missing'
+  WHEN (g.join_any=0 AND (d1.decision IS NOT 'approve'
+   OR (g.mode<>'single' AND d2.decision IS NOT 'approve')))
+   OR (g.join_any=1 AND d1.decision IS NOT 'approve' AND d2.decision IS NOT 'approve') THEN 'waiting_approval'
+  WHEN (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))<g.not_before_unix_millis THEN 'waiting_time'
+  ELSE 'ready'
+ END AS gate_status
+ FROM crm_activity_automation_approval_gates g
+ JOIN crm_activity_automation_runs a ON a.tenant=g.tenant AND a.seq=g.run_seq
+ LEFT JOIN crm_activity_automation_approval_decisions d1
+  ON d1.tenant=g.tenant AND d1.run_seq=g.run_seq AND d1.slot=1
+ LEFT JOIN crm_activity_automation_approval_decisions d2
+  ON d2.tenant=g.tenant AND d2.run_seq=g.run_seq AND d2.slot=2
+ LEFT JOIN crm_activity_automation_approval_delegations l1
+  ON l1.tenant=g.tenant AND l1.run_seq=g.run_seq AND l1.slot=1
+ LEFT JOIN crm_activity_automation_approval_delegations l2
+  ON l2.tenant=g.tenant AND l2.run_seq=g.run_seq AND l2.slot=2
+ LEFT JOIN crm_activity_automation_approval_escalations x
+  ON x.tenant=g.tenant AND x.run_seq=g.run_seq;

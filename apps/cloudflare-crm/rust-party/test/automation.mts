@@ -1967,9 +1967,9 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const serialRuleId="w10-executable-serial-"+suffix;
    const serialRule={...decisionRule,ruleId:serialRuleId,dueAfterSeconds:600n,draftActions:[{key:"follow-up",dependsOn:["primary"],subject:"Serial follow-up "+suffix,priority:1,dueAfterSeconds:1800n}]};
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...serialRule,dueAfterSeconds:0n,precondition:key("serial-no-anchor")})).status,400);
-   const unsupportedSerial={...serialRule,approvalPolicy:{mode:1,firstApprover:person,secondApprover:"",delaySeconds:0n,expirySeconds:3600n}};
+   const invalidApproval={...serialRule,approvalPolicy:{mode:1,firstApprover:"absent-"+suffix+"@example.test",secondApprover:"",delaySeconds:0n,expirySeconds:3600n}};
    const unsupportedBefore=await simulationCounts();
-   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...unsupportedSerial,precondition:key("graph-approval-denied")})).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...invalidApproval,precondition:key("graph-approval-denied")})).status,400);
    assert.deepEqual(await simulationCounts(),unsupportedBefore);
    const serialSaved=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate:serialRule,baseVersion:0n,precondition:key("serial-save")});
    assert.equal(serialSaved.status,200,formatRpcFailure(serialSaved));
@@ -2151,6 +2151,62 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(await dagPhysical(),dagActual);
    console.log(JSON.stringify({event:"crm.native-w10-executable-diamond",result:"PASS",effects:4,join_requires_both:true,branch_rollback:true,preview_parity:true,replay:true}));
 
+   // An approval authorizes the entire immutable graph. A rejected gate has
+   // no owner receipts; an approved graph can recover after a partial effect.
+   const approvalPolicy={mode:1,firstApprover:"native-a@example.test",secondApprover:"",delaySeconds:0n,expirySeconds:3600n};
+   for(const decision of [2,1]){
+     const approvedGraphId="w10-approved-graph-"+decision+"-"+suffix;
+     const graphRule={...serialRule,ruleId:approvedGraphId,approvalPolicy};
+     const graphSave=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{
+       candidate:graphRule,baseVersion:0n,precondition:key("approved-graph-save-"+decision)
+     });
+     assert.equal(graphSave.status,200,formatRpcFailure(graphSave));
+     const graphPublished=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{
+       ruleId:approvedGraphId,draftVersion:1n,precondition:key("approved-graph-publish-"+decision)
+     });
+     assert.equal(graphPublished.status,200,formatRpcFailure(graphPublished));
+     const request={ruleId:approvedGraphId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("approved-graph-run-"+decision)};
+     const pending=await fixtureRpc(dispatch,automation.runInteractionAutomation,admin,request);
+     assert.equal(pending.status,200,formatRpcFailure(pending));
+     assert.equal(pending.body.run?.approvalGate?.status,1);
+     assert.equal(pending.body.run?.attemptCount,0n);
+     assert.equal(pending.body.run?.actionEvidence.length,2);
+     const physical=()=>sql("SELECT i.effect_key,r.original_request_id,c.receipt_request_id FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq LEFT JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key LEFT JOIN crm_activity_automation_action_confirmations c ON c.tenant=i.tenant AND c.run_seq=i.run_seq AND c.action_number=i.action_number WHERE a.tenant=? AND a.rule_id=? ORDER BY i.action_number","tenant-a",approvedGraphId);
+     const initial=await physical();
+     assert.equal(initial.length,2);assert.ok(initial.every(row=>!row.original_request_id));
+     const vote={ruleId:approvedGraphId,ruleVersion:1n,sourceType:AutomationTrigger.INTERACTION_CREATED,sourceId,expectedTaskId:pending.body.run!.taskId,decision,precondition:key("approved-graph-vote-"+decision)};
+     assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,viewer,vote)).status,403);
+     assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,tenantB,vote)).status,404);
+     const voted=await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,vote);
+     assert.equal(voted.status,200,formatRpcFailure(voted));
+     assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,vote)).body.receipt?.replayed,true);
+     if(decision===2){
+       await tick();
+       assert.deepEqual(await physical(),initial);
+       const rejected=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:approvedGraphId,interactionId:sourceId})).body.run;
+       assert.equal(rejected?.approvalGate?.status,4);assert.equal(rejected?.attemptCount,0n);
+       continue;
+     }
+     await sql("CREATE TRIGGER fixture_fail_approved_graph_receipt BEFORE INSERT ON crm_activity_task_receipts WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.key AND i.action_number=2 AND a.rule_id LIKE 'w10-approved-graph-1-%') BEGIN SELECT RAISE(ABORT,'fixture approved graph receipt rollback'); END");
+     try{
+       assert.ok((await fixtureRpcError(dispatch,automation.runInteractionAutomation,admin,request)).status>=400);
+     }finally{await sql("DROP TRIGGER fixture_fail_approved_graph_receipt");}
+     const partial=await physical();
+     assert.ok(partial[0]?.original_request_id);assert.ok(!partial[1]?.original_request_id);
+     const partialRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:approvedGraphId,interactionId:sourceId})).body.run;
+     assert.equal(partialRun?.approvalGate?.status,3);
+     await sql("UPDATE crm_activity_automation_runs SET lease_until_unix_millis=0,next_attempt_at_unix_millis=0 WHERE tenant=? AND rule_id=?","tenant-a",approvedGraphId);
+     await reloadAutomationWorker();await tick();
+     const complete=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:approvedGraphId,interactionId:sourceId})).body.run;
+     assert.equal(complete?.status,2);assert.equal(complete?.approvalGate?.status,9);
+     const receipts=await physical();
+     assert.deepEqual(receipts[0],partial[0]);
+     assert.ok(receipts.every(row=>row.original_request_id&&row.original_request_id===row.receipt_request_id));
+     assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,vote)).body.receipt?.replayed,true);
+     await tick();assert.deepEqual(await physical(),receipts);
+   }
+   console.log(JSON.stringify({event:"crm.native-w10-approved-graph",result:"PASS",rejection_no_effect:true,viewer_denied:true,partial_retry:true,original_receipts:true,reload:true}));
+
    // An additional graph effect is just as automation-generated as the primary.
    // Make it actually overdue before testing both preview and native Cron.
    const dagOverdueTask=dagEffects[1]?.taskId;
@@ -2209,6 +2265,14 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal((await fixtureRpcError(dispatch,automation.publishAutomationDraft,viewer,scheduledPublish)).status,403);
    const scheduledPublished=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,scheduledPublish);
    assert.equal(scheduledPublished.status,200,formatRpcFailure(scheduledPublished));
+   // A second rule on the same Deal source must wait for signed approval,
+   // while the no-approval graph executes independently.
+   const scheduledGateId="w10-scheduled-gate-"+suffix;
+   const scheduledGateRule={...scheduledDag,ruleId:scheduledGateId,approvalPolicy};
+   const scheduledGatePublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...scheduledGateRule,precondition:key("scheduled-gate-publish")
+   });
+   assert.equal(scheduledGatePublished.status,200,formatRpcFailure(scheduledGatePublished));
    const scheduledDeal="w10-scheduled-dag-deal-"+suffix;
    const scheduledBefore=await simulationCounts();
    const scheduledPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
@@ -2236,6 +2300,27 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(scheduledRun?.actionEvidence.map(node=>node.confirmedRequestId),scheduledActual.map(row=>row.original_request_id));
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,scheduledRead)).status,404);
    await reloadAutomationWorker();await tick();assert.deepEqual(await scheduledRows(),scheduledActual);
+   const scheduledGateRead={...scheduledRead,ruleId:scheduledGateId};
+   const gatedRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,scheduledGateRead)).body.run;
+   assert.ok(gatedRun);assert.equal(gatedRun.approvalGate?.status,1);assert.equal(gatedRun.attemptCount,0n);
+   assert.equal(gatedRun.actionEvidence.length,2);
+   assert.ok(gatedRun.actionEvidence.every(node=>!node.confirmedRequestId));
+   const gatedVote={ruleId:scheduledGateId,sourceType:AutomationTrigger.DEAL_CREATED,sourceId:scheduledDeal,
+     ruleVersion:1n,expectedTaskId:gatedRun.taskId,decision:1,precondition:key("scheduled-gate-vote")};
+   assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,viewer,gatedVote)).status,403);
+   assert.equal((await fixtureRpc(dispatch,automation.decideAutomationApproval,admin,gatedVote)).status,200);
+   await reloadAutomationWorker();await tick();await tick();
+   const gatedComplete=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,scheduledGateRead)).body.run;
+   assert.equal(gatedComplete?.status,2);assert.equal(gatedComplete?.approvalGate?.status,9);
+   assert.equal(gatedComplete?.actionEvidence.length,2);
+   for(const node of gatedComplete!.actionEvidence){
+     const rows=await sql("SELECT original_request_id FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",node.taskId);
+     assert.deepEqual(rows,[{original_request_id:node.confirmedRequestId}]);
+   }
+   assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ...scheduledGateRule,enabled:false,precondition:{...key("scheduled-gate-disable"),expectedVersion:1n}
+   })).status,200);
+   console.log(JSON.stringify({event:"crm.native-w10-scheduled-approved-graph",result:"PASS",waiting_no_attempt:true,viewer_denied:true,original_receipts:true,reload:true}));
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...scheduledDag,enabled:false,precondition:{...key("scheduled-dag-disable"),expectedVersion:1n}
    })).status,200);
