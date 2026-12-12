@@ -259,7 +259,47 @@ export async function verifyPartyAccountSearch({
      await page.goBack();
      await region.getByRole("link",{name:"Search padding 000",exact:true}).waitFor();
      assert.deepEqual(await region.getByRole("list").getByRole("link").allTextContents(),first);
+     // A failed continuation is not an empty or confirmed page. The first-page
+     // link is a route action and must remain usable without a successful read.
+     const failedPath="**"+fixtureRpcPath(method);
+     await page.route(failedPath,route=>route.abort());
+     try{
+       await region.getByRole("link",{name:"Следующая страница",exact:true}).click();
+       await region.getByRole("button",{name:"Повторить чтение",exact:true}).waitFor();
+       assert.equal(await region.getByRole("list").count(),0);
+       assert.equal(await region.getByRole("link",{name:"Следующая страница",exact:true}).count(),0);
+       await region.getByRole("link",{name:"В начало результатов",exact:true}).waitFor();
+     }finally{await page.unroute(failedPath);}
+     await region.getByRole("link",{name:"В начало результатов",exact:true}).click();
+     await region.getByRole("link",{name:"Search padding 000",exact:true}).waitFor();
+     const restarted=new URLSearchParams((page.url().split("#")[1]??"").split("?")[1]);
+     assert.equal(restarted.get("query"),"Search padding");
+     assert.equal(restarted.get("source"),source);
+     assert.equal(restarted.has("cursor"),false);
+     // Reconcile every exact source coordinate in the fixed 101-row fixture,
+     // not merely the first two pages or an aggregate count.
+     const observed: (string|null)[]=[];
+     const expected=Array.from({length:101},(_,index)=>{
+       const id="zz-search-padding-"+String(index).padStart(3,"0");
+       return source==="parties"?"#parties?"+new URLSearchParams({partyId:id}).toString():"#accounts/"+id;
+     });
+     for(let offset=0;offset<expected.length;offset+=15){
+       const label="Search padding "+String(offset).padStart(3,"0");
+       await region.getByRole("link",{name:label,exact:true}).waitFor();
+       const links=region.getByRole("list").getByRole("link");
+       const count=await links.count();
+       assert.equal(count,Math.min(15,expected.length-offset));
+       for(let index=0;index<count;index++)observed.push(await links.nth(index).getAttribute("href"));
+       const next=region.getByRole("link",{name:"Следующая страница",exact:true});
+       if(offset+15<expected.length)await next.click();
+       else assert.equal(await next.count(),0);
+     }
+     assert.deepEqual(observed,expected);
    }
+   assert.deepEqual(await searchSnapshot(),searchBefore,"Failed and restarted discovery must not mutate owner state or receipts");
+   console.log(JSON.stringify({event:"crm.browser-w10c-live-search-restart",result:"PASS",source_sha:sourceSha,
+     original_owners:["parties","accounts"],failed_continuation_hidden:true,first_page_recovery:true,
+     exact_records_per_owner:101,pages_per_owner:7,read_only:true,index_generation:false}));
    // Real global Search route retains the opt-in across navigation and reload.
    await page.goto(base+"/#search?"+new URLSearchParams({query:"Журвалиный",source:"parties"}).toString());
    const typoRegion=page.getByRole("region",{name:"Найденные участники",exact:true});

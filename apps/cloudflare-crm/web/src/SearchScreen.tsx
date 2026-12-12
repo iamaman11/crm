@@ -69,67 +69,68 @@ export function SearchScreen({query,source="all",cursor="",typos=false}:{query:s
         {showParties&&<section aria-label="Найденные участники">
           <h2>Люди и организации</h2>
           <QueryNotice query={{...parties,stale:false}}/>
+          {cursor&&source==="parties"&&<p><a href={searchHref(term,"parties","",typos)}>В начало результатов</a></p>}
           {!parties.busy&&!parties.error&&!parties.stale&&parties.data&&<>
           {parties.data.parties.length===0?<p>Участники не найдены.</p>:
             <ul>{parties.data.parties.map(party=>
               <li key={party.partyId}><a href={partyHref(party.partyId)}>{party.displayName}</a></li>
             )}</ul>}
-          {cursor&&source==="parties"&&<p><a href={searchHref(term,"parties","",typos)}>В начало результатов</a></p>}
           {parties.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"parties",parties.data.pageInfo.nextPageToken,typos)}>Следующая страница</a></p>}
           </>}
         </section>}
         {showAccounts&&<section aria-label="Найденные клиенты">
           <h2>Клиенты</h2>
           <QueryNotice query={{...accounts,stale:false}}/>
+          {cursor&&source==="accounts"&&<p><a href={searchHref(term,"accounts","",typos)}>В начало результатов</a></p>}
           {!accounts.busy&&!accounts.error&&!accounts.stale&&accounts.data&&<>
           {accounts.data.accounts.length===0?<p>Клиенты не найдены.</p>:
             <ul>{accounts.data.accounts.map(account=>
               <li key={account.accountId}><a href={accountHref(account.accountId)}>{account.name}</a></li>
             )}</ul>}
-          {cursor&&source==="accounts"&&<p><a href={searchHref(term,"accounts","",typos)}>В начало результатов</a></p>}
           {accounts.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"accounts",accounts.data.pageInfo.nextPageToken,typos)}>Следующая страница</a></p>}
           </>}
         </section>}
         {showDeals&&<section aria-label="Найденные сделки">
           <h2>Сделки</h2>
           <QueryNotice query={{...deals,stale:false}}/>
+          {cursor&&source==="sales"&&<p><a href={searchHref(term,"sales")}>В начало результатов</a></p>}
           {!deals.busy&&!deals.error&&!deals.stale&&deals.data&&<>
           {deals.data.deals.length===0?<p>Сделки не найдены.</p>:
             <ul>{deals.data.deals.map(deal=>
               <li key={deal.dealId}><a href={dealHref(deal.dealId)}>{deal.name}</a></li>
             )}</ul>}
-          {cursor&&source==="sales"&&<p><a href={searchHref(term,"sales")}>В начало результатов</a></p>}
           {deals.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"sales",deals.data.pageInfo.nextPageToken)}>Следующая страница</a></p>}
           </>}
         </section>}
         {showTasks&&<section aria-label="Найденные задачи">
           <h2>Задачи</h2>
           <QueryNotice query={{...tasks,stale:false}}/>
+          {cursor&&source==="tasks"&&<p><a href={searchHref(term,"tasks")}>В начало результатов</a></p>}
           {!tasks.busy&&!tasks.error&&!tasks.stale&&tasks.data&&<>
           {tasks.data.tasks.length===0?<p>Задачи не найдены.</p>:
             <ul>{tasks.data.tasks.map(task=>
               <li key={task.taskId}><a href={taskHref(task.taskId,task.accountId)}>{task.subject}</a></li>
             )}</ul>}
-          {cursor&&source==="tasks"&&<p><a href={searchHref(term,"tasks")}>В начало результатов</a></p>}
           {tasks.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"tasks",tasks.data.pageInfo.nextPageToken)}>Следующая страница</a></p>}
           </>}
         </section>}
       {showKnowledge&&<section aria-label="Найденные статьи">
         <h2>База знаний</h2>
         <QueryNotice query={{...knowledge,stale:false}}/>
+        {cursor&&source==="knowledge"&&<p><a href={searchHref(term,"knowledge")}>В начало результатов статей</a></p>}
         {!knowledge.busy&&!knowledge.error&&!knowledge.stale&&knowledge.data&&<>
           {knowledge.data.revisions.length===0?<p>Статьи не найдены.</p>:
             <ul>{knowledge.data.revisions.map(revision=>
               <li key={revision.revisionId}><a href={knowledgeRevisionHref(revision)}>{revision.content?.title??revision.articleId}</a>
                 {" · "}{revision.locale} · редакция {String(revision.revisionNumber)} · Опубликована</li>
             )}</ul>}
-          {cursor&&source==="knowledge"&&<p><a href={searchHref(term,"knowledge")}>В начало результатов статей</a></p>}
           {knowledge.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"knowledge",knowledge.data.pageInfo.nextPageToken)}>Следующая страница статей</a></p>}
         </>}
       </section>}
       {showDocuments&&<section aria-label="Найденные документы">
         <h2>Документы</h2>
         <QueryNotice query={{...documents,stale:false}}/>
+        {cursor&&source==="documents"&&<p><a href={searchHref(term,"documents")}>В начало результатов документов</a></p>}
         {!documents.busy&&!documents.error&&!documents.stale&&documents.data&&<>
           {documents.data.documents.length===0?<p>Документы не найдены.</p>:
             <ul>{documents.data.documents.map(document=>
@@ -137,7 +138,6 @@ export function SearchScreen({query,source="all",cursor="",typos=false}:{query:s
                 {" · "}{documentStatusLabels[document.status]} · версия {String(document.version)}
                 {document.source&&<> · {documentSources[document.source.kind]} / v{String(document.source.sourceVersion)}</>}</li>
             )}</ul>}
-          {cursor&&source==="documents"&&<p><a href={searchHref(term,"documents")}>В начало результатов документов</a></p>}
           {documents.data.pageInfo?.nextPageToken&&<p><a href={searchHref(term,"documents",documents.data.pageInfo.nextPageToken)}>Следующая страница документов</a></p>}
         </>}
       </section>}
