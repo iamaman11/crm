@@ -2912,3 +2912,20 @@ WHEN NEW.action_source_rule_id<>'' AND (
  AND COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]')=
  COALESCE(NULLIF(NEW.draft_actions_json,''),'[]')))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_SOURCE_INVALID'); END;
+
+-- A stale overdue episode is a terminal observation, not an effect attempt.
+-- Do not subject invalidation to retry budgets, approval, capacity or rate
+-- limits. Reconcile original receipts first and never invalidate a live lease.
+-- A clock adjustment alone cannot invalidate an unchanged episode.
+CREATE VIEW crm_activity_automation_overdue_stale_ready AS
+ SELECT a.tenant,a.seq AS run_seq FROM crm_activity_automation_runs a
+ WHERE a.status='pending' AND a.source_type='task_overdue'
+ AND a.condition_outcome='matched' AND a.source_stale=0 AND a.cancel_request_id IS NULL
+ AND a.lease_until_unix_millis<=unixepoch('now')*1000
+ AND (a.graph_task_intents_json<>'[]' OR a.next_attempt_at_unix_millis<=unixepoch('now')*1000)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r
+ WHERE r.tenant=a.tenant AND r.run_seq=a.seq)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_overdue_episodes t
+ WHERE t.tenant=a.tenant AND t.id=COALESCE(NULLIF(a.source_overdue_task_id,''),a.source_id)
+ AND ((a.source_overdue_episode=0 AND t.version=a.source_version)
+ OR (a.source_overdue_episode<>0 AND t.episode=a.source_overdue_episode)));

@@ -1739,10 +1739,17 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(partialRun.actionEvidence.map(node=>node.taskId),partialPreview.body.hypotheticalEffects.map(node=>node.taskId));
    assert.ok(partialRun.actionEvidence[0]?.confirmedRequestId);assert.ok(!partialRun.actionEvidence[1]?.confirmedRequestId);
    assert.equal((await fixtureRpc(dispatch,tasks.completeTask,knownService,{taskId:partialSource,precondition:{expectedVersion:1n,idempotencyKey:"complete-graph-source-"+suffix}})).status,200);
-   await awaitGraphRetry(overdueRuleId);
+   const staleReady=()=>sql("SELECT a.attempt_count,a.seq FROM crm_activity_automation_overdue_stale_ready r JOIN crm_activity_automation_runs a ON a.tenant=r.tenant AND a.run_seq=r.run_seq WHERE a.tenant=? AND a.rule_id=? AND a.source_id=?","tenant-a",overdueRuleId,partialSource);
+   assert.equal((await staleReady()).length,1,"source invalidation must not depend on next action retry eligibility");
    await reloadAutomationWorker();await tick();
    const stopped=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,partialRead)).body.run;
    assert.equal(stopped?.actionEvidence[0]?.confirmedRequestId,partialRun.actionEvidence[0]?.confirmedRequestId);
+   assert.equal(stopped?.attemptCount,partialRun.attemptCount);
+   assert.deepEqual(stopped?.actionEvidence.map(node=>node.attemptCount),partialRun.actionEvidence.map(node=>node.attemptCount));
+   assert.deepEqual(await staleReady(),[]);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_automation_step_history h JOIN crm_activity_automation_runs a ON a.tenant=h.tenant AND a.seq=h.run_seq WHERE a.tenant=? AND a.rule_id=? AND a.source_id=? AND h.kind='source_stale'","tenant-a",overdueRuleId,partialSource))[0]?.n,1);
+   await tick();
+   assert.deepEqual((await fixtureRpc(dispatch,automation.getAutomationRun,viewer,partialRead)).body.run,stopped);
    assert.equal((await sql("SELECT source_stale FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",overdueRuleId,partialSource))[0]?.source_stale,1);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",blockedEffect))[0]?.n,0);
    console.log(JSON.stringify({event:"crm.native-w10-overdue-graph",result:"PASS",distinct_episodes:true,preview_parity:true,partial_receipt_retained:true,stale_effect_stopped:true,reload:true}));
