@@ -872,12 +872,14 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      };
      const editNode=await addSelected("1","2","edit","");
      await editNode.getByLabel("Новое название (пусто — не изменять)",{exact:true}).fill(selectedTitle);
-     const finishNode=await addSelected("2","4","finish","edit");
+     const reminderNode=await addSelected("2","3","remind","edit");
+     await reminderNode.getByLabel("Напоминание (секунды от первого допуска)",{exact:true}).fill("600");
+     const finishNode=await addSelected("3","4","finish","remind");
      const readCurrent=page.waitForResponse(response=>new URL(response.url()).pathname===fixtureRpcPath(TaskService.method.getTask)
        && response.request().method()==="POST");
      await finishNode.getByRole("button",{name:"Проверить актуальную версию задачи",exact:true}).click();
      assert.equal((await readCurrent).status(),200);
-     await expect(selectedGraph.getByText("Закреплённая версия задачи: "+timerTitle+" · v1",{exact:true})).toHaveCount(2);
+     await expect(selectedGraph.getByText("Закреплённая версия задачи: "+timerTitle+" · v1",{exact:true})).toHaveCount(3);
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND json_extract(state,'$.task_id')=?",tenantA,selectedTaskId))[0]?.n,1);
      await page.getByLabel("Активировать правило",{exact:true}).check();
      await mutation(page.getByRole("button",{name:"Сохранить черновик",exact:true}),AutomationService.method.saveAutomationDraft);
@@ -887,11 +889,28 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      const selectedDefinition=JSON.parse(String(selectedDraft.state));
      assert.equal(selectedDefinition.omit_primary_task,1);
      assert.deepEqual(JSON.parse(selectedDefinition.draft_actions_json).map((node:{existing_task:{task_id:string;version:number}})=>node.existing_task),
-       [{task_id:selectedTaskId,version:1},{task_id:selectedTaskId,version:1}]);
+       [{task_id:selectedTaskId,version:1},{task_id:selectedTaskId,version:1},{task_id:selectedTaskId,version:1}]);
      await reloadDocument();
      const selectedRegion=page.getByRole("region",{name:"Черновик правила "+selectedRuleId,exact:true});
      await selectedRegion.getByRole("button",{name:"Открыть черновик",exact:true}).click();
-     await expect(selectedGraph.getByText("Закреплённая версия задачи: "+timerTitle+" · v1",{exact:true})).toHaveCount(2);
+     await expect(selectedGraph.getByText("Закреплённая версия задачи: "+timerTitle+" · v1",{exact:true})).toHaveCount(3);
+     // The draft preview is the original Rust plan: no implicit primary,
+     // three sequential owner revisions, no receipts written during preview.
+     await page.getByRole("button",{name:"Подготовить тест черновика",exact:true}).click();
+     const selectedPreview=page.getByRole("region",{name:"Симуляция черновика",exact:true});
+     await selectedPreview.getByLabel("Время наступления (Unix мс)",{exact:true}).fill(String(selectedStart));
+     await selectedPreview.getByRole("button",{name:"Проверить без записи",exact:true}).click();
+     const planned=selectedPreview.getByRole("region",{name:"План пробного графа",exact:true});
+     await expect(planned.getByText("Операция владельца:",{exact:false})).toHaveCount(3);
+     await expect(planned.getByText("Целевой ресурс: "+selectedTaskId+" · Версия 1",{exact:false})).toBeVisible();
+     await expect(planned.getByText("Целевой ресурс: "+selectedTaskId+" · Версия 2",{exact:false})).toBeVisible();
+     await expect(planned.getByText("Целевой ресурс: "+selectedTaskId+" · Версия 3",{exact:false})).toBeVisible();
+     const trace=selectedPreview.getByRole("region",{name:"Пошаговая трасса симуляции",exact:true});
+     await trace.getByRole("button",{name:"Следующий шаг",exact:true}).click();
+     await expect(trace).toContainText("Процесс без создания основной задачи");
+     await expect(trace).toContainText("Запланировать напоминание");
+     await expect(trace).not.toContainText("Запланировано создание задачи:");
+     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND json_extract(state,'$.task_id')=?",tenantA,selectedTaskId))[0]?.n,1);
      await page.setViewportSize({width:390,height:844});await assertMobileLayout();
      await page.setViewportSize(desktopViewport);
      await mutation(selectedRegion.getByRole("button",{name:"Опубликовать сохранённый черновик",exact:true}),AutomationService.method.publishAutomationDraft);
@@ -902,11 +921,15 @@ export async function verifyBrowserAutomation({page,sql,tenantA,dealId,laterCall
      assert.ok(selectedRun);assert.equal(selectedRun.status,"committed");
      assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?",tenantA,string(selectedRun.task_id)),[]);
      const selectedOwner=(await sql("SELECT version,json_extract(state,'$.subject') subject,json_extract(state,'$.status') status FROM crm_activity_task_records WHERE tenant=? AND id=?",tenantA,selectedTaskId))[0];
-     assert.deepEqual(selectedOwner,{version:3,subject:selectedTitle,status:"completed"});
-     assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND json_extract(state,'$.task_id')=?",tenantA,selectedTaskId))[0]?.n,3);
+     assert.deepEqual(selectedOwner,{version:4,subject:selectedTitle,status:"completed"});
+     const selectedReceipts=await sql("SELECT state FROM crm_activity_task_receipts WHERE tenant=? AND json_extract(state,'$.task_id')=? ORDER BY CAST(json_extract(state,'$.version') AS INTEGER)",tenantA,selectedTaskId);
+     const selectedStates=selectedReceipts.map(row=>JSON.parse(String(row.state)));
+     assert.deepEqual(selectedStates.map(state=>[state.version,state.status]),[[1,"open"],[2,"open"],[3,"open"],[4,"completed"]]);
+     assert.ok(selectedStates[2].reminder_at_unix_nanos>selectedStates[2].updated_at_unix_nanos);
+     assert.equal(selectedStates[3].reminder_at_unix_nanos??null,null);
      await page.goto(dealReturnUrl.toString());
      await page.getByText("Правило: "+selectedRuleId+" · Версия: 1",{exact:true}).waitFor();
-     checkpoint("W10 existing Task picker, exact shared revision, draft reload, mobile, closed UI edit and completion with original receipts");
+     checkpoint("W10 existing Task picker, exact shared revision, draft reload, Rust preview, mobile, closed UI edit, reminder and completion with original receipts");
      // The backup is enrolled through the existing signed Access UI, not
      // a synthetic permission row. The same Automation editor is used.
      const backup="browser-escalation-"+runId+"@example.test";

@@ -1311,7 +1311,7 @@ type SimulationRule=Pick<AutomationRule,"ruleId"|"version"|"trigger"|"scheduleSt
 
 // The trace presents returned evaluator evidence; it never evaluates predicates
 // or infers whether a real approval, wait or Task write has been performed.
-function SimulationTrace({result,rule,locale}:{result:SimulateAutomationRuleResponse;rule:SimulationRule;locale:string}){
+function SimulationTrace({result,rule,locale,omitPrimary}:{result:SimulateAutomationRuleResponse;rule:SimulationRule;locale:string;omitPrimary:boolean}){
   const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const [step,setStep]=useState(0);
   const labels=rule.conditionLabels??rule.conditions?.anyOf.map(group=>group.allOf.map(predicate=>
@@ -1325,7 +1325,11 @@ function SimulationTrace({result,rule,locale}:{result:SimulateAutomationRuleResp
       </li>)}</ol>
     })),
     {title:tr("План действия"),content:<>
-      <p>{result.actionPlanned?tr("Запланировано создание задачи:")+" "+result.taskSubject+" · "+(result.ownerTeamId?tr("Команда")+": "+result.ownerTeamId:result.assigneeEmail)+" · "+tr(actionPriorityLabel(result.taskPriority)):tr("Действие не планируется.")}</p>
+      <p>{result.actionPlanned?(omitPrimary?tr("Процесс без создания основной задачи"):tr("Запланировано создание задачи:")+" "+result.taskSubject+" · "+(result.ownerTeamId?tr("Команда")+": "+result.ownerTeamId:result.assigneeEmail)+" · "+tr(actionPriorityLabel(result.taskPriority))):tr("Действие не планируется.")}</p>
+      {result.hypotheticalEffects.length>0&&<ol>{result.hypotheticalEffects.map(effect=><li key={effect.key}>
+        {tr(taskOperationLabel(effect.kind))} · {effect.subject} · {effect.capabilityMethod} · v{effect.capabilityVersion}
+        {effect.kind!==AutomationActionKind.CREATE_TASK&&effect.kind!==AutomationActionKind.UNSPECIFIED&&<p>{tr("Целевой ресурс")}: {effect.resourceId} · {tr("Версия")} {effect.expectedResourceVersion.toString()}</p>}
+      </li>)}</ol>}
       <p>{result.actionPlanned?tr("Ожидание:")+" "+result.waitAfterSeconds.toString()+" "+tr("сек.")+" · "+(result.approvalRequired?tr("нужно согласование"):tr("без согласования")):tr("Эффект отсутствует.")}</p>
       <p>{tr("Проверка полномочий и зависимостей приведена выше. Ни один шаг исполнения не выполнен.")}</p>
     </>}
@@ -1544,7 +1548,7 @@ function RuleSimulation({rule,interactionId,draft,locale}:{rule:SimulationRule;i
             {effect.actionApprovalPolicy&&<p>{tr("Индивидуальное согласование действия")}: {approvalModeLabel(effect.actionApprovalPolicy.mode)} · {effect.actionApprovalPolicy.firstApprover} {effect.actionApprovalPolicy.secondApprover}</p>}
           </li>)}</ol>
         </section>}
-        <SimulationTrace result={result} rule={rule} locale={locale}/>
+        <SimulationTrace result={result} rule={rule} locale={locale} omitPrimary={omitPrimary}/>
       </div>}
     </form>}
   </section>;
