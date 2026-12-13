@@ -2576,6 +2576,18 @@ CREATE TRIGGER crm_activity_automation_action_admission_retained
 BEFORE DELETE ON crm_activity_automation_action_admissions
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_ADMISSION_RETAINED'); END;
 
+-- Source validity is independent of permission, lease, retry and approval.
+-- Both approval admission and the durable stale transition observe the same
+-- original Task episode. A clock adjustment alone does not change it.
+CREATE VIEW crm_activity_automation_overdue_source_invalid AS
+ SELECT a.tenant,a.seq AS run_seq FROM crm_activity_automation_runs a
+ WHERE a.status='pending' AND a.source_type='task_overdue'
+ AND a.condition_outcome='matched'
+ AND (a.source_stale=1 OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_overdue_episodes t
+ WHERE t.tenant=a.tenant AND t.id=COALESCE(NULLIF(a.source_overdue_task_id,''),a.source_id)
+ AND ((a.source_overdue_episode=0 AND t.version=a.source_version)
+ OR (a.source_overdue_episode<>0 AND t.episode=a.source_overdue_episode))));
+
 -- Approval is pinned to the complete graph. An already confirmed primary
 -- Task is not a permanent reconciliation state while other effects remain.
 -- The primary receipt only enters reconciliation until it is confirmed.
@@ -2598,6 +2610,8 @@ CREATE VIEW crm_activity_automation_approval_state AS
     SELECT 1 FROM crm_activity_automation_action_confirmations c
     WHERE c.tenant=a.tenant AND c.run_seq=a.seq AND c.action_number=1)) THEN 'reconciling'
   WHEN a.cancel_request_id IS NOT NULL THEN 'cancelled'
+  WHEN EXISTS(SELECT 1 FROM crm_activity_automation_overdue_source_invalid s
+   WHERE s.tenant=a.tenant AND s.run_seq=a.seq) THEN 'source_stale'
   WHEN (g.join_any=0 AND (d1.decision='reject' OR d2.decision='reject'))
    OR (g.join_any=1 AND d1.decision='reject' AND d2.decision='reject') THEN 'rejected'
   WHEN (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))>=g.expires_at_unix_millis THEN 'expired'
@@ -2925,7 +2939,5 @@ CREATE VIEW crm_activity_automation_overdue_stale_ready AS
  AND (a.graph_task_intents_json<>'[]' OR a.next_attempt_at_unix_millis<=unixepoch('now')*1000)
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_reconcile_ready r
  WHERE r.tenant=a.tenant AND r.run_seq=a.seq)
- AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_overdue_episodes t
- WHERE t.tenant=a.tenant AND t.id=COALESCE(NULLIF(a.source_overdue_task_id,''),a.source_id)
- AND ((a.source_overdue_episode=0 AND t.version=a.source_version)
- OR (a.source_overdue_episode<>0 AND t.episode=a.source_overdue_episode)));
+ AND EXISTS(SELECT 1 FROM crm_activity_automation_overdue_source_invalid s
+ WHERE s.tenant=a.tenant AND s.run_seq=a.seq);

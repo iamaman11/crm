@@ -1696,6 +1696,7 @@ impl AutomationV2Service {
             "cancelled" => Status::AUTOMATION_APPROVAL_GATE_STATUS_CANCELLED,
             "committed" => Status::AUTOMATION_APPROVAL_GATE_STATUS_COMMITTED,
             "reconciling" => Status::AUTOMATION_APPROVAL_GATE_STATUS_RECONCILING,
+            "source_stale" => Status::AUTOMATION_APPROVAL_GATE_STATUS_SOURCE_STALE,
             _ => {
                 return Err(ConnectError::internal(
                     "AUTOMATION_APPROVAL_GATE_STATUS_INVALID",

@@ -459,7 +459,7 @@ impl ActionEvidenceRow {
     fn approval_terminal(&self) -> bool {
         matches!(
             self.approval_status.as_str(),
-            "rejected" | "expired" | "superseded" | "cancelled"
+            "rejected" | "expired" | "superseded" | "cancelled" | "source_stale"
         )
     }
 

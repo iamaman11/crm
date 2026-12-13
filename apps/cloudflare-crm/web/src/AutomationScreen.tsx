@@ -673,6 +673,7 @@ function approvalStatusLabel(value:AutomationApprovalGateStatus) {
     case AutomationApprovalGateStatus.CANCELLED:return "Отменено";
     case AutomationApprovalGateStatus.COMMITTED:return "Задача подтверждена";
     case AutomationApprovalGateStatus.RECONCILING:return "Проверяется подтверждение задачи";
+    case AutomationApprovalGateStatus.SOURCE_STALE:return "Источник изменился";
     default:return "Неизвестное состояние";
   }
 }
@@ -2518,7 +2519,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <p>Хеш фиксирует исходное намерение запуска, а не все значения источника. Содержимое исходного запроса и ключ повторного исполнения не раскрываются.</p>
         </details>
         {gate&&<section aria-label="Согласование запуска">
-          <h3>{approvalStatusLabel(gate.status)}</h3>
+          <h3>{tr(approvalStatusLabel(gate.status))}</h3>
           {gate.coveredTaskIds.length>1&&<p>{tr("Согласование всего графа:")}</p>}
           <p>{tr("Действия, охваченные согласованием")}: {gate.coveredTaskIds.map(id=>run.actionEvidence.find(action=>action.taskId===id)?.taskSubject||id).join(" · ")}</p>
           <p>Согласуемая задача: {gate.pinnedSubject} · Исполнитель: {gate.pinnedOwnerTeamId?tr("Команда")+": "+gate.pinnedOwnerTeamId:gate.pinnedAssigneeEmail} · {tr(actionPriorityLabel(gate.pinnedTaskPriority))}</p>
@@ -2577,7 +2578,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                   (email===(own.secondDelegate||own.secondApprover)&&own.secondDecision===AutomationApprovalDecision.UNSPECIFIED&&
                     (own.mode===AutomationApprovalMode.PARALLEL||own.firstDecision===AutomationApprovalDecision.APPROVE)));
                 return <section aria-label={tr("Согласование действия")}>
-                  <p>{tr("Индивидуальное согласование действия")}: {approvalStatusLabel(own.status)} · {approvalModeLabel(own.mode)}</p>
+                  <p>{tr("Индивидуальное согласование действия")}: {tr(approvalStatusLabel(own.status))} · {approvalModeLabel(own.mode)}</p>
                   <p>{own.firstApprover}{own.firstDelegate&&" → "+own.firstDelegate}: {decisionLabel(own.firstDecision)}</p>
                   {own.secondApprover&&<p>{own.secondApprover}{own.secondDelegate&&" → "+own.secondDelegate}: {decisionLabel(own.secondDecision)}</p>}
                   <p>{dateMillisText(Number(own.notBeforeUnixMillis))} — {dateMillisText(Number(own.expiresAtUnixMillis))}</p>
@@ -2596,7 +2597,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                     </>}
                   </>}
                 </section>;
-              })():action.approvalGateStatus!==AutomationApprovalGateStatus.UNSPECIFIED&&<p>{tr("Состояние общего согласования")}: {approvalStatusLabel(action.approvalGateStatus)}</p>}
+              })():action.approvalGateStatus!==AutomationApprovalGateStatus.UNSPECIFIED&&<p>{tr("Состояние общего согласования")}: {tr(approvalStatusLabel(action.approvalGateStatus))}</p>}
               {action.retryNotBeforeUnixMillis>0n&&<p>{tr("Повтор не ранее")}: {dateMillisText(Number(action.retryNotBeforeUnixMillis))}</p>}
               {action.recovery&&<div>
                 <p>{tr("Оператор разрешил дополнительную попытку")}: {action.recovery.actor} · {dateMillisText(Number(action.recovery.authorizedAtUnixMillis))}</p>

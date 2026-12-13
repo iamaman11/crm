@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {PartyCsvService} from "../../../../packages/client/gen/crm/customer_data_operations/v2/party_csv_pb.js";
 import {CustomerDataOperationsSourceService,CustomerDataOperationsService,PartialExecutionPolicy,ImportSourceFormat,ImportTextEncoding,ImportHeaderMode,ImportParserVersion,ImportCanonicalizationVersion,ImportJobStatus} from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
 import type { ImportJob } from "../../../../packages/client/gen/crm/customer_data_operations/v2/customer_data_operations_jobs_pb.js";
-import { AutomationActionAdmissionOutcome, AutomationConditionField, AutomationConditionOperator, AutomationRunStatus, AutomationService, AutomationTrigger } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
+import { AutomationActionAdmissionOutcome, AutomationApprovalGateStatus, AutomationRunDisposition, AutomationConditionField, AutomationConditionOperator, AutomationRunStatus, AutomationService, AutomationTrigger } from "../../../../packages/client/gen/crm/activities/v2/automation_pb.js";
 import { InteractionService } from "../../../../packages/client/gen/crm/activities/v2/interaction_pb.js";
 import { TaskService, TaskPriority } from "../../../../packages/client/gen/crm/activities/v2/task_pb.js";
 import { DealService } from "../../../../packages/client/gen/crm/sales/v2/deal_pb.js";
@@ -1755,6 +1755,45 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(staleReplay?.actionEvidence.map(node=>[node.taskId,node.confirmedRequestId,node.attemptCount]),stopped?.actionEvidence.map(node=>[node.taskId,node.confirmedRequestId,node.attemptCount]));
    assert.equal((await sql("SELECT source_stale FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? AND source_id=?","tenant-a",overdueRuleId,partialSource))[0]?.source_stale,1);
    assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",blockedEffect))[0]?.n,0);
+   // A human must not approve or delegate remaining work once the original
+   // overdue episode is invalid, even before Cron persists that observation.
+   const gatedRule=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+     ruleId:overdueRuleId,trigger:AutomationTrigger.TASK_OVERDUE,enabled:true,
+     taskSubject:"Overdue gated primary "+suffix,assigneeEmail:person,dueAfterSeconds:0n,
+     draftActions:[{key:"review",dependsOn:["primary"],subject:"Review overdue gated "+suffix,
+       approvalPolicy:{mode:1,firstApprover:"native-a@example.test",secondApprover:"",delaySeconds:0n,expirySeconds:3600n}}],
+     precondition:{expectedVersion:2n,idempotencyKey:"automation-overdue-rule-v3-"+suffix}
+   });
+   assert.equal(gatedRule.status,200,formatRpcFailure(gatedRule));
+   const gatedSource="w10-overdue-gated-"+suffix;
+   assert.equal((await fixtureRpc(dispatch,tasks.createTask,admin,{taskId:gatedSource,accountId,subject:"Overdue gated source",priority:2,dueAt:{seconds:1700000000n,nanos:0},precondition:key("gated-overdue-source")})).status,200);
+   await tick();
+   const gatedRead={ruleId:overdueRuleId,sourceType:AutomationTrigger.TASK_OVERDUE,sourceId:gatedSource,expectedRuleVersion:3n};
+   const readGated=async()=>(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,gatedRead)).body.run;
+   const gatedBefore=await readGated();
+   assert.ok(gatedBefore?.actionEvidence[0]?.confirmedRequestId);
+   const gatedAction=gatedBefore.actionEvidence[1]!;
+   assert.equal(gatedAction.actionApprovalGate?.status,AutomationApprovalGateStatus.WAITING_APPROVAL);
+   assert.equal(gatedAction.attemptCount,0n);
+   const gateCounts=()=>sql("SELECT (SELECT COUNT(*) FROM crm_activity_automation_approval_decisions d WHERE d.tenant=a.tenant AND d.run_seq=a.seq) votes,(SELECT COUNT(*) FROM crm_activity_automation_approval_delegations d WHERE d.tenant=a.tenant AND d.run_seq=a.seq) delegations,(SELECT COUNT(*) FROM crm_activity_task_receipts r WHERE r.tenant=a.tenant AND r.key=?) receipts FROM crm_activity_automation_runs a WHERE a.tenant=? AND a.rule_id=? AND a.source_id=?",gatedAction.taskId,"tenant-a",overdueRuleId,gatedSource);
+   const countsBefore=await gateCounts();
+   assert.deepEqual(countsBefore,[{votes:0,delegations:0,receipts:0}]);
+   assert.equal((await fixtureRpc(dispatch,tasks.completeTask,knownService,{taskId:gatedSource,precondition:{expectedVersion:1n,idempotencyKey:"complete-gated-source-"+suffix}})).status,200);
+   const gateVote={ruleId:overdueRuleId,ruleVersion:3n,sourceType:AutomationTrigger.TASK_OVERDUE,sourceId:gatedSource,expectedTaskId:gatedAction.taskId,
+     decision:1,precondition:key("stale-gate-vote")};
+   assert.equal((await readGated())?.actionEvidence[1]?.actionApprovalGate?.status,AutomationApprovalGateStatus.SOURCE_STALE);
+   assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,admin,gateVote)).status,400);
+   assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,admin,{...gateVote,decision:3,delegateEmail:person,precondition:key("stale-gate-delegate")})).status,400);
+   assert.deepEqual(await gateCounts(),countsBefore);
+   await reloadAutomationWorker();await tick();
+   const gatedAfter=await readGated();
+   assert.equal(gatedAfter?.disposition,AutomationRunDisposition.SOURCE_STALE);
+   assert.equal(gatedAfter?.actionEvidence[1]?.actionApprovalGate?.status,AutomationApprovalGateStatus.SOURCE_STALE);
+   assert.equal(gatedAfter?.actionEvidence[0]?.confirmedRequestId,gatedBefore.actionEvidence[0]?.confirmedRequestId);
+   assert.equal(gatedAfter?.attemptCount,gatedBefore.attemptCount);
+   assert.equal((await fixtureRpcError(dispatch,automation.decideAutomationApproval,admin,gateVote)).status,400);
+   assert.deepEqual(await gateCounts(),countsBefore);
+   console.log(JSON.stringify({event:"crm.native-w10-stale-approval",result:"PASS",before_cron:true,after_cron:true,decision_fenced:true,delegation_fenced:true,original_receipt_retained:true}));
    console.log(JSON.stringify({event:"crm.native-w10-overdue-graph",result:"PASS",distinct_episodes:true,preview_parity:true,partial_receipt_retained:true,stale_effect_stopped:true,reload:true}));
    console.log(JSON.stringify({event:"crm.native-w8-overdue-episodes",result:"PASS",rule_edit_no_duplicate:true,same_revision_rearms:true,
      actual_reschedule_rearms:true,before_due_no_effect:true,unrelated_edit_no_rearm:true,completed_source_fenced:true,
