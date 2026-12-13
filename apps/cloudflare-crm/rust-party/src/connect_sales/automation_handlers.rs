@@ -1356,6 +1356,9 @@ impl AutomationV2Service {
                         Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_SCORE,
                     ) => ConditionField::CurrentHealthScore,
                     buffa::EnumValue::Known(
+                        Field::AUTOMATION_CONDITION_FIELD_HEALTH_SCORE_DELTA,
+                    ) => ConditionField::HealthScoreDelta,
+                    buffa::EnumValue::Known(
                         Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_QUEUE_ID,
                     ) => ConditionField::PreviousQueueId,
                     buffa::EnumValue::Known(Field::AUTOMATION_CONDITION_FIELD_CURRENT_QUEUE_ID) => {
@@ -1563,6 +1566,9 @@ impl AutomationV2Service {
                                     }
                                     ConditionField::CurrentHealthScore => {
                                         Field::AUTOMATION_CONDITION_FIELD_CURRENT_HEALTH_SCORE
+                                    }
+                                    ConditionField::HealthScoreDelta => {
+                                        Field::AUTOMATION_CONDITION_FIELD_HEALTH_SCORE_DELTA
                                     }
                                     ConditionField::PreviousQueueId => {
                                         Field::AUTOMATION_CONDITION_FIELD_PREVIOUS_QUEUE_ID

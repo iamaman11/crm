@@ -374,12 +374,16 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
      draftActions:[{key:"review",dependsOn:["primary"],subject:"Review "+suffix,priority:3},{key:"follow-up",dependsOn:["primary","review"],subject:"Follow up "+suffix}],
      conditions:{anyOf:[{allOf:[
        {field:AutomationConditionField.PREVIOUS_HEALTH_SCORE,operator:AutomationConditionOperator.AT_LEAST,integerOperand:60n},
-       {field:AutomationConditionField.CURRENT_HEALTH_BAND,operator:AutomationConditionOperator.EQUAL,textOperand:"at_risk"}
+       {field:AutomationConditionField.CURRENT_HEALTH_BAND,operator:AutomationConditionOperator.EQUAL,textOperand:"at_risk"},
+       {field:AutomationConditionField.HEALTH_SCORE_DELTA,operator:AutomationConditionOperator.AT_MOST,integerOperand:-12n}
      ]}]},precondition:key("health-rule")};
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{
      ...healthPut,trigger:AutomationTrigger.DEAL_CREATED,precondition:key("health-wrong-source")
    })).status,400);
    for(const [label,predicate] of [
+     ["delta-underflow",{field:AutomationConditionField.HEALTH_SCORE_DELTA,operator:AutomationConditionOperator.AT_MOST,integerOperand:-101n}],
+     ["delta-overflow",{field:AutomationConditionField.HEALTH_SCORE_DELTA,operator:AutomationConditionOperator.AT_LEAST,integerOperand:101n}],
+     ["delta-text",{field:AutomationConditionField.HEALTH_SCORE_DELTA,operator:AutomationConditionOperator.EQUAL,textOperand:"-12"}],
      ["negative",{field:AutomationConditionField.CURRENT_HEALTH_SCORE,operator:AutomationConditionOperator.AT_LEAST,integerOperand:-1n}],
      ["over100",{field:AutomationConditionField.PREVIOUS_HEALTH_SCORE,operator:AutomationConditionOperator.AT_MOST,integerOperand:101n}],
      ["text-score",{field:AutomationConditionField.CURRENT_HEALTH_SCORE,operator:AutomationConditionOperator.EQUAL,textOperand:"60"}],
@@ -397,6 +401,19 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
        previousBand:"watch",currentBand:"at_risk",previousScore:63n,currentScore:40n}
    });
    assert.equal(previewHealth.status,200);assert.equal(previewHealth.body.actionPlanned,true);
+   const previewDelta=async(currentScore:bigint)=>fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
+     ruleId:healthRule,version:1n,health:{snapshotId:"synthetic-delta-"+suffix,accountId:caseAccountId,
+       previousBand:"watch",currentBand:"at_risk",previousScore:65n,currentScore}
+   });
+   const boundary=await previewDelta(53n),aboveBoundary=await previewDelta(54n);
+   assert.equal(boundary.status,200,formatRpcFailure(boundary));
+   assert.equal(boundary.body.conditionOutcome,1);
+   assert.equal(aboveBoundary.status,200,formatRpcFailure(aboveBoundary));
+   assert.equal(aboveBoundary.body.conditionOutcome,2);
+   assert.equal(aboveBoundary.body.actionPlanned,false);
+   const repeatBoundary=await previewDelta(53n);
+   assert.deepEqual(repeatBoundary.body.conditionEvidence,boundary.body.conditionEvidence);
+   assert.deepEqual(repeatBoundary.body.hypotheticalEffects.map(node=>node.taskId),boundary.body.hypotheticalEffects.map(node=>node.taskId));
    const healthRows=()=>sql("SELECT source_health_id,source_health_previous_id,task_id,condition_outcome,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY seq","tenant-a",healthRule);
    assert.deepEqual(await healthRows(),[]);
    await tick();assert.equal((await healthRows()).length,0);

@@ -340,6 +340,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Новая категория (healthy / watch / at_risk)":["New band (healthy / watch / at_risk)","Nowa kategoria (healthy / watch / at_risk)"],
   "Предыдущий балл (0–100)":["Previous score (0–100)","Poprzednia ocena (0–100)"],
   "Новый балл (0–100)":["New score (0–100)","Nowa ocena (0–100)"],
+  "Изменение балла (−100…100)":["Score change (−100…100)","Zmiana oceny (−100…100)"],
+  "Изменение балла":["Score change","Zmiana oceny"],
   "Удалить условие":["Remove condition","Usuń warunek"],
   "Добавить И":["Add AND","Dodaj I"],
   "Добавить группу ИЛИ":["Add OR group","Dodaj grupę LUB"],
@@ -852,7 +854,7 @@ const groupDraft=(group:NonNullable<AutomationRule["conditions"]>["anyOf"][numbe
 const sourceLabel=(source:GroupSource,locale="ru-RU")=>source.ruleId+" · v"+source.version.toString()+" · "+processText(locale,"группа")+" "+source.groupNumber;
 const newPredicate=():ConditionDraft=>({field:Field.ACCOUNT_ID,operator:Op.EQUAL,value:"",negate:false});
 const presence=(operator:Op)=>operator===Op.IS_MISSING||operator===Op.IS_PRESENT;
-const healthScoreField=(field:Field)=>field===Field.PREVIOUS_HEALTH_SCORE||field===Field.CURRENT_HEALTH_SCORE;
+const healthScoreField=(field:Field)=>field===Field.PREVIOUS_HEALTH_SCORE||field===Field.CURRENT_HEALTH_SCORE||field===Field.HEALTH_SCORE_DELTA;
 const importCountField=(field:Field)=>[Field.IMPORT_SUCCEEDED_ROWS,Field.IMPORT_INVALID_ROWS,Field.IMPORT_TOTAL_ROWS,Field.IMPORT_CHECKPOINT].includes(field);
 const integerField=(field:Field)=>field===Field.SOURCE_VERSION||healthScoreField(field)||importCountField(field);
 function conditionOperators(field:Field) {
@@ -870,7 +872,7 @@ const conditionFieldLabels:Partial<Record<Field,string>>={
   [Field.DEAL_EVENT_ACTION]:"Вид изменения",[Field.PREVIOUS_STAGE_ID]:"Предыдущий этап",[Field.CURRENT_STAGE_ID]:"Новый этап",
   [Field.PREVIOUS_STATUS]:"Предыдущий статус",[Field.CURRENT_STATUS]:"Новый статус",
   [Field.PREVIOUS_HEALTH_BAND]:"Предыдущая категория",[Field.CURRENT_HEALTH_BAND]:"Новая категория",
-  [Field.PREVIOUS_HEALTH_SCORE]:"Предыдущий балл",[Field.CURRENT_HEALTH_SCORE]:"Новый балл",
+  [Field.PREVIOUS_HEALTH_SCORE]:"Предыдущий балл",[Field.CURRENT_HEALTH_SCORE]:"Новый балл",[Field.HEALTH_SCORE_DELTA]:"Изменение балла",
   [Field.PREVIOUS_QUEUE_ID]:"Предыдущая очередь",[Field.CURRENT_QUEUE_ID]:"Новая очередь",
   [Field.PREVIOUS_OWNER_KIND]:"Предыдущий тип владельца",[Field.CURRENT_OWNER_KIND]:"Новый тип владельца",
   [Field.PREVIOUS_ASSIGNEE_ID]:"Предыдущий сотрудник",[Field.CURRENT_ASSIGNEE_ID]:"Новый сотрудник",
@@ -2452,6 +2454,7 @@ export function AutomationScreen({initialRuleId="",initialInteractionId="",initi
                       <option value={Field.CURRENT_HEALTH_BAND}>{tr("Новая категория (healthy / watch / at_risk)")}</option>
                       <option value={Field.PREVIOUS_HEALTH_SCORE}>{tr("Предыдущий балл (0–100)")}</option>
                       <option value={Field.CURRENT_HEALTH_SCORE}>{tr("Новый балл (0–100)")}</option>
+                      <option value={Field.HEALTH_SCORE_DELTA}>{tr("Изменение балла (−100…100)")}</option>
                     </>}
                   </SelectField>
                   <SelectField label={tr("Сравнение")} value={String(predicate.operator)} onChange={event=>

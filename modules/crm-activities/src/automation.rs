@@ -55,6 +55,7 @@ pub enum ConditionField {
     CurrentHealthBand,
     PreviousHealthScore,
     CurrentHealthScore,
+    HealthScoreDelta,
     PreviousQueueId,
     CurrentQueueId,
     PreviousOwnerKind,
@@ -299,6 +300,15 @@ impl ConditionPredicate {
                         .integer_operand
                         .is_some_and(|value| (0..=100).contains(&value))
             }
+            (
+                Field::HealthScoreDelta,
+                Op::Equal | Op::NotEqual | Op::AtLeast | Op::AtMost,
+            ) => {
+                self.text_operand.is_none()
+                    && self
+                        .integer_operand
+                        .is_some_and(|value| (-100..=100).contains(&value))
+            }
             (Field::ImportOutcome, Op::Equal | Op::NotEqual) => {
                 self.integer_operand.is_none()
                     && matches!(
@@ -385,6 +395,7 @@ impl ConditionPredicate {
                 field @ (Field::SourceVersion
                 | Field::PreviousHealthScore
                 | Field::CurrentHealthScore
+                | Field::HealthScoreDelta
                 | Field::ImportSucceededRows
                 | Field::ImportInvalidRows
                 | Field::ImportTotalRows
@@ -395,6 +406,8 @@ impl ConditionPredicate {
                     Field::SourceVersion => Some(version),
                     Field::PreviousHealthScore => health_change.map(|f| f.previous_score),
                     Field::CurrentHealthScore => health_change.map(|f| f.current_score),
+                    Field::HealthScoreDelta => health_change
+                        .and_then(|f| f.current_score.checked_sub(f.previous_score)),
                     Field::ImportSucceededRows => import.map(|f| f.succeeded_rows),
                     Field::ImportInvalidRows => import.map(|f| f.invalid_rows),
                     Field::ImportTotalRows => import.map(|f| f.total_rows),
@@ -475,6 +488,7 @@ impl ConditionPredicate {
                     Field::SourceVersion
                     | Field::PreviousHealthScore
                     | Field::CurrentHealthScore
+                    | Field::HealthScoreDelta
                     | Field::ImportSucceededRows
                     | Field::ImportInvalidRows
                     | Field::ImportTotalRows
@@ -1328,7 +1342,8 @@ impl AutomationRule {
                         Field::PreviousHealthBand
                         | Field::CurrentHealthBand
                         | Field::PreviousHealthScore
-                        | Field::CurrentHealthScore => {
+                        | Field::CurrentHealthScore
+                        | Field::HealthScoreDelta => {
                             self.trigger != AutomationTrigger::HealthThresholdCrossed
                         }
                         Field::PreviousQueueId | Field::CurrentQueueId => {
@@ -2457,6 +2472,46 @@ mod tests {
             "invented",
         )]));
         assert!(rule.validate().is_err());
+    }
+
+    #[test]
+    fn health_score_delta_is_signed_bounded_and_reproducible() {
+        let predicate = |value| ConditionPredicate {
+            field: ConditionField::HealthScoreDelta,
+            operator: ConditionOperator::AtMost,
+            text_operand: None,
+            integer_operand: Some(value),
+            negate: false,
+        };
+        for value in [-100, 0, 100] {
+            assert!(predicate(value).validate().is_ok());
+        }
+        for value in [-101, 101] {
+            assert!(predicate(value).validate().is_err());
+        }
+        let item = predicate(-12);
+        for (current_score, expected) in [
+            (53, ConditionOutcome::Matched),
+            (54, ConditionOutcome::False),
+            (77, ConditionOutcome::False),
+        ] {
+            let facts = SourceChangeFacts::Health(HealthChangeFacts {
+                previous_band: "watch",
+                current_band: "at_risk",
+                previous_score: 65,
+                current_score,
+            });
+            for _ in 0..2 {
+                assert_eq!(
+                    item.evaluate("account-1", None, 1, Some(facts)),
+                    expected
+                );
+            }
+        }
+        assert_eq!(
+            item.evaluate("account-1", None, 1, None),
+            ConditionOutcome::Unknown
+        );
     }
 
     #[test]

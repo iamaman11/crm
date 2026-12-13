@@ -132,6 +132,8 @@ enum AutomationConditionField {
   AUTOMATION_CONDITION_FIELD_SOURCE_TASK_PRIORITY = 26;
   AUTOMATION_CONDITION_FIELD_INTERACTION_KIND = 27;
   AUTOMATION_CONDITION_FIELD_TELEGRAM_DIRECTION = 28;
+  // Signed current minus previous score, calculated from the same immutable snapshots.
+  AUTOMATION_CONDITION_FIELD_HEALTH_SCORE_DELTA = 29;
 }
 enum AutomationConditionOperator {
   AUTOMATION_CONDITION_OPERATOR_UNSPECIFIED = 0;
