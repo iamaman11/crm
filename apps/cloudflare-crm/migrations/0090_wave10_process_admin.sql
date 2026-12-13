@@ -742,7 +742,8 @@ BEGIN
  SELECT lower(hex(randomblob(16))),NEW.tenant,
   CASE NEW.decision WHEN 'approve' THEN 'activities.automation.approval.approve'
    ELSE 'activities.automation.approval.reject' END,
-  a.task_id,datetime('now'),NEW.request_id,NEW.actor
+  CASE WHEN NEW.action_number=0 THEN a.task_id ELSE (SELECT i.effect_key FROM crm_activity_automation_action_intents i
+ WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.action_number=NEW.action_number) END,datetime('now'),NEW.request_id,NEW.actor
  FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
 END;
 
@@ -1058,7 +1059,8 @@ AFTER INSERT ON crm_activity_automation_step_history WHEN NEW.kind='approval_exp
 BEGIN
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  SELECT lower(hex(randomblob(16))),NEW.tenant,'activities.automation.approval.expire',
- a.task_id,datetime('now'),NEW.request_id,'service:crm-automation'
+ CASE WHEN NEW.action_number=0 THEN a.task_id ELSE (SELECT i.effect_key FROM crm_activity_automation_action_intents i
+ WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.action_number=NEW.action_number) END,datetime('now'),NEW.request_id,'service:crm-automation'
  FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
 END;
 
@@ -1146,7 +1148,8 @@ WHEN NOT EXISTS(
   AND g.second_decision IS NULL AND (g.mode='parallel' OR g.first_decision='approve')))
  AND EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant
   AND u.email=NEW.actor AND u.active=1 AND u.role='admin')
- AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t WHERE t.tenant=a.tenant AND t.key=a.task_id)
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts t WHERE t.tenant=a.tenant AND t.key=CASE WHEN NEW.action_number=0 THEN a.task_id ELSE (
+ SELECT i.effect_key FROM crm_activity_automation_action_intents i WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.action_number=NEW.action_number) END)
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_run_requests r WHERE r.tenant=NEW.tenant AND r.key=NEW.idem_key)
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_delegations l WHERE l.tenant=NEW.tenant AND l.idem_key=NEW.idem_key)
 )
@@ -1184,7 +1187,8 @@ AFTER INSERT ON crm_activity_automation_approval_delegations
 BEGIN
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  SELECT lower(hex(randomblob(16))),NEW.tenant,'activities.automation.approval.delegate',
- a.task_id,datetime('now'),NEW.request_id,NEW.actor
+ CASE WHEN NEW.action_number=0 THEN a.task_id ELSE (SELECT i.effect_key FROM crm_activity_automation_action_intents i
+ WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.action_number=NEW.action_number) END,datetime('now'),NEW.request_id,NEW.actor
  FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
  INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis,action_number)
  VALUES(NEW.tenant,NEW.run_seq,0,'approval_delegated',NEW.request_id,NEW.decided_at_unix_millis,NEW.action_number);
@@ -1195,7 +1199,8 @@ AFTER INSERT ON crm_activity_automation_approval_escalations
 BEGIN
  INSERT INTO crm_audit(id,tenant_id,action,subject_id,created_at,request_id,actor)
  SELECT lower(hex(randomblob(16))),NEW.tenant,'activities.automation.approval.escalate',
- a.task_id,datetime('now'),NEW.request_id,'service:crm-automation'
+ CASE WHEN NEW.action_number=0 THEN a.task_id ELSE (SELECT i.effect_key FROM crm_activity_automation_action_intents i
+ WHERE i.tenant=a.tenant AND i.run_seq=a.seq AND i.action_number=NEW.action_number) END,datetime('now'),NEW.request_id,'service:crm-automation'
  FROM crm_activity_automation_runs a WHERE a.tenant=NEW.tenant AND a.seq=NEW.run_seq;
  INSERT INTO crm_activity_automation_step_history(tenant,run_seq,attempt,kind,request_id,at_unix_millis,action_number)
  VALUES(NEW.tenant,NEW.run_seq,0,'approval_escalated',NEW.request_id,NEW.at_unix_millis,NEW.action_number);
@@ -1621,6 +1626,36 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (SELECT COUNT(*) FROM json_each(n.value,'$.depends_on') q WHERE q.value=d.value)<>1)
  OR (json_extract(n.value,'$.priority') IS NOT NULL
  AND json_extract(n.value,'$.priority') NOT IN ('low','normal','high','urgent'))
+ OR (json_extract(n.value,'$.approval_policy') IS NOT NULL AND (
+ json_type(n.value,'$.approval_policy')<>'object'
+ OR COALESCE(json_extract(n.value,'$.approval_policy.mode'),'') NOT IN ('single','serial','parallel')
+ OR COALESCE(length(json_extract(n.value,'$.approval_policy.first_approver')),0) NOT BETWEEN 3 AND 254
+ OR json_extract(n.value,'$.approval_policy.first_approver') LIKE 'service:%'
+ OR json_type(n.value,'$.approval_policy.delay_seconds') IS NOT 'integer'
+ OR json_type(n.value,'$.approval_policy.expiry_seconds') IS NOT 'integer'
+ OR json_extract(n.value,'$.approval_policy.delay_seconds')<0
+ OR json_extract(n.value,'$.approval_policy.expiry_seconds') NOT BETWEEN 1 AND 2592000
+ OR json_extract(n.value,'$.approval_policy.delay_seconds')>=json_extract(n.value,'$.approval_policy.expiry_seconds')
+ OR json_type(n.value,'$.approval_policy.join_any') NOT IN ('true','false')
+ OR (json_extract(n.value,'$.approval_policy.join_any')=1 AND json_extract(n.value,'$.approval_policy.mode')<>'parallel')
+ OR (json_extract(n.value,'$.approval_policy.mode')='single' AND json_extract(n.value,'$.approval_policy.second_approver') IS NOT '')
+ OR (json_extract(n.value,'$.approval_policy.mode')<>'single' AND (
+ COALESCE(length(json_extract(n.value,'$.approval_policy.second_approver')),0) NOT BETWEEN 3 AND 254
+ OR json_extract(n.value,'$.approval_policy.second_approver') LIKE 'service:%'
+ OR json_extract(n.value,'$.approval_policy.second_approver')=json_extract(n.value,'$.approval_policy.first_approver')))
+ OR json_type(n.value,'$.approval_policy.escalation_slot') IS NOT 'integer'
+ OR json_type(n.value,'$.approval_policy.escalation_after_seconds') IS NOT 'integer'
+ OR json_type(n.value,'$.approval_policy.escalation_approver') IS NOT 'text'
+ OR (json_extract(n.value,'$.approval_policy.escalation_slot')=0 AND (
+ json_extract(n.value,'$.approval_policy.escalation_approver')<>'' OR json_extract(n.value,'$.approval_policy.escalation_after_seconds')<>0))
+ OR (json_extract(n.value,'$.approval_policy.escalation_slot')<>0 AND (
+ json_extract(n.value,'$.approval_policy.escalation_slot') NOT IN (1,2)
+ OR (json_extract(n.value,'$.approval_policy.escalation_slot')=2 AND json_extract(n.value,'$.approval_policy.mode')='single')
+ OR length(json_extract(n.value,'$.approval_policy.escalation_approver')) NOT BETWEEN 3 AND 254
+ OR json_extract(n.value,'$.approval_policy.escalation_approver') LIKE 'service:%'
+ OR json_extract(n.value,'$.approval_policy.escalation_approver') IN (json_extract(n.value,'$.approval_policy.first_approver'),json_extract(n.value,'$.approval_policy.second_approver'))
+ OR json_extract(n.value,'$.approval_policy.escalation_after_seconds')<1
+ OR json_extract(n.value,'$.approval_policy.escalation_after_seconds')>=json_extract(n.value,'$.approval_policy.expiry_seconds')))))
  OR (json_extract(n.value,'$.retry_attempt_limit') IS NOT NULL
  AND (json_type(n.value,'$.retry_attempt_limit')<>'integer'
  OR json_extract(n.value,'$.retry_attempt_limit') NOT BETWEEN 1 AND 5))
@@ -1650,6 +1685,36 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (SELECT COUNT(*) FROM json_each(n.value,'$.depends_on') q WHERE q.value=d.value)<>1)
  OR (json_extract(n.value,'$.priority') IS NOT NULL
  AND json_extract(n.value,'$.priority') NOT IN ('low','normal','high','urgent'))
+ OR (json_extract(n.value,'$.approval_policy') IS NOT NULL AND (
+ json_type(n.value,'$.approval_policy')<>'object'
+ OR COALESCE(json_extract(n.value,'$.approval_policy.mode'),'') NOT IN ('single','serial','parallel')
+ OR COALESCE(length(json_extract(n.value,'$.approval_policy.first_approver')),0) NOT BETWEEN 3 AND 254
+ OR json_extract(n.value,'$.approval_policy.first_approver') LIKE 'service:%'
+ OR json_type(n.value,'$.approval_policy.delay_seconds') IS NOT 'integer'
+ OR json_type(n.value,'$.approval_policy.expiry_seconds') IS NOT 'integer'
+ OR json_extract(n.value,'$.approval_policy.delay_seconds')<0
+ OR json_extract(n.value,'$.approval_policy.expiry_seconds') NOT BETWEEN 1 AND 2592000
+ OR json_extract(n.value,'$.approval_policy.delay_seconds')>=json_extract(n.value,'$.approval_policy.expiry_seconds')
+ OR json_type(n.value,'$.approval_policy.join_any') NOT IN ('true','false')
+ OR (json_extract(n.value,'$.approval_policy.join_any')=1 AND json_extract(n.value,'$.approval_policy.mode')<>'parallel')
+ OR (json_extract(n.value,'$.approval_policy.mode')='single' AND json_extract(n.value,'$.approval_policy.second_approver') IS NOT '')
+ OR (json_extract(n.value,'$.approval_policy.mode')<>'single' AND (
+ COALESCE(length(json_extract(n.value,'$.approval_policy.second_approver')),0) NOT BETWEEN 3 AND 254
+ OR json_extract(n.value,'$.approval_policy.second_approver') LIKE 'service:%'
+ OR json_extract(n.value,'$.approval_policy.second_approver')=json_extract(n.value,'$.approval_policy.first_approver')))
+ OR json_type(n.value,'$.approval_policy.escalation_slot') IS NOT 'integer'
+ OR json_type(n.value,'$.approval_policy.escalation_after_seconds') IS NOT 'integer'
+ OR json_type(n.value,'$.approval_policy.escalation_approver') IS NOT 'text'
+ OR (json_extract(n.value,'$.approval_policy.escalation_slot')=0 AND (
+ json_extract(n.value,'$.approval_policy.escalation_approver')<>'' OR json_extract(n.value,'$.approval_policy.escalation_after_seconds')<>0))
+ OR (json_extract(n.value,'$.approval_policy.escalation_slot')<>0 AND (
+ json_extract(n.value,'$.approval_policy.escalation_slot') NOT IN (1,2)
+ OR (json_extract(n.value,'$.approval_policy.escalation_slot')=2 AND json_extract(n.value,'$.approval_policy.mode')='single')
+ OR length(json_extract(n.value,'$.approval_policy.escalation_approver')) NOT BETWEEN 3 AND 254
+ OR json_extract(n.value,'$.approval_policy.escalation_approver') LIKE 'service:%'
+ OR json_extract(n.value,'$.approval_policy.escalation_approver') IN (json_extract(n.value,'$.approval_policy.first_approver'),json_extract(n.value,'$.approval_policy.second_approver'))
+ OR json_extract(n.value,'$.approval_policy.escalation_after_seconds')<1
+ OR json_extract(n.value,'$.approval_policy.escalation_after_seconds')>=json_extract(n.value,'$.approval_policy.expiry_seconds')))))
  OR (json_extract(n.value,'$.retry_attempt_limit') IS NOT NULL
  AND (json_type(n.value,'$.retry_attempt_limit')<>'integer'
  OR json_extract(n.value,'$.retry_attempt_limit') NOT BETWEEN 1 AND 5))
@@ -2280,7 +2345,12 @@ CREATE VIEW crm_activity_automation_action_budget AS
  END AS retry_not_before_unix_millis,
  EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f
  WHERE f.tenant=i.tenant AND f.run_seq=i.run_seq AND f.action_number=i.action_number
- AND f.failure_kind='rejected') AS rejected
+ AND f.failure_kind='rejected') AS rejected,
+ CASE WHEN i.action_number>1 AND json_type(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),
+ '$['||(i.action_number-2)||'].approval_policy')='object'
+ THEN COALESCE((SELECT g.gate_status FROM crm_activity_automation_approval_state g
+ WHERE g.tenant=i.tenant AND g.run_seq=i.run_seq AND g.action_number=i.action_number),'authority_missing')
+ ELSE 'none' END AS approval_status
  FROM crm_activity_automation_action_intents i
  JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
  LEFT JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version;
@@ -2289,11 +2359,13 @@ CREATE VIEW crm_activity_automation_action_budget AS
 -- The earliest eligible action deadline is independent of other branches.
 -- Authority, approval, capacity and the coordination lease remain mandatory.
 CREATE VIEW crm_activity_automation_action_budget_ready AS
- SELECT b.tenant,b.run_seq,b.action_number,b.retry_not_before_unix_millis
+ SELECT b.tenant,b.run_seq,b.action_number,b.retry_not_before_unix_millis,
+ b.approval_status IN ('none','ready') AS approval_ready
  FROM crm_activity_automation_action_budget b
  JOIN crm_activity_automation_action_dependencies_ready d
  ON d.tenant=b.tenant AND d.run_seq=b.run_seq AND d.action_number=b.action_number
- WHERE b.receipt_exists=0 AND b.attempts<b.attempt_limit AND b.rejected=0;
+ WHERE b.receipt_exists=0 AND b.attempts<b.attempt_limit AND b.rejected=0
+ AND b.approval_status NOT IN ('rejected','expired','superseded','cancelled');
 
 -- A rejected claim (or legacy single effect) is a run-wide rejection.
 -- A recorded graph rejection is terminal only after every independent
@@ -2304,7 +2376,8 @@ CREATE VIEW crm_activity_automation_run_rejection AS
  OR NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_failures f
  WHERE f.tenant=a.tenant AND f.run_seq=a.seq AND f.failure_kind='rejected'))) AS claim_rejected,
  (EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b
- WHERE b.tenant=a.tenant AND b.run_seq=a.seq AND b.receipt_exists=0 AND b.rejected=1)
+ WHERE b.tenant=a.tenant AND b.run_seq=a.seq AND b.receipt_exists=0
+ AND (b.rejected=1 OR b.approval_status IN ('rejected','expired','superseded','cancelled')))
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_budget_ready d
  WHERE d.tenant=a.tenant AND d.run_seq=a.seq)) AS graph_rejected
  FROM crm_activity_automation_runs a;
@@ -2363,7 +2436,7 @@ WHEN NOT EXISTS(
  AND a.lease_until_unix_millis>unixepoch('now')*1000
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_budget b
  WHERE b.tenant=i.tenant AND b.run_seq=i.run_seq AND b.action_number=i.action_number
- AND b.attempts<b.attempt_limit AND b.rejected=0
+ AND b.attempts<b.attempt_limit AND b.rejected=0 AND b.approval_status IN ('none','ready')
  AND b.retry_not_before_unix_millis<=unixepoch('now')*1000)
  AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready d
@@ -2390,9 +2463,11 @@ CREATE VIEW crm_activity_automation_approval_state AS
  COALESCE(x.at_unix_millis,0) AS escalated_at_unix_millis,
  CASE
   WHEN a.status='committed' THEN 'committed'
+  WHEN g.action_number>0 AND EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c
+   WHERE c.tenant=a.tenant AND c.run_seq=a.seq AND c.action_number=g.action_number) THEN 'committed'
   WHEN EXISTS(SELECT 1 FROM crm_activity_task_receipts t
-   WHERE t.tenant=a.tenant AND t.key=a.task_id)
-   AND (a.graph_task_intents_json='[]' OR NOT EXISTS(
+   WHERE t.tenant=a.tenant AND t.key=CASE WHEN g.action_number=0 THEN a.task_id ELSE i.effect_key END)
+   AND (g.action_number>0 OR a.graph_task_intents_json='[]' OR NOT EXISTS(
     SELECT 1 FROM crm_activity_automation_action_confirmations c
     WHERE c.tenant=a.tenant AND c.run_seq=a.seq AND c.action_number=1)) THEN 'reconciling'
   WHEN a.cancel_request_id IS NOT NULL THEN 'cancelled'
@@ -2424,6 +2499,7 @@ CREATE VIEW crm_activity_automation_approval_state AS
  END AS gate_status
  FROM crm_activity_automation_approval_gates g
  JOIN crm_activity_automation_runs a ON a.tenant=g.tenant AND a.seq=g.run_seq
+ LEFT JOIN crm_activity_automation_action_intents i ON i.tenant=g.tenant AND i.run_seq=g.run_seq AND i.action_number=g.action_number
  LEFT JOIN crm_activity_automation_approval_decisions d1
   ON d1.tenant=g.tenant AND d1.run_seq=g.run_seq AND d1.action_number=g.action_number AND d1.slot=1
  LEFT JOIN crm_activity_automation_approval_decisions d2
@@ -2434,6 +2510,57 @@ CREATE VIEW crm_activity_automation_approval_state AS
   ON l2.tenant=g.tenant AND l2.run_seq=g.run_seq AND l2.action_number=g.action_number AND l2.slot=2
  LEFT JOIN crm_activity_automation_approval_escalations x
   ON x.tenant=g.tenant AND x.run_seq=g.run_seq AND x.action_number=g.action_number;
+
+-- Individual approvals extend the existing gate family. The immutable
+-- published node is the only source of policy; no mutable head or caller
+-- can create an unrelated gate or substitute a membership version.
+CREATE VIEW crm_activity_automation_action_approval_spec AS
+ SELECT i.tenant,i.run_seq,i.action_number,
+ json_extract(n.value,'$.approval_policy.mode') AS mode,
+ json_extract(n.value,'$.approval_policy.first_approver') AS first_approver,
+ json_extract(n.value,'$.approval_policy.second_approver') AS second_approver,
+ COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=i.tenant
+ AND u.email=json_extract(n.value,'$.approval_policy.first_approver') AND u.active=1 AND u.role='admin'),0) AS first_member_version,
+ COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=i.tenant
+ AND u.email=json_extract(n.value,'$.approval_policy.second_approver') AND u.active=1 AND u.role='admin'),0) AS second_member_version,
+ a.created_at_unix_millis+json_extract(n.value,'$.approval_policy.delay_seconds')*1000 AS not_before_unix_millis,
+ a.created_at_unix_millis+json_extract(n.value,'$.approval_policy.expiry_seconds')*1000 AS expires_at_unix_millis,
+ json_extract(n.value,'$.approval_policy.join_any') AS join_any,
+ json_extract(n.value,'$.approval_policy.escalation_slot') AS escalation_slot,
+ json_extract(n.value,'$.approval_policy.escalation_approver') AS escalation_approver,
+ COALESCE((SELECT u.version FROM crm_users u WHERE u.tenant_id=i.tenant
+ AND u.email=json_extract(n.value,'$.approval_policy.escalation_approver') AND u.active=1 AND u.role='admin'),0) AS escalation_member_version,
+ CASE WHEN json_extract(n.value,'$.approval_policy.escalation_slot')=0 THEN 0
+ ELSE a.created_at_unix_millis+json_extract(n.value,'$.approval_policy.escalation_after_seconds')*1000 END AS escalation_due_unix_millis
+ FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ JOIN json_each(COALESCE(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'[]')) n ON i.action_number=CAST(n.key AS INTEGER)+2
+ WHERE json_type(n.value,'$.approval_policy')='object' AND a.condition_outcome='matched' AND a.failure_kind<>'rejected';
+
+CREATE TRIGGER crm_activity_automation_action_approval_claim
+AFTER INSERT ON crm_activity_automation_action_intents WHEN NEW.action_number>1
+BEGIN
+ INSERT INTO crm_activity_automation_approval_gates(tenant,run_seq,action_number,mode,first_approver,second_approver,
+ first_member_version,second_member_version,not_before_unix_millis,expires_at_unix_millis,join_any,escalation_slot,
+ escalation_approver,escalation_member_version,escalation_due_unix_millis)
+ SELECT tenant,run_seq,action_number,mode,first_approver,second_approver,
+ first_member_version,second_member_version,not_before_unix_millis,expires_at_unix_millis,join_any,escalation_slot,
+ escalation_approver,escalation_member_version,escalation_due_unix_millis
+ FROM crm_activity_automation_action_approval_spec
+ WHERE tenant=NEW.tenant AND run_seq=NEW.run_seq AND action_number=NEW.action_number;
+END;
+
+CREATE TRIGGER crm_activity_automation_action_approval_gate_guard
+BEFORE INSERT ON crm_activity_automation_approval_gates WHEN NEW.action_number>0
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_approval_spec p
+ WHERE p.tenant=NEW.tenant AND p.run_seq=NEW.run_seq AND p.action_number=NEW.action_number
+ AND p.mode=NEW.mode AND p.first_approver=NEW.first_approver AND p.second_approver=NEW.second_approver
+ AND p.first_member_version=NEW.first_member_version AND p.second_member_version=NEW.second_member_version
+ AND p.not_before_unix_millis=NEW.not_before_unix_millis AND p.expires_at_unix_millis=NEW.expires_at_unix_millis
+ AND p.join_any=NEW.join_any AND p.escalation_slot=NEW.escalation_slot AND p.escalation_approver=NEW.escalation_approver
+ AND p.escalation_member_version=NEW.escalation_member_version AND p.escalation_due_unix_millis=NEW.escalation_due_unix_millis)
+BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_APPROVAL_POLICY_MISMATCH'); END;
 
 -- Keep a single physical approval check on the Task owner INSERT. The
 -- existing primary guard now also covers immutable additional effect IDs;
@@ -2451,6 +2578,13 @@ WHEN EXISTS(
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
   WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.action_number=0 AND g.gate_status='ready')
 )
+ OR EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
+ JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq
+ JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.id AND i.action_number>1
+ AND json_type(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(i.action_number-2)||'].approval_policy')='object'
+ AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g
+ WHERE g.tenant=i.tenant AND g.run_seq=i.run_seq AND g.action_number=i.action_number AND g.gate_status='ready'))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_APPROVAL_GATE_NOT_READY'); END;
 
 
