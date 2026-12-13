@@ -457,7 +457,7 @@ pub(super) async fn update_typed(
 
 // The exact published node supplies the patch, never the caller.
 // The same private owner path serves manual and scheduled Automation.
-pub(super) async fn update_automation_typed(
+pub(super) async fn mutate_automation_typed(
     key: &str,
     db: &D1Database,
     tenant: &str,
@@ -485,7 +485,7 @@ pub(super) async fn update_automation_typed(
             "JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq ",
             "JOIN crm_activity_automation_rule_versions v ",
             "ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version ",
-            "WHERE i.tenant=? AND i.effect_key=? AND i.action_kind='update_task' ",
+            "WHERE i.tenant=? AND i.effect_key=? AND i.action_kind IN ('update_task','schedule_reminder','complete_task') ",
             "AND i.action_number>1 AND json_extract(i.intent_json,'$.resource_id')=?"
         ),
         &[
@@ -504,11 +504,55 @@ pub(super) async fn update_automation_typed(
     };
     let node: TaskActionNode = serde_json::from_str(&pinned.node)
         .map_err(|error| worker::Error::RustError(error.to_string()))?;
-    if node.kind != TaskActionKind::UpdateTask {
-        return Ok(Err(MutationFailure::domain(
-            "AUTOMATION_TASK_UPDATE_EFFECT_FENCE",
-            ErrorCode::PermissionDenied,
-        )));
+    match node.kind {
+        TaskActionKind::ScheduleReminder => {
+            let reminder_at_unix_nanos = match crm_activities::automation::deadline_from_attempt(
+                pinned.first_admission_millis,
+                node.reminder_after_seconds.unwrap_or_default(),
+            ) {
+                Ok(deadline) => deadline,
+                Err(error) => {
+                    return Ok(Err(MutationFailure::domain(
+                        error.code,
+                        ErrorCode::InvalidArgument,
+                    )));
+                }
+            };
+            return schedule_reminder_inner(
+                ReminderInput {
+                    expected_version: pinned.expected_version,
+                    reminder_at_unix_nanos,
+                },
+                key,
+                db,
+                tenant,
+                id,
+                principal,
+                trace,
+            )
+            .await;
+        }
+        TaskActionKind::CompleteTask => {
+            return complete_inner(
+                CompleteInput {
+                    expected_version: pinned.expected_version,
+                },
+                key,
+                db,
+                tenant,
+                id,
+                principal,
+                trace,
+            )
+            .await;
+        }
+        TaskActionKind::UpdateTask => {}
+        TaskActionKind::CreateTask => {
+            return Ok(Err(MutationFailure::domain(
+                "AUTOMATION_TASK_UPDATE_EFFECT_FENCE",
+                ErrorCode::PermissionDenied,
+            )));
+        }
     }
     let priority = match node.priority {
         None => Change::Keep,
@@ -834,6 +878,42 @@ fn may_work_on(task: &Task, principal: &super::access::Actor) -> bool {
 // Reassignment, deactivation or a role change cannot authorize a later write.
 const PERSONAL_TASK_UPDATE: &str = "UPDATE crm_activity_task_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=? AND EXISTS (SELECT 1 FROM crm_users AS m WHERE m.tenant_id=crm_activity_task_records.tenant AND m.email=? AND m.active=1 AND (m.role='admin' OR (m.role='viewer' AND m.email NOT LIKE 'service:%' AND json_extract(crm_activity_task_records.state,'$.owner.actor_id')=m.email)))";
 
+// The same original Task owner writes personal and admitted automation work.
+// Only the latter reaches the exact immutable admission/operation D1 fence.
+#[allow(clippy::too_many_arguments)]
+async fn write_task_work(
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    key: &str,
+    digest: &str,
+    trace: &str,
+    actor: &str,
+    principal: Option<&super::access::Actor>,
+    task: &Task,
+    saved: &str,
+    expected_version: i64,
+) -> Result<Result<worker::D1Result>> {
+    let mut values = vec![
+        JsValue::from_str(saved),
+        JsValue::from_f64(task.version() as f64),
+        JsValue::from_str(key),
+        JsValue::from_str(digest),
+        JsValue::from_str(trace),
+        JsValue::from_str(actor),
+        JsValue::from_str(tenant),
+        JsValue::from_str(id),
+        JsValue::from_f64(expected_version as f64),
+    ];
+    let sql = if principal.is_some() {
+        values.push(JsValue::from_str(actor));
+        PERSONAL_TASK_UPDATE
+    } else {
+        "UPDATE crm_activity_task_records SET state=?,version=?,idem_key=?,idem_digest=?,request_id=?,actor=? WHERE tenant=? AND id=? AND version=?"
+    };
+    Ok(bind(db, sql, &values)?.run().await)
+}
+
 pub(super) async fn schedule_reminder_typed(
     input: ReminderInput,
     key: &str,
@@ -842,8 +922,30 @@ pub(super) async fn schedule_reminder_typed(
     principal: &super::access::Actor,
     trace: &str,
 ) -> Result<std::result::Result<MutationOutcome, MutationFailure>> {
-    let tenant = principal.tenant.as_str();
-    let actor = principal.identity.as_str();
+    schedule_reminder_inner(
+        input,
+        key,
+        db,
+        &principal.tenant,
+        id,
+        Some(principal),
+        trace,
+    )
+    .await
+}
+
+async fn schedule_reminder_inner(
+    input: ReminderInput,
+    key: &str,
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    principal: Option<&super::access::Actor>,
+    trace: &str,
+) -> Result<std::result::Result<MutationOutcome, MutationFailure>> {
+    let actor = principal.map_or(super::activity_automation::AUTOMATION_ACTOR, |p| {
+        p.identity.as_str()
+    });
     if !(8..=120).contains(&key.len()) {
         return Ok(Err(MutationFailure::domain(
             "IDEMPOTENCY_KEY_REQUIRED",
@@ -857,7 +959,7 @@ pub(super) async fn schedule_reminder_typed(
             ErrorCode::NotFound,
         )));
     };
-    if !may_work_on(&task, principal) {
+    if principal.is_some_and(|p| !may_work_on(&task, p)) {
         return Ok(Err(MutationFailure::domain(
             "ACTIVITIES_TASK_FORBIDDEN",
             ErrorCode::PermissionDenied,
@@ -871,7 +973,7 @@ pub(super) async fn schedule_reminder_typed(
             )));
         }
         let task = decode(&previous.state)?;
-        if !may_work_on(&task, principal) {
+        if principal.is_some_and(|p| !may_work_on(&task, p)) {
             return Ok(Err(MutationFailure::domain(
                 "ACTIVITIES_TASK_FORBIDDEN",
                 ErrorCode::PermissionDenied,
@@ -918,24 +1020,20 @@ pub(super) async fn schedule_reminder_typed(
         }));
     }
     let saved = state(&task)?;
-    let result = bind(
+    let result = write_task_work(
         db,
-        PERSONAL_TASK_UPDATE,
-        &[
-            JsValue::from_str(&saved),
-            JsValue::from_f64(task.version() as f64),
-            JsValue::from_str(key),
-            JsValue::from_str(&digest),
-            JsValue::from_str(trace),
-            JsValue::from_str(actor),
-            JsValue::from_str(tenant),
-            JsValue::from_str(id),
-            JsValue::from_f64(input.expected_version as f64),
-            JsValue::from_str(actor),
-        ],
-    )?
-    .run()
-    .await;
+        tenant,
+        id,
+        key,
+        &digest,
+        trace,
+        actor,
+        principal,
+        &task,
+        &saved,
+        input.expected_version,
+    )
+    .await?;
     finish_write(
         prior(db, tenant, key),
         trace,
@@ -954,8 +1052,30 @@ pub(super) async fn complete_typed(
     principal: &super::access::Actor,
     trace: &str,
 ) -> Result<std::result::Result<MutationOutcome, MutationFailure>> {
-    let tenant = principal.tenant.as_str();
-    let actor = principal.identity.as_str();
+    complete_inner(
+        input,
+        key,
+        db,
+        &principal.tenant,
+        id,
+        Some(principal),
+        trace,
+    )
+    .await
+}
+
+async fn complete_inner(
+    input: CompleteInput,
+    key: &str,
+    db: &D1Database,
+    tenant: &str,
+    id: &str,
+    principal: Option<&super::access::Actor>,
+    trace: &str,
+) -> Result<std::result::Result<MutationOutcome, MutationFailure>> {
+    let actor = principal.map_or(super::activity_automation::AUTOMATION_ACTOR, |p| {
+        p.identity.as_str()
+    });
     if !(8..=120).contains(&key.len()) {
         return Ok(Err(MutationFailure::domain(
             "IDEMPOTENCY_KEY_REQUIRED",
@@ -969,7 +1089,7 @@ pub(super) async fn complete_typed(
             ErrorCode::NotFound,
         )));
     };
-    if !may_work_on(&task, principal) {
+    if principal.is_some_and(|p| !may_work_on(&task, p)) {
         return Ok(Err(MutationFailure::domain(
             "ACTIVITIES_TASK_FORBIDDEN",
             ErrorCode::PermissionDenied,
@@ -983,7 +1103,7 @@ pub(super) async fn complete_typed(
             )));
         }
         let task = decode(&p.state)?;
-        if !may_work_on(&task, principal) {
+        if principal.is_some_and(|p| !may_work_on(&task, p)) {
             return Ok(Err(MutationFailure::domain(
                 "ACTIVITIES_TASK_FORBIDDEN",
                 ErrorCode::PermissionDenied,
@@ -1029,24 +1149,20 @@ pub(super) async fn complete_typed(
         }));
     }
     let saved = state(&task)?;
-    let r = bind(
+    let r = write_task_work(
         db,
-        PERSONAL_TASK_UPDATE,
-        &[
-            JsValue::from_str(&saved),
-            JsValue::from_f64(task.version() as f64),
-            JsValue::from_str(key),
-            JsValue::from_str(&digest),
-            JsValue::from_str(trace),
-            JsValue::from_str(actor),
-            JsValue::from_str(tenant),
-            JsValue::from_str(id),
-            JsValue::from_f64(input.expected_version as f64),
-            JsValue::from_str(actor),
-        ],
-    )?
-    .run()
-    .await;
+        tenant,
+        id,
+        key,
+        &digest,
+        trace,
+        actor,
+        principal,
+        &task,
+        &saved,
+        input.expected_version,
+    )
+    .await?;
     finish_write(
         prior(db, tenant, key),
         trace,

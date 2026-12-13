@@ -1677,8 +1677,8 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (json_type(n.value,'$.start_after_seconds') IS NOT NULL AND (
  json_type(n.value,'$.start_after_seconds')<>'integer'
  OR json_extract(n.value,'$.start_after_seconds') NOT BETWEEN 1 AND 31536000))
- OR COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task')
- OR (json_extract(n.value,'$.kind')='update_task' AND (
+ OR COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task','schedule_reminder','complete_task')
+ OR (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'create_task' AND (
  (json_extract(n.value,'$.target_action_key')='source-task' AND (
  (NEW.trigger_kind<>'task_overdue' AND NEW.is_task_assignment_changed<>1)
  OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
@@ -1695,14 +1695,21 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  AND json_extract(c.value,'$.key')=json_extract(n.value,'$.target_action_key'))))
  OR NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value=COALESCE(
  (SELECT json_extract(p.value,'$.key') FROM json_each(NEW.draft_actions_json) p
- WHERE CAST(p.key AS INTEGER)<CAST(n.key AS INTEGER) AND json_extract(p.value,'$.kind')='update_task'
+ WHERE CAST(p.key AS INTEGER)<CAST(n.key AS INTEGER) AND COALESCE(json_extract(p.value,'$.kind'),'create_task')<>'create_task'
  AND COALESCE(json_extract(p.value,'$.target_action_key'),'primary')=COALESCE(json_extract(n.value,'$.target_action_key'),'primary')
  ORDER BY CAST(p.key AS INTEGER) DESC LIMIT 1),COALESCE(json_extract(n.value,'$.target_action_key'),'primary')))))
- OR json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL
+ OR CASE WHEN json_extract(n.value,'$.kind')='update_task'
+ THEN json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL
+ ELSE (json_extract(n.value,'$.subject')<>'' OR json_extract(n.value,'$.priority') IS NOT NULL
+ OR json_extract(n.value,'$.assignee_email') IS NOT NULL OR json_extract(n.value,'$.owner_team_id') IS NOT NULL
+ OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL
+ OR CASE WHEN json_extract(n.value,'$.kind')='schedule_reminder'
+ THEN COALESCE(json_extract(n.value,'$.reminder_after_seconds'),0)<=0
+ ELSE json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL END) END
  OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0))
  OR (COALESCE(json_extract(n.value,'$.wait_for_completion'),0)=1 AND EXISTS(
  SELECT 1 FROM json_each(n.value,'$.depends_on') d JOIN json_each(NEW.draft_actions_json) p
- ON json_extract(p.value,'$.key')=d.value WHERE json_extract(p.value,'$.kind')='update_task'))
+ ON json_extract(p.value,'$.key')=d.value WHERE COALESCE(json_extract(p.value,'$.kind'),'create_task')<>'create_task'))
  OR (COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task' AND json_type(n.value,'$.target_action_key') IS NOT NULL)
  OR (json_type(n.value,'$.description_patch') IS NOT NULL AND (
  COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'update_task'
@@ -1806,8 +1813,8 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (json_type(n.value,'$.start_after_seconds') IS NOT NULL AND (
  json_type(n.value,'$.start_after_seconds')<>'integer'
  OR json_extract(n.value,'$.start_after_seconds') NOT BETWEEN 1 AND 31536000))
- OR COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task')
- OR (json_extract(n.value,'$.kind')='update_task' AND (
+ OR COALESCE(json_extract(n.value,'$.kind'),'create_task') NOT IN ('create_task','update_task','schedule_reminder','complete_task')
+ OR (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'create_task' AND (
  (json_extract(n.value,'$.target_action_key')='source-task' AND (
  (NEW.trigger_kind<>'task_overdue' AND NEW.is_task_assignment_changed<>1)
  OR CAST(n.key AS INTEGER)<>json_array_length(NEW.draft_actions_json)-1
@@ -1824,14 +1831,21 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  AND json_extract(c.value,'$.key')=json_extract(n.value,'$.target_action_key'))))
  OR NOT EXISTS(SELECT 1 FROM json_each(n.value,'$.depends_on') x WHERE x.value=COALESCE(
  (SELECT json_extract(p.value,'$.key') FROM json_each(NEW.draft_actions_json) p
- WHERE CAST(p.key AS INTEGER)<CAST(n.key AS INTEGER) AND json_extract(p.value,'$.kind')='update_task'
+ WHERE CAST(p.key AS INTEGER)<CAST(n.key AS INTEGER) AND COALESCE(json_extract(p.value,'$.kind'),'create_task')<>'create_task'
  AND COALESCE(json_extract(p.value,'$.target_action_key'),'primary')=COALESCE(json_extract(n.value,'$.target_action_key'),'primary')
  ORDER BY CAST(p.key AS INTEGER) DESC LIMIT 1),COALESCE(json_extract(n.value,'$.target_action_key'),'primary')))))
- OR json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL
+ OR CASE WHEN json_extract(n.value,'$.kind')='update_task'
+ THEN json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL
+ ELSE (json_extract(n.value,'$.subject')<>'' OR json_extract(n.value,'$.priority') IS NOT NULL
+ OR json_extract(n.value,'$.assignee_email') IS NOT NULL OR json_extract(n.value,'$.owner_team_id') IS NOT NULL
+ OR json_extract(n.value,'$.due_after_seconds') IS NOT NULL
+ OR CASE WHEN json_extract(n.value,'$.kind')='schedule_reminder'
+ THEN COALESCE(json_extract(n.value,'$.reminder_after_seconds'),0)<=0
+ ELSE json_extract(n.value,'$.reminder_after_seconds') IS NOT NULL END) END
  OR COALESCE(json_extract(n.value,'$.wait_for_completion'),0)<>0))
  OR (COALESCE(json_extract(n.value,'$.wait_for_completion'),0)=1 AND EXISTS(
  SELECT 1 FROM json_each(n.value,'$.depends_on') d JOIN json_each(NEW.draft_actions_json) p
- ON json_extract(p.value,'$.key')=d.value WHERE json_extract(p.value,'$.kind')='update_task'))
+ ON json_extract(p.value,'$.key')=d.value WHERE COALESCE(json_extract(p.value,'$.kind'),'create_task')<>'create_task'))
  OR (COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task' AND json_type(n.value,'$.target_action_key') IS NOT NULL)
  OR (json_type(n.value,'$.description_patch') IS NOT NULL AND (
  COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'update_task'
@@ -2004,14 +2018,14 @@ BEGIN
  AND NOT EXISTS(
  SELECT 1 FROM json_each(NEW.graph_task_intents_json) i
  JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n ON n.key=i.key
- LEFT JOIN json_each(NEW.graph_task_intents_json) root ON json_extract(n.value,'$.kind')='update_task'
+ LEFT JOIN json_each(NEW.graph_task_intents_json) root ON COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'create_task'
  AND root.key=(SELECT c.key FROM json_each(json_extract(v.state,'$.draft_actions_json')) c
  WHERE CAST(c.key AS INTEGER)<CAST(n.key AS INTEGER) AND COALESCE(json_extract(c.value,'$.kind'),'create_task')='create_task'
  AND json_extract(c.value,'$.key')=json_extract(n.value,'$.target_action_key'))
- LEFT JOIN json_each(NEW.graph_task_intents_json) p ON json_extract(n.value,'$.kind')='update_task'
+ LEFT JOIN json_each(NEW.graph_task_intents_json) p ON COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'create_task'
  AND CAST(p.key AS INTEGER)=(SELECT MAX(CAST(q.key AS INTEGER))
  FROM json_each(json_extract(v.state,'$.draft_actions_json')) q
- WHERE CAST(q.key AS INTEGER)<CAST(n.key AS INTEGER) AND json_extract(q.value,'$.kind')='update_task'
+ WHERE CAST(q.key AS INTEGER)<CAST(n.key AS INTEGER) AND COALESCE(json_extract(q.value,'$.kind'),'create_task')<>'create_task'
  AND COALESCE(json_extract(q.value,'$.target_action_key'),'primary')=COALESCE(json_extract(n.value,'$.target_action_key'),'primary'))
  LEFT JOIN crm_activity_task_records src ON json_extract(n.value,'$.target_action_key')='source-task'
  AND src.tenant=NEW.tenant AND src.id=NEW.source_overdue_task_id AND src.version=NEW.source_version
@@ -2028,12 +2042,12 @@ BEGIN
  OR (NEW.source_type='deal_created' AND NEW.source_task_assignment_id<>'' AND assignment_receipt.rowid IS NOT NULL))
  OR json_extract(i.value,'$.resource_id') IS NOT COALESCE(src.id,assignment_event.task_id)
  OR json_extract(i.value,'$.expected_resource_version') IS NOT NEW.source_version))
- OR (json_extract(n.value,'$.kind')='update_task' AND COALESCE(json_extract(n.value,'$.target_action_key'),'primary')<>'source-task' AND (
+ OR (COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'create_task' AND COALESCE(json_extract(n.value,'$.target_action_key'),'primary')<>'source-task' AND (
  (json_extract(n.value,'$.target_action_key') IS NOT NULL AND root.key IS NULL)
  OR json_extract(i.value,'$.resource_id') IS NOT COALESCE(json_extract(root.value,'$.id'),NEW.task_id)
  OR json_extract(i.value,'$.expected_resource_version') IS NOT 1+(SELECT COUNT(*)
  FROM json_each(json_extract(v.state,'$.draft_actions_json')) q
- WHERE CAST(q.key AS INTEGER)<CAST(n.key AS INTEGER) AND json_extract(q.value,'$.kind')='update_task'
+ WHERE CAST(q.key AS INTEGER)<CAST(n.key AS INTEGER) AND COALESCE(json_extract(q.value,'$.kind'),'create_task')<>'create_task'
  AND COALESCE(json_extract(q.value,'$.target_action_key'),'primary')=COALESCE(json_extract(n.value,'$.target_action_key'),'primary'))))
  OR (COALESCE(json_extract(n.value,'$.kind'),'create_task')='create_task'
  AND (json_type(i.value,'$.resource_id') IS NOT NULL OR json_type(i.value,'$.expected_resource_version') IS NOT NULL))
@@ -2041,7 +2055,7 @@ BEGIN
  OR (SELECT COUNT(*) FROM json_each(NEW.graph_task_intents_json) j
  WHERE json_extract(j.value,'$.id')=json_extract(i.value,'$.id'))<>1
  OR json_extract(i.value,'$.subject') IS NOT CASE
- WHEN json_extract(n.value,'$.kind')='update_task' AND json_extract(n.value,'$.subject')=''
+ WHEN COALESCE(json_extract(n.value,'$.kind'),'create_task')<>'create_task' AND json_extract(n.value,'$.subject')=''
  THEN json_extract(CASE WHEN src.id IS NOT NULL OR assignment_receipt.rowid IS NOT NULL THEN json_object(
  'subject',json_extract(COALESCE(src.state,assignment_receipt.state),'$.subject'),'priority',json_extract(COALESCE(src.state,assignment_receipt.state),'$.priority'),
  'description',json_extract(COALESCE(src.state,assignment_receipt.state),'$.description'),
@@ -2096,7 +2110,7 @@ CREATE TABLE crm_activity_automation_action_intents (
  tenant TEXT NOT NULL,
  run_seq INTEGER NOT NULL,
  action_number INTEGER NOT NULL CHECK(action_number BETWEEN 1 AND 16),
- action_kind TEXT NOT NULL CHECK(action_kind IN ('create_task','update_task')),
+ action_kind TEXT NOT NULL CHECK(action_kind IN ('create_task','update_task','schedule_reminder','complete_task')),
  -- create_task is permanently bound to the existing TaskService.CreateTask v2.
  -- A future incompatible capability must have a distinct binding, not reinterpret this one.
  capability_version INTEGER NOT NULL DEFAULT 2 CHECK(capability_version=2),
@@ -2434,7 +2448,7 @@ BEGIN SELECT RAISE(ABORT,'AUTOMATION_GRAPH_EFFECT_FENCE'); END;
 CREATE TRIGGER crm_activity_automation_task_update_key_guard
 BEFORE INSERT ON crm_activity_task_records
 WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
- WHERE i.tenant=NEW.tenant AND i.action_kind='update_task' AND i.effect_key=NEW.idem_key)
+ WHERE i.tenant=NEW.tenant AND i.action_kind IN ('update_task','schedule_reminder','complete_task') AND i.effect_key=NEW.idem_key)
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE'); END;
 -- Keep each independent owner-write predicate shallow under the D1 expression
 -- limit. Every statement belongs to the same atomic BEFORE UPDATE trigger.
@@ -2450,7 +2464,7 @@ BEGIN
  AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count
  JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
  JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n ON n.key=i.action_number-2
- WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='update_task'
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind IN ('update_task','schedule_reminder','complete_task')
  AND a.status='pending' AND a.cancel_request_id IS NULL AND a.source_stale=0 AND a.condition_outcome='matched'
  AND json_extract(i.intent_json,'$.resource_id')=NEW.id
  AND OLD.version=json_extract(i.intent_json,'$.expected_resource_version')
@@ -2466,7 +2480,7 @@ BEGIN
  AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count
  JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
  JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n ON n.key=i.action_number-2
- WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='update_task'
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind IN ('update_task','schedule_reminder','complete_task')
  AND (a.manual_initiator_version=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m WHERE m.tenant=a.tenant AND m.run_seq=a.seq))
  AND EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
@@ -2478,7 +2492,7 @@ BEGIN
  AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count
  JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
  JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n ON n.key=i.action_number-2
- WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='update_task'
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind IN ('update_task','schedule_reminder','complete_task')
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_approval_state g WHERE g.tenant=a.tenant AND g.run_seq=a.seq AND g.action_number IN (0,i.action_number) AND g.gate_status<>'ready'));
  SELECT RAISE(ABORT,'AUTOMATION_TASK_UPDATE_EFFECT_FENCE') WHERE NOT EXISTS(
  SELECT 1 FROM crm_activity_automation_action_intents i
@@ -2487,7 +2501,7 @@ BEGIN
  AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count
  JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
  JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n ON n.key=i.action_number-2
- WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='update_task'
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind IN ('update_task','schedule_reminder','complete_task')
  AND ((json_extract(n.value,'$.target_action_key')='source-task'
  AND a.source_version=OLD.version AND OLD.account_id=json_extract(i.intent_json,'$.account_id')
  AND ((a.source_type='task_overdue' AND a.source_overdue_task_id=NEW.id
@@ -2506,7 +2520,7 @@ BEGIN
  WHERE p.tenant=i.tenant AND p.run_seq=i.run_seq AND p.action_kind='create_task'
  AND p.effect_key=NEW.id AND p.action_number<i.action_number)))
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_intents p
- WHERE p.tenant=i.tenant AND p.run_seq=i.run_seq AND p.action_kind='update_task' AND p.action_number<i.action_number
+ WHERE p.tenant=i.tenant AND p.run_seq=i.run_seq AND p.action_kind<>'create_task' AND p.action_number<i.action_number
  AND json_extract(p.intent_json,'$.resource_id')=NEW.id
  AND NOT EXISTS(SELECT 1 FROM crm_activity_automation_action_confirmations c
  WHERE c.tenant=p.tenant AND c.run_seq=p.run_seq AND c.action_number=p.action_number)));
@@ -2517,7 +2531,7 @@ BEGIN
  AND d.action_number=i.action_number AND d.run_attempt=a.attempt_count
  JOIN crm_activity_automation_rule_versions v ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version
  JOIN json_each(json_extract(v.state,'$.draft_actions_json')) n ON n.key=i.action_number-2
- WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind='update_task'
+ WHERE i.tenant=NEW.tenant AND i.effect_key=NEW.idem_key AND i.action_kind IN ('update_task','schedule_reminder','complete_task')
  AND json_extract(NEW.state,'$.subject') IS json_extract(i.intent_json,'$.subject')
  AND json_extract(NEW.state,'$.priority') IS json_extract(i.intent_json,'$.priority')
  AND json_extract(NEW.state,'$.owner.actor_id') IS json_extract(i.intent_json,'$.assignee_email')
@@ -2528,15 +2542,34 @@ BEGIN
  OR EXISTS(SELECT 1 FROM crm_activity_automation_eligible_team t WHERE t.tenant=NEW.tenant
  AND t.id=json_extract(i.intent_json,'$.owner_team_id')))
  AND json_extract(NEW.state,'$.description') IS json_extract(i.intent_json,'$.description')
- AND json_extract(NEW.state,'$.due_at_unix_nanos') IS CASE
+ AND json_extract(NEW.state,'$.version')=NEW.version
+ AND CASE i.action_kind
+ WHEN 'update_task' THEN (
+ json_extract(NEW.state,'$.due_at_unix_nanos') IS CASE
  WHEN json_extract(n.value,'$.clear_due')=1 THEN NULL
  WHEN json_extract(n.value,'$.due_after_seconds') IS NOT NULL THEN
  (SELECT MIN(first.admitted_at_unix_millis) FROM crm_activity_automation_action_admissions first
  WHERE first.tenant=i.tenant AND first.run_seq=i.run_seq AND first.action_number=i.action_number)*1000000
  +json_extract(n.value,'$.due_after_seconds')*1000000000
  ELSE json_extract(OLD.state,'$.due_at_unix_nanos') END
- AND json_extract(NEW.state,'$.version')=NEW.version
- AND json_remove(NEW.state,'$.subject','$.description','$.due_at_unix_nanos','$.priority','$.owner','$.version','$.updated_at_unix_nanos')=json_remove(OLD.state,'$.subject','$.description','$.due_at_unix_nanos','$.priority','$.owner','$.version','$.updated_at_unix_nanos'));
+ AND json_remove(NEW.state,'$.subject','$.description','$.due_at_unix_nanos','$.priority','$.owner','$.version','$.updated_at_unix_nanos')=json_remove(OLD.state,'$.subject','$.description','$.due_at_unix_nanos','$.priority','$.owner','$.version','$.updated_at_unix_nanos'))
+ WHEN 'schedule_reminder' THEN (
+ json_extract(OLD.state,'$.status')='open'
+ AND json_extract(NEW.state,'$.reminder_at_unix_nanos') IS
+ (SELECT MIN(first.admitted_at_unix_millis) FROM crm_activity_automation_action_admissions first
+ WHERE first.tenant=i.tenant AND first.run_seq=i.run_seq AND first.action_number=i.action_number)*1000000
+ +json_extract(n.value,'$.reminder_after_seconds')*1000000000
+ AND json_extract(NEW.state,'$.reminder_at_unix_nanos') IS NOT json_extract(OLD.state,'$.reminder_at_unix_nanos')
+ AND json_extract(NEW.state,'$.reminder_at_unix_nanos')>json_extract(NEW.state,'$.updated_at_unix_nanos')
+ AND (json_extract(OLD.state,'$.due_at_unix_nanos') IS NULL OR
+ json_extract(NEW.state,'$.reminder_at_unix_nanos')<=json_extract(OLD.state,'$.due_at_unix_nanos'))
+ AND json_remove(NEW.state,'$.reminder_at_unix_nanos','$.version','$.updated_at_unix_nanos')=json_remove(OLD.state,'$.reminder_at_unix_nanos','$.version','$.updated_at_unix_nanos'))
+ WHEN 'complete_task' THEN (
+ json_extract(OLD.state,'$.status')='open' AND json_extract(NEW.state,'$.status')='completed'
+ AND json_extract(NEW.state,'$.completed_at_unix_nanos')=json_extract(NEW.state,'$.updated_at_unix_nanos')
+ AND json_extract(NEW.state,'$.reminder_at_unix_nanos') IS NULL
+ AND json_remove(NEW.state,'$.status','$.completed_at_unix_nanos','$.reminder_at_unix_nanos','$.version','$.updated_at_unix_nanos')=json_remove(OLD.state,'$.status','$.completed_at_unix_nanos','$.reminder_at_unix_nanos','$.version','$.updated_at_unix_nanos'))
+ ELSE 0 END);
 END;
 
 -- Independent exact source proof; NULL must fail closed.

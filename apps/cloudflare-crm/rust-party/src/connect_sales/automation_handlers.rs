@@ -450,9 +450,11 @@ impl auto_wire::AutomationService for AutomationV2Service {
                             }
                             .into(),
                             due_after_seconds: effect.due_after_seconds.unwrap_or_default(),
-                            reminder_after_seconds: if effect.kind
-                                == automation::ActionKind::UpdateTask
-                            {
+                            reminder_after_seconds: if matches!(
+                                effect.kind,
+                                automation::ActionKind::UpdateTask
+                                    | automation::ActionKind::CompleteTask
+                            ) {
                                 0
                             } else {
                                 effect
@@ -1075,6 +1077,12 @@ impl AutomationV2Service {
             automation::ActionKind::UpdateTask => {
                 auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_UPDATE_TASK
             }
+            automation::ActionKind::ScheduleReminder => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_SCHEDULE_REMINDER
+            }
+            automation::ActionKind::CompleteTask => {
+                auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_COMPLETE_TASK
+            }
         }
     }
 
@@ -1106,6 +1114,12 @@ impl AutomationV2Service {
                     ) => automation::ActionKind::CreateTask,
                     Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_UPDATE_TASK) => {
                         automation::ActionKind::UpdateTask
+                    }
+                    Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_SCHEDULE_REMINDER) => {
+                        automation::ActionKind::ScheduleReminder
+                    }
+                    Known(auto_wire::AutomationActionKind::AUTOMATION_ACTION_KIND_COMPLETE_TASK) => {
+                        automation::ActionKind::CompleteTask
                     }
                     _ => {
                         return Err(ConnectError::invalid_argument(

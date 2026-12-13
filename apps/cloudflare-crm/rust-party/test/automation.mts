@@ -3726,6 +3726,25 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.equal(published.body.rule?.scheduleStartMillis,BigInt(start));
    const once={...put,ruleId:"w8-once-"+suffix,scheduleIntervalSeconds:0n,draftActions:[{key:"review",dependsOn:["primary"],subject:"Review "+suffix,priority:3},{key:"follow-up",dependsOn:["primary","review"],subject:"Follow up "+suffix}],precondition:key("once")};
    assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,once)).status,200);
+   // Real autonomous owner operations: explicit Create -> ScheduleReminder -> Complete.
+   const work={...put,ruleId:"w10-task-work-"+suffix,scheduleIntervalSeconds:0n,omitPrimaryTask:true,dueAfterSeconds:3600n,
+     draftActions:[
+       {key:"prepare",kind:1,dependsOn:[],subject:"Owner work "+suffix},
+       {key:"remind",kind:3,targetActionKey:"prepare",dependsOn:["prepare"],subject:"",reminderAfterSeconds:600n},
+       {key:"finish",kind:4,targetActionKey:"prepare",dependsOn:["remind"],subject:""}
+     ],precondition:key("task-work")};
+   for(const invalid of [
+     {...work,draftActions:work.draftActions.map(node=>node.key==="remind"?{...node,reminderAfterSeconds:0n}:node)},
+     {...work,draftActions:work.draftActions.map(node=>node.key==="finish"?{...node,subject:"Forbidden patch"}:node)},
+     {...work,draftActions:work.draftActions.map(node=>node.key==="finish"?{...node,dependsOn:["prepare"]}:node)}
+   ])assert.equal((await fixtureRpcError(dispatch,automation.previewAutomationDraft,admin,{candidate:invalid,baseVersion:0n})).status,400);
+   const workPublished=await fixtureRpc(dispatch,automation.putAutomationRule,admin,work);
+   assert.equal(workPublished.status,200,formatRpcFailure(workPublished));
+   const workPreview=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:work.ruleId,version:1n,scheduleOccurrenceMillis:BigInt(start)});
+   assert.equal(workPreview.status,200,formatRpcFailure(workPreview));
+   assert.deepEqual(workPreview.body.hypotheticalEffects.map(node=>node.kind),[1,3,4]);
+   assert.deepEqual(workPreview.body.hypotheticalEffects.map(node=>node.expectedResourceVersion),[0n,1n,2n]);
+   assert.deepEqual(workPreview.body.hypotheticalEffects.map(node=>node.reminderAfterSeconds),[0n,600n,0n]);
    const tick=async(at:number)=>assert.equal((await runScheduled({cron:"*/5 * * * *",scheduledTime:new Date(at)})).outcome,"ok");
    const rows=(id:string)=>sql("SELECT source_schedule_millis,task_id,status FROM crm_activity_automation_runs WHERE tenant=? AND rule_id=? ORDER BY source_schedule_millis","tenant-a",id);
    const previewSchedule=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{
@@ -3746,6 +3765,28 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const runs=await rows(ruleId);
    assert.deepEqual(runs.map(row=>row.source_schedule_millis),[start,start+60_000,start+120_000,start+180_000]);
    assert.equal((await rows(once.ruleId)).length,1);
+   const workRun=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:work.ruleId,sourceType:AutomationTrigger.SCHEDULE_DUE,sourceId:"schedule-"+start,expectedRuleVersion:1n})).body.run;
+   assert.ok(workRun);assert.equal(workRun.status,2);assert.equal(workRun.omitPrimaryTask,true);
+   const workEffects=workRun.actionEvidence;
+   assert.deepEqual(workEffects.map(node=>node.taskId),workPreview.body.hypotheticalEffects.map(node=>node.taskId));
+   assert.deepEqual(workEffects.map(node=>node.kind),[1,3,4]);
+   assert.deepEqual(workEffects.map(node=>node.expectedResourceVersion),[0n,1n,2n]);
+   assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",workRun.taskId),[]);
+   const workTaskId=workEffects[0]!.resourceId;
+   const receipts=await sql("SELECT i.action_kind,r.state,r.original_request_id FROM crm_activity_automation_action_intents i JOIN crm_activity_automation_runs a ON a.tenant=i.tenant AND a.seq=i.run_seq JOIN crm_activity_task_receipts r ON r.tenant=i.tenant AND r.key=i.effect_key WHERE a.tenant=? AND a.rule_id=? ORDER BY i.action_number","tenant-a",work.ruleId);
+   assert.deepEqual(receipts.map(row=>row.action_kind),["create_task","schedule_reminder","complete_task"]);
+   assert.deepEqual(receipts.map(row=>row.original_request_id),workEffects.map(node=>node.confirmedRequestId));
+   const states=receipts.map(row=>JSON.parse(String(row.state)));
+   assert.deepEqual(states.map(state=>[state.task_id,state.version,state.status]),[[workTaskId,1,"open"],[workTaskId,2,"open"],[workTaskId,3,"completed"]]);
+   assert.ok(states[1].reminder_at_unix_nanos>states[1].updated_at_unix_nanos);
+   assert.ok(states[1].reminder_at_unix_nanos<=states[1].due_at_unix_nanos);
+   assert.equal(states[2].reminder_at_unix_nanos??null,null);
+   const audits=await sql("SELECT action,actor FROM crm_audit WHERE tenant_id=? AND subject_id=? AND action IN ('activity_tasks.reminder_scheduled','activity_tasks.complete') ORDER BY rowid","tenant-a",workTaskId);
+   assert.deepEqual(audits.map(row=>[row.action,row.actor]),[["activity_tasks.reminder_scheduled","service:crm-automation"],["activity_tasks.complete","service:crm-automation"]]);
+   await reloadAutomationWorker();await tick(start+180_000);
+   assert.deepEqual(await rows(work.ruleId),[{source_schedule_millis:start,task_id:workRun.taskId,status:"committed"}]);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND json_extract(state,'$.task_id')=?","tenant-a",workTaskId))[0]?.n,3);
+   console.log(JSON.stringify({event:"crm.native-w10-task-owner-work",result:"PASS",explicit_graph:true,original_reminder_complete_receipts:true,service_actor:true,exact_cas:true,no_implicit_task:true,reload:true}));
    for(const row of [...runs,...await rows(once.ruleId)]){
      assert.equal(row.status,"committed");
      assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",String(row.task_id)))[0]?.n,1);
@@ -3762,7 +3803,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    for(const node of onceRun.actionEvidence)assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",node.taskId))[0]?.n,1);
    console.log(JSON.stringify({event:"crm.native-w10-schedule-graph",result:"PASS",preview_parity:true,original_receipts:true,duplicate_tick:true,reload:true}));
    assert.equal((await fixtureRpcError(dispatch,automation.getAutomationRun,tenantB,read)).status,404);
-   for(const rule of [put,once])assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
+   for(const rule of [put,once,work])assert.equal((await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...rule,enabled:false,precondition:{...key("disable-"+rule.ruleId),expectedVersion:1n}
    })).status,200);
    await tick(start+240_000);assert.equal((await rows(ruleId)).length,4);

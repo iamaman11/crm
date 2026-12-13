@@ -684,6 +684,8 @@ pub enum TaskActionKind {
     #[default]
     CreateTask,
     UpdateTask,
+    ScheduleReminder,
+    CompleteTask,
 }
 
 impl TaskActionKind {
@@ -699,6 +701,8 @@ impl TaskActionKind {
         match self {
             Self::CreateTask => "crm.activities.v2.TaskService/CreateTask",
             Self::UpdateTask => "crm.activities.v2.TaskService/UpdateTask",
+            Self::ScheduleReminder => "crm.activities.v2.TaskService/ScheduleReminder",
+            Self::CompleteTask => "crm.activities.v2.TaskService/CompleteTask",
         }
     }
 }
@@ -863,13 +867,12 @@ pub fn ordered_task_nodes(
         }
         node.target_override()?;
         crate::domain::validate_optional_description(node.description_patch.as_deref())?;
-        if (node.kind != TaskActionKind::UpdateTask
-            && (node.description_patch.is_some()
-                || node.clear_due
-                || node.target_action_key.is_some()))
+        if (node.kind == TaskActionKind::CreateTask && node.target_action_key.is_some())
+            || (node.kind != TaskActionKind::UpdateTask
+                && (node.description_patch.is_some() || node.clear_due))
             || node.target_action_key.as_deref() == Some(PRIMARY)
             || (!include_primary
-                && node.kind == TaskActionKind::UpdateTask
+                && !node.kind.is_create_task()
                 && node.target_action_key.is_none())
             || (node.clear_due && node.due_after_seconds.is_some())
             || (node.kind == TaskActionKind::UpdateTask
@@ -882,6 +885,21 @@ pub fn ordered_task_nodes(
                 && !node.clear_due)
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
+        }
+        if matches!(
+            node.kind,
+            TaskActionKind::ScheduleReminder | TaskActionKind::CompleteTask
+        )
+            && (!node.subject.is_empty()
+                || node.priority.is_some()
+                || node.assignee_email.is_some()
+                || node.owner_team_id.is_some()
+                || node.due_after_seconds.is_some()
+                || (node.kind == TaskActionKind::ScheduleReminder
+                    && !node.reminder_after_seconds.is_some_and(|seconds| seconds > 0))
+                || (node.kind == TaskActionKind::CompleteTask && node.reminder_after_seconds.is_some()))
+        {
+            return Err(invalid("ACTIVITIES_AUTOMATION_TASK_MUTATION_SCOPE_INVALID"));
         }
         if (node.wait_for_completion && node.depends_on.is_empty())
             || (node.completion_join_any
@@ -899,13 +917,13 @@ pub fn ordered_task_nodes(
     // A mutation receipt is a dependency, not a newly created Task.
     // Human completion waits can only refer to Task creation nodes.
     for node in additional {
-        if (node.kind == TaskActionKind::UpdateTask
-            && (node.reminder_after_seconds.is_some() || node.wait_for_completion))
+        if (!node.kind.is_create_task() && node.wait_for_completion)
+            || (node.kind == TaskActionKind::UpdateTask && node.reminder_after_seconds.is_some())
             || (node.wait_for_completion
                 && node.depends_on.iter().any(|key| {
                     pending
                         .get(key)
-                        .is_some_and(|other| other.kind == TaskActionKind::UpdateTask)
+                        .is_some_and(|other| !other.kind.is_create_task())
                 }))
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
@@ -1040,7 +1058,7 @@ impl PlannedAutomationTask {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             identities.insert(node.key.clone(), task_id.clone());
-            let update = node.kind == TaskActionKind::UpdateTask;
+            let update = !node.kind.is_create_task();
             let target_key = node.target_action_key.as_deref().unwrap_or(PRIMARY);
             let source_task = if target_key == SOURCE_TASK_TARGET {
                 Some(
@@ -1107,7 +1125,7 @@ impl PlannedAutomationTask {
                 clear_due: node.clear_due,
                 target,
                 priority,
-                due_after_seconds: if node.kind == TaskActionKind::UpdateTask {
+                due_after_seconds: if update {
                     node.due_after_seconds
                 } else {
                     node.due_after_seconds.or(self.due_after_seconds)
@@ -1857,8 +1875,11 @@ mod tests {
         );
         assert_eq!(effects[0].task_id, plan.task_id);
         assert_eq!(
-            plan.plan_effects(true, &[left.clone(), independent, right.clone(), join.clone()])
-                .unwrap(),
+            plan.plan_effects(
+                true,
+                &[left.clone(), independent, right.clone(), join.clone()]
+            )
+            .unwrap(),
             effects
         );
         assert!(effects[0].ready(&[]));
@@ -1937,7 +1958,10 @@ mod tests {
         ] {
             assert!(plan.plan_effects(true, &nodes).is_err());
         }
-        assert_eq!(plan.plan_effects(true, &[]).unwrap()[0].task_id, plan.task_id);
+        assert_eq!(
+            plan.plan_effects(true, &[]).unwrap()[0].task_id,
+            plan.task_id
+        );
         let mut override_node = node("override", &["primary"]);
         override_node.priority = Some(ConditionTaskPriority::Urgent);
         override_node.due_after_seconds = Some(900);
@@ -1967,7 +1991,9 @@ mod tests {
         second.kind = TaskActionKind::UpdateTask;
         second.subject.clear();
         second.description_patch = Some("New description".into());
-        let effects = plan.plan_effects(true, &[second.clone(), first.clone()]).unwrap();
+        let effects = plan
+            .plan_effects(true, &[second.clone(), first.clone()])
+            .unwrap();
         assert_eq!(effects[1].resource_id, plan.task_id);
         assert_eq!(effects[2].resource_id, plan.task_id);
         assert_eq!(effects[1].expected_resource_version, 1);
@@ -1989,13 +2015,16 @@ mod tests {
         branch_next.subject.clear();
         branch_next.description_patch = Some("Branch notes".into());
         let graph = plan
-            .plan_effects(true, &[
-                first.clone(),
-                second.clone(),
-                branch.clone(),
-                branch_patch.clone(),
-                branch_next,
-            ])
+            .plan_effects(
+                true,
+                &[
+                    first.clone(),
+                    second.clone(),
+                    branch.clone(),
+                    branch_patch.clone(),
+                    branch_next,
+                ],
+            )
             .unwrap();
         let find = |key: &str| graph.iter().find(|effect| effect.key == key).unwrap();
         assert_eq!(find("branch-patch").resource_id, find("branch").task_id);
@@ -2139,7 +2168,11 @@ mod tests {
             effects[1].expected_resource_version
         );
         assert!(standalone_effects[0].depends_on.is_empty());
-        assert!(first.plan_effects(false, std::slice::from_ref(&patch)).is_err());
+        assert!(
+            first
+                .plan_effects(false, std::slice::from_ref(&patch))
+                .is_err()
+        );
         let original = first.source_task.as_ref().unwrap();
         assert_eq!(effects[1].resource_id, *original.task_id());
         assert_eq!(effects[1].expected_resource_version, original.version());

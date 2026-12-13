@@ -526,7 +526,9 @@ impl RunRow {
                                 action.resource_id == action.effect_key
                                     && action.expected_resource_version == 0
                             }
-                            ActionKind::UpdateTask => {
+                            ActionKind::UpdateTask
+                            | ActionKind::ScheduleReminder
+                            | ActionKind::CompleteTask => {
                                 action.action_number > 1
                                     && action.effect_key != action.resource_id
                                     && (if (self.source_type == "task_overdue"
@@ -550,7 +552,7 @@ impl RunRow {
                                             == 1 + actions[..index]
                                                 .iter()
                                                 .filter(|prior| {
-                                                    prior.action_kind == ActionKind::UpdateTask
+                                                    !prior.action_kind.is_create_task()
                                                         && prior.resource_id == action.resource_id
                                                 })
                                                 .count()
@@ -568,7 +570,11 @@ impl RunRow {
                                     })
                                     && (0..=1).contains(&action.clear_due)
                                     && (action.clear_due == 0 || action.due_delay_seconds == 0)
-                                    && action.reminder_after_seconds == 0
+                                    && (if action.action_kind == ActionKind::ScheduleReminder {
+                                        (1..=31_536_000).contains(&action.reminder_after_seconds)
+                                    } else {
+                                        action.reminder_after_seconds == 0
+                                    })
                             }
                         })
                         && (0..=1).contains(&action.wait_for_completion)
@@ -591,7 +597,8 @@ impl RunRow {
                             .unfinished_predecessor_ids
                             .iter()
                             .all(|id| action.depends_on_task_ids.contains(id))
-                        && (0..=action.due_delay_seconds).contains(&action.reminder_after_seconds)
+                        && (action.action_kind == ActionKind::ScheduleReminder
+                            || (0..=action.due_delay_seconds).contains(&action.reminder_after_seconds))
                         && (action.action_number != 1
                             || action.reminder_after_seconds == self.reminder_after_seconds)
                         && (1..=3600).contains(&action.retry_delay_seconds)
@@ -706,10 +713,14 @@ impl RunRow {
                                 && (self.status != "committed"
                                     || action.confirmed_request_id == self.task_request_id)
                         } else {
-                            intents[index - usize::from(primary)].get("id").and_then(|id| id.as_str())
+                            intents[index - usize::from(primary)]
+                                .get("id")
+                                .and_then(|id| id.as_str())
                                 == Some(action.effect_key.as_str())
                                 && serde_json::from_str::<serde_json::Value>(&action.intent_json)
-                                    .is_ok_and(|intent| intent == intents[index - usize::from(primary)])
+                                    .is_ok_and(|intent| {
+                                        intent == intents[index - usize::from(primary)]
+                                    })
                                 && action.depends_on_task_ids.iter().all(|id| {
                                     actions[..index].iter().any(|prior| {
                                         prior.effect_key == *id
@@ -1344,11 +1355,12 @@ pub(super) fn normalize_task_nodes(
         .flat_map(|conditions| &conditions.any_of)
         .filter_map(|group| group.task_action.as_ref()?.due_after_seconds)
         .fold(input.due_after_seconds, i64::min);
-    let mut ordered = crm_activities::automation::ordered_task_nodes(!input.omit_primary_task, actions)
-        .map_err(|error| invalid_code(error.code))?
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
+    let mut ordered =
+        crm_activities::automation::ordered_task_nodes(!input.omit_primary_task, actions)
+            .map_err(|error| invalid_code(error.code))?
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
     for node in &mut ordered {
         node.depends_on.sort_unstable();
         if let Some(email) = &node.assignee_email {
@@ -1358,7 +1370,7 @@ pub(super) fn normalize_task_nodes(
                 return Err(invalid("ACTIVITIES_AUTOMATION_ASSIGNEE_INVALID"));
             }
         }
-        if node.kind == ActionKind::UpdateTask {
+        if !node.kind.is_create_task() {
             if node.target_action_key.as_deref()
                 == Some(crm_activities::automation::SOURCE_TASK_TARGET)
                 && !matches!(input.trigger.as_str(), "task_overdue" | "task_assignment_changed")
@@ -1916,7 +1928,7 @@ pub(super) async fn put(
                 | "import_finished"
                 | "task_overdue"
         ) && nodes.iter().all(|node| {
-            node.kind == ActionKind::UpdateTask
+            !node.kind.is_create_task()
                 || node.due_after_seconds.is_none()
                 || input.due_after_seconds > 0
         });
@@ -2292,8 +2304,8 @@ const RUN_SELECT: &str = concat!(
     "'due_delay_seconds',CASE WHEN e.action_number=1 THEN a.task_due_delay_seconds ELSE COALESCE((SELECT",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
     " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
-    " AND v.rule_id=a.rule_id AND v.version=a.rule_version),CASE WHEN e.action_kind='update_task' THEN 0 ELSE a.task_due_delay_seconds END) END,",
-    "'reminder_after_seconds',CASE WHEN e.action_kind='update_task' THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
+    " AND v.rule_id=a.rule_id AND v.version=a.rule_version),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END) END,",
+    "'reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task') THEN 0 ELSE COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].reminder_after_seconds') END,",
     " json_extract(v.state,'$.reminder_after_seconds')) FROM crm_activity_automation_rule_versions v",
     " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),0) END,",
@@ -2334,9 +2346,9 @@ const RUN_SELECT: &str = concat!(
     "'pinned_owner_team_id',COALESCE(json_extract(e.intent_json,'$.owner_team_id'),''),",
     "'pinned_due_at_unix_nanos',json_extract(e.intent_json,'$.due_at_unix_nanos'),",
     "'pinned_due_after_seconds',COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
-    " '$['||(e.action_number-2)||'].due_after_seconds'),CASE WHEN e.action_kind='update_task' THEN 0 ELSE a.task_due_delay_seconds END),",
+    " '$['||(e.action_number-2)||'].due_after_seconds'),CASE WHEN e.action_kind<>'create_task' THEN 0 ELSE a.task_due_delay_seconds END),",
     "'pinned_task_priority',json_extract(e.intent_json,'$.priority'),",
-    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind='update_task' THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
+    "'pinned_reminder_after_seconds',CASE WHEN e.action_kind IN ('update_task','complete_task') THEN 0 ELSE COALESCE(json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),",
     " '$['||(e.action_number-2)||'].reminder_after_seconds'),json_extract(v.state,'$.reminder_after_seconds'),0) END)",
     " FROM crm_activity_automation_approval_state g JOIN crm_activity_automation_rule_versions v",
     " ON v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version",
@@ -3268,7 +3280,7 @@ pub(super) async fn execute_interaction(
     if row
         .action_evidence()?
         .iter()
-        .any(|action| action.action_kind == ActionKind::UpdateTask)
+        .any(|action| !action.action_kind.is_create_task())
         && (principal.role != "admin"
             || principal.identity.starts_with("service:")
             || principal.scope_grant_id.is_some())
@@ -3846,7 +3858,7 @@ async fn execute_graph_action(
     } else {
         action
     };
-    let result = if action.action_kind == ActionKind::UpdateTask {
+    let result = if !action.action_kind.is_create_task() {
         let principal = if context.system_actor {
             None
         } else {
@@ -3865,7 +3877,7 @@ async fn execute_graph_action(
                     })?,
             )
         };
-        activity_tasks::update_automation_typed(
+        activity_tasks::mutate_automation_typed(
             &action.effect_key,
             db,
             context.tenant,
@@ -3952,7 +3964,25 @@ async fn execute_graph_action(
     if outcome.task.task_id().as_str() != action.resource_id {
         return Err(storage());
     }
-    let trace = outcome.original_request_id.ok_or_else(storage)?;
+    let Some(trace) = outcome.original_request_id else {
+        // The owner legitimately returned Unchanged. Never invent a receipt
+        // or consume recovery attempts for an effect that did not occur.
+        if action.receipt_request_id.is_none() {
+            record_graph_failure(
+                db,
+                row,
+                action,
+                context,
+                "AUTOMATION_TASK_MUTATION_NO_EFFECT",
+                "rejected",
+            )
+            .await?;
+            return Ok(GraphActionOutcome::Failed(ConnectError::failed_precondition(
+                "AUTOMATION_TASK_MUTATION_NO_EFFECT",
+            )));
+        }
+        return Err(storage());
+    };
     let _write = bind(
         db,
         concat!(
@@ -4355,7 +4385,7 @@ fn graph_intents(
             let mut value = serde_json::to_value(primary).map_err(|_| storage())?;
             value["id"] = json!(effect.task_id.as_str());
             value["subject"] = json!(effect.subject);
-            if effect.kind == ActionKind::UpdateTask {
+            if !effect.kind.is_create_task() {
                 let description = descriptions
                     .entry(effect.resource_id.as_str())
                     .or_insert_with(|| {
