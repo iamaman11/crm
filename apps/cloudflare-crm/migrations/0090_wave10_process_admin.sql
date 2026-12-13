@@ -2164,6 +2164,9 @@ CREATE VIEW crm_activity_automation_action_evidence AS
 -- Each additional effect requires an immutable admission under the acquired
 -- run lease. Admission checks every confirmed predecessor; the Task INSERT
 -- fence uses the journal rather than recursively expanding the dependency view.
+-- Human completion is monotonic in Task v2 (no reopen/delete operation).
+-- The admission fence already checked it; keep the exact immutable admission
+-- as evidence instead of recursively expanding the same view at Task INSERT.
 CREATE TRIGGER crm_activity_automation_serial_effect_guard
 BEFORE INSERT ON crm_activity_task_records
 WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
@@ -2184,8 +2187,6 @@ WHEN EXISTS(SELECT 1 FROM crm_activity_automation_action_intents i
  AND EXISTS(SELECT 1 FROM crm_activity_automation_execution_version x WHERE x.tenant=a.tenant AND x.rule_id=a.rule_id AND x.version=a.rule_version)
  AND EXISTS(SELECT 1 FROM crm_activity_automation_eligible_owner x WHERE x.tenant=a.tenant AND x.run_seq=a.seq)
  AND (NEW.actor='service:crm-automation' OR EXISTS(SELECT 1 FROM crm_users u WHERE u.tenant_id=NEW.tenant AND u.email=NEW.actor AND u.active=1 AND u.role='admin'))
- AND EXISTS(SELECT 1 FROM crm_activity_automation_action_dependencies_ready d
- WHERE d.tenant=i.tenant AND d.run_seq=i.run_seq AND d.action_number=i.action_number)
  AND e.lease_request_id=NEW.request_id AND e.lease_actor=NEW.actor AND e.lease_until_unix_millis>unixepoch('now')*1000
  AND a.lease_request_id=e.lease_request_id AND a.lease_actor=e.lease_actor AND a.lease_until_unix_millis=e.lease_until_unix_millis
  AND EXISTS(SELECT 1 FROM crm_activity_automation_action_admissions d
