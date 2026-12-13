@@ -372,6 +372,7 @@ pub(super) struct ActionEvidenceRow {
     pub effect_key: String,
     pub depends_on_task_ids: Vec<String>,
     pub due_delay_seconds: i64,
+    pub retry_delay_seconds: i64,
     intent_json: String,
     attempt_count: i64,
     pub effect_attempt_count: i64,
@@ -424,6 +425,8 @@ impl RunRow {
                 && actions.iter().enumerate().all(|(index, action)| {
                     action.action_number as usize == index + 1
                         && action.action_kind == "create_task"
+                        && (1..=3600).contains(&action.retry_delay_seconds)
+                        && (index != 0 || action.retry_delay_seconds == self.retry_delay_seconds)
                         && action.attempt_count == self.attempt_count
                         && action.effect_attempt_count >= 0
                         && action.effect_attempt_count <= self.attempt_count
@@ -1928,6 +1931,10 @@ const RUN_SELECT: &str = concat!(
     " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].due_after_seconds')",
     " FROM crm_activity_automation_rule_versions v WHERE v.tenant=a.tenant",
     " AND v.rule_id=a.rule_id AND v.version=a.rule_version),a.task_due_delay_seconds) END,",
+    "'retry_delay_seconds',COALESCE((SELECT COALESCE(CASE WHEN e.action_number>1 THEN",
+    " json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(e.action_number-2)||'].retry_delay_seconds') END,",
+    " NULLIF(json_extract(v.state,'$.retry_delay_seconds'),0)) FROM crm_activity_automation_rule_versions v",
+    " WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5),",
     "'depends_on_task_ids',json((SELECT json_group_array(d.predecessor_key) FROM (",
     " SELECT predecessor_key FROM crm_activity_automation_action_dependencies",
     " WHERE tenant=e.tenant AND run_seq=e.run_seq AND action_number=e.action_number",
@@ -5052,6 +5059,17 @@ async fn release_attempt(
     // A failed release leaves the original expiration + backoff intact.
     // Never undo another attempt or mark an effect with an owner receipt as
     // failed. A confirmed earlier effect does not block retry of a later one.
+    // The pinned node policy is used only for a recorded failure. The run
+    // still owns its existing lease, capacity limit and global attempt cap.
+    let retry_delay_seconds = if row.graph_task_intents_json == "[]" {
+        row.retry_delay_seconds
+    } else {
+        row.action_evidence()?
+            .into_iter()
+            .find(|action| action.effect_key == effect_key)
+            .ok_or_else(storage)?
+            .retry_delay_seconds
+    };
     let _write = bind(
         db,
         concat!(
@@ -5073,7 +5091,7 @@ async fn release_attempt(
         &[
             JsValue::from_str(error_code),
             JsValue::from_str(failure_kind),
-            JsValue::from_f64((row.retry_delay_seconds * 1000) as f64),
+            JsValue::from_f64((retry_delay_seconds * 1000) as f64),
             JsValue::from_str(effect_key),
             JsValue::from_str(tenant),
             JsValue::from_str(&row.rule_id),

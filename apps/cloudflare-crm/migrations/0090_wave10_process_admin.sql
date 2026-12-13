@@ -322,6 +322,9 @@ BEFORE INSERT ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (SELECT COUNT(*) FROM json_each(n.value,'$.depends_on') q WHERE q.value=d.value)<>1)
  OR (json_extract(n.value,'$.priority') IS NOT NULL
  AND json_extract(n.value,'$.priority') NOT IN ('low','normal','high','urgent'))
+ OR (json_extract(n.value,'$.retry_delay_seconds') IS NOT NULL
+ AND (json_type(n.value,'$.retry_delay_seconds')<>'integer'
+ OR json_extract(n.value,'$.retry_delay_seconds') NOT BETWEEN 1 AND 3600))
  OR (json_extract(n.value,'$.due_after_seconds') IS NOT NULL
  AND (NEW.due_after_seconds<=0 OR json_type(n.value,'$.due_after_seconds')<>'integer'
  OR json_extract(n.value,'$.due_after_seconds') NOT BETWEEN 1 AND 31536000
@@ -345,6 +348,9 @@ BEFORE UPDATE ON crm_activity_automation_rules WHEN NEW.draft_actions_json<>''
  OR (SELECT COUNT(*) FROM json_each(n.value,'$.depends_on') q WHERE q.value=d.value)<>1)
  OR (json_extract(n.value,'$.priority') IS NOT NULL
  AND json_extract(n.value,'$.priority') NOT IN ('low','normal','high','urgent'))
+ OR (json_extract(n.value,'$.retry_delay_seconds') IS NOT NULL
+ AND (json_type(n.value,'$.retry_delay_seconds')<>'integer'
+ OR json_extract(n.value,'$.retry_delay_seconds') NOT BETWEEN 1 AND 3600))
  OR (json_extract(n.value,'$.due_after_seconds') IS NOT NULL
  AND (NEW.due_after_seconds<=0 OR json_type(n.value,'$.due_after_seconds')<>'integer'
  OR json_extract(n.value,'$.due_after_seconds') NOT BETWEEN 1 AND 31536000
@@ -1063,6 +1069,14 @@ WHEN NOT EXISTS(
  AND a.failure_kind=NEW.failure_kind AND a.last_error_code=NEW.error_code
  AND NEW.failed_at_unix_millis=unixepoch('now')*1000
  AND NEW.retry_not_before_unix_millis=a.next_attempt_at_unix_millis
+ AND NEW.retry_not_before_unix_millis=NEW.failed_at_unix_millis+(
+ COALESCE((SELECT COALESCE(CASE WHEN d.action_number>1 THEN
+ json_extract(NULLIF(json_extract(v.state,'$.draft_actions_json'),''),'$['||(d.action_number-2)||'].retry_delay_seconds') END,
+ NULLIF(json_extract(v.state,'$.retry_delay_seconds'),0))
+ FROM crm_activity_automation_rule_versions v
+ WHERE v.tenant=a.tenant AND v.rule_id=a.rule_id AND v.version=a.rule_version),5)*1000
+ << max(0,(SELECT COUNT(*) FROM crm_activity_automation_action_admissions j
+ WHERE j.tenant=d.tenant AND j.run_seq=d.run_seq AND j.action_number=d.action_number)-1))
  AND NOT EXISTS(SELECT 1 FROM crm_activity_task_receipts r WHERE r.tenant=i.tenant AND r.key=i.effect_key))
 BEGIN SELECT RAISE(ABORT,'AUTOMATION_ACTION_FAILURE_INVALID'); END;
 CREATE TRIGGER crm_activity_automation_action_failure_immutable

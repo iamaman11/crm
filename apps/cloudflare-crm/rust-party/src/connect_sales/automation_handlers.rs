@@ -378,6 +378,10 @@ impl auto_wire::AutomationService for AutomationV2Service {
             .plan
             .as_ref()
             .is_some_and(|plan| plan.condition_outcome == ConditionOutcome::Matched);
+        let retry_delay_seconds = match preview.rule.retry_delay_seconds {
+            0 => 5,
+            seconds => seconds,
+        };
         let mut response = auto_wire::SimulateAutomationRuleResponse {
             rule_id: preview.rule.rule_id,
             version: preview.version,
@@ -418,6 +422,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
                             }
                             .into(),
                             due_after_seconds: effect.due_after_seconds.unwrap_or_default(),
+                            retry_delay_seconds: effect
+                                .retry_delay_seconds
+                                .unwrap_or(retry_delay_seconds),
                             ..Default::default()
                         }
                     })
@@ -932,6 +939,8 @@ impl AutomationV2Service {
                     priority,
                     due_after_seconds: (node.due_after_seconds != 0)
                         .then_some(node.due_after_seconds),
+                    retry_delay_seconds: (node.retry_delay_seconds != 0)
+                        .then_some(node.retry_delay_seconds),
                 })
             })
             .collect::<Result<Vec<_>, ConnectError>>()
@@ -1642,6 +1651,7 @@ impl AutomationV2Service {
                         }
                         .into(),
                         due_after_seconds: node.due_after_seconds.unwrap_or_default(),
+                        retry_delay_seconds: node.retry_delay_seconds.unwrap_or_default(),
                         ..Default::default()
                     }
                 })
@@ -2004,6 +2014,7 @@ impl AutomationV2Service {
                         }
                         .into(),
                         due_after_seconds,
+                        retry_delay_seconds: action.retry_delay_seconds,
                         attempt_count: action.effect_attempt_count,
                         receipt_observed: action.receipt_request_id.is_some(),
                         confirmed_request_id: action.confirmed_request_id.unwrap_or_default(),

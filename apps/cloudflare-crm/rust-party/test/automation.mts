@@ -2082,24 +2082,30 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    console.log(JSON.stringify({event:"crm.native-w10-action-intent",result:"PASS",immutable:true,original_receipt:true,no_preview_write:true,replay:true}));
    console.log(JSON.stringify({event:"crm.native-w10-decision-table",result:"PASS",first_match:true,preview_parity:true,one_effect:true,replay:true}));
    const serialRuleId="w10-executable-serial-"+suffix;
-   const serialRule={...decisionRule,ruleId:serialRuleId,dueAfterSeconds:600n,draftActions:[{key:"follow-up",dependsOn:["primary"],subject:"Serial follow-up "+suffix,priority:1,dueAfterSeconds:1800n}]};
+   const serialRule={...decisionRule,ruleId:serialRuleId,dueAfterSeconds:600n,draftActions:[{key:"follow-up",dependsOn:["primary"],subject:"Serial follow-up "+suffix,priority:1,dueAfterSeconds:1800n,retryDelaySeconds:7n}]};
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...serialRule,dueAfterSeconds:0n,precondition:key("serial-no-anchor")})).status,400);
    const invalidApproval={...serialRule,approvalPolicy:{mode:1,firstApprover:"absent-"+suffix+"@example.test",secondApprover:"",delaySeconds:0n,expirySeconds:3600n}};
    const unsupportedBefore=await simulationCounts();
    assert.equal((await fixtureRpcError(dispatch,automation.putAutomationRule,admin,{...invalidApproval,precondition:key("graph-approval-denied")})).status,400);
    assert.deepEqual(await simulationCounts(),unsupportedBefore);
+   assert.equal((await fixtureRpcError(dispatch,automation.saveAutomationDraft,admin,{
+     candidate:{...serialRule,draftActions:[{...serialRule.draftActions[0],retryDelaySeconds:3601n}]},
+     baseVersion:0n,precondition:key("serial-invalid-retry")
+   })).status,400);
    const serialSaved=await fixtureRpc(dispatch,automation.saveAutomationDraft,admin,{candidate:serialRule,baseVersion:0n,precondition:key("serial-save")});
    assert.equal(serialSaved.status,200,formatRpcFailure(serialSaved));
    const serialPublished=await fixtureRpc(dispatch,automation.publishAutomationDraft,admin,{ruleId:serialRuleId,draftVersion:1n,precondition:key("serial-publish")});
    assert.equal(serialPublished.status,200,formatRpcFailure(serialPublished));
    assert.equal(serialPublished.body.rule?.draftActions.length,1);
    assert.equal(serialPublished.body.rule?.draftActions[0]?.priority,1);
+   assert.equal(serialPublished.body.rule?.draftActions[0]?.retryDelaySeconds,7n);
    const serialBefore=await simulationCounts();
    const serialPlan=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:serialRuleId,version:1n,interactionId:sourceId});
    assert.equal(serialPlan.status,200,formatRpcFailure(serialPlan));
    assert.deepEqual(serialPlan.body.hypotheticalEffects.map(node=>node.key),["primary","follow-up"]);
    assert.deepEqual(serialPlan.body.hypotheticalEffects.map(node=>node.priority),[4,1]);
    assert.deepEqual(serialPlan.body.hypotheticalEffects.map(node=>node.dueAfterSeconds),[900n,1800n]);
+   assert.deepEqual(serialPlan.body.hypotheticalEffects.map(node=>node.retryDelaySeconds),[5n,7n]);
    assert.deepEqual(await simulationCounts(),serialBefore);
    const serialRequest={ruleId:serialRuleId,interactionId:sourceId,expectedRuleVersion:1n,precondition:key("serial-execute")};
    assert.equal((await fixtureRpcError(dispatch,automation.runInteractionAutomation,viewer,serialRequest)).status,403);
@@ -2128,7 +2134,8 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const secondFailure=beforeSecond.actionEvidence[1]?.admissions[0];
    assert.ok(secondFailure?.failureKind);assert.ok(secondFailure.errorCode);
    assert.ok(secondFailure.failedAtUnixMillis>0n);
-   assert.equal(secondFailure.retryNotBeforeUnixMillis-secondFailure.failedAtUnixMillis,5000n);
+   assert.equal(secondFailure.retryNotBeforeUnixMillis-secondFailure.failedAtUnixMillis,7000n);
+   assert.deepEqual(beforeSecond.actionEvidence.map(node=>node.retryDelaySeconds),[5n,7n]);
    assert.ok(beforeSecond.actionEvidence[0]?.confirmedRequestId);
    assert.equal(beforeSecond.actionEvidence[1]?.receiptObserved,false);
    const secondTask=serialPlan.body.hypotheticalEffects[1]?.taskId;
@@ -2139,7 +2146,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    // Publish a new enabled revision before the second Task exists.
    // The original run must retain its admitted plan and authority.
    const serialRevision=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
-     ...serialRule,draftActions:[{...serialRule.draftActions[0],dueAfterSeconds:2400n}],
+     ...serialRule,draftActions:[{...serialRule.draftActions[0],dueAfterSeconds:2400n,retryDelaySeconds:11n}],
      precondition:{...key("serial-deadline-v2"),expectedVersion:1n}
    });
    assert.equal(serialRevision.status,200,formatRpcFailure(serialRevision));
@@ -2147,6 +2154,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const serialPlanV2=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:serialRuleId,version:2n,interactionId:sourceId});
    assert.equal(serialPlanV2.status,200,formatRpcFailure(serialPlanV2));
    assert.deepEqual(serialPlanV2.body.hypotheticalEffects.map(node=>node.dueAfterSeconds),[900n,2400n]);
+   assert.deepEqual(serialPlanV2.body.hypotheticalEffects.map(node=>node.retryDelaySeconds),[5n,11n]);
    const serialPlanV1=await fixtureRpc(dispatch,automation.simulateAutomationRule,viewer,{ruleId:serialRuleId,version:1n,interactionId:sourceId});
    assert.equal(serialPlanV1.status,200,formatRpcFailure(serialPlanV1));
    assert.deepEqual(serialPlanV1.body.hypotheticalEffects,serialPlan.body.hypotheticalEffects);
@@ -2154,6 +2162,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    const pinnedRead=(await fixtureRpc(dispatch,automation.getAutomationRun,viewer,{ruleId:serialRuleId,interactionId:sourceId})).body.run;
    assert.ok(pinnedRead);
    assert.deepEqual(pinnedRead.actionEvidence.map(node=>[node.taskId,node.dueAfterSeconds,node.dependsOnTaskIds]),serialPlanV1.body.hypotheticalEffects.map(node=>[node.taskId,node.dueAfterSeconds,node.dependsOnTaskIds]));
+   assert.deepEqual(pinnedRead.actionEvidence.map(node=>node.retryDelaySeconds),[5n,7n]);
    assert.deepEqual(await simulationCounts(),pinnedReadBefore);
    assert.deepEqual(await sql("SELECT id FROM crm_activity_task_records WHERE tenant=? AND id=?","tenant-a",secondTask),[]);
    // Advance the local fixture clock fence, preserving attempt count and errors.
@@ -2207,6 +2216,7 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.deepEqual(reconciledQueue.body.runs,[]);assert.equal(reconciledQueue.body.summary?.total,0n);
    console.log(JSON.stringify({event:"crm.native-w10-recovery-queue",result:"PASS",stopped_filter:true,receipt_reconciliation_filter:true,cancel_removes:true,reconciled_removes:true,tenant_isolation:true,read_only:true}));
    assert.equal(serialRun.body.run?.ruleVersion,1n);
+   assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.retryDelaySeconds),[5n,7n]);
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>node.dependsOnTaskIds),serialPlan.body.hypotheticalEffects.map(node=>node.dependsOnTaskIds));
    assert.deepEqual(serialRun.body.run?.actionEvidence.map(node=>[node.taskSubject,node.taskPriority,node.dueAfterSeconds]),serialPlan.body.hypotheticalEffects.map(node=>[node.subject,node.priority,node.dueAfterSeconds]));
    assert.equal(serialRun.body.run?.attemptCount,partial.body.run?.attemptCount);

@@ -684,6 +684,9 @@ pub struct TaskActionNode {
     pub subject: String,
     pub priority: Option<ConditionTaskPriority>,
     pub due_after_seconds: Option<i64>,
+    // Omit inheritance from serialized historical rule snapshots and digests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_delay_seconds: Option<i64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -697,6 +700,7 @@ pub struct PlannedTaskEffect {
     pub target: TaskOwner,
     pub priority: TaskPriority,
     pub due_after_seconds: Option<i64>,
+    pub retry_delay_seconds: Option<i64>,
 }
 
 impl PlannedTaskEffect {
@@ -734,6 +738,9 @@ pub fn ordered_task_nodes(additional: &[TaskActionNode]) -> Result<Vec<&TaskActi
             || node
                 .due_after_seconds
                 .is_some_and(|seconds| !(1..=31_536_000).contains(&seconds))
+            || node
+                .retry_delay_seconds
+                .is_some_and(|seconds| !(1..=3600).contains(&seconds))
         {
             return Err(invalid("ACTIVITIES_AUTOMATION_ACTION_INVALID"));
         }
@@ -796,6 +803,7 @@ impl PlannedAutomationTask {
             target: self.target.clone(),
             priority: self.priority,
             due_after_seconds: self.due_after_seconds,
+            retry_delay_seconds: None,
         }];
         for node in ordered {
             let identity = serde_json::to_vec(&(self.task_id.as_str(), node.key.as_str()))
@@ -824,6 +832,7 @@ impl PlannedAutomationTask {
                 target: self.target.clone(),
                 priority: node.priority.map_or(self.priority, TaskPriority::from),
                 due_after_seconds: node.due_after_seconds.or(self.due_after_seconds),
+                retry_delay_seconds: node.retry_delay_seconds,
             });
         }
         if self.condition_outcome != ConditionOutcome::Matched {
@@ -1485,6 +1494,7 @@ mod tests {
             subject: format!("Task {key}"),
             priority: None,
             due_after_seconds: None,
+            retry_delay_seconds: None,
         };
         let left = node("left", &["primary"]);
         let right = node("right", &["primary"]);
@@ -1543,6 +1553,7 @@ mod tests {
             subject: "Follow up".into(),
             priority: None,
             due_after_seconds: None,
+            retry_delay_seconds: None,
         };
         for nodes in [
             vec![node("a", &["b"]), node("b", &["a"])],
@@ -1559,9 +1570,15 @@ mod tests {
         let mut override_node = node("override", &["primary"]);
         override_node.priority = Some(ConditionTaskPriority::Urgent);
         override_node.due_after_seconds = Some(900);
+        override_node.retry_delay_seconds = Some(17);
         let effects = plan.plan_effects(&[override_node.clone()]).unwrap();
         assert_eq!(effects[1].priority, TaskPriority::Urgent);
         assert_eq!(effects[1].due_after_seconds, Some(900));
+        assert_eq!(effects[1].retry_delay_seconds, Some(17));
+        assert_eq!(effects[0].retry_delay_seconds, None);
+        let mut invalid_retry = override_node.clone();
+        invalid_retry.retry_delay_seconds = Some(3601);
+        assert!(plan.plan_effects(&[invalid_retry]).is_err());
         override_node.due_after_seconds = Some(0);
         assert!(plan.plan_effects(&[override_node]).is_err());
     }

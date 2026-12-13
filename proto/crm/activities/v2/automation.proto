@@ -507,6 +507,9 @@ message AutomationActionEvidence {
   int64 due_after_seconds = 11;
   // Exact predecessor Task identities from the pinned published graph.
   repeated string depends_on_task_ids = 12;
+  // Effective base backoff pinned to the original rule revision.
+  // The graph still shares its run-level attempt budget and lease.
+  int64 retry_delay_seconds = 13;
 }
 message AutomationRun {
   string rule_id = 1;
@@ -717,6 +720,8 @@ message AutomationSimulationTaskNode {
   string subject = 3;
   TaskPriority priority = 4;
   int64 due_after_seconds = 5;
+  // Zero inherits the rule's base retry delay (1..3600 seconds otherwise).
+  int64 retry_delay_seconds = 6;
 }
 message AutomationSimulationTaskEffect {
   string key = 1;
@@ -725,6 +730,8 @@ message AutomationSimulationTaskEffect {
   string subject = 4;
   TaskPriority priority = 5;
   int64 due_after_seconds = 6;
+  // Effective base delay for an observed failure of this effect.
+  int64 retry_delay_seconds = 7;
 }
 message SimulateAutomationRuleRequest {
   string rule_id = 1;
