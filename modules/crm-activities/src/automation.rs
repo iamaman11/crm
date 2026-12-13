@@ -2687,15 +2687,17 @@ mod tests {
             }
         }
         for (field, operand) in [(Field::ScheduleUtcWeekday, 0), (Field::ScheduleUtcHour, 24)] {
-            assert!(ConditionPredicate {
-                field,
-                operator: Op::Equal,
-                text_operand: None,
-                integer_operand: Some(operand),
-                negate: false,
-            }
-            .validate()
-            .is_err());
+            assert!(
+                ConditionPredicate {
+                    field,
+                    operator: Op::Equal,
+                    text_operand: None,
+                    integer_operand: Some(operand),
+                    negate: false,
+                }
+                .validate()
+                .is_err()
+            );
         }
     }
 
@@ -2733,7 +2735,10 @@ mod tests {
                 ),
                 Outcome::Matched
             );
-            if matches!(field, Field::ScheduleLocalWeekday | Field::ScheduleLocalHour) {
+            if matches!(
+                field,
+                Field::ScheduleLocalWeekday | Field::ScheduleLocalHour
+            ) {
                 assert_eq!(
                     predicate.evaluate(
                         "account-1",
