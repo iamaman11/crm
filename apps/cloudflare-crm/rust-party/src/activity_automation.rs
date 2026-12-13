@@ -302,6 +302,7 @@ pub(super) struct RunRow {
     pub completed_at_unix_millis: Option<i64>,
     reconcile_ready: i64,
     rule_current: i64,
+    module_paused: i64,
     publisher_authorized: i64,
     assignee_active: i64,
     pub attempt_count: i64,
@@ -329,6 +330,7 @@ pub(super) enum RunDisposition {
     RetryReady,
     WaitingAssignee,
     RuleSuperseded,
+    ModulePaused,
     AuthorityMissing,
     ConditionFalse,
     ConditionUnknown,
@@ -859,6 +861,7 @@ impl RunRow {
             {
                 Ok(RunDisposition::Failed)
             }
+            "pending" if self.module_paused == 1 => Ok(RunDisposition::ModulePaused),
             "pending" if self.rule_current != 1 => Ok(RunDisposition::RuleSuperseded),
             "pending" if self.publisher_authorized != 1 => Ok(RunDisposition::AuthorityMissing),
             "pending" if self.assignee_active != 1 => Ok(RunDisposition::WaitingAssignee),
@@ -2557,6 +2560,8 @@ const RUN_SELECT: &str = concat!(
     "EXISTS(SELECT 1 FROM crm_activity_automation_overdue_stale_ready r WHERE r.tenant=a.tenant AND r.run_seq=a.seq) AS overdue_stale_ready,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_execution_version r WHERE r.tenant=a.tenant",
     " AND r.rule_id=a.rule_id AND r.version=a.rule_version) AS rule_current,",
+    "COALESCE((SELECT w.automation_paused FROM crm_access_workspace_versions w",
+    " WHERE w.tenant=a.tenant ORDER BY w.version DESC LIMIT 1),0) AS module_paused,",
     "EXISTS(SELECT 1 FROM crm_activity_automation_rule_authority v WHERE v.tenant=a.tenant",
     " AND v.rule_id=a.rule_id AND v.version=a.rule_version)",
     " AND (a.manual_initiator_version=0 OR EXISTS(SELECT 1 FROM crm_activity_automation_manual_authority m",
@@ -3752,6 +3757,9 @@ async fn execute_claimed(
                 run: row,
                 replayed: true,
             });
+        }
+        RunDisposition::ModulePaused => {
+            return Err(ConnectError::failed_precondition("AUTOMATION_MODULE_PAUSED"));
         }
         RunDisposition::RuleSuperseded => {
             return Err(ConnectError::failed_precondition(

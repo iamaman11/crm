@@ -40,7 +40,8 @@ fn is_zero(value: &i32) -> bool {
 
 impl Values {
     pub(super) fn validate(&self) -> std::result::Result<(), &'static str> {
-        if self.workspace_name.is_empty()
+        if !matches!(self.automation_paused, 0 | 1)
+            || self.workspace_name.is_empty()
             || self.workspace_name.trim() != self.workspace_name
             || self.workspace_name.chars().count() > 80
             || self.workspace_name.chars().any(char::is_control)

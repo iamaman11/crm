@@ -4258,6 +4258,24 @@ export async function verifyAutomation({dispatch,sql,accountId,contactId,existin
    assert.ok(pending);assert.equal(pending.disposition,15);assert.equal(pending.attemptCount,0n);
    const due=Number(pending.waitUntilUnixMillis);
    assert.equal(due,start+120_000);
+   const policy=(await fixtureRpc(dispatch,member.getWorkspaceSettings,admin,{})).body.settings;
+   assert.ok(policy?.values);
+   const disabledModule=await fixtureRpc(dispatch,member.publishWorkspaceSettings,admin,{
+     values:{...policy.values,automationPaused:true},precondition:{...key("pause-module"),expectedVersion:policy.version}
+   });
+   assert.equal(disabledModule.status,200,formatRpcFailure(disabledModule));
+   await tick(due-1);
+   const pausedPending=(await get()).body.run;
+   assert.equal(pausedPending?.disposition,AutomationRunDisposition.MODULE_PAUSED);
+   assert.equal(pausedPending?.attemptCount,0n);
+   assert.equal(pausedPending?.ruleVersion,1n);
+   assert.equal((await sql("SELECT COUNT(*) n FROM crm_activity_task_receipts WHERE tenant=? AND key=?","tenant-a",pending.taskId))[0]?.n,0);
+   const enabledModule=await fixtureRpc(dispatch,member.publishWorkspaceSettings,admin,{
+     values:policy.values,precondition:{...key("resume-module"),expectedVersion:policy.version+1n}
+   });
+   assert.equal(enabledModule.status,200,formatRpcFailure(enabledModule));
+   assert.equal((await get()).body.run?.disposition,AutomationRunDisposition.WAITING_TIME);
+   console.log(JSON.stringify({event:"crm.native-w10-module-pending",result:"PASS",typed_paused_state:true,pinned_version:true,no_attempt:true,wait_restored:true}));
    const revision=await fixtureRpc(dispatch,automation.putAutomationRule,admin,{
      ...baseRule,ownerTeamId:"",assigneeEmail:person,taskSubject:"New version "+suffix,waitAfterSeconds:0n,
      precondition:{...key("revision"),expectedVersion:1n}

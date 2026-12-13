@@ -576,6 +576,8 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Ожидает ответственного":["Waiting for assignee","Oczekuje na osobę odpowiedzialną"],
   "Ответственный неактивен. Восстановите доступ и обновите историю.":["The assignee is inactive. Restore access and refresh history.","Osoba odpowiedzialna jest nieaktywna. Przywróć dostęp i odśwież historię."],
   "Исполнение прекращено":["Execution stopped","Wykonanie zatrzymane"],
+  "Автоматизация приостановлена":["Automation paused","Automatyzacja wstrzymana"],
+  "Исполнение новых действий отключено в настройках организации. Сверка исходных квитанций доступна.":["New effects are disabled in workspace settings. Original receipt reconciliation remains available.","Nowe działania są wyłączone w ustawieniach organizacji. Uzgadnianie pierwotnych potwierdzeń jest dostępne."],
   "Правило было отключено после запуска. Новая задача по этому запуску запрещена.":["The rule was disabled after the run started. A new task is prohibited for this run.","Regułę wyłączono po uruchomieniu. Nie można utworzyć nowego zadania dla tego uruchomienia."],
   "Требуется сверка подтверждения":["Receipt reconciliation required","Wymagane uzgodnienie potwierdzenia"],
   "Найдено возможное подтверждение Task. Rust сверит исходное намерение без новой задачи.":["A possible Task receipt was found. The server will reconcile the original intent without creating a new task.","Znaleziono możliwe potwierdzenie zadania. Serwer uzgodni pierwotne żądanie bez tworzenia nowego zadania."],
@@ -723,6 +725,8 @@ function runDisposition(value:AutomationRunDisposition) {
       return {title:"Полномочие отозвано",detail:"Полномочие автора закреплённой версии или инициатора отложенного запуска больше недействительно. Отмените запуск; для новых источников опубликуйте правило от действующего администратора.",retry:false};
     case AutomationRunDisposition.WAITING_ASSIGNEE:
       return {title:"Ожидает ответственного",detail:"Ответственный неактивен. Восстановите доступ и обновите историю.",retry:false};
+    case AutomationRunDisposition.MODULE_PAUSED:
+      return {title:"Автоматизация приостановлена",detail:"Исполнение новых действий отключено в настройках организации. Сверка исходных квитанций доступна.",retry:false};
     case AutomationRunDisposition.RULE_SUPERSEDED:
       return {title:"Исполнение прекращено",detail:"Правило было отключено после запуска. Новая задача по этому запуску запрещена.",retry:false};
     case AutomationRunDisposition.RECONCILE_RECEIPT:

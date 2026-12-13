@@ -450,6 +450,8 @@ enum AutomationRunDisposition {
   AUTOMATION_RUN_DISPOSITION_WAITING_RATE_LIMIT = 18;
   AUTOMATION_RUN_DISPOSITION_WAITING_HUMAN = 19;
   AUTOMATION_RUN_DISPOSITION_WAITING_ACTION_TIME = 20;
+  // Tenant execution is paused; the pinned rule and receipt history remain intact.
+  AUTOMATION_RUN_DISPOSITION_MODULE_PAUSED = 21;
 }
 enum AutomationStepKind {
   AUTOMATION_STEP_KIND_UNSPECIFIED = 0;

@@ -2160,6 +2160,9 @@ impl AutomationV2Service {
             RunDisposition::WaitingAssignee => {
                 WireDisposition::AUTOMATION_RUN_DISPOSITION_WAITING_ASSIGNEE
             }
+            RunDisposition::ModulePaused => {
+                WireDisposition::AUTOMATION_RUN_DISPOSITION_MODULE_PAUSED
+            }
             RunDisposition::RuleSuperseded => {
                 WireDisposition::AUTOMATION_RUN_DISPOSITION_RULE_SUPERSEDED
             }
