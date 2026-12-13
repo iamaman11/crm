@@ -322,6 +322,17 @@ const processTranslations:Readonly<Record<string,readonly [string,string]>>={
   "Сервис создания задач временно недоступен. Запуск будет повторён.":["Task creation is temporarily unavailable. The run will be retried.","Tworzenie zadań jest tymczasowo niedostępne. Uruchomienie zostanie ponowione."],
   "Исполнитель больше не активен или не имеет доступа.":["The assignee is no longer active or lacks access.","Osoba odpowiedzialna nie jest już aktywna lub nie ma dostępu."],
   "Схема процесса":["Process diagram","Schemat procesu"],
+  "Связи действий":["Action connections","Połączenia działań"],
+  "Добавить задачу в схему":["Add task to diagram","Dodaj zadanie do schematu"],
+  "Перетащите предшествующее действие на другое или выберите его из списка. Связи проверяются сервером перед публикацией.":["Drag a predecessor onto another action or select it from the list. The server validates links before publication.","Przeciągnij poprzednika na inne działanie lub wybierz go z listy. Serwer sprawdza połączenia przed publikacją."],
+  "Действие графа":["Graph action","Działanie grafu"],
+  "Добавить предшественника":["Add predecessor","Dodaj poprzednika"],
+  "Удалить связь":["Remove connection","Usuń połączenie"],
+  "Нет предшественников":["No predecessors","Brak poprzedników"],
+  "Предшественники":["Predecessors","Poprzedniki"],
+  "Изменить параметры действия":["Edit action settings","Edytuj ustawienia działania"],
+  "Ключ ещё не задан":["Key not set","Nie ustawiono klucza"],
+  "Неподтверждённая ссылка":["Unresolved reference","Nierozpoznane odwołanie"],
   "Будет активным после публикации":["Active after publication","Aktywny po publikacji"],
   "Будет отключён после публикации":["Disabled after publication","Wyłączony po publikacji"],
   "Нажмите узел, чтобы изменить его параметры. Схема отражает штатный исполняемый процесс, не отдельную программу.":["Select a node to edit its settings. The diagram represents the native executable process, not a separate program.","Wybierz węzeł, aby edytować ustawienia. Schemat przedstawia wykonywalny proces, a nie osobny program."],
@@ -993,13 +1004,21 @@ function PinnedRuleInspector({ruleId,version}:{ruleId:string;version:bigint}) {
 // The screen is ONLY a generated Connect/Rust projection. No browser rule
 // interpreter, callback that mutates Tasks, tenant field, or stored second state.
 type FlowStep="source"|"conditions"|"wait"|"approval"|"task"|"retry";
+type FlowAction={key:string;dependencies:string;subject:string;reminder:string};
+const dependencyKeys=(value:string)=>value.split(",").map(key=>key.trim()).filter(Boolean);
 type FlowDraft={trigger:AutomationTrigger;groups:GroupDraft[];wait:string;approval:AutomationApprovalMode;
-  joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;assigneeLabel:string;priority:TaskPriority;reminder:string;attempts:string;enabled:boolean};
-function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,pending,locale}:{draft:FlowDraft;locale:string;onFocus:(step:FlowStep)=>void;
+  joinAny:boolean;firstApprover:string;secondApprover:string;subject:string;assigneeLabel:string;priority:TaskPriority;reminder:string;attempts:string;enabled:boolean;actions:readonly FlowAction[]};
+function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,onAddAction,onFocusAction,onConnect,onDisconnect,pending,locale}:{draft:FlowDraft;locale:string;onFocus:(step:FlowStep)=>void;
   onAdd:(step:"conditions"|"wait"|"approval")=>void;onMove:(from:number,to:number)=>void;
-  onCopy:(index:number)=>void;onRemove:(index:number)=>void;pending:boolean}) {
+  onCopy:(index:number)=>void;onRemove:(index:number)=>void;onAddAction:()=>void;onFocusAction:(index:number)=>void;
+  onConnect:(key:string,index:number)=>void;onDisconnect:(key:string,index:number)=>void;pending:boolean}) {
   const tr=(source:string,parameters?:Record<string,string>)=>processText(locale,source,parameters);
   const dragged=useRef<number|undefined>(undefined);
+  const draggedAction=useRef<string|undefined>(undefined);
+  // Only present uniquely identifiable predecessors. The original owner still
+  // validates all keys, missing references and cycles on the submitted draft.
+  const keys=draft.actions.map(node=>node.key.trim());
+  const predecessors=["primary",...keys.filter(key=>key!==""&&key!=="primary"&&keys.filter(other=>other===key).length===1)];
   const move=(from:number,to:number)=>{if(!pending&&from!==to&&from>=0&&to>=0&&from<draft.groups.length&&to<draft.groups.length)onMove(from,to);};
   const tile={border:"1px solid currentColor",borderRadius:8,padding:12,minWidth:0,overflowWrap:"anywhere" as const};
   const arrow=<div aria-hidden="true" style={{textAlign:"center",fontSize:"1.25rem"}}>↓</div>;
@@ -1013,6 +1032,7 @@ function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,pending,locale}:{d
       <Button type="button" variant="secondary" onClick={()=>onAdd("conditions")}>{tr("Добавить ветвь условий")}</Button>
       <Button type="button" variant="secondary" onClick={()=>onAdd("wait")}>{tr("Добавить ожидание")}</Button>
       <Button type="button" variant="secondary" onClick={()=>onAdd("approval")}>{tr("Добавить согласование")}</Button>
+      <Button type="button" variant="secondary" disabled={pending||draft.actions.length>=15} onClick={onAddAction}>{tr("Добавить задачу в схему")}</Button>
     </div>
     <div style={{...tile,textAlign:"center"}}>
       <Button type="button" variant="secondary" onClick={()=>onFocus("source")}>{tr("Узел события")}</Button>
@@ -1070,7 +1090,9 @@ function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,pending,locale}:{d
       </div>
     </div>
     {arrow}
-    <div style={tile}>
+    <div style={tile} draggable={!pending}
+      onDragStart={event=>{draggedAction.current="primary";event.dataTransfer.effectAllowed="link";event.dataTransfer.setData("text/plain","primary");}}
+      onDragEnd={()=>{draggedAction.current=undefined;}}>
       <Button type="button" variant="secondary" onClick={()=>onFocus("task")}>{tr("Узел действия: создать задачу")}</Button>
       <p>{draft.subject||tr("Укажите название задачи")}</p>
       <p>{draft.assigneeLabel||tr("Выберите исполнителя")} · {tr(actionPriorityLabel(draft.priority))}</p>
@@ -1078,6 +1100,32 @@ function RuleFlow({draft,onFocus,onAdd,onMove,onCopy,onRemove,pending,locale}:{d
       <Button type="button" variant="secondary" onClick={()=>onFocus("retry")}>{tr("Настроить повторы")}</Button>
       <p>{tr("Не более {n} попыток с исходной квитанцией.",{n:Number(draft.attempts)>0?draft.attempts:"5"})}</p>
     </div>
+    {draft.actions.length>0&&<section aria-label={tr("Связи действий")} style={{marginBlock:12}}>
+      <p>{tr("Перетащите предшествующее действие на другое или выберите его из списка. Связи проверяются сервером перед публикацией.")}</p>
+      <div style={lanes}>{draft.actions.map((node,index)=>{
+        const key=node.key.trim(),dependencies=dependencyKeys(node.dependencies);
+        const available=predecessors.filter(candidate=>candidate!==key&&!dependencies.includes(candidate));
+        return <div key={index} style={tile} role="group" aria-label={tr("Действие графа")+" "+(index+1)}
+          draggable={!pending&&key!=="primary"&&predecessors.includes(key)}
+          onDragStart={event=>{if(pending||key==="primary"||!predecessors.includes(key))return;draggedAction.current=key;event.dataTransfer.effectAllowed="link";event.dataTransfer.setData("text/plain",key);}}
+          onDragEnd={()=>{draggedAction.current=undefined;}}
+          onDragOver={event=>{if(!pending&&draggedAction.current!==undefined&&available.includes(draggedAction.current)){event.preventDefault();event.dataTransfer.dropEffect="link";}}}
+          onDrop={event=>{const from=draggedAction.current;draggedAction.current=undefined;if(pending||from===undefined||!available.includes(from))return;event.preventDefault();onConnect(from,index);}}>
+          <p>{key||tr("Ключ ещё не задан")} · {node.subject||tr("Укажите название задачи")}</p>
+          <Button type="button" variant="secondary" onClick={()=>onFocusAction(index)}>{tr("Изменить параметры действия")}</Button>
+          <p>{tr("Напоминание")}: {node.reminder===""?tr("Как в правиле"):node.reminder+" "+tr("сек.")}</p>
+          {dependencies.length===0?<p>{tr("Нет предшественников")}</p>:
+            <ul aria-label={tr("Предшественники")}>{dependencies.map((dependency,i)=><li key={i}>
+              {dependency}{!predecessors.includes(dependency)&&" · "+tr("Неподтверждённая ссылка")}{" "}
+              <Button type="button" variant="secondary" disabled={pending} onClick={()=>onDisconnect(dependency,index)}>{tr("Удалить связь")} {dependency}</Button>
+            </li>)}</ul>}
+          <SelectField label={tr("Добавить предшественника")} value="" disabled={pending||available.length===0}
+            onChange={event=>{if(available.includes(event.target.value))onConnect(event.target.value,index);}}>
+            <option value="">—</option>{available.map(candidate=><option key={candidate} value={candidate}>{candidate}</option>)}
+          </SelectField>
+        </div>;
+      })}</div>
+    </section>}
     <p>{tr("Другие действия и произвольные связи не поддерживаются текущим механизмом исполнения. Повтор — штатная ограниченная попытка, а не произвольный цикл.")}</p>
   </section>;
 }
@@ -1575,6 +1623,21 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
   const pending=draftMutation.busy||draftMutation.pending||ruleMutation.busy||ruleMutation.pending||runMutation.busy||runMutation.pending||
     cancelMutation.busy||cancelMutation.pending||approvalMutation.busy||approvalMutation.pending||
     recoveryMutation.busy||recoveryMutation.pending;
+  const addDraftAction=()=>{
+    if(pending)return;
+    setDraftActions(old=>old.length>=15?old:[...old,{key:"",dependencies:"primary",subject:"",priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",retry:"0",attempts:"0",approval:nodeApprovalDraft()}]);
+    changedRule();
+  };
+  const changeDraftLink=(key:string,index:number,connect:boolean)=>{
+    if(pending)return;
+    setDraftActions(old=>old.map((node,i)=>{
+      if(i!==index)return node;
+      const dependencies=dependencyKeys(node.dependencies);
+      if(connect&&(dependencies.includes(key)||key===node.key.trim()))return node;
+      return {...node,dependencies:(connect?[...dependencies,key]:dependencies.filter(dependency=>dependency!==key)).join(", ")};
+    }));
+    changedRule();
+  };
   const decide=(run:AutomationRun,decision:AutomationApprovalDecision,delegateEmail="",taskId=run.taskId)=>{
     void approvalMutation.runIntent(()=>prepareMutation(api.automations.decideAutomationApproval,{
       ruleId:run.ruleId,ruleVersion:run.ruleVersion,sourceId:run.sourceId,sourceType:run.sourceType,
@@ -1794,7 +1857,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
                 ...(localSeries?{scheduleTimezone:scheduleTimezone.trim(),scheduleLocalStart}:{})}:{})}:{}),
             ...(importFinished?{importAccountId:scheduleAccount.trim()}:{}),
             dueAfterSeconds:BigInt(seconds),reminderAfterSeconds:BigInt(reminderSeconds),waitAfterSeconds:BigInt(executionSeconds),
-            draftActions:draftActions.map(node=>({key:node.key.trim(),dependsOn:node.dependencies.split(",").map(key=>key.trim()).filter(Boolean),subject:node.subject.trim(),priority:node.priority,dueAfterSeconds:BigInt(node.due||"0"),retryDelaySeconds:BigInt(node.retry||"0"),retryAttemptLimit:BigInt(node.attempts||"0"),
+            draftActions:draftActions.map(node=>({key:node.key.trim(),dependsOn:dependencyKeys(node.dependencies),subject:node.subject.trim(),priority:node.priority,dueAfterSeconds:BigInt(node.due||"0"),retryDelaySeconds:BigInt(node.retry||"0"),retryAttemptLimit:BigInt(node.attempts||"0"),
               ...(node.reminder===""?{}:{reminderAfterSeconds:BigInt(node.reminder)}),
               ...(node.approval.mode===AutomationApprovalMode.UNSPECIFIED?{}:{approvalPolicy:{
                 mode:node.approval.mode,firstApprover:node.approval.first,secondApprover:node.approval.mode===AutomationApprovalMode.SINGLE?"":node.approval.second,
@@ -1854,9 +1917,13 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
           <p>Выберите событие, название задачи и ответственного. При необходимости добавьте условия, ожидание и согласование.
             Отключение правила запрещает новые исполнения; история сохраняется.</p>
           <RuleFlow locale={locale} draft={{trigger,groups:conditions,wait:executionWait,
-            approval:approvalMode,joinAny,firstApprover,secondApprover,subject,assigneeLabel,priority:taskPriority,reminder:reminderDelay,attempts:attemptLimit,enabled}}
+            approval:approvalMode,joinAny,firstApprover,secondApprover,subject,assigneeLabel,priority:taskPriority,reminder:reminderDelay,attempts:attemptLimit,enabled,actions:draftActions}}
             pending={pending}
             onFocus={step=>document.getElementById("automation-edit-"+step)?.focus()}
+            onAddAction={addDraftAction}
+            onFocusAction={index=>document.getElementById("automation-edit-action-"+index)?.focus()}
+            onConnect={(key,index)=>changeDraftLink(key,index,true)}
+            onDisconnect={(key,index)=>changeDraftLink(key,index,false)}
             onMove={(from,to)=>{
               setConditions(old=>{
                 if(from<0||to<0||from>=old.length||to>=old.length||from===to)return old;
@@ -1923,7 +1990,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
             <p>{tr("Публикация поддерживает до 16 задач с зависимостями для всех поддерживаемых событий. Для отдельного срока задайте положительный основной срок.")}</p>
             {draftActions.map((node,index)=>{
               const changeApproval=(patch:Partial<NodeApprovalDraft>)=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,approval:{...n.approval,...patch}}:n));changedRule();};
-              return <fieldset key={index}>
+              return <fieldset key={index} id={"automation-edit-action-"+index} tabIndex={-1}>
               <legend>{index+1}</legend>
               <TextField label={tr("Ключ действия")} value={node.key} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,key:event.target.value}:n));changedRule();}}/>
               <TextField label={tr("Зависимости (ключи через запятую)")} value={node.dependencies} onChange={event=>{setDraftActions(old=>old.map((n,i)=>i===index?{...n,dependencies:event.target.value}:n));changedRule();}}/>
@@ -1964,7 +2031,7 @@ export function AutomationScreen({initialInteractionId="",initialScheduleAccount
               </>}
               <Button type="button" variant="secondary" disabled={pending} onClick={()=>{setDraftActions(old=>old.filter((_,i)=>i!==index));changedRule();}}>{tr("Удалить пробное действие")}</Button>
             </fieldset>})}
-            <Button type="button" variant="secondary" disabled={pending||draftActions.length>=15} onClick={()=>{setDraftActions(old=>[...old,{key:"",dependencies:"primary",subject:"",priority:TaskPriority.UNSPECIFIED,due:"0",reminder:"",retry:"0",attempts:"0",approval:nodeApprovalDraft()}]);changedRule();}}>{tr("Добавить действие черновика")}</Button>
+            <Button type="button" variant="secondary" disabled={pending||draftActions.length>=15} onClick={addDraftAction}>{tr("Добавить действие черновика")}</Button>
           </fieldset>
           <SelectField label={tr("Приоритет создаваемой задачи")} value={taskPriority} disabled={!!actionSource}
             onChange={e=>{setTaskPriority(Number(e.target.value) as TaskPriority);changedRule();}}>
