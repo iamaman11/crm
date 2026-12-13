@@ -2474,7 +2474,11 @@ fn run_filter_bindings(principal: &access::Actor, filter: &RunFilter<'_>) -> Vec
         } else {
             0.0
         }),
-        JsValue::from_f64(if filter.awaiting_my_approval { 1.0 } else { 0.0 }),
+        JsValue::from_f64(if filter.awaiting_my_approval {
+            1.0
+        } else {
+            0.0
+        }),
         JsValue::from_str(approval_actor),
         JsValue::from_str(approval_actor),
     ]

@@ -427,7 +427,9 @@ impl auto_wire::AutomationService for AutomationV2Service {
                             start_after_seconds: effect.start_after_seconds.unwrap_or_default(),
                             kind: Self::action_kind_wire(effect.kind).into(),
                             resource_id: effect.resource_id.as_str().to_owned(),
-                            expected_resource_version: if effect.kind == automation::ActionKind::UpdateTask {
+                            expected_resource_version: if effect.kind
+                                == automation::ActionKind::UpdateTask
+                            {
                                 1
                             } else {
                                 0
@@ -452,10 +454,14 @@ impl auto_wire::AutomationService for AutomationV2Service {
                             }
                             .into(),
                             due_after_seconds: effect.due_after_seconds.unwrap_or_default(),
-                            reminder_after_seconds: if effect.kind == automation::ActionKind::UpdateTask {
+                            reminder_after_seconds: if effect.kind
+                                == automation::ActionKind::UpdateTask
+                            {
                                 0
                             } else {
-                                effect.reminder_after_seconds.unwrap_or(preview.rule.reminder_after_seconds)
+                                effect
+                                    .reminder_after_seconds
+                                    .unwrap_or(preview.rule.reminder_after_seconds)
                             },
                             retry_delay_seconds: effect
                                 .retry_delay_seconds
@@ -2188,9 +2194,7 @@ impl AutomationV2Service {
                         ActionPhase::WaitingDependency => {
                             WirePhase::AUTOMATION_ACTION_PHASE_WAITING_DEPENDENCY
                         }
-                        ActionPhase::WaitingTime => {
-                            WirePhase::AUTOMATION_ACTION_PHASE_WAITING_TIME
-                        }
+                        ActionPhase::WaitingTime => WirePhase::AUTOMATION_ACTION_PHASE_WAITING_TIME,
                         ActionPhase::Admitted => WirePhase::AUTOMATION_ACTION_PHASE_ADMITTED,
                         ActionPhase::ReconcileReceipt => {
                             WirePhase::AUTOMATION_ACTION_PHASE_RECONCILE_RECEIPT
@@ -2256,7 +2260,9 @@ impl AutomationV2Service {
                         action_number: action.action_number,
                         kind: Self::action_kind_wire(action.action_kind).into(),
                         resource_id: action.resource_id,
-                        expected_resource_version: if action.action_kind == automation::ActionKind::UpdateTask {
+                        expected_resource_version: if action.action_kind
+                            == automation::ActionKind::UpdateTask
+                        {
                             1
                         } else {
                             0

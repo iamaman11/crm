@@ -268,9 +268,12 @@ impl member_wire::MemberService for MemberV2Service {
             || current.values.process_number_field != candidate.process_number_field
             || current.values.process_number_min != candidate.process_number_min
             || current.values.process_number_max != candidate.process_number_max;
-        let impact =
-            crate::activity_automation::metadata_impact(&self.d1()?, &self.actor.tenant, &candidate)
-                .await?;
+        let impact = crate::activity_automation::metadata_impact(
+            &self.d1()?,
+            &self.actor.tenant,
+            &candidate,
+        )
+        .await?;
         let incompatible_active_rule_count = impact.first().map_or(0, |row| row.total);
         let incompatible_active_rules = impact
             .into_iter()
