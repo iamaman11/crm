@@ -6,8 +6,8 @@ use super::d1_write::{self, Confirmation};
 use super::{access, activity_interactions, activity_tasks, bind, now_nanos};
 use connectrpc::{ConnectError, ErrorCode};
 use crm_activities::automation::{
-    AssignmentChangeFacts, AutomationRule, AutomationSource, AutomationTrigger, ConditionOutcome,
-    ConditionField, ConditionOperator, DealChangeFacts, ExistingTaskTarget, HealthChangeFacts,
+    AssignmentChangeFacts, AutomationRule, AutomationSource, AutomationTrigger, ConditionField,
+    ConditionOperator, ConditionOutcome, DealChangeFacts, ExistingTaskTarget, HealthChangeFacts,
     ImportResultFacts, PlannedAutomationTask, PlannedTaskEffect, RuleConditions, TaskActionNode,
 };
 use crm_activities::automation_approvals::{ApprovalMode, ApprovalPolicy};
@@ -541,7 +541,9 @@ impl RunRow {
                                             && action.expected_resource_version
                                                 == target.version + prior.clone().count() as i64
                                             && prior.last().is_none_or(|previous| {
-                                                action.depends_on_task_ids.contains(&previous.effect_key)
+                                                action
+                                                    .depends_on_task_ids
+                                                    .contains(&previous.effect_key)
                                             })
                                     } else if (self.source_type == "task_overdue"
                                         && action.resource_id == self.source_overdue_task_id)

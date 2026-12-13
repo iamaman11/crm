@@ -1403,6 +1403,10 @@ END;
 -- Stable keyset read of the original audit, no copied log or new writer.
 CREATE INDEX idx_crm_audit_admin_history ON crm_audit(tenant_id,created_at DESC,id DESC);
 
+-- Exact owner-revision lookup for explicit existing Task targets. No copied state.
+CREATE INDEX idx_crm_activity_task_receipts_resource_version
+ ON crm_activity_task_receipts(tenant,json_extract(state,'$.task_id'),json_extract(state,'$.version'));
+
 -- Terminal retirement is part of the existing rule publication. This reserved
 -- Wave 10 migration has not been applied to the frozen or production schema.
 ALTER TABLE crm_activity_automation_rules ADD COLUMN draft_actions_json TEXT NOT NULL DEFAULT ''

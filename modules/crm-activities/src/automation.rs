@@ -992,10 +992,7 @@ pub fn ordered_task_nodes(
             {
                 return Err(invalid("ACTIVITIES_AUTOMATION_TASK_UPDATE_SCOPE_INVALID"));
             }
-            existing_previous.insert(
-                target.task_id.as_str(),
-                (node.key.as_str(), target.version),
-            );
+            existing_previous.insert(target.task_id.as_str(), (node.key.as_str(), target.version));
             continue;
         }
         if node.kind == TaskActionKind::CreateTask {
@@ -1029,7 +1026,9 @@ pub fn ordered_task_nodes(
 
 fn ordered_source_collision(nodes: &[TaskActionNode], id: &str, source: Option<&Task>) -> bool {
     source.is_some_and(|task| task.task_id().as_str() == id)
-        && nodes.iter().any(|node| node.target_action_key.as_deref() == Some(SOURCE_TASK_TARGET))
+        && nodes
+            .iter()
+            .any(|node| node.target_action_key.as_deref() == Some(SOURCE_TASK_TARGET))
 }
 
 impl PlannedAutomationTask {
@@ -1099,9 +1098,10 @@ impl PlannedAutomationTask {
             identities.insert(node.key.clone(), task_id.clone());
             let update = !node.kind.is_create_task();
             let target_key = node.target_action_key.as_deref().unwrap_or(PRIMARY);
-            let existing_prior = node.existing_task.as_ref().and_then(|target| {
-                existing_revisions.get(target.task_id.as_str()).copied()
-            });
+            let existing_prior = node
+                .existing_task
+                .as_ref()
+                .and_then(|target| existing_revisions.get(target.task_id.as_str()).copied());
             let source_task = if let Some(target) = &node.existing_task {
                 let snapshot = self
                     .existing_tasks
@@ -2240,6 +2240,52 @@ mod tests {
         assert_eq!(effects[1].priority, TaskPriority::Urgent);
         assert!(effects[1].clear_due);
         assert_ne!(effects[1].task_id, effects[1].resource_id);
+        // An explicitly selected Task is bound to the original owner revision,
+        // not to the trigger. Every next mutation consumes its predecessor.
+        let mut selected = first.clone();
+        selected.source_task = None;
+        let target = ExistingTaskTarget {
+            task_id: original.task_id().as_str().to_owned(),
+            version: original.version(),
+        };
+        selected
+            .existing_tasks
+            .insert(target.task_id.clone(), original.clone());
+        let mut edit = standalone.clone();
+        edit.target_action_key = None;
+        edit.existing_task = Some(target.clone());
+        let mut complete = edit.clone();
+        complete.key = "finish".into();
+        complete.kind = TaskActionKind::CompleteTask;
+        complete.depends_on = vec![edit.key.clone()];
+        complete.priority = None;
+        complete.clear_due = false;
+        let planned = selected
+            .plan_effects(false, &[complete.clone(), edit.clone()])
+            .unwrap();
+        assert_eq!(planned.len(), 2);
+        assert_eq!(planned[0].resource_id, *original.task_id());
+        assert_eq!(planned[1].resource_id, *original.task_id());
+        assert_eq!(planned[0].expected_resource_version, original.version());
+        assert_eq!(planned[1].expected_resource_version, original.version() + 1);
+        assert_eq!(planned[1].depends_on, vec![planned[0].task_id.clone()]);
+        assert_eq!(planned[1].priority, TaskPriority::Urgent);
+        assert_ne!(planned[0].task_id, planned[1].task_id);
+        let mut unordered = complete.clone();
+        unordered.depends_on.clear();
+        assert!(
+            selected
+                .plan_effects(false, &[edit.clone(), unordered])
+                .is_err()
+        );
+        let mut wrong_revision = edit.clone();
+        wrong_revision.existing_task.as_mut().unwrap().version += 1;
+        assert!(selected.plan_effects(false, &[wrong_revision]).is_err());
+        selected.existing_tasks.clear();
+        assert!(selected.plan_effects(false, &[edit.clone()]).is_err());
+        selected.condition_outcome = ConditionOutcome::False;
+        assert!(selected.plan_effects(false, &[edit]).unwrap().is_empty());
+
         let mut missing_source = first.clone();
         missing_source.source_task = None;
         assert!(
